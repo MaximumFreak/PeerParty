@@ -73,6 +73,100 @@ impl Cand {
     }
 }
 
+/// Opt-in UDP relay registration and peer-list polling lifecycle.
+pub(super) enum RelayState {
+    Unconfigured,
+    Registering {
+        addr: SocketAddr,
+        nonce: Option<[u8; 8]>,
+        next_reg: Instant,
+    },
+    Registered {
+        addr: SocketAddr,
+        nonce: Option<[u8; 8]>,
+        next_reg: Instant,
+        next_list: Instant,
+    },
+}
+
+impl RelayState {
+    pub(super) fn addr(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Unconfigured => None,
+            Self::Registering { addr, .. } | Self::Registered { addr, .. } => Some(*addr),
+        }
+    }
+
+    pub(super) fn is_registered(&self) -> bool {
+        matches!(self, Self::Registered { .. })
+    }
+
+    pub(super) fn matches_nonce(&self, want: [u8; 8]) -> bool {
+        matches!(
+            self,
+            Self::Registering { nonce: Some(n), .. } | Self::Registered { nonce: Some(n), .. } if *n == want
+        )
+    }
+
+    pub(super) fn set_addr(&mut self, addr: Option<SocketAddr>, now: Instant) -> bool {
+        if self.addr() == addr {
+            return false;
+        }
+        *self = match addr {
+            Some(a) => Self::Registering { addr: a, nonce: None, next_reg: now },
+            None => Self::Unconfigured,
+        };
+        true
+    }
+
+    /// Marks the relay as registered if `want` matches our in-flight challenge nonce.
+    /// Returns `(accepted, first_registration)`.
+    pub(super) fn on_registered(&mut self, want: [u8; 8], now: Instant) -> (bool, bool) {
+        match *self {
+            Self::Registering { addr, nonce: Some(n), .. } if n == want => {
+                *self = Self::Registered {
+                    addr,
+                    nonce: None,
+                    next_reg: now + Duration::from_secs(50),
+                    next_list: now + Duration::from_secs(10),
+                };
+                (true, true)
+            }
+            Self::Registered { addr, nonce: Some(n), .. } if n == want => {
+                *self = Self::Registered {
+                    addr,
+                    nonce: None,
+                    next_reg: now + Duration::from_secs(50),
+                    next_list: now + Duration::from_secs(10),
+                };
+                (true, false)
+            }
+            _ => (false, false),
+        }
+    }
+
+    pub(super) fn poll_reg(&mut self, now: Instant) -> Option<(SocketAddr, [u8; 8])> {
+        match self {
+            Self::Registering { addr, nonce, next_reg } | Self::Registered { addr, nonce, next_reg, .. } if *next_reg <= now => {
+                let n = crypto::random_array::<8>();
+                *nonce = Some(n);
+                *next_reg = now + Duration::from_secs(5);
+                Some((*addr, n))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn poll_list(&mut self, now: Instant) -> Option<SocketAddr> {
+        if let Self::Registered { addr, next_list, .. } = self && *next_list <= now {
+            *next_list = now + Duration::from_secs(10);
+            Some(*addr)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) struct Disc {
     pub(super) dht: Option<Dht>,
     pub(super) next_lookup: Instant,
@@ -89,13 +183,8 @@ pub(super) struct Disc {
     pub(super) given_up: HashMap<SocketAddr, Instant>,
     pub(super) next_resolve: Instant,
     pub(super) next_save: Instant,
-    pub(super) relay_addr: Option<SocketAddr>,
-    pub(super) relay_registered: bool,
-    pub(super) relay_nonce: Option<[u8; 8]>,
-    pub(super) next_relay_reg: Instant,
-    pub(super) next_relay_list: Instant,
+    pub(super) relay: RelayState,
     pub(super) relay_peers: HashMap<[u8; 16], Instant>,
-    pub(super) relay_logged: bool,
 }
 
 pub(super) fn resolve(names: &[String]) -> Vec<SocketAddr> {
@@ -237,11 +326,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             && (sh.cfg.relay.is_none() || relay_addr.is_some())
             && statics.len() >= sh.cfg.peers.len().min(1);
         d.next_resolve = now + if ok { Duration::from_secs(600) } else { Duration::from_secs(30) };
-        if d.relay_addr != relay_addr {
-            d.relay_addr = relay_addr;
-            d.relay_registered = false;
-            d.relay_nonce = None;
-            d.next_relay_reg = now;
+        if d.relay.set_addr(relay_addr, now) {
             *sh.relay_addr.lock() = relay_addr;
         }
         if !ok {
@@ -446,15 +531,11 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
 
     // Opt-in zero-knowledge UDP relay: register, poll room peers, and open relayed
     // sessions for peers we haven't already reached directly after RELAY_GRACE.
-    if let Some(r_addr) = d.relay_addr {
-        if d.next_relay_reg <= now {
-            let nonce = crypto::random_array::<8>();
-            d.relay_nonce = Some(nonce);
-            d.next_relay_reg = now + Duration::from_secs(5);
+    if d.relay.addr().is_some() {
+        if let Some((r_addr, nonce)) = d.relay.poll_reg(now) {
             let _ = sh.sock.send_to(&relay::encode_challenge_req(&nonce), r_addr);
         }
-        if d.relay_registered && d.next_relay_list <= now {
-            d.next_relay_list = now + Duration::from_secs(10);
+        if let Some(r_addr) = d.relay.poll_list(now) {
             let _ = sh.sock.send_to(&relay::encode_list(&sh.relay_room_tag, &sh.relay_token), r_addr);
         }
         let due_tokens: Vec<[u8; 16]> = d

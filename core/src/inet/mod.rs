@@ -724,13 +724,8 @@ impl Inet {
                 given_up: HashMap::new(),
                 next_resolve: now,
                 next_save: now + Duration::from_secs(60),
-                relay_addr: None,
-                relay_registered: false,
-                relay_nonce: None,
-                next_relay_reg: now,
-                next_relay_list: now,
+                relay: RelayState::Unconfigured,
                 relay_peers: HashMap::new(),
-                relay_logged: false,
             }),
             cfg,
             host,
@@ -819,7 +814,7 @@ impl Inet {
             let mapped: Vec<SocketAddr> = d.stun_mapped.values().copied().collect();
             st.nat = Nat::classify(None, &mapped);
             st.nat_stride = Nat::stride(&mapped);
-            st.relay_connected = d.relay_registered;
+            st.relay_connected = d.relay.is_registered();
             st.public = mapped.first().copied().or(d.dht.as_ref().and_then(|x| x.external)).map(redact::own);
             if let Some(x) = &d.dht {
                 st.dht_replies = x.replies;
@@ -982,7 +977,7 @@ fn recv_loop(sh: &Arc<Shared>) {
             {
                 match frame {
                     relay::Frame::ChallengeAck { nonce, cookie } => {
-                        let ok = sh.disc.lock().relay_nonce == Some(nonce);
+                        let ok = sh.disc.lock().relay.matches_nonce(nonce);
                         if ok {
                             let pkt = relay::encode_register(&sh.relay_room_tag, &sh.relay_token, &nonce, &cookie);
                             let _ = sh.sock.send_to(&pkt, from);
@@ -990,20 +985,9 @@ fn recv_loop(sh: &Arc<Shared>) {
                     }
                     relay::Frame::Registered { nonce } => {
                         let now = Instant::now();
-                        let mut send_list = false;
-                        {
-                            let mut disc = sh.disc.lock();
-                            if disc.relay_nonce == Some(nonce) {
-                                disc.relay_registered = true;
-                                disc.relay_nonce = None;
-                                disc.next_relay_reg = now + Duration::from_secs(50);
-                                disc.next_relay_list = now + Duration::from_secs(10);
-                                send_list = true;
-                                if !disc.relay_logged {
-                                    disc.relay_logged = true;
-                                    sh.log("relay: registered");
-                                }
-                            }
+                        let (send_list, first_log) = sh.disc.lock().relay.on_registered(nonce, now);
+                        if first_log {
+                            sh.log("relay: registered");
                         }
                         if send_list {
                             let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
