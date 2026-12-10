@@ -104,7 +104,11 @@ fn read_w(p: *const u16) -> Option<String> {
 
 /// The routed subkey for a wide call: (key, NUL-terminated subkey), or None.
 fn own_w(key: isize, sub: *const u16, write: bool) -> Option<(isize, Vec<u16>)> {
-    if BUSY.with(|b| b.get()) || vfs::state().is_none() {
+    if BUSY.with(|b| b.get()) || (key != HKCU && !followed(key)) {
+        return None;
+    }
+    let st = vfs::state()?;
+    if st.slot == 0 && !write {
         return None;
     }
     BUSY.with(|b| b.set(true));
@@ -115,7 +119,11 @@ fn own_w(key: isize, sub: *const u16, write: bool) -> Option<(isize, Vec<u16>)> 
 
 fn own_a(key: isize, sub: *const u8, write: bool) -> Option<(isize, Vec<u8>)> {
     use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
-    if BUSY.with(|b| b.get()) || vfs::state().is_none() {
+    if BUSY.with(|b| b.get()) || (key != HKCU && !followed(key)) {
+        return None;
+    }
+    let st = vfs::state()?;
+    if st.slot == 0 && !write {
         return None;
     }
     BUSY.with(|b| b.set(true));
@@ -145,13 +153,13 @@ macro_rules! own {
 
 /// After a successful open: a handle to `HKCU\Software` itself is followed.
 fn opened_w(key: isize, sub: *const u16, out: *mut isize, rc: i32) {
-    if rc == 0 && !out.is_null() && read_w(sub).is_some_and(|s| is_software(key, &s)) {
+    if rc == 0 && key == HKCU && !out.is_null() && read_w(sub).is_some_and(|s| is_software(key, &s)) {
         follow(unsafe { *out });
     }
 }
 
 fn opened_a(key: isize, sub: *const u8, out: *mut isize, rc: i32) {
-    if rc == 0 && !out.is_null() && !sub.is_null() && super::ansi(sub).is_some_and(|s| is_software(key, &s)) {
+    if rc == 0 && key == HKCU && !out.is_null() && !sub.is_null() && super::ansi(sub).is_some_and(|s| is_software(key, &s)) {
         follow(unsafe { *out });
     }
 }

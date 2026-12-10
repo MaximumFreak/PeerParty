@@ -532,7 +532,7 @@ static FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static REGS: Mutex<Vec<(String, String, u32)>> = Mutex::new(Vec::new());
 static SIZES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 
-const TEXT_EXTS: &[&str] = &[
+pub(super) const TEXT_EXTS: &[&str] = &[
     "ini", "cfg", "conf", "config", "txt", "json", "xml", "yaml", "yml", "toml", "properties", "prefs", "settings", "set", "opt", "options", "lua", "vdf", "dat2",
 ];
 

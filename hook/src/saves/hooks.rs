@@ -72,14 +72,77 @@ fn own_a(name: *const u8, intent: Intent) -> Own<u8> {
     Own::To(out)
 }
 
+/// Fast UTF-16 extension pre-filter for `ini_w`: rejects binary assets (`.pak`, `.uasset`,
+/// `.dds`, `.dll`, etc.) without allocating a UTF-8 `String`.
+/// Returns `true` for extensionless files, paths longer than 512 code units, or any
+/// extension in `screen_learn::TEXT_EXTS`.
+unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_units = ((end - name as usize) / 2).min(512);
+    let mut len = 0usize;
+    let mut last_sep: Option<usize> = None;
+    let mut last_dot: Option<usize> = None;
+    while len < max_units {
+        let ch = unsafe { name.add(len).read_unaligned() };
+        if ch == 0 {
+            break;
+        }
+        if ch == b'\\' as u16 || ch == b'/' as u16 {
+            last_sep = Some(len);
+            last_dot = None;
+        } else if ch == b'.' as u16 {
+            last_dot = Some(len);
+        }
+        len += 1;
+    }
+    if len == 512 {
+        return true;
+    }
+    if len == max_units {
+        return false;
+    }
+    let name_start = last_sep.map_or(0, |i| i + 1);
+    if name_start >= len {
+        return false;
+    }
+    let Some(dot) = last_dot else {
+        return true;
+    };
+    let ext_len = len - (dot + 1);
+    if ext_len == 0 || ext_len > 16 {
+        return false;
+    }
+    let mut ext = [0u8; 16];
+    for (i, slot) in ext[..ext_len].iter_mut().enumerate() {
+        let ch = unsafe { name.add(dot + 1 + i).read_unaligned() };
+        if ch > 0x7f {
+            return false;
+        }
+        *slot = (ch as u8).to_ascii_lowercase();
+    }
+    super::screen_learn::TEXT_EXTS.iter().any(|e| e.as_bytes() == &ext[..ext_len])
+}
+
 /// A screen settings file in a split-screen copy (screen_ini.rs), after `own_w` gave
 /// the copy's own path.
 fn ini_w(name: *const u16, intent: Intent) -> Own<u16> {
-    if name.is_null() || BUSY.with(|b| b.get()) || crate::window::virtual_size().is_none() {
+    if name.is_null()
+        || !matches!(intent, Intent::Read | Intent::Write | Intent::Create)
+        || BUSY.with(|b| b.get())
+        || crate::window::virtual_size().is_none()
+    {
         return Own::Same;
     }
     BUSY.with(|b| b.set(true));
-    let r = std::panic::catch_unwind(|| read::wstr(name as usize).and_then(|p| super::screen_ini::route(&p, intent))).unwrap_or(None);
+    let r = std::panic::catch_unwind(|| {
+        if !unsafe { might_be_screen_ini_w(name) } {
+            return None;
+        }
+        read::wstr(name as usize).and_then(|p| super::screen_ini::route(&p, intent))
+    })
+    .unwrap_or(None);
     BUSY.with(|b| b.set(false));
     r.map_or(Own::Same, |p| Own::To(p.encode_utf16().chain(Some(0)).collect()))
 }
