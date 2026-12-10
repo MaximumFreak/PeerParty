@@ -1,0 +1,327 @@
+//! Starting a game through PeerParty, from what the command line asked (`Launch`, made by
+//! cli.rs): the game the command names (`backend::resolve`), the player's settings for
+//! it (ui.json, `--set` on top), the environment the game starts with (`ChildEnv`), and
+//! the start itself, the system's part (`backend::start`).
+//!
+//! Nothing here changes this process's own environment: every variable the game gets is
+//! in its `ChildEnv`, handed to the game when it is created.
+//!
+//! A start that fails says why as a `LaunchError`: its English line for the command line
+//! and the logs, and a reason the launcher window says in the player's language (asked
+//! for with `--why`: `peerparty-why: <reason>\t<value>`, read by `ui::why_text`).
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use peerparty_protocol::env as penv;
+use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment, LayoutPreset};
+
+use crate::ui::store::{self, Prefs};
+use crate::{anticheat, backend, gameroot, host, platform, steamid};
+
+mod child_env;
+mod logging;
+mod types;
+#[cfg(test)]
+mod tests;
+
+pub use child_env::{apply_set, connect, crt_quote, set_screen_method};
+use child_env::*;
+pub use logging::{
+    install_crash_handlers, note, remember, report_exit, set_log_dir, shell_note,
+};
+#[cfg(windows)]
+pub use logging::log_exit;
+use logging::*;
+pub use types::{
+    ChildEnv, Exited, FpsCap, InstanceInputMode, InstanceInputs, KbmDeviceBinding, Launch,
+    LaunchError, PadPortBinding, SlotInput, SplitScreen, StaggerMode, why_line,
+};
+
+/// Starts the game `l` names with PeerParty, hosts it, and returns how it ended.
+pub fn start(l: Launch) -> Result<Exited, LaunchError> {
+    let mut env = ChildEnv::default();
+    // The game itself: a .bat's program on Windows (its variables go into `env`), the
+    // game inside Steam's Proton command on Linux. `listed` is what the player chose (a
+    // .bat stays the game's name in Settings and Recent).
+    let target = backend::resolve(l.first, l.args, &mut env)?;
+    let (exe, listed, packaged) = (target.exe.clone(), target.listed.clone(), target.packaged());
+    // Before anything runs in the game (anticheat.rs).
+    if let Some(found) = anticheat::refuse(&exe) {
+        return Err(LaunchError::AntiCheat { exe, found });
+    }
+
+    // Hosted, the logs go where the peerparty outside Proton keeps them.
+    let outside = l.hosted.then(|| env.get(penv::LOG_DIR).map(PathBuf::from)).flatten();
+    let custom_log_dir = l.log_dir.is_some() || outside.is_some();
+    let log_dir = l.log_dir.or(outside).unwrap_or_else(platform::logs_dir);
+    fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+    if !custom_log_dir {
+        let removed = prune_logs(&log_dir, MAX_KEPT_LOGS);
+        if removed > 0 {
+            eprintln!("peerparty: pruned {removed} old log file(s) in {}", log_dir.display());
+        }
+    }
+    // Where the game's saves with PeerParty's stand-ins go, when not the usual place.
+    if let Some(line) = crate::portable::describe(&platform::data_dir()) {
+        eprintln!("{line}");
+    }
+
+    // The player's settings for this game (the launcher window's, ui.json), with
+    // `--set` on top. Variables already set (a .bat's own) win over both.
+    let settings = store::Settings::load();
+    let mut game = settings.options(&store::key_of(&listed));
+    // `--set network=official|peerparty`: the game page's network switch, for this run.
+    for (k, v) in &l.sets {
+        if k.eq_ignore_ascii_case("network") {
+            game.official_servers = penv::official_network(v);
+        } else if let Some(id) = k.to_ascii_lowercase().strip_prefix("screen.") {
+            set_screen_method(&mut game, id, v);
+        }
+    }
+    // The game's folder: programs started from it get PeerParty too (the hook's
+    // child.rs), and PeerParty runs until the last of them ends (tree.rs). Not for a
+    // packaged game, which follows its own package's programs.
+    let root = match env.get(penv::GAME_ROOT) {
+        _ if packaged => None,
+        Some(r) => Some(PathBuf::from(r)),
+        None => gameroot::find(&exe, &settings.folders).map(|(r, how)| {
+            eprintln!("peerparty: the game's folder is {} (from {how}); programs started from it get peerparty too", r.display());
+            env.set(penv::GAME_ROOT, &r);
+            r
+        }),
+    };
+    // Steam sets SteamAppId itself; started outside Steam, the game needs it (steamid.rs).
+    let id_known = env.is_set("SteamAppId") || packaged;
+    let steam = if id_known { steamid::Game::none() } else { steamid::Game::look(&exe, root.as_deref()) };
+    let appid = if id_known { None } else { steam.app_id(&exe) };
+    if let Some(id) = &appid {
+        eprintln!("peerparty: Steam app id {id}");
+        env.set("SteamAppId", id);
+        env.set("SteamGameId", id);
+    } else if !id_known && steam.uses_steam {
+        eprintln!(
+            "peerparty: this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",
+            exe.display()
+        );
+    }
+    let mut prefs = settings.prefs.effective_for(&game);
+    for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")) {
+        apply_set(&mut prefs, k, v);
+    }
+    if !l.hosted {
+        settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
+    }
+    env.set(penv::LOG_DIR, &log_dir);
+    // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
+    env.set_default(penv::VERSION, format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")));
+    // For the hook's child following, which needs us for a child of the other bitness.
+    if let Ok(me) = env::current_exe() {
+        env.set(penv::EXE, me);
+    }
+    if l.multi_instance || l.split.is_some() {
+        env.set(penv::MULTI_INSTANCE, "1");
+    }
+    // Tells the hook it is in a game started by peerparty (the hook's own tests run without it).
+    env.set(penv::ACTIVE, "1");
+    // Hosted runs (`peerparty.exe --hosted` invoked inside Proton by Linux `peerparty`)
+    // inherit the outer host's save slot, seed, copy-saves, instance, and input-shm
+    // variables intact — never clobber them from the Wine prefix's missing settings.
+    let _held = if l.hosted {
+        None
+    } else {
+        // Only a start given `--copy-saves` copies: one left in the environment is cleared.
+        if l.copy_saves {
+            env.set(penv::COPY_SAVES, "1");
+        } else {
+            env.remove(penv::COPY_SAVES);
+        }
+
+        // Players' saves (saves.rs): which player this run is, its saves set up before the
+        // game starts, held while it runs.
+        let (held, lone) = players_saves(Want { split: l.split.as_ref(), player: l.player, multi: l.multi_instance, copy_saves: l.copy_saves }, &listed, &exe, root.as_deref(), &game, &prefs, &mut env).map_err(|e| log_failure(&log_dir, &exe, e))?;
+        if let Some(slot) = lone {
+            env.set(penv::PLAYER_SLOT, slot.to_string());
+        } else {
+            env.remove(penv::PLAYER_SLOT);
+        }
+        Some(held)
+    };
+
+    if let Some(split) = &l.split {
+        // The first player's id is on disk before any copy looks for it (core's
+        // `Identity::ensure_first`). Under Proton the copies keep theirs inside Wine.
+        #[cfg(windows)]
+        peerparty_core::Identity::ensure_first(&peerparty_core::Identity::default_dir());
+        let mut split = split.clone();
+        split.fill_names(&prefs);
+        return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref()).map_err(|e| log_failure(&log_dir, &exe, e));
+    }
+    // The overlay's connection to the hook. On Linux it is also how `--invite` reaches
+    // the game (backend/linux/control.rs), so it is made whether the overlay is on or not.
+    let pipe = (!l.hosted && (prefs.overlay || cfg!(unix))).then(|| host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref())).flatten();
+    if let Some(p) = &pipe {
+        connect(&mut env, p);
+    }
+    backend::start(target, env, pipe, prefs, &log_dir, root.as_deref()).map_err(|e| log_failure(&log_dir, &exe, e))
+}
+
+/// Writes why the game didn't start to a log of its own in the log folder
+/// (`<exe>-<date>-<time>-launcher.log`), and hands the error back. Started from the
+/// launcher window or another program, PeerParty's output is seen by no one, and the
+/// hook, which writes the game's log, never ran.
+fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let [year, month, day, hour, minute, second] = platform::local_time();
+    let path = log_dir.join(format!("{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-launcher.log"));
+    let why = e.why().map(|(r, v)| format!(" [{r}{}{v}]", if v.is_empty() { "" } else { ": " })).unwrap_or_default();
+    let text = format!(
+        "[launcher {hour:02}:{minute:02}:{second:02}] PeerParty {} ({})
+[launcher {hour:02}:{minute:02}:{second:02}] {} didn't start: {e}{why}
+",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git"),
+        exe.display()
+    );
+    let text = peerparty_core::redact::log_line(&text);
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(text.as_bytes());
+        eprintln!("peerparty: why it didn't start is in {}", path.display());
+    }
+    e
+}
+
+/// Sets up the players' saves for a start: the game's id for them, the per-game save
+/// settings, which player a lone copy is (`--player`, a `--multi-instance` copy: the
+/// first player no other run holds) and copies from player 1's asked for, made before the
+/// game starts. Returns the players held for the run (released when it ends) and the
+/// player a lone copy is (`PEERPARTY_PLAYER_SLOT`; a session's copies get theirs each).
+/// What a start asks of the players' saves.
+struct Want<'a> {
+    split: Option<&'a SplitScreen>,
+    player: Option<u32>,
+    multi: bool,
+    copy_saves: bool,
+}
+
+fn players_saves(
+    l: Want,
+    listed: &std::path::Path,
+    exe: &std::path::Path,
+    root: Option<&std::path::Path>,
+    game: &store::GameOptions,
+    prefs: &Prefs,
+    env: &mut ChildEnv,
+) -> Result<(Vec<crate::saves::PlayerLock>, Option<u32>), LaunchError> {
+    use peerparty_protocol::saves::MAX_PLAYERS;
+    let listed = std::path::absolute(listed).unwrap_or_else(|_| listed.to_path_buf());
+    let saves = crate::saves::GameSaves::for_game(&store::key_of(&listed), Some(exe), root);
+    saves.note_start(exe, root, &game.save_paths);
+    env.set(penv::SAVE_GAME, &saves.id);
+    let shared = game.save_mode.eq_ignore_ascii_case("shared");
+    if shared {
+        env.set_default(penv::SEPARATE_SAVES, "0");
+    }
+    if !game.save_paths.is_empty() {
+        env.set_default(penv::SAVE_PATHS, game.save_paths.join(";"));
+    }
+    if !game.shared_save_paths.is_empty() {
+        env.set_default(penv::SHARED_SAVE_PATHS, game.shared_save_paths.join(";"));
+    }
+    let seed = game.seed_saves || l.copy_saves;
+    if seed {
+        env.set(penv::SAVE_SEED, "1");
+    } else {
+        env.remove(penv::SAVE_SEED);
+    }
+    // Player 1's copy notes where its saves are when other players are in play.
+    let many = game.players >= 2 || l.split.is_some() || l.multi || l.player.is_some_and(|p| p > 0);
+    if many || saves.later_players_have_saves() {
+        env.set(penv::SAVE_WATCH, "1");
+    }
+    let session = l.split.as_ref().map(|s| s.instances.min(MAX_PLAYERS));
+    // Copies first: the players aren't held yet.
+    if !shared {
+        let later: Vec<u32> = match (session, l.player) {
+            (Some(n), _) => (1..n).collect(),
+            (None, Some(p)) if p > 0 => vec![p],
+            _ => Vec::new(),
+        };
+        for p in later {
+            copy_from_first(&saves, p, l.copy_saves, seed);
+        }
+    }
+    if let Some(n) = session {
+        let mut held = Vec::new();
+        for p in 0..n {
+            held.push(saves.lock_player(p).map_err(|e| LaunchError::Other(format!("player {}: {e}", p + 1)))?);
+        }
+        return Ok((held, None));
+    }
+    if let Some(p) = l.player {
+        let lock = saves.lock_player(p).map_err(|_| LaunchError::Other(format!("player {} is already playing this game; start another player (--player)", p + 1)))?;
+        // Its name: the one set for that player, else the PC's numbering of copies.
+        let name = if p == 0 { "" } else { prefs.local_name(p).trim() };
+        let mut spec = peerparty_protocol::session::InstanceSpec::solo(peerparty_protocol::session::InstanceId(0), p);
+        spec.identity_override = (!name.is_empty()).then(|| name.to_string());
+        env.set(penv::INSTANCE, spec.to_json().to_string());
+        eprintln!("peerparty: playing as player {} ({}): that player's saves, registry and Steam Cloud files", p + 1, if name.is_empty() { "its usual name" } else { name });
+        return Ok((vec![lock], Some(p)));
+    }
+    if l.multi {
+        return Ok(match saves.lock_first_free(0) {
+            Some((p, lock)) => {
+                if p > 0 && !shared {
+                    copy_from_first(&saves, p, l.copy_saves, seed);
+                }
+                eprintln!("peerparty: this copy is player {} (the first no other copy of the game is)", p + 1);
+                (vec![lock], Some(p))
+            }
+            None => {
+                eprintln!("peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives");
+                (Vec::new(), None)
+            }
+        });
+    }
+    // Alone: player 1, when no other run is.
+    Ok(match saves.lock_player(0) {
+        Ok(lock) => (vec![lock], Some(0)),
+        Err(_) => (Vec::new(), None),
+    })
+}
+
+/// Before a later player's copy starts: player 1's saves copied to it, when asked
+/// (`--copy-saves`: replacing its own, kept as a backup; "Start new players from Player
+/// 1's saves": only while it has none). A game folder not known yet is copied by the
+/// hook when the game first uses it.
+fn copy_from_first(saves: &crate::saves::GameSaves, slot: u32, replace: bool, seed: bool) {
+    if !replace && !seed {
+        return;
+    }
+    let has = saves.inspect().get(slot as usize).is_some_and(|p| p.has_saves());
+    if !replace && has {
+        eprintln!("peerparty: player {} has saves of its own; player 1's aren't copied over them", slot + 1);
+        return;
+    }
+    if saves.discovered().is_empty() {
+        eprintln!("peerparty: where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them", slot + 1);
+        return;
+    }
+    match saves.copy(0, slot) {
+        Ok(r) => eprintln!(
+            "peerparty: player 1's saves copied to player {} ({} files, {} registry keys{}){}",
+            slot + 1,
+            r.files,
+            r.keys,
+            r.backup.map(|b| format!("; its own kept as backup {b}")).unwrap_or_default(),
+            if r.notes.is_empty() { String::new() } else { format!(": {}", r.notes.join("; ")) }
+        ),
+        Err(e) => eprintln!("peerparty: player 1's saves weren't copied to player {} ({e}); the game copies them as it opens them", slot + 1),
+    }
+}
+

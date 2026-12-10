@@ -1,0 +1,353 @@
+//! Session/shell logging, crash handlers, log pruning, and exit-code reporting.
+
+use super::*;
+
+/// Maximum number of `.log` files retained in the default `%TEMP%\peerparty\logs` folder.
+pub(super) const MAX_KEPT_LOGS: usize = 30;
+
+/// Keeps the newest `keep` `.log` files in `dir` and removes older ones. Non-`.log` files,
+/// subdirectories, and files currently held open by a running game are left untouched.
+pub(super) fn prune_logs(dir: &Path, keep: usize) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let mut logs: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if !path.extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("log")) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        logs.push((path, modified));
+    }
+    if logs.len() <= keep {
+        return 0;
+    }
+    // Newest first; break timestamp ties deterministically by filename (which embeds YYYYMMDD-HHMMSS).
+    logs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let mut removed = 0;
+    for (path, _) in logs.into_iter().skip(keep) {
+        if fs::remove_file(path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// What an exit code usually means: the NTSTATUS of a crash, or a runtime's
+/// unhandled-exception code. `None` for an ordinary code the game chose itself.
+pub(super) fn exit_meaning(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0 => "normal exit",
+        0xC000_0005 => "crash: access violation",
+        0xC000_0409 => "crash: fail fast / stack buffer overrun (__fastfail)",
+        0xC000_0374 => "crash: heap corruption",
+        0xC000_00FD => "crash: stack overflow",
+        0xC000_001D => "crash: illegal instruction",
+        0xC000_0094 => "crash: integer divide by zero",
+        0xC000_0135 => "a DLL it needs wasn't found",
+        0xC000_0142 => "a DLL failed to initialize",
+        0xC000_013A => "stopped with Ctrl+C or its console closed",
+        0x4001_0004 => "ended by a debugger or another program",
+        0x8000_0003 => "crash: breakpoint",
+        0xE043_4352 => "crash: unhandled .NET exception",
+        0xE06D_7363 => "crash: unhandled C++ exception",
+        _ => return None,
+    })
+}
+
+/// The line PeerParty logs when the game exits.
+pub fn exit_line(code: Option<u32>, ran: Option<std::time::Duration>) -> String {
+    let ran = ran.map(|d| format!(" after {:.1} s", d.as_secs_f64())).unwrap_or_default();
+    match code {
+        None => format!("game exited{ran}; its exit code couldn't be read"),
+        Some(c) => {
+            let what = exit_meaning(c).map(|m| format!(", {m}")).unwrap_or_default();
+            format!("game exited{ran} with exit code {c} ({c:#010X}){what}")
+        }
+    }
+}
+
+/// Says how the game ended (`exit_line`) on the command line and in the hook's log for
+/// its process, and hands back that end.
+pub fn report_exit(log_dir: &Path, exe: &Path, pid: u32, code: Option<u32>, ran: Option<std::time::Duration>) -> Exited {
+    let line = exit_line(code, ran);
+    eprintln!("peerparty: {line}");
+    log_exit(log_dir, exe, pid, &line);
+    Exited(code)
+}
+
+/// Appends `line` to the hook's log for that process (`<exe>-<date>-<time>-<pid>.log` in
+/// the log folder). If the hook never opened one (the game died before it loaded),
+/// a log of that name is started for the line alone.
+pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
+    use std::io::Write;
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let [year, month, day, hour, minute, second] = platform::local_time();
+    let path = find_log(log_dir, pid).unwrap_or_else(|| log_dir.join(format!("{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log")));
+    let clock = format!("{hour:02}:{minute:02}:{second:02}");
+    // What PeerParty didn't answer this run (the hook's `gap:` lines), in one place.
+    let gaps: Vec<String> = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
+        .collect();
+    let line = peerparty_core::redact::log_line(line);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = write!(f, "[launcher {clock}] {line}\r\n");
+        if !gaps.is_empty() {
+            let _ = write!(f, "[launcher {clock}] peerparty didn't answer {} kind(s) of call this run:\r\n", gaps.len());
+            for g in &gaps {
+                let g = peerparty_core::redact::log_line(g);
+                let _ = write!(f, "[launcher {clock}]   gap: {g}\r\n");
+            }
+        }
+    }
+}
+
+/// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
+pub(super) static LOG_DIR: peerparty_core::sync::RwLock<Option<PathBuf>> = peerparty_core::sync::RwLock::new(None);
+
+/// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
+/// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
+/// shell lifecycle, focus/Game Bar, input routing) always leave a clear diagnostic trail.
+pub(super) static SHELL_LOG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+pub(super) mod crash_log {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MAX_PATH: usize = 512;
+    static mut LOG_PATH_BUF: [u8; MAX_PATH] = [0; MAX_PATH];
+    static LOG_PATH_READY: AtomicBool = AtomicBool::new(false);
+
+    /// Records the resolved shell log path in a lock-free NUL-terminated buffer so the
+    /// async-signal-safe fatal signal handler can append a crash line without allocating.
+    pub(super) fn publish_path(path: &Path) {
+        let bytes = OsStr::as_bytes(path.as_os_str());
+        if bytes.is_empty() || bytes.len() >= MAX_PATH || bytes.contains(&0) {
+            return;
+        }
+        if !LOG_PATH_READY.load(Ordering::Acquire) {
+            unsafe {
+                let dst = std::ptr::addr_of_mut!(LOG_PATH_BUF) as *mut u8;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                *dst.add(bytes.len()) = 0;
+            }
+            LOG_PATH_READY.store(true, Ordering::Release);
+        }
+    }
+
+    fn signal_name(sig: libc::c_int) -> &'static [u8] {
+        match sig {
+            libc::SIGSEGV => b"SIGSEGV",
+            libc::SIGBUS => b"SIGBUS",
+            libc::SIGABRT => b"SIGABRT",
+            libc::SIGILL => b"SIGILL",
+            libc::SIGFPE => b"SIGFPE",
+            libc::SIGTERM => b"SIGTERM",
+            _ => b"SIGNAL",
+        }
+    }
+
+    fn push_bytes(buf: &mut [u8], len: &mut usize, src: &[u8]) {
+        let take = src.len().min(buf.len().saturating_sub(*len));
+        buf[*len..*len + take].copy_from_slice(&src[..take]);
+        *len += take;
+    }
+
+    fn push_u32(buf: &mut [u8], len: &mut usize, mut v: u32) {
+        let mut tmp = [0u8; 10];
+        let mut n = 0usize;
+        if v == 0 {
+            tmp[0] = b'0';
+            n = 1;
+        } else {
+            while v > 0 && n < tmp.len() {
+                tmp[n] = b'0' + (v % 10) as u8;
+                v /= 10;
+                n += 1;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            if *len < buf.len() {
+                buf[*len] = tmp[n];
+                *len += 1;
+            }
+        }
+    }
+
+    extern "C" fn handle_fatal_signal(sig: libc::c_int) {
+        if LOG_PATH_READY.load(Ordering::Acquire) {
+            unsafe {
+                let path = std::ptr::addr_of!(LOG_PATH_BUF) as *const libc::c_char;
+                let fd = libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o644 as libc::c_uint);
+                if fd >= 0 {
+                    let mut line = [0u8; 128];
+                    let mut n = 0usize;
+                    push_bytes(&mut line, &mut n, b"[shell] fatal signal ");
+                    push_bytes(&mut line, &mut n, signal_name(sig));
+                    push_bytes(&mut line, &mut n, b" (");
+                    push_u32(&mut line, &mut n, sig.max(0) as u32);
+                    push_bytes(&mut line, &mut n, b") pid=");
+                    push_u32(&mut line, &mut n, libc::getpid().max(0) as u32);
+                    push_bytes(&mut line, &mut n, b"\r\n");
+                    let _ = libc::write(fd, line.as_ptr().cast(), n);
+                    let _ = libc::close(fd);
+                }
+            }
+        }
+        // SA_RESETHAND restored SIG_DFL before entry, so re-raising delivers the exact OS
+        // signal and exit status without recursing.
+        unsafe { libc::raise(sig) };
+    }
+
+    pub(super) fn install_signal_handlers() {
+        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTERM] {
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = handle_fatal_signal as *const () as usize;
+                sa.sa_flags = libc::SA_RESETHAND | libc::SA_NODEFER;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// Installs a process-wide panic hook (and Unix async-signal-safe fatal signal handler) so
+/// unexpected crashes in headless/Gaming Mode handoff sessions leave a diagnostic line in
+/// `peerparty-shell-*.log` before terminating.
+pub fn install_crash_handlers() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let tname = thread.name().unwrap_or("<unnamed>");
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".into());
+            let msg = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string panic>");
+            shell_note(&format!("panic on thread {tname} at {loc}: {msg}"));
+            prev(info);
+        }));
+        #[cfg(unix)]
+        crash_log::install_signal_handlers();
+    });
+}
+
+/// Where the hooks' logs go, for `note`.
+pub fn set_log_dir(dir: &Path) {
+    *LOG_DIR.write() = Some(dir.to_path_buf());
+}
+
+/// Appends a timestamped diagnostic line to the launcher/shell log in `%TEMP%\peerparty\logs`
+/// (or `PEERPARTY_LOG_DIR`). Skipped during loopback unit tests unless `PEERPARTY_LOG_DIR`
+/// is explicitly set.
+pub fn shell_note(line: &str) {
+    use std::io::Write;
+    let path = SHELL_LOG.get_or_init(|| {
+        let explicit = env::var_os(penv::LOG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if explicit.is_none() && peerparty_core::loopback_only() {
+            return None;
+        }
+        let dir = explicit.unwrap_or_else(platform::logs_dir);
+        let _ = fs::create_dir_all(&dir);
+        let _ = prune_logs(&dir, MAX_KEPT_LOGS);
+        let [year, month, day, hour, minute, second] = platform::local_time();
+        let pid = std::process::id();
+        let p = dir.join(format!("peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"));
+        #[cfg(unix)]
+        crash_log::publish_path(&p);
+        Some(p)
+    });
+    let Some(path) = path.as_ref() else { return };
+    let [_, _, _, hour, minute, second] = platform::local_time();
+    let line = peerparty_core::redact::log_line(line);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = write!(f, "[shell {hour:02}:{minute:02}:{second:02}] {line}\r\n");
+    }
+}
+
+/// A line from the launcher (the session's view of a copy: its panes, its frames) into
+/// copy `pid`'s hook log, beside the hook's own: one place to read what happened. Left
+/// out when that log isn't there yet.
+pub fn note(pid: u32, line: &str) {
+    use std::io::Write;
+    let dir = LOG_DIR.read().clone();
+    let Some(path) = dir.and_then(|d| find_log(&d, pid)) else { return };
+    let [_, _, _, hour, minute, second] = platform::local_time();
+    let line = peerparty_core::redact::log_line(line);
+    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
+        let _ = write!(f, "[launcher {hour:02}:{minute:02}:{second:02}] {line}\r\n");
+    }
+}
+
+/// The newest log in `dir` written by process `pid` (the hook names its log after the
+/// exe and ends it with `-<pid>.log`).
+pub(super) fn find_log(dir: &Path, pid: u32) -> Option<PathBuf> {
+    let suffix = format!("-{pid}.log");
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+/// Notes the game in `recent.tsv` in PeerParty's folder (`platform::data_dir`: time,
+/// exe), the launcher window's Recent list. A test run (`PEERPARTY_LOOPBACK=1`) isn't
+/// noted.
+///
+/// Copies start at the same moment (two players on this PC, the tests), so the line is
+/// appended in one write and the file is only ever replaced whole (a new file renamed
+/// over it), never emptied and refilled: a launch that read it mid-rewrite used to write
+/// back only its own line, and the rest of the list was gone.
+pub fn remember(exe: &Path) {
+    if peerparty_core::loopback_only() {
+        return;
+    }
+    let dir = platform::data_dir();
+    let _ = fs::create_dir_all(&dir);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    note_recent(&dir.join("recent.tsv"), &format!("{now}\t{}", exe.display()), RECENT_KEEP);
+}
+
+/// How many launches recent.tsv keeps (trimmed back to that once it has twice as many).
+pub(super) const RECENT_KEEP: usize = 200;
+
+/// Appends `line` to `file` in one write, then, once the file has `2 * keep` lines, cuts
+/// it to its last `keep` through a new file renamed over it: a reader sees the old file
+/// or the new one, whole.
+pub(super) fn note_recent(file: &Path, line: &str, keep: usize) {
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        use std::io::Write;
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+    let Ok(text) = fs::read_to_string(file) else { return };
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    if lines.len() < keep * 2 {
+        return;
+    }
+    let tmp = file.with_extension(format!("tsv.{}.tmp", std::process::id()));
+    if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err() || fs::rename(&tmp, file).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
