@@ -705,7 +705,7 @@ impl App {
                 if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
                     if !self.sessions.sessions.is_empty() {
                         ui.push_id("top-bar-close-all", |ui| {
-                            if let Some(confirm) = &mut self.sessions.confirm_close {
+                            if self.sessions.confirm_close.is_some() {
                                 let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
                                 self.nav.shell_bar_ids.insert(r.id);
                                 self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
@@ -715,7 +715,7 @@ impl App {
                                 let clicked_close = r.clicked();
                                 let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
                                 self.nav.shell_bar_ids.insert(cancel.id);
-                                if std::mem::take(&mut confirm.focus) {
+                                if self.sessions.confirm_close.as_mut().is_some_and(|c| std::mem::take(&mut c.focus)) {
                                     cancel.request_focus();
                                 }
                                 if clicked_close {
