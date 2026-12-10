@@ -162,7 +162,9 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             return 0;
         }
         WM_SETCURSOR if (l & 0xffff) as u32 == HTCLIENT => {
-            unsafe { SetCursor(desired_cursor_at(h, wd)) };
+            let cur = desired_cursor_at(h, wd);
+            unsafe { SetCursor(cur) };
+            super::cursor::drain_deferred_cursors_except(cur as usize);
             return 1;
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
@@ -183,7 +185,9 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
                     && d.idle_hide_pointer.swap(false, Ordering::Relaxed)
                 {
                     POINTER_CHANGED.store(2, Ordering::Relaxed);
-                    unsafe { SetCursor(desired_cursor_at(h, wd)) };
+                    let cur = desired_cursor_at(h, wd);
+                    unsafe { SetCursor(cur) };
+                    super::cursor::drain_deferred_cursors_except(cur as usize);
                 }
             }
             let monitor = wd.map_or(0, |d| d.monitor);

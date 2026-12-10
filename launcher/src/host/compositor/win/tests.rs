@@ -98,3 +98,58 @@ fn compositor_registry_tracks_hwnd_monitor_pairs() {
     assert_eq!(compositor_monitor(h0), None);
 }
 
+fn cursor_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[test]
+fn deferred_cursor_queue_retains_active_and_drains_replaced() {
+    let _guard = cursor_test_lock();
+    let mut dropped = Vec::new();
+    // 0 handles are ignored; active handle 0x1001 is retained while 0x1002 is destroyed.
+    cursor::defer_and_drain_test_access(0, 0, |h| dropped.push(h));
+    assert!(dropped.is_empty());
+
+    cursor::defer_drop_game_cursor(0x1001);
+    cursor::defer_and_drain_test_access(0x1002, 0x1001, |h| dropped.push(h));
+    assert_eq!(dropped, vec![0x1002]);
+
+    // Once the active cursor changes to 0x1003 (or 0), 0x1001 is drained cleanly.
+    dropped.clear();
+    cursor::defer_and_drain_test_access(0, 0x1003, |h| dropped.push(h));
+    assert_eq!(dropped, vec![0x1001]);
+
+    dropped.clear();
+    cursor::defer_and_drain_test_access(0, 0, |h| dropped.push(h));
+    assert!(dropped.is_empty());
+}
+
+#[test]
+fn borrowed_window_defers_cursor_drop_on_reset_and_restores_direct_drop_after_unregister() {
+    let _guard = cursor_test_lock();
+    let fake_hwnd = 0xDEAD_BEEFusize as HWND;
+    cursor::register_borrowed_window(fake_hwnd);
+    assert!(cursor::has_borrowed_window());
+
+    cursor::set_test_game_cursor(0x2001, 0x9001, 1);
+    let mut destroyed = Vec::new();
+    let mut posted = 0usize;
+    cursor::reset_session_pointer_statics_with(|h| destroyed.push(h), || posted += 1);
+    assert!(destroyed.is_empty(), "borrowed window active: must defer cursor drop to UI thread");
+    assert_eq!(posted, 1, "must notify borrowed HWND to drain deferred cursor");
+
+    let mut drained = Vec::new();
+    cursor::defer_and_drain_test_access(0, 0, |h| drained.push(h));
+    assert_eq!(drained, vec![0x2001]);
+
+    cursor::unregister_borrowed_window(fake_hwnd);
+    assert!(!cursor::has_borrowed_window());
+
+    cursor::set_test_game_cursor(0x2002, 0x9002, 2);
+    destroyed.clear();
+    cursor::reset_session_pointer_statics_with(|h| destroyed.push(h), || posted += 1);
+    assert_eq!(destroyed, vec![0x2002], "no borrowed window: drops directly");
+    assert_eq!(posted, 1);
+}
+

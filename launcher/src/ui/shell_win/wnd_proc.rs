@@ -34,19 +34,34 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             if st.mode.load(Ordering::Acquire) == MODE_SESSION {
                 let wd_ptr = st.session_wdata.load(Ordering::Acquire);
                 let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
-                let overlay_owns = wp != 0;
+                let overlay_owns = wp != 0 || wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed));
                 let mut pt = POINT { x: 0, y: 0 };
                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 unsafe {
-                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 && GetClientRect(hwnd, &mut rc) != 0 {
-                        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
-                        if inside || overlay_owns {
-                            SetCursor(crate::host::compositor::win::desired_cursor_at(hwnd, wd));
-                        }
+                    let inside = GetCursorPos(&mut pt) != 0
+                        && ScreenToClient(hwnd, &mut pt) != 0
+                        && GetClientRect(hwnd, &mut rc) != 0
+                        && pt.x >= rc.left
+                        && pt.y >= rc.top
+                        && pt.x < rc.right
+                        && pt.y < rc.bottom;
+                    if inside || overlay_owns {
+                        let cur = crate::host::compositor::win::desired_cursor_at(hwnd, wd);
+                        SetCursor(cur);
+                        crate::host::compositor::win::drain_deferred_cursors_except(cur as usize);
+                    } else {
+                        crate::host::compositor::win::drain_deferred_cursors_except(GetCursor() as usize);
                     }
                 }
+            } else {
+                crate::host::compositor::win::drain_deferred_cursors();
             }
             return 0;
+        }
+        WM_DESTROY => {
+            unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+            crate::host::compositor::win::drain_deferred_cursors();
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
         }
         WM_APP_REPAINT => {
             st.repaint.store(true, Ordering::Release);

@@ -1,6 +1,8 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
+
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, PaneProjection};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -31,9 +33,35 @@ pub(super) static STILL_MOVES: AtomicU64 = AtomicU64::new(0);
 pub(super) static POINTER_CHANGED: AtomicU8 = AtomicU8::new(0);
 /// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
 /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
-pub(super) static GAME_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static GAME_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
 static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
+/// Active `borrowed` `HostWindow` count and the persistent `shell_win` HWND owning the UI thread.
+/// While `BORROWED_WINDOWS > 0`, any session-thread cursor replacement (including on secondary
+/// non-borrowed monitors) must defer `DestroyIcon` to the UI thread so it never UAFs the cursor.
+static BORROWED_WINDOWS: AtomicUsize = AtomicUsize::new(0);
+static BORROWED_HWND: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn register_borrowed_window(hwnd: HWND) {
+    BORROWED_WINDOWS.fetch_add(1, Ordering::AcqRel);
+    BORROWED_HWND.store(hwnd as usize, Ordering::Release);
+}
+
+pub(super) fn unregister_borrowed_window(hwnd: HWND) {
+    let _ = BORROWED_HWND.compare_exchange(hwnd as usize, 0, Ordering::AcqRel, Ordering::Acquire);
+    BORROWED_WINDOWS.fetch_sub(1, Ordering::AcqRel);
+}
+
+pub(super) fn has_borrowed_window() -> bool {
+    BORROWED_WINDOWS.load(Ordering::Acquire) > 0
+}
+
+pub(super) fn post_borrowed_cursor_update() {
+    let bh = BORROWED_HWND.load(Ordering::Acquire);
+    if bh != 0 {
+        unsafe { PostMessageW(bh as HWND, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0) };
+    }
+}
 
 fn shell_cursor_code(icon: Option<eframe::egui::CursorIcon>) -> u8 {
     use eframe::egui::CursorIcon;
@@ -68,7 +96,7 @@ fn shell_cursor_handle(code: u8) -> HCURSOR {
 
 /// The pointer over the focused pane when visible: the game's cursor, else the arrow.
 fn shown_cursor() -> HCURSOR {
-    match GAME_CURSOR.load(Ordering::Relaxed) {
+    match GAME_CURSOR.load(Ordering::Acquire) {
         0 => unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
         c => c as HCURSOR,
     }
@@ -202,13 +230,71 @@ pub(super) fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&p
             eprintln!("peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {err}): the pointer stays the arrow");
         }
     }
-    Some(GAME_CURSOR.swap(copy, Ordering::Relaxed))
+    Some(GAME_CURSOR.swap(copy, Ordering::AcqRel))
 }
 
 pub(super) fn drop_game_cursor(old: usize) {
     if old != 0 {
         unsafe { DestroyIcon(old as HICON) };
     }
+}
+
+fn deferred_cursors() -> &'static Mutex<Vec<usize>> {
+    static Q: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub(super) fn defer_drop_game_cursor(old: usize) {
+    if old != 0 {
+        deferred_cursors().lock().push(old);
+    }
+}
+
+fn drain_deferred_cursors_with(active: usize, mut destroy: impl FnMut(usize)) {
+    let to_drop: Vec<usize> = {
+        let mut q = deferred_cursors().lock();
+        if q.is_empty() {
+            return;
+        }
+        if active == 0 {
+            std::mem::take(&mut *q)
+        } else {
+            let mut drop_list = Vec::with_capacity(q.len());
+            q.retain(|&h| {
+                if h == active {
+                    true
+                } else {
+                    drop_list.push(h);
+                    false
+                }
+            });
+            drop_list
+        }
+    };
+    for h in to_drop {
+        destroy(h);
+    }
+}
+
+pub(crate) fn drain_deferred_cursors_except(active: usize) {
+    drain_deferred_cursors_with(active, drop_game_cursor);
+}
+
+pub(crate) fn drain_deferred_cursors() {
+    drain_deferred_cursors_except(0);
+}
+
+#[cfg(test)]
+pub(super) fn defer_and_drain_test_access(old: usize, active: usize, destroy: impl FnMut(usize)) {
+    defer_drop_game_cursor(old);
+    drain_deferred_cursors_with(active, destroy);
+}
+
+#[cfg(test)]
+pub(super) fn set_test_game_cursor(handle: usize, from: u64, shape_gen: u32) {
+    GAME_CURSOR.store(handle, Ordering::Release);
+    GAME_CURSOR_FROM.store(from, Ordering::Release);
+    GAME_CURSOR_GEN.store(shape_gen, Ordering::Release);
 }
 
 /// Whether a mouse move to client `(x, y)` moved it.
@@ -227,17 +313,35 @@ fn mouse_idle() -> bool {
 }
 
 
-pub(super) fn reset_session_pointer_statics() {
+pub(super) fn reset_session_pointer_statics_with(
+    mut destroy: impl FnMut(usize),
+    mut post_update: impl FnMut(),
+) {
     HIDE_POINTER.store(false, Ordering::Relaxed);
     CONFINED_POINTER.store(false, Ordering::Relaxed);
     FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+    let borrowed = has_borrowed_window();
     if let Some(old) = take_game_cursor(0, 0, None) {
-        drop_game_cursor(old);
+        if borrowed {
+            defer_drop_game_cursor(old);
+            if old != 0 {
+                post_update();
+            }
+        } else {
+            destroy(old);
+        }
+    }
+    if !borrowed {
+        drain_deferred_cursors_with(0, destroy);
     }
     LAST_MOUSE_MS.store(0, Ordering::Relaxed);
     STILL_MOVES.store(0, Ordering::Relaxed);
     POINTER_CHANGED.store(0, Ordering::Relaxed);
     input_queue().lock().clear();
+}
+
+pub(super) fn reset_session_pointer_statics() {
+    reset_session_pointer_statics_with(drop_game_cursor, post_borrowed_cursor_update);
 }
 
 
@@ -372,11 +476,29 @@ impl HostWindow {
             POINTER_CHANGED.store(if want_idle { 1 } else { 2 }, Ordering::Relaxed);
         }
         let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
-        if visual_changed {
-            self.refresh_cursor();
-        }
-        if let Some(old) = replaced {
-            drop_game_cursor(old);
+        if self.borrowed {
+            let mut flush_hidden = false;
+            if let Some(old) = replaced {
+                defer_drop_game_cursor(old);
+                flush_hidden = !visual_changed && old != 0 && deferred_cursors().lock().len() >= 16;
+            }
+            if visual_changed || flush_hidden {
+                self.refresh_cursor();
+            }
+        } else {
+            if visual_changed {
+                self.refresh_cursor();
+            }
+            if let Some(old) = replaced {
+                if has_borrowed_window() {
+                    defer_drop_game_cursor(old);
+                    if old != 0 {
+                        post_borrowed_cursor_update();
+                    }
+                } else {
+                    drop_game_cursor(old);
+                }
+            }
         }
         confine_changed
     }

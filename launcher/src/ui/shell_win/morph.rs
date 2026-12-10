@@ -441,6 +441,7 @@ pub(super) unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fulls
         }
         SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
     }
+    crate::host::compositor::win::drain_deferred_cursors();
 
     if !keep_fullscreen && !defer_geometry && !st.couch.load(Ordering::Relaxed) {
         set_dwm_transitions_disabled(hwnd, true);
