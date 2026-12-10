@@ -112,14 +112,115 @@ pub(super) enum Mode {
     Public,
 }
 
+/// Cryptographic handshake progression for an internet [`Session`].
+pub(super) enum Handshake {
+    /// Waiting for the peer's ephemeral key (no session keys derived yet).
+    Init,
+    /// Peer ephemeral key received and session keys derived, awaiting authenticated `T_CONFIRM`.
+    Derived { peer: [u8; 48], keys: Keys },
+    /// Handshake authenticated and confirmed.
+    Confirmed { peer: [u8; 48], keys: Keys },
+}
+
+impl Handshake {
+    pub(super) fn is_confirmed(&self) -> bool {
+        matches!(self, Handshake::Confirmed { .. })
+    }
+
+    pub(super) fn peer(&self) -> Option<&[u8; 48]> {
+        match self {
+            Handshake::Init => None,
+            Handshake::Derived { peer, .. } | Handshake::Confirmed { peer, .. } => Some(peer),
+        }
+    }
+
+    pub(super) fn keys(&self) -> Option<&Keys> {
+        match self {
+            Handshake::Init => None,
+            Handshake::Derived { keys, .. } | Handshake::Confirmed { keys, .. } => Some(keys),
+        }
+    }
+
+    pub(super) fn peer_and_keys(&self) -> Option<(&[u8; 48], &Keys)> {
+        match self {
+            Handshake::Init => None,
+            Handshake::Derived { peer, keys } | Handshake::Confirmed { peer, keys } => Some((peer, keys)),
+        }
+    }
+
+    pub(super) fn confirm(&mut self, derived: Option<([u8; 48], Keys)>) {
+        if let Some((peer, keys)) = derived {
+            *self = Handshake::Confirmed { peer, keys };
+            return;
+        }
+        match std::mem::replace(self, Handshake::Init) {
+            Handshake::Derived { peer, keys } | Handshake::Confirmed { peer, keys } => {
+                *self = Handshake::Confirmed { peer, keys };
+            }
+            Handshake::Init => {}
+        }
+    }
+}
+
+/// Local mesh TCP/UDP bridge lifecycle for an internet [`Session`].
+pub(super) enum BridgeState {
+    /// No bridge attached; eligible to start connecting at `retry_at`.
+    Idle { retry_at: Instant },
+    /// Background worker is dialing the local mesh port and attaching.
+    Connecting,
+    /// Bridge is attached and forwarding bytes.
+    Attached(Bridge),
+    /// Our mesh hit EOF; draining in-flight stream bytes since `since` before closing.
+    Finishing { bridge: Bridge, since: Instant },
+}
+
+impl BridgeState {
+    pub(super) fn bridge(&self) -> Option<&Bridge> {
+        match self {
+            BridgeState::Attached(b) | BridgeState::Finishing { bridge: b, .. } => Some(b),
+            BridgeState::Idle { .. } | BridgeState::Connecting => None,
+        }
+    }
+
+    pub(super) fn is_attached(&self) -> bool {
+        self.bridge().is_some()
+    }
+
+    pub(super) fn take_bridge(&mut self) -> Option<Bridge> {
+        let prev = std::mem::replace(self, BridgeState::Idle { retry_at: Instant::now() });
+        prev.into_bridge()
+    }
+
+    pub(super) fn into_bridge(self) -> Option<Bridge> {
+        match self {
+            BridgeState::Attached(b) | BridgeState::Finishing { bridge: b, .. } => Some(b),
+            BridgeState::Idle { .. } | BridgeState::Connecting => None,
+        }
+    }
+
+    /// Transitions `Attached` -> `Finishing { since: now }` on mesh EOF, returning the
+    /// timestamp when draining began (or `None` if no bridge is attached).
+    pub(super) fn mark_finishing(&mut self, now: Instant) -> Option<Instant> {
+        match self {
+            BridgeState::Finishing { since, .. } => Some(*since),
+            BridgeState::Attached(_) => {
+                let BridgeState::Attached(bridge) = std::mem::replace(self, BridgeState::Connecting) else {
+                    unreachable!()
+                };
+                *self = BridgeState::Finishing { bridge, since: now };
+                Some(now)
+            }
+            BridgeState::Idle { .. } | BridgeState::Connecting => None,
+        }
+    }
+}
+
 pub(super) struct Session {
     pub(super) mode: Mode,
     pub(super) addr: SocketAddr,
     pub(super) epoch: u64,
     pub(super) eph: Ephemeral,
-    pub(super) peer: Option<[u8; 48]>,
-    pub(super) keys: Option<Keys>,
-    pub(super) confirmed: bool,
+    pub(super) handshake: Handshake,
     pub(super) info: Option<PeerInfo>,
     pub(super) counter: u64,
     pub(super) replay: Replay,
@@ -131,11 +232,7 @@ pub(super) struct Session {
     pub(super) last_confirm: Option<Instant>,
     pub(super) filter: HelloRewriter,
     pub(super) early: Vec<u8>,
-    pub(super) bridge: Option<Bridge>,
-    pub(super) bridging: bool,
-    pub(super) next_bridge: Instant,
-    /// When our mesh finished writing to the bridge (see FINISH_FOR).
-    pub(super) finishing: Option<Instant>,
+    pub(super) bridge: BridgeState,
     pub(super) rtt: Option<Duration>,
     /// The peer started it (it sent the first INIT we saw).
     pub(super) inbound: bool,
@@ -266,9 +363,7 @@ impl Session {
             addr,
             epoch,
             eph: Ephemeral::new(),
-            peer: None,
-            keys: None,
-            confirmed: false,
+            handshake: Handshake::Init,
             info: None,
             counter: 0,
             replay: Replay::default(),
@@ -280,10 +375,7 @@ impl Session {
             last_confirm: None,
             filter: HelloRewriter::default(),
             early: Vec::new(),
-            bridge: None,
-            bridging: false,
-            next_bridge: now,
-            finishing: None,
+            bridge: BridgeState::Idle { retry_at: now },
             rtt: None,
             inbound,
             cookie: None,
@@ -322,7 +414,7 @@ impl Session {
     }
 
     pub(super) fn send_confirm(&mut self, cx: &Ctx, now: Instant) {
-        let (Some(peer), Some(keys)) = (&self.peer, &self.keys) else { return };
+        let Some((peer, keys)) = self.handshake.peer_and_keys() else { return };
         let mut p = head(T_CONFIRM).to_vec();
         p.extend_from_slice(&cx.room_id);
         p.extend_from_slice(&self.eph.blob);
@@ -340,8 +432,7 @@ impl Session {
     pub(super) fn set_peer(&mut self, cx: &Ctx, blob: [u8; 48]) -> bool {
         match Keys::derive(cx.psk, &self.eph, &blob) {
             Some(k) => {
-                self.peer = Some(blob);
-                self.keys = Some(k);
+                self.handshake = Handshake::Derived { peer: blob, keys: k };
                 true
             }
             None => false,
@@ -353,7 +444,7 @@ impl Session {
     }
 
     pub(super) fn send_plain_to(&mut self, cx: &Ctx, to: SocketAddr, plain: &[u8], now: Instant) {
-        let Some(keys) = &self.keys else { return };
+        let Some(keys) = self.handshake.keys() else { return };
         let c = self.counter;
         self.counter += 1;
         let relay_tok = if to == self.addr { self.relay_token } else { None };
@@ -392,7 +483,7 @@ impl Session {
         let mut plain_len = 0usize;
 
         let seal_and_send = |this: &mut Self, buf: &mut [u8], len: usize| {
-            let Some(keys) = &this.keys else { return };
+            let Some(keys) = this.handshake.keys() else { return };
             let c = this.counter;
             this.counter += 1;
             buf[..HEAD].copy_from_slice(&head(T_DATA));
@@ -452,7 +543,7 @@ impl Session {
     }
 
     pub(super) fn send_dgram(&mut self, cx: &Ctx, data: &[u8], now: Instant) {
-        let Some(keys) = &self.keys else { return };
+        let Some(keys) = self.handshake.keys() else { return };
         let c = self.counter;
         self.counter += 1;
         let payload_len = data.len().min(u16::MAX as usize);
@@ -494,7 +585,7 @@ impl Session {
         if data.is_empty() {
             return Ok(());
         }
-        let (Some(b), Some(info)) = (&self.bridge, &self.info) else {
+        let (Some(b), Some(info)) = (self.bridge.bridge(), &self.info) else {
             let max = if self.mode == Mode::Public { PUBLIC_MAX_EARLY } else { MAX_EARLY };
             if self.early.len() + data.len() > max {
                 return Err("too much data before the tunnel's mesh connection was up".into());
@@ -524,8 +615,8 @@ impl Session {
             key: self.fp.clone(),
             id: self.info.as_ref().map(|i| i.id),
             name: self.info.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
-            connected: self.confirmed,
-            bridged: self.bridge.is_some(),
+            connected: self.handshake.is_confirmed(),
+            bridged: self.bridge.is_attached(),
             rtt: self.rtt.or(self.stream.rtt()),
             resent: self.stream.resent,
             ipv6: self.path.is_ipv6(),
@@ -590,7 +681,7 @@ pub(super) fn on_packet_relayed(
                     }
                     return acts;
                 }
-                let fresh = ss.get(&from).is_none_or(|s| s.peer != Some(blob));
+                let fresh = ss.get(&from).is_none_or(|s| s.handshake.peer() != Some(&blob));
                 if fresh {
                     if !ss.contains_key(&from) {
                         // Half-open counts only handshakes it started: our own punches to
@@ -598,8 +689,8 @@ pub(super) fn on_packet_relayed(
                         // lock its live port out.
                         let same = || ss.values().filter(|s| s.addr.ip() == from.ip());
                         if same().count() >= PUBLIC_PER_IP
-                            || same().filter(|s| s.inbound && !s.confirmed).count() >= PUBLIC_HALF_OPEN_PER_IP
-                            || ss.values().filter(|s| s.inbound && !s.confirmed).count() >= PUBLIC_HALF_OPEN_TOTAL
+                            || same().filter(|s| s.inbound && !s.handshake.is_confirmed()).count() >= PUBLIC_HALF_OPEN_PER_IP
+                            || ss.values().filter(|s| s.inbound && !s.handshake.is_confirmed()).count() >= PUBLIC_HALF_OPEN_TOTAL
                         {
                             return acts;
                         }
@@ -615,7 +706,7 @@ pub(super) fn on_packet_relayed(
                     // never answered (often a stale DHT find): drop the oldest of those.
                     let stale = ss
                         .values()
-                        .filter(|s| !s.inbound && !s.confirmed && s.peer.is_none())
+                        .filter(|s| !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none())
                         .min_by_key(|s| s.created)
                         .map(|s| s.addr);
                     match stale {
@@ -645,8 +736,8 @@ pub(super) fn on_packet_relayed(
             if s.relay_token.is_none() && relay_token.is_some() {
                 s.relay_token = relay_token;
             }
-            if s.peer != Some(blob) {
-                if s.confirmed {
+            if s.handshake.peer() != Some(&blob) {
+                if s.handshake.is_confirmed() {
                     // A first packet proves nothing about who sent it (in public
                     // sessions anyone can make one, and a source address can be made
                     // up), so it doesn't end a session that is alive: only one that has
@@ -658,7 +749,7 @@ pub(super) fn on_packet_relayed(
                     // The peer started over (it lost our session): so do we.
                     let old = ss.remove(&from).unwrap();
                     acts.push(Act::Log(format!("{} reconnected", tag())));
-                    acts.push(Act::Gone(old.bridge, false));
+                    acts.push(Act::Gone(old.bridge.into_bridge(), false));
                     let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
                     sess.relay_token = relay_token;
                     ss.insert(from, sess);
@@ -672,7 +763,7 @@ pub(super) fn on_packet_relayed(
             if s.last_confirm.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
                 s.send_confirm(&cx, now);
             }
-            if !s.confirmed && s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
+            if !s.handshake.is_confirmed() && s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
                 s.send_init(&cx, now);
             }
         }
@@ -684,12 +775,15 @@ pub(super) fn on_packet_relayed(
             let target = &d[HEAD + 8..HEAD + 56];
             let s = if let Some(s) = ss.get_mut(&from) {
                 s
-            } else if let Some(s) = ss.values_mut().find(|s| !s.confirmed && !s.inbound && s.eph.blob[..] == *target && s.punch_alts.contains(&from)) {
+            } else if let Some(s) = ss
+                .values_mut()
+                .find(|s| !s.handshake.is_confirmed() && !s.inbound && s.eph.blob[..] == *target && s.punch_alts.contains(&from))
+            {
                 s
             } else {
                 return acts;
             };
-            if s.confirmed || target != &s.eph.blob[..] {
+            if s.handshake.is_confirmed() || target != &s.eph.blob[..] {
                 return acts;
             }
             s.cookie = Some(d[HEAD + 56..COOKIE_LEN].try_into().unwrap());
@@ -707,7 +801,7 @@ pub(super) fn on_packet_relayed(
                 from
             } else if let Some(old_addr) = ss
                 .iter()
-                .find(|(_, s)| !s.confirmed && !s.inbound && s.eph.blob == target && s.punch_alts.contains(&from))
+                .find(|(_, s)| !s.handshake.is_confirmed() && !s.inbound && s.eph.blob == target && s.punch_alts.contains(&from))
                 .map(|(a, _)| *a)
             {
                 old_addr
@@ -715,13 +809,13 @@ pub(super) fn on_packet_relayed(
                 return acts;
             };
             let Some(s) = ss.get(&key_addr) else { return acts };
-            if d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..] || s.confirmed {
+            if d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..] || s.handshake.is_confirmed() {
                 return acts;
             }
-            // Verify the AEAD tag before committing `s.peer` / `s.keys` so a forged
+            // Verify the AEAD tag before committing `s.handshake` so a forged
             // CONFIRM cannot poison a half-open session or block stale-punch eviction.
-            let (plain, derived) = if s.peer == Some(sender) {
-                let Some(plain) = s.keys.as_ref().and_then(|k| k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..])) else {
+            let (plain, derived) = if s.handshake.peer() == Some(&sender) {
+                let Some(plain) = s.handshake.keys().and_then(|k| k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..])) else {
                     return acts;
                 };
                 (plain, None)
@@ -806,14 +900,14 @@ pub(super) fn on_packet_relayed(
                 }
                 // Written to the file once the sessions' lock is let go.
                 acts.push(Act::RememberPin(info.id, *k));
-                if ss.values().filter(|o| o.confirmed && o.fp.as_deref() == Some(fp.as_str())).count() >= PUBLIC_PER_KEY {
+                if ss.values().filter(|o| o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp.as_str())).count() >= PUBLIC_PER_KEY {
                     ss.remove(&from);
                     acts.push(Act::Log(format!("{} is {fp} again: {PUBLIC_PER_KEY} sessions with that key already, refused", tag())));
                     acts.push(Act::Ended(from, false));
                     return acts;
                 }
             }
-            if let Some(other) = ss.values().find(|o| o.addr != from && o.confirmed && o.info.as_ref().is_some_and(|i| i.id == info.id)) {
+            if let Some(other) = ss.values().find(|o| o.addr != from && o.handshake.is_confirmed() && o.info.as_ref().is_some_and(|i| i.id == info.id)) {
                 let at = redact::addr(other.addr);
                 let old = other.addr;
                 let quiet = now.duration_since(other.last_rx);
@@ -834,7 +928,7 @@ pub(super) fn on_packet_relayed(
                     info.name,
                     quiet.as_secs()
                 )));
-                acts.push(Act::Gone(gone.bridge, false));
+                acts.push(Act::Gone(gone.bridge.into_bridge(), false));
                 acts.push(Act::Ended(old, true));
             }
             if key_addr != from {
@@ -845,11 +939,7 @@ pub(super) fn on_packet_relayed(
                 ss.insert(from, migrated);
             }
             let s = ss.get_mut(&from).unwrap();
-            if let Some(k) = derived {
-                s.peer = Some(sender);
-                s.keys = Some(k);
-            }
-            s.confirmed = true;
+            s.handshake.confirm(derived.map(|k| (sender, k)));
             s.last_rx = now;
             // Only now, with the handshake finished: an init alone proves nothing (a
             // public one can come from anyone, from any source address).
@@ -873,19 +963,19 @@ pub(super) fn on_packet_relayed(
             }
             // From the session's own address, or from an IPv6 address its peer sent us.
             let (key, plain) = if let Some(s) = ss.get(&from) {
-                if !s.confirmed || !s.replay.fresh(c) {
+                if !s.handshake.is_confirmed() || !s.replay.fresh(c) {
                     return acts;
                 }
-                let Some(plain) = s.keys.as_ref().and_then(|k| k.open(c, &d[..HEAD + 8], &d[HEAD + 8..])) else {
+                let Some(plain) = s.handshake.keys().and_then(|k| k.open(c, &d[..HEAD + 8], &d[HEAD + 8..])) else {
                     return acts;
                 };
                 (from, plain)
             } else if from.is_ipv6() {
                 let Some((k, plain)) = ss.iter().find_map(|(k, s)| {
-                    if !s.confirmed || !s.alt.contains(&from) || !s.replay.fresh(c) {
+                    if !s.handshake.is_confirmed() || !s.alt.contains(&from) || !s.replay.fresh(c) {
                         return None;
                     }
-                    let plain = s.keys.as_ref().and_then(|keys| keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]))?;
+                    let plain = s.handshake.keys().and_then(|keys| keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]))?;
                     Some((*k, plain))
                 }) else {
                     return acts;
@@ -919,7 +1009,7 @@ pub(super) fn on_packet_relayed(
                 if !e.is_empty() && !leaving {
                     acts.push(Act::Log(format!("{}: {e}", redact::addr(key))));
                 }
-                acts.push(Act::Gone(old.bridge, leaving));
+                acts.push(Act::Gone(old.bridge.into_bridge(), leaving));
                 acts.push(Act::Ended(key, true));
             }
         }
@@ -966,7 +1056,7 @@ pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant) -> R
                 if s.info.as_ref().is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id)) {
                     continue;
                 }
-                if let Some(b) = &s.bridge {
+                if let Some(b) = s.bridge.bridge() {
                     let port = b.mesh_udp.load(Ordering::Relaxed);
                     if port != 0 {
                         let _ = b.relay.send_to(data, (Ipv4Addr::LOCALHOST, port));
@@ -1021,9 +1111,9 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
     let cx = sh.cx();
     let mut acts = Vec::new();
     let mut remove = Vec::new();
-    let own6 = if ss.values().any(|s| s.confirmed) { sh.own_v6(now) } else { Vec::new() };
+    let own6 = if ss.values().any(|s| s.handshake.is_confirmed()) { sh.own_v6(now) } else { Vec::new() };
     for s in ss.values_mut() {
-        if !s.confirmed {
+        if !s.handshake.is_confirmed() {
             let half_open = sh.mode() == Mode::Public && s.inbound && now.duration_since(s.created) >= PUBLIC_HALF_OPEN;
             if half_open || now.duration_since(s.created) >= s.punch_for {
                 // One-way failures show in the log: they reached us, we never got
@@ -1035,7 +1125,7 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
                         redact::addr(s.addr),
                         now.duration_since(s.created).as_secs()
                     )
-                } else if s.peer.is_some() {
+                } else if s.handshake.peer().is_some() {
                     format!(
                         "{} answered our punch, but the handshake never finished in {}s",
                         redact::addr(s.addr),
@@ -1052,7 +1142,7 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
                 let every = if now.duration_since(s.created) < INIT_FAST_FOR { INIT_EVERY } else { INIT_SLOW };
                 if !s.punch_fanned
                     && !s.inbound
-                    && s.peer.is_none()
+                    && s.handshake.peer().is_none()
                     && s.relay_token.is_none()
                     && s.addr.is_ipv4()
                     && now.duration_since(s.created) >= PREDICT_AFTER
@@ -1073,15 +1163,15 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
             remove.push((s.addr, true, format!("{} went quiet for {}s: dropped", redact::addr(s.addr), DEAD_AFTER.as_secs())));
             continue;
         }
-        if s.bridge.as_ref().is_some_and(|b| b.closed.load(Ordering::Relaxed)) {
+        if s.bridge.bridge().is_some_and(|b| b.closed.load(Ordering::Relaxed)) {
             s.send_close(&cx, now, false);
             remove.push((s.addr, true, format!("{}: the mesh connection closed", redact::addr(s.addr))));
             continue;
         }
-        if s.bridge.as_ref().is_some_and(|b| b.eof.load(Ordering::Relaxed)) {
+        if s.bridge.bridge().is_some_and(|b| b.eof.load(Ordering::Relaxed)) {
             // Our mesh is done with this connection: close once the peer has had all of
             // it (a goodbye straight away could drop the tail still in flight).
-            let since = *s.finishing.get_or_insert(now);
+            let since = s.bridge.mark_finishing(now).unwrap();
             if s.stream.idle() || now.duration_since(since) >= FINISH_FOR {
                 s.send_close(&cx, now, false);
                 remove.push((s.addr, true, format!("{}: the mesh connection finished", redact::addr(s.addr))));
@@ -1116,14 +1206,13 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
             }
         }
         if let Some(info) = &s.info
-            && s.bridge.is_none()
-            && !s.bridging
-            && now >= s.next_bridge
+            && let BridgeState::Idle { retry_at } = &mut s.bridge
+            && now >= *retry_at
         {
             if sh.host.knows(info.id) {
-                s.next_bridge = now + Duration::from_secs(5);
+                *retry_at = now + Duration::from_secs(5);
             } else {
-                s.bridging = true;
+                s.bridge = BridgeState::Connecting;
                 acts.push(Act::Bridge(s.addr, s.epoch, info.id));
             }
         }
@@ -1133,7 +1222,7 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
         if !why.is_empty() {
             acts.push(Act::Log(why));
         }
-        acts.push(Act::Gone(s.bridge, false));
+        acts.push(Act::Gone(s.bridge.into_bridge(), false));
         acts.push(Act::Ended(addr, was_up));
     }
     acts
@@ -1245,9 +1334,9 @@ mod tests {
 
         let acts = on_packet(&sh, &mut ss, from, &forged, now);
         assert!(acts.is_empty());
-        assert!(ss[&from].peer.is_none(), "forged CONFIRM must not set s.peer");
-        assert!(ss[&from].keys.is_none(), "forged CONFIRM must not set s.keys");
-        assert!(!ss[&from].confirmed);
+        assert!(ss[&from].handshake.peer().is_none(), "forged CONFIRM must not set handshake peer");
+        assert!(ss[&from].handshake.keys().is_none(), "forged CONFIRM must not set handshake keys");
+        assert!(!ss[&from].handshake.is_confirmed());
 
         // Even when a session already has a peer blob, a forged CONFIRM with another
         // sender blob must not overwrite it.
@@ -1255,7 +1344,7 @@ mod tests {
         assert!(ss.get_mut(&from).unwrap().set_peer(&sh.cx(), real.blob));
         let acts = on_packet(&sh, &mut ss, from, &forged, now);
         assert!(acts.is_empty());
-        assert_eq!(ss[&from].peer, Some(real.blob), "forged CONFIRM must not overwrite s.peer");
-        assert!(!ss[&from].confirmed);
+        assert_eq!(ss[&from].handshake.peer(), Some(&real.blob), "forged CONFIRM must not overwrite handshake peer");
+        assert!(!ss[&from].handshake.is_confirmed());
     }
 }

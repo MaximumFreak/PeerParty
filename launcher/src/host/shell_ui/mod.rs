@@ -101,27 +101,81 @@ pub use types::{PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, Sh
 
 use inputs::{owner_of_device, step_target_pane};
 
+/// Zoom and launch-auto-zoom lifecycle of the Unified Shell.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum ShellPhase {
+    #[default]
+    Closed,
+    /// Zooming out or open; `gliding` tracks smooth tab-to-tab stage rect interpolation.
+    Open {
+        gliding: bool,
+        launch_started: Option<Instant>,
+    },
+    /// Opened right after a launch: stays framed on `Players` watching copies come alive,
+    /// then automatically zooms in once ready (unless the user switches tabs).
+    AutoZoom {
+        gliding: bool,
+        launch_started: Instant,
+        ready_since: Option<Instant>,
+    },
+    /// Zooming back into fullscreen from the captured `from` stage rect.
+    Closing {
+        from: Option<Rect>,
+    },
+}
+
+impl ShellPhase {
+    pub(super) fn is_opening(self) -> bool {
+        matches!(self, Self::Open { .. } | Self::AutoZoom { .. })
+    }
+
+    pub(super) fn is_auto_zoom(self) -> bool {
+        matches!(self, Self::AutoZoom { .. })
+    }
+
+    pub(super) fn is_gliding(self) -> bool {
+        matches!(self, Self::Open { gliding: true, .. } | Self::AutoZoom { gliding: true, .. })
+    }
+
+    pub(super) fn launch_started(self) -> Option<Instant> {
+        match self {
+            Self::Open { launch_started, .. } => launch_started,
+            Self::AutoZoom { launch_started, .. } => Some(launch_started),
+            Self::Closed | Self::Closing { .. } => None,
+        }
+    }
+
+    pub(super) fn ready_since(self) -> Option<Instant> {
+        match self {
+            Self::AutoZoom { ready_since, .. } => ready_since,
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_gliding(&mut self, val: bool) {
+        match self {
+            Self::Open { gliding, .. } | Self::AutoZoom { gliding, .. } => *gliding = val,
+            Self::Closed | Self::Closing { .. } => {}
+        }
+    }
+
+    pub(super) fn cancel_auto_zoom(&mut self) {
+        if let Self::AutoZoom { gliding, launch_started, .. } = *self {
+            *self = Self::Open { gliding, launch_started: Some(launch_started) };
+        }
+    }
+}
+
 /// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
 /// + the full embedded PeerParty `App` (Library, Play Together, Settings).
 pub struct ShellUi {
     pub active: bool,
     pub tab: ShellTab,
-    /// True while zooming out or open; false while zooming back in toward `stage_t == 0`.
-    opening: bool,
+    phase: ShellPhase,
     pub stage_t: f32,
     /// Smoothed logical stage rect so switching between tabs glides the live game panes
     /// fluidly on the GPU instead of snapping in one frame.
     visual_stage: Option<Rect>,
-    /// Stage rect captured at the moment `begin_close` starts so zoom-in never snaps
-    /// (even mid-glide or when closing from the full-screen `Library` tab).
-    close_from: Option<Rect>,
-    stage_gliding: bool,
-    /// True right after a launch from the Unified Shell: stays on `Session` watching copies
-    /// come alive in the framed stage, then automatically zooms in once ready (unless the
-    /// user switches tabs to browse/configure).
-    auto_zoom_pending: bool,
-    launch_started: Option<Instant>,
-    ready_since: Option<Instant>,
     anim_at: Instant,
     animations: bool,
     haptics: bool,
@@ -231,14 +285,9 @@ impl ShellUi {
         ShellUi {
             active: false,
             tab: ShellTab::Players,
-            opening: false,
+            phase: ShellPhase::Closed,
             stage_t: 0.0,
             visual_stage: None,
-            close_from: None,
-            stage_gliding: false,
-            auto_zoom_pending: false,
-            launch_started: None,
-            ready_since: None,
             anim_at: now,
             animations: true,
             haptics: true,
@@ -395,7 +444,11 @@ impl ShellUi {
 
     /// True while the launch auto-zoom-in is still armed on the `Players` tab.
     pub fn is_auto_zoom_pending(&self) -> bool {
-        self.auto_zoom_pending
+        self.phase.is_auto_zoom()
+    }
+
+    pub(super) fn is_opening(&self) -> bool {
+        self.phase.is_opening()
     }
 
     /// Smoothly reveals newly-populated live session controls (such as the Room & Settings
@@ -406,7 +459,7 @@ impl ShellUi {
             return 1.0;
         }
         const LAUNCH_REVEAL_SECS: f32 = 0.16;
-        match self.launch_started {
+        match self.phase.launch_started() {
             Some(at) => {
                 let t = (at.elapsed().as_secs_f32() / LAUNCH_REVEAL_SECS).clamp(0.0, 1.0);
                 1.0 - (1.0 - t).powi(3)
@@ -417,25 +470,25 @@ impl ShellUi {
 
     /// Cancels any pending launch auto-zoom (e.g. when the user clicks Close Session).
     pub fn cancel_auto_zoom(&mut self) {
-        self.auto_zoom_pending = false;
-        self.ready_since = None;
+        self.phase.cancel_auto_zoom();
     }
 
     /// True while a smooth high-fps motion animation (zoom easing, stage glide, tab
     /// transition, input-stage ripple, or toast fade) is actively running. Excludes
-    /// `auto_zoom_pending` so waiting for games to launch doesn't spin the host at 125 Hz.
+    /// `AutoZoom` hold so waiting for games to launch doesn't spin the host at 125 Hz.
     pub fn is_fast_animating(&self) -> bool {
-        (self.opening && self.stage_t < 0.999)
-            || (!self.opening && self.stage_t > 0.001)
-            || self.stage_gliding
-            || (self.opening && self.egui_fast_anim)
+        let opening = self.phase.is_opening();
+        (opening && self.stage_t < 0.999)
+            || (!opening && self.stage_t > 0.001)
+            || self.phase.is_gliding()
+            || (opening && self.egui_fast_anim)
             || (self.animations
-                && self.opening
-                && self.launch_started.is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
+                && opening
+                && self.phase.launch_started().is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
             || (self.animations
-                && self.opening
+                && opening
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
-            || (self.opening
+            || (opening
                 && self.tab == ShellTab::Inputs
                 && (self.input_drag.as_ref().is_some_and(|d| d.active)
                     || (self.animations
@@ -445,7 +498,7 @@ impl ShellUi {
                             || !self.drop_ripples.is_empty()
                             || !self.snap_backs.is_empty()))))
             || (self.animations
-                && self.opening
+                && opening
                 && self.toast.as_ref().is_some_and(|t| {
                     let age = t.at.elapsed().as_secs_f32();
                     age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
@@ -454,7 +507,7 @@ impl ShellUi {
 
     /// True while any animation or pending launch auto-zoom is active.
     pub fn is_animating(&self) -> bool {
-        self.is_fast_animating() || self.auto_zoom_pending
+        self.is_fast_animating() || self.phase.is_auto_zoom()
     }
 
     /// Next scheduled wakeup (e.g. a toast hold expiry, Players timer, or Layout Studio settle
@@ -469,7 +522,7 @@ impl ShellUi {
         if self.tab == ShellTab::Layout {
             fold(self.studio.notice_due());
         }
-        if self.opening && self.tab == ShellTab::Players {
+        if self.phase.is_opening() && self.tab == ShellTab::Players {
             fold(self.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
             fold(self.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
         }
@@ -718,10 +771,11 @@ impl ShellUi {
         let h = screen_px.1.max(1);
         let screen = vec2(w as f32 / self.ppp, h as f32 / self.ppp);
         self.visual_stage = Some(compute_stage_rect(screen, ShellTab::Players, 1.0));
-        self.stage_gliding = false;
-        self.auto_zoom_pending = true;
-        self.launch_started = Some(Instant::now());
-        self.ready_since = None;
+        self.phase = ShellPhase::AutoZoom {
+            gliding: false,
+            launch_started: Instant::now(),
+            ready_since: None,
+        };
     }
 
     /// Forces the next `tick()` to redraw even if inputs/view state have not changed
@@ -751,14 +805,9 @@ impl ShellUi {
     ) {
         self.tab = tab;
         self.active = true;
-        self.opening = true;
+        self.phase = ShellPhase::Open { gliding: false, launch_started: None };
         self.animations = animations;
         self.visual_stage = None;
-        self.close_from = None;
-        self.stage_gliding = false;
-        self.auto_zoom_pending = false;
-        self.launch_started = None;
-        self.ready_since = None;
         self.anim_at = Instant::now();
         if !animations {
             self.stage_t = 1.0;
@@ -871,10 +920,7 @@ impl ShellUi {
     /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
     pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
         let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
-        self.close_from = self.visual_stage;
-        self.opening = false;
-        self.auto_zoom_pending = false;
-        self.ready_since = None;
+        self.phase = ShellPhase::Closing { from: self.visual_stage };
         self.confirm_close = false;
         self.confirm_close_focus = false;
         self.expanded_peer = None;
@@ -891,8 +937,7 @@ impl ShellUi {
         if !self.animations {
             self.stage_t = 0.0;
             self.visual_stage = None;
-            self.close_from = None;
-            self.stage_gliding = false;
+            self.phase = ShellPhase::Closed;
             self.active = false;
             self.studio.close();
         }
@@ -904,14 +949,9 @@ impl ShellUi {
     /// Immediately shuts down the shell without animation (e.g. session ending).
     pub fn close_now(&mut self) {
         self.active = false;
-        self.opening = false;
+        self.phase = ShellPhase::Closed;
         self.stage_t = 0.0;
         self.visual_stage = None;
-        self.close_from = None;
-        self.stage_gliding = false;
-        self.auto_zoom_pending = false;
-        self.launch_started = None;
-        self.ready_since = None;
         self.confirm_close = false;
         self.confirm_close_focus = false;
         self.expanded_peer = None;
@@ -966,7 +1006,7 @@ impl ShellUi {
         let dt_s = now.saturating_duration_since(self.anim_at).as_secs_f32().min(0.1);
         let dt_ms = dt_s * 1000.0;
         self.anim_at = now;
-        if self.opening {
+        if self.phase.is_opening() {
             if self.animations {
                 self.stage_t = (self.stage_t + dt_ms / ZOOM_OUT_MS).min(1.0);
             } else {
@@ -981,7 +1021,7 @@ impl ShellUi {
             if self.stage_t <= 0.001 {
                 self.stage_t = 0.0;
                 self.visual_stage = None;
-                self.stage_gliding = false;
+                self.phase = ShellPhase::Closed;
                 self.active = false;
                 self.studio.close();
                 return None;
@@ -994,11 +1034,14 @@ impl ShellUi {
             screen_pt.x / screen_pt.y.max(1.0)
         };
         let full = Rect::from_min_size(Pos2::ZERO, screen_pt);
-        let r = if !self.opening {
-            // Interpolate directly from the captured `close_from` stage rect to fullscreen
+        let r = if !self.phase.is_opening() {
+            // Interpolate directly from the captured `Closing { from }` stage rect to fullscreen
             // so closing mid-glide or from the Library tab never snaps or expands from 1x1.
-            self.stage_gliding = false;
-            let from = self.close_from.unwrap_or_else(|| compute_stage_rect_for_aspect(screen_pt, stage_aspect, ShellTab::Players, 1.0));
+            let close_from = match self.phase {
+                ShellPhase::Closing { from } => from,
+                _ => None,
+            };
+            let from = close_from.unwrap_or_else(|| compute_stage_rect_for_aspect(screen_pt, stage_aspect, ShellTab::Players, 1.0));
             let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
             let lerp = |a: f32, b: f32| a + (b - a) * ease;
             Rect::from_min_max(
@@ -1020,22 +1063,22 @@ impl ShellUi {
                         .max((next.right() - target.right()).abs())
                         .max((next.bottom() - target.bottom()).abs());
                     if delta < 0.75 {
-                        self.stage_gliding = false;
+                        self.phase.set_gliding(false);
                         target
                     } else {
-                        self.stage_gliding = true;
+                        self.phase.set_gliding(true);
                         next
                     }
                 } else {
-                    self.stage_gliding = false;
+                    self.phase.set_gliding(false);
                     target
                 }
             } else {
-                self.stage_gliding = false;
+                self.phase.set_gliding(false);
                 target
             }
         };
-        if self.opening && self.tab != ShellTab::Library {
+        if self.phase.is_opening() && self.tab != ShellTab::Library {
             self.visual_stage = Some(r);
         }
         Some((r, [r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp]))

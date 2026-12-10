@@ -204,7 +204,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
             s.send_close(&cx, now, true);
             sh.block_addr(a, s.fp.as_deref(), now);
             acts.push(Act::Log(format!("{} ({}) is on the block list: dropped", redact::addr(a), s.fp.as_deref().unwrap_or("?"))));
-            acts.push(Act::Gone(s.bridge.take(), true));
+            acts.push(Act::Gone(s.bridge.take_bridge(), true));
             acts.push(Act::Ban(a));
         }
     }
@@ -304,7 +304,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         }
     }
     // DHT: announce and look up this hour's topic (and the last hour's, early on).
-    let connected = sh.sessions.lock().values().any(|s| s.confirmed);
+    let connected = sh.sessions.lock().values().any(|s| s.handshake.is_confirmed());
     if let Some(x) = &mut d.dht {
         let slot = unix_now() / SLOT_SECS;
         for done in x.tick(now) {
@@ -413,7 +413,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     let mut room = {
         let ss = sh.sessions.lock();
         let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
-        cap.saturating_sub(ss.values().filter(|s| !s.inbound && !s.confirmed && s.peer.is_none()).count())
+        cap.saturating_sub(ss.values().filter(|s| !s.inbound && !s.handshake.is_confirmed() && s.handshake.peer().is_none()).count())
     };
     due.retain(|(_, answered)| {
         if *answered {
@@ -467,7 +467,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             let mut ss = sh.sessions.lock();
             for token in due_tokens {
                 let already_direct = ss.values().any(|s| {
-                    s.confirmed
+                    s.handshake.is_confirmed()
                         && s.info
                             .as_ref()
                             .is_some_and(|i| relay::peer_token(&sh.init_key, &i.id) == token)

@@ -84,8 +84,7 @@ pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: Pe
             Err(e) => {
                 sh.log(&format!("{}: couldn't connect the tunnel to our mesh: {e}", redact::addr(addr)));
                 if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
-                    s.bridging = false;
-                    s.next_bridge = Instant::now() + Duration::from_secs(10);
+                    s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
                 }
                 return;
             }
@@ -93,8 +92,7 @@ pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: Pe
         if let Err(e) = attach(&sh, addr, epoch, tcp) {
             sh.log(&format!("{}: tunnel bridge failed: {e}", redact::addr(addr)));
             if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
-                s.bridging = false;
-                s.next_bridge = Instant::now() + Duration::from_secs(10);
+                s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
             }
         }
     });
@@ -125,7 +123,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
             return Ok(());
         };
         let Some(info) = &s.info else {
-            s.bridging = false;
+            s.bridge = BridgeState::Idle { retry_at: Instant::now() };
             let _ = tcp.shutdown(std::net::Shutdown::Both);
             return Ok(());
         };
@@ -141,7 +139,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
             sh.host.tunnel_down(mesh, false);
             return Ok(());
         };
-        s.bridge = Some(Bridge {
+        s.bridge = BridgeState::Attached(Bridge {
             tcp,
             mesh,
             to_tcp: tx,
@@ -153,7 +151,6 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
             closed: closed.clone(),
             eof: eof.clone(),
         });
-        s.bridging = false;
         let early = std::mem::take(&mut s.early);
         if let Err(e) = s.deliver(early) {
             sh.log(&format!("{tag}: {e}"));
@@ -288,7 +285,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
     })();
     if let Err(e) = spawned {
         closed.store(true, Ordering::Relaxed);
-        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take());
+        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take_bridge());
         if let Some(b) = bridge {
             b.shut();
             sh.host.tunnel_down(b.mesh, false);

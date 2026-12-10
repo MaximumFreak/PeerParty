@@ -931,13 +931,13 @@ impl Inet {
         let gone: Vec<Session> = {
             let mut s = self.sh.sessions.lock();
             let cx = self.sh.cx();
-            for v in s.values_mut().filter(|v| v.confirmed) {
+            for v in s.values_mut().filter(|v| v.handshake.is_confirmed()) {
                 v.send_close(&cx, now, true);
             }
             s.drain().map(|(_, v)| v).collect()
         };
         for v in gone {
-            if let Some(b) = &v.bridge {
+            if let Some(b) = v.bridge.bridge() {
                 b.shut();
                 self.sh.host.tunnel_down(b.mesh, true);
             }

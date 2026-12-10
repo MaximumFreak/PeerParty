@@ -121,7 +121,7 @@ impl ShellUi {
                     egui::Area::new(egui::Id::unique("shell-stage-enter"))
                         .order(egui::Order::Background)
                         .fade_in(false)
-                        .interactable(self.opening)
+                        .interactable(self.is_opening())
                         .fixed_pos(sr.min)
                         .show(ui.ctx(), |ui| {
                             ui.set_min_size(sr.size());
@@ -129,7 +129,7 @@ impl ShellUi {
                             crate::ui::nav::scope_trapped(ui, "shell-stage", |ui| {
                                 let (_, resp) = ui.allocate_exact_size(sr.size(), egui::Sense::click());
                                 crate::ui::nav::register(ui, &resp);
-                                if self.auto_zoom_pending {
+                                if self.is_auto_zoom_pending() {
                                     take_panel_focus(&resp, &mut self.focus_panel, false);
                                 }
                                 stage_focused = widgets::is_focused(&resp);
@@ -221,12 +221,13 @@ impl ShellUi {
                     if hovered_stage {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), (hovered_stage || stage_focused) && !self.auto_zoom_pending);
-                    if self.auto_zoom_pending && self.tab == ShellTab::Players {
+                    let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), (hovered_stage || stage_focused) && !self.is_auto_zoom_pending());
+                    if self.is_auto_zoom_pending() && self.tab == ShellTab::Players {
+                        let ready_since = self.phase.ready_since();
                         let target = view.total_players.max(view.player_count).max(1);
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
                         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease) as u8);
-                        let lbl = if let Some(since) = self.ready_since {
+                        let lbl = if let Some(since) = ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
                             if live >= target {
                                 t!("shell.all_ready_zoom", pct = format!("{:.0}", pct * 100.0))
@@ -242,7 +243,7 @@ impl ShellUi {
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
                         let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
                         bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
-                        let pill_stroke = if self.ready_since.is_some() {
+                        let pill_stroke = if ready_since.is_some() {
                             GOOD
                         } else if stage_focused {
                             ACCENT_HI
@@ -251,7 +252,7 @@ impl ShellUi {
                         };
                         bg_painter.rect_stroke(pr, 10.0, Stroke::new(if stage_focused { 1.6 } else { 1.2 }, pill_stroke), StrokeKind::Inside);
                         bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
-                        if let Some(since) = self.ready_since {
+                        if let Some(since) = ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
                             let bar = Rect::from_min_size(pos2(pr.left() + 8.0, pr.bottom() - 3.5), vec2((pr.width() - 16.0) * pct, 2.5));
                             bg_painter.rect_filled(bar, 1.5, GOOD);
@@ -313,7 +314,7 @@ impl ShellUi {
         egui::Area::new(egui::Id::unique("shell-top-bar"))
             .order(egui::Order::Foreground)
             .fade_in(false)
-            .interactable(self.opening)
+            .interactable(self.is_opening())
             .fixed_pos(pos2(0.0, top_y))
             .show(ui.ctx(), |ui| {
                 ui.multiply_opacity(ease);
@@ -431,7 +432,7 @@ impl ShellUi {
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
                     .fade_in(false)
-                    .interactable(self.opening)
+                    .interactable(self.is_opening())
                     .fixed_pos(rect.min)
                     .show(ui.ctx(), |ui| {
                         ui.multiply_opacity(panel_alpha);
@@ -454,7 +455,7 @@ impl ShellUi {
                                 );
                             });
                     });
-                if self.opening {
+                if self.is_opening() {
                     self.confirm_close = confirm_close;
                     if outcome.resume {
                         *ask_close_shell = true;
@@ -479,7 +480,7 @@ impl ShellUi {
                 egui::Area::new(egui::Id::unique("shell-players-panel"))
                     .order(egui::Order::Middle)
                     .fade_in(false)
-                    .interactable(self.opening)
+                    .interactable(self.is_opening())
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
                         ui.multiply_opacity(panel_alpha);
@@ -507,7 +508,7 @@ impl ShellUi {
                             });
                     });
                 crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Players as u8));
-                if self.opening && let Some((before, after)) = updated_prefs {
+                if self.is_opening() && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     self.haptics = after.haptics;
                     actions.push(ShellAction::SyncPrefs(before, after));
@@ -525,7 +526,7 @@ impl ShellUi {
                 egui::Area::new(egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)))
                     .order(egui::Order::Middle)
                     .fade_in(false)
-                    .interactable(self.opening)
+                    .interactable(self.is_opening())
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
                         ui.multiply_opacity(panel_alpha);
@@ -547,7 +548,7 @@ impl ShellUi {
                             });
                     });
                 crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Settings as u8));
-                if self.opening && let Some((before, after)) = updated_prefs {
+                if self.is_opening() && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     let enabled_haptics = !self.haptics && after.haptics;
                     self.haptics = after.haptics;
@@ -568,7 +569,7 @@ impl ShellUi {
                 egui::Area::new(egui::Id::unique(("shell-side-panel", self.tab as u8)))
                     .order(egui::Order::Middle)
                     .fade_in(false)
-                    .interactable(self.opening)
+                    .interactable(self.is_opening())
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
                         ui.multiply_opacity(panel_alpha);
