@@ -326,13 +326,23 @@ impl Session {
         let Some(keys) = &self.keys else { return };
         let c = self.counter;
         self.counter += 1;
-        let mut p = Vec::with_capacity(HEAD + 8 + plain.len() + 16);
-        p.extend_from_slice(&head(T_DATA));
-        p.extend_from_slice(&c.to_le_bytes());
-        let ad = p.len();
-        p.extend_from_slice(plain);
-        keys.seal_in_place(c, &mut p, ad);
-        cx.send(to, &p);
+        let ad = HEAD + 8;
+        let total = ad + plain.len() + 16;
+        let mut stack = [0u8; 2048];
+        if total <= stack.len() {
+            stack[..HEAD].copy_from_slice(&head(T_DATA));
+            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
+            stack[ad..ad + plain.len()].copy_from_slice(plain);
+            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain.len());
+            cx.send(to, &stack[..n]);
+        } else {
+            let mut p = Vec::with_capacity(total);
+            p.extend_from_slice(&head(T_DATA));
+            p.extend_from_slice(&c.to_le_bytes());
+            p.extend_from_slice(plain);
+            keys.seal_in_place(c, &mut p, ad);
+            cx.send(to, &p);
+        }
         // Only what goes the path counts toward its keepalive: probes of other addresses
         // don't keep the path's NAT mapping open.
         if to == self.path {
@@ -343,39 +353,100 @@ impl Session {
     /// Sends the stream's segments and acknowledgements, packed into packets.
     pub(super) fn flush(&mut self, cx: &Ctx, now: Instant) {
         let outs = self.stream.poll(now);
-        let mut plain = Vec::with_capacity(MAX_PLAIN);
+        if outs.is_empty() {
+            return;
+        }
+        const AD: usize = HEAD + 8;
+        let mut pkt = [0u8; AD + MAX_PLAIN + 16];
+        let mut plain_len = 0usize;
+
+        let seal_and_send = |this: &mut Self, buf: &mut [u8], len: usize| {
+            let Some(keys) = &this.keys else { return };
+            let c = this.counter;
+            this.counter += 1;
+            buf[..HEAD].copy_from_slice(&head(T_DATA));
+            buf[HEAD..AD].copy_from_slice(&c.to_le_bytes());
+            let n = keys.seal_in_place_slice(c, buf, AD, len);
+            cx.send(this.path, &buf[..n]);
+            this.last_tx = now;
+        };
+
         for o in outs {
-            let mut f = Vec::new();
+            let frame_len = match &o {
+                Out::Seg { data, .. } => 7 + data.len(),
+                Out::Ack { .. } => 13,
+            };
+            if plain_len + frame_len > MAX_PLAIN && plain_len > 0 {
+                seal_and_send(self, &mut pkt, plain_len);
+                plain_len = 0;
+            }
+            if frame_len > MAX_PLAIN {
+                let mut f = Vec::with_capacity(frame_len);
+                match o {
+                    Out::Seg { seq, data } => {
+                        f.push(F_SEG);
+                        f.extend_from_slice(&seq.to_le_bytes());
+                        f.extend_from_slice(&(data.len() as u16).to_le_bytes());
+                        f.extend_from_slice(&data);
+                    }
+                    Out::Ack { next, sack } => {
+                        f.push(F_ACK);
+                        f.extend_from_slice(&next.to_le_bytes());
+                        f.extend_from_slice(&sack.to_le_bytes());
+                    }
+                }
+                self.send_plain(cx, &f, now);
+                continue;
+            }
+            let dst = &mut pkt[AD + plain_len..AD + plain_len + frame_len];
             match o {
                 Out::Seg { seq, data } => {
-                    f.push(F_SEG);
-                    f.extend_from_slice(&seq.to_le_bytes());
-                    f.extend_from_slice(&(data.len() as u16).to_le_bytes());
-                    f.extend_from_slice(&data);
+                    dst[0] = F_SEG;
+                    dst[1..5].copy_from_slice(&seq.to_le_bytes());
+                    dst[5..7].copy_from_slice(&(data.len() as u16).to_le_bytes());
+                    dst[7..].copy_from_slice(&data);
                 }
                 Out::Ack { next, sack } => {
-                    f.push(F_ACK);
-                    f.extend_from_slice(&next.to_le_bytes());
-                    f.extend_from_slice(&sack.to_le_bytes());
+                    dst[0] = F_ACK;
+                    dst[1..5].copy_from_slice(&next.to_le_bytes());
+                    dst[5..13].copy_from_slice(&sack.to_le_bytes());
                 }
             }
-            if plain.len() + f.len() > MAX_PLAIN && !plain.is_empty() {
-                self.send_plain(cx, &plain, now);
-                plain.clear();
-            }
-            plain.extend_from_slice(&f);
+            plain_len += frame_len;
         }
-        if !plain.is_empty() {
-            self.send_plain(cx, &plain, now);
+        if plain_len > 0 {
+            seal_and_send(self, &mut pkt, plain_len);
         }
     }
 
     pub(super) fn send_dgram(&mut self, cx: &Ctx, data: &[u8], now: Instant) {
-        let mut plain = Vec::with_capacity(data.len() + 3);
-        plain.push(F_DGRAM);
-        plain.extend_from_slice(&(data.len().min(u16::MAX as usize) as u16).to_le_bytes());
-        plain.extend_from_slice(&data[..data.len().min(u16::MAX as usize)]);
-        self.send_plain(cx, &plain, now);
+        let Some(keys) = &self.keys else { return };
+        let c = self.counter;
+        self.counter += 1;
+        let payload_len = data.len().min(u16::MAX as usize);
+        let ad = HEAD + 8;
+        let plain_len = 3 + payload_len;
+        let total = ad + plain_len + 16;
+        let mut stack = [0u8; 2048];
+        if total <= stack.len() {
+            stack[..HEAD].copy_from_slice(&head(T_DATA));
+            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
+            stack[ad] = F_DGRAM;
+            stack[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
+            stack[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
+            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
+            cx.send(self.path, &stack[..n]);
+        } else {
+            let mut p = Vec::with_capacity(total);
+            p.extend_from_slice(&head(T_DATA));
+            p.extend_from_slice(&c.to_le_bytes());
+            p.push(F_DGRAM);
+            p.extend_from_slice(&(payload_len as u16).to_le_bytes());
+            p.extend_from_slice(&data[..payload_len]);
+            keys.seal_in_place(c, &mut p, ad);
+            cx.send(self.path, &p);
+        }
+        self.last_tx = now;
     }
 
     pub(super) fn send_close(&mut self, cx: &Ctx, now: Instant, leaving: bool) {
@@ -1032,6 +1103,7 @@ mod tests {
             stop: AtomicBool::new(false),
             sessions: Mutex::new(HashMap::new()),
             drained: Condvar::new(),
+            drain_waiters: std::sync::atomic::AtomicUsize::new(0),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),

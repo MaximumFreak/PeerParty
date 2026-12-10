@@ -137,6 +137,21 @@ impl Keys {
         out.extend_from_slice(&tag);
     }
 
+    /// Like `seal_in_place`, over a caller-owned slice with at least `ad_len + plain_len + 16`
+    /// bytes: `buf[ad_len..ad_len + plain_len]` is sealed in place, the 16-byte tag is written
+    /// right after it, and the total sealed length is returned.
+    pub fn seal_in_place_slice(&self, counter: u64, buf: &mut [u8], ad_len: usize, plain_len: usize) -> usize {
+        let end = ad_len + plain_len;
+        let (head_and_plain, tag_out) = buf.split_at_mut(end);
+        let (ad, msg) = head_and_plain.split_at_mut(ad_len);
+        let tag = self
+            .send
+            .encrypt_in_place_detached(&nonce(counter), ad, msg)
+            .expect("ChaCha20-Poly1305 sealing can't fail");
+        tag_out[..16].copy_from_slice(&tag);
+        end + 16
+    }
+
     pub fn open(&self, counter: u64, ad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         self.recv
             .decrypt(&nonce(counter), Payload { msg: sealed, aad: ad })

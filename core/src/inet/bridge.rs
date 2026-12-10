@@ -253,6 +253,14 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
                         s.flush(&sh.cx(), Instant::now());
                         break;
                     }
+                    struct WaitGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+                    impl Drop for WaitGuard<'_> {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    }
+                    sh.drain_waiters.fetch_add(1, Ordering::Relaxed);
+                    let _guard = WaitGuard(&sh.drain_waiters);
                     ss = sh.drained.wait_timeout(ss, Duration::from_millis(50)).0;
                 }
             }
