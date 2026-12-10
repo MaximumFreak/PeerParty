@@ -3,6 +3,11 @@
 use super::*;
 
 pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { wnd_proc_inner(hwnd, msg, wp, lp) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = unsafe { &*(lp as *const CREATESTRUCTW) };
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize) };

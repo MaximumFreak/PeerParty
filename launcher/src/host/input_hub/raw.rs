@@ -714,6 +714,11 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { proc_inner(h, m, w, l) }))
+            .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
+    }
+
+    unsafe fn proc_inner(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if m == WM_DEVICECHANGE {
             DEVICE_CHANGED.store(true, Ordering::Release);
             DEVICE_CACHE_GEN.fetch_add(1, Ordering::Release);
@@ -725,7 +730,7 @@ pub(crate) mod raw_win {
                 let hdev = raw.header.hDevice as isize;
                 let dw_type = raw.header.dwType;
                 TLS.with(|cell| {
-                    let mut st = cell.borrow_mut();
+                    let Ok(mut st) = cell.try_borrow_mut() else { return };
                     refresh_routing(&mut st);
                     let device = resolve_key(&mut st, hdev);
                     match dw_type {

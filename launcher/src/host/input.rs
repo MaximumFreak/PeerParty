@@ -408,6 +408,11 @@ const VK_GAMEPAD_FIRST: u32 = 0xC3;
 const VK_GAMEPAD_LAST: u32 = 0xDA;
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { keyboard_inner(code, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+}
+
+unsafe fn keyboard_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && watching() {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
@@ -453,6 +458,11 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { mouse_proc_inner(code, w, l) }))
+        .unwrap_or_else(|_| unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) })
+}
+
+unsafe fn mouse_proc_inner(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && taking() {
         let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
         let hw = HW_CURSOR.load(Ordering::Acquire);
