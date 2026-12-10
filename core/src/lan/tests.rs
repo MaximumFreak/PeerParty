@@ -115,6 +115,14 @@ fn public_lobbies_are_bounded() {
     assert!(!cap_public(&mut Msg::Invite { connect: "+connect 1.2.3.4\n+exec x".into(), lobby: None }));
 }
 
+#[test]
+fn public_joins_are_bounded() {
+    assert!(cap_public(&mut Msg::Join { lobby: "x".into(), secret: "letmein".into() }));
+    assert!(cap_public(&mut Msg::Join { lobby: "l".repeat(PUBLIC_ID_BYTES), secret: "s".repeat(PUBLIC_JOIN_SECRET_BYTES) }));
+    assert!(!cap_public(&mut Msg::Join { lobby: "x".into(), secret: "s".repeat(PUBLIC_JOIN_SECRET_BYTES + 1) }));
+    assert!(!cap_public(&mut Msg::Join { lobby: "l".repeat(PUBLIC_ID_BYTES + 1), secret: "letmein".into() }));
+}
+
 /// A layer may raise the text cap for its own namespace. Every other lobby, and a
 /// member update for a lobby we don't know, stays at the usual cap.
 #[test]
@@ -338,6 +346,19 @@ fn a_public_players_invites_are_rationed() {
     // A long wait doesn't save up more than the burst.
     let later = t0 + Duration::from_secs(3600);
     assert_eq!((0..100).filter(|_| take(later)).count(), PUBLIC_INVITE_BURST as usize);
+}
+
+#[test]
+fn a_public_players_joins_are_rationed() {
+    let t0 = Instant::now();
+    let mut r = Ration::new(PUBLIC_JOIN_BURST, t0);
+    let mut take = |now: Instant| r.take(now, PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY);
+    assert_eq!((0..100).filter(|_| take(t0)).count(), PUBLIC_JOIN_BURST as usize, "a burst, then no more");
+    assert!(!take(t0 + PUBLIC_JOIN_EVERY / 2));
+    assert!(take(t0 + PUBLIC_JOIN_EVERY * 2), "one more after a wait");
+    // A long wait doesn't save up more than the burst.
+    let later = t0 + Duration::from_secs(3600);
+    assert_eq!((0..100).filter(|_| take(later)).count(), PUBLIC_JOIN_BURST as usize);
 }
 
 fn packet(n: u8, len: usize) -> Packet {
