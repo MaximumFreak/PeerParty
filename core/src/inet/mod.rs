@@ -356,6 +356,8 @@ struct Shared {
     /// Signalled (with `sessions`) when a session's stream may have room again: a packet
     /// came (acks), a tick went by, or we're stopping (`bridge`'s readers wait on it).
     drained: Condvar,
+    /// Number of bridge threads currently waiting on `drained` (incremented under `sessions`).
+    drain_waiters: std::sync::atomic::AtomicUsize,
     workers: Arc<Workers>,
     naps: Naps,
     disc: Mutex<Disc>,
@@ -702,6 +704,7 @@ impl Inet {
             stop: AtomicBool::new(false),
             sessions: Mutex::new(HashMap::new()),
             drained: Condvar::new(),
+            drain_waiters: std::sync::atomic::AtomicUsize::new(0),
             workers: Arc::new(Workers::default()),
             naps: Naps::default(),
             ended: Mutex::new(Vec::new()),
@@ -920,11 +923,13 @@ fn recv_loop(sh: &Arc<Shared>) {
         let d = &buf[..n];
         if d.first() == Some(&MAGIC) {
             if d.len() >= HEAD && d[1] == PROTO {
-                let acts = {
+                let (acts, has_waiters) = {
                     let mut s = sh.sessions.lock();
-                    on_packet(sh, &mut s, from, d, Instant::now())
+                    (on_packet(sh, &mut s, from, d, Instant::now()), sh.drain_waiters.load(Ordering::Relaxed) > 0)
                 };
-                sh.drained.notify_all();
+                if has_waiters {
+                    sh.drained.notify_all();
+                }
                 run(sh, acts);
             }
         } else if stun::is_stun(d) {
@@ -962,11 +967,13 @@ fn recv6_loop(sh: &Arc<Shared>) {
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
         let d = &buf[..n];
         if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
-            let acts = {
+            let (acts, has_waiters) = {
                 let mut s = sh.sessions.lock();
-                on_packet(sh, &mut s, from, d, Instant::now())
+                (on_packet(sh, &mut s, from, d, Instant::now()), sh.drain_waiters.load(Ordering::Relaxed) > 0)
             };
-            sh.drained.notify_all();
+            if has_waiters {
+                sh.drained.notify_all();
+            }
             run(sh, acts);
         }
     }
@@ -975,12 +982,14 @@ fn recv6_loop(sh: &Arc<Shared>) {
 fn tick_loop(sh: &Arc<Shared>) {
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let acts = {
+        let (acts, has_waiters) = {
             let mut ss = sh.sessions.lock();
-            tick_sessions(sh, &mut ss, now)
+            (tick_sessions(sh, &mut ss, now), sh.drain_waiters.load(Ordering::Relaxed) > 0)
         };
         run(sh, acts);
-        sh.drained.notify_all();
+        if has_waiters {
+            sh.drained.notify_all();
+        }
         if sh.naps.nap(TICK) {
             return;
         }
