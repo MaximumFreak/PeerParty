@@ -72,7 +72,10 @@ pub fn start() {
     START.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("peerparty-ipc".into())
-            .spawn(move || run(&spec));
+            .spawn(move || {
+                crate::log::enable_async();
+                run(&spec);
+            });
     });
 }
 
