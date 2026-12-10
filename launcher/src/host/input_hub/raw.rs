@@ -269,8 +269,8 @@ pub(crate) mod raw_win {
             || l.contains("vmulti")
     }
 
-    /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status.
-    pub(crate) fn list_devices() -> Vec<KbmDeviceInfo> {
+    /// Enumerates all physical keyboards and mice (static hardware descriptors only).
+    fn enumerate_devices_static() -> Vec<KbmDeviceInfo> {
         let mut n = 0u32;
         if unsafe { GetRawInputDeviceList(std::ptr::null_mut(), &mut n, size_of::<RAWINPUTDEVICELIST>() as u32) } == u32::MAX || n == 0 {
             return Vec::new();
@@ -282,8 +282,6 @@ pub(crate) mod raw_win {
             return Vec::new();
         }
         list.truncate(got as usize);
-        let now = mono_ms();
-        let act_snap: HashMap<u64, (u64, String)> = activity_store().lock().entries.clone();
         let mut out = Vec::new();
         let mut seen_keys = std::collections::HashSet::new();
         let (mut kb_ord, mut ms_ord) = (0usize, 0usize);
@@ -316,11 +314,7 @@ pub(crate) mod raw_win {
                 KbmKind::Keyboard => format!("kb:{key:016x}"),
                 KbmKind::Mouse => format!("mouse:{key:016x}"),
             };
-            let (active, last_activity) = match act_snap.get(&key) {
-                Some((t, lbl)) if now.saturating_sub(*t) < 700 => (true, lbl.clone()),
-                _ => (false, String::new()),
-            };
-            out.push(KbmDeviceInfo { key, token, kind, label, badge, active, last_activity });
+            out.push(KbmDeviceInfo { key, token, kind, label, badge, active: false, last_activity: String::new() });
         }
         // Disambiguate identical product names ("Logitech G502" -> "Logitech G502 #1", "#2").
         let mut counts: HashMap<(KbmKind, String), usize> = HashMap::new();
@@ -333,6 +327,42 @@ pub(crate) mod raw_win {
                 let idx = seen_idx.entry((d.kind, d.label.clone())).or_insert(0);
                 *idx += 1;
                 d.label = format!("{} #{}", d.label, *idx);
+            }
+        }
+        out
+    }
+
+    /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status.
+    /// Static device descriptors are cached until `WM_DEVICECHANGE` (with a 2 s fallback TTL)
+    /// so UI frames never block on synchronous `CreateFileW` / `HidD_Get*String` queries.
+    pub(crate) fn list_devices() -> Vec<KbmDeviceInfo> {
+        static CACHE: OnceLock<Mutex<Option<(u64, Instant, Vec<KbmDeviceInfo>)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let cur_gen = DEVICE_CACHE_GEN.load(Ordering::Acquire);
+        let mut out = {
+            let guard = cache.lock();
+            if let Some((cached_gen, at, entries)) = guard.as_ref()
+                && *cached_gen == cur_gen
+                && at.elapsed() < std::time::Duration::from_secs(2)
+            {
+                Some(entries.clone())
+            } else {
+                None
+            }
+        }
+        .unwrap_or_else(|| {
+            let fresh = enumerate_devices_static();
+            *cache.lock() = Some((cur_gen, Instant::now(), fresh.clone()));
+            fresh
+        });
+        let now = mono_ms();
+        let act = activity_store().lock();
+        for d in &mut out {
+            if let Some((t, lbl)) = act.entries.get(&d.key)
+                && now.saturating_sub(*t) < 700
+            {
+                d.active = true;
+                d.last_activity = lbl.clone();
             }
         }
         out

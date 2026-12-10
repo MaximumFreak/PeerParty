@@ -1364,6 +1364,7 @@ fn handshake(
             // Set before this thread starts (`Sink::connected`), and fixed for the
             // connection: a better path is a new connection.
             let max = conn.frame_max();
+            let mut reader = io::BufReader::with_capacity(64 * 1024, reader);
             let mut frame = Vec::new();
             while read_frame_into(&mut reader, max, &mut frame).is_ok() {
                 match Msg::decode(&frame) {

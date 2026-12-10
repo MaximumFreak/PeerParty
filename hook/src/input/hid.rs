@@ -48,6 +48,7 @@ static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 /// standby handles, so reads never leak another player's live inputs while unseated.
 static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 static PENDING: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 static OWN_READS: AtomicU32 = AtomicU32::new(0);
 /// Reads answered with the held report while the overlay showed (`serve_held`).
 static HELD_READS: AtomicU32 = AtomicU32::new(0);
@@ -253,6 +254,7 @@ unsafe extern "system" fn device_io_control(h: usize, code: u32, inb: *const u8,
                 p.remove(0);
             }
             p.push((ol as usize, h, outb as usize));
+            PENDING_ANY.store(true, Ordering::Release);
         }
         set_last_error(err);
         return ok;
@@ -315,7 +317,9 @@ fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usiz
 /// and which are unplugged for this copy, stay known.
 pub fn hidden() {
     HELD.lock().clear();
-    PENDING.lock().clear();
+    let mut p = PENDING.lock();
+    p.clear();
+    PENDING_ANY.store(false, Ordering::Release);
 }
 
 /// Controllers came or went (`HostMsg::DevicesChanged`): every device handle is judged
@@ -342,7 +346,11 @@ pub(super) fn reopened(h: usize) {
     LAST_READ.lock().retain(|(k, _)| *k != h);
     HELD.lock().retain(|(k, _)| *k != h);
     STANDBY_REST.lock().retain(|(k, _)| *k != h);
-    PENDING.lock().retain(|(_, k, _)| *k != h);
+    if PENDING_ANY.load(Ordering::Acquire) {
+        let mut p = PENDING.lock();
+        p.retain(|(_, k, _)| *k != h);
+        PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+    }
 }
 
 /// Whether `h` is a HID device (not a file, pipe or console, and hid.dll answers for
@@ -675,7 +683,7 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
     }
     let ok = unsafe { real.call(h, buf, len, read, ol) };
     let err = last_error();
-    if !ol.is_null() {
+    if !ol.is_null() && PENDING_ANY.load(Ordering::Acquire) {
         forget(ol);
         set_last_error(err);
     }
@@ -700,6 +708,7 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
                 p.remove(0);
             }
             p.push((ol as usize, h, buf as usize));
+            PENDING_ANY.store(true, Ordering::Release);
         }
     }
     set_last_error(err);
@@ -707,9 +716,13 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
 }
 
 fn forget(ol: *mut Overlapped) {
+    if !PENDING_ANY.load(Ordering::Acquire) {
+        return;
+    }
     let mut p = PENDING.lock();
     if !p.is_empty() {
         p.retain(|(o, _, _)| *o != ol as usize);
+        PENDING_ANY.store(!p.is_empty(), Ordering::Release);
     }
 }
 
@@ -786,7 +799,11 @@ fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
         let mut p = PENDING.lock();
         let i = p.iter().position(|(o, k, _)| *o == ol as usize && *k == h);
-        i.map(|i| p.swap_remove(i))
+        let entry = i.map(|i| p.swap_remove(i));
+        if entry.is_some() {
+            PENDING_ANY.store(!p.is_empty(), Ordering::Release);
+        }
+        entry
     };
     if let (Some((_, _, buf)), false) = (entry, n.is_null()) {
         if standby {
@@ -800,6 +817,9 @@ fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
 /// Called by `crate::overlapped` whenever `GetOverlappedResult` or `GetOverlappedResultEx`
 /// returns. Preserves the calling thread's `GetLastError()`.
 pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
+    if !PENDING_ANY.load(Ordering::Acquire) {
+        return;
+    }
     if !ok && !ol.is_null() {
         let err = last_error();
         if !matches!(err, ERROR_IO_INCOMPLETE | WAIT_TIMEOUT_ERR | WAIT_IO_COMPLETION_ERR) {
@@ -807,7 +827,7 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
         }
         set_last_error(err);
     }
-    if ok && !PENDING.lock().is_empty() {
+    if ok && PENDING_ANY.load(Ordering::Acquire) {
         let err = last_error();
         match judge(h) {
             Read::Held => finished(h, ol, n, false),

@@ -69,9 +69,9 @@ pub(crate) mod vfs;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, RwLock};
 
 use crate::log;
 use crate::sys::read;
@@ -107,6 +107,8 @@ const MAX_COPY: u64 = 1 << 30;
 struct Pair {
     /// The id the game builds paths from now.
     ours: String,
+    /// Pre-lowercased `ours` for zero-allocation hot-path matching.
+    ours_lower: String,
     /// The id whose save it starts from.
     from: String,
     /// Copy only while nothing exists under `ours` (a SteamID of its own, earlier ids);
@@ -125,8 +127,9 @@ static GUESS: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
 /// XUIDs that are never taken as player 1's existing save.
 static GUESS_GFWL: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
 
-static PAIRS: Mutex<Vec<Pair>> = Mutex::new(Vec::new());
+static PAIRS: RwLock<Vec<Pair>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static UNMATCHED_SHOWN: AtomicUsize = AtomicUsize::new(0);
 /// Roots already handled this run (the side the game uses now).
 static DONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 /// Held while a save is looked at and copied: a second thread touching the same save
@@ -147,12 +150,12 @@ fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
     if ours.is_empty() || (from.is_empty() && !(once && fallback)) || ours.eq_ignore_ascii_case(from) {
         return false;
     }
-    let mut p = crate::sys::lock(&PAIRS);
+    let mut p = PAIRS.write();
     if p.iter().any(|q| q.ours.eq_ignore_ascii_case(ours) && q.from.eq_ignore_ascii_case(from)) {
         return false;
     }
-    p.push(Pair { ours: ours.to_string(), from: from.to_string(), once, fallback });
-    ACTIVE.store(true, Ordering::Relaxed);
+    p.push(Pair { ours: ours.to_string(), ours_lower: ours.to_ascii_lowercase(), from: from.to_string(), once, fallback });
+    ACTIVE.store(true, Ordering::Release);
     true
 }
 
@@ -536,9 +539,9 @@ fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, bool, bool)> {
     let lower = path.to_ascii_lowercase();
     let mut out = Vec::new();
     for pair in pairs {
-        let needle = pair.ours.to_ascii_lowercase();
+        let needle = pair.ours_lower.as_str();
         let mut from = 0;
-        while let Some(i) = lower[from..].find(&needle).map(|i| i + from) {
+        while let Some(i) = lower[from..].find(needle).map(|i| i + from) {
             let end = i + needle.len();
             let before = lower[..i].chars().next_back();
             let after = lower[end..].chars().next();
@@ -749,18 +752,19 @@ fn seen(path: &str) {
     };
     // Matched in place: this runs for every file the game opens, and the ids are
     // only copied for the rare line below.
-    let found = sources_of(path, &crate::sys::lock(&PAIRS));
+    let found = sources_of(path, &PAIRS.read());
     if found.first().is_some_and(|(root, ..)| !worth_copying(root, std::env::var("TEMP").ok().as_deref())) {
         return;
     }
     let Some((root, _, once, _)) = found.first().cloned() else {
         // Say which save-like paths the game uses that carry none of the ids, so a game
         // that names its saves some other way shows up in the log.
-        static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let lower = path.to_ascii_lowercase();
-        if (lower.contains("savegame") || lower.contains("my games")) && SHOWN.fetch_add(1, Ordering::Relaxed) < 40 {
-            let ids = crate::sys::lock(&PAIRS).iter().map(|p| p.ours.clone()).collect::<Vec<_>>().join(", ");
-            log!("saves: the game's save path {path} holds none of the ids {ids}");
+        if UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40 {
+            let lower = path.to_ascii_lowercase();
+            if (lower.contains("savegame") || lower.contains("my games")) && UNMATCHED_SHOWN.fetch_add(1, Ordering::Relaxed) < 40 {
+                let ids = PAIRS.read().iter().map(|p| p.ours.clone()).collect::<Vec<_>>().join(", ");
+                log!("saves: the game's save path {path} holds none of the ids {ids}");
+            }
         }
         return;
     };
@@ -823,14 +827,126 @@ fn is_empty_dir(p: &Path) -> bool {
     std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())
 }
 
+fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() || !needle_lower.is_ascii() {
+        return true;
+    }
+    let n = needle_lower.len();
+    if hay.len() < n {
+        return false;
+    }
+    let first = needle_lower[0];
+    let first_upper = first.to_ascii_uppercase();
+    for i in 0..=hay.len() - n {
+        let c = hay[i];
+        if c != first as u16 && c != first_upper as u16 {
+            continue;
+        }
+        if hay[i + 1..i + n]
+            .iter()
+            .zip(&needle_lower[1..])
+            .all(|(&h, &b)| h <= 0x7f && (h as u8).to_ascii_lowercase() == b)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_ascii_ci_u8(hay: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() || !needle_lower.is_ascii() {
+        return true;
+    }
+    let n = needle_lower.len();
+    if hay.len() < n {
+        return false;
+    }
+    let first = needle_lower[0];
+    let first_upper = first.to_ascii_uppercase();
+    for i in 0..=hay.len() - n {
+        let c = hay[i];
+        if c != first && c != first_upper {
+            continue;
+        }
+        if hay[i + 1..i + n]
+            .iter()
+            .zip(&needle_lower[1..])
+            .all(|(&h, &b)| h.to_ascii_lowercase() == b)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_abs_win_u16(s: &[u16]) -> bool {
+    (s.len() >= 3 && s[0] <= 0x7f && (s[0] as u8).is_ascii_alphabetic() && s[1] == b':' as u16 && (s[2] == b'\\' as u16 || s[2] == b'/' as u16))
+        || (s.len() >= 2 && (s[0] == b'\\' as u16 || s[0] == b'/' as u16) && (s[1] == b'\\' as u16 || s[1] == b'/' as u16))
+}
+
+fn is_abs_win_u8(s: &[u8]) -> bool {
+    (s.len() >= 3 && s[0].is_ascii_alphabetic() && s[1] == b':' && (s[2] == b'\\' || s[2] == b'/'))
+        || (s.len() >= 2 && (s[0] == b'\\' || s[0] == b'/') && (s[1] == b'\\' || s[1] == b'/'))
+}
+
+/// Fast zero-allocation pre-filter for `touch`: skips `read::wstr` (`VirtualQuery`),
+/// `GetFullPathNameW`, and all string allocations for absolute paths that contain none
+/// of `PAIRS`'s ids (and no save-like hint while `UNMATCHED_SHOWN < 40`). Relative paths
+/// fall through so `GetFullPathNameW` resolves CWD.
+unsafe fn might_match_w(name: *const u16) -> bool {
+    if !name.is_aligned() {
+        return true;
+    }
+    let mut len = 0usize;
+    while len < 32768 && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    if len == 0 || len == 32768 {
+        return false;
+    }
+    let s = unsafe { std::slice::from_raw_parts(name, len) };
+    if !is_abs_win_u16(s) {
+        return true;
+    }
+    let pairs = PAIRS.read();
+    if pairs.iter().any(|p| contains_ascii_ci_u16(s, p.ours_lower.as_bytes())) {
+        return true;
+    }
+    UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40
+        && (contains_ascii_ci_u16(s, b"savegame") || contains_ascii_ci_u16(s, b"my games"))
+}
+
+/// As `might_match_w`, for an ANSI (`*const u8`) path.
+unsafe fn might_match_a(name: *const u8) -> bool {
+    let mut len = 0usize;
+    while len < 32768 && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    if len == 0 || len == 32768 {
+        return false;
+    }
+    let s = unsafe { std::slice::from_raw_parts(name, len) };
+    if !is_abs_win_u8(s) {
+        return true;
+    }
+    let pairs = PAIRS.read();
+    if pairs.iter().any(|p| contains_ascii_ci_u8(s, p.ours_lower.as_bytes())) {
+        return true;
+    }
+    UNMATCHED_SHOWN.load(Ordering::Relaxed) < 40
+        && (contains_ascii_ci_u8(s, b"savegame") || contains_ascii_ci_u8(s, b"my games"))
+}
+
 /// Called with every path the game opens or probes.
 fn touch(name: *const u16) {
-    if !ACTIVE.load(Ordering::Relaxed) || name.is_null() || BUSY.with(|b| b.get()) {
+    if !ACTIVE.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
-        if let Some(path) = read::wstr(name as usize) {
+        if unsafe { might_match_w(name) }
+            && let Some(path) = read::wstr(name as usize)
+        {
             seen(&path);
         }
     });
@@ -839,12 +955,14 @@ fn touch(name: *const u16) {
 
 /// As `touch`, for an ANSI path (the system code page).
 fn touch_a(name: *const u8) {
-    if !ACTIVE.load(Ordering::Relaxed) || name.is_null() || BUSY.with(|b| b.get()) {
+    if !ACTIVE.load(Ordering::Acquire) || name.is_null() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
-        if let Some(path) = ansi(name) {
+        if unsafe { might_match_a(name) }
+            && let Some(path) = ansi(name)
+        {
             seen(&path);
         }
     });
@@ -1055,7 +1173,7 @@ mod tests {
     }
 
     fn pair(ours: &str, from: &str, once: bool) -> Pair {
-        Pair { ours: ours.into(), from: from.into(), once, fallback: false }
+        Pair { ours: ours.into(), ours_lower: ours.to_ascii_lowercase(), from: from.into(), once, fallback: false }
     }
 
     #[test]
@@ -1416,7 +1534,7 @@ mod tests {
         assert_eq!(pick_newest(&ach_cands), Some(base.join(format!("{existing_new:016x}.achieve"))));
 
         // Empty-`from` fallback sentinel must produce empty source string, never the parent dir.
-        let pairs = [Pair { ours: format!("{own:016x}"), from: String::new(), once: true, fallback: true }];
+        let pairs = [Pair { ours: format!("{own:016x}"), ours_lower: format!("{own:016x}"), from: String::new(), once: true, fallback: true }];
         let hits = sources_of(&root_dir.join("slot.sav").to_string_lossy(), &pairs);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1, "");
