@@ -658,8 +658,8 @@ mod device {
         DeviceKind::Gamepad
     }
 
-    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage.
-    pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
+    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
+    fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
         let Ok(dir) = std::fs::read_dir("/dev/input") else { return Vec::new() };
         let mut paths: Vec<String> = dir
             .flatten()
@@ -704,29 +704,56 @@ mod device {
             let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };
             let (kb_key, ms_key) = crate::host::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
             if let Some(key) = kb_key {
-                let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(key);
                 out.push(KbmDeviceInfo {
                     key,
                     token: format!("kb:{key:016x}"),
                     kind: KbmKind::Keyboard,
                     label: if label.is_empty() { format!("Keyboard ({path})") } else { label.clone() },
                     badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
-                    active,
-                    last_activity,
+                    active: false,
+                    last_activity: String::new(),
                 });
             }
             if let Some(mkey) = ms_key {
-                let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(mkey);
                 out.push(KbmDeviceInfo {
                     key: mkey,
                     token: format!("mouse:{mkey:016x}"),
                     kind: KbmKind::Mouse,
                     label: if label.is_empty() { format!("Mouse ({path})") } else { label },
                     badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
-                    active,
-                    last_activity,
+                    active: false,
+                    last_activity: String::new(),
                 });
             }
+        }
+        out
+    }
+
+    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage.
+    /// Static device descriptors are cached for 2 s so UI frames never re-open and `ioctl()`
+    /// every `/dev/input/event*` node; live Touch-to-Identify activity is overlaid on every call.
+    pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
+        static CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, Vec<KbmDeviceInfo>)>>> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let mut out = {
+            let guard = cache.lock();
+            if let Some((at, entries)) = guard.as_ref()
+                && at.elapsed() < std::time::Duration::from_secs(2)
+            {
+                Some(entries.clone())
+            } else {
+                None
+            }
+        }
+        .unwrap_or_else(|| {
+            let fresh = enumerate_kbm_devices();
+            *cache.lock() = Some((std::time::Instant::now(), fresh.clone()));
+            fresh
+        });
+        for d in &mut out {
+            let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(d.key);
+            d.active = active;
+            d.last_activity = last_activity;
         }
         out
     }
