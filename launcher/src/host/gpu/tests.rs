@@ -326,7 +326,7 @@ fn hdr10_and_sdr_frames_on_hdr_and_sdr_displays() {
         shared_set(dev, ctx, 10, [2.5, 2.5, 2.5, 1.0], COLOR_SPACE_SCRGB),
     ];
     let mut r = Renderer::new(hwnd, luid_of(surface_again(&sets[0].0).textures[0]).unwrap()).expect("a renderer");
-    let hdr = Display { hdr: true, sdr_white: 2.5 };
+    let hdr = Display { hdr: true, sdr_white: 2.5, refresh_hz: 60 };
 
     // An HDR display (scRGB, 1.0 = 80 nits).
     let t = draw_for(&mut r, &sets, 10, hdr, 0);
@@ -456,7 +456,7 @@ fn inputs_follow_colour_space_and_format() {
     assert_eq!(input_of(87, 10), 1);
     assert_eq!(input_of(87, 0), 0);
     assert_eq!(Display::SDR.swap_format(), (87, 0));
-    assert_eq!(Display { hdr: true, sdr_white: 3.0 }.swap_format(), (10, 10));
+    assert_eq!(Display { hdr: true, sdr_white: 3.0, refresh_hz: 60 }.swap_format(), (10, 10));
     // CAS sharpening activates only when enabled AND upscaling.
     let p_up = Display::SDR.params(0, FULL_UV, (640, 360), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true, 0);
     assert!(p_up.sharpen > 0.0);
@@ -550,13 +550,28 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
 }
 
 #[test]
-fn want_composition_stays_on_dcomp_for_vsync_and_hdr() {
+fn want_composition_enables_hwnd_flip_for_opaque_sdr_vsync_and_tearing() {
     assert!(want_composition(true, 0, true, false), "transparency needs DirectComposition");
-    assert!(want_composition(false, 1, true, false), "VSync on stays on DirectComposition");
-    assert!(want_composition(false, 2, true, false), "half-rate VSync stays on DirectComposition");
-    assert!(want_composition(false, 0, false, false), "no tearing support stays on DirectComposition");
+    assert!(want_composition(true, 1, true, false), "transparency under VSync needs DirectComposition");
+    assert!(!want_composition(false, 1, true, false), "opaque SDR VSync uses HWND Independent Flip");
+    assert!(!want_composition(false, 1, false, false), "opaque SDR VSync uses HWND Independent Flip even without tearing");
+    assert!(!want_composition(false, 2, true, false), "half-rate SDR VSync uses HWND Independent Flip");
+    assert!(want_composition(false, 0, false, false), "unsynced without tearing stays on DirectComposition");
     assert!(want_composition(false, 0, true, true), "HDR scRGB stays on DirectComposition");
+    assert!(want_composition(false, 1, true, true), "HDR scRGB VSync stays on DirectComposition");
     assert!(!want_composition(false, 0, true, false), "unsynced SDR with tearing uses HWND flip");
+}
+
+#[test]
+fn late_latch_window_scales_cleanly_with_refresh_and_divisor() {
+    let w60 = late_latch_window(60, 1);
+    assert_eq!(w60, std::time::Duration::from_micros(16_666 - 2_500));
+    let w120 = late_latch_window(120, 1);
+    assert_eq!(w120, std::time::Duration::from_micros(8_333 - 2_083));
+    let w240 = late_latch_window(240, 1);
+    assert_eq!(w240, std::time::Duration::from_micros(4_166 - 1_041));
+    let w60_half = late_latch_window(60, 2);
+    assert_eq!(w60_half, std::time::Duration::from_micros(33_333 - 2_500));
 }
 
 /// An unsignalled content fence (an in-flight GPU copy or a stalled/dying copy) must
