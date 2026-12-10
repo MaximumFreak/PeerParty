@@ -706,6 +706,7 @@ mod linux {
             }
 
             let mut done_semaphore: Option<vk::VkSemaphore> = None;
+            let mut dead_captures: Vec<SwapchainCapture> = Vec::new();
             {
                 let mut inner = state.inner.lock();
                 let queue_family = inner.queue_families.get(&(queue as usize)).copied().unwrap_or(0);
@@ -725,51 +726,68 @@ mod linux {
                         inner.client_attempted = true;
                         inner.client = DmabufClient::connect();
                     }
-                    let DeviceInner { swapchains, client, next_generation, .. } = &mut *inner;
-                    if let (Some(client), Some(entry)) = (client.as_mut(), swapchains.get_mut(&sc))
+                    let mut socket_dead = false;
                     {
-                        if entry.capture.is_none() && !entry.capture_failed {
-                            let generation = *next_generation;
-                            *next_generation = next_generation.wrapping_add(1).max(1);
-                            match SwapchainCapture::new(
-                                state.device(),
-                                funcs,
-                                &state.mem_props,
-                                &entry.meta,
-                                queue_family,
-                                generation,
-                                state.has_drm_modifier,
-                                state.has_external_fence_fd,
-                                client,
-                            ) {
-                                Some(cap) => entry.capture = Some(cap),
-                                None => entry.capture_failed = true,
-                            }
-                        }
-                        if let Some(cap) = entry.capture.as_mut()
-                            && let Some(&swap_img) = entry.meta.images.get(img_idx)
+                        let DeviceInner { swapchains, client, next_generation, .. } = &mut *inner;
+                        if let (Some(client), Some(entry)) = (client.as_mut(), swapchains.get_mut(&sc))
                         {
-                            done_semaphore = cap.on_present(
-                                state.device(),
-                                queue,
-                                funcs,
-                                swap_img,
-                                &present_info,
-                                client,
-                            );
+                            if entry.capture.is_none() && !entry.capture_failed {
+                                let generation = *next_generation;
+                                *next_generation = next_generation.wrapping_add(1).max(1);
+                                match SwapchainCapture::new(
+                                    state.device(),
+                                    funcs,
+                                    &state.mem_props,
+                                    &entry.meta,
+                                    queue_family,
+                                    generation,
+                                    state.has_drm_modifier,
+                                    state.has_external_fence_fd,
+                                    client,
+                                ) {
+                                    Some(cap) => entry.capture = Some(cap),
+                                    None => entry.capture_failed = true,
+                                }
+                            }
+                            if let Some(cap) = entry.capture.as_mut()
+                                && let Some(&swap_img) = entry.meta.images.get(img_idx)
+                            {
+                                done_semaphore = cap.on_present(
+                                    state.device(),
+                                    queue,
+                                    funcs,
+                                    swap_img,
+                                    &present_info,
+                                    client,
+                                );
+                            }
+                            socket_dead = client.is_dead();
+                        }
+                    }
+                    if socket_dead {
+                        inner.client = None;
+                        for entry in inner.swapchains.values_mut() {
+                            if let Some(cap) = entry.capture.take() {
+                                dead_captures.push(cap);
+                            }
+                            entry.capture_failed = true;
                         }
                     }
                 }
             }
 
-            if let Some(sem) = done_semaphore {
+            let res = if let Some(sem) = done_semaphore {
                 let mut modified = present_info;
                 modified.wait_semaphore_count = 1;
                 modified.p_wait_semaphores = &sem;
                 next_present(queue, &modified)
             } else {
                 next_present(queue, p_present_info)
+            };
+            for mut cap in dead_captures {
+                cap.destroy(state.device(), funcs);
             }
+            res
         }))
         .unwrap_or(vk::VK_ERROR_INITIALIZATION_FAILED)
     }
@@ -820,6 +838,9 @@ mod linux {
             if name == c"vkCreateInstance" {
                 return as_void_fn(create_instance as *const ());
             }
+            if instance.is_null() {
+                return None;
+            }
             if name == c"vkDestroyInstance" {
                 return as_void_fn(destroy_instance as *const ());
             }
@@ -828,9 +849,6 @@ mod linux {
             }
             if let Some(f) = intercepted_device_proc(name, is_layer_enabled()) {
                 return Some(f);
-            }
-            if instance.is_null() {
-                return None;
             }
             let next_gipa = instances().lock().get(&dispatch_key(instance)).map(|d| d.next_gipa)?;
             next_gipa(instance, p_name)
@@ -957,6 +975,12 @@ mod tests {
 
         assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr()) }.is_some());
         assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr()) }.is_some());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr()) }.is_none());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }.is_none());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_none());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr()) }.is_none());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr()) }.is_none());
+        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr()) }.is_none());
         assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
         assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_some());
         assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());

@@ -75,6 +75,7 @@ struct CaptureSlot {
     done_semaphore: vk::VkSemaphore,
     export_fence: vk::VkFence,
     sync: SlotSync,
+    host_busy: bool,
 }
 
 /// Live DMA-BUF capture resources for one swapchain.
@@ -137,7 +138,7 @@ impl SwapchainCapture {
         generation: u32,
         has_drm_modifier: bool,
         has_external_fence_fd: bool,
-        client: &DmabufClient,
+        client: &mut DmabufClient,
     ) -> Option<Self> {
         let dxgi_format = vk_format_to_dxgi(meta.vk_format)?;
         if generation == 0
@@ -465,6 +466,7 @@ impl SwapchainCapture {
             done_semaphore,
             export_fence,
             sync: SlotSync::Ready,
+            host_busy: false,
         };
         Some((slot, dmabuf_fd, drm_mod, DmabufPlane { offset, stride }))
     }
@@ -495,6 +497,32 @@ impl SwapchainCapture {
         }
     }
 
+    fn is_slot_ready(&mut self, device: vk::VkDevice, funcs: &CaptureFuncs, idx: usize) -> bool {
+        let slot = &mut self.slots[idx];
+        if slot.host_busy {
+            return false;
+        }
+        match slot.sync {
+            SlotSync::Ready => true,
+            SlotSync::Fence => {
+                if unsafe { (funcs.get_fence_status)(device, slot.export_fence) } != vk::VK_SUCCESS
+                {
+                    return false;
+                }
+                slot.sync = SlotSync::Ready;
+                true
+            }
+            SlotSync::SyncFd(fd) => {
+                if !poll_sync_fd_signaled(fd) {
+                    return false;
+                }
+                unsafe { libc::close(fd) };
+                slot.sync = SlotSync::Ready;
+                true
+            }
+        }
+    }
+
     /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
     ///
     /// Returns `Some(done_semaphore)` when our submission consumed
@@ -512,29 +540,23 @@ impl SwapchainCapture {
         client: &mut DmabufClient,
     ) -> Option<vk::VkSemaphore> {
         // Drain any Release messages from the host without blocking.
-        let _ = client.try_recv_releases();
-
-        let slot_idx = (self.seq as usize) % self.slots.len();
-        let slot = &mut self.slots[slot_idx];
-
-        // Non-blocking check: skip this frame if the slot's previous GPU copy is still running.
-        match slot.sync {
-            SlotSync::Ready => {}
-            SlotSync::Fence => {
-                if unsafe { (funcs.get_fence_status)(device, slot.export_fence) } != vk::VK_SUCCESS
-                {
-                    return None;
-                }
-                slot.sync = SlotSync::Ready;
-            }
-            SlotSync::SyncFd(fd) => {
-                if !poll_sync_fd_signaled(fd) {
-                    return None;
-                }
-                unsafe { libc::close(fd) };
-                slot.sync = SlotSync::Ready;
+        let Ok(releases) = client.try_recv_releases() else {
+            return None;
+        };
+        for rel in releases {
+            if rel.generation == self.generation
+                && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
+            {
+                slot.host_busy = false;
             }
         }
+
+        let num_slots = self.slots.len();
+        let start = (self.seq as usize) % num_slots;
+        let slot_idx = (0..num_slots)
+            .map(|off| (start + off) % num_slots)
+            .find(|&idx| self.is_slot_ready(device, funcs, idx))?;
+        let slot = &mut self.slots[slot_idx];
 
         if unsafe { (funcs.reset_command_buffer)(slot.cmd, 0) } != vk::VK_SUCCESS {
             return None;
@@ -731,7 +753,9 @@ impl SwapchainCapture {
             seq: self.seq,
         });
         let fds: &[RawFd] = if has_sync_fd { std::slice::from_ref(&sync_fd) } else { &[] };
-        let _ = client.send_msg(&frame_msg, fds);
+        if client.send_msg(&frame_msg, fds).is_ok() {
+            slot.host_busy = true;
+        }
 
         slot.sync = if has_sync_fd {
             // Keep our local sync_fd to poll GPU completion non-blockingly before reusing

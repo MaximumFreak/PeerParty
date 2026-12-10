@@ -242,6 +242,16 @@ mod imp {
         thread: Option<JoinHandle<()>>,
     }
 
+    fn send_release_on(peer: &UnixStream, generation: u32, slot: u8) {
+        let payload = DmabufMsg::Release(DmabufRelease { generation, slot }).encode();
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &payload,
+            &[],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
+    }
+
     impl DmabufReceiver {
         /// Binds a `0600` Unix domain socket in `dir` for `(pid, slot)` and spawns its
         /// background receiver thread.
@@ -345,13 +355,7 @@ mod imp {
         /// Best-effort non-blocking write of `DmabufMsg::Release` to the active peer stream.
         pub fn send_release(&self, generation: u32, slot: u8) {
             let Some(peer) = self.inner.peer.lock().clone() else { return };
-            let payload = DmabufMsg::Release(DmabufRelease { generation, slot }).encode();
-            let _ = send_msg_with_fds_flags(
-                peer.as_raw_fd(),
-                &payload,
-                &[],
-                libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-            );
+            send_release_on(&peer, generation, slot);
         }
     }
 
@@ -443,14 +447,20 @@ mod imp {
                                 }
                             }
                             DmabufMsg::Surface(s) => {
+                                if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
+                                    send_release_on(&peer, old_frame.generation, old_frame.slot);
+                                }
                                 *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet { surface: s, fds }));
-                                *inner.latest_frame.lock() = None;
                                 inner.active.store(true, Ordering::Release);
                                 inner.fire_wake();
                             }
                             DmabufMsg::Frame(f) => {
                                 let sync_fd = fds.into_iter().next();
-                                *inner.latest_frame.lock() = Some((f, sync_fd));
+                                if let Some((old_frame, _)) = inner.latest_frame.lock().replace((f, sync_fd))
+                                    && (old_frame.generation != f.generation || old_frame.slot != f.slot)
+                                {
+                                    send_release_on(&peer, old_frame.generation, old_frame.slot);
+                                }
                                 inner.latest_seq.fetch_add(1, Ordering::AcqRel);
                                 inner.fire_wake();
                             }
@@ -587,6 +597,69 @@ mod imp {
             drop(rx);
             assert!(!Path::new(&sock_path).exists(), "socket removed on drop");
             drop(ring);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn listener_releases_overwritten_and_surface_replaced_frames() {
+            let dir = std::env::temp_dir().join(format!("peerparty-dmabuf-rel-test-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let rx = DmabufReceiver::create(&dir, 778, 0).expect("receiver");
+
+            let client = UnixStream::connect(rx.sock_path()).expect("connect");
+            let hello = DmabufMsg::Hello(DmabufHello { pid: 778, slot: 0 });
+            send_msg_with_fds(client.as_raw_fd(), &hello.encode(), &[]).expect("send hello");
+
+            let surf1 = sample_surface();
+            let pipes = [make_pipe_fd(), make_pipe_fd(), make_pipe_fd()];
+            let raw_fds: Vec<RawFd> = pipes.iter().map(AsRawFd::as_raw_fd).collect();
+            send_msg_with_fds(client.as_raw_fd(), &DmabufMsg::Surface(surf1).encode(), &raw_fds)
+                .expect("send surface 1");
+
+            // Frame 0 on slot 0 is overwritten by Frame 1 on slot 1 before take_frame().
+            let f0 = DmabufFrame { generation: 1, slot: 0, has_sync_fd: false, seq: 1 };
+            send_msg_with_fds(client.as_raw_fd(), &DmabufMsg::Frame(f0).encode(), &[]).expect("send f0");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.latest_seq() < 1 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(rx.latest_seq(), 1);
+
+            let f1 = DmabufFrame { generation: 1, slot: 1, has_sync_fd: false, seq: 2 };
+            send_msg_with_fds(client.as_raw_fd(), &DmabufMsg::Frame(f1).encode(), &[]).expect("send f1");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.latest_seq() < 2 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(rx.latest_seq(), 2);
+
+            let (rel_bytes, _) = recv_msg_with_fds(client.as_raw_fd(), 1)
+                .expect("recv release for overwritten frame")
+                .expect("some release");
+            assert_eq!(
+                DmabufMsg::decode(&rel_bytes),
+                Some(DmabufMsg::Release(DmabufRelease { generation: 1, slot: 0 }))
+            );
+
+            // Replacing active surface while f1 (slot 1) is unconsumed must also release slot 1.
+            let mut surf2 = sample_surface();
+            surf2.generation = 2;
+            let pipes2 = [make_pipe_fd(), make_pipe_fd(), make_pipe_fd()];
+            let raw_fds2: Vec<RawFd> = pipes2.iter().map(AsRawFd::as_raw_fd).collect();
+            send_msg_with_fds(client.as_raw_fd(), &DmabufMsg::Surface(surf2).encode(), &raw_fds2)
+                .expect("send surface 2");
+
+            let (rel_bytes2, _) = recv_msg_with_fds(client.as_raw_fd(), 1)
+                .expect("recv release for surface-replaced frame")
+                .expect("some release");
+            assert_eq!(
+                DmabufMsg::decode(&rel_bytes2),
+                Some(DmabufMsg::Release(DmabufRelease { generation: 1, slot: 1 }))
+            );
+            assert!(rx.take_frame().is_none());
+
+            drop(client);
+            drop(rx);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
