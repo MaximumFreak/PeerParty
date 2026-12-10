@@ -47,6 +47,12 @@ fn size(m: &Msg) -> usize {
     }
 }
 
+struct GapState {
+    since: Instant,
+    asks: u32,
+    last_asked: Option<Instant>,
+}
+
 pub(crate) struct Link {
     /// The peer's process session, from its `Msg::Session` (0 until it says).
     pub session: u64,
@@ -57,12 +63,9 @@ pub(crate) struct Link {
     kept_bytes: usize,
     /// How far we have every counted message it sent (its numbers 1..=recv).
     recv: u64,
-    /// The ones past `recv` that came (past a gap), and since when there's a gap.
+    /// The ones past `recv` that came (past a gap), and active gap-recovery state.
     beyond: BTreeSet<u64>,
-    gap_since: Option<Instant>,
-    /// Asks for the gap so far, and when the last went.
-    gap_asks: u32,
-    gap_asked: Option<Instant>,
+    gap: Option<GapState>,
     /// When we last sent again what the peer asked for.
     resent_at: Option<Instant>,
     /// What we last told it we have, and when.
@@ -90,9 +93,7 @@ impl Link {
             kept_bytes: 0,
             recv: 0,
             beyond: BTreeSet::new(),
-            gap_since: None,
-            gap_asks: 0,
-            gap_asked: None,
+            gap: None,
             resent_at: None,
             acked: 0,
             acked_at: None,
@@ -155,7 +156,7 @@ impl Link {
             self.fill();
         } else {
             self.beyond.insert(n);
-            self.gap_since.get_or_insert(now);
+            self.gap.get_or_insert(GapState { since: now, asks: 0, last_asked: None });
         }
         true
     }
@@ -168,12 +169,12 @@ impl Link {
             self.recv += 1;
         }
         if self.beyond.is_empty() {
-            self.gap_since = None;
-            self.gap_asks = 0;
-            self.gap_asked = None;
-        } else if self.recv != before {
+            self.gap = None;
+        } else if self.recv != before
+            && let Some(gap) = &mut self.gap
+        {
             // Part filled: what's left is asked for in its own time.
-            self.gap_asks = 0;
+            gap.asks = 0;
         }
     }
 
@@ -195,17 +196,17 @@ impl Link {
     /// Whether a gap is due to be asked for (`Gap::Ask`, with how far we have
     /// everything) or given up on (`Gap::GaveUp`, how many messages were lost).
     pub fn gap_due(&mut self, now: Instant) -> Option<Gap> {
-        let since = self.gap_since?;
-        if now.duration_since(since) < GAP_WAIT || self.gap_asked.is_some_and(|t| now.duration_since(t) < GAP_WAIT) {
+        let gap = self.gap.as_mut()?;
+        if now.duration_since(gap.since) < GAP_WAIT || gap.last_asked.is_some_and(|t| now.duration_since(t) < GAP_WAIT) {
             return None;
         }
-        if self.gap_asks >= GAP_TRIES {
+        if gap.asks >= GAP_TRIES {
             let lost = self.beyond.first().map_or(0, |f| f - 1 - self.recv);
             self.give_up_gap();
             return Some(Gap::GaveUp(lost));
         }
-        self.gap_asks += 1;
-        self.gap_asked = Some(now);
+        gap.asks += 1;
+        gap.last_asked = Some(now);
         Some(Gap::Ask(self.recv))
     }
 

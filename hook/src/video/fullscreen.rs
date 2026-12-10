@@ -254,21 +254,34 @@ struct PendingResize {
     api: &'static str,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum FitGuard {
+    Active { window_start: Option<Instant>, flips: u32 },
+    Suppressed,
+}
+
 /// Tracks recent `swapchain_fit` size transitions, any pending size awaiting presentation
 /// confirmation, and the pane-resize grace window for one game window.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SwapchainFit {
     hwnd: usize,
-    window_start: Option<Instant>,
-    flips: u32,
-    suppressed: bool,
+    guard: FitGuard,
     pending: Option<PendingResize>,
     last_pane_resize: Option<Instant>,
 }
 
 impl SwapchainFit {
     pub(crate) const fn new() -> Self {
-        Self { hwnd: 0, window_start: None, flips: 0, suppressed: false, pending: None, last_pane_resize: None }
+        Self {
+            hwnd: 0,
+            guard: FitGuard::Active { window_start: None, flips: 0 },
+            pending: None,
+            last_pane_resize: None,
+        }
+    }
+
+    fn is_suppressed(&self) -> bool {
+        matches!(self.guard, FitGuard::Suppressed)
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -310,7 +323,7 @@ impl SwapchainFit {
             let last_pane_resize = self.last_pane_resize;
             *self = Self { hwnd, last_pane_resize, ..Self::new() };
         }
-        if self.suppressed {
+        if self.is_suppressed() {
             return SwapchainAction::Ignore;
         }
         let target = if frames == pane {
@@ -324,19 +337,21 @@ impl SwapchainFit {
             }
             Some(frames)
         };
-        let within_window = matches!(
-            self.window_start,
-            Some(start) if now.saturating_duration_since(start) < OSCILLATION_WINDOW
-        );
-        if within_window {
-            self.flips += 1;
-        } else {
-            self.window_start = Some(now);
-            self.flips = 1;
-        }
-        if self.flips >= OSCILLATION_FLIPS {
-            self.suppressed = true;
-            return SwapchainAction::BackOff;
+        if let FitGuard::Active { window_start, flips } = &mut self.guard {
+            let within_window = matches!(
+                *window_start,
+                Some(start) if now.saturating_duration_since(start) < OSCILLATION_WINDOW
+            );
+            if within_window {
+                *flips += 1;
+            } else {
+                *window_start = Some(now);
+                *flips = 1;
+            }
+            if *flips >= OSCILLATION_FLIPS {
+                self.guard = FitGuard::Suppressed;
+                return SwapchainAction::BackOff;
+            }
         }
         SwapchainAction::Apply(target)
     }
@@ -361,7 +376,7 @@ impl SwapchainFit {
             let last_pane_resize = self.last_pane_resize;
             *self = Self { hwnd, last_pane_resize, ..Self::new() };
         }
-        if self.suppressed {
+        if self.is_suppressed() {
             self.pending = None;
             return SwapchainAction::Ignore;
         }
@@ -409,7 +424,7 @@ impl SwapchainFit {
         held: Option<(u32, u32)>,
         now: Instant,
     ) -> Option<(&'static str, SwapchainAction)> {
-        if self.hwnd != hwnd || self.suppressed || self.in_pane_resize_grace(now) {
+        if self.hwnd != hwnd || self.is_suppressed() || self.in_pane_resize_grace(now) {
             self.pending = None;
             return None;
         }
@@ -677,7 +692,7 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
         HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
         let armed = next.is_some() && next != prev;
         let cancelled = if next.is_none() { prev.map(|(_, s)| s) } else { None };
-        let deferred_grace = in_grace && next.is_none() && (w, h) != pane && (w, h) != client && held != Some((w, h)) && !fit.suppressed;
+        let deferred_grace = in_grace && next.is_none() && (w, h) != pane && (w, h) != client && held != Some((w, h)) && !fit.is_suppressed();
         (action, armed, cancelled, deferred_grace)
     };
     if armed {

@@ -189,11 +189,17 @@ struct Alias {
     _own: crate::own::Held,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlowState {
+    Opening,
+    Open,
+    Closed,
+}
+
 struct Flow {
     sent: u64,
     acked: u64,
-    open: bool,
-    closed: bool,
+    state: FlowState,
     reading: bool,
     writing: bool,
     /// The peer sent `DONE`.
@@ -645,7 +651,11 @@ impl Forwarder {
             Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => self.request(*peer, socket),
             Event::ChanOpen { peer, socket } => {
                 if let Some(t) = self.find_tcp(*peer, socket) {
-                    t.flow.lock().open = true;
+                    let mut f = t.flow.lock();
+                    if f.state == FlowState::Opening {
+                        f.state = FlowState::Open;
+                    }
+                    drop(f);
                     t.cv.notify_all();
                 }
             }
@@ -871,7 +881,14 @@ impl Forwarder {
             local_addr,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
-            flow: Mutex::new(Flow { sent: 0, acked: 0, open: !opener, closed: false, reading: true, writing: true, peer_done: false }),
+            flow: Mutex::new(Flow {
+                sent: 0,
+                acked: 0,
+                state: if opener { FlowState::Opening } else { FlowState::Open },
+                reading: true,
+                writing: true,
+                peer_done: false,
+            }),
             cv: Condvar::new(),
         });
         {
@@ -928,11 +945,11 @@ impl Forwarder {
         {
             let mut f = t.flow.lock();
             let deadline = Instant::now() + OPEN_WAIT;
-            while !f.open && !f.closed && Instant::now() < deadline {
+            while f.state == FlowState::Opening && Instant::now() < deadline {
                 f = t.cv.wait_timeout(f, Duration::from_millis(100)).0;
             }
-            if !f.open {
-                f.closed = true;
+            if f.state != FlowState::Open {
+                f.state = FlowState::Closed;
             }
         }
         let mut r = read_half;
@@ -940,10 +957,10 @@ impl Forwarder {
         loop {
             {
                 let mut f = t.flow.lock();
-                while !f.closed && f.sent - f.acked >= WINDOW {
+                while f.state != FlowState::Closed && f.sent - f.acked >= WINDOW {
                     f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
                 }
-                if f.closed {
+                if f.state == FlowState::Closed {
                     break;
                 }
             }
@@ -965,10 +982,10 @@ impl Forwarder {
         {
             let mut f = t.flow.lock();
             f.reading = false;
-            while !f.closed && (f.writing || !f.peer_done) {
+            while f.state != FlowState::Closed && (f.writing || !f.peer_done) {
                 f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
             }
-            if !f.closed {
+            if f.state != FlowState::Closed {
                 drop(f);
                 self.lan.close(peer, Some(&socket));
             }
@@ -1312,7 +1329,7 @@ impl Tcp {
     }
 
     fn kill(&self) {
-        self.flow.lock().closed = true;
+        self.flow.lock().state = FlowState::Closed;
         self.out.lock().take();
         let _ = self.stream.shutdown(Shutdown::Both);
         self.cv.notify_all();
@@ -1564,7 +1581,7 @@ mod tests {
             local_addr: None,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
-            flow: Mutex::new(Flow { sent: 0, acked: 0, open: true, closed: false, reading: true, writing: true, peer_done: false }),
+            flow: Mutex::new(Flow { sent: 0, acked: 0, state: FlowState::Open, reading: true, writing: true, peer_done: false }),
             cv: Condvar::new(),
         };
         let chunk = 64 << 10;
@@ -1573,7 +1590,7 @@ mod tests {
             accepted += chunk;
             assert!(accepted <= RECV_QUEUE_MAX, "exceeded cap without cutting");
         }
-        assert!(t.flow.lock().closed);
+        assert!(t.flow.lock().state == FlowState::Closed);
         assert!(t.queued.load(Ordering::Relaxed) <= RECV_QUEUE_MAX);
     }
 

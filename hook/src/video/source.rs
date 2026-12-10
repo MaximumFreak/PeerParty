@@ -47,12 +47,15 @@ const FLAG_RESTORE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Fast-path gate checked on each Direct3D 9 present.
 static PENDING: AtomicBool = AtomicBool::new(false);
 
+enum ResizeMode {
+    Active { pending: Option<(u32, u32, Instant)> },
+    Disabled,
+}
+
 struct State {
-    target: Option<(u32, u32)>,
-    due: Instant,
+    mode: ResizeMode,
     last_issued: Option<(Instant, (u32, u32))>,
     patched_cmd: Option<(usize, u32, Instant)>,
-    disabled: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -126,18 +129,14 @@ pub(super) fn on_pane_resized(w: u32, h: u32) {
     let now = Instant::now();
     let mut g = crate::sys::lock(&STATE);
     let s = g.get_or_insert_with(|| State {
-        target: None,
-        due: now,
+        mode: ResizeMode::Active { pending: None },
         last_issued: None,
         patched_cmd: None,
-        disabled: false,
     });
-    if s.disabled {
-        return;
+    if let ResizeMode::Active { pending } = &mut s.mode {
+        *pending = Some((w, h, now + SETTLE_DELAY));
+        PENDING.store(true, Ordering::Release);
     }
-    s.target = Some((w, h));
-    s.due = now + SETTLE_DELAY;
-    PENDING.store(true, Ordering::Release);
 }
 
 /// Runs on the Direct3D 9 render thread after `Present`.
@@ -163,21 +162,22 @@ pub(super) fn tick_present() {
                 s.patched_cmd = None;
             }
         }
-        if !s.disabled
-            && let Some((tw, th)) = s.target
-            && now >= s.due
+        if let ResizeMode::Active { pending } = &mut s.mode
+            && let Some((tw, th, due)) = *pending
+            && now >= due
         {
             if (vw, vh) == (tw, th) {
-                s.target = None;
+                *pending = None;
             } else if s.last_issued.is_some_and(|(at, _)| now.saturating_duration_since(at) < MIN_INTERVAL) {
                 // Wait until MIN_INTERVAL elapses before issuing another reset.
             } else {
-                s.target = None;
+                *pending = None;
                 s.last_issued = Some((now, (tw, th)));
                 issue = Some((tw, th));
             }
         }
-        if s.target.is_none() && s.patched_cmd.is_none() && issue.is_none() {
+        let has_pending = matches!(s.mode, ResizeMode::Active { pending: Some(_) });
+        if !has_pending && s.patched_cmd.is_none() && issue.is_none() {
             PENDING.store(false, Ordering::Release);
         }
     }
@@ -201,8 +201,7 @@ fn disable_with(reason: &str) {
     log!("video: {reason}");
     let mut g = crate::sys::lock(&STATE);
     if let Some(s) = g.as_mut() {
-        s.disabled = true;
-        s.target = None;
+        s.mode = ResizeMode::Disabled;
         if s.patched_cmd.is_none() {
             PENDING.store(false, Ordering::Release);
         }
