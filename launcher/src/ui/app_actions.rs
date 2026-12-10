@@ -381,6 +381,16 @@ impl App {
     pub(super) fn reload_prefs(&mut self) {
         // Looked at twice a second, not every frame (a file's time is a system call).
         thread_local!(static CHECKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+        if let Some((saved, modified)) = self.settings_saver.poll_done() {
+            if !self.settings_saver.in_flight() {
+                self.settings = self.settings.merged_with(&self.settings_base, &saved);
+                self.settings_base = saved;
+                self.settings_seen = modified;
+            }
+        }
+        if self.settings_saver.in_flight() {
+            return;
+        }
         if CHECKED.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
             return;
         }
@@ -398,7 +408,8 @@ impl App {
             let merged = self.settings.merged_with(&self.settings_base, &loaded);
             let games_changed = merged.games != self.settings.games;
             self.settings = merged;
-            self.settings_base = loaded;
+            self.settings_base = loaded.clone();
+            self.settings_saver.set_base(loaded);
             if games_changed {
                 eprintln!("peerparty: settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in");
             }
@@ -406,10 +417,12 @@ impl App {
     }
 
     pub(super) fn save_settings(&mut self) {
-        let saved = self.settings.save_over(&self.settings_base);
-        self.settings = saved.clone();
-        self.settings_base = saved;
-        self.settings_seen = store::Settings::modified();
+        if !self.settings_saver.save(self.settings.clone()) {
+            let saved = self.settings.save_over(&self.settings_base);
+            self.settings = saved.clone();
+            self.settings_base = saved;
+            self.settings_seen = store::Settings::modified();
+        }
     }
 
     /// Starts due second copies, notices games that ended, and keeps the process out of

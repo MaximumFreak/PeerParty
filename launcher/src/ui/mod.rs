@@ -1142,6 +1142,101 @@ pub(crate) struct EmbeddedLibraryOutcome {
     pub switch_game: Option<SwitchGameRequest>,
 }
 
+enum SaveCmd {
+    Save(u64, Settings),
+    SetBase(Settings),
+}
+
+/// Coalescing off-thread `ui.json` writer (mirroring `host/prefs_sync.rs`) so UI clicks,
+/// sliders, and window resizes never block the egui thread on `ui.json.lock` or disk I/O.
+struct SettingsSaver {
+    tx: Option<std::sync::mpsc::Sender<SaveCmd>>,
+    done: std::sync::mpsc::Receiver<(u64, Settings, Option<std::time::SystemTime>)>,
+    sent_seq: u64,
+    done_seq: u64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SettingsSaver {
+    fn start(initial_base: Settings, ctx: egui::Context) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<SaveCmd>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("peerparty-ui-save".into())
+            .spawn(move || {
+                let mut base = initial_base;
+                while let Ok(cmd) = rx.recv() {
+                    let mut pending = match cmd {
+                        SaveCmd::SetBase(new_base) => {
+                            base = new_base;
+                            None
+                        }
+                        SaveCmd::Save(seq, next) => Some((seq, next)),
+                    };
+                    while let Ok(newer) = rx.try_recv() {
+                        match newer {
+                            SaveCmd::SetBase(new_base) => {
+                                base = new_base;
+                            }
+                            SaveCmd::Save(seq, next) => {
+                                pending = Some((seq, next));
+                            }
+                        }
+                    }
+                    if let Some((seq, next)) = pending {
+                        let saved = next.save_over(&base);
+                        base = saved.clone();
+                        let modified = store::Settings::modified();
+                        let _ = done_tx.send((seq, saved, modified));
+                        ctx.request_repaint();
+                    }
+                }
+            })
+            .ok();
+        let tx = thread.is_some().then_some(tx);
+        Self { tx, done: done_rx, sent_seq: 0, done_seq: 0, thread }
+    }
+
+    fn set_base(&self, base: Settings) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(SaveCmd::SetBase(base));
+        }
+    }
+
+    fn save(&mut self, settings: Settings) -> bool {
+        let next_seq = self.sent_seq.wrapping_add(1);
+        if let Some(tx) = &self.tx
+            && tx.send(SaveCmd::Save(next_seq, settings)).is_ok()
+        {
+            self.sent_seq = next_seq;
+            return true;
+        }
+        false
+    }
+
+    fn in_flight(&self) -> bool {
+        self.sent_seq != self.done_seq
+    }
+
+    fn poll_done(&mut self) -> Option<(Settings, Option<std::time::SystemTime>)> {
+        let mut latest = None;
+        while let Ok((seq, saved, modified)) = self.done.try_recv() {
+            self.done_seq = seq;
+            latest = Some((saved, modified));
+        }
+        latest
+    }
+}
+
+impl Drop for SettingsSaver {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 pub(crate) struct App {
     ctx: egui::Context,
     settings: Settings,
@@ -1149,6 +1244,7 @@ pub(crate) struct App {
     settings_base: Settings,
     /// When ui.json was last read or written here (the overlay changes it too).
     settings_seen: Option<std::time::SystemTime>,
+    settings_saver: SettingsSaver,
     lib: LibraryState,
     sessions: SessionManager,
     icons: IconLoader,
@@ -1294,6 +1390,7 @@ impl App {
         let lib = LibraryState::new(&ctx, settings.folders.clone(), scan);
         let steamos = SteamOsState::detect(scan, &ctx);
         let settings_base = settings.clone();
+        let settings_saver = SettingsSaver::start(settings_base.clone(), ctx.clone());
         let mut app = App {
             nav: InputNav::start(ctx.clone()),
             icons: IconLoader::start(ctx.clone()),
@@ -1304,6 +1401,7 @@ impl App {
             settings,
             settings_base,
             settings_seen: store::Settings::modified(),
+            settings_saver,
             view: View::Library,
             view_anim_at: None,
             view_slide_dir: 0.0,
