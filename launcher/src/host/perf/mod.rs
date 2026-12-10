@@ -919,6 +919,21 @@ pub struct AutoPaceChange {
     pub reason: &'static str,
 }
 
+/// Explicit hysteresis and hold-off phase for [`AutoFairPacer`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PacerPhase {
+    #[default]
+    Idle,
+    /// Waiting for transition frames to flush before evaluating telemetry.
+    Settling { until: Instant },
+    /// Holding off further tier changes immediately after a cap step.
+    Cooldown { until: Instant },
+    /// Sustained GPU pressure / starvation / stutter observed since `since`.
+    PressureHold { since: Instant },
+    /// Sustained GPU headroom observed since `since` (only when `active_cap.is_some()`).
+    HeadroomHold { since: Instant },
+}
+
 /// Closed-loop fair-share FPS pacer for low-power handheld APUs.
 ///
 /// When 2+ copies compete for a saturated GPU (`>= 92%` busy) and experience starvation,
@@ -933,10 +948,7 @@ pub struct AutoPaceChange {
 pub struct AutoFairPacer {
     active_cap: Option<u16>,
     last_failed_tier: Option<u16>,
-    pressure_since: Option<Instant>,
-    headroom_since: Option<Instant>,
-    last_change: Option<Instant>,
-    settle_until: Option<Instant>,
+    phase: PacerPhase,
 }
 
 impl AutoFairPacer {
@@ -944,31 +956,34 @@ impl AutoFairPacer {
     pub fn reset(&mut self) {
         self.active_cap = None;
         self.last_failed_tier = None;
-        self.pressure_since = None;
-        self.headroom_since = None;
-        self.last_change = None;
-        self.settle_until = None;
+        self.phase = PacerPhase::Idle;
     }
 
     /// Clears active cap and timers and enforces a short settle grace period so manual
     /// FPS/VSync changes don't immediately re-trigger on stale transition frames.
     pub fn reset_with_settle(&mut self, now: Instant) {
         self.reset();
-        self.settle_until = Some(now + AUTO_PACE_SETTLE);
+        self.phase = PacerPhase::Settling { until: now + AUTO_PACE_SETTLE };
     }
 
-    /// Clears only the hysteresis hold timers while keeping any active cap steady.
+    /// Clears only the hysteresis hold timers while keeping any active cap and wait gates steady.
     pub fn pause(&mut self) {
-        self.pressure_since = None;
-        self.headroom_since = None;
+        if matches!(self.phase, PacerPhase::PressureHold { .. } | PacerPhase::HeadroomHold { .. }) {
+            self.phase = PacerPhase::Idle;
+        }
     }
 
     /// Clears hysteresis timers and holds off new evaluations for `AUTO_PACE_SETTLE`
     /// after `now` (used while the Full Menu is open or right as the pacer arms so
     /// transition frames flush from the 120-frame window before counting).
     pub fn pause_until_settled(&mut self, now: Instant) {
-        self.pause();
-        self.settle_until = Some(now + AUTO_PACE_SETTLE);
+        let mut until = now + AUTO_PACE_SETTLE;
+        if let PacerPhase::Settling { until: cur } | PacerPhase::Cooldown { until: cur } = self.phase
+            && cur > until
+        {
+            until = cur;
+        }
+        self.phase = PacerPhase::Settling { until };
     }
 
     /// Evaluates the latest telemetry sample at `now`. Returns `Some(AutoPaceChange)` only
@@ -989,14 +1004,14 @@ impl AutoFairPacer {
             self.pause_until_settled(now);
             return None;
         }
-        if self.settle_until.is_some_and(|until| now < until) {
-            self.pause();
-            return None;
-        }
-        self.settle_until = None;
-        if self.last_change.is_some_and(|t| now.saturating_duration_since(t) < AUTO_PACE_COOLDOWN) {
-            self.pause();
-            return None;
+        match self.phase {
+            PacerPhase::Settling { until } | PacerPhase::Cooldown { until } if now < until => {
+                return None;
+            }
+            PacerPhase::Settling { .. } | PacerPhase::Cooldown { .. } => {
+                self.phase = PacerPhase::Idle;
+            }
+            PacerPhase::Idle | PacerPhase::PressureHold { .. } | PacerPhase::HeadroomHold { .. } => {}
         }
 
         let mut lo_fps = f32::INFINITY;
@@ -1083,8 +1098,13 @@ impl AutoFairPacer {
             .is_some_and(|cap| gpu <= AUTO_PACE_GPU_LOW && lo_fps >= f32::from(cap) * 0.90 && stable_lows);
 
         if let Some(reason) = pressure_reason {
-            self.headroom_since = None;
-            let since = *self.pressure_since.get_or_insert(now);
+            let since = match self.phase {
+                PacerPhase::PressureHold { since } => since,
+                _ => {
+                    self.phase = PacerPhase::PressureHold { since: now };
+                    now
+                }
+            };
             if now.saturating_duration_since(since) >= AUTO_PACE_DOWN_HOLD {
                 let target = next_down_cap(self.active_cap, lo_fps, avg_fps, hi_fps);
                 if Some(target) != self.active_cap {
@@ -1094,27 +1114,30 @@ impl AutoFairPacer {
                         self.last_failed_tier = Some(prev);
                     }
                     self.active_cap = Some(target);
-                    self.last_change = Some(now);
-                    self.pause();
+                    self.phase = PacerPhase::Cooldown { until: now + AUTO_PACE_COOLDOWN };
                     return Some(AutoPaceChange { cap: self.active_cap, reason });
                 }
             }
         } else if has_headroom {
-            self.pressure_since = None;
             let next = next_up_cap(self.active_cap);
             let up_hold = if next.is_some() && next == self.last_failed_tier {
                 AUTO_PACE_UP_BACKOFF
             } else {
                 AUTO_PACE_UP_HOLD
             };
-            let since = *self.headroom_since.get_or_insert(now);
+            let since = match self.phase {
+                PacerPhase::HeadroomHold { since } => since,
+                _ => {
+                    self.phase = PacerPhase::HeadroomHold { since: now };
+                    now
+                }
+            };
             if now.saturating_duration_since(since) >= up_hold {
                 if next.is_none() {
                     self.last_failed_tier = None;
                 }
                 self.active_cap = next;
-                self.last_change = Some(now);
-                self.pause();
+                self.phase = PacerPhase::Cooldown { until: now + AUTO_PACE_COOLDOWN };
                 return Some(AutoPaceChange { cap: next, reason: "headroom" });
             }
         } else {

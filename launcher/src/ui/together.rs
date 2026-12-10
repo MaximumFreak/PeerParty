@@ -26,12 +26,24 @@ enum CardFocus {
     PublicBlocked,
 }
 
+/// Active inline form or two-step confirmation on Play Together (at most one at a time).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum InlinePrompt {
+    #[default]
+    None,
+    /// A friend's code being typed, while joining.
+    Join { code: String, focus: bool },
+    /// "Leave" room was pressed and waits for a yes.
+    ConfirmLeave { focus: bool },
+    /// "Unblock all" was pressed and waits for a yes.
+    ConfirmUnblock { focus: bool },
+    /// Public sessions were switched on and wait for a yes.
+    ConfirmPublic { focus: bool },
+}
+
 #[derive(Default)]
 pub struct State {
-    /// A friend's code being typed, while joining.
-    join: Option<String>,
-    /// The code field takes the focus once, when joining starts.
-    join_focus: bool,
+    prompt: InlinePrompt,
     show_code: bool,
     /// Blocked public players, counted when the page opens (not every frame).
     blocked: Option<usize>,
@@ -41,15 +53,6 @@ pub struct State {
     /// The players "Unblock all" let back in, until the window closes: one click, on
     /// people blocked one at a time for a reason, can be taken back.
     unblocked: Vec<(String, String)>,
-    /// "Unblock all" was pressed and waits for a yes.
-    confirm_unblock: bool,
-    confirm_unblock_focus: bool,
-    /// "Leave" room was pressed and waits for a yes.
-    confirm_leave: bool,
-    confirm_leave_focus: bool,
-    /// Public sessions were switched on and wait for a yes; the yes takes the focus once.
-    confirm_public: bool,
-    confirm_focus: bool,
     /// Card control to re-focus on the next frame after dismissing or completing a card action.
     focus_target: Option<CardFocus>,
 }
@@ -60,11 +63,11 @@ impl State {
     }
 
     pub(super) fn confirming_leave(&self) -> bool {
-        self.confirm_leave
+        matches!(self.prompt, InlinePrompt::ConfirmLeave { .. })
     }
 
     pub(super) fn confirming_unblock(&self) -> bool {
-        self.confirm_unblock
+        matches!(self.prompt, InlinePrompt::ConfirmUnblock { .. })
     }
 
     /// A room left some other way than Leave (the setup run again without friends):
@@ -75,12 +78,9 @@ impl State {
 
     /// Clears transient two-step confirmations when leaving Play Together.
     pub(super) fn clear_confirmations(&mut self) {
-        self.confirm_leave = false;
-        self.confirm_leave_focus = false;
-        self.confirm_unblock = false;
-        self.confirm_unblock_focus = false;
-        self.confirm_public = false;
-        self.confirm_focus = false;
+        if !matches!(self.prompt, InlinePrompt::Join { .. }) {
+            self.prompt = InlinePrompt::None;
+        }
         self.focus_target = None;
     }
 
@@ -88,24 +88,14 @@ impl State {
     /// targeting the originating card's surviving control and returning `true` so the
     /// caller stays on Play Together.
     pub(super) fn dismiss_transient(&mut self) -> bool {
-        if self.join.take().is_some() {
-            self.join_focus = false;
-            self.focus_target = Some(CardFocus::Room);
-            return true;
-        }
-        if self.confirm_leave || self.confirm_unblock || self.confirm_public {
-            let target = if self.confirm_unblock {
-                CardFocus::PublicBlocked
-            } else if self.confirm_public {
-                CardFocus::PublicSwitch
-            } else {
-                CardFocus::Room
-            };
-            self.clear_confirmations();
-            self.focus_target = Some(target);
-            return true;
-        }
-        false
+        let target = match std::mem::take(&mut self.prompt) {
+            InlinePrompt::None => return false,
+            InlinePrompt::Join { .. } | InlinePrompt::ConfirmLeave { .. } => CardFocus::Room,
+            InlinePrompt::ConfirmUnblock { .. } => CardFocus::PublicBlocked,
+            InlinePrompt::ConfirmPublic { .. } => CardFocus::PublicSwitch,
+        };
+        self.focus_target = Some(target);
+        true
     }
 
     fn take_focus(&mut self, want: CardFocus) -> bool {
@@ -142,9 +132,12 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Resp
             r.request_focus();
         }
         if r.clicked() {
-            st.confirm_public = on;
-            st.confirm_focus = on;
-            if !on {
+            if on {
+                st.prompt = InlinePrompt::ConfirmPublic { focus: true };
+            } else {
+                if matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }) {
+                    st.prompt = InlinePrompt::None;
+                }
                 p.public = false;
             }
         }
@@ -154,10 +147,12 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Resp
     });
     // What strangers learn: said while it's on, and before the yes that turns it on.
     // Off, the switch's own line says what it is.
-    if p.public || st.confirm_public {
+    let confirming_public = matches!(st.prompt, InlinePrompt::ConfirmPublic { .. });
+    if p.public || confirming_public {
         widgets::note(ui, Icon::Warning, theme::WARN, t!("together.public_text"));
     }
-    if st.confirm_public && !p.public {
+    if !p.public && let InlinePrompt::ConfirmPublic { focus } = &mut st.prompt {
+        let take_focus = std::mem::take(focus);
         ui.add_space(4.0);
         let conf_out = egui::Frame::new()
             .fill(ACCENT.gamma_multiply(0.12))
@@ -169,17 +164,17 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Resp
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(t!("together.public_confirm")).color(TEXT));
                     let yes = widgets::button(ui, Some(Icon::Globe), t!("together.public_confirm_go"), Kind::Primary);
-                    if std::mem::take(&mut st.confirm_focus) {
+                    if take_focus {
                         yes.request_focus();
                     }
                     if yes.clicked() {
                         p.public = true;
                         // Public sessions are on the internet: turned on, they turn it on.
                         p.internet = true;
-                        st.confirm_public = false;
+                        st.prompt = InlinePrompt::None;
                     }
                     if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
-                        st.confirm_public = false;
+                        st.prompt = InlinePrompt::None;
                         if widgets::nav_mode() {
                             st.focus_target = Some(CardFocus::PublicSwitch);
                         }
@@ -464,8 +459,9 @@ impl App {
         }
         self.settings.prefs.room.clear();
         self.together.show_code = false;
-        self.together.confirm_leave = false;
-        self.together.confirm_leave_focus = false;
+        if matches!(self.together.prompt, InlinePrompt::ConfirmLeave { .. }) {
+            self.together.prompt = InlinePrompt::None;
+        }
         self.save_settings();
         if self.nav.pad_mode || widgets::nav_mode() {
             self.together.focus_target = Some(CardFocus::Room);
@@ -473,8 +469,9 @@ impl App {
     }
 
     pub(super) fn complete_unblock_all(&mut self) {
-        self.together.confirm_unblock = false;
-        self.together.confirm_unblock_focus = false;
+        if matches!(self.together.prompt, InlinePrompt::ConfirmUnblock { .. }) {
+            self.together.prompt = InlinePrompt::None;
+        }
         let blocked = Blocklist::open(Blocklist::default_path());
         let ok = match blocked.clear() {
             Ok(gone) => {
@@ -509,10 +506,10 @@ impl App {
             let st = &mut self.together;
             let focus = &mut self.nav.focus_first;
             let room = p.room.trim().to_string();
-            if let Some(code) = &mut st.join {
+            if let InlinePrompt::Join { code, focus: join_focus } = &mut st.prompt {
                 ui.label(RichText::new(t!("together.join_prompt")).color(TEXT2));
                 let r = widgets::text_field(ui, code, "PP1-XXXX-XXXX-…", ui.available_width(), 64);
-                if std::mem::take(&mut st.join_focus) {
+                if std::mem::take(join_focus) {
                     r.request_focus();
                 }
                 let valid = RoomCode::parse(code.trim()).is_some();
@@ -551,7 +548,7 @@ impl App {
                         p.internet = true;
                         st.show_code = false;
                     }
-                    st.join = None;
+                    st.prompt = InlinePrompt::None;
                     if widgets::nav_mode() {
                         st.focus_target = Some(CardFocus::Room);
                     }
@@ -584,19 +581,16 @@ impl App {
                                 st.show_code = !st.show_code;
                             }
                             if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                                st.join = Some(String::new());
-                                st.join_focus = true;
-                                st.confirm_leave = false;
-                                st.confirm_leave_focus = false;
+                                st.prompt = InlinePrompt::Join { code: String::new(), focus: true };
                             }
-                            if !st.confirm_leave
+                            if !matches!(st.prompt, InlinePrompt::ConfirmLeave { .. })
                                 && widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked()
                             {
-                                st.confirm_leave = true;
-                                st.confirm_leave_focus = true;
+                                st.prompt = InlinePrompt::ConfirmLeave { focus: true };
                             }
                         });
-                        if st.confirm_leave {
+                        if let InlinePrompt::ConfirmLeave { focus: leave_focus } = &mut st.prompt {
+                            let take_focus = std::mem::take(leave_focus);
                             ui.add_space(6.0);
                             let conf_out = egui::Frame::new()
                                 .fill(theme::BAD.gamma_multiply(0.11))
@@ -616,17 +610,17 @@ impl App {
                                             st.left = Some(room.clone());
                                             p.room.clear();
                                             st.show_code = false;
-                                            st.confirm_leave = false;
+                                            st.prompt = InlinePrompt::None;
                                             if pad_mode || widgets::nav_mode() {
                                                 st.focus_target = Some(CardFocus::Room);
                                             }
                                         }
                                         let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
-                                        if std::mem::take(&mut st.confirm_leave_focus) {
+                                        if take_focus {
                                             cancel.request_focus();
                                         }
                                         if cancel.clicked() {
-                                            st.confirm_leave = false;
+                                            st.prompt = InlinePrompt::None;
                                             if pad_mode || widgets::nav_mode() {
                                                 st.focus_target = Some(CardFocus::Room);
                                             }
@@ -668,8 +662,7 @@ impl App {
                                 st.show_code = true;
                             }
                             if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                                st.join = Some(String::new());
-                                st.join_focus = true;
+                                st.prompt = InlinePrompt::Join { code: String::new(), focus: true };
                             }
                             // The room just left: one press takes it back.
                             if let Some(code) = st.left.as_deref().and_then(RoomCode::parse)
@@ -715,14 +708,13 @@ impl App {
                 widgets::divider(ui);
                 let n = self.together.blocked.unwrap_or(0);
                 widgets::setting(ui, &t!("together.blocked", n = n), t!("together.blocked_sub"), |ui| {
-                    if n > 0 && !self.together.confirm_unblock {
+                    if n > 0 && !matches!(self.together.prompt, InlinePrompt::ConfirmUnblock { .. }) {
                         let r = widgets::button(ui, None, t!("together.unblock_all"), Kind::Secondary);
                         if self.together.take_focus(CardFocus::PublicBlocked) {
                             r.request_focus();
                         }
                         if r.clicked() {
-                            self.together.confirm_unblock = true;
-                            self.together.confirm_unblock_focus = true;
+                            self.together.prompt = InlinePrompt::ConfirmUnblock { focus: true };
                         }
                     }
                     if n == 0 && !self.together.unblocked.is_empty() {
@@ -740,7 +732,8 @@ impl App {
                     switch_resp.request_focus();
                 }
                 // Each was blocked one at a time, for a reason: a yes first.
-                if self.together.confirm_unblock && n > 0 {
+                if n > 0 && let InlinePrompt::ConfirmUnblock { focus: unblock_focus } = &mut self.together.prompt {
+                    let take_focus = std::mem::take(unblock_focus);
                     ui.add_space(4.0);
                     let conf_out = egui::Frame::new()
                         .fill(theme::BAD.gamma_multiply(0.11))
@@ -758,14 +751,14 @@ impl App {
                                 }
                                 if ub_btn.clicked() {
                                     unblock = true;
-                                    self.together.confirm_unblock = false;
+                                    self.together.prompt = InlinePrompt::None;
                                 }
                                 let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
-                                if std::mem::take(&mut self.together.confirm_unblock_focus) {
+                                if take_focus {
                                     cancel.request_focus();
                                 }
                                 if cancel.clicked() {
-                                    self.together.confirm_unblock = false;
+                                    self.together.prompt = InlinePrompt::None;
                                     if pad_mode || widgets::nav_mode() {
                                         self.together.focus_target = Some(CardFocus::PublicBlocked);
                                     }
@@ -869,11 +862,11 @@ mod tests {
         run(&mut p, &mut st, None);
         run(&mut p, &mut st, Some("public-switch"));
         run(&mut p, &mut st, None);
-        assert!(!p.public && st.confirm_public, "switching on asks first");
+        assert!(!p.public && matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }), "switching on asks first");
         run(&mut p, &mut st, Some("public-yes"));
-        assert!(p.public && !st.confirm_public, "yes turns them on");
+        assert!(p.public && st.prompt == InlinePrompt::None, "yes turns them on");
         run(&mut p, &mut st, Some("public-switch"));
-        assert!(!p.public && !st.confirm_public, "off is at once");
+        assert!(!p.public && st.prompt == InlinePrompt::None, "off is at once");
     }
 
     /// Joining a friend's room works directly when you already have a room, and remembers
@@ -887,7 +880,7 @@ mod tests {
         let friend = RoomCode::generate().to_string();
         app.settings.prefs.room = first.clone();
         app.settings.prefs.internet = false;
-        app.together.join = Some(friend.clone());
+        app.together.prompt = InlinePrompt::Join { code: friend.clone(), focus: false };
         let run = |app: &mut super::super::App, events: Vec<egui::Event>, t: f64| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
@@ -899,18 +892,20 @@ mod tests {
         };
         run(&mut app, Vec::new(), 0.5);
         // Verify the Join form shows even when already in a room, and Enter switches rooms.
-        assert_eq!(app.together.join.as_deref(), Some(friend.as_str()));
+        assert_eq!(app.together.prompt, InlinePrompt::Join { code: friend.clone(), focus: false });
         let mut events = Vec::new();
         for pressed in [true, false] {
             events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
         }
-        app.together.join_focus = true;
+        if let InlinePrompt::Join { focus, .. } = &mut app.together.prompt {
+            *focus = true;
+        }
         run(&mut app, Vec::new(), 1.0);
         run(&mut app, events, 1.5);
         assert_eq!(app.settings.prefs.room, friend);
         assert!(app.settings.prefs.internet);
         assert_eq!(app.together.left.as_deref(), Some(first.as_str()));
-        assert!(app.together.join.is_none());
+        assert_eq!(app.together.prompt, InlinePrompt::None);
     }
 
     #[test]
@@ -918,26 +913,24 @@ mod tests {
         let mut st = State::default();
         assert!(!st.dismiss_transient());
 
-        st.join = Some("PP1-TEST".into());
-        st.join_focus = true;
+        st.prompt = InlinePrompt::Join { code: "PP1-TEST".into(), focus: true };
         assert!(st.dismiss_transient());
-        assert!(st.join.is_none());
-        assert!(!st.join_focus);
+        assert_eq!(st.prompt, InlinePrompt::None);
         assert_eq!(st.focus_target, Some(CardFocus::Room));
 
-        st.confirm_leave = true;
+        st.prompt = InlinePrompt::ConfirmLeave { focus: false };
         assert!(st.dismiss_transient());
-        assert!(!st.confirm_leave);
+        assert_eq!(st.prompt, InlinePrompt::None);
         assert_eq!(st.focus_target, Some(CardFocus::Room));
 
-        st.confirm_public = true;
+        st.prompt = InlinePrompt::ConfirmPublic { focus: false };
         assert!(st.dismiss_transient());
-        assert!(!st.confirm_public);
+        assert_eq!(st.prompt, InlinePrompt::None);
         assert_eq!(st.focus_target, Some(CardFocus::PublicSwitch));
 
-        st.confirm_unblock = true;
+        st.prompt = InlinePrompt::ConfirmUnblock { focus: false };
         assert!(st.dismiss_transient());
-        assert!(!st.confirm_unblock);
+        assert_eq!(st.prompt, InlinePrompt::None);
         assert_eq!(st.focus_target, Some(CardFocus::PublicBlocked));
         assert!(!st.dismiss_transient());
     }

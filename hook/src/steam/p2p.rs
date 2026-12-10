@@ -158,8 +158,8 @@ fn session_sockets(server: bool, remote: u64) -> Option<(peerparty_core::PeerId,
 fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
     let (peer, sockets) = session_sockets(server, remote)?;
     let infos: Vec<peerparty_core::ChanInfo> = sockets.iter().filter_map(|s| lan.channel_info(peer, s)).collect();
-    let open = infos.iter().any(|i| i.open);
-    let connecting = !open && infos.iter().any(|i| i.connecting);
+    let open = infos.iter().any(|i| i.state == peerparty_core::ChanState::Open);
+    let connecting = !open && infos.iter().any(|i| i.state == peerparty_core::ChanState::Pending);
     if !open && !connecting {
         return None;
     }
