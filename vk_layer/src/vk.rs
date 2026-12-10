@@ -55,12 +55,21 @@ pub const VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO: VkStructureType = 47;
 pub const VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: VkStructureType = 48;
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2: VkStructureType = 1000059001;
+pub const VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2: VkStructureType = 1000059002;
+pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2: VkStructureType = 1000059003;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2: VkStructureType = 1000059004;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStructureType = 1000071000;
+pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 1000071001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
 pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
 pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
 pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
 pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
 pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: VkStructureType = 1000127001;
+pub const VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: VkStructureType = 1000158000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: VkStructureType = 1000158002;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType = 1000158003;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
 
@@ -93,7 +102,12 @@ pub const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
 
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
+pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0002;
 pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
+
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
+pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: VkFlags = 0x0000_1000;
+pub const VK_FORMAT_FEATURE_TRANSFER_DST_BIT: VkFlags = 0x0000_8000;
 
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = u32::MAX;
 pub const VK_QUEUE_FAMILY_EXTERNAL: u32 = 0xFFFF_FFFE;
@@ -131,6 +145,9 @@ pub type PfnVkCreateDevice = unsafe extern "C" fn(VkPhysicalDevice, *const VkDev
 pub type PfnVkDestroyDevice = unsafe extern "C" fn(VkDevice, *const c_void);
 pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(VkPhysicalDevice, *const c_char, *mut u32, *mut VkExtensionProperties) -> VkResult;
 pub type PfnVkGetPhysicalDeviceMemoryProperties = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties);
+pub type PfnVkGetPhysicalDeviceProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2);
+pub type PfnVkGetPhysicalDeviceFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, VkFormat, *mut VkFormatProperties2);
+pub type PfnVkGetPhysicalDeviceImageFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *const VkPhysicalDeviceImageFormatInfo2, *mut VkImageFormatProperties2) -> VkResult;
 pub type PfnVkGetDeviceQueue = unsafe extern "C" fn(VkDevice, u32, u32, *mut VkQueue);
 pub type PfnVkGetDeviceQueue2 = unsafe extern "C" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue);
 
@@ -556,6 +573,116 @@ pub struct VkMemoryGetFdInfoKHR {
 }
 
 #[repr(C)]
+pub struct VkPhysicalDeviceProperties2 {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    /// Oversized 8-byte-aligned buffer covering `VkPhysicalDeviceProperties` (824 bytes on x86_64).
+    pub properties_raw: [u64; 128],
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceIDProperties {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    pub device_luid: [u8; 8],
+    pub device_node_mask: u32,
+    pub device_luid_valid: VkBool32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkFormatProperties {
+    pub linear_tiling_features: VkFlags,
+    pub optimal_tiling_features: VkFlags,
+    pub buffer_features: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkFormatProperties2 {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub format_properties: VkFormatProperties,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkDrmFormatModifierPropertiesEXT {
+    pub drm_format_modifier: u64,
+    pub drm_format_modifier_plane_count: u32,
+    pub drm_format_modifier_tiling_features: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkDrmFormatModifierPropertiesListEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub drm_format_modifier_count: u32,
+    pub p_drm_format_modifier_properties: *mut VkDrmFormatModifierPropertiesEXT,
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceImageFormatInfo2 {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub format: VkFormat,
+    pub image_type: u32,
+    pub tiling: u32,
+    pub usage: VkFlags,
+    pub flags: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceExternalImageFormatInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_type: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub drm_format_modifier: u64,
+    pub sharing_mode: u32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageFormatProperties {
+    pub max_extent: VkExtent3D,
+    pub max_mip_levels: u32,
+    pub max_array_layers: u32,
+    pub sample_counts: VkFlags,
+    pub max_resource_size: VkDeviceSize,
+}
+
+#[repr(C)]
+pub struct VkImageFormatProperties2 {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub image_format_properties: VkImageFormatProperties,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkExternalMemoryProperties {
+    pub external_memory_features: VkFlags,
+    pub export_from_imported_handle_types: VkFlags,
+    pub compatible_handle_types: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkExternalImageFormatProperties {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub external_memory_properties: VkExternalMemoryProperties,
+}
+
+#[repr(C)]
 pub struct VkImageDrmFormatModifierListCreateInfoEXT {
     pub s_type: VkStructureType,
     pub p_next: *const c_void,
@@ -639,5 +766,12 @@ mod tests {
         assert_eq!(offset_of!(VkExportFenceCreateInfo, handle_types), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkFenceGetFdInfoKHR, fence), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkImageDrmFormatModifierPropertiesEXT, drm_format_modifier), size_of::<usize>() * 2);
+        assert_eq!(size_of::<VkDrmFormatModifierPropertiesEXT>(), 16);
+        assert_eq!(offset_of!(VkPhysicalDeviceIDProperties, device_uuid), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkPhysicalDeviceIDProperties, driver_uuid), size_of::<usize>() * 2 + 16);
+        assert_eq!(offset_of!(VkDrmFormatModifierPropertiesListEXT, p_drm_format_modifier_properties), size_of::<usize>() * 3);
+        assert_eq!(offset_of!(VkPhysicalDeviceImageDrmFormatModifierInfoEXT, drm_format_modifier), size_of::<usize>() * 2);
+        assert_eq!(size_of::<VkImageFormatProperties>(), 32);
+        assert_eq!(size_of::<VkExternalMemoryProperties>(), 12);
     }
 }

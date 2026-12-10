@@ -38,7 +38,10 @@ mod linux {
     use std::ptr;
     use std::sync::{Arc, MutexGuard, OnceLock};
 
-    use peerparty_protocol::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
+    use peerparty_protocol::dmabuf::{
+        DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS, vk_color_space_to_dxgi,
+        vk_format_to_dxgi,
+    };
 
     /// Non-poisoning mutex wrapper so a caught panic inside a Vulkan entry point
     /// cannot permanently poison layer state for the rest of the game session.
@@ -54,7 +57,7 @@ mod linux {
         }
     }
 
-    use crate::capture::{CaptureFuncs, SwapchainCapture, SwapchainMeta};
+    use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainCapture, SwapchainMeta};
     use crate::ipc::DmabufClient;
     use crate::{is_layer_enabled, vk};
 
@@ -78,12 +81,16 @@ mod linux {
         destroy_instance: Option<vk::PfnVkDestroyInstance>,
         enumerate_device_ext: Option<vk::PfnVkEnumerateDeviceExtensionProperties>,
         get_phys_mem_props: Option<vk::PfnVkGetPhysicalDeviceMemoryProperties>,
+        get_phys_props2: Option<vk::PfnVkGetPhysicalDeviceProperties2>,
+        get_phys_format_props2: Option<vk::PfnVkGetPhysicalDeviceFormatProperties2>,
+        get_phys_image_format_props2: Option<vk::PfnVkGetPhysicalDeviceImageFormatProperties2>,
     }
 
     struct SwapchainEntry {
         meta: SwapchainMeta,
         capture: Option<SwapchainCapture>,
         capture_failed: bool,
+        force_linear: bool,
     }
 
     struct DeviceInner {
@@ -106,6 +113,7 @@ mod linux {
         queue_present: Option<vk::PfnVkQueuePresentKHR>,
         capture_funcs: Option<CaptureFuncs>,
         mem_props: vk::VkPhysicalDeviceMemoryProperties,
+        local_mods: Option<LocalModifierSupport>,
         has_drm_modifier: bool,
         has_external_fence_fd: bool,
         capture_enabled: bool,
@@ -288,6 +296,123 @@ mod linux {
         supported.iter().any(|s| s.as_bytes() == name.to_bytes())
     }
 
+    unsafe fn query_local_modifier_support(
+        phys: vk::VkPhysicalDevice,
+        get_props2: vk::PfnVkGetPhysicalDeviceProperties2,
+        get_fmt2: vk::PfnVkGetPhysicalDeviceFormatProperties2,
+        get_img_fmt2: vk::PfnVkGetPhysicalDeviceImageFormatProperties2,
+    ) -> Option<LocalModifierSupport> {
+        let mut id_props = vk::VkPhysicalDeviceIDProperties {
+            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+            p_next: ptr::null_mut(),
+            device_uuid: [0u8; 16],
+            driver_uuid: [0u8; 16],
+            device_luid: [0u8; 8],
+            device_node_mask: 0,
+            device_luid_valid: 0,
+        };
+        let mut props2 = vk::VkPhysicalDeviceProperties2 {
+            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            p_next: (&mut id_props as *mut vk::VkPhysicalDeviceIDProperties).cast::<c_void>(),
+            properties_raw: [0u64; 128],
+        };
+        unsafe { get_props2(phys, &mut props2) };
+        if id_props.device_uuid == [0u8; 16] {
+            return None;
+        }
+
+        let need_features =
+            vk::VK_FORMAT_FEATURE_TRANSFER_DST_BIT | vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        let usage = vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk::VK_IMAGE_USAGE_SAMPLED_BIT;
+        let mut formats = Vec::with_capacity(RAW_VK_FORMATS.len());
+
+        for &vk_format in &RAW_VK_FORMATS {
+            let mut mod_list = vk::VkDrmFormatModifierPropertiesListEXT {
+                s_type: vk::VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+                p_next: ptr::null_mut(),
+                drm_format_modifier_count: 0,
+                p_drm_format_modifier_properties: ptr::null_mut(),
+            };
+            let mut fmt_props2 = vk::VkFormatProperties2 {
+                s_type: vk::VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+                p_next: (&mut mod_list as *mut vk::VkDrmFormatModifierPropertiesListEXT)
+                    .cast::<c_void>(),
+                format_properties: vk::VkFormatProperties::default(),
+            };
+            unsafe { get_fmt2(phys, vk_format, &mut fmt_props2) };
+            let count = (mod_list.drm_format_modifier_count as usize).min(256);
+            if count == 0 {
+                continue;
+            }
+            let mut entries = vec![vk::VkDrmFormatModifierPropertiesEXT::default(); count];
+            mod_list.drm_format_modifier_count = count as u32;
+            mod_list.p_drm_format_modifier_properties = entries.as_mut_ptr();
+            unsafe { get_fmt2(phys, vk_format, &mut fmt_props2) };
+
+            let mut supported_mods = Vec::new();
+            for entry in entries.iter().take(mod_list.drm_format_modifier_count as usize) {
+                let m = entry.drm_format_modifier;
+                let planes = entry.drm_format_modifier_plane_count;
+                if m == DRM_FORMAT_MOD_INVALID
+                    || !(1..=MAX_PLANES as u32).contains(&planes)
+                    || (entry.drm_format_modifier_tiling_features & need_features) != need_features
+                {
+                    continue;
+                }
+                let mod_info = vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
+                    s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+                    p_next: ptr::null(),
+                    drm_format_modifier: m,
+                    sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
+                    queue_family_index_count: 0,
+                    p_queue_family_indices: ptr::null(),
+                };
+                let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
+                    s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+                    p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT)
+                        .cast::<c_void>(),
+                    handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                };
+                let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
+                    s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+                    p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo)
+                        .cast::<c_void>(),
+                    format: vk_format,
+                    image_type: vk::VK_IMAGE_TYPE_2D,
+                    tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                    usage,
+                    flags: 0,
+                };
+                let mut ext_props = vk::VkExternalImageFormatProperties {
+                    s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+                    p_next: ptr::null_mut(),
+                    external_memory_properties: vk::VkExternalMemoryProperties::default(),
+                };
+                let mut img_props2 = vk::VkImageFormatProperties2 {
+                    s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+                    p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties)
+                        .cast::<c_void>(),
+                    image_format_properties: vk::VkImageFormatProperties::default(),
+                };
+                if unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS
+                    && (ext_props.external_memory_properties.external_memory_features
+                        & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
+                        != 0
+                {
+                    supported_mods.push((m, planes));
+                }
+            }
+            if !supported_mods.is_empty() {
+                formats.push((vk_format, supported_mods));
+            }
+        }
+        Some(LocalModifierSupport {
+            device_uuid: id_props.device_uuid,
+            driver_uuid: id_props.driver_uuid,
+            formats,
+        })
+    }
+
     unsafe extern "C" fn create_instance(
         p_create_info: *const vk::VkInstanceCreateInfo,
         p_allocator: *const c_void,
@@ -331,6 +456,38 @@ mod linux {
                         inst,
                         c"vkGetPhysicalDeviceMemoryProperties",
                     ),
+                    get_phys_props2: load_instance_proc(
+                        next_gipa,
+                        inst,
+                        c"vkGetPhysicalDeviceProperties2",
+                    )
+                    .or_else(|| {
+                        load_instance_proc(next_gipa, inst, c"vkGetPhysicalDeviceProperties2KHR")
+                    }),
+                    get_phys_format_props2: load_instance_proc(
+                        next_gipa,
+                        inst,
+                        c"vkGetPhysicalDeviceFormatProperties2",
+                    )
+                    .or_else(|| {
+                        load_instance_proc(
+                            next_gipa,
+                            inst,
+                            c"vkGetPhysicalDeviceFormatProperties2KHR",
+                        )
+                    }),
+                    get_phys_image_format_props2: load_instance_proc(
+                        next_gipa,
+                        inst,
+                        c"vkGetPhysicalDeviceImageFormatProperties2",
+                    )
+                    .or_else(|| {
+                        load_instance_proc(
+                            next_gipa,
+                            inst,
+                            c"vkGetPhysicalDeviceImageFormatProperties2KHR",
+                        )
+                    }),
                 };
                 instances().lock().insert(key, data);
             }
@@ -389,11 +546,25 @@ mod linux {
             };
 
             let inst_key = dispatch_key(physical_device);
-            let (enumerate_ext, get_mem_props) = instances()
+            let (
+                enumerate_ext,
+                get_mem_props,
+                get_phys_props2,
+                get_phys_format_props2,
+                get_phys_image_format_props2,
+            ) = instances()
                 .lock()
                 .get(&inst_key)
-                .map(|d| (d.enumerate_device_ext, d.get_phys_mem_props))
-                .unwrap_or((None, None));
+                .map(|d| {
+                    (
+                        d.enumerate_device_ext,
+                        d.get_phys_mem_props,
+                        d.get_phys_props2,
+                        d.get_phys_format_props2,
+                        d.get_phys_image_format_props2,
+                    )
+                })
+                .unwrap_or((None, None, None, None, None));
 
             let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
             if let Some(get_props) = get_mem_props {
@@ -479,6 +650,15 @@ mod linux {
                     None
                 };
                 let capture_enabled = has_dmabuf_export && capture_funcs.is_some();
+                let local_mods = if capture_enabled
+                    && has_drm_modifier
+                    && let (Some(p2), Some(f2), Some(if2)) =
+                        (get_phys_props2, get_phys_format_props2, get_phys_image_format_props2)
+                {
+                    query_local_modifier_support(physical_device, p2, f2, if2)
+                } else {
+                    None
+                };
                 let state = Arc::new(DeviceState {
                     device_handle: dev as usize,
                     next_gdpa,
@@ -495,6 +675,7 @@ mod linux {
                     queue_present: load_device_proc(next_gdpa, dev, c"vkQueuePresentKHR"),
                     capture_funcs,
                     mem_props,
+                    local_mods,
                     has_drm_modifier,
                     has_external_fence_fd,
                     capture_enabled,
@@ -648,7 +829,12 @@ mod linux {
                     };
                     state.inner.lock().swapchains.insert(
                         swapchain,
-                        SwapchainEntry { meta, capture: None, capture_failed: false },
+                        SwapchainEntry {
+                            meta,
+                            capture: None,
+                            capture_failed: false,
+                            force_linear: false,
+                        },
                     );
                 }
             }
@@ -743,16 +929,19 @@ mod linux {
                                     generation,
                                     state.has_drm_modifier,
                                     state.has_external_fence_fd,
+                                    state.local_mods.as_ref(),
+                                    entry.force_linear,
                                     client,
                                 ) {
                                     Some(cap) => entry.capture = Some(cap),
                                     None => entry.capture_failed = true,
                                 }
                             }
+                            let mut rejected_linear = false;
                             if let Some(cap) = entry.capture.as_mut()
                                 && let Some(&swap_img) = entry.meta.images.get(img_idx)
                             {
-                                done_semaphore = cap.on_present(
+                                let (sem, rej) = cap.on_present(
                                     state.device(),
                                     queue,
                                     funcs,
@@ -760,6 +949,14 @@ mod linux {
                                     &present_info,
                                     client,
                                 );
+                                done_semaphore = sem;
+                                rejected_linear = rej;
+                            }
+                            if rejected_linear {
+                                entry.force_linear = true;
+                                if let Some(cap) = entry.capture.take() {
+                                    dead_captures.push(cap);
+                                }
                             }
                             socket_dead = client.is_dead();
                         }

@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | 0 | 4 | magic `PPDB` |
 //! | 4 | 4 | protocol version (`VERSION`) |
-//! | 8 | 1 | message tag (`1` Hello, `2` Surface, `3` Frame, `4` Release) |
+//! | 8 | 1 | message tag (`1` Hello, `2` Surface, `3` Frame, `4` Release, `5` HostCaps, `6` SurfaceReject) |
 //! | 9 | 3 | reserved padding, must be zero |
 //!
 //! File descriptor conventions (`SCM_RIGHTS` ancillary data):
@@ -18,15 +18,24 @@
 //!   `vkGetMemoryFdKHR`, which backs all planes of that slot's image (`planes[..plane_count]`).
 //! - `DmabufMsg::Frame`: 1 sync fd if `has_sync_fd` is `true`, otherwise 0 fds.
 //! - `DmabufMsg::Release`: 0 fds.
+//! - `DmabufMsg::HostCaps`: 0 fds.
+//! - `DmabufMsg::SurfaceReject`: 0 fds.
 
 use crate::frame_ring;
 
 /// 4-byte wire magic identifying PeerParty DMA-BUF messages.
 pub const MAGIC: [u8; 4] = *b"PPDB";
 /// Wire protocol version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Maximum DRM/Vulkan memory planes per DMA-BUF image.
 pub const MAX_PLANES: usize = 4;
+/// Maximum distinct raw Vulkan formats advertised in `DmabufHostCaps`.
+pub const MAX_HOST_FORMATS: usize = 4;
+/// Maximum DRM format modifiers advertised per format in `DmabufHostCaps`.
+pub const MAX_MODIFIERS_PER_FORMAT: usize = 64;
+/// Raw Vulkan formats imported by the Linux compositor (`B8G8R8A8_UNORM`,
+/// `R8G8B8A8_UNORM`, `A2B10G10R10_UNORM_PACK32`, `R16G16B16A16_SFLOAT`).
+pub const RAW_VK_FORMATS: [u32; MAX_HOST_FORMATS] = [44, 37, 64, 97];
 /// Upper bound on frame width or height accepted from the wire.
 pub const MAX_DIMENSION: u32 = 16384;
 /// Sentinel DRM format modifier (`DRM_FORMAT_MOD_INVALID`) when no explicit modifier is used.
@@ -39,14 +48,19 @@ const HELLO_BODY_LEN: usize = 8;
 const SURFACE_BODY_LEN: usize = 66;
 const FRAME_BODY_LEN: usize = 10;
 const RELEASE_BODY_LEN: usize = 5;
+const HOST_CAPS_FIXED_LEN: usize = 34;
+const SURFACE_REJECT_BODY_LEN: usize = 5;
 
-/// Largest encoded `DmabufMsg` payload in bytes (header + `DmabufSurface`).
-pub const MAX_MSG_BYTES: usize = HEADER_LEN + SURFACE_BODY_LEN;
+/// Largest encoded `DmabufMsg` payload in bytes (header + maximal `DmabufHostCaps`).
+pub const MAX_MSG_BYTES: usize =
+    HEADER_LEN + HOST_CAPS_FIXED_LEN + MAX_HOST_FORMATS * (4 + 2 + MAX_MODIFIERS_PER_FORMAT * 8);
 
 const TAG_HELLO: u8 = 1;
 const TAG_SURFACE: u8 = 2;
 const TAG_FRAME: u8 = 3;
 const TAG_RELEASE: u8 = 4;
+const TAG_HOST_CAPS: u8 = 5;
+const TAG_SURFACE_REJECT: u8 = 6;
 
 /// Offset and row stride (in bytes) of one plane within a slot's DMA-BUF allocation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,13 +115,57 @@ pub struct DmabufHello {
     pub slot: u32,
 }
 
-/// A single message exchanged over the PeerParty DMA-BUF Unix domain socket.
+/// Host-supported importable DRM format modifiers for one raw Vulkan format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmabufFormatModifiers {
+    pub vk_format: u32,
+    pub modifiers: Vec<u64>,
+}
+
+/// Host -> layer capability advertisement sent after `Hello` so the Vulkan capture layer
+/// can negotiate tiled/compressed same-GPU DRM format modifiers with automatic fallback
+/// to `DRM_FORMAT_MOD_LINEAR` on cross-GPU or unsupported setups (0 fds).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmabufHostCaps {
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    pub supports_modifiers: bool,
+    pub formats: Vec<DmabufFormatModifiers>,
+}
+
+impl DmabufHostCaps {
+    /// Returns the host-supported DRM modifiers for raw Vulkan format `vk_format`, if any.
+    pub fn modifiers_for(&self, vk_format: u32) -> &[u64] {
+        self.formats
+            .iter()
+            .find(|f| f.vk_format == vk_format)
+            .map_or(&[], |f| f.modifiers.as_slice())
+    }
+}
+
+/// Host -> layer notification that importing `generation` failed (0 fds). When
+/// `force_linear` is `true`, the layer recreates that swapchain's capture slots with
+/// `DRM_FORMAT_MOD_LINEAR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmabufSurfaceReject {
+    pub generation: u32,
+    pub force_linear: bool,
+}
+
+/// A single message exchanged over the PeerParty DMA-BUF Unix domain socket.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DmabufMsg {
     Hello(DmabufHello),
     Surface(DmabufSurface),
     Frame(DmabufFrame),
     Release(DmabufRelease),
+    HostCaps(DmabufHostCaps),
+    SurfaceReject(DmabufSurfaceReject),
+}
+
+fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
+    let bytes: [u8; 2] = buf.get(off..off + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
 }
 
 fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
@@ -133,6 +191,8 @@ impl DmabufMsg {
             DmabufMsg::Surface(s) => usize::from(s.slot_count),
             DmabufMsg::Frame(f) => usize::from(f.has_sync_fd),
             DmabufMsg::Release(_) => 0,
+            DmabufMsg::HostCaps(_) => 0,
+            DmabufMsg::SurfaceReject(_) => 0,
         }
     }
 
@@ -150,6 +210,15 @@ impl DmabufMsg {
             DmabufMsg::Surface(_) => SURFACE_BODY_LEN,
             DmabufMsg::Frame(_) => FRAME_BODY_LEN,
             DmabufMsg::Release(_) => RELEASE_BODY_LEN,
+            DmabufMsg::HostCaps(c) => {
+                HOST_CAPS_FIXED_LEN
+                    + c.formats
+                        .iter()
+                        .take(MAX_HOST_FORMATS)
+                        .map(|f| 4 + 2 + f.modifiers.len().min(MAX_MODIFIERS_PER_FORMAT) * 8)
+                        .sum::<usize>()
+            }
+            DmabufMsg::SurfaceReject(_) => SURFACE_REJECT_BODY_LEN,
         };
         HEADER_LEN + body_len
     }
@@ -161,12 +230,14 @@ impl DmabufMsg {
             DmabufMsg::Surface(_) => TAG_SURFACE,
             DmabufMsg::Frame(_) => TAG_FRAME,
             DmabufMsg::Release(_) => TAG_RELEASE,
+            DmabufMsg::HostCaps(_) => TAG_HOST_CAPS,
+            DmabufMsg::SurfaceReject(_) => TAG_SURFACE_REJECT,
         };
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.push(tag);
         out.extend_from_slice(&[0u8; 3]);
-        match *self {
+        match self {
             DmabufMsg::Hello(h) => {
                 out.extend_from_slice(&h.pid.to_le_bytes());
                 out.extend_from_slice(&h.slot.to_le_bytes());
@@ -195,6 +266,25 @@ impl DmabufMsg {
             DmabufMsg::Release(r) => {
                 out.extend_from_slice(&r.generation.to_le_bytes());
                 out.push(r.slot);
+            }
+            DmabufMsg::HostCaps(c) => {
+                out.extend_from_slice(&c.device_uuid);
+                out.extend_from_slice(&c.driver_uuid);
+                out.push(u8::from(c.supports_modifiers));
+                let fmt_count = c.formats.len().min(MAX_HOST_FORMATS);
+                out.push(fmt_count as u8);
+                for f in c.formats.iter().take(fmt_count) {
+                    out.extend_from_slice(&f.vk_format.to_le_bytes());
+                    let mod_count = f.modifiers.len().min(MAX_MODIFIERS_PER_FORMAT);
+                    out.extend_from_slice(&(mod_count as u16).to_le_bytes());
+                    for &m in f.modifiers.iter().take(mod_count) {
+                        out.extend_from_slice(&m.to_le_bytes());
+                    }
+                }
+            }
+            DmabufMsg::SurfaceReject(r) => {
+                out.extend_from_slice(&r.generation.to_le_bytes());
+                out.push(u8::from(r.force_linear));
             }
         }
     }
@@ -297,8 +387,77 @@ impl DmabufMsg {
                 }
                 Some(DmabufMsg::Release(DmabufRelease { generation, slot }))
             }
+            TAG_HOST_CAPS => {
+                if body.len() < HOST_CAPS_FIXED_LEN {
+                    return None;
+                }
+                let device_uuid: [u8; 16] = body[0..16].try_into().ok()?;
+                let driver_uuid: [u8; 16] = body[16..32].try_into().ok()?;
+                let supports_modifiers = match body[32] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                let fmt_count = usize::from(body[33]);
+                if fmt_count > MAX_HOST_FORMATS {
+                    return None;
+                }
+                let mut pos = HOST_CAPS_FIXED_LEN;
+                let mut formats = Vec::with_capacity(fmt_count);
+                for _ in 0..fmt_count {
+                    let vk_format = read_u32(body, pos)?;
+                    let mod_count = usize::from(read_u16(body, pos + 4)?);
+                    pos += 6;
+                    if mod_count > MAX_MODIFIERS_PER_FORMAT {
+                        return None;
+                    }
+                    let mut modifiers = Vec::with_capacity(mod_count);
+                    for _ in 0..mod_count {
+                        modifiers.push(read_u64(body, pos)?);
+                        pos += 8;
+                    }
+                    formats.push(DmabufFormatModifiers { vk_format, modifiers });
+                }
+                if pos != body.len() {
+                    return None;
+                }
+                Some(DmabufMsg::HostCaps(DmabufHostCaps {
+                    device_uuid,
+                    driver_uuid,
+                    supports_modifiers,
+                    formats,
+                }))
+            }
+            TAG_SURFACE_REJECT => {
+                if body.len() != SURFACE_REJECT_BODY_LEN {
+                    return None;
+                }
+                let generation = read_u32(body, 0)?;
+                let force_linear = match body[4] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                if generation == 0 {
+                    return None;
+                }
+                Some(DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }))
+            }
             _ => None,
         }
+    }
+}
+
+/// Normalizes a supported Vulkan swapchain format to its raw UNORM/float twin imported by
+/// the Linux compositor (`SRGB` twins map to `UNORM` so producer and consumer negotiate
+/// identical `VkFormat` modifiers while `vkCmdCopyImage` performs a raw bit copy).
+pub fn vk_format_raw_unorm(vk_format: u32) -> Option<u32> {
+    match vk_format {
+        44 | 50 => Some(44), // B8G8R8A8_UNORM
+        37 | 43 => Some(37), // R8G8B8A8_UNORM
+        64 => Some(64),      // A2B10G10R10_UNORM_PACK32
+        97 => Some(97),      // R16G16B16A16_SFLOAT
+        _ => None,
     }
 }
 
@@ -350,29 +509,54 @@ mod tests {
     fn round_trip_all_variants_and_expected_fds() {
         let hello = DmabufMsg::Hello(DmabufHello { pid: 4242, slot: 1 });
         let enc = hello.encode();
-        assert_eq!(DmabufMsg::decode(&enc), Some(hello));
         assert_eq!(hello.expected_fds(), 0);
+        assert_eq!(DmabufMsg::decode(&enc), Some(hello));
 
         let surface = DmabufMsg::Surface(sample_surface());
         let enc = surface.encode();
-        assert_eq!(enc.len(), MAX_MSG_BYTES);
+        assert_eq!(enc.len(), surface.encoded_len());
+        assert!(enc.len() <= MAX_MSG_BYTES);
         assert_eq!(DmabufMsg::decode(&enc), Some(surface));
-        assert_eq!(surface.expected_fds(), frame_ring::SLOTS);
+        assert_eq!(DmabufMsg::Surface(sample_surface()).expected_fds(), frame_ring::SLOTS);
 
         let frame_sync = DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 1, has_sync_fd: true, seq: 99 });
         let enc = frame_sync.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(frame_sync));
-        assert_eq!(frame_sync.expected_fds(), 1);
+        assert_eq!(DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 1, has_sync_fd: true, seq: 99 }).expected_fds(), 1);
 
         let frame_nosync = DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 2, has_sync_fd: false, seq: 100 });
         let enc = frame_nosync.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(frame_nosync));
-        assert_eq!(frame_nosync.expected_fds(), 0);
+        assert_eq!(DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 2, has_sync_fd: false, seq: 100 }).expected_fds(), 0);
 
         let release = DmabufMsg::Release(DmabufRelease { generation: 2, slot: 0 });
         let enc = release.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(release));
-        assert_eq!(release.expected_fds(), 0);
+        assert_eq!(DmabufMsg::Release(DmabufRelease { generation: 2, slot: 0 }).expected_fds(), 0);
+
+        let caps = DmabufHostCaps {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            supports_modifiers: true,
+            formats: vec![
+                DmabufFormatModifiers { vk_format: 44, modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR] },
+                DmabufFormatModifiers { vk_format: 37, modifiers: vec![DRM_FORMAT_MOD_LINEAR] },
+            ],
+        };
+        let caps_msg = DmabufMsg::HostCaps(caps.clone());
+        let enc = caps_msg.encode();
+        assert_eq!(enc.len(), caps_msg.encoded_len());
+        assert!(enc.len() <= MAX_MSG_BYTES);
+        assert_eq!(caps_msg.expected_fds(), 0);
+        assert_eq!(DmabufMsg::decode(&enc), Some(caps_msg));
+        assert_eq!(caps.modifiers_for(44), &[0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR]);
+        assert_eq!(caps.modifiers_for(97), &[]);
+
+        let reject = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 3, force_linear: true });
+        let enc = reject.encode();
+        assert_eq!(enc.len(), reject.encoded_len());
+        assert_eq!(reject.expected_fds(), 0);
+        assert_eq!(DmabufMsg::decode(&enc), Some(reject));
     }
 
     #[test]
@@ -452,6 +636,36 @@ mod tests {
         assert_eq!(DmabufMsg::decode(&bad_rel), None);
         let zero_gen_rel = DmabufMsg::Release(DmabufRelease { generation: 0, slot: 0 }).encode();
         assert_eq!(DmabufMsg::decode(&zero_gen_rel), None);
+
+        // Invalid HostCaps / SurfaceReject fields.
+        let mut caps_bytes = DmabufMsg::HostCaps(DmabufHostCaps {
+            device_uuid: [1; 16],
+            driver_uuid: [2; 16],
+            supports_modifiers: true,
+            formats: vec![DmabufFormatModifiers { vk_format: 44, modifiers: vec![0] }],
+        })
+        .encode();
+        assert_eq!(DmabufMsg::decode(&caps_bytes[..caps_bytes.len() - 1]), None);
+        caps_bytes.push(0);
+        assert_eq!(DmabufMsg::decode(&caps_bytes), None);
+        let mut bad_bool = DmabufMsg::HostCaps(DmabufHostCaps {
+            device_uuid: [0; 16],
+            driver_uuid: [0; 16],
+            supports_modifiers: false,
+            formats: Vec::new(),
+        })
+        .encode();
+        bad_bool[HEADER_LEN + 32] = 2;
+        assert_eq!(DmabufMsg::decode(&bad_bool), None);
+        bad_bool[HEADER_LEN + 32] = 1;
+        bad_bool[HEADER_LEN + 33] = (MAX_HOST_FORMATS as u8) + 1;
+        assert_eq!(DmabufMsg::decode(&bad_bool), None);
+
+        let zero_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 0, force_linear: true }).encode();
+        assert_eq!(DmabufMsg::decode(&zero_rej), None);
+        let mut bad_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 1, force_linear: true }).encode();
+        bad_rej[HEADER_LEN + 4] = 2;
+        assert_eq!(DmabufMsg::decode(&bad_rej), None);
     }
 
     #[test]
@@ -466,7 +680,12 @@ mod tests {
         for vk in [44, 50, 37, 43, 64, 97] {
             let dxgi = vk_format_to_dxgi(vk).unwrap();
             assert!(frame_ring::bytes_per_pixel(dxgi).is_some());
+            let raw = vk_format_raw_unorm(vk).unwrap();
+            assert!(RAW_VK_FORMATS.contains(&raw));
         }
+        assert_eq!(vk_format_raw_unorm(50), Some(44));
+        assert_eq!(vk_format_raw_unorm(43), Some(37));
+        assert_eq!(vk_format_raw_unorm(1), None);
 
         assert_eq!(vk_color_space_to_dxgi(1000104008), frame_ring::COLOR_SPACE_HDR10);
         assert_eq!(vk_color_space_to_dxgi(1000104002), frame_ring::COLOR_SPACE_SCRGB);
