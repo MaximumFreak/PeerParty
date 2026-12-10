@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Rect, Sense, Str
 use super::icons::Icon;
 use super::scan::{Game, Source};
 use super::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
-use super::{Action, App, Category, IconSlot, file_uri, first_focus, fx, hover_in, store, widgets};
+use super::{Action, App, Category, IconSlot, file_uri, first_focus, fx, hover_in, widgets};
 use crate::t;
 
 const CARD_W: f32 = 164.0;

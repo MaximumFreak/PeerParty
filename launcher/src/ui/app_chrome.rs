@@ -568,7 +568,10 @@ impl App {
                     }
                     self.play(&k);
                 }
-                None => self.select_game(Some(keys[0].clone())),
+                None => {
+                    let first = self.lib.entry_key(visible[0]).to_string();
+                    self.select_game(Some(first));
+                }
             }
         }
     }
