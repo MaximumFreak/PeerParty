@@ -7,6 +7,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{LazyLock, Once, OnceLock};
 use peerparty_core::sync::Mutex;
 use std::time::Instant;
@@ -14,12 +16,26 @@ use std::time::Instant;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 
+struct RawEntry {
+    ms: u128,
+    tid: u32,
+    body: String,
+}
+
 struct Log {
     file: Mutex<File>,
     start: Instant,
     /// Bytes written so far (see MAX_BYTES).
-    written: std::sync::atomic::AtomicU64,
+    written: AtomicU64,
+    /// Bounded channel to the background log writer once `enable_async()` has started it.
+    tx: OnceLock<SyncSender<RawEntry>>,
+    /// Lines dropped when `tx` was full so game threads never block on disk I/O.
+    dropped: AtomicU64,
 }
+
+/// Bounded queue depth for the background log writer: absorbs bursts without blocking
+/// game threads or growing unbounded if disk I/O stalls.
+const ASYNC_QUEUE_CAP: usize = 2048;
 
 /// A run's log stops here. Lines are thinned out where they repeat, so a real run stays
 /// far below this; it is for whatever isn't (another player's copy sending something
@@ -27,7 +43,7 @@ struct Log {
 const MAX_BYTES: u64 = 256 << 20;
 
 static LOG: OnceLock<Log> = OnceLock::new();
-static CALLS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CALLS: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 thread_local! {
     /// Set while this thread is inside PeerParty code, so hooked calls made by our own
@@ -67,40 +83,121 @@ pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     LOG.set(Log {
         file: Mutex::new(file),
         start: Instant::now(),
-        written: std::sync::atomic::AtomicU64::new(0),
+        written: AtomicU64::new(0),
+        tx: OnceLock::new(),
+        dropped: AtomicU64::new(0),
     })
     .ok()?;
     Some(path)
 }
 
-#[inline(never)]
-pub fn line(args: fmt::Arguments) {
+/// Starts the background log writer thread so game threads do not run redaction or
+/// synchronous `WriteFile` syscalls. Must be called outside `DllMain` (never under
+/// the Windows loader lock).
+pub fn enable_async() {
     let Some(log) = LOG.get() else { return };
-    if log.written.load(std::sync::atomic::Ordering::Relaxed) >= MAX_BYTES {
+    if log.tx.get().is_some() {
         return;
     }
-    let ms = log.start.elapsed().as_millis();
-    let body = format!("{args}");
-    let body = peerparty_core::redact::log_line(&body);
-    let mut text = format!(
+    let (tx, rx) = mpsc::sync_channel::<RawEntry>(ASYNC_QUEUE_CAP);
+    if log.tx.set(tx).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("peerparty-log".into())
+        .spawn(move || run_writer(&log.file, rx, &log.written, &log.dropped));
+}
+
+fn format_entry(entry: &RawEntry) -> String {
+    let body = peerparty_core::redact::log_line(&entry.body);
+    format!(
         "[{:>4}.{:03} t{:<5}] {body}\r\n",
-        ms / 1000,
-        ms % 1000,
-        unsafe { GetCurrentThreadId() }
-    );
-    let mut f = log.file.lock();
-    let _ = WRITING.try_with(|w| w.set(true));
-    let _writing = ClearWriting;
-    let before = log.written.fetch_add(text.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        entry.ms / 1000,
+        entry.ms % 1000,
+        entry.tid,
+    )
+}
+
+fn append_capped(buf: &mut Vec<u8>, written: &AtomicU64, mut text: String) {
+    let before = written.fetch_add(text.len() as u64, Ordering::Relaxed);
     if before >= MAX_BYTES {
         return;
     }
     if before + text.len() as u64 >= MAX_BYTES {
         text.push_str(&format!("[log] this log reached {} MiB: nothing more is written to it this run\r\n", MAX_BYTES >> 20));
     }
-    let _ = f.write_all(text.as_bytes());
-    // A spike log is only useful if a crash still leaves it on disk.
+    buf.extend_from_slice(text.as_bytes());
+}
+
+fn write_batch<W: Write>(out: &Mutex<W>, buf: &[u8]) {
+    if buf.is_empty() {
+        return;
+    }
+    let mut f = out.lock();
+    let _ = WRITING.try_with(|w| w.set(true));
+    let _writing = ClearWriting;
+    let _ = f.write_all(buf);
     let _ = f.flush();
+}
+
+fn run_writer<W: Write>(out: &Mutex<W>, rx: mpsc::Receiver<RawEntry>, written: &AtomicU64, dropped: &AtomicU64) {
+    let mut batch = Vec::with_capacity(8192);
+    while let Ok(first) = rx.recv() {
+        batch.clear();
+        if written.load(Ordering::Relaxed) < MAX_BYTES {
+            append_capped(&mut batch, written, format_entry(&first));
+        }
+        // Drain a bounded batch before flushing so bursts coalesce into one write
+        // without starving drop reporting or disk flushes under sustained spam.
+        for _ in 1..ASYNC_QUEUE_CAP {
+            let Ok(next) = rx.try_recv() else { break };
+            if written.load(Ordering::Relaxed) < MAX_BYTES {
+                append_capped(&mut batch, written, format_entry(&next));
+            }
+        }
+        let lost = dropped.swap(0, Ordering::AcqRel);
+        if lost > 0 && written.load(Ordering::Relaxed) < MAX_BYTES {
+            append_capped(
+                &mut batch,
+                written,
+                format!("[log] dropped {lost} lines while the log writer was busy\r\n"),
+            );
+        }
+        write_batch(out, &batch);
+    }
+}
+
+fn line_sync(log: &Log, entry: RawEntry) {
+    let mut batch = Vec::new();
+    append_capped(&mut batch, &log.written, format_entry(&entry));
+    // A startup or panic log is only useful if a crash still leaves it on disk.
+    write_batch(&log.file, &batch);
+}
+
+#[inline(never)]
+pub fn line(args: fmt::Arguments) {
+    let Some(log) = LOG.get() else { return };
+    if log.written.load(Ordering::Relaxed) >= MAX_BYTES {
+        return;
+    }
+    let entry = RawEntry {
+        ms: log.start.elapsed().as_millis(),
+        tid: unsafe { GetCurrentThreadId() },
+        body: format!("{args}"),
+    };
+    if let Some(tx) = log.tx.get() {
+        match tx.try_send(entry) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                log.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(entry)) => {
+                line_sync(log, entry);
+            }
+        }
+        return;
+    }
+    line_sync(log, entry);
 }
 
 struct ClearWriting;
@@ -168,7 +265,16 @@ fn log_panic_with(emit: impl FnOnce()) -> bool {
 
 fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     log_panic_with(|| {
-        line(format_args!("{}", format_panic(info)));
+        let Some(log) = LOG.get() else { return };
+        // Always write panics synchronously so they reach disk even if the process aborts immediately.
+        line_sync(
+            log,
+            RawEntry {
+                ms: log.start.elapsed().as_millis(),
+                tid: unsafe { GetCurrentThreadId() },
+                body: format_panic(info),
+            },
+        );
     });
 }
 
@@ -220,27 +326,36 @@ pub fn gap(layer: &str, what: &str) {
 /// The most distinct keys `throttle` counts at once.
 const MAX_KEYS: usize = 4096;
 
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 /// Counts occurrences of `key` and says whether this one should be logged: the first
 /// `first` times, then at every power of two, so hot calls show their rate without
 /// flooding the log.
-pub fn throttle(map: &Mutex<HashMap<String, u64>>, key: &str, first: u64) -> Option<u64> {
+pub fn throttle(map: &Mutex<HashMap<u64, u64>>, key: &str, first: u64) -> Option<u64> {
+    let hash = fnv1a_64(key.as_bytes());
     let mut m = map.lock();
     // Keys carry what varies (a host name, an id): a game that looks up thousands of
-    // names mustn't grow this without end. Full, the counts start over.
-    if m.len() >= MAX_KEYS && !m.contains_key(key) {
-        m.clear();
+    // names mustn't grow this without end. Evict one-shot keys first so active hot
+    // throttles aren't reset into a fresh burst of log writes; if the table is still
+    // near capacity (all slots hot), clear it so new keys are never permanently starved
+    // or stuck scanning on every call.
+    if m.len() >= MAX_KEYS && !m.contains_key(&hash) {
+        m.retain(|_, count| *count > 1);
+        if m.len() >= MAX_KEYS * 3 / 4 {
+            m.clear();
+        }
     }
-    let n = match m.get_mut(key) {
-        Some(n) => {
-            *n += 1;
-            *n
-        }
-        None => {
-            m.insert(key.to_owned(), 1);
-            1
-        }
-    };
-    (n <= first || n.is_power_of_two()).then_some(n)
+    let n = m.entry(hash).and_modify(|c| *c += 1).or_insert(1);
+    let count = *n;
+    (count <= first || count.is_power_of_two()).then_some(count)
 }
 
 #[macro_export]
@@ -308,5 +423,56 @@ mod tests {
             calls += 1;
         }));
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn async_writer_formats_drains_and_reports_dropped_lines() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let written = AtomicU64::new(0);
+        let dropped = AtomicU64::new(5);
+        tx.send(RawEntry { ms: 1234, tid: 42, body: "first line".into() }).unwrap();
+        tx.send(RawEntry { ms: 2005, tid: 42, body: "second line".into() }).unwrap();
+        drop(tx);
+
+        let out = Mutex::new(Vec::new());
+        run_writer(&out, rx, &written, &dropped);
+        let text = String::from_utf8(out.into_inner()).unwrap();
+        assert!(text.contains("[   1.234 t42   ] first line\r\n"), "{text}");
+        assert!(text.contains("[   2.005 t42   ] second line\r\n"), "{text}");
+        assert!(text.contains("[log] dropped 5 lines while the log writer was busy\r\n"), "{text}");
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        assert_eq!(written.load(Ordering::Relaxed), text.len() as u64);
+    }
+
+    #[test]
+    fn throttle_evicts_one_shots_without_resetting_hot_keys() {
+        let map: Mutex<HashMap<u64, u64>> = Mutex::new(HashMap::new());
+        // Make one hot key with count = 3 (next power of two is 4).
+        assert_eq!(throttle(&map, "hot-key", 2), Some(1));
+        assert_eq!(throttle(&map, "hot-key", 2), Some(2));
+        assert_eq!(throttle(&map, "hot-key", 2), None);
+        // Fill remaining slots with one-shot keys.
+        for i in 1..MAX_KEYS {
+            let k = format!("oneshot-{i}");
+            assert_eq!(throttle(&map, &k, 1), Some(1));
+        }
+        assert_eq!(map.lock().len(), MAX_KEYS);
+        // A new key evicts one-shots, leaving hot-key intact at count 3 -> next hit is 4.
+        assert_eq!(throttle(&map, "after-cap", 1), Some(1));
+        assert_eq!(throttle(&map, "hot-key", 2), Some(4));
+    }
+
+    #[test]
+    fn throttle_clears_when_all_slots_are_hot_without_starving_new_keys() {
+        let map: Mutex<HashMap<u64, u64>> = Mutex::new(HashMap::new());
+        for i in 0..MAX_KEYS {
+            let k = format!("hot-{i}");
+            assert_eq!(throttle(&map, &k, 1), Some(1));
+            assert_eq!(throttle(&map, &k, 1), Some(2));
+        }
+        assert_eq!(map.lock().len(), MAX_KEYS);
+        // All slots are hot: table clears so new keys are still logged instead of starving.
+        assert_eq!(throttle(&map, "overflow-key", 1), Some(1));
+        assert_eq!(map.lock().len(), 1);
     }
 }
