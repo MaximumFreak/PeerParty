@@ -12,53 +12,39 @@ use peerparty_protocol::env;
 const MAX_SEND_FDS: usize = 8;
 const MAX_RECV_BUF: usize = 4096;
 
-/// Sends a 4-byte LE length-prefixed `payload` along with `fds` via `SCM_RIGHTS` over Unix
-/// socket `fd`, matching `launcher/src/host/dmabuf.rs`.
-///
-/// Uses `MSG_NOSIGNAL` so a closed host socket never delivers `SIGPIPE` to the game.
-pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
-    if payload.is_empty() || payload.len() > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
-    }
-
-    let mut frame = Vec::with_capacity(4 + payload.len());
-    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    frame.extend_from_slice(payload);
-
+fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usize> {
     // 128 bytes of 8-byte-aligned ancillary storage covers up to MAX_SEND_FDS (8) fds.
     let mut cmsg_buf = [0u64; 16];
-    let mut sent = 0usize;
-    while sent < frame.len() {
-        let mut iov = libc::iovec {
-            iov_base: frame[sent..].as_ptr() as *mut libc::c_void,
-            iov_len: frame.len() - sent,
-        };
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
+    let mut iov = libc::iovec {
+        iov_base: buf.as_ptr() as *mut libc::c_void,
+        iov_len: buf.len(),
+    };
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
 
-        if sent == 0 && !fds.is_empty() {
-            let fds_bytes = std::mem::size_of_val(fds);
-            let space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) } as usize;
-            if space > std::mem::size_of_val(&cmsg_buf) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "cmsg buffer overflow"));
-            }
-            cmsg_buf.fill(0);
-            msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-            msg.msg_controllen = space as _;
-
-            let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
-            if cmsg.is_null() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing cmsg header"));
-            }
-            unsafe {
-                (*cmsg).cmsg_level = libc::SOL_SOCKET;
-                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
-                std::ptr::copy_nonoverlapping(fds.as_ptr() as *const u8, libc::CMSG_DATA(cmsg), fds_bytes);
-            }
+    if !fds.is_empty() {
+        let fds_bytes = std::mem::size_of_val(fds);
+        let space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) } as usize;
+        if space > std::mem::size_of_val(&cmsg_buf) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cmsg buffer overflow"));
         }
+        msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = space as _;
 
+        let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+        if cmsg.is_null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing cmsg header"));
+        }
+        unsafe {
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
+            std::ptr::copy_nonoverlapping(fds.as_ptr() as *const u8, libc::CMSG_DATA(cmsg), fds_bytes);
+        }
+    }
+
+    loop {
         let n = unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL) };
         if n < 0 {
             let err = io::Error::last_os_error();
@@ -70,7 +56,28 @@ pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io:
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::WriteZero, "short sendmsg"));
         }
-        sent += n as usize;
+        return Ok(n as usize);
+    }
+}
+
+/// Sends a 4-byte LE length-prefixed `payload` along with `fds` via `SCM_RIGHTS` over Unix
+/// socket `fd`, matching `launcher/src/host/dmabuf.rs`.
+///
+/// Uses `MSG_NOSIGNAL` so a closed host socket never delivers `SIGPIPE` to the game.
+#[cfg(test)]
+pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
+    if payload.is_empty() || payload.len() > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
+    }
+
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(payload);
+
+    let mut sent = 0usize;
+    while sent < frame.len() {
+        let chunk_fds = if sent == 0 { fds } else { &[] };
+        sent += send_raw_nonblocking(fd, &frame[sent..], chunk_fds)?;
     }
     Ok(())
 }
@@ -79,6 +86,9 @@ pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io:
 pub(crate) struct DmabufClient {
     stream: UnixStream,
     recv_buf: Vec<u8>,
+    pending_send: Vec<u8>,
+    pending_off: usize,
+    dead: bool,
 }
 
 impl DmabufClient {
@@ -97,19 +107,96 @@ impl DmabufClient {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0);
         let hello = DmabufMsg::Hello(DmabufHello { pid: std::process::id(), slot });
-        let client = Self { stream, recv_buf: Vec::with_capacity(128) };
+        let mut client = Self {
+            stream,
+            recv_buf: Vec::with_capacity(128),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            dead: false,
+        };
         client.send_msg(&hello, &[]).ok()?;
         Some(client)
     }
 
+    pub(crate) fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    fn flush_pending(&mut self) -> io::Result<()> {
+        if self.dead {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
+        }
+        let fd = self.stream.as_raw_fd();
+        while self.pending_off < self.pending_send.len() {
+            match send_raw_nonblocking(fd, &self.pending_send[self.pending_off..], &[]) {
+                Ok(n) => self.pending_off += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
+                Err(e) => {
+                    self.dead = true;
+                    self.pending_send.clear();
+                    self.pending_off = 0;
+                    return Err(e);
+                }
+            }
+        }
+        self.pending_send.clear();
+        self.pending_off = 0;
+        Ok(())
+    }
+
     /// Encodes and sends `msg` with optional `SCM_RIGHTS` file descriptors.
-    pub(crate) fn send_msg(&self, msg: &DmabufMsg, fds: &[RawFd]) -> io::Result<()> {
+    ///
+    /// Preserves 4-byte length-prefixed framing on non-blocking `WouldBlock`: if `WouldBlock`
+    /// occurs before any bytes are written, returns `Err(WouldBlock)` without touching the
+    /// stream; if `WouldBlock` occurs mid-frame after `sent > 0`, buffers the remainder to be
+    /// flushed before the next frame.
+    pub(crate) fn send_msg(&mut self, msg: &DmabufMsg, fds: &[RawFd]) -> io::Result<()> {
+        self.flush_pending()?;
+
         let payload = msg.encode();
-        send_msg_with_fds(self.stream.as_raw_fd(), &payload, fds)
+        if payload.is_empty() || payload.len() > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
+        }
+
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&payload);
+
+        let fd = self.stream.as_raw_fd();
+        let mut sent = 0usize;
+        while sent < frame.len() {
+            let chunk_fds = if sent == 0 { fds } else { &[] };
+            match send_raw_nonblocking(fd, &frame[sent..], chunk_fds) {
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if sent == 0 {
+                        return Err(e);
+                    }
+                    self.pending_send.extend_from_slice(&frame[sent..]);
+                    self.pending_off = 0;
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.dead = true;
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Drains any pending `DmabufMsg::Release` messages from the host without blocking.
-    pub(crate) fn try_recv_releases(&mut self) -> Vec<DmabufRelease> {
+    /// Returns `Err` and marks the client dead on EOF or fatal socket errors.
+    pub(crate) fn try_recv_releases(&mut self) -> io::Result<Vec<DmabufRelease>> {
+        if self.dead {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
+        }
+        if let Err(e) = self.flush_pending()
+            && e.kind() != io::ErrorKind::WouldBlock
+        {
+            return Err(e);
+        }
+
         let mut tmp = [0u8; 256];
         let fd = self.stream.as_raw_fd();
         loop {
@@ -123,13 +210,18 @@ impl DmabufClient {
                     break;
                 }
             } else if n == 0 {
-                break;
+                self.dead = true;
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
             } else {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                break;
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                self.dead = true;
+                return Err(err);
             }
         }
 
@@ -148,7 +240,7 @@ impl DmabufClient {
             }
             self.recv_buf.drain(..4 + len);
         }
-        releases
+        Ok(releases)
     }
 }
 
@@ -258,17 +350,149 @@ mod tests {
     fn try_recv_releases_drains_nonblocking_and_coalesced_frames() {
         let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
         client_stream.set_nonblocking(true).expect("nonblocking");
-        let mut client = DmabufClient { stream: client_stream, recv_buf: Vec::new() };
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            dead: false,
+        };
 
-        assert!(client.try_recv_releases().is_empty());
+        assert!(client.try_recv_releases().expect("empty recv").is_empty());
 
         let r0 = DmabufRelease { generation: 3, slot: 0 };
         let r1 = DmabufRelease { generation: 3, slot: 2 };
         send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r0).encode(), &[]).expect("host send r0");
         send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r1).encode(), &[]).expect("host send r1");
 
-        let got = client.try_recv_releases();
+        let got = client.try_recv_releases().expect("recv releases");
         assert_eq!(got, vec![r0, r1]);
-        assert!(client.try_recv_releases().is_empty());
+        assert!(client.try_recv_releases().expect("drained").is_empty());
+    }
+
+    #[test]
+    fn send_msg_preserves_framing_across_wouldblock_and_pending_flush() {
+        use peerparty_protocol::dmabuf::DmabufFrame;
+        use std::io::Read;
+
+        let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        // Shrink SO_SNDBUF so we can deterministically hit WouldBlock on the nonblocking socket.
+        let sndbuf: libc::c_int = 4096;
+        unsafe {
+            libc::setsockopt(
+                client_stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&sndbuf as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            dead: false,
+        };
+
+        let mut sent_seqs = Vec::new();
+        let mut hit_wouldblock = false;
+        for seq in 0..4096u32 {
+            let msg = DmabufMsg::Frame(DmabufFrame {
+                generation: 1,
+                slot: (seq % 3) as u8,
+                has_sync_fd: false,
+                seq,
+            });
+            match client.send_msg(&msg, &[]) {
+                Ok(()) => sent_seqs.push(seq),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    hit_wouldblock = true;
+                    break;
+                }
+                Err(e) => panic!("unexpected send error: {e}"),
+            }
+        }
+        assert!(hit_wouldblock, "expected WouldBlock when send buffer fills");
+        assert!(!client.is_dead(), "WouldBlock must not mark client dead");
+
+        // Drain the host side and verify every accepted frame decodes intact without framing corruption.
+        host_stream.set_nonblocking(true).expect("host nonblocking");
+        let mut raw = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match host_stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("host read error: {e}"),
+            }
+        }
+
+        // Now that space is freed, sending another message must flush any pending remainder first.
+        let final_seq = 9999u32;
+        let final_msg = DmabufMsg::Frame(DmabufFrame {
+            generation: 1,
+            slot: 1,
+            has_sync_fd: false,
+            seq: final_seq,
+        });
+        client.send_msg(&final_msg, &[]).expect("send after drain");
+        sent_seqs.push(final_seq);
+
+        loop {
+            match host_stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("host read error: {e}"),
+            }
+        }
+
+        let mut off = 0usize;
+        let mut decoded_seqs = Vec::new();
+        while off < raw.len() {
+            let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+            let payload = &raw[off + 4..off + 4 + len];
+            match DmabufMsg::decode(payload) {
+                Some(DmabufMsg::Frame(f)) => decoded_seqs.push(f.seq),
+                other => panic!("unexpected or corrupt frame: {other:?}"),
+            }
+            off += 4 + len;
+        }
+        assert_eq!(decoded_seqs, sent_seqs);
+    }
+
+    #[test]
+    fn detects_dead_socket_on_eof_and_send_error() {
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            dead: false,
+        };
+
+        drop(host_stream);
+        assert!(client.try_recv_releases().is_err());
+        assert!(client.is_dead());
+        assert!(client.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
+
+        let (client_stream2, host_stream2) = UnixStream::pair().expect("unix stream pair");
+        client_stream2.set_nonblocking(true).expect("nonblocking");
+        let mut client2 = DmabufClient {
+            stream: client_stream2,
+            recv_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            dead: false,
+        };
+        drop(host_stream2);
+        assert!(client2.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
+        assert!(client2.is_dead());
     }
 }
