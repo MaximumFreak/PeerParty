@@ -103,6 +103,48 @@ impl Nat {
         if mapped.iter().all(|m| m == first) { Nat::Friendly } else { Nat::Symmetric }
     }
 
+    /// When STUN servers report different ports on the same IPv4 address with a small
+    /// step (`1..=64`), returns that port stride so hole punching can predict the next
+    /// NAT mapping. Returns `None` for open/friendly NATs or large/unpredictable jumps.
+    pub fn stride(mapped: &[SocketAddr]) -> Option<i32> {
+        let mut iter = mapped.iter().filter(|a| a.is_ipv4());
+        let first = iter.next()?;
+        for other in iter {
+            if other.ip() == first.ip() && other.port() != first.port() {
+                let delta = other.port() as i32 - first.port() as i32;
+                if (1..=64).contains(&delta.abs()) {
+                    return Some(delta);
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Generates up to `max_ports` unique candidate ports around `base` in `1..=65535`
+    /// (excluding `base` itself) for symmetric-NAT port-prediction punching.
+    pub fn predict_ports(base: u16, stride: Option<i32>, max_ports: usize) -> Vec<u16> {
+        let mut out = Vec::with_capacity(max_ports);
+        let mut push = |p: i32| {
+            if out.len() < max_ports && (1..=65535).contains(&p) {
+                let u = p as u16;
+                if u != base && !out.contains(&u) {
+                    out.push(u);
+                }
+            }
+        };
+        let b = base as i32;
+        if let Some(s) = stride.filter(|&s| s != 0 && s.abs() <= 64) {
+            for k in [1, 2, 3, -1, 4] {
+                push(b + k * s);
+            }
+        }
+        for d in [1, -1, 2, -2, 3, -3, 4, -4] {
+            push(b + d);
+        }
+        out
+    }
+
     pub fn describe(self) -> &'static str {
         match self {
             Nat::Unknown => "unknown",
@@ -154,10 +196,26 @@ mod tests {
     fn classifies_nats() {
         let a: SocketAddr = "203.0.113.9:1000".parse().unwrap();
         let b: SocketAddr = "203.0.113.9:1001".parse().unwrap();
+        let c: SocketAddr = "203.0.113.9:5000".parse().unwrap();
         assert_eq!(Nat::classify(None, &[a, a]), Nat::Friendly);
         assert_eq!(Nat::classify(None, &[a, b]), Nat::Symmetric);
         assert_eq!(Nat::classify(Some(a), &[a]), Nat::Open);
         assert_eq!(Nat::classify(None, &[a]), Nat::Unknown);
         assert_eq!(Nat::classify(None, &[]), Nat::Unknown);
+        assert_eq!(Nat::stride(&[a, b]), Some(1));
+        assert_eq!(Nat::stride(&[b, a]), Some(-1));
+        assert_eq!(Nat::stride(&[a, a]), None);
+        assert_eq!(Nat::stride(&[a, c]), None);
+    }
+
+    #[test]
+    fn predicts_bounded_ports() {
+        let with_stride = Nat::predict_ports(40000, Some(3), 8);
+        assert_eq!(with_stride.len(), 8);
+        assert!(!with_stride.contains(&40000));
+        assert_eq!(&with_stride[..4], &[40003, 40006, 40009, 39997]);
+
+        let clamped = Nat::predict_ports(65535, Some(2), 4);
+        assert!(clamped.iter().all(|&p| p < 65535 && p > 0));
     }
 }

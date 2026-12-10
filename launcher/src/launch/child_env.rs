@@ -88,6 +88,10 @@ pub(super) fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::Game
     }
     // Voice with public players: off unless turned on (an environment value wins).
     env.set_default(penv::PUBLIC_VOICE, if prefs.public_voice { "1" } else { "0" });
+    let relay = prefs.relay.trim();
+    if !relay.is_empty() && relay != "0" && !relay.eq_ignore_ascii_case("off") && !env.is_set(penv::INET_RELAY) {
+        env.set(penv::INET_RELAY, relay);
+    }
     if !game.skip.is_empty() {
         let mut skip: Vec<String> = penv::parse_list(&env.get(penv::SKIP).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
         skip.extend(game.skip.iter().cloned());
@@ -157,7 +161,7 @@ pub(super) fn official_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::Game
     env.set(penv::INVITES, "ask");
     env.set(penv::VOICE, "0");
     env.set(penv::PUBLIC_VOICE, "0");
-    for k in [penv::ROOM, penv::PUBLIC, penv::INTERNET, penv::PUBLIC_NAME] {
+    for k in [penv::ROOM, penv::PUBLIC, penv::INTERNET, penv::PUBLIC_NAME, penv::INET_RELAY] {
         env.remove(k);
     }
     // The game's own parts turned off (the local ones still count), then every
@@ -202,6 +206,7 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
         "toasts" => p.toasts = on,
         "draw" => p.draw = v.to_string(),
         "room" => p.room = v.to_string(),
+        "relay" => p.relay = v.to_string(),
         "public" => p.public = on,
         "public_name" => p.public_name = v.to_string(),
         "public_voice" => p.public_voice = on,

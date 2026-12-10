@@ -453,6 +453,10 @@ pub struct Prefs {
     /// display on Linux/SteamOS multi-monitor sessions. Off by default (opt-in).
     #[serde(default)]
     pub audio_per_display: bool,
+    /// Optional zero-knowledge UDP relay ("host:port", `PEERPARTY_INET_RELAY`) for
+    /// symmetric NAT / CGNAT traversal when direct hole punching fails.
+    #[serde(default)]
+    pub relay: String,
 }
 
 fn default_true() -> bool {
@@ -489,6 +493,7 @@ impl Default for Prefs {
             perf_hud: "off".into(),
             perf_hud_graph: true,
             audio_per_display: false,
+            relay: String::new(),
         }
     }
 }

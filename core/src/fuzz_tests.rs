@@ -4,7 +4,7 @@
 //! truncation, insertions, lying lengths) and pure noise; none may panic, and whatever a
 //! decoder accepts must survive a round trip.
 
-use crate::inet::{crypto, dht, public, stun};
+use crate::inet::{crypto, dht, public, relay, stun};
 use crate::lobby::{Attr, Filter, Lobby, Member, Op, Query, Value};
 use crate::wire::{Beacon, Msg, VERSION};
 use crate::{JoinResult, PeerId};
@@ -302,4 +302,35 @@ fn forwarder_udp_frames_and_vlan_addresses_survive_noise() {
         let raw_ip = std::net::Ipv4Addr::from(r.next() as u32);
         let _ = crate::fwd::is_excluded_broadcast(std::net::SocketAddrV4::new(raw_ip, r.next() as u16));
     }
+}
+
+#[test]
+fn relay_frames_survive_mutation_and_noise() {
+    let mut r = Rng(0x9e1a_4000_cafe_5678);
+    let room = [1u8; 16];
+    let src = [2u8; 16];
+    let dst = [3u8; 16];
+    let nonce = [4u8; 8];
+    let cookie = [5u8; 16];
+    let seeds = vec![
+        relay::encode_challenge_req(&nonce),
+        relay::encode_challenge_ack(&nonce, &cookie),
+        relay::encode_register(&room, &src, &nonce, &cookie),
+        relay::encode_registered(&nonce),
+        relay::encode_forward(&room, &src, &dst, b"encrypted-payload").unwrap(),
+        relay::encode_list(&room, &src),
+        relay::encode_peers(&[src, dst]),
+    ];
+    let mut srv = relay::RelayServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let from: std::net::SocketAddr = "198.51.100.7:40000".parse().unwrap();
+    let now = std::time::Instant::now();
+    let mut accepted = 0;
+    for i in 0..ROUNDS {
+        let d = if i % 4 == 0 { r.noise(300) } else { let k = r.below(seeds.len()); r.mutate(&seeds[k]) };
+        if relay::decode(&d).is_some() {
+            accepted += 1;
+        }
+        let _ = srv.handle_packet(from, &d, now);
+    }
+    assert!(accepted > 0);
 }

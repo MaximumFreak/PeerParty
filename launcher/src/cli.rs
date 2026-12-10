@@ -12,7 +12,7 @@ use crate::launch::{self, Launch, LaunchError, SplitScreen};
 use crate::{backend, firewall, host};
 use peerparty_protocol::session::LayoutPreset;
 
-pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
+pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
 
 /// A parsed command-line invocation.
 #[allow(clippy::large_enum_variant)]
@@ -20,6 +20,7 @@ pub enum Command {
     Help,
     NewRoom,
     NetTest,
+    RelayServer(String),
     UploadLogs,
     BlockList { what: String, arg: Option<String> },
     Invite,
@@ -205,8 +206,21 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 let code = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
                 launch.sets.push(("room".into(), code));
             }
+            Some("--relay") => {
+                args.next();
+                let addr = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+                launch.sets.push(("relay".into(), addr));
+            }
             Some("--new-room") => return Ok(Command::NewRoom),
             Some("--net-test") => return Ok(Command::NetTest),
+            Some("--relay-server") => {
+                args.next();
+                let bind = args
+                    .next()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT));
+                return Ok(Command::RelayServer(bind));
+            }
             Some("--public") => {
                 args.next();
                 launch.sets.push(("public".into(), "on".into()));
@@ -333,6 +347,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             Ok(0)
         }
         Command::NetTest => net_test().map_err(LaunchError::Other),
+        Command::RelayServer(bind) => relay_server(&bind).map_err(LaunchError::Other),
         Command::UploadLogs => crate::log_upload::run_cli().map_err(LaunchError::Other),
         Command::BlockList { what, arg } => block_list(&what, arg).map_err(LaunchError::Other),
         Command::Invite => {
@@ -492,10 +507,22 @@ fn net_test() -> Result<u32, String> {
         _ if p.port_mapped && p.dht_replies > 0 => "internet play should work from here: the router forwards PeerParty's port",
         Nat::Open | Nat::Friendly if p.dht_replies > 0 => "internet play should work from here (the other side needs this too)",
         Nat::Open | Nat::Friendly => "STUN works but the DHT didn't answer: use PEERPARTY_INET_PEERS (each other's address) instead",
-        Nat::Symmetric => "this router changes ports per destination (symmetric NAT): hole punching will likely fail; forward a UDP port and set PEERPARTY_INET_PORT",
+        Nat::Symmetric if p.nat_stride.is_some() => "symmetric NAT with a predictable port stride: port prediction may punch through; if not, forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT",
+        Nat::Symmetric => "this router changes ports per destination (symmetric NAT): hole punching may fail; forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT",
         Nat::Unknown => "no STUN server answered: UDP may be blocked here",
     };
     println!("verdict: {verdict}");
+    Ok(0)
+}
+
+/// `--relay-server [BIND_ADDR]`: runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers.
+fn relay_server(bind: &str) -> Result<u32, String> {
+    let addr: std::net::SocketAddr = bind.parse().map_err(|_| format!("invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)"))?;
+    let mut srv = peerparty_core::inet::RelayServer::bind(addr).map_err(|e| format!("relay bind {addr}: {e}"))?;
+    let bound = srv.local_addr().map_err(|e| format!("relay local_addr: {e}"))?;
+    eprintln!("peerparty: zero-knowledge UDP relay listening on {bound} (Ctrl+C to stop)");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    srv.run(&stop);
     Ok(0)
 }
 
@@ -614,6 +641,8 @@ mod tests {
     fn parses_utility_commands() {
         assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
         assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
+        assert!(matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479"));
+        assert!(matches!(parse(args(&["--relay-server", "127.0.0.1:4000"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4000"));
         assert!(matches!(parse(args(&["--upload-logs"])), Ok(Command::UploadLogs)));
         assert!(matches!(parse(args(&["--invite"])), Ok(Command::Invite)));
         assert!(matches!(parse(args(&["--pads"])), Ok(Command::Pads)));
