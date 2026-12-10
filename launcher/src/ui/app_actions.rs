@@ -212,6 +212,8 @@ impl App {
         if !running.is_empty() {
             return;
         }
+        self.diag.remove(key);
+        self.diag_rx.retain(|d| d.key != key);
         let first = 1;
         let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
         let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
@@ -443,20 +445,27 @@ impl App {
             let s = self.sessions.sessions.remove(i);
             // The game's last copy closed before the next one's turn: that one isn't
             // started on its own after everything has closed.
-            if !self.sessions.sessions.iter().any(|o| o.key == s.key) {
+            let last_copy = !self.sessions.sessions.iter().any(|o| o.key == s.key);
+            if last_copy {
                 self.sessions.pending.retain(|p| p.key != s.key);
             }
+            let run_duration = s.started.elapsed();
+            let stderr_text = s.stderr.lock().clone();
             // PeerParty returns the game's own exit code; only a quick failure is news.
-            if code != Some(0) && s.started.elapsed() < Duration::from_secs(20) {
-                let text = s.stderr.lock().clone();
-                let why = why_text(&text).unwrap_or_else(|| t!("snack.exited_at_once").to_string());
+            if code != Some(0) && run_duration < Duration::from_secs(20) {
+                let why = why_text(&stderr_text).unwrap_or_else(|| t!("snack.exited_at_once").to_string());
                 // A split-screen session is one start, not player 1's alone.
                 let text = if s.split_players >= 2 { t!("snack.didnt_start_split", game = s.name, why = why) } else { t!("snack.didnt_start", game = s.name, n = s.player, why = why) };
                 self.say(text, false);
             }
+            if last_copy {
+                let players = s.split_players.max(self.settings.options(&s.key).players.max(1));
+                self.analyze_run_end(s.key.clone(), players, s.started_wall, run_duration, code, stderr_text, s.user_closed);
+            }
             self.lib.reload_recent();
             self.lib.rebuild(&self.settings);
         }
+        self.poll_diagnostics();
         #[cfg(unix)]
         if self.hidden_for_session && self.sessions.sessions.is_empty() && self.sessions.pending.is_empty() {
             self.hidden_for_session = false;
@@ -528,7 +537,82 @@ impl App {
                 Action::MakeBat(k) => self.make_bat(&k),
                 Action::FixFirewall(exe, public) => self.fix_firewall(exe, public),
                 Action::Saves(k, op) => self.saves_op(&k, op),
+                Action::UploadLogs => {
+                    let c = self.ctx.clone();
+                    crate::log_upload::start_in_background(move || c.request_repaint());
+                    self.view = View::Settings;
+                    self.settings_tab = settings::Tab::Help;
+                }
+                Action::DismissDiag(k) => {
+                    self.diag.remove(&k);
+                }
             }
+        }
+    }
+
+    /// Runs post-run log analysis off the UI thread after a game session finishes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn analyze_run_end(
+        &mut self,
+        key: String,
+        players: u8,
+        started_wall: SystemTime,
+        run_duration: Duration,
+        exit_code: Option<i32>,
+        stderr: String,
+        user_closed: bool,
+    ) {
+        let Some(g) = self.lib.game(&key) else { return };
+        let o = self.settings.options(&key);
+        let exe = o.exe.unwrap_or_else(|| g.exe.clone());
+        let official = o.official_servers;
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let log_dir = crate::platform::logs_dir();
+        std::thread::spawn(move || {
+            let logs = crate::diagnostics::find_run_logs(&log_dir, &exe, started_wall);
+            let diag = crate::diagnostics::analyze_logs(&logs, exit_code, &stderr, run_duration, official, user_closed);
+            let _ = tx.send(diag);
+            ctx.request_repaint();
+        });
+        self.diag_rx.push(PendingDiag { key, players, run_duration, rx });
+    }
+
+    fn poll_diagnostics(&mut self) {
+        if self.diag_rx.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.diag_rx);
+        let mut waiting = Vec::new();
+        for job in pending {
+            match job.rx.try_recv() {
+                Ok(diag) => {
+                    if diag.severity == crate::diagnostics::Severity::Issue {
+                        self.diag.insert(job.key, diag);
+                    } else {
+                        self.diag.remove(&job.key);
+                        if (!diag.sdks.is_empty() || job.players >= 2) && job.run_duration >= Duration::from_secs(15) {
+                            let when = SystemTime::now()
+                                .duration_since(SystemTime::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_secs());
+                            let mut o = self.settings.options(&job.key);
+                            o.last_good = Some(store::LastGoodRun {
+                                players: job.players.max(1),
+                                sdks: diag.sdks,
+                                when,
+                            });
+                            self.settings.games.insert(job.key, o);
+                            self.save_settings();
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => waiting.push(job),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        self.diag_rx = waiting;
+        if !self.diag_rx.is_empty() {
+            self.ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
 

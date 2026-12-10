@@ -136,6 +136,7 @@ impl App {
             || self.input_stage.is_some()
             || self.checks.fixing.is_some()
             || self.checks.inviting.is_some()
+            || !self.diag_rx.is_empty()
             || self.nav.recording.is_some()
             || self.nav.binding_input.is_some()
     }
@@ -437,7 +438,15 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn on_inprocess_split_ended(&mut self, key: &str, name: &str, split_players: u8, result: Result<u32, String>) {
+    pub(super) fn on_inprocess_split_ended(
+        &mut self,
+        key: &str,
+        name: &str,
+        split_players: u8,
+        started_wall: SystemTime,
+        run_duration: Duration,
+        result: Result<u32, String>,
+    ) {
         self.lib.selected = Some(key.to_string());
         self.lib.reload_recent();
         let loaded = Settings::load();
@@ -447,12 +456,21 @@ impl App {
             self.settings_seen = store::Settings::modified();
         }
         self.lib.rebuild(&self.settings);
+        let (exit_code, stderr, user_closed) = match &result {
+            Ok(code) => (Some(*code as i32), String::new(), *code == 0),
+            Err(err) => (Some(1), err.clone(), false),
+        };
         if let Err(err) = result {
             self.say(t!("snack.didnt_start_split", game = name, why = err), false);
         } else if let Ok(code) = result
             && code != 0
         {
             self.say(format!("{name} ({split_players}P) exited with code {code}"), false);
+        }
+        if !key.is_empty() {
+            self.diag.remove(key);
+            self.diag_rx.retain(|d| d.key != key);
+            self.analyze_run_end(key.to_string(), split_players.max(1), started_wall, run_duration, exit_code, stderr, user_closed);
         }
     }
 

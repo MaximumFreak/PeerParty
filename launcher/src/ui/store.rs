@@ -28,6 +28,16 @@ pub fn key_of(exe: &Path) -> String {
     exe.to_string_lossy().to_lowercase()
 }
 
+/// Summary of the most recent clean run of a game on this machine.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LastGoodRun {
+    pub players: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdks: Vec<String>,
+    pub when: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GameOptions {
@@ -113,6 +123,9 @@ pub struct GameOptions {
     pub shared_save_paths: Vec<String>,
     /// The player a lone copy plays as (1–16; 0 is player 1).
     pub play_as: u8,
+    /// Summary of the last clean run (locally remembered, backward-compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_good: Option<LastGoodRun>,
 }
 
 impl GameOptions {
@@ -336,6 +349,7 @@ impl Default for GameOptions {
             save_paths: Vec::new(),
             shared_save_paths: Vec::new(),
             play_as: 0,
+            last_good: None,
         }
     }
 }
