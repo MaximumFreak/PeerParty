@@ -540,15 +540,17 @@ impl SwapchainCapture {
         client: &mut DmabufClient,
     ) -> Option<vk::VkSemaphore> {
         // Drain any Release messages from the host without blocking.
-        let Ok(releases) = client.try_recv_releases() else {
+        if client
+            .try_recv_releases(|rel| {
+                if rel.generation == self.generation
+                    && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
+                {
+                    slot.host_busy = false;
+                }
+            })
+            .is_err()
+        {
             return None;
-        };
-        for rel in releases {
-            if rel.generation == self.generation
-                && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
-            {
-                slot.host_busy = false;
-            }
         }
 
         let num_slots = self.slots.len();
@@ -701,7 +703,16 @@ impl SwapchainCapture {
         } else {
             present_info.wait_semaphore_count
         };
-        let wait_stages = vec![vk::VK_PIPELINE_STAGE_TRANSFER_BIT; wait_count as usize];
+        let wait_stages_stack = [vk::VK_PIPELINE_STAGE_TRANSFER_BIT; 8];
+        let wait_stages_heap;
+        let wait_stages_ptr = if wait_count == 0 {
+            ptr::null()
+        } else if (wait_count as usize) <= wait_stages_stack.len() {
+            wait_stages_stack.as_ptr()
+        } else {
+            wait_stages_heap = vec![vk::VK_PIPELINE_STAGE_TRANSFER_BIT; wait_count as usize];
+            wait_stages_heap.as_ptr()
+        };
 
         let submit_info = vk::VkSubmitInfo {
             s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -712,11 +723,7 @@ impl SwapchainCapture {
             } else {
                 ptr::null()
             },
-            p_wait_dst_stage_mask: if wait_count > 0 {
-                wait_stages.as_ptr()
-            } else {
-                ptr::null()
-            },
+            p_wait_dst_stage_mask: wait_stages_ptr,
             command_buffer_count: 1,
             p_command_buffers: &slot.cmd,
             signal_semaphore_count: 1,

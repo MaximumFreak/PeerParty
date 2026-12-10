@@ -86,6 +86,7 @@ pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io:
 pub(crate) struct DmabufClient {
     stream: UnixStream,
     recv_buf: Vec<u8>,
+    send_buf: Vec<u8>,
     pending_send: Vec<u8>,
     pending_off: usize,
     dead: bool,
@@ -110,6 +111,7 @@ impl DmabufClient {
         let mut client = Self {
             stream,
             recv_buf: Vec::with_capacity(128),
+            send_buf: Vec::with_capacity(4 + MAX_MSG_BYTES),
             pending_send: Vec::new(),
             pending_off: 0,
             dead: false,
@@ -153,26 +155,27 @@ impl DmabufClient {
     pub(crate) fn send_msg(&mut self, msg: &DmabufMsg, fds: &[RawFd]) -> io::Result<()> {
         self.flush_pending()?;
 
-        let payload = msg.encode();
-        if payload.is_empty() || payload.len() > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
+        self.send_buf.clear();
+        self.send_buf.extend_from_slice(&[0u8; 4]);
+        msg.encode_into(&mut self.send_buf);
+        let payload_len = self.send_buf.len() - 4;
+        if payload_len == 0 || payload_len > MAX_RECV_BUF || fds.len() > MAX_SEND_FDS {
+            self.send_buf.clear();
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid dmabuf payload or fd count"));
         }
-
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&payload);
+        self.send_buf[..4].copy_from_slice(&(payload_len as u32).to_le_bytes());
 
         let fd = self.stream.as_raw_fd();
         let mut sent = 0usize;
-        while sent < frame.len() {
+        while sent < self.send_buf.len() {
             let chunk_fds = if sent == 0 { fds } else { &[] };
-            match send_raw_nonblocking(fd, &frame[sent..], chunk_fds) {
+            match send_raw_nonblocking(fd, &self.send_buf[sent..], chunk_fds) {
                 Ok(n) => sent += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if sent == 0 {
                         return Err(e);
                     }
-                    self.pending_send.extend_from_slice(&frame[sent..]);
+                    self.pending_send.extend_from_slice(&self.send_buf[sent..]);
                     self.pending_off = 0;
                     return Ok(());
                 }
@@ -185,9 +188,10 @@ impl DmabufClient {
         Ok(())
     }
 
-    /// Drains any pending `DmabufMsg::Release` messages from the host without blocking.
+    /// Drains any pending `DmabufMsg::Release` messages from the host without blocking,
+    /// invoking `on_release` for each complete release frame.
     /// Returns `Err` and marks the client dead on EOF or fatal socket errors.
-    pub(crate) fn try_recv_releases(&mut self) -> io::Result<Vec<DmabufRelease>> {
+    pub(crate) fn try_recv_releases(&mut self, mut on_release: impl FnMut(DmabufRelease)) -> io::Result<()> {
         if self.dead {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
         }
@@ -225,22 +229,28 @@ impl DmabufClient {
             }
         }
 
-        let mut releases = Vec::new();
-        while self.recv_buf.len() >= 4 {
-            let len = u32::from_le_bytes(self.recv_buf[..4].try_into().unwrap()) as usize;
+        let mut consumed = 0usize;
+        while self.recv_buf.len() - consumed >= 4 {
+            let header: [u8; 4] = self.recv_buf[consumed..consumed + 4].try_into().unwrap();
+            let len = u32::from_le_bytes(header) as usize;
             if len == 0 || len > MAX_MSG_BYTES {
                 self.recv_buf.clear();
+                return Ok(());
+            }
+            if self.recv_buf.len() - consumed < 4 + len {
                 break;
             }
-            if self.recv_buf.len() < 4 + len {
-                break;
+            if let Some(DmabufMsg::Release(rel)) = DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
+                on_release(rel);
             }
-            if let Some(DmabufMsg::Release(rel)) = DmabufMsg::decode(&self.recv_buf[4..4 + len]) {
-                releases.push(rel);
-            }
-            self.recv_buf.drain(..4 + len);
+            consumed += 4 + len;
         }
-        Ok(releases)
+        if consumed == self.recv_buf.len() {
+            self.recv_buf.clear();
+        } else if consumed > 0 {
+            self.recv_buf.drain(..consumed);
+        }
+        Ok(())
     }
 }
 
@@ -353,21 +363,26 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             dead: false,
         };
 
-        assert!(client.try_recv_releases().expect("empty recv").is_empty());
+        let mut got = Vec::new();
+        client.try_recv_releases(|r| got.push(r)).expect("empty recv");
+        assert!(got.is_empty());
 
         let r0 = DmabufRelease { generation: 3, slot: 0 };
         let r1 = DmabufRelease { generation: 3, slot: 2 };
         send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r0).encode(), &[]).expect("host send r0");
         send_msg_with_fds(host_stream.as_raw_fd(), &DmabufMsg::Release(r1).encode(), &[]).expect("host send r1");
 
-        let got = client.try_recv_releases().expect("recv releases");
+        client.try_recv_releases(|r| got.push(r)).expect("recv releases");
         assert_eq!(got, vec![r0, r1]);
-        assert!(client.try_recv_releases().expect("drained").is_empty());
+        got.clear();
+        client.try_recv_releases(|r| got.push(r)).expect("drained");
+        assert!(got.is_empty());
     }
 
     #[test]
@@ -392,6 +407,7 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             dead: false,
@@ -472,13 +488,14 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             dead: false,
         };
 
         drop(host_stream);
-        assert!(client.try_recv_releases().is_err());
+        assert!(client.try_recv_releases(|_| {}).is_err());
         assert!(client.is_dead());
         assert!(client.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
 
@@ -487,6 +504,7 @@ mod tests {
         let mut client2 = DmabufClient {
             stream: client_stream2,
             recv_buf: Vec::new(),
+            send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             dead: false,
