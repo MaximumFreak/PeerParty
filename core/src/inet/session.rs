@@ -50,6 +50,9 @@ pub(super) const MAX_PLAIN: usize = 1200;
 pub(super) const INIT_EVERY: Duration = Duration::from_millis(250);
 pub(super) const INIT_FAST_FOR: Duration = Duration::from_secs(5);
 pub(super) const INIT_SLOW: Duration = Duration::from_secs(1);
+/// How long an unanswered outbound punch tries the advertised port alone before
+/// fanning out to predicted symmetric-NAT ports.
+pub(super) const PREDICT_AFTER: Duration = Duration::from_secs(3);
 pub(super) const KEEPALIVE: Duration = Duration::from_secs(5);
 pub(super) const DEAD_AFTER: Duration = Duration::from_secs(30);
 /// Our mesh finished its side of a tunnelled connection (it moved to a better path):
@@ -155,6 +158,13 @@ pub(super) struct Session {
     pub(super) v4_ping: Instant,
     /// How long it punches before giving up, while unanswered.
     pub(super) punch_for: Duration,
+    /// Predicted symmetric-NAT ports to probe once direct punching stalls.
+    pub(super) punch_alts: Vec<SocketAddr>,
+    /// Whether we already populated `punch_alts` for this session.
+    pub(super) punch_fanned: bool,
+    /// When `Some(dst_token)`, packets for this session are forwarded through the
+    /// configured UDP relay (`Ctx::relay`) instead of sent directly.
+    pub(super) relay_token: Option<[u8; 16]>,
 }
 
 /// What a tick or a packet leaves to do once the sessions are unlocked.
@@ -185,6 +195,8 @@ pub(super) struct Ctx<'a> {
     pub(super) loss: u8,
     /// Our key, which signs our CONFIRMs (the public one, or the room's).
     pub(super) signer: Option<&'a public::IdentityKey>,
+    /// Configured UDP relay: `(relay_addr, room_tag, my_token)`.
+    pub(super) relay: Option<(SocketAddr, [u8; 16], [u8; 16])>,
 }
 
 impl Ctx<'_> {
@@ -199,6 +211,16 @@ impl Ctx<'_> {
             (true, None) => return,
         };
         let _ = sock.send_to(d, to);
+    }
+
+    pub(super) fn send_session(&self, to: SocketAddr, relay_token: Option<[u8; 16]>, d: &[u8]) {
+        if let (Some(dst), Some((r_addr, r_tag, src))) = (relay_token, self.relay) {
+            if let Some(pkt) = relay::encode_forward(&r_tag, &src, &dst, d) {
+                self.send(r_addr, &pkt);
+            }
+            return;
+        }
+        self.send(to, d);
     }
 }
 
@@ -275,6 +297,9 @@ impl Session {
             next_advert: now,
             v4_ping: now,
             punch_for: PUNCH_FOR,
+            punch_alts: Vec::new(),
+            punch_fanned: false,
+            relay_token: None,
         }
     }
 
@@ -287,7 +312,12 @@ impl Session {
         }
         let tag = crypto::mac16(cx.init_key, &[&p]);
         p.extend_from_slice(&tag);
-        cx.send(self.addr, &p);
+        cx.send_session(self.addr, self.relay_token, &p);
+        if self.relay_token.is_none() {
+            for &alt in &self.punch_alts {
+                cx.send(alt, &p);
+            }
+        }
         self.last_init = Some(now);
     }
 
@@ -303,7 +333,7 @@ impl Session {
         };
         let sealed = keys.seal(crypto::CONFIRM_COUNTER, &p, &body);
         p.extend_from_slice(&sealed);
-        cx.send(self.addr, &p);
+        cx.send_session(self.addr, self.relay_token, &p);
         self.last_confirm = Some(now);
     }
 
@@ -326,6 +356,7 @@ impl Session {
         let Some(keys) = &self.keys else { return };
         let c = self.counter;
         self.counter += 1;
+        let relay_tok = if to == self.addr { self.relay_token } else { None };
         let ad = HEAD + 8;
         let total = ad + plain.len() + 16;
         let mut stack = [0u8; 2048];
@@ -334,14 +365,14 @@ impl Session {
             stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
             stack[ad..ad + plain.len()].copy_from_slice(plain);
             let n = keys.seal_in_place_slice(c, &mut stack, ad, plain.len());
-            cx.send(to, &stack[..n]);
+            cx.send_session(to, relay_tok, &stack[..n]);
         } else {
             let mut p = Vec::with_capacity(total);
             p.extend_from_slice(&head(T_DATA));
             p.extend_from_slice(&c.to_le_bytes());
             p.extend_from_slice(plain);
             keys.seal_in_place(c, &mut p, ad);
-            cx.send(to, &p);
+            cx.send_session(to, relay_tok, &p);
         }
         // Only what goes the path counts toward its keepalive: probes of other addresses
         // don't keep the path's NAT mapping open.
@@ -367,7 +398,8 @@ impl Session {
             buf[..HEAD].copy_from_slice(&head(T_DATA));
             buf[HEAD..AD].copy_from_slice(&c.to_le_bytes());
             let n = keys.seal_in_place_slice(c, buf, AD, len);
-            cx.send(this.path, &buf[..n]);
+            let relay_tok = (this.path == this.addr).then_some(this.relay_token).flatten();
+            cx.send_session(this.path, relay_tok, &buf[..n]);
             this.last_tx = now;
         };
 
@@ -427,6 +459,7 @@ impl Session {
         let ad = HEAD + 8;
         let plain_len = 3 + payload_len;
         let total = ad + plain_len + 16;
+        let relay_tok = (self.path == self.addr).then_some(self.relay_token).flatten();
         let mut stack = [0u8; 2048];
         if total <= stack.len() {
             stack[..HEAD].copy_from_slice(&head(T_DATA));
@@ -435,7 +468,7 @@ impl Session {
             stack[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
             stack[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
             let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
-            cx.send(self.path, &stack[..n]);
+            cx.send_session(self.path, relay_tok, &stack[..n]);
         } else {
             let mut p = Vec::with_capacity(total);
             p.extend_from_slice(&head(T_DATA));
@@ -444,7 +477,7 @@ impl Session {
             p.extend_from_slice(&(payload_len as u16).to_le_bytes());
             p.extend_from_slice(&data[..payload_len]);
             keys.seal_in_place(c, &mut p, ad);
-            cx.send(self.path, &p);
+            cx.send_session(self.path, relay_tok, &p);
         }
         self.last_tx = now;
     }
@@ -496,6 +529,7 @@ impl Session {
             rtt: self.rtt.or(self.stream.rtt()),
             resent: self.stream.resent,
             ipv6: self.path.is_ipv6(),
+            relayed: self.relay_token.is_some(),
         }
     }
 }
@@ -515,6 +549,17 @@ pub(super) fn cookie_input(from: SocketAddr, blob: &[u8; 48], slot: u64) -> [u8;
 }
 
 pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, from: SocketAddr, d: &[u8], now: Instant) -> Vec<Act> {
+    on_packet_relayed(sh, ss, from, d, now, None)
+}
+
+pub(super) fn on_packet_relayed(
+    sh: &Arc<Shared>,
+    ss: &mut HashMap<SocketAddr, Session>,
+    from: SocketAddr,
+    d: &[u8],
+    now: Instant,
+    relay_token: Option<[u8; 16]>,
+) -> Vec<Act> {
     let cx = sh.cx();
     let mut acts = Vec::new();
     let tag = || redact::addr(from);
@@ -541,7 +586,7 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                         p.extend_from_slice(&cx.room_id);
                         p.extend_from_slice(&blob);
                         p.extend_from_slice(&sh.cookie(from, &blob, sh.cookie_slot(now)));
-                        cx.send(from, &p);
+                        cx.send_session(from, relay_token, &p);
                     }
                     return acts;
                 }
@@ -592,9 +637,14 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                     }
                 }
                 acts.push(Act::Log(format!("{} is punching through to us", tag())));
-                ss.insert(from, Session::new(from, sh.epoch(), now, true, sh.mode()));
+                let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
+                sess.relay_token = relay_token;
+                ss.insert(from, sess);
             }
             let s = ss.get_mut(&from).unwrap();
+            if s.relay_token.is_none() && relay_token.is_some() {
+                s.relay_token = relay_token;
+            }
             if s.peer != Some(blob) {
                 if s.confirmed {
                     // A first packet proves nothing about who sent it (in public
@@ -609,7 +659,9 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                     let old = ss.remove(&from).unwrap();
                     acts.push(Act::Log(format!("{} reconnected", tag())));
                     acts.push(Act::Gone(old.bridge, false));
-                    ss.insert(from, Session::new(from, sh.epoch(), now, true, sh.mode()));
+                    let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
+                    sess.relay_token = relay_token;
+                    ss.insert(from, sess);
                 }
                 let s = ss.get_mut(&from).unwrap();
                 if !s.set_peer(&cx, blob) {
@@ -629,8 +681,15 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
             if d.len() != COOKIE_LEN || d[HEAD..HEAD + 8] != cx.room_id {
                 return acts;
             }
-            let Some(s) = ss.get_mut(&from) else { return acts };
-            if s.confirmed || d[HEAD + 8..HEAD + 56] != s.eph.blob[..] {
+            let target = &d[HEAD + 8..HEAD + 56];
+            let s = if let Some(s) = ss.get_mut(&from) {
+                s
+            } else if let Some(s) = ss.values_mut().find(|s| !s.confirmed && !s.inbound && s.eph.blob[..] == *target && s.punch_alts.contains(&from)) {
+                s
+            } else {
+                return acts;
+            };
+            if s.confirmed || target != &s.eph.blob[..] {
                 return acts;
             }
             s.cookie = Some(d[HEAD + 56..COOKIE_LEN].try_into().unwrap());
@@ -642,8 +701,20 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
             if d.len() < CONFIRM_AD + 16 || d[HEAD..HEAD + 8] != cx.room_id {
                 return acts;
             }
-            let Some(s) = ss.get(&from) else { return acts };
             let sender: [u8; 48] = d[HEAD + 8..HEAD + 56].try_into().unwrap();
+            let target: [u8; 48] = d[HEAD + 56..CONFIRM_AD].try_into().unwrap();
+            let key_addr = if ss.contains_key(&from) {
+                from
+            } else if let Some(old_addr) = ss
+                .iter()
+                .find(|(_, s)| !s.confirmed && !s.inbound && s.eph.blob == target && s.punch_alts.contains(&from))
+                .map(|(a, _)| *a)
+            {
+                old_addr
+            } else {
+                return acts;
+            };
+            let Some(s) = ss.get(&key_addr) else { return acts };
             if d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..] || s.confirmed {
                 return acts;
             }
@@ -765,6 +836,13 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                 )));
                 acts.push(Act::Gone(gone.bridge, false));
                 acts.push(Act::Ended(old, true));
+            }
+            if key_addr != from {
+                let mut migrated = ss.remove(&key_addr).unwrap();
+                migrated.addr = from;
+                migrated.path = from;
+                migrated.punch_alts.clear();
+                ss.insert(from, migrated);
             }
             let s = ss.get_mut(&from).unwrap();
             if let Some(k) = derived {
@@ -972,6 +1050,19 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
                 // addresses, and a real peer that starts punching later gets an
                 // answer at once anyway (an INIT is answered within 100 ms).
                 let every = if now.duration_since(s.created) < INIT_FAST_FOR { INIT_EVERY } else { INIT_SLOW };
+                if !s.punch_fanned
+                    && !s.inbound
+                    && s.peer.is_none()
+                    && s.relay_token.is_none()
+                    && s.addr.is_ipv4()
+                    && now.duration_since(s.created) >= PREDICT_AFTER
+                {
+                    s.punch_fanned = true;
+                    s.punch_alts = Nat::predict_ports(s.addr.port(), sh.nat_stride(), 8)
+                        .into_iter()
+                        .map(|p| SocketAddr::new(s.addr.ip(), p))
+                        .collect();
+                }
                 if s.last_init.is_none_or(|t| now.duration_since(t) >= every) {
                     s.send_init(&cx, now);
                 }
@@ -1092,6 +1183,13 @@ mod tests {
                 given_up: HashMap::new(),
                 next_resolve: now,
                 next_save: now + Duration::from_secs(60),
+                relay_addr: None,
+                relay_registered: false,
+                relay_nonce: None,
+                next_relay_reg: now,
+                next_relay_list: now,
+                relay_peers: HashMap::new(),
+                relay_logged: false,
             }),
             cfg,
             host: Arc::new(DummyHost(me_id)),
@@ -1122,6 +1220,10 @@ mod tests {
             cookie_key: crypto::random_array(),
             cookie_t0: now,
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
+            relay_addr: Mutex::new(None),
+            relay_room_tag: [0; 16],
+            relay_token: [0; 16],
+            nat_stride: AtomicI32::new(0),
         })
     }
 

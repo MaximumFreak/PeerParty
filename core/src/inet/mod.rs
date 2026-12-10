@@ -33,6 +33,7 @@ mod session;
 pub mod dht;
 pub mod portmap;
 pub mod public;
+pub mod relay;
 pub mod stream;
 pub mod stun;
 
@@ -40,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use crate::sync::{Condvar, Mutex};
 use std::thread;
@@ -52,6 +53,7 @@ pub use code::RoomCode;
 pub use crate::{crypto, redact};
 pub use stun::Nat;
 pub use probe::{Probe, probe};
+pub use relay::RelayServer;
 
 use bridge::*;
 use disc::*;
@@ -115,6 +117,9 @@ pub struct Config {
     pub bootstrap: Vec<String>,
     /// STUN servers ("host:port"); none skips STUN.
     pub stun: Vec<String>,
+    /// Optional zero-knowledge UDP relay ("host:port", `PEERPARTY_INET_RELAY`) for
+    /// peers behind symmetric NAT / CGNAT when direct hole punching fails.
+    pub relay: Option<String>,
     /// Where good DHT nodes are kept between runs.
     pub node_cache: Option<PathBuf>,
     /// Accept DHT nodes on private addresses (a test's local DHT).
@@ -155,6 +160,7 @@ impl Config {
             dht: true,
             bootstrap: dht::BOOTSTRAP.iter().map(|s| s.to_string()).collect(),
             stun: stun::SERVERS.iter().map(|s| s.to_string()).collect(),
+            relay: None,
             node_cache: crate::sys::data_dir().map(|d| d.join("dht-nodes.txt")),
             allow_private: false,
             #[cfg(any(test, feature = "test-util"))]
@@ -207,6 +213,9 @@ impl Config {
         }
         if let Some(s) = var("PEERPARTY_INET_STUN") {
             self.stun = list(s);
+        }
+        if let Some(r) = var("PEERPARTY_INET_RELAY") {
+            self.relay = if r == "0" || r.eq_ignore_ascii_case("off") { None } else { Some(r) };
         }
         if var("PEERPARTY_INET_PORTMAP").as_deref() == Some("0") {
             self.portmap = false;
@@ -313,6 +322,8 @@ pub struct PeerStatus {
     pub resent: u64,
     /// The tunnel runs over a direct IPv6 path (else IPv4).
     pub ipv6: bool,
+    /// The tunnel forwards encrypted packets through the configured UDP relay.
+    pub relayed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -330,6 +341,10 @@ pub struct Status {
     /// show it: hidden but for the port unless debugging.
     pub public: Option<String>,
     pub nat: Nat,
+    /// Observed port-allocation stride across STUN servers (when symmetric NAT is consistent).
+    pub nat_stride: Option<i32>,
+    /// Whether we are registered with the configured UDP relay.
+    pub relay_connected: bool,
     /// The router forwarding our port: how, and the external port (never the address).
     pub port_map: Option<String>,
     pub dht_replies: u64,
@@ -393,6 +408,12 @@ struct Shared {
     cookie_key: [u8; 32],
     cookie_t0: Instant,
     cookies: Mutex<public::RateLimit>,
+    /// Resolved address of the configured UDP relay (leaf lock, readable inside `cx()`).
+    relay_addr: Mutex<Option<SocketAddr>>,
+    relay_room_tag: [u8; 16],
+    relay_token: [u8; 16],
+    /// Cached STUN port-allocation stride (lock-free read from `tick_sessions`).
+    nat_stride: AtomicI32,
 }
 
 /// A room's signing key (see Config::room_key).
@@ -548,7 +569,13 @@ impl Shared {
                 (None, Some(r)) => &*r.key,
                 (None, None) => unreachable!("a room always has a key"),
             }),
+            relay: self.relay_addr.lock().map(|a| (a, self.relay_room_tag, self.relay_token)),
         }
+    }
+
+    pub(super) fn nat_stride(&self) -> Option<i32> {
+        let v = self.nat_stride.load(Ordering::Relaxed);
+        (v != 0).then_some(v)
     }
 
     fn log(&self, s: &str) {
@@ -673,10 +700,14 @@ impl Inet {
         if let Some(p) = sock6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()) {
             own.push(crate::own::udp(p));
         }
+        let room_id = cfg.room.room_id();
+        let init_key = cfg.room.init_key();
+        let relay_room_tag = relay::room_tag(&init_key, &room_id);
+        let relay_token = relay::peer_token(&init_key, &me.id);
         let sh = Arc::new(Shared {
             _own: own,
-            room_id: cfg.room.room_id(),
-            init_key: cfg.room.init_key(),
+            room_id,
+            init_key,
             psk: cfg.room.psk(),
             disc: Mutex::new(Disc {
                 dht,
@@ -693,6 +724,13 @@ impl Inet {
                 given_up: HashMap::new(),
                 next_resolve: now,
                 next_save: now + Duration::from_secs(60),
+                relay_addr: None,
+                relay_registered: false,
+                relay_nonce: None,
+                next_relay_reg: now,
+                next_relay_list: now,
+                relay_peers: HashMap::new(),
+                relay_logged: false,
             }),
             cfg,
             host,
@@ -723,6 +761,10 @@ impl Inet {
             cookie_key: crypto::random_array(),
             cookie_t0: now,
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
+            relay_addr: Mutex::new(None),
+            relay_room_tag,
+            relay_token,
+            nat_stride: AtomicI32::new(0),
         });
         if let Some(p) = &sh.pubs {
             sh.log(&format!("public sessions: we are {} ({})", sh.me.name, p.fp));
@@ -776,6 +818,8 @@ impl Inet {
             let d = self.sh.disc.lock();
             let mapped: Vec<SocketAddr> = d.stun_mapped.values().copied().collect();
             st.nat = Nat::classify(None, &mapped);
+            st.nat_stride = Nat::stride(&mapped);
+            st.relay_connected = d.relay_registered;
             st.public = mapped.first().copied().or(d.dht.as_ref().and_then(|x| x.external)).map(redact::own);
             if let Some(x) = &d.dht {
                 st.dht_replies = x.replies;
@@ -932,12 +976,79 @@ fn recv_loop(sh: &Arc<Shared>) {
                 }
                 run(sh, acts);
             }
+        } else if relay::is_relay(d) {
+            if *sh.relay_addr.lock() == Some(from)
+                && let Some(frame) = relay::decode(d)
+            {
+                match frame {
+                    relay::Frame::ChallengeAck { nonce, cookie } => {
+                        let ok = sh.disc.lock().relay_nonce == Some(nonce);
+                        if ok {
+                            let pkt = relay::encode_register(&sh.relay_room_tag, &sh.relay_token, &nonce, &cookie);
+                            let _ = sh.sock.send_to(&pkt, from);
+                        }
+                    }
+                    relay::Frame::Registered { nonce } => {
+                        let now = Instant::now();
+                        let mut send_list = false;
+                        {
+                            let mut disc = sh.disc.lock();
+                            if disc.relay_nonce == Some(nonce) {
+                                disc.relay_registered = true;
+                                disc.relay_nonce = None;
+                                disc.next_relay_reg = now + Duration::from_secs(50);
+                                disc.next_relay_list = now + Duration::from_secs(10);
+                                send_list = true;
+                                if !disc.relay_logged {
+                                    disc.relay_logged = true;
+                                    sh.log("relay: registered");
+                                }
+                            }
+                        }
+                        if send_list {
+                            let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
+                            let _ = sh.sock.send_to(&pkt, from);
+                        }
+                    }
+                    relay::Frame::Peers { tokens } => {
+                        let now = Instant::now();
+                        let mut disc = sh.disc.lock();
+                        for t in tokens {
+                            if t != sh.relay_token && disc.relay_peers.len() < relay::MAX_PEERS_LIST {
+                                disc.relay_peers.entry(t).or_insert(now);
+                            }
+                        }
+                    }
+                    relay::Frame::Forward { room_tag, src, dst, payload } => {
+                        if room_tag == sh.relay_room_tag
+                            && dst == sh.relay_token
+                            && src != sh.relay_token
+                            && payload.len() >= HEAD
+                            && payload[0] == MAGIC
+                            && payload[1] == PROTO
+                        {
+                            let synth = relay::synthetic_addr(&src);
+                            let acts = {
+                                let mut s = sh.sessions.lock();
+                                on_packet_relayed(sh, &mut s, synth, payload, Instant::now(), Some(src))
+                            };
+                            sh.drained.notify_all();
+                            run(sh, acts);
+                        }
+                    }
+                    relay::Frame::ChallengeReq { .. }
+                    | relay::Frame::Register { .. }
+                    | relay::Frame::List { .. } => {}
+                }
+            }
         } else if stun::is_stun(d) {
             if let Some((txid, mapped)) = stun::parse_response(d) {
                 let mut disc = sh.disc.lock();
                 if let Some(server) = disc.stun_tx.remove(&txid) {
                     if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
                         sh.log(&format!("stun: {} sees us as {}", redact::addr(server), redact::own(mapped)));
+                        let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
+                        sh.nat_stride.store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
                     }
                     disc.selves.insert(mapped);
                 }
@@ -1325,6 +1436,7 @@ mod tests {
             me: &me,
             loss: 0,
             signer: None,
+            relay: None,
         };
         let now = Instant::now();
         let v4: SocketAddr = "203.0.113.5:4000".parse().unwrap();

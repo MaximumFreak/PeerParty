@@ -85,9 +85,24 @@ DHT) with no friend needed.
 **Design choices.** Everyone in a room announces and looks up the same topic, so both
 sides punch at the same time with no rendezvous server. Public STUN servers are used as
 well as the DHT's `ip` field. PeerParty has its own small DHT client and reliable stream,
-to keep the 32-bit hook small and avoid an async runtime in game processes. There are no
-relays (they add latency and someone has to run them), no IPv6 discovery (BEP 32) and no
-BEP 44 items.
+to keep the 32-bit hook small and avoid an async runtime in game processes. No relay is
+used by default (and no IPv6 discovery / BEP 32 or BEP 44 items are used), though an
+opt-in zero-knowledge UDP relay (`--relay`, `PEERPARTY_INET_RELAY`, or self-hosted via
+`peerparty --relay-server [BIND_ADDR]`) is supported when symmetric NAT or CGNAT blocks
+direct punching.
+
+**Symmetric NAT port prediction and opt-in UDP relay.** When direct hole punching
+stalls after 3 seconds on an IPv4 peer, PeerParty fans out bounded `T_INIT` probes across
+up to 8 predicted ports using the STUN-observed port-allocation stride (`Nat::stride`,
+`Nat::predict_ports`) and migrates the pending session if `T_CONFIRM` arrives from a
+predicted port. When both sides sit behind strict symmetric NATs or CGNATs that defeat
+port prediction, setting `--relay HOST:PORT` (`PEERPARTY_INET_RELAY`, or `relay=...`
+via `--set`) registers the client with a stateless challenge-cookie (`RelayServer` in
+`core/src/inet/relay.rs`). After a 4-second grace period for direct hole punching to win
+first, PeerParty opens a ChaCha20-Poly1305 encrypted tunnel over the relay: the relay
+only sees an opaque `room_tag` and 16-byte peer tokens derived from `init_key`, never
+room codes, identity keys, or plaintext. Anyone can host a relay on a VPS with
+`peerparty --relay-server [0.0.0.0:3479]`.
 
 **IPv6 dual stack.** Discovery and the handshake stay on IPv4. A second UDP
 socket on `[::]` (same port when free) carries tunnel data only. After the handshake

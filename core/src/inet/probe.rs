@@ -100,6 +100,7 @@ pub struct Probe {
     pub local_port: u16,
     pub stun: Vec<(String, Option<SocketAddr>)>,
     pub nat: Nat,
+    pub nat_stride: Option<i32>,
     pub dht_seeds: usize,
     pub dht_replies: u64,
     pub dht_external: Option<SocketAddr>,
@@ -156,7 +157,11 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     }
     let mapped: Vec<SocketAddr> = p.stun.iter().filter_map(|(_, m)| *m).collect();
     p.nat = Nat::classify(None, &mapped);
+    p.nat_stride = Nat::stride(&mapped);
     p.lines.push(format!("nat: {}", p.nat.describe()));
+    if let Some(stride) = p.nat_stride {
+        p.lines.push(format!("nat stride: {stride:+}"));
+    }
     // Port mapping: ask the router to forward the test port, then delete it.
     let pm = match lan_ipv4() {
         Some(ip) => portmap::map(ip, portmap::default_gateway(), p.local_port),

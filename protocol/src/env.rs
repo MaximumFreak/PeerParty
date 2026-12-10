@@ -174,6 +174,7 @@ pub const INET_PORTMAP: &str = "PEERPARTY_INET_PORTMAP";
 pub const INET_STUN: &str = "PEERPARTY_INET_STUN";
 pub const INET_DHT: &str = "PEERPARTY_INET_DHT";
 pub const INET_BOOTSTRAP: &str = "PEERPARTY_INET_BOOTSTRAP";
+pub const INET_RELAY: &str = "PEERPARTY_INET_RELAY";
 pub const INET_DEBUG: &str = "PEERPARTY_INET_DEBUG";
 pub const IPV6: &str = "PEERPARTY_IPV6";
 

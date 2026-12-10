@@ -33,6 +33,8 @@ pub(super) const CAND_STALE: Duration = Duration::from_secs(600);
 /// At most this many candidate addresses are kept.
 pub(super) const MAX_CANDS: usize = 256;
 pub(super) const SLOT_SECS: u64 = 3600;
+/// Wait this long for direct UDP hole punching before initiating a relayed tunnel.
+pub(super) const RELAY_GRACE: Duration = Duration::from_secs(4);
 
 pub(super) struct Cand {
     pub(super) from_dht: bool,
@@ -87,6 +89,13 @@ pub(super) struct Disc {
     pub(super) given_up: HashMap<SocketAddr, Instant>,
     pub(super) next_resolve: Instant,
     pub(super) next_save: Instant,
+    pub(super) relay_addr: Option<SocketAddr>,
+    pub(super) relay_registered: bool,
+    pub(super) relay_nonce: Option<[u8; 8]>,
+    pub(super) next_relay_reg: Instant,
+    pub(super) next_relay_list: Instant,
+    pub(super) relay_peers: HashMap<[u8; 16], Instant>,
+    pub(super) relay_logged: bool,
 }
 
 pub(super) fn resolve(names: &[String]) -> Vec<SocketAddr> {
@@ -217,11 +226,24 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         let seeds = if sh.cfg.dht { resolve(&sh.cfg.bootstrap) } else { Vec::new() };
         let stuns = resolve(&sh.cfg.stun);
         let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
+        let relay_addr = sh
+            .cfg
+            .relay
+            .as_deref()
+            .and_then(|r| resolve(std::slice::from_ref(&r.to_string())).into_iter().next());
         let mut d = sh.disc.lock();
         let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
             && stuns.is_empty() == sh.cfg.stun.is_empty()
+            && (sh.cfg.relay.is_none() || relay_addr.is_some())
             && statics.len() >= sh.cfg.peers.len().min(1);
         d.next_resolve = now + if ok { Duration::from_secs(600) } else { Duration::from_secs(30) };
+        if d.relay_addr != relay_addr {
+            d.relay_addr = relay_addr;
+            d.relay_registered = false;
+            d.relay_nonce = None;
+            d.next_relay_reg = now;
+            *sh.relay_addr.lock() = relay_addr;
+        }
         if !ok {
             sh.log(&format!(
                 "couldn't look up some names (offline?): {} bootstrap, {} stun; trying again in 30 s",
@@ -421,4 +443,49 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     }
     // DHT finds that never answered and no lookup returns any more go.
     d.cands.retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
+
+    // Opt-in zero-knowledge UDP relay: register, poll room peers, and open relayed
+    // sessions for peers we haven't already reached directly after RELAY_GRACE.
+    if let Some(r_addr) = d.relay_addr {
+        if d.next_relay_reg <= now {
+            let nonce = crypto::random_array::<8>();
+            d.relay_nonce = Some(nonce);
+            d.next_relay_reg = now + Duration::from_secs(5);
+            let _ = sh.sock.send_to(&relay::encode_challenge_req(&nonce), r_addr);
+        }
+        if d.relay_registered && d.next_relay_list <= now {
+            d.next_relay_list = now + Duration::from_secs(10);
+            let _ = sh.sock.send_to(&relay::encode_list(&sh.relay_room_tag, &sh.relay_token), r_addr);
+        }
+        let due_tokens: Vec<[u8; 16]> = d
+            .relay_peers
+            .iter()
+            .filter(|(_, first)| now.duration_since(**first) >= RELAY_GRACE)
+            .map(|(t, _)| *t)
+            .collect();
+        if !due_tokens.is_empty() {
+            let mut ss = sh.sessions.lock();
+            for token in due_tokens {
+                let already_direct = ss.values().any(|s| {
+                    s.confirmed
+                        && s.info
+                            .as_ref()
+                            .is_some_and(|i| relay::peer_token(&sh.init_key, &i.id) == token)
+                });
+                if already_direct {
+                    continue;
+                }
+                let synth = relay::synthetic_addr(&token);
+                if ss.contains_key(&synth) || ss.len() >= sh.max_sessions {
+                    continue;
+                }
+                let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
+                s.punch_for = PUNCH_FOR;
+                s.relay_token = Some(token);
+                s.send_init(&sh.cx(), now);
+                ss.insert(synth, s);
+                sh.log(&format!("relay: initiating encrypted tunnel to {}", redact::addr(synth)));
+            }
+        }
+    }
 }
