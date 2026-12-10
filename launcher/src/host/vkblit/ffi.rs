@@ -476,12 +476,36 @@ pub fn cas_strength_for_pane(uv: [f32; 4], src_size: (u32, u32), dest: PaneRect,
 }
 
 pub const UNDEFINED: u32 = 0;
+pub(super) const GENERAL: u32 = 1;
 pub const COLOR_ATTACHMENT: u32 = 2;
 pub const SHADER_READ: u32 = 5;
 pub const TRANSFER_SRC: u32 = 6;
 pub const TRANSFER_DST: u32 = 7;
 pub const PRESENT_SRC: u32 = 1000001002;
 pub(super) const IGNORED: u32 = u32::MAX;
+pub(super) const VK_QUEUE_FAMILY_EXTERNAL: u32 = 0xFFFF_FFFE;
+
+/// Builds the Vulkan image memory barrier that acquires a DMA-BUF slot image exported
+/// in `VK_IMAGE_LAYOUT_GENERAL` (`VK_QUEUE_FAMILY_EXTERNAL`) into `dst_family` for
+/// fragment-shader sampling (`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`).
+pub(super) fn dmabuf_acquire_barrier(image: u64, dst_family: u32) -> ImageBarrier {
+    ImageBarrier {
+        s_type: 45,
+        next: 0,
+        src_access: 0,
+        dst_access: 0x20, // VK_ACCESS_SHADER_READ_BIT
+        old_layout: GENERAL,
+        new_layout: SHADER_READ,
+        src_family: VK_QUEUE_FAMILY_EXTERNAL,
+        dst_family,
+        image,
+        aspect: 1,
+        base_mip: 0,
+        mips: 1,
+        base_layer: 0,
+        layers: 1,
+    }
+}
 pub const B8G8R8A8_UNORM: u32 = 44;
 pub(super) const R8G8B8A8_UNORM: u32 = 37;
 pub(super) const A2B10G10R10_UNORM: u32 = 64;
