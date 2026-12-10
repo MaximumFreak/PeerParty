@@ -16,7 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObj
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub(crate) use cursor::desired_cursor_at;
+pub(crate) use cursor::{desired_cursor_at, drain_deferred_cursors, drain_deferred_cursors_except};
 pub(crate) use input::handle_session_msg;
 #[cfg(test)]
 pub(super) use cursor::moved;
@@ -26,7 +26,11 @@ pub(super) use input::{Held, drain_input, released, unpack};
 #[cfg(test)]
 pub(super) use maintain::dialog_closed_focus;
 
-use cursor::{CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, drop_game_cursor, reset_session_pointer_statics, take_game_cursor};
+use cursor::{
+    CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, defer_drop_game_cursor, drop_game_cursor,
+    has_borrowed_window, post_borrowed_cursor_update, register_borrowed_window,
+    reset_session_pointer_statics, take_game_cursor, unregister_borrowed_window,
+};
 use dwm::{Thumbnail, dwm};
 use input::{NO_CLICK, proc};
 use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect};
@@ -130,7 +134,7 @@ pub(crate) struct WindowData {
     last_move: AtomicU64,
     stage_active: AtomicBool,
     pub(super) shell_cursor: AtomicU8,
-    pub(super) overlay_owns_pointer: AtomicBool,
+    pub(crate) overlay_owns_pointer: AtomicBool,
     pub(super) idle_hide_pointer: AtomicBool,
     labels: Mutex<Vec<(usize, PaneRect, String)>>,
 }
@@ -291,6 +295,7 @@ impl HostWindow {
             return None;
         }
         let first_output = compositor_hwnds().lock().is_empty();
+        register_borrowed_window(hwnd);
         if first_output {
             reset_session_pointer_statics();
         }
@@ -324,6 +329,7 @@ impl HostWindow {
             );
         }
         if !params.accepted {
+            unregister_borrowed_window(hwnd);
             compositor_hwnds().lock().retain(|&(h, _)| h != hwnd as usize);
             unsafe {
                 drop(Box::from_raw(wdata));
@@ -594,10 +600,15 @@ impl Drop for HostWindow {
             CONFINED_POINTER.store(false, Ordering::Relaxed);
             FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
             if let Some(old) = take_game_cursor(0, 0, None) {
-                if !self.borrowed {
+                if self.borrowed || has_borrowed_window() {
+                    defer_drop_game_cursor(old);
+                    if !self.borrowed && old != 0 {
+                        post_borrowed_cursor_update();
+                    }
+                } else {
                     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                    drop_game_cursor(old);
                 }
-                drop_game_cursor(old);
             }
         }
         if self.borrowed {
@@ -646,6 +657,10 @@ impl Drop for HostWindow {
             }
             // If `SendMessageW` couldn't deliver (window already gone), drop `params.gpu` cleanly.
             drop(params.gpu.take());
+            if unsafe { IsWindow(self.hwnd) } == 0 {
+                drain_deferred_cursors();
+            }
+            unregister_borrowed_window(self.hwnd);
             unsafe {
                 if !self.wdata.is_null() {
                     drop(Box::from_raw(self.wdata));
