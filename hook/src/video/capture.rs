@@ -223,11 +223,13 @@ fn open_link(ring: &str, event: Option<&str>, pace: Option<&str>) -> Option<Link
 }
 
 /// Whether compositor-locked frame pacing is active for this copy right now.
+#[cfg(test)]
 pub fn sync_active() -> bool {
     if !enabled() {
         return false;
     }
-    let Some(link) = crate::sys::lock(&LINK).clone() else { return false };
+    let guard = crate::sys::lock(&LINK);
+    let Some(link) = guard.as_ref() else { return false };
     !link.pace.is_null()
         && unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.sync_active())
 }
@@ -238,8 +240,21 @@ pub fn pace_active() -> bool {
     if !enabled() {
         return false;
     }
-    let Some(link) = crate::sys::lock(&LINK).clone() else { return false };
+    let guard = crate::sys::lock(&LINK);
+    let Some(link) = guard.as_ref() else { return false };
     unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.pace_active())
+}
+
+/// Whether either compositor-locked sync or any other frame pacing is active, checked
+/// under a single `LINK` lock without cloning `Arc<Link>`.
+pub fn pacing_wanted() -> bool {
+    if !enabled() {
+        return false;
+    }
+    let guard = crate::sys::lock(&LINK);
+    let Some(link) = guard.as_ref() else { return false };
+    unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }
+        .is_some_and(|h| (!link.pace.is_null() && h.sync_active()) || h.pace_active())
 }
 
 /// Whether the Linux compositor currently has a zero-copy DMA-BUF surface actively

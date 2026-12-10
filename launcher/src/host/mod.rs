@@ -608,6 +608,12 @@ struct SessionHost {
     /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
     overlay_hint_shown: bool,
     game_title: String,
+    /// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
+    scratch_open: Vec<bool>,
+    scratch_pads_held: Vec<bool>,
+    scratch_pane_hwnds: Vec<u64>,
+    scratch_can_click: Vec<bool>,
+    scratch_pending: Vec<u32>,
 }
 
 impl Drop for SessionHost {
@@ -725,6 +731,11 @@ impl SessionHost {
             auto_pace_logged: false,
             overlay_hint_shown: false,
             game_title: title,
+            scratch_open: Vec::new(),
+            scratch_pads_held: Vec::new(),
+            scratch_pane_hwnds: Vec::new(),
+            scratch_can_click: Vec::new(),
+            scratch_pending: Vec::new(),
         };
         host.inputs = vec![SlotInput::Auto; host.instances.len()];
         host.profiles = vec![InstanceInputs::auto(); host.instances.len()];

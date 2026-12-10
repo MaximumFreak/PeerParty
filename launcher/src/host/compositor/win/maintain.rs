@@ -142,6 +142,13 @@ impl HostWindow {
         if minimized {
             return;
         }
+        let fg = unsafe { GetForegroundWindow() } as usize;
+        let fg_changed = fg != self.last_fg;
+        self.last_fg = fg;
+        let periodic_z = self.zorder_checked_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
+        if periodic_z {
+            self.zorder_checked_at = Some(Instant::now());
+        }
         for i in 0..self.shown.len() {
             let Some(s) = self.shown[i].as_mut() else { continue };
             let src = s.source as HWND;
@@ -151,7 +158,7 @@ impl HostWindow {
             // secondary outputs are WS_EX_TOOLWINDOW created with SWP_NOACTIVATE, so
             // foreground normally stays on Monitor 0.
             if unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 } {
-                if is_peer_compositor(unsafe { GetForegroundWindow() } as usize) {
+                if is_peer_compositor(fg) {
                     contain_window(self.hwnd, src, s.layout_pane, bounds, false);
                     force_thumb = true;
                 }
@@ -177,13 +184,15 @@ impl HostWindow {
                     force_thumb = true;
                 }
             }
-            keep_behind(self.hwnd, src, bounds);
+            let check_zorder = fg_changed || periodic_z || s.adopted_at.elapsed() < Duration::from_secs(3);
+            keep_behind(self.hwnd, src, bounds, check_zorder);
             let display_pane = s.display_pane;
             let vp = instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height));
             self.update(i, display_pane, vp, force_thumb, true);
         }
         if self.pane_inputs.len() != instances.len() {
             self.pane_inputs.resize(instances.len(), None);
+            self.panes_dirty = true;
         }
         for (slot, inst) in self.pane_inputs.iter_mut().zip(instances.iter()) {
             let next = inst.input.as_ref().map(|b| b.mapping());
@@ -194,9 +203,13 @@ impl HostWindow {
             };
             if !same {
                 *slot = next;
+                self.panes_dirty = true;
             }
         }
-        self.push_panes();
+        let gpu_rev = self.gpu.as_ref().map_or(0, crate::host::gpu::Gpu::state_rev);
+        if self.panes_dirty || gpu_rev != self.last_gpu_state_rev {
+            self.push_panes();
+        }
         self.label_panes(instances, waiting);
         self.place_dialogs(bounds, instances);
         self.keep_session_next(instances);
@@ -368,6 +381,35 @@ impl HostWindow {
     /// Says in each empty pane what's going on there (`pane_labels`), repainted when
     /// that changes, and in the copy's log.
     fn label_panes(&mut self, instances: &[InstanceConn], waiting: &[PaneRect]) {
+        let mut sig = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| {
+            sig ^= v;
+            sig = sig.wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(self.gpu.as_ref().map_or(u64::MAX, crate::host::gpu::Gpu::state_rev));
+        mix(u64::from(self.gpu.is_some()));
+        mix(u64::from(self.dwm_mode));
+        mix(instances.len() as u64);
+        for (i, inst) in instances.iter().enumerate() {
+            let pane = self.display.get(i).map(|d| d.0).unwrap_or(HIDDEN);
+            let shown = self.shown.get(i).and_then(Option::as_ref);
+            let flags = u64::from(inst.gone)
+                | (u64::from(shown.is_some()) << 1)
+                | (u64::from(shown.is_some_and(|s| s.drawn)) << 2)
+                | (u64::from(self.surface_failed.get(i).copied().unwrap_or(false)) << 3);
+            mix(flags);
+            mix(((pane.x as u32) as u64) | (((pane.y as u32) as u64) << 32));
+            mix((pane.width as u64) | ((pane.height as u64) << 32));
+        }
+        mix(waiting.len() as u64);
+        for p in waiting {
+            mix(((p.x as u32) as u64) | (((p.y as u32) as u64) << 32));
+            mix((p.width as u64) | ((p.height as u64) << 32));
+        }
+        if sig == self.last_label_sig {
+            return;
+        }
+        self.last_label_sig = sig;
         let mut state: Vec<(PaneRect, PaneState)> = (0..instances.len())
             .map(|i| {
                 let pane = self.display.get(i).map(|d| d.0).unwrap_or(HIDDEN);

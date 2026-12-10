@@ -391,6 +391,8 @@ struct Shared {
     /// True while the render thread is actively presenting through DirectComposition
     /// (`r.composition && r.dcomp_dev != 0`).
     composition_active: AtomicBool,
+    /// Monotonic counter incremented whenever `live`, `failed`, or `device_failed` changes.
+    state_rev: std::sync::atomic::AtomicU64,
     /// When true (during `reset_for_launcher`), hold the last presented frame instead of
     /// clearing to black when `panes.is_empty() && !has_ui`.
     hold_frame: AtomicBool,
@@ -482,6 +484,7 @@ impl Gpu {
             presented_size: std::sync::atomic::AtomicU64::new(0),
             target_size_override: std::sync::atomic::AtomicU64::new(0),
             composition_active: AtomicBool::new(false),
+            state_rev: std::sync::atomic::AtomicU64::new(0),
             hold_frame: AtomicBool::new(false),
             instant_present: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -544,6 +547,12 @@ impl Gpu {
     pub fn failed(&self, i: usize) -> bool {
         self.shared.device_failed.load(Ordering::Acquire)
             || self.shared.failed.lock().get(i).copied().unwrap_or(false)
+    }
+
+    /// Monotonic revision incremented whenever any pane's `live`, `failed`, or `device_failed`
+    /// state changes on the render thread.
+    pub fn state_rev(&self) -> u64 {
+        self.shared.state_rev.load(Ordering::Acquire)
     }
 
     /// Queues an `egui` underlay texture delta in-order without waking the render thread

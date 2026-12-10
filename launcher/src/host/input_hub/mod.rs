@@ -56,7 +56,7 @@ use super::instance::InstanceConn;
 use super::pad;
 use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
 
-use routing::{combined_excluding, route_profile_excluding};
+use routing::{combined_excluding, route_profile_excluding, route_profile_from};
 
 /// The session's devices and every copy's block.
 pub struct InputHub {
@@ -79,6 +79,15 @@ pub struct InputHub {
     standby_latched: Vec<bool>,
     /// Cached `PEERPARTY_PAD_STANDBY` setting (true unless explicitly disabled).
     standby_enabled: bool,
+    /// Reusable scratch buffers avoiding per-tick heap allocations (60-1000 Hz hot paths).
+    scratch_readings: Vec<Option<pad::Reading>>,
+    scratch_pads: Vec<VirtualPad>,
+    scratch_pad_wheels: Vec<Option<VirtualWheel>>,
+    scratch_pad_claim_press: Vec<bool>,
+    scratch_pinned_kbs: Vec<u64>,
+    scratch_pinned_mice: Vec<u64>,
+    scratch_pinned_bounds: Vec<u64>,
+    scratch_unpinned_mice: Vec<u64>,
 }
 
 impl InputHub {
@@ -104,6 +113,14 @@ impl InputHub {
             kbm_focus: None,
             standby_latched: Vec::new(),
             standby_enabled: pad_standby_env_enabled(),
+            scratch_readings: Vec::new(),
+            scratch_pads: Vec::new(),
+            scratch_pad_wheels: Vec::new(),
+            scratch_pad_claim_press: Vec::new(),
+            scratch_pinned_kbs: Vec::new(),
+            scratch_pinned_mice: Vec::new(),
+            scratch_pinned_bounds: Vec::new(),
+            scratch_unpinned_mice: Vec::new(),
         }
     }
 
@@ -324,76 +341,109 @@ impl InputHub {
         pane_hwnds: &[u64],
     ) {
         self.kbm_focus = focus;
-        let pinned_kbs: Vec<u64> = profiles
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
-            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
-            .collect();
-        let pinned_mice: Vec<u64> = profiles
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
-            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
-            .collect();
-        self.with_kbm(|k| {
-            for (idx, inst) in instances.iter_mut().enumerate() {
-                let Some(block) = inst.input.as_mut() else { continue };
-                let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
-                let Some(prof) = profiles.get(idx) else { continue };
-                if prof.mode == InstanceInputMode::WatchOnly {
-                    continue;
+        self.scratch_pinned_kbs.clear();
+        self.scratch_pinned_mice.clear();
+        for (i, p) in profiles.iter().enumerate() {
+            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.gone) {
+                continue;
+            }
+            if let KbmDeviceBinding::Pinned(k) = p.keyboard {
+                self.scratch_pinned_kbs.push(k);
+            }
+            if let KbmDeviceBinding::Pinned(m) = p.mouse {
+                self.scratch_pinned_mice.push(m);
+            }
+        }
+        #[cfg(any(windows, unix))]
+        let kbm_guard = raw_kbm().lock();
+        #[cfg(any(windows, unix))]
+        let k: &Kbm = &kbm_guard;
+        #[cfg(not(any(windows, unix)))]
+        let k: &Kbm = &self.kbm;
+        let pinned_kbs = &self.scratch_pinned_kbs;
+        let pinned_mice = &self.scratch_pinned_mice;
+        for (idx, inst) in instances.iter_mut().enumerate() {
+            let Some(block) = inst.input.as_mut() else { continue };
+            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
+            let Some(prof) = profiles.get(idx) else { continue };
+            if prof.mode == InstanceInputMode::WatchOnly {
+                continue;
+            }
+            let is_focus = focus == Some(idx);
+            let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
+            let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
+            s.pane = idle_pane;
+            let shared_kbm = if is_focus
+                && (prof.keyboard == KbmDeviceBinding::Shared || prof.mouse == KbmDeviceBinding::Shared)
+            {
+                Some(combined_excluding(&k.keyboards, &k.mice, focus_cursor, pinned_kbs, pinned_mice))
+            } else {
+                None
+            };
+            match prof.keyboard {
+                KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
+                KbmDeviceBinding::Shared => {
+                    s.keyboard = shared_kbm.map_or_else(VirtualKeyboard::default, |(kb, _)| kb);
                 }
-                let is_focus = focus == Some(idx);
-                let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-                let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
-                let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
-                s.pane = idle_pane;
-                match prof.keyboard {
-                    KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
-                    KbmDeviceBinding::Shared => {
-                        if is_focus {
-                            let (kb, _) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
-                            s.keyboard = kb;
-                        } else {
-                            s.keyboard = VirtualKeyboard::default();
-                        }
-                    }
-                    KbmDeviceBinding::Pinned(kb_key) => {
-                        let mut kb = k.keyboards.get(&kb_key).copied().unwrap_or_default();
-                        kb.active = true;
-                        kb.device_key = kb_key;
-                        s.keyboard = kb;
-                    }
+                KbmDeviceBinding::Pinned(kb_key) => {
+                    let mut kb = k.keyboards.get(&kb_key).copied().unwrap_or_default();
+                    kb.active = true;
+                    kb.device_key = kb_key;
+                    s.keyboard = kb;
                 }
-                match prof.mouse {
-                    KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
-                    KbmDeviceBinding::Shared => {
-                        if is_focus {
-                            let (_, mut ms) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
-                            ms.virtual_cursor = multi_mouse;
-                            s.mouse = ms;
-                            if !multi_mouse {
-                                s.pane = active_focus_pane;
-                            }
-                        } else {
-                            s.mouse = VirtualMouse::default();
-                        }
-                    }
-                    KbmDeviceBinding::Pinned(ms_key) => {
-                        let mut ms = k.mice.get(&ms_key).copied().unwrap_or_default();
-                        ms.active = true;
-                        ms.device_key = ms_key;
+            }
+            match prof.mouse {
+                KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
+                KbmDeviceBinding::Shared => {
+                    if let Some((_, mut ms)) = shared_kbm {
                         ms.virtual_cursor = multi_mouse;
                         s.mouse = ms;
-                        if !multi_mouse && is_focus {
+                        if !multi_mouse {
                             s.pane = active_focus_pane;
                         }
+                    } else {
+                        s.mouse = VirtualMouse::default();
                     }
                 }
-                block.publish(&s);
+                KbmDeviceBinding::Pinned(ms_key) => {
+                    let mut ms = k.mice.get(&ms_key).copied().unwrap_or_default();
+                    ms.active = true;
+                    ms.device_key = ms_key;
+                    ms.virtual_cursor = multi_mouse;
+                    s.mouse = ms;
+                    if !multi_mouse && is_focus {
+                        s.pane = active_focus_pane;
+                    }
+                }
             }
-        });
+            block.publish(&s);
+        }
+    }
+
+    /// Refreshes `scratch_pads`, `scratch_pad_wheels`, and `scratch_pad_claim_press`
+    /// from the latest controller poll without allocating `Vec`s, `String`s, or cloning `HashMap`s.
+    fn refresh_pad_scratch(&mut self) {
+        self.pads.fill_readings(&mut self.scratch_readings, false);
+        self.last_pads.resize(self.scratch_readings.len(), (pad::State::default(), 0));
+        self.scratch_pads.clear();
+        self.scratch_pad_wheels.clear();
+        self.scratch_pad_claim_press.clear();
+        for (r, (last, packet)) in self.scratch_readings.iter().zip(self.last_pads.iter_mut()) {
+            let Some(r) = r else {
+                self.scratch_pads.push(VirtualPad::default());
+                self.scratch_pad_wheels.push(None);
+                self.scratch_pad_claim_press.push(false);
+                continue;
+            };
+            if r.state != *last {
+                *last = r.state;
+                *packet = packet.wrapping_add(1);
+            }
+            self.scratch_pads.push(reading_pad(r, *packet));
+            self.scratch_pad_wheels.push(reading_wheel(r));
+            self.scratch_pad_claim_press.push(r.claim_press);
+        }
     }
 
     /// Full session publish using composable `InstanceInputs` profiles and per-instance
@@ -419,7 +469,7 @@ impl InputHub {
         if any_kbm {
             self.want_kbm();
         }
-        let mut pinned_mice_bounds: Vec<u64> = Vec::new();
+        self.scratch_pinned_bounds.clear();
         for (idx, inst) in instances.iter().enumerate() {
             if inst.input.is_none() {
                 continue;
@@ -428,7 +478,7 @@ impl InputHub {
                 && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
                 && let Some((w, h)) = inst.screen_size()
             {
-                pinned_mice_bounds.push(ms_key);
+                self.scratch_pinned_bounds.push(ms_key);
                 self.with_kbm(|k| k.set_bounds(ms_key, w, h));
             }
         }
@@ -437,14 +487,26 @@ impl InputHub {
             && profiles.get(f).is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
             && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
         {
-            self.with_kbm(|k| {
-                let unpinned: Vec<u64> = k.mice.keys().copied().filter(|id| !pinned_mice_bounds.contains(id)).collect();
-                for id in unpinned {
+            self.scratch_unpinned_mice.clear();
+            let pinned_bounds = &self.scratch_pinned_bounds;
+            let unpinned = &mut self.scratch_unpinned_mice;
+            #[cfg(any(windows, unix))]
+            {
+                let mut k = raw_kbm().lock();
+                unpinned.extend(k.mice.keys().copied().filter(|id| !pinned_bounds.contains(id)));
+                for &id in unpinned.iter() {
                     k.set_bounds(id, w, h);
                 }
-            });
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                unpinned.extend(self.kbm.mice.keys().copied().filter(|id| !pinned_bounds.contains(id)));
+                for &id in unpinned.iter() {
+                    self.kbm.set_bounds(id, w, h);
+                }
+            }
         }
-        let devices = self.devices();
+        self.refresh_pad_scratch();
         let has_any_physical_pad = self.pads.has_any_physical_pad();
         if self.standby_latched.len() < instances.len() {
             self.standby_latched.resize(instances.len(), false);
@@ -452,80 +514,102 @@ impl InputHub {
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
-        let pinned_kbs: Vec<u64> = profiles
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
-            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
-            .collect();
-        let pinned_mice: Vec<u64> = profiles
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
-            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
-            .collect();
-        for (idx, inst) in instances.iter_mut().enumerate() {
-            let prof = profiles.get(idx).cloned().unwrap_or_default();
-            let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
-            let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
-            let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
-            let mut snapshot = route_profile_excluding(
-                &prof,
-                flat_seats,
-                is_open(idx),
-                self.kbm_focus == Some(idx),
-                multi_mouse,
-                focus_cursor,
-                active_focus_pane,
-                idle_pane,
-                &devices,
-                &pinned_kbs,
-                &pinned_mice,
-            );
-            let any_seated_connected = flat_seats
-                .iter()
-                .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
-                .any(|&flat| devices.pads.get(flat).is_some_and(|p| p.connected));
-            let standby_active = compute_pad_standby(
-                &prof,
-                if snapshot.mode == InputMode::Virtual { snapshot.any_pad_connected() } else { any_seated_connected },
-                has_any_physical_pad,
-                self.standby_enabled,
-                &mut self.standby_latched[idx],
-            );
-            if (snapshot.mode == InputMode::Virtual && standby_active)
-                || (snapshot.mode == InputMode::BlockAll
-                    && prof.mode != InstanceInputMode::WatchOnly
-                    && (standby_active || (any_seated_connected && self.standby_enabled && !prof.pads.is_empty())))
-            {
-                snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
+        self.scratch_pinned_kbs.clear();
+        self.scratch_pinned_mice.clear();
+        for (i, p) in profiles.iter().enumerate() {
+            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.gone) {
+                continue;
             }
-            if is_held(idx) {
-                apply_pad_held(&mut snapshot);
+            if let KbmDeviceBinding::Pinned(k) = p.keyboard {
+                self.scratch_pinned_kbs.push(k);
             }
-            if let Some(block) = inst.input.as_mut() {
-                block.publish(&snapshot);
-                if block.note_pad(&snapshot) {
-                    let names: Vec<String> = flat_seats
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(port, &flat)| {
-                            let p = snapshot.pad_at(port).filter(|p| p.connected)?;
-                            let name = devices.pad_names.get(flat).and_then(|n| n.as_deref()).unwrap_or("pad");
-                            Some(format!("port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})", p.xinput_slot, p.hid_key, p.wgi_id))
-                        })
-                        .collect();
-                    let text = if names.is_empty() && snapshot.is_pad_standby() {
-                        "input: this copy's controller moved away; staying in cloaked standby at rest".into()
-                    } else if names.is_empty() {
-                        "input: this copy's controller(s) went away".into()
-                    } else {
-                        format!("input: this copy's controller(s): {}", names.join(", "))
-                    };
-                    inst.send(&peerparty_protocol::ipc::HostMsg::Note { text });
-                    inst.send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+            if let KbmDeviceBinding::Pinned(m) = p.mouse {
+                self.scratch_pinned_mice.push(m);
+            }
+        }
+        let mut pad_notes_needed: Vec<(usize, InputSnapshot)> = Vec::new();
+        {
+            #[cfg(any(windows, unix))]
+            let kbm_guard = raw_kbm().lock();
+            #[cfg(any(windows, unix))]
+            let kbm: &Kbm = &kbm_guard;
+            #[cfg(not(any(windows, unix)))]
+            let kbm: &Kbm = &self.kbm;
+            let default_prof = InstanceInputs::default();
+            for (idx, inst) in instances.iter_mut().enumerate() {
+                let prof = profiles.get(idx).unwrap_or(&default_prof);
+                let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+                let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+                let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
+                let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
+                let mut snapshot = route_profile_from(
+                    prof,
+                    flat_seats,
+                    is_open(idx),
+                    self.kbm_focus == Some(idx),
+                    multi_mouse,
+                    focus_cursor,
+                    active_focus_pane,
+                    idle_pane,
+                    &self.scratch_pads,
+                    &self.scratch_pad_wheels,
+                    &self.scratch_pad_claim_press,
+                    &kbm.keyboards,
+                    &kbm.mice,
+                    &self.scratch_pinned_kbs,
+                    &self.scratch_pinned_mice,
+                );
+                let any_seated_connected = flat_seats
+                    .iter()
+                    .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+                    .any(|&flat| self.scratch_pads.get(flat).is_some_and(|p| p.connected));
+                let standby_active = compute_pad_standby(
+                    prof,
+                    if snapshot.mode == InputMode::Virtual { snapshot.any_pad_connected() } else { any_seated_connected },
+                    has_any_physical_pad,
+                    self.standby_enabled,
+                    &mut self.standby_latched[idx],
+                );
+                if (snapshot.mode == InputMode::Virtual && standby_active)
+                    || (snapshot.mode == InputMode::BlockAll
+                        && prof.mode != InstanceInputMode::WatchOnly
+                        && (standby_active || (any_seated_connected && self.standby_enabled && !prof.pads.is_empty())))
+                {
+                    snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
                 }
+                if is_held(idx) {
+                    apply_pad_held(&mut snapshot);
+                }
+                if let Some(block) = inst.input.as_mut() {
+                    block.publish(&snapshot);
+                    if block.note_pad(&snapshot) {
+                        pad_notes_needed.push((idx, snapshot));
+                    }
+                }
+            }
+        }
+        if !pad_notes_needed.is_empty() {
+            let named = self.pads.readings();
+            for (idx, snapshot) in pad_notes_needed {
+                let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+                let names: Vec<String> = flat_seats
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(port, &flat)| {
+                        let p = snapshot.pad_at(port).filter(|p| p.connected)?;
+                        let name = named.get(flat).and_then(|r| r.as_ref()).map_or("pad", |r| r.name.as_str());
+                        Some(format!("port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})", p.xinput_slot, p.hid_key, p.wgi_id))
+                    })
+                    .collect();
+                let text = if names.is_empty() && snapshot.is_pad_standby() {
+                    "input: this copy's controller moved away; staying in cloaked standby at rest".into()
+                } else if names.is_empty() {
+                    "input: this copy's controller(s) went away".into()
+                } else {
+                    format!("input: this copy's controller(s): {}", names.join(", "))
+                };
+                instances[idx].send(&peerparty_protocol::ipc::HostMsg::Note { text });
+                instances[idx].send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
             }
         }
     }
