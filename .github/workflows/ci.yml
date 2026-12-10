@@ -120,7 +120,7 @@ jobs:
               r"[^/]+\.md$|LICENSE$|\.gitignore$)"
           )
           full_trigger_re = re.compile(
-              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/ci\.yml$|tools/|vendor/)"
+              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
           )
 
           if not run_all:
@@ -178,28 +178,11 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -219,28 +202,11 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -260,28 +226,11 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -303,28 +252,14 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain (with clippy)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --component clippy --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows, clippy + i686)
+        uses: ./.github/actions/setup-rust-win
+        with:
+          target: i686-pc-windows-msvc
+          component: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -338,6 +273,9 @@ jobs:
           PEERPARTY_HOOKS: none
         run: |
           cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook -p peerparty -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "x64 clippy failed" }
+          cargo clippy --locked --no-deps -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
 
   win-build-hook-x64:
     name: Windows Hook Build (x64)
@@ -347,28 +285,11 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -423,28 +344,13 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Exclude workspace and Cargo from Windows Defender
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain (with i686 target)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          for ($i = 1; $i -le 3; $i++) {
-            rustup toolchain install $channel --profile minimal --target i686-pc-windows-msvc --no-self-update
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($i -eq 3) { throw "rustup toolchain install failed" }
-            Start-Sleep -Seconds ($i * 5)
-          }
-          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup Rust (Windows, i686)
+        uses: ./.github/actions/setup-rust-win
+        with:
+          target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -648,15 +554,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install pinned Rust toolchain
-        run: |
-          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
-          for i in 1 2 3; do
-            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
-            [ "$i" -eq 3 ] && exit 1
-            sleep $((i * 5))
-          done
-          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+      - name: Setup Rust (Linux)
+        uses: ./.github/actions/setup-rust-linux
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -678,22 +577,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install Linux GUI build dependencies
-        run: |
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
-            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
-            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-
-      - name: Install pinned Rust toolchain
-        run: |
-          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
-          for i in 1 2 3; do
-            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
-            [ "$i" -eq 3 ] && exit 1
-            sleep $((i * 5))
-          done
-          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+      - name: Setup Rust (Linux + GUI deps)
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          install-gui-deps: "true"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -719,22 +606,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install Linux GUI build dependencies
-        run: |
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
-            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
-            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-
-      - name: Install pinned Rust toolchain (with clippy)
-        run: |
-          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
-          for i in 1 2 3; do
-            rustup toolchain install "$CHANNEL" --profile minimal --component clippy --no-self-update && break
-            [ "$i" -eq 3 ] && exit 1
-            sleep $((i * 5))
-          done
-          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+      - name: Setup Rust (Linux + GUI deps + clippy)
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          install-gui-deps: "true"
+          component: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -759,22 +635,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install Linux GUI build dependencies
-        run: |
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
-            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
-            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-
-      - name: Install pinned Rust toolchain
-        run: |
-          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
-          for i in 1 2 3; do
-            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
-            [ "$i" -eq 3 ] && exit 1
-            sleep $((i * 5))
-          done
-          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+      - name: Setup Rust (Linux + GUI deps)
+        uses: ./.github/actions/setup-rust-linux
+        with:
+          install-gui-deps: "true"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -978,64 +842,25 @@ jobs:
           name: peerparty-linux-icon
           path: linux-bin
 
-      - name: Package Linux AppImage and checksums
-        id: package
+      - name: Compute Windows checksum
+        id: win_sha
         if: steps.guard.outputs.should_publish == 'true'
         run: |
           WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
           printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
-          echo "win_sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
 
-          mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib
-          install -m 755 linux-bin/peerparty PeerParty.AppDir/usr/bin/peerparty
-          install -m 755 release-assets/peerparty.exe PeerParty.AppDir/usr/bin/peerparty.exe
-          install -m 755 linux-bin/libpeerparty_vk_layer.so PeerParty.AppDir/usr/lib/libpeerparty_vk_layer.so
-          install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
-          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/peerparty.png
-          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/.DirIcon
-
-          cat << 'EOF' > PeerParty.AppDir/peerparty.desktop
-          [Desktop Entry]
-          Type=Application
-          Name=PeerParty
-          Comment=Split screen + LAN for PC games
-          Exec=peerparty
-          Icon=peerparty
-          Categories=Game;
-          Terminal=false
-          StartupWMClass=peerparty
-          EOF
-
-          cat << 'EOF' > PeerParty.AppDir/AppRun
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/peerparty" "$@"
-          EOF
-          chmod 755 PeerParty.AppDir/AppRun
-
-          curl -fsSL -o appimagetool-x86_64.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool-x86_64.AppImage
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
-            PeerParty.AppDir release-assets/PeerParty-Linux-SteamOS.AppImage
-          chmod 755 release-assets/PeerParty-Linux-SteamOS.AppImage
-
-          python3 - << 'EOF'
-          import pathlib
-          elf = pathlib.Path("release-assets/PeerParty-Linux-SteamOS.AppImage").read_bytes()[:4]
-          assert elf == b"\x7fELF", f"Expected ELF AppImage, got {elf!r}"
-          EOF
-
-          LINUX_SHA="$(sha256sum release-assets/PeerParty-Linux-SteamOS.AppImage | awk '{print $1}')"
-          printf "%s  PeerParty-Linux-SteamOS.AppImage\n" "$LINUX_SHA" > release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
-          echo "linux_sha256=$LINUX_SHA" >> "$GITHUB_OUTPUT"
+      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
+        id: package
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: ./.github/actions/package-appimage
 
       - name: Update rolling nightly tag and pre-release
         if: steps.guard.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WIN_SHA: ${{ steps.package.outputs.win_sha256 }}
-          LINUX_SHA: ${{ steps.package.outputs.linux_sha256 }}
+          WIN_SHA: ${{ steps.win_sha.outputs.sha256 }}
+          LINUX_SHA: ${{ steps.package.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           SHORT_SHA="${TARGET_SHA:0:7}"

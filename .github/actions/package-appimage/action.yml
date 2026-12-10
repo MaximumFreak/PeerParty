@@ -1,0 +1,80 @@
+name: Package Linux AppImage
+description: Assembles PeerParty.AppDir and builds the Linux/SteamOS AppImage using a SHA-256-verified pinned appimagetool release.
+
+inputs:
+  linux-bin-dir:
+    description: Directory containing peerparty, libpeerparty_vk_layer.so, and peerparty.png
+    required: false
+    default: linux-bin
+  win-exe:
+    description: Path to peerparty.exe to bundle for Proton
+    required: false
+    default: release-assets/peerparty.exe
+  out-path:
+    description: Output path for the AppImage
+    required: false
+    default: release-assets/PeerParty-Linux-SteamOS.AppImage
+
+outputs:
+  sha256:
+    description: SHA-256 digest of the generated AppImage
+    value: ${{ steps.build.outputs.sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build and verify Linux AppImage
+      id: build
+      shell: bash
+      env:
+        LINUX_BIN_DIR: ${{ inputs.linux-bin-dir }}
+        WIN_EXE: ${{ inputs.win-exe }}
+        OUT_PATH: ${{ inputs.out-path }}
+      run: |
+        set -euo pipefail
+        mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib "$(dirname "$OUT_PATH")"
+        install -m 755 "$LINUX_BIN_DIR/peerparty" PeerParty.AppDir/usr/bin/peerparty
+        install -m 755 "$WIN_EXE" PeerParty.AppDir/usr/bin/peerparty.exe
+        install -m 755 "$LINUX_BIN_DIR/libpeerparty_vk_layer.so" PeerParty.AppDir/usr/lib/libpeerparty_vk_layer.so
+        install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
+        install -m 644 "$LINUX_BIN_DIR/peerparty.png" PeerParty.AppDir/peerparty.png
+        install -m 644 "$LINUX_BIN_DIR/peerparty.png" PeerParty.AppDir/.DirIcon
+
+        cat << 'EOF' > PeerParty.AppDir/peerparty.desktop
+        [Desktop Entry]
+        Type=Application
+        Name=PeerParty
+        Comment=Split screen + LAN for PC games
+        Exec=peerparty
+        Icon=peerparty
+        Categories=Game;
+        Terminal=false
+        StartupWMClass=peerparty
+        EOF
+
+        cat << 'EOF' > PeerParty.AppDir/AppRun
+        #!/bin/sh
+        HERE="$(dirname "$(readlink -f "$0")")"
+        exec "$HERE/usr/bin/peerparty" "$@"
+        EOF
+        chmod 755 PeerParty.AppDir/AppRun
+
+        APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+        APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+        curl -fsSL -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
+        printf "%s  appimagetool-x86_64.AppImage\n" "$APPIMAGETOOL_SHA256" | sha256sum -c -
+        chmod +x appimagetool-x86_64.AppImage
+        ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
+          PeerParty.AppDir "$OUT_PATH"
+        chmod 755 "$OUT_PATH"
+
+        python3 - << 'EOF'
+        import os, pathlib
+        out = pathlib.Path(os.environ["OUT_PATH"])
+        elf = out.read_bytes()[:4]
+        assert elf == b"\x7fELF", f"Expected ELF AppImage, got {elf!r}"
+        EOF
+
+        HASH="$(sha256sum "$OUT_PATH" | awk '{print $1}')"
+        printf "%s  %s\n" "$HASH" "$(basename "$OUT_PATH")" > "${OUT_PATH}.sha256"
+        echo "sha256=$HASH" >> "$GITHUB_OUTPUT"

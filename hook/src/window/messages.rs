@@ -76,7 +76,7 @@ pub(super) fn count_dispatched(msg: *const Msg) {
         match m {
             0x0200 => {
                 MOUSE_MOVES.fetch_add(1, Ordering::Relaxed);
-                LAST_MOVE.store(l as usize & 0xffff_ffff, Ordering::Relaxed);
+                LAST_MOVE.store(l as u32 as usize, Ordering::Relaxed);
             }
             0x0201..=0x020D => {
                 MOUSE_BUTTONS.fetch_add(1, Ordering::Relaxed);
