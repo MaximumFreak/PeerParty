@@ -107,7 +107,8 @@ pub(super) fn is_session_chord(vk: usize) -> bool {
 }
 
 pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe { handle_session_msg(h, m, w, l, window_data(h)) }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { handle_session_msg(h, m, w, l, window_data(h)) }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
 }
 
 /// Handles a compositor session Win32 message for either a standalone `HostWindow` or

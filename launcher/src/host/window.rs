@@ -30,13 +30,16 @@ const CLASS_NAME: &[u16] = &[
 ];
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if m == WM_NCHITTEST {
-        return HTTRANSPARENT as LRESULT;
-    }
-    if m == WM_MOUSEACTIVATE {
-        return MA_NOACTIVATE as LRESULT;
-    }
-    unsafe { DefWindowProcW(h, m, w, l) }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if m == WM_NCHITTEST {
+            return HTTRANSPARENT as LRESULT;
+        }
+        if m == WM_MOUSEACTIVATE {
+            return MA_NOACTIVATE as LRESULT;
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }))
+    .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
 }
 
 impl Layered {
