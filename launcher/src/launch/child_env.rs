@@ -1,0 +1,242 @@
+//! Child process environment assembly, settings/screen flags, and command-line quoting.
+
+use super::*;
+
+/// The hook's connection to `pipe`: ours is the only one the game gets (and
+/// `PEERPARTY_IPC=tcp` was a request, not an endpoint).
+pub fn connect(env: &mut ChildEnv, pipe: &host::pipe::Pipe) {
+    env.remove(penv::PIPE);
+    env.remove(penv::IPC);
+    env.set(pipe.env_key(), pipe.endpoint.to_env_string());
+}
+
+/// Whether a run plays on the official servers: the game page's switch (or `--set
+/// network=official`), or `PEERPARTY_NETWORK` already set to it (a .bat's own).
+pub fn official_servers(env: &ChildEnv, game: &store::GameOptions) -> bool {
+    game.official_servers || env.get(penv::NETWORK).is_some_and(|v| penv::official_network(&v.to_string_lossy()))
+}
+
+/// Resolves Player 1's name for `PEERPARTY_NAME`: `prefs.name` when set, else on Unix
+/// the host system user name (`platform::user_name()`) so Windows games running under
+/// Proton/Wine inherit the Linux user name (matching the Players UI default) instead of
+/// Wine's hardcoded `USERNAME=steamuser`.
+pub(super) fn resolved_default_name(pref: &str, host_user: &str, use_host_fallback: bool) -> Option<String> {
+    let trimmed = pref.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    if use_host_fallback {
+        let host = host_user.trim();
+        if !host.is_empty() {
+            return Some(host.to_string());
+        }
+    }
+    None
+}
+
+/// The player's settings as the hook reads them, each unless the environment already
+/// says (a .bat's own variables, a test's).
+pub(super) fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
+    screen_env(env, game);
+    if official_servers(env, game) {
+        return official_env(env, prefs, game);
+    }
+    if let Some(name) = resolved_default_name(&prefs.name, &crate::platform::user_name(), cfg!(unix)) {
+        env.set_default(penv::NAME, &name);
+    }
+    if !prefs.other_name.trim().is_empty() {
+        env.set_default(penv::OTHER_NAME, prefs.other_name.trim());
+    }
+    // How a split-screen session shows its copies: the game's own choice, unless the
+    // environment says.
+    if !game.compositor.trim().is_empty() {
+        env.set_default(penv::COMPOSITOR, game.compositor.trim());
+    }
+    env.set_default(penv::INVITES, if prefs.auto_accept { "auto" } else { "ask" });
+    env.set_default(penv::DRAW, &prefs.draw);
+    if !prefs.voice {
+        env.set_default(penv::VOICE, "0");
+    }
+    if !prefs.steam_saves {
+        env.set_default(penv::STEAM_SAVES, "0");
+    }
+    if !game.game_key.is_empty() {
+        env.set_default(penv::GAME, &game.game_key);
+    }
+    // Internet play: the room code, checked here so a typo says so at once.
+    let room = prefs.room.trim();
+    let room_off = room.is_empty() || room == "0" || room.eq_ignore_ascii_case("off");
+    if !room_off && !env.is_set(penv::ROOM) {
+        let code = peerparty_core::inet::RoomCode::parse(room).ok_or_else(|| LaunchError::Room(room.to_string()))?;
+        env.set(penv::ROOM, code.to_string());
+        eprintln!("peerparty: internet play on, room {}", code.fingerprint());
+    }
+    // Public sessions: anyone online with PeerParty and this game.
+    if prefs.public && !env.is_set(penv::PUBLIC) {
+        env.set(penv::PUBLIC, "1");
+        eprintln!("peerparty: public sessions on (anyone online playing this game through peerparty can see and join your games; IP addresses are never shown)");
+    }
+    let public_name = prefs.public_name.trim();
+    if !public_name.is_empty() {
+        env.set_default(penv::PUBLIC_NAME, public_name);
+    }
+    // The internet switch: off keeps the room and public sessions set up (so the overlay
+    // can switch them on mid-game) but starts with them off.
+    if !prefs.internet && !env.is_set(penv::INTERNET) && (env.is_set(penv::ROOM) || env.is_set(penv::PUBLIC)) {
+        env.set(penv::INTERNET, "0");
+        eprintln!("peerparty: internet play switched off: local network only (switch it on in the overlay's Internet page, or Settings)");
+    }
+    // Voice with public players: off unless turned on (an environment value wins).
+    env.set_default(penv::PUBLIC_VOICE, if prefs.public_voice { "1" } else { "0" });
+    if !game.skip.is_empty() {
+        let mut skip: Vec<String> = penv::parse_list(&env.get(penv::SKIP).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
+        skip.extend(game.skip.iter().cloned());
+        env.set(penv::SKIP, skip.join(","));
+    }
+    for (sdk, _, _) in store::sdk_modes() {
+        env.set_default(&penv::mode_env_key(sdk), prefs.mode(game, sdk));
+    }
+    Ok(())
+}
+
+/// `--set screen.<id>=off|on` (`screen.all=...` for every one): split screen's way `id`
+/// of fitting the game to its pane, for this run.
+pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
+    let on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes");
+    let ids: Vec<&str> = if id == "all" { peerparty_protocol::catalog::SCREEN_METHODS.to_vec() } else { vec![id] };
+    for id in ids {
+        if !peerparty_protocol::catalog::SCREEN_METHODS.contains(&id) {
+            eprintln!("peerparty: unknown setting screen.{id} (one of: all, {})", peerparty_protocol::catalog::SCREEN_METHODS.join(", "));
+            continue;
+        }
+        game.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
+        if !on {
+            game.screen_off.push(id.to_string());
+        }
+    }
+}
+
+/// The game's split-screen fitting methods turned off (`PEERPARTY_SCREEN_OFF`), added to
+/// any the environment already turns off.
+pub(super) fn screen_env(env: &mut ChildEnv, game: &store::GameOptions) {
+    if game.screen_off.is_empty() {
+        return;
+    }
+    let mut off: Vec<String> = penv::parse_list(&env.get(penv::SCREEN_OFF).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
+    for id in &game.screen_off {
+        if !off.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            off.push(id.clone());
+        }
+    }
+    eprintln!("peerparty: split screen's ways of fitting the game to its pane turned off: {}", off.join(", "));
+    env.set(penv::SCREEN_OFF, off.join(","));
+}
+
+/// `settings_env` for Official Servers: the game talks to its own online services
+/// untouched. Every networking layer is off and every service set to its official
+/// servers (set, not defaulted: the switch is the one control here, over the game's
+/// Advanced services and parts and any such variable), with no internet play and no
+/// voice. What only this PC needs is kept: names, the overlay, saves, split screen.
+/// The hook does the same from `PEERPARTY_NETWORK` alone (hook/src/config/mod.rs).
+pub(super) fn official_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
+    env.set(penv::NETWORK, "official");
+    eprintln!("peerparty: Official Servers: peerparty's networking is off for this game, which uses its own online servers (split screen, controllers, saves and the overlay still work)");
+    if let Some(name) = resolved_default_name(&prefs.name, &crate::platform::user_name(), cfg!(unix)) {
+        env.set_default(penv::NAME, &name);
+    }
+    if !prefs.other_name.trim().is_empty() {
+        env.set_default(penv::OTHER_NAME, prefs.other_name.trim());
+    }
+    if !game.compositor.trim().is_empty() {
+        env.set_default(penv::COMPOSITOR, game.compositor.trim());
+    }
+    env.set_default(penv::DRAW, &prefs.draw);
+    if !prefs.steam_saves {
+        env.set_default(penv::STEAM_SAVES, "0");
+    }
+    env.set(penv::INVITES, "ask");
+    env.set(penv::VOICE, "0");
+    env.set(penv::PUBLIC_VOICE, "0");
+    for k in [penv::ROOM, penv::PUBLIC, penv::INTERNET, penv::PUBLIC_NAME] {
+        env.remove(k);
+    }
+    // The game's own parts turned off (the local ones still count), then every
+    // networking layer.
+    let mut skip: Vec<String> = penv::parse_list(&env.get(penv::SKIP).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
+    for id in game.skip.iter().map(String::as_str).chain(peerparty_protocol::catalog::network_layers().map(|l| l.id)) {
+        if !skip.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            skip.push(id.to_string());
+        }
+    }
+    env.set(penv::SKIP, skip.join(","));
+    for (sdk, _, _) in store::sdk_modes() {
+        env.set(&penv::mode_env_key(sdk), "official");
+    }
+    Ok(())
+}
+
+/// `--set key=value`: one setting for this run (`auto_accept=on`, `overlay=off`,
+/// `voice=off`, `steam_saves=off`, `public_voice=off`, `internet=off`,
+/// `language=de`, `effects=off`, `mode.photon=official`, ...).
+pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
+    let on = matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes" | "auto");
+    match k {
+        "name" => p.name = v.to_string(),
+        "other_name" => p.other_name = v.to_string(),
+        "third_name" => p.third_name = v.to_string(),
+        "fourth_name" => p.fourth_name = v.to_string(),
+        k if k.starts_with("player_name.") || k.starts_with("name.") => {
+            let suffix = k.split_once('.').map_or("", |(_, s)| s);
+            if let Ok(n) = suffix.parse::<u32>()
+                && (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(&n)
+            {
+                p.set_local_name(n - 1, v.to_string());
+            } else {
+                eprintln!("peerparty: unknown setting {k}");
+            }
+        }
+        "auto_accept" | "invites" => p.auto_accept = on,
+        "overlay" => p.overlay = on,
+        "voice" => p.voice = on,
+        "steam_saves" => p.steam_saves = on,
+        "toasts" => p.toasts = on,
+        "draw" => p.draw = v.to_string(),
+        "room" => p.room = v.to_string(),
+        "public" => p.public = on,
+        "public_name" => p.public_name = v.to_string(),
+        "public_voice" => p.public_voice = on,
+        "internet" => p.internet = on,
+        "language" => p.language = v.to_string(),
+        "effects" => p.effects = on,
+        k if k.starts_with("mode.") => {
+            p.modes.insert(k["mode.".len()..].to_string(), v.to_string());
+        }
+        _ => eprintln!("peerparty: unknown setting {k}"),
+    }
+}
+
+/// `s` in quotes as the C runtime reads them back: a `"` inside is `\"`, and the
+/// backslashes before a quote (the closing one too) are doubled.
+pub fn crt_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in s.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
