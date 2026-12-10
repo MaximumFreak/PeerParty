@@ -381,10 +381,12 @@ pub(crate) fn product_id() -> String {
 
 // ---- which function answers a name ----
 
-/// `EOS_AntiCheatClient_BeginSession` / `EOS_AntiCheatServer_BeginSession` (handle,
-/// options): never returns.
-unsafe extern "system" fn anticheat_begin_session(_h: usize, _o: usize) -> i32 {
-    crate::watch::stop("the game started an EOS Anti-Cheat session")
+crate::sys::ffi::ffi_fn! {
+    /// `EOS_AntiCheatClient_BeginSession` / `EOS_AntiCheatServer_BeginSession` (handle,
+    /// options): never returns.
+    unsafe extern "system" fn anticheat_begin_session(_h: usize, _o: usize) -> i32 {
+        crate::watch::stop("the game started an EOS Anti-Cheat session")
+    }
 }
 
 /// PeerParty's function for an EOS export, or `None` to let the real one answer.
@@ -512,10 +514,12 @@ pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
     arm(&RESTART_CHECK, target, detour_restart_check, "EOS_Platform_CheckForLauncherAndRestart").then_some(e.addr as usize)
 }
 
-unsafe extern "system" fn detour_restart_check(_platform: usize) -> i32 {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| log!("eos: the game asked to restart through Epic's launcher; told to carry on (PeerParty started it)"));
-    abi::result::NO_CHANGE
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_restart_check(_platform: usize) -> i32 {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| log!("eos: the game asked to restart through Epic's launcher; told to carry on (PeerParty started it)"));
+        abi::result::NO_CHANGE
+    }
 }
 
 fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
@@ -558,31 +562,35 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     skip
 }
 
-unsafe extern "system" fn detour_create(options: *const abi::PlatformOptions) -> usize {
-    let product = if options.is_null() {
-        None
-    } else {
-        unsafe { ids::text((*options).ProductId) }
-    };
-    if let Some(p) = &product {
-        let _ = PRODUCT.set(p.clone());
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create(options: *const abi::PlatformOptions) -> usize {
+        let product = if options.is_null() {
+            None
+        } else {
+            unsafe { ids::text((*options).ProductId) }
+        };
+        if let Some(p) = &product {
+            let _ = PRODUCT.set(p.clone());
+        }
+        lan();
+        crate::sys::swap::patch_imports();
+        let Some(hook) = CREATE.get() else { return 0 };
+        let platform = unsafe { hook.call(options) };
+        log!(
+            "eos-lan EOS_Platform_Create product={} -> {platform:#x}",
+            product.unwrap_or_default()
+        );
+        platform
     }
-    lan();
-    crate::sys::swap::patch_imports();
-    let Some(hook) = CREATE.get() else { return 0 };
-    let platform = unsafe { hook.call(options) };
-    log!(
-        "eos-lan EOS_Platform_Create product={} -> {platform:#x}",
-        product.unwrap_or_default()
-    );
-    platform
 }
 
-unsafe extern "system" fn detour_tick(platform: usize) {
-    if let Some(hook) = TICK.get() {
-        unsafe { hook.call(platform) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_tick(platform: usize) {
+        if let Some(hook) = TICK.get() {
+            unsafe { hook.call(platform) };
+        }
+        let _ = std::panic::catch_unwind(pump);
     }
-    let _ = std::panic::catch_unwind(pump);
 }
 
 #[cfg(test)]

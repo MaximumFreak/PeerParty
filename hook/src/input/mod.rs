@@ -41,7 +41,7 @@
 macro_rules! slot_fn {
     ($ty:ty, $i:literal, $inner:ident, ($($a:ident: $t:ty),*) -> $r:ty) => {{
         unsafe extern "system" fn f($($a: $t),*) -> $r {
-            $inner($i, $($a),*)
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || $inner($i, $($a),*))
         }
         f as $ty
     }};

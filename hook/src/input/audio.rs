@@ -167,39 +167,43 @@ fn hook_enumerator(e: usize) -> usize {
     n
 }
 
-/// mmdevapi's class object, asked for by COM when the game makes an enumerator: the
-/// factory's `CreateInstance` is hooked, which hooks the enumerator it makes. COM calls
-/// this once the DLL has loaded, outside the loader lock.
-unsafe extern "system" fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> i32 {
-    let Some(h) = CLASS_OBJECT.get() else { return E_NOTFOUND };
-    let hr = unsafe { h.call(clsid, iid, out) };
-    if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && CREATE.get().is_none() {
-        let factory = unsafe { *out };
-        // IClassFactory::CreateInstance is slot 3.
-        let at = unsafe { *(*(factory as *const *const usize)).add(3) };
-        arm(&CREATE, at, create_instance as CreateInstance, "mmdevapi IClassFactory::CreateInstance");
+crate::sys::ffi::ffi_fn! {
+    /// mmdevapi's class object, asked for by COM when the game makes an enumerator: the
+    /// factory's `CreateInstance` is hooked, which hooks the enumerator it makes. COM calls
+    /// this once the DLL has loaded, outside the loader lock.
+    unsafe extern "system" fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut usize) -> i32 {
+        let Some(h) = CLASS_OBJECT.get() else { return E_NOTFOUND };
+        let hr = unsafe { h.call(clsid, iid, out) };
+        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && CREATE.get().is_none() {
+            let factory = unsafe { *out };
+            // IClassFactory::CreateInstance is slot 3.
+            let at = unsafe { *(*(factory as *const *const usize)).add(3) };
+            arm(&CREATE, at, create_instance as CreateInstance, "mmdevapi IClassFactory::CreateInstance");
+        }
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> i32 {
-    let Some(h) = CREATE.get() else { return E_NOTFOUND };
-    let hr = unsafe { h.call(this, outer, iid, out) };
-    if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && ENUM.get().is_none() && crate::window::in_pane() {
-        let made = unsafe { *out };
-        let mut e = 0usize;
-        // The enumerator interface, whichever the game asked for.
-        if vcall!(made, 0, fn(*const Guid, *mut usize) -> i32, &IID_MM_ENUMERATOR, &mut e) >= 0 && e != 0 {
-            let n = hook_enumerator(e);
-            release(e);
-            // Two threads making their first enumerators at once both get here: the
-            // second finds its calls hooked already, and says nothing.
-            if n > 0 {
-                log!("input: sound devices: the game's first enumerator: {n} of its calls hooked (other players' controllers' sound devices are left out)");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const Guid, out: *mut usize) -> i32 {
+        let Some(h) = CREATE.get() else { return E_NOTFOUND };
+        let hr = unsafe { h.call(this, outer, iid, out) };
+        if hr >= 0 && !out.is_null() && unsafe { *out } != 0 && ENUM.get().is_none() && crate::window::in_pane() {
+            let made = unsafe { *out };
+            let mut e = 0usize;
+            // The enumerator interface, whichever the game asked for.
+            if vcall!(made, 0, fn(*const Guid, *mut usize) -> i32, &IID_MM_ENUMERATOR, &mut e) >= 0 && e != 0 {
+                let n = hook_enumerator(e);
+                release(e);
+                // Two threads making their first enumerators at once both get here: the
+                // second finds its calls hooked already, and says nothing.
+                if n > 0 {
+                    log!("input: sound devices: the game's first enumerator: {n} of its calls hooked (other players' controllers' sound devices are left out)");
+                }
             }
         }
+        hr
     }
-    hr
 }
 
 /// Controllers changed: which devices are other players' is looked at again.
@@ -344,125 +348,135 @@ fn left_out(dev: usize) {
     });
 }
 
-unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
-    let hr = unsafe { ENUM.get().unwrap().call(this, flow, mask, out) };
-    if hr < 0 || out.is_null() || bypassed() {
-        return hr;
-    }
-    let coll = unsafe { *out };
-    let mut filtered = FILTERED.lock();
-    filtered.retain(|(c, _)| *c != coll);
-    drop(filtered);
-    let (Some(count), Some(item)) = (COUNT.get(), ITEM.get()) else { return hr };
-    let containers = others_containers();
-    if coll == 0 || containers.is_empty() {
-        return hr;
-    }
-    let mut n = 0u32;
-    unsafe { count.call(coll, &mut n) };
-    let mut kept = Vec::with_capacity(n as usize);
-    for i in 0..n {
-        let mut dev = 0usize;
-        if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
-            kept.push(i);
-            continue;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
+        let hr = unsafe { ENUM.get().unwrap().call(this, flow, mask, out) };
+        if hr < 0 || out.is_null() || bypassed() {
+            return hr;
         }
-        if hidden(dev, &containers) {
-            left_out(dev);
-        } else {
-            kept.push(i);
-        }
-        release(dev);
-    }
-    if kept.len() < n as usize {
+        let coll = unsafe { *out };
         let mut filtered = FILTERED.lock();
-        if filtered.len() >= 32 {
-            filtered.remove(0);
+        filtered.retain(|(c, _)| *c != coll);
+        drop(filtered);
+        let (Some(count), Some(item)) = (COUNT.get(), ITEM.get()) else { return hr };
+        let containers = others_containers();
+        if coll == 0 || containers.is_empty() {
+            return hr;
         }
-        filtered.push((coll, kept));
+        let mut n = 0u32;
+        unsafe { count.call(coll, &mut n) };
+        let mut kept = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let mut dev = 0usize;
+            if unsafe { item.call(coll, i, &mut dev) } < 0 || dev == 0 {
+                kept.push(i);
+                continue;
+            }
+            if hidden(dev, &containers) {
+                left_out(dev);
+            } else {
+                kept.push(i);
+            }
+            release(dev);
+        }
+        if kept.len() < n as usize {
+            let mut filtered = FILTERED.lock();
+            if filtered.len() >= 32 {
+                filtered.remove(0);
+            }
+            filtered.push((coll, kept));
+        }
+        hr
     }
-    hr
 }
 
-/// The default endpoint, unless it's another player's controller's: then the first
-/// endpoint of its flow left for this copy (none: not found).
-unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, out: *mut usize) -> i32 {
-    let hr = unsafe { DEFAULT.get().unwrap().call(this, flow, role, out) };
-    if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
-        return hr;
-    }
-    let dev = unsafe { *out };
-    let containers = others_containers();
-    if !hidden(dev, &containers) {
-        return hr;
-    }
-    left_out(dev);
-    release(dev);
-    unsafe { *out = 0 };
-    // The active endpoints of `flow` (DEVICE_STATE_ACTIVE), through the hooks: the
-    // first one left.
-    let mut coll = 0usize;
-    if unsafe { enum_endpoints(this, flow, 1, &mut coll) } < 0 || coll == 0 {
-        return E_NOTFOUND;
-    }
-    let mut first = 0usize;
-    let mut n = 0u32;
-    unsafe { get_count(coll, &mut n) };
-    if n > 0 {
-        unsafe { item(coll, 0, &mut first) };
-    }
-    FILTERED.lock().retain(|(c, _)| *c != coll);
-    release(coll);
-    if first == 0 {
-        log!("input: sound devices: the default one is another player's controller's, and no other is there: none");
-        return E_NOTFOUND;
-    }
-    let name = endpoint_prop(first, &FRIENDLY_NAME).1.unwrap_or_else(|| "another".into());
-    crate::log::throttled(&format!("input: audio default {name}"), 1, |_| {
-        log!("input: sound devices: the default one is another player's controller's: \"{name}\" instead");
-    });
-    unsafe { *out = first };
-    0
-}
-
-unsafe extern "system" fn get_device(this: usize, id: *const u16, out: *mut usize) -> i32 {
-    let hr = unsafe { GET_DEVICE.get().unwrap().call(this, id, out) };
-    if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
-        return hr;
-    }
-    let dev = unsafe { *out };
-    let containers = others_containers();
-    if hidden(dev, &containers) {
+crate::sys::ffi::ffi_fn! {
+    /// The default endpoint, unless it's another player's controller's: then the first
+    /// endpoint of its flow left for this copy (none: not found).
+    unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, out: *mut usize) -> i32 {
+        let hr = unsafe { DEFAULT.get().unwrap().call(this, flow, role, out) };
+        if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
+            return hr;
+        }
+        let dev = unsafe { *out };
+        let containers = others_containers();
+        if !hidden(dev, &containers) {
+            return hr;
+        }
         left_out(dev);
         release(dev);
         unsafe { *out = 0 };
-        return E_NOTFOUND;
+        // The active endpoints of `flow` (DEVICE_STATE_ACTIVE), through the hooks: the
+        // first one left.
+        let mut coll = 0usize;
+        if unsafe { enum_endpoints(this, flow, 1, &mut coll) } < 0 || coll == 0 {
+            return E_NOTFOUND;
+        }
+        let mut first = 0usize;
+        let mut n = 0u32;
+        unsafe { get_count(coll, &mut n) };
+        if n > 0 {
+            unsafe { item(coll, 0, &mut first) };
+        }
+        FILTERED.lock().retain(|(c, _)| *c != coll);
+        release(coll);
+        if first == 0 {
+            log!("input: sound devices: the default one is another player's controller's, and no other is there: none");
+            return E_NOTFOUND;
+        }
+        let name = endpoint_prop(first, &FRIENDLY_NAME).1.unwrap_or_else(|| "another".into());
+        crate::log::throttled(&format!("input: audio default {name}"), 1, |_| {
+            log!("input: sound devices: the default one is another player's controller's: \"{name}\" instead");
+        });
+        unsafe { *out = first };
+        0
     }
-    hr
 }
 
-unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
-    let hr = unsafe { COUNT.get().unwrap().call(coll, n) };
-    if hr >= 0
-        && !n.is_null()
-        && let Some(k) = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
-    {
-        unsafe { *n = k as u32 };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_device(this: usize, id: *const u16, out: *mut usize) -> i32 {
+        let hr = unsafe { GET_DEVICE.get().unwrap().call(this, id, out) };
+        if hr < 0 || out.is_null() || unsafe { *out } == 0 || bypassed() {
+            return hr;
+        }
+        let dev = unsafe { *out };
+        let containers = others_containers();
+        if hidden(dev, &containers) {
+            left_out(dev);
+            release(dev);
+            unsafe { *out = 0 };
+            return E_NOTFOUND;
+        }
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
-    let real = ITEM.get().unwrap();
-    let mapped = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
-    match mapped {
-        None => unsafe { real.call(coll, i, out) },
-        Some(Some(j)) => unsafe { real.call(coll, j, out) },
-        Some(None) => {
-            if !out.is_null() {
-                unsafe { *out = 0 };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
+        let hr = unsafe { COUNT.get().unwrap().call(coll, n) };
+        if hr >= 0
+            && !n.is_null()
+            && let Some(k) = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
+        {
+            unsafe { *n = k as u32 };
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
+        let real = ITEM.get().unwrap();
+        let mapped = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
+        match mapped {
+            None => unsafe { real.call(coll, i, out) },
+            Some(Some(j)) => unsafe { real.call(coll, j, out) },
+            Some(None) => {
+                if !out.is_null() {
+                    unsafe { *out = 0 };
+                }
+                E_INVALIDARG
             }
-            E_INVALIDARG
         }
     }
 }

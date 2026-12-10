@@ -161,48 +161,52 @@ fn write_blocked(h: usize) -> Option<Read> {
 
 const ERROR_NOT_SUPPORTED: u32 = 50;
 
-unsafe extern "system" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, ol: *mut Overlapped) -> i32 {
-    match write_blocked(h) {
-        Some(Read::Unplugged) => {
-            if !written.is_null() {
-                unsafe { *written = 0 };
-            }
-            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-            return 0;
-        }
-        Some(Read::Standby) => {
-            if ol.is_null() {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, ol: *mut Overlapped) -> i32 {
+        match write_blocked(h) {
+            Some(Read::Unplugged) => {
                 if !written.is_null() {
-                    unsafe { *written = len };
+                    unsafe { *written = 0 };
                 }
-                set_last_error(0);
-                return 1;
+                set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+                return 0;
             }
-            if !written.is_null() {
-                unsafe { *written = 0 };
+            Some(Read::Standby) => {
+                if ol.is_null() {
+                    if !written.is_null() {
+                        unsafe { *written = len };
+                    }
+                    set_last_error(0);
+                    return 1;
+                }
+                if !written.is_null() {
+                    unsafe { *written = 0 };
+                }
+                // Non-removal error so engines don't discard the standby handle on overlapped writes.
+                set_last_error(ERROR_NOT_SUPPORTED);
+                return 0;
             }
-            // Non-removal error so engines don't discard the standby handle on overlapped writes.
-            set_last_error(ERROR_NOT_SUPPORTED);
-            return 0;
+            _ => {}
         }
-        _ => {}
+        unsafe { WRITE.get().unwrap().call(h, buf, len, written, ol) }
     }
-    unsafe { WRITE.get().unwrap().call(h, buf, len, written, ol) }
 }
 
-unsafe extern "system" fn write_file_ex(h: usize, buf: *const u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
-    match write_blocked(h) {
-        Some(Read::Unplugged) => {
-            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-            return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn write_file_ex(h: usize, buf: *const u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
+        match write_blocked(h) {
+            Some(Read::Unplugged) => {
+                set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+                return 0;
+            }
+            Some(Read::Standby) => {
+                set_last_error(ERROR_NOT_SUPPORTED);
+                return 0;
+            }
+            _ => {}
         }
-        Some(Read::Standby) => {
-            set_last_error(ERROR_NOT_SUPPORTED);
-            return 0;
-        }
-        _ => {}
+        unsafe { WRITE_EX.get().unwrap().call(h, buf, len, ol, done) }
     }
-    unsafe { WRITE_EX.get().unwrap().call(h, buf, len, ol, done) }
 }
 
 /// Whether handle `h` was unplugged for this copy (another player's controller).
@@ -214,84 +218,86 @@ fn is_gone(h: usize) -> bool {
     !g.is_empty() && g.contains(&h)
 }
 
-/// HID's own control codes (`FILE_DEVICE_KEYBOARD`, which hid.dll's `HidD_SetOutputReport`
-/// and `HidD_SetFeature` send): judged as writes. A device unplugged for this copy
-/// answers no control code at all (its reports, features and strings read through
-/// `HidD_GetInputReport`, `HidD_GetFeature` and the like are another player's). Every
-/// other handle's codes pass untouched.
-unsafe extern "system" fn device_io_control(h: usize, code: u32, inb: *const u8, inl: u32, outb: *mut u8, outl: u32, ret: *mut u32, ol: *mut Overlapped) -> i32 {
-    // IOCTL_HID_GET_INPUT_REPORT (0xB01A2): in Standby, serve/overwrite with the neutral
-    // resting report (sync or overlapped) so live inputs from another player never leak.
-    if code == 0x000B_01A2 && super::shm::attached() && known_hid(h) && judge(h) == Read::Standby {
-        if ol.is_null() {
-            if let Some(n) = unsafe { serve_standby_rest(h, outb, outl) } {
-                if !ret.is_null() {
-                    unsafe { *ret = n };
-                }
-                set_last_error(0);
-                return 1;
-            }
-            if !ret.is_null() {
-                unsafe { *ret = 0 };
-            }
-            set_last_error(ERROR_NOT_SUPPORTED);
-            return 0;
-        }
-        let ok = unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
-        let err = last_error();
-        forget(ol);
-        if ok != 0 {
-            let n = if !ret.is_null() {
-                unsafe { *ret }
-            } else {
-                unsafe { (*ol).internal_high as u32 }
-            };
-            overwrite_standby_rest(h, outb, n);
-        } else if err == ERROR_IO_PENDING {
-            let mut p = PENDING.lock();
-            p.retain(|(o, _, _)| *o != ol as usize);
-            if p.len() >= 64 {
-                p.remove(0);
-            }
-            p.push((ol as usize, h, outb as usize));
-            PENDING_ANY.store(true, Ordering::Release);
-        }
-        set_last_error(err);
-        return ok;
-    }
-    // IOCTL_HID_SET_FEATURE (0xB0191), IOCTL_HID_SET_OUTPUT_REPORT (0xB0195).
-    let unplugged = super::shm::attached() && ((code >> 16) == 0xB && is_gone(h) && judge(h) == Read::Unplugged);
-    if unplugged {
-        if !ret.is_null() {
-            unsafe { *ret = 0 };
-        }
-        set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-        return 0;
-    }
-    if matches!(code, 0x000B_0191 | 0x000B_0195) {
-        match write_blocked(h) {
-            Some(Read::Unplugged) => {
-                if !ret.is_null() {
-                    unsafe { *ret = 0 };
-                }
-                set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-                return 0;
-            }
-            Some(Read::Standby) => {
-                if !ret.is_null() {
-                    unsafe { *ret = 0 };
-                }
-                if ol.is_null() {
+crate::sys::ffi::ffi_fn! {
+    /// HID's own control codes (`FILE_DEVICE_KEYBOARD`, which hid.dll's `HidD_SetOutputReport`
+    /// and `HidD_SetFeature` send): judged as writes. A device unplugged for this copy
+    /// answers no control code at all (its reports, features and strings read through
+    /// `HidD_GetInputReport`, `HidD_GetFeature` and the like are another player's). Every
+    /// other handle's codes pass untouched.
+    unsafe extern "system" fn device_io_control(h: usize, code: u32, inb: *const u8, inl: u32, outb: *mut u8, outl: u32, ret: *mut u32, ol: *mut Overlapped) -> i32 {
+        // IOCTL_HID_GET_INPUT_REPORT (0xB01A2): in Standby, serve/overwrite with the neutral
+        // resting report (sync or overlapped) so live inputs from another player never leak.
+        if code == 0x000B_01A2 && super::shm::attached() && known_hid(h) && judge(h) == Read::Standby {
+            if ol.is_null() {
+                if let Some(n) = unsafe { serve_standby_rest(h, outb, outl) } {
+                    if !ret.is_null() {
+                        unsafe { *ret = n };
+                    }
                     set_last_error(0);
                     return 1;
+                }
+                if !ret.is_null() {
+                    unsafe { *ret = 0 };
                 }
                 set_last_error(ERROR_NOT_SUPPORTED);
                 return 0;
             }
-            _ => {}
+            let ok = unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
+            let err = last_error();
+            forget(ol);
+            if ok != 0 {
+                let n = if !ret.is_null() {
+                    unsafe { *ret }
+                } else {
+                    unsafe { (*ol).internal_high as u32 }
+                };
+                overwrite_standby_rest(h, outb, n);
+            } else if err == ERROR_IO_PENDING {
+                let mut p = PENDING.lock();
+                p.retain(|(o, _, _)| *o != ol as usize);
+                if p.len() >= 64 {
+                    p.remove(0);
+                }
+                p.push((ol as usize, h, outb as usize));
+                PENDING_ANY.store(true, Ordering::Release);
+            }
+            set_last_error(err);
+            return ok;
         }
+        // IOCTL_HID_SET_FEATURE (0xB0191), IOCTL_HID_SET_OUTPUT_REPORT (0xB0195).
+        let unplugged = super::shm::attached() && ((code >> 16) == 0xB && is_gone(h) && judge(h) == Read::Unplugged);
+        if unplugged {
+            if !ret.is_null() {
+                unsafe { *ret = 0 };
+            }
+            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+            return 0;
+        }
+        if matches!(code, 0x000B_0191 | 0x000B_0195) {
+            match write_blocked(h) {
+                Some(Read::Unplugged) => {
+                    if !ret.is_null() {
+                        unsafe { *ret = 0 };
+                    }
+                    set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+                    return 0;
+                }
+                Some(Read::Standby) => {
+                    if !ret.is_null() {
+                        unsafe { *ret = 0 };
+                    }
+                    if ol.is_null() {
+                        set_last_error(0);
+                        return 1;
+                    }
+                    set_last_error(ERROR_NOT_SUPPORTED);
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
     }
-    unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
 }
 
 fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
@@ -638,81 +644,83 @@ fn set_last_error(e: u32) {
 
 const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 
-unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, ol: *mut Overlapped) -> i32 {
-    let real = READ.get().unwrap();
-    // Most reads are of files: the policy is only asked when an input block or the
-    // overlay could change anything.
-    let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
-    if read_now == Read::Unplugged {
-        if !read.is_null() {
-            unsafe { *read = 0 };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, ol: *mut Overlapped) -> i32 {
+        let real = READ.get().unwrap();
+        // Most reads are of files: the policy is only asked when an input block or the
+        // overlay could change anything.
+        let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
+        if read_now == Read::Unplugged {
+            if !read.is_null() {
+                unsafe { *read = 0 };
+            }
+            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+            return 0;
         }
-        set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-        return 0;
-    }
-    if read_now == Read::Standby
-        && ol.is_null()
-        && let Some(n) = unsafe { serve_standby_rest(h, buf, len) }
-    {
-        std::thread::sleep(HELD_PACE);
-        if !read.is_null() {
-            unsafe { *read = n };
+        if read_now == Read::Standby
+            && ol.is_null()
+            && let Some(n) = unsafe { serve_standby_rest(h, buf, len) }
+        {
+            std::thread::sleep(HELD_PACE);
+            if !read.is_null() {
+                unsafe { *read = n };
+            }
+            HELD_READS.fetch_add(1, Ordering::Relaxed);
+            set_last_error(0);
+            return 1;
         }
-        HELD_READS.fetch_add(1, Ordering::Relaxed);
-        set_last_error(0);
-        return 1;
-    }
-    // Held, with its report in hand, read and waited for (no OVERLAPPED): answered with
-    // it, about a report's time later, and no real one is started. An overlapped read
-    // isn't answered at once: a loop that reads until a read finds nothing (HIDAPI's
-    // `hid_read_timeout(0)` drain) would never end, and the game's thread with it. It is
-    // the device's own read, which ends when the device sends its next report, and takes
-    // the held report then (`hold`, at once or through `GetOverlappedResult`).
-    if read_now == Read::Held
-        && ol.is_null()
-        && !crate::overlay::hid_reports_fresh()
-        && let Some(n) = unsafe { serve_held(h, buf, len) }
-    {
-        std::thread::sleep(HELD_PACE);
-        if !read.is_null() {
-            unsafe { *read = n };
+        // Held, with its report in hand, read and waited for (no OVERLAPPED): answered with
+        // it, about a report's time later, and no real one is started. An overlapped read
+        // isn't answered at once: a loop that reads until a read finds nothing (HIDAPI's
+        // `hid_read_timeout(0)` drain) would never end, and the game's thread with it. It is
+        // the device's own read, which ends when the device sends its next report, and takes
+        // the held report then (`hold`, at once or through `GetOverlappedResult`).
+        if read_now == Read::Held
+            && ol.is_null()
+            && !crate::overlay::hid_reports_fresh()
+            && let Some(n) = unsafe { serve_held(h, buf, len) }
+        {
+            std::thread::sleep(HELD_PACE);
+            if !read.is_null() {
+                unsafe { *read = n };
+            }
+            HELD_READS.fetch_add(1, Ordering::Relaxed);
+            set_last_error(0);
+            return 1;
         }
-        HELD_READS.fetch_add(1, Ordering::Relaxed);
-        set_last_error(0);
-        return 1;
-    }
-    let ok = unsafe { real.call(h, buf, len, read, ol) };
-    let err = last_error();
-    if !ol.is_null() && PENDING_ANY.load(Ordering::Acquire) {
-        forget(ol);
+        let ok = unsafe { real.call(h, buf, len, read, ol) };
+        let err = last_error();
+        if !ol.is_null() && PENDING_ANY.load(Ordering::Acquire) {
+            forget(ol);
+            set_last_error(err);
+        }
+        if matches!(read_now, Read::Held | Read::Standby) {
+            if ok != 0 {
+                let n = if !read.is_null() {
+                    unsafe { *read }
+                } else if !ol.is_null() {
+                    unsafe { (*ol).internal_high as u32 }
+                } else {
+                    0
+                };
+                if read_now == Read::Standby {
+                    overwrite_standby_rest(h, buf, n);
+                } else {
+                    hold(h, buf, n);
+                }
+            } else if err == ERROR_IO_PENDING && !ol.is_null() {
+                let mut p = PENDING.lock();
+                p.retain(|(o, _, _)| *o != ol as usize);
+                if p.len() >= 64 {
+                    p.remove(0);
+                }
+                p.push((ol as usize, h, buf as usize));
+                PENDING_ANY.store(true, Ordering::Release);
+            }
+        }
         set_last_error(err);
+        ok
     }
-    if matches!(read_now, Read::Held | Read::Standby) {
-        if ok != 0 {
-            let n = if !read.is_null() {
-                unsafe { *read }
-            } else if !ol.is_null() {
-                unsafe { (*ol).internal_high as u32 }
-            } else {
-                0
-            };
-            if read_now == Read::Standby {
-                overwrite_standby_rest(h, buf, n);
-            } else {
-                hold(h, buf, n);
-            }
-        } else if err == ERROR_IO_PENDING && !ol.is_null() {
-            let mut p = PENDING.lock();
-            p.retain(|(o, _, _)| *o != ol as usize);
-            if p.len() >= 64 {
-                p.remove(0);
-            }
-            p.push((ol as usize, h, buf as usize));
-            PENDING_ANY.store(true, Ordering::Release);
-        }
-    }
-    set_last_error(err);
-    ok
 }
 
 fn forget(ol: *mut Overlapped) {
@@ -744,51 +752,55 @@ fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
     p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
 }
 
-/// `ReadFileEx`: the read's completion routine runs as an APC on the reading thread. A
-/// controller unplugged for this copy fails at once; one held still or in cloaked standby
-/// is read as it is, its report swapped for the held/resting one before the game's
-/// routine sees it (`held_done`).
-unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
-    let real = READ_EX.get().unwrap();
-    let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
-    match (read_now, done) {
-        (Read::Unplugged, _) => {
-            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-            0
-        }
-        (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
-            ex_track(ol, h, buf, f);
-            let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
-            if ok == 0 {
-                let err = last_error();
-                ex_forget(ol);
-                set_last_error(err);
+crate::sys::ffi::ffi_fn! {
+    /// `ReadFileEx`: the read's completion routine runs as an APC on the reading thread. A
+    /// controller unplugged for this copy fails at once; one held still or in cloaked standby
+    /// is read as it is, its report swapped for the held/resting one before the game's
+    /// routine sees it (`held_done`).
+    unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
+        let real = READ_EX.get().unwrap();
+        let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
+        match (read_now, done) {
+            (Read::Unplugged, _) => {
+                set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+                0
             }
-            ok
+            (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
+                ex_track(ol, h, buf, f);
+                let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
+                if ok == 0 {
+                    let err = last_error();
+                    ex_forget(ol);
+                    set_last_error(err);
+                }
+                ok
+            }
+            _ => unsafe { real.call(h, buf, len, ol, done) },
         }
-        _ => unsafe { real.call(h, buf, len, ol, done) },
     }
 }
 
-/// A held or standby `ReadFileEx` read finished: swap the buffer for the held/resting
-/// report before invoking the game's own completion routine.
-unsafe extern "system" fn held_done(err: u32, n: u32, ol: *mut Overlapped) {
-    let Some((_, h, buf, f)) = ex_take(ol) else { return };
-    if err == 0 {
-        match judge(h) {
-            Read::Held => {
-                hold(h, buf as *mut u8, n);
-                HELD_READS.fetch_add(1, Ordering::Relaxed);
+crate::sys::ffi::ffi_fn! {
+    /// A held or standby `ReadFileEx` read finished: swap the buffer for the held/resting
+    /// report before invoking the game's own completion routine.
+    unsafe extern "system" fn held_done(err: u32, n: u32, ol: *mut Overlapped) {
+        let Some((_, h, buf, f)) = ex_take(ol) else { return };
+        if err == 0 {
+            match judge(h) {
+                Read::Held => {
+                    hold(h, buf as *mut u8, n);
+                    HELD_READS.fetch_add(1, Ordering::Relaxed);
+                }
+                Read::Standby => {
+                    overwrite_standby_rest(h, buf as *mut u8, n);
+                    HELD_READS.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
             }
-            Read::Standby => {
-                overwrite_standby_rest(h, buf as *mut u8, n);
-                HELD_READS.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {}
         }
+        let f: Completion = unsafe { std::mem::transmute(f) };
+        unsafe { f(err, n, ol) };
     }
-    let f: Completion = unsafe { std::mem::transmute(f) };
-    unsafe { f(err, n, ol) };
 }
 
 const ERROR_IO_INCOMPLETE: u32 = 996;

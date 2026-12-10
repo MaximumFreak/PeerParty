@@ -170,72 +170,80 @@ unsafe fn query_interface_raw(obj: usize, iid: &[u8; 16]) -> usize {
     if unsafe { qi(obj, iid, &mut out) } >= 0 { out } else { 0 }
 }
 
-unsafe extern "system" fn proxy_qi(this: *mut EventProxy, iid: *const [u8; 16], out: *mut usize) -> i32 {
-    if out.is_null() {
-        return -2147467261i32; // E_POINTER
-    }
-    unsafe { *out = 0 };
-    if this.is_null() || iid.is_null() {
-        return -2147467262i32; // E_NOINTERFACE
-    }
-    let want = unsafe { *iid };
-    let p = unsafe { &*this };
-    // Only answer IIDs backed by our 4-slot vtable, and only claim `IAgileObject` when
-    // the wrapped delegate is itself agile (so STA delegates keep apartment marshaling).
-    let accept = want == IID_IUNKNOWN
-        || want == p.expected_iid
-        || (want == IID_IAGILEOBJECT && {
-            let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
-            if probe != 0 {
-                unsafe { release(probe) };
-                true
-            } else {
-                false
-            }
-        });
-    if accept {
-        unsafe { proxy_add_ref(this) };
-        unsafe { *out = this as usize };
-        0
-    } else {
-        -2147467262i32 // E_NOINTERFACE
-    }
-}
-
-unsafe extern "system" fn proxy_add_ref(this: *mut EventProxy) -> u32 {
-    if this.is_null() {
-        return 0;
-    }
-    unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
-}
-
-unsafe extern "system" fn proxy_release(this: *mut EventProxy) -> u32 {
-    if this.is_null() {
-        return 0;
-    }
-    let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
-    if prev == 1 {
-        let boxed = unsafe { Box::from_raw(this) };
-        unsafe { release(boxed.inner) };
-        0
-    } else {
-        prev - 1
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn proxy_qi(this: *mut EventProxy, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        if out.is_null() {
+            return -2147467261i32; // E_POINTER
+        }
+        unsafe { *out = 0 };
+        if this.is_null() || iid.is_null() {
+            return -2147467262i32; // E_NOINTERFACE
+        }
+        let want = unsafe { *iid };
+        let p = unsafe { &*this };
+        // Only answer IIDs backed by our 4-slot vtable, and only claim `IAgileObject` when
+        // the wrapped delegate is itself agile (so STA delegates keep apartment marshaling).
+        let accept = want == IID_IUNKNOWN
+            || want == p.expected_iid
+            || (want == IID_IAGILEOBJECT && {
+                let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
+                if probe != 0 {
+                    unsafe { release(probe) };
+                    true
+                } else {
+                    false
+                }
+            });
+        if accept {
+            unsafe { proxy_add_ref(this) };
+            unsafe { *out = this as usize };
+            0
+        } else {
+            -2147467262i32 // E_NOINTERFACE
+        }
     }
 }
 
-unsafe extern "system" fn proxy_invoke(this: *mut EventProxy, sender: usize, item: usize) -> i32 {
-    if this.is_null() {
-        return -2147467259i32; // E_FAIL
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn proxy_add_ref(this: *mut EventProxy) -> u32 {
+        if this.is_null() {
+            return 0;
+        }
+        unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
     }
-    let p = unsafe { &*this };
-    if item != 0 {
-        (p.on_item)(item);
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn proxy_release(this: *mut EventProxy) -> u32 {
+        if this.is_null() {
+            return 0;
+        }
+        let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
+        if prev == 1 {
+            let boxed = unsafe { Box::from_raw(this) };
+            unsafe { release(boxed.inner) };
+            0
+        } else {
+            prev - 1
+        }
     }
-    if p.inner == 0 {
-        return 0;
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn proxy_invoke(this: *mut EventProxy, sender: usize, item: usize) -> i32 {
+        if this.is_null() {
+            return -2147467259i32; // E_FAIL
+        }
+        let p = unsafe { &*this };
+        if item != 0 {
+            (p.on_item)(item);
+        }
+        if p.inner == 0 {
+            return 0;
+        }
+        let f: unsafe extern "system" fn(usize, usize, usize) -> i32 = unsafe { std::mem::transmute(slot(p.inner, 3)) };
+        unsafe { f(p.inner, sender, item) }
     }
-    let f: unsafe extern "system" fn(usize, usize, usize) -> i32 = unsafe { std::mem::transmute(slot(p.inner, 3)) };
-    unsafe { f(p.inner, sender, item) }
 }
 
 fn wrap_event_handler(inner: usize, expected_iid: [u8; 16], on_item: fn(usize) -> usize) -> usize {
@@ -480,67 +488,69 @@ pub(super) fn hook_factory() {
     }
 }
 
-unsafe extern "system" fn ro_get_activation_factory(class_id: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
-    let Some(h) = RO_FACTORY.get() else { return -1 };
-    let hr = unsafe { h.call(class_id, iid, out) };
-    if hr < 0 || out.is_null() || iid.is_null() {
-        return hr;
-    }
-    let obj = unsafe { *out };
-    if obj == 0 {
-        return hr;
-    }
-    let got = unsafe { *iid };
-    if got == IID_GAMEPAD_STATICS {
-        arm(&GET_GAMEPADS, unsafe { slot(obj, 10) }, get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
-        arm(&ADD_GAMEPAD_ADDED, unsafe { slot(obj, 6) }, add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
-        if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
-            && let Some(c) = unsafe { first_of(obj, 10) }
-        {
-            hook_gamepad_item(c);
-            unsafe { release(c) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn ro_get_activation_factory(class_id: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+        let Some(h) = RO_FACTORY.get() else { return -1 };
+        let hr = unsafe { h.call(class_id, iid, out) };
+        if hr < 0 || out.is_null() || iid.is_null() {
+            return hr;
         }
-    } else if got == IID_RAW_STATICS {
-        arm(&GET_RAWS, unsafe { slot(obj, 10) }, get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
-        arm(&ADD_RAW_ADDED, unsafe { slot(obj, 6) }, add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
-        if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
-            && let Some(c) = unsafe { first_of(obj, 10) }
-        {
-            hook_raw_item(c);
-            unsafe { release(c) };
+        let obj = unsafe { *out };
+        if obj == 0 {
+            return hr;
         }
-    } else if got == IID_NAV_STATICS {
-        arm(&GET_NAVS, unsafe { slot(obj, 10) }, get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
-        arm(&ADD_NAV_ADDED, unsafe { slot(obj, 6) }, add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
-        if ENABLED.load(Ordering::Relaxed) & 4 == 0
-            && let Some(c) = unsafe { first_of(obj, 10) }
-        {
-            hook_nav_item(c);
-            unsafe { release(c) };
-        }
-    } else if got == IID_ARCADE_STATICS && ENABLED.load(Ordering::Relaxed) & 8 == 0 {
-        if let Some(c) = unsafe { first_of(obj, 10) } {
-            if arm(&ARCADE, unsafe { slot(c, 7) }, arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
-                ENABLED.fetch_or(8, Ordering::Relaxed);
+        let got = unsafe { *iid };
+        if got == IID_GAMEPAD_STATICS {
+            arm(&GET_GAMEPADS, unsafe { slot(obj, 10) }, get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
+            arm(&ADD_GAMEPAD_ADDED, unsafe { slot(obj, 6) }, add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
+            if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
+                && let Some(c) = unsafe { first_of(obj, 10) }
+            {
+                hook_gamepad_item(c);
+                unsafe { release(c) };
             }
-            unsafe { release(c) };
-        }
-    } else if got == IID_FLIGHT_STATICS && ENABLED.load(Ordering::Relaxed) & 16 == 0 {
-        if let Some(c) = unsafe { first_of(obj, 10) } {
-            if arm(&FLIGHT, unsafe { slot(c, 8) }, flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
-                ENABLED.fetch_or(16, Ordering::Relaxed);
+        } else if got == IID_RAW_STATICS {
+            arm(&GET_RAWS, unsafe { slot(obj, 10) }, get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
+            arm(&ADD_RAW_ADDED, unsafe { slot(obj, 6) }, add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
+            if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
+                && let Some(c) = unsafe { first_of(obj, 10) }
+            {
+                hook_raw_item(c);
+                unsafe { release(c) };
             }
-            unsafe { release(c) };
-        }
-    } else if got == IID_WHEEL_STATICS && ENABLED.load(Ordering::Relaxed) & 32 == 0 {
-        if let Some(c) = unsafe { first_of(obj, 10) } {
-            if arm(&WHEEL, unsafe { slot(c, 13) }, wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
-                ENABLED.fetch_or(32, Ordering::Relaxed);
+        } else if got == IID_NAV_STATICS {
+            arm(&GET_NAVS, unsafe { slot(obj, 10) }, get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
+            arm(&ADD_NAV_ADDED, unsafe { slot(obj, 6) }, add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
+            if ENABLED.load(Ordering::Relaxed) & 4 == 0
+                && let Some(c) = unsafe { first_of(obj, 10) }
+            {
+                hook_nav_item(c);
+                unsafe { release(c) };
             }
-            unsafe { release(c) };
+        } else if got == IID_ARCADE_STATICS && ENABLED.load(Ordering::Relaxed) & 8 == 0 {
+            if let Some(c) = unsafe { first_of(obj, 10) } {
+                if arm(&ARCADE, unsafe { slot(c, 7) }, arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
+                    ENABLED.fetch_or(8, Ordering::Relaxed);
+                }
+                unsafe { release(c) };
+            }
+        } else if got == IID_FLIGHT_STATICS && ENABLED.load(Ordering::Relaxed) & 16 == 0 {
+            if let Some(c) = unsafe { first_of(obj, 10) } {
+                if arm(&FLIGHT, unsafe { slot(c, 8) }, flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
+                    ENABLED.fetch_or(16, Ordering::Relaxed);
+                }
+                unsafe { release(c) };
+            }
+        } else if got == IID_WHEEL_STATICS && ENABLED.load(Ordering::Relaxed) & 32 == 0 {
+            if let Some(c) = unsafe { first_of(obj, 10) } {
+                if arm(&WHEEL, unsafe { slot(c, 13) }, wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
+                    ENABLED.fetch_or(32, Ordering::Relaxed);
+                }
+                unsafe { release(c) };
+            }
         }
+        hr
     }
-    hr
 }
 
 unsafe fn first_in_view(view: usize) -> Option<usize> {
@@ -583,94 +593,106 @@ fn hook_nav_item(c: usize) -> usize {
     k
 }
 
-unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
-    let Some(h) = GET_GAMEPADS.get() else { return -1 };
-    let hr = unsafe { h.call(this, out) };
-    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
-        let view = unsafe { *out };
-        if let Some(c) = unsafe { first_in_view(view) } {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
+        let Some(h) = GET_GAMEPADS.get() else { return -1 };
+        let hr = unsafe { h.call(this, out) };
+        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
+            let view = unsafe { *out };
+            if let Some(c) = unsafe { first_in_view(view) } {
+                hook_gamepad_item(c);
+                unsafe { release(c) };
+            }
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
+        let Some(h) = GET_RAWS.get() else { return -1 };
+        let hr = unsafe { h.call(this, out) };
+        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0 {
+            let view = unsafe { *out };
+            if let Some(c) = unsafe { first_in_view(view) } {
+                hook_raw_item(c);
+                unsafe { release(c) };
+            }
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
+        let Some(h) = GET_NAVS.get() else { return -1 };
+        let hr = unsafe { h.call(this, out) };
+        if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & 4 == 0 {
+            let view = unsafe { *out };
+            if let Some(c) = unsafe { first_in_view(view) } {
+                hook_nav_item(c);
+                unsafe { release(c) };
+            }
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        let Some(h) = ADD_GAMEPAD_ADDED.get() else { return -1 };
+        if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
+            && let Some(c) = unsafe { first_of(this, 10) }
+        {
             hook_gamepad_item(c);
             unsafe { release(c) };
         }
+        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item);
+        if proxy == 0 {
+            return unsafe { h.call(this, handler, token) };
+        }
+        let hr = unsafe { h.call(this, proxy, token) };
+        unsafe { release(proxy) };
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
-    let Some(h) = GET_RAWS.get() else { return -1 };
-    let hr = unsafe { h.call(this, out) };
-    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0 {
-        let view = unsafe { *out };
-        if let Some(c) = unsafe { first_in_view(view) } {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        let Some(h) = ADD_RAW_ADDED.get() else { return -1 };
+        if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
+            && let Some(c) = unsafe { first_of(this, 10) }
+        {
             hook_raw_item(c);
             unsafe { release(c) };
         }
+        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_RAW, hook_raw_item);
+        if proxy == 0 {
+            return unsafe { h.call(this, handler, token) };
+        }
+        let hr = unsafe { h.call(this, proxy, token) };
+        unsafe { release(proxy) };
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
-    let Some(h) = GET_NAVS.get() else { return -1 };
-    let hr = unsafe { h.call(this, out) };
-    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & 4 == 0 {
-        let view = unsafe { *out };
-        if let Some(c) = unsafe { first_in_view(view) } {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut i64) -> i32 {
+        let Some(h) = ADD_NAV_ADDED.get() else { return -1 };
+        if ENABLED.load(Ordering::Relaxed) & 4 == 0
+            && let Some(c) = unsafe { first_of(this, 10) }
+        {
             hook_nav_item(c);
             unsafe { release(c) };
         }
+        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_NAV, hook_nav_item);
+        if proxy == 0 {
+            return unsafe { h.call(this, handler, token) };
+        }
+        let hr = unsafe { h.call(this, proxy, token) };
+        unsafe { release(proxy) };
+        hr
     }
-    hr
-}
-
-unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-    let Some(h) = ADD_GAMEPAD_ADDED.get() else { return -1 };
-    if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
-        && let Some(c) = unsafe { first_of(this, 10) }
-    {
-        hook_gamepad_item(c);
-        unsafe { release(c) };
-    }
-    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item);
-    if proxy == 0 {
-        return unsafe { h.call(this, handler, token) };
-    }
-    let hr = unsafe { h.call(this, proxy, token) };
-    unsafe { release(proxy) };
-    hr
-}
-
-unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-    let Some(h) = ADD_RAW_ADDED.get() else { return -1 };
-    if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
-        && let Some(c) = unsafe { first_of(this, 10) }
-    {
-        hook_raw_item(c);
-        unsafe { release(c) };
-    }
-    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_RAW, hook_raw_item);
-    if proxy == 0 {
-        return unsafe { h.call(this, handler, token) };
-    }
-    let hr = unsafe { h.call(this, proxy, token) };
-    unsafe { release(proxy) };
-    hr
-}
-
-unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-    let Some(h) = ADD_NAV_ADDED.get() else { return -1 };
-    if ENABLED.load(Ordering::Relaxed) & 4 == 0
-        && let Some(c) = unsafe { first_of(this, 10) }
-    {
-        hook_nav_item(c);
-        unsafe { release(c) };
-    }
-    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_NAV, hook_nav_item);
-    if proxy == 0 {
-        return unsafe { h.call(this, handler, token) };
-    }
-    let hr = unsafe { h.call(this, proxy, token) };
-    unsafe { release(proxy) };
-    hr
 }
 
 pub fn install() -> usize {
@@ -966,60 +988,62 @@ fn assign_multi_gamepad(this: usize, port_count: usize, now: std::time::Instant)
     None
 }
 
-unsafe extern "system" fn gamepad_reading(this: usize, out: *mut u8) -> i32 {
-    let Some(h) = GAMEPAD.get() else { return -1 };
-    let hr = unsafe { h.call(this, out) };
-    if hr < 0 || out.is_null() {
-        return hr;
-    }
-    match policy() {
-        Policy::PassThrough => {}
-        Policy::BlockAll => {
-            // GamepadReading: Timestamp (u64, kept), Buttons (u32), pad, six doubles.
-            unsafe { std::ptr::write_bytes(out.add(8), 0, 56) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn gamepad_reading(this: usize, out: *mut u8) -> i32 {
+        let Some(h) = GAMEPAD.get() else { return -1 };
+        let hr = unsafe { h.call(this, out) };
+        if hr < 0 || out.is_null() {
+            return hr;
         }
-        Policy::Virtual(snap) => {
-            WGI_READS.fetch_add(1, Ordering::Relaxed);
-            super::first_use(&super::USED_WGI, "Windows.Gaming.Input gamepads (its own controllers, the others at rest)");
-            let buf = unsafe { &mut *(out as *mut [u8; 64]) };
-            let count = snap.effective_pad_count();
-            let pad = if count > 1 {
-                match assign_multi_gamepad(this, count, std::time::Instant::now()) {
-                    Some(port) => own_pad_at(&snap, port),
-                    None => VirtualPad::default(),
-                }
-            } else {
-                let real_buttons = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-                match GAMEPADS.is(this) {
-                    Some(false) => VirtualPad::default(),
-                    Some(true) => {
-                        let own = own_pad(&snap);
-                        let own_btns = wgi_buttons(own.xinput_buttons());
-                        if real_buttons != 0 || own_btns != 0 {
-                            GAMEPADS.learn(this, real_buttons, own_btns);
-                        }
-                        own
+        match policy() {
+            Policy::PassThrough => {}
+            Policy::BlockAll => {
+                // GamepadReading: Timestamp (u64, kept), Buttons (u32), pad, six doubles.
+                unsafe { std::ptr::write_bytes(out.add(8), 0, 56) };
+            }
+            Policy::Virtual(snap) => {
+                WGI_READS.fetch_add(1, Ordering::Relaxed);
+                super::first_use(&super::USED_WGI, "Windows.Gaming.Input gamepads (its own controllers, the others at rest)");
+                let buf = unsafe { &mut *(out as *mut [u8; 64]) };
+                let count = snap.effective_pad_count();
+                let pad = if count > 1 {
+                    match assign_multi_gamepad(this, count, std::time::Instant::now()) {
+                        Some(port) => own_pad_at(&snap, port),
+                        None => VirtualPad::default(),
                     }
-                    None => {
-                        let one = the_one(this, std::time::Instant::now());
-                        if !one && real_buttons == 0 {
-                            VirtualPad::default()
-                        } else {
+                } else {
+                    let real_buttons = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+                    match GAMEPADS.is(this) {
+                        Some(false) => VirtualPad::default(),
+                        Some(true) => {
                             let own = own_pad(&snap);
-                            if real_buttons != 0 {
-                                GAMEPADS.learn(this, real_buttons, wgi_buttons(own.xinput_buttons()));
+                            let own_btns = wgi_buttons(own.xinput_buttons());
+                            if real_buttons != 0 || own_btns != 0 {
+                                GAMEPADS.learn(this, real_buttons, own_btns);
                             }
-                            if GAMEPADS.is(this).unwrap_or(one) { own } else { VirtualPad::default() }
+                            own
+                        }
+                        None => {
+                            let one = the_one(this, std::time::Instant::now());
+                            if !one && real_buttons == 0 {
+                                VirtualPad::default()
+                            } else {
+                                let own = own_pad(&snap);
+                                if real_buttons != 0 {
+                                    GAMEPADS.learn(this, real_buttons, wgi_buttons(own.xinput_buttons()));
+                                }
+                                if GAMEPADS.is(this).unwrap_or(one) { own } else { VirtualPad::default() }
+                            }
                         }
                     }
-                }
-            };
-            let real_ts = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-            buf[0..8].copy_from_slice(&stamp(this, &pad, real_ts).to_le_bytes());
-            pack_wgi_gamepad(&pad, buf);
+                };
+                let real_ts = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+                buf[0..8].copy_from_slice(&stamp(this, &pad, real_ts).to_le_bytes());
+                pack_wgi_gamepad(&pad, buf);
+            }
         }
+        hr
     }
-    hr
 }
 
 /// Each gamepad's last reading handed out: (gamepad, what it said, its timestamp).
@@ -1168,225 +1192,231 @@ fn the_one(this: usize, now: std::time::Instant) -> bool {
     stand_in(&ONE, this, now)
 }
 
-unsafe extern "system" fn raw_reading(
-    this: usize,
-    n_buttons: u32,
-    buttons: *mut u8,
-    n_switches: u32,
-    switches: *mut i32,
-    n_axes: u32,
-    axes: *mut f64,
-    timestamp: *mut u64,
-) -> i32 {
-    let Some(h) = RAW.get() else { return -1 };
-    let hr = unsafe { h.call(this, n_buttons, buttons, n_switches, switches, n_axes, axes, timestamp) };
-    if hr < 0 {
-        return hr;
-    }
-    let p = policy();
-    if matches!(p, Policy::PassThrough) {
-        if !axes.is_null()
-            && n_axes > 0
-            && n_axes <= 64
-            && let Some(mut rest) = REST.try_lock()
-        {
-            let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
-            if !rest.iter().any(|(c, _)| *c == this) && rest.len() < 16 {
-                rest.push((this, vec![Rest::default(); now.len()]));
-            }
-            if let Some((_, r)) = rest.iter_mut().find(|(c, r)| *c == this && r.len() == now.len()) {
-                for (r, v) in r.iter_mut().zip(now) {
-                    r.saw(*v);
-                }
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn raw_reading(
+        this: usize,
+        n_buttons: u32,
+        buttons: *mut u8,
+        n_switches: u32,
+        switches: *mut i32,
+        n_axes: u32,
+        axes: *mut f64,
+        timestamp: *mut u64,
+    ) -> i32 {
+        let Some(h) = RAW.get() else { return -1 };
+        let hr = unsafe { h.call(this, n_buttons, buttons, n_switches, switches, n_axes, axes, timestamp) };
+        if hr < 0 {
+            return hr;
         }
-        return hr;
-    }
-    if let Policy::Virtual(snap) = p {
-        super::first_use(&super::USED_WGI_RAW, "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)");
-        if snap.any_pad_connected() {
-            // Deterministic match first across ALL 0..8 assigned pads: check `wgi_id`
-            // (including >4 Xbox/GIP overflow pads) AND `hid_inst` from `NonRoamableId`.
-            // Only reject deterministically when every connected pad has a `wgi_id` AND
-            // `meta.wgi_id != 0` — serial-keyed HID pads carry `hid_key != hid_inst` and
-            // mixed multi-pad seats must fall through to `RAWS.learn`.
-            let mut deterministic_reject = false;
-            if let Some(meta) = raw_meta_of(this)
-                && (meta.wgi_id != 0 || meta.hid_inst != 0)
+        let p = policy();
+        if matches!(p, Policy::PassThrough) {
+            if !axes.is_null()
+                && n_axes > 0
+                && n_axes <= 64
+                && let Some(mut rest) = REST.try_lock()
             {
-                if snap.port_for_wgi(meta.wgi_id).is_some() || snap.port_for_hid(meta.hid_inst).is_some() {
-                    crate::log::throttled("input: wgi raw id match", 1, |_| {
-                        log!("input: Windows.Gaming.Input raw controller {this:#x} ({:04x}:{:04x}) matched this copy deterministically via NonRoamableId", meta.vid, meta.pid);
-                    });
-                    return hr;
+                let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
+                if !rest.iter().any(|(c, _)| *c == this) && rest.len() < 16 {
+                    rest.push((this, vec![Rest::default(); now.len()]));
                 }
-                let all_wgi_ident = meta.wgi_id != 0
-                    && (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.wgi_id != 0));
-                if all_wgi_ident {
-                    deterministic_reject = true;
-                }
-            }
-            if !deterministic_reject {
-                // Fallback correlation when `hid_key == 0` or `NonRoamableId` is non-HID:
-                // combine button count, D-pad/switch state, and stick-deflection bit so
-                // sticks/d-pad learn too and two players pressing different inputs don't collide.
-                let pad = own_pad(&snap);
-                let own_btns = pad.xinput_buttons();
-                let own_down = (wgi_buttons(own_btns) & !0x03C0).count_ones(); // non-dpad buttons
-                let own_dpad = u32::from((own_btns & 0x000F) != 0);
-                let own_axis = u32::from(
-                    pad.thumb_lx.unsigned_abs() > 14_000
-                        || pad.thumb_ly.unsigned_abs() > 14_000
-                        || pad.thumb_rx.unsigned_abs() > 14_000
-                        || pad.thumb_ry.unsigned_abs() > 14_000,
-                );
-                let own_sig = (own_down & 0x3F) | (own_dpad << 8) | (own_axis << 9);
-
-                let real_down = if buttons.is_null() || n_buttons > 1024 {
-                    0
-                } else {
-                    unsafe { std::slice::from_raw_parts(buttons, n_buttons as usize) }.iter().filter(|b| **b != 0).count() as u32
-                };
-                let real_dpad = if switches.is_null() || n_switches == 0 || n_switches > 16 {
-                    0
-                } else {
-                    u32::from(unsafe { std::slice::from_raw_parts(switches, n_switches as usize) }.iter().any(|&s| s != 0))
-                };
-                let real_axis = if axes.is_null() || n_axes == 0 || n_axes > 64 {
-                    0
-                } else {
-                    let s = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
-                    u32::from(s.iter().take(4).any(|&v| (v - 0.5).abs() > 0.42))
-                };
-                let real_sig = (real_down & 0x3F) | (real_dpad << 8) | (real_axis << 9);
-                if own_sig != 0 || real_sig != 0 {
-                    RAWS.learn(this, real_sig, own_sig);
-                }
-                if RAWS.is(this) == Some(true) {
-                    return hr;
-                }
-            }
-        }
-    }
-    if !buttons.is_null() {
-        unsafe { std::ptr::write_bytes(buttons, 0, n_buttons as usize) };
-    }
-    if !switches.is_null() {
-        unsafe { std::ptr::write_bytes(switches, 0, n_switches as usize) };
-    }
-    if !axes.is_null() && n_axes > 0 && n_axes <= 64 {
-        let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
-        // Both read under their locks (AXES, then REST) rather than copied out: a held
-        // controller is polled every frame.
-        let mut held = AXES.lock();
-        let at = match held.iter().position(|(c, _)| *c == this) {
-            Some(i) if held[i].1.len() == now.len() => i,
-            Some(_) => return hr,
-            None => {
-                // A game that makes a new controller object for each read can't grow the
-                // list without end: the oldest goes.
-                if held.len() >= MAX_HELD_RAW {
-                    held.remove(0);
-                }
-                held.push((this, now.to_vec()));
-                held.len() - 1
-            }
-        };
-        let at_open = &held[at].1;
-        let rest = REST.lock();
-        let learnt = rest.iter().find(|(c, r)| *c == this && r.len() == now.len()).map(|(_, r)| r);
-        for (i, v) in now.iter_mut().enumerate() {
-            *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);
-        }
-    }
-    hr
-}
-
-/// `Gamepad.Vibration = ...` in split screen: the copy's own controller shakes, no
-/// other: its physical gamepad once learnt, else its XInput slot (a virtual pad's
-/// player has nothing to shake).
-unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
-    let Some(h) = VIBRATION.get() else { return 0 };
-    let Policy::Virtual(snap) = super::topology() else { return unsafe { h.call(this, v) } };
-    let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
-    if snap.effective_pad_count() > 1 {
-        let port = {
-            let g = MULTI_GAMEPADS.lock();
-            if g.0 == super::seat_stamp() {
-                g.1.iter().find(|(p, _, _)| *p == this).map(|(_, port, _)| *port)
-            } else {
-                None
-            }
-        };
-        if let Some(port) = port
-            && let Some(pad) = snap.pad_at(port)
-            && let Some(k) = pad.xinput_slot.filter(|_| pad.connected && super::policy() != Policy::BlockAll)
-        {
-            super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
-        }
-        return 0;
-    }
-    if GAMEPADS.is(this) == Some(true) {
-        return unsafe { h.call(this, v) };
-    }
-    if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected && super::policy() != Policy::BlockAll) {
-        super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
-    }
-    crate::log::throttled("input: wgi vibration", 1, |_| {
-        log!("input: Windows.Gaming.Input vibration on a gamepad not learnt as this copy's: sent to its own XInput controller instead, if it has one");
-    });
-    0
-}
-
-/// UINavigationReading: Timestamp (u64), RequiredButtons (u32), OptionalButtons (u32).
-/// The copy's own controller navigates (its physical one once learnt, else the first
-/// read, from the copy's controller); the others read no buttons.
-unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
-    let Some(h) = NAV.get() else { return -1 };
-    let hr = unsafe { h.call(this, out) };
-    if hr < 0 || out.is_null() {
-        return hr;
-    }
-    match policy() {
-        Policy::PassThrough => {}
-        Policy::BlockAll => unsafe { std::ptr::write_bytes(out.add(8), 0, 8) },
-        Policy::Virtual(snap) => {
-            let buf = unsafe { &mut *(out as *mut [u8; 16]) };
-            let real_req = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-            let real_opt = u32::from_le_bytes(buf[12..16].try_into().unwrap());
-            let real_mask = (real_req & 0xffff) | (real_opt << 16);
-            let (req, opt) = if !snap.pad.connected {
-                (0, 0)
-            } else {
-                match NAVS.is(this) {
-                    Some(false) => (0, 0),
-                    Some(true) => {
-                        let own = nav_buttons(own_pad(&snap).xinput_buttons());
-                        let own_mask = (own.0 & 0xffff) | (own.1 << 16);
-                        if real_mask != 0 || own_mask != 0 {
-                            NAVS.learn(this, real_mask, own_mask);
-                        }
-                        own
+                if let Some((_, r)) = rest.iter_mut().find(|(c, r)| *c == this && r.len() == now.len()) {
+                    for (r, v) in r.iter_mut().zip(now) {
+                        r.saw(*v);
                     }
-                    None => {
-                        let one = nav_one(this, std::time::Instant::now());
-                        if !one && real_mask == 0 {
-                            (0, 0)
-                        } else {
-                            let own = nav_buttons(own_pad(&snap).xinput_buttons());
-                            if real_mask != 0 {
-                                NAVS.learn(this, real_mask, (own.0 & 0xffff) | (own.1 << 16));
-                            }
-                            if NAVS.is(this).unwrap_or(one) { own } else { (0, 0) }
-                        }
+                }
+            }
+            return hr;
+        }
+        if let Policy::Virtual(snap) = p {
+            super::first_use(&super::USED_WGI_RAW, "Windows.Gaming.Input raw controllers (its own reads as it is, the others at rest)");
+            if snap.any_pad_connected() {
+                // Deterministic match first across ALL 0..8 assigned pads: check `wgi_id`
+                // (including >4 Xbox/GIP overflow pads) AND `hid_inst` from `NonRoamableId`.
+                // Only reject deterministically when every connected pad has a `wgi_id` AND
+                // `meta.wgi_id != 0` — serial-keyed HID pads carry `hid_key != hid_inst` and
+                // mixed multi-pad seats must fall through to `RAWS.learn`.
+                let mut deterministic_reject = false;
+                if let Some(meta) = raw_meta_of(this)
+                    && (meta.wgi_id != 0 || meta.hid_inst != 0)
+                {
+                    if snap.port_for_wgi(meta.wgi_id).is_some() || snap.port_for_hid(meta.hid_inst).is_some() {
+                        crate::log::throttled("input: wgi raw id match", 1, |_| {
+                            log!("input: Windows.Gaming.Input raw controller {this:#x} ({:04x}:{:04x}) matched this copy deterministically via NonRoamableId", meta.vid, meta.pid);
+                        });
+                        return hr;
                     }
+                    let all_wgi_ident = meta.wgi_id != 0
+                        && (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.wgi_id != 0));
+                    if all_wgi_ident {
+                        deterministic_reject = true;
+                    }
+                }
+                if !deterministic_reject {
+                    // Fallback correlation when `hid_key == 0` or `NonRoamableId` is non-HID:
+                    // combine button count, D-pad/switch state, and stick-deflection bit so
+                    // sticks/d-pad learn too and two players pressing different inputs don't collide.
+                    let pad = own_pad(&snap);
+                    let own_btns = pad.xinput_buttons();
+                    let own_down = (wgi_buttons(own_btns) & !0x03C0).count_ones(); // non-dpad buttons
+                    let own_dpad = u32::from((own_btns & 0x000F) != 0);
+                    let own_axis = u32::from(
+                        pad.thumb_lx.unsigned_abs() > 14_000
+                            || pad.thumb_ly.unsigned_abs() > 14_000
+                            || pad.thumb_rx.unsigned_abs() > 14_000
+                            || pad.thumb_ry.unsigned_abs() > 14_000,
+                    );
+                    let own_sig = (own_down & 0x3F) | (own_dpad << 8) | (own_axis << 9);
+
+                    let real_down = if buttons.is_null() || n_buttons > 1024 {
+                        0
+                    } else {
+                        unsafe { std::slice::from_raw_parts(buttons, n_buttons as usize) }.iter().filter(|b| **b != 0).count() as u32
+                    };
+                    let real_dpad = if switches.is_null() || n_switches == 0 || n_switches > 16 {
+                        0
+                    } else {
+                        u32::from(unsafe { std::slice::from_raw_parts(switches, n_switches as usize) }.iter().any(|&s| s != 0))
+                    };
+                    let real_axis = if axes.is_null() || n_axes == 0 || n_axes > 64 {
+                        0
+                    } else {
+                        let s = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
+                        u32::from(s.iter().take(4).any(|&v| (v - 0.5).abs() > 0.42))
+                    };
+                    let real_sig = (real_down & 0x3F) | (real_dpad << 8) | (real_axis << 9);
+                    if own_sig != 0 || real_sig != 0 {
+                        RAWS.learn(this, real_sig, own_sig);
+                    }
+                    if RAWS.is(this) == Some(true) {
+                        return hr;
+                    }
+                }
+            }
+        }
+        if !buttons.is_null() {
+            unsafe { std::ptr::write_bytes(buttons, 0, n_buttons as usize) };
+        }
+        if !switches.is_null() {
+            unsafe { std::ptr::write_bytes(switches, 0, n_switches as usize) };
+        }
+        if !axes.is_null() && n_axes > 0 && n_axes <= 64 {
+            let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
+            // Both read under their locks (AXES, then REST) rather than copied out: a held
+            // controller is polled every frame.
+            let mut held = AXES.lock();
+            let at = match held.iter().position(|(c, _)| *c == this) {
+                Some(i) if held[i].1.len() == now.len() => i,
+                Some(_) => return hr,
+                None => {
+                    // A game that makes a new controller object for each read can't grow the
+                    // list without end: the oldest goes.
+                    if held.len() >= MAX_HELD_RAW {
+                        held.remove(0);
+                    }
+                    held.push((this, now.to_vec()));
+                    held.len() - 1
                 }
             };
-            buf[8..12].copy_from_slice(&req.to_le_bytes());
-            buf[12..16].copy_from_slice(&opt.to_le_bytes());
+            let at_open = &held[at].1;
+            let rest = REST.lock();
+            let learnt = rest.iter().find(|(c, r)| *c == this && r.len() == now.len()).map(|(_, r)| r);
+            for (i, v) in now.iter_mut().enumerate() {
+                *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);
+            }
         }
+        hr
     }
-    hr
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `Gamepad.Vibration = ...` in split screen: the copy's own controller shakes, no
+    /// other: its physical gamepad once learnt, else its XInput slot (a virtual pad's
+    /// player has nothing to shake).
+    unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
+        let Some(h) = VIBRATION.get() else { return 0 };
+        let Policy::Virtual(snap) = super::topology() else { return unsafe { h.call(this, v) } };
+        let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
+        if snap.effective_pad_count() > 1 {
+            let port = {
+                let g = MULTI_GAMEPADS.lock();
+                if g.0 == super::seat_stamp() {
+                    g.1.iter().find(|(p, _, _)| *p == this).map(|(_, port, _)| *port)
+                } else {
+                    None
+                }
+            };
+            if let Some(port) = port
+                && let Some(pad) = snap.pad_at(port)
+                && let Some(k) = pad.xinput_slot.filter(|_| pad.connected && super::policy() != Policy::BlockAll)
+            {
+                super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+            }
+            return 0;
+        }
+        if GAMEPADS.is(this) == Some(true) {
+            return unsafe { h.call(this, v) };
+        }
+        if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected && super::policy() != Policy::BlockAll) {
+            super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+        }
+        crate::log::throttled("input: wgi vibration", 1, |_| {
+            log!("input: Windows.Gaming.Input vibration on a gamepad not learnt as this copy's: sent to its own XInput controller instead, if it has one");
+        });
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// UINavigationReading: Timestamp (u64), RequiredButtons (u32), OptionalButtons (u32).
+    /// The copy's own controller navigates (its physical one once learnt, else the first
+    /// read, from the copy's controller); the others read no buttons.
+    unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
+        let Some(h) = NAV.get() else { return -1 };
+        let hr = unsafe { h.call(this, out) };
+        if hr < 0 || out.is_null() {
+            return hr;
+        }
+        match policy() {
+            Policy::PassThrough => {}
+            Policy::BlockAll => unsafe { std::ptr::write_bytes(out.add(8), 0, 8) },
+            Policy::Virtual(snap) => {
+                let buf = unsafe { &mut *(out as *mut [u8; 16]) };
+                let real_req = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+                let real_opt = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+                let real_mask = (real_req & 0xffff) | (real_opt << 16);
+                let (req, opt) = if !snap.pad.connected {
+                    (0, 0)
+                } else {
+                    match NAVS.is(this) {
+                        Some(false) => (0, 0),
+                        Some(true) => {
+                            let own = nav_buttons(own_pad(&snap).xinput_buttons());
+                            let own_mask = (own.0 & 0xffff) | (own.1 << 16);
+                            if real_mask != 0 || own_mask != 0 {
+                                NAVS.learn(this, real_mask, own_mask);
+                            }
+                            own
+                        }
+                        None => {
+                            let one = nav_one(this, std::time::Instant::now());
+                            if !one && real_mask == 0 {
+                                (0, 0)
+                            } else {
+                                let own = nav_buttons(own_pad(&snap).xinput_buttons());
+                                if real_mask != 0 {
+                                    NAVS.learn(this, real_mask, (own.0 & 0xffff) | (own.1 << 16));
+                                }
+                                if NAVS.is(this).unwrap_or(one) { own } else { (0, 0) }
+                            }
+                        }
+                    }
+                };
+                buf[8..12].copy_from_slice(&req.to_le_bytes());
+                buf[12..16].copy_from_slice(&opt.to_le_bytes());
+            }
+        }
+        hr
+    }
 }
 
 /// The UI navigation controller standing in for the copy's until its own is learnt.
@@ -1429,26 +1459,32 @@ fn at_rest(h: &GenericDetour<GamepadReading>, this: usize, out: *mut u8, is_whee
     hr
 }
 
-/// ArcadeStickReading: Timestamp, Buttons.
-unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
-    ARCADE.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 4) }))
+crate::sys::ffi::ffi_fn! {
+    /// ArcadeStickReading: Timestamp, Buttons.
+    unsafe extern "system" fn arcade_reading(this: usize, out: *mut u8) -> i32 {
+        ARCADE.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 4) }))
+    }
 }
 
-/// FlightStickReading: Timestamp, Buttons, HatSwitch (0: centre), Roll, Pitch, Yaw,
-/// Throttle (doubles; 0 is centred, and the throttle closed).
-unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
-    FLIGHT.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 40) }))
+crate::sys::ffi::ffi_fn! {
+    /// FlightStickReading: Timestamp, Buttons, HatSwitch (0: centre), Roll, Pitch, Yaw,
+    /// Throttle (doubles; 0 is centred, and the throttle closed).
+    unsafe extern "system" fn flight_reading(this: usize, out: *mut u8) -> i32 {
+        FLIGHT.get().map_or(-1, |h| at_rest(h, this, out, false, |o| unsafe { std::ptr::write_bytes(o.add(8), 0, 40) }))
+    }
 }
 
-/// RacingWheelReading: Timestamp, Buttons, PatternShifterGear (kept), Wheel, Throttle,
-/// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
-unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
-    WHEEL.get().map_or(-1, |h| {
-        at_rest(h, this, out, true, |o| unsafe {
-            std::ptr::write_bytes(o.add(8), 0, 4);
-            std::ptr::write_bytes(o.add(16), 0, 40);
+crate::sys::ffi::ffi_fn! {
+    /// RacingWheelReading: Timestamp, Buttons, PatternShifterGear (kept), Wheel, Throttle,
+    /// Brake, Clutch, Handbrake (doubles: wheel centred, pedals up).
+    unsafe extern "system" fn wheel_reading(this: usize, out: *mut u8) -> i32 {
+        WHEEL.get().map_or(-1, |h| {
+            at_rest(h, this, out, true, |o| unsafe {
+                std::ptr::write_bytes(o.add(8), 0, 4);
+                std::ptr::write_bytes(o.add(16), 0, 40);
+            })
         })
-    })
+    }
 }
 
 #[cfg(test)]

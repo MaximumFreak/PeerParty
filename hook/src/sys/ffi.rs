@@ -80,14 +80,51 @@ pub(crate) fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
+/// Defines an FFI entry point wrapped in [`catch_ffi`], returning [`FfiDefault::ffi_default()`]
+/// if the body panics so an unwind never crosses an `extern` boundary.
+macro_rules! ffi_fn {
+    ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
+        $(#[$m])*
+        $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+        }
+    };
+    ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
+        $(#[$m])*
+        $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            fn inner($($a: $t),*) $(-> $r)? $body
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || inner($($a),*))
+        }
+    };
+}
+pub(crate) use ffi_fn;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    ffi_fn! {
+        unsafe extern "system" fn guarded_panic(x: i32) -> i32 {
+            if x < 0 {
+                panic!("simulated ffi_fn panic");
+            }
+            x * 2
+        }
+    }
 
     #[test]
     fn catch_ffi_returns_value_or_fallback_on_panic() {
         assert_eq!(catch_ffi(-1i32, || 42), 42);
         assert_eq!(catch_ffi(-1i32, || panic!("simulated hook panic")), -1);
+    }
+
+    #[test]
+    fn ffi_fn_catches_panics_and_returns_default() {
+        assert_eq!(unsafe { guarded_panic(21) }, 42);
+        assert_eq!(unsafe { guarded_panic(-1) }, 0);
     }
 
     #[test]

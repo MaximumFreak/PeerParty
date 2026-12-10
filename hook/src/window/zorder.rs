@@ -72,60 +72,64 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     should_sink_helper_window(false, is_dialog(hw), style, true, true)
 }
 
-pub(super) unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
-    let Some(hook) = SHOW_WINDOW.get() else { return 0 };
-    let leaving = show_leaves_front(cmd);
-    if !leaving {
-        maybe_promote_contained(h);
-    }
-    let is_contained = contained(h).is_some();
-    let cmd = if is_contained {
-        let kept = kept_show(cmd);
-        if kept != cmd {
-            static TOLD: AtomicUsize = AtomicUsize::new(0);
-            if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
-                log!("window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})");
-            }
-        }
-        kept
-    } else {
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
+        let Some(hook) = SHOW_WINDOW.get() else { return 0 };
+        let leaving = show_leaves_front(cmd);
         if !leaving {
-            place_other_window_now(h);
+            maybe_promote_contained(h);
         }
-        cmd
-    };
-    let sink_helper = !is_contained && !leaving && is_sinkable_helper_window(h);
-    if show_leaves_front(cmd) {
-        hand_foreground_on_leaving(h, false);
-    } else if (is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8))
-        || (sink_helper && matches!(cmd, 1 | 3 | 4 | 5 | 8 | 9 | 10))
-    {
-        // Atomically show behind the compositor when not minimized so `ShowWindow` never
-        // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
-            let was_visible = unsafe { IsWindowVisible(h as HWND) } != 0;
-            if IN_SINK.with(|f| f.get()) || show_behind_compositor(h) {
-                return i32::from(was_visible);
+        let is_contained = contained(h).is_some();
+        let cmd = if is_contained {
+            let kept = kept_show(cmd);
+            if kept != cmd {
+                static TOLD: AtomicUsize = AtomicUsize::new(0);
+                if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+                    log!("window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})");
+                }
             }
+            kept
+        } else {
+            if !leaving {
+                place_other_window_now(h);
+            }
+            cmd
+        };
+        let sink_helper = !is_contained && !leaving && is_sinkable_helper_window(h);
+        if show_leaves_front(cmd) {
+            hand_foreground_on_leaving(h, false);
+        } else if (is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8))
+            || (sink_helper && matches!(cmd, 1 | 3 | 4 | 5 | 8 | 9 | 10))
+        {
+            // Atomically show behind the compositor when not minimized so `ShowWindow` never
+            // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
+                let was_visible = unsafe { IsWindowVisible(h as HWND) } != 0;
+                if IN_SINK.with(|f| f.get()) || show_behind_compositor(h) {
+                    return i32::from(was_visible);
+                }
+            }
+            sink_behind_compositor(h);
         }
-        sink_behind_compositor(h);
+        let rc = unsafe { hook.call(h, cmd) };
+        if (is_contained || sink_helper) && !show_leaves_front(cmd) {
+            sink_behind_compositor(h);
+        }
+        rc
     }
-    let rc = unsafe { hook.call(h, cmd) };
-    if (is_contained || sink_helper) && !show_leaves_front(cmd) {
-        sink_behind_compositor(h);
-    }
-    rc
 }
 
-pub(super) unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
-    let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
-    VIRTUAL_CAPTURE.with(|c| if c.get() == h { c.set(0); });
-    hand_foreground_on_leaving(h, true);
-    let rc = unsafe { hook.call(h) };
-    if rc != 0 {
-        forget_window(h as usize);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
+        let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
+        VIRTUAL_CAPTURE.with(|c| if c.get() == h { c.set(0); });
+        hand_foreground_on_leaving(h, true);
+        let rc = unsafe { hook.call(h) };
+        if rc != 0 {
+            forget_window(h as usize);
+        }
+        rc
     }
-    rc
 }
 
 /// Pure helper: whether `ShowWindow(cmd)` takes a window off the screen or minimizes it
@@ -326,64 +330,72 @@ pub(super) fn place_other_window_now(h: isize) {
     told_other_placed(h, from, to, is_dlg);
 }
 
-pub(super) unsafe extern "system" fn detour_create_dialog_param_w(
-    instance: isize,
-    template: *const u16,
-    parent: isize,
-    dlg_proc: isize,
-    init_param: isize,
-) -> isize {
-    let Some(hook) = CREATE_DIALOG_PARAM_W.get() else { return 0 };
-    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-    if hwnd != 0 {
-        place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_dialog_param_w(
+        instance: isize,
+        template: *const u16,
+        parent: isize,
+        dlg_proc: isize,
+        init_param: isize,
+    ) -> isize {
+        let Some(hook) = CREATE_DIALOG_PARAM_W.get() else { return 0 };
+        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+        if hwnd != 0 {
+            place_other_window_now(hwnd);
+        }
+        hwnd
     }
-    hwnd
 }
 
-pub(super) unsafe extern "system" fn detour_create_dialog_param_a(
-    instance: isize,
-    template: *const u8,
-    parent: isize,
-    dlg_proc: isize,
-    init_param: isize,
-) -> isize {
-    let Some(hook) = CREATE_DIALOG_PARAM_A.get() else { return 0 };
-    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-    if hwnd != 0 {
-        place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_dialog_param_a(
+        instance: isize,
+        template: *const u8,
+        parent: isize,
+        dlg_proc: isize,
+        init_param: isize,
+    ) -> isize {
+        let Some(hook) = CREATE_DIALOG_PARAM_A.get() else { return 0 };
+        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+        if hwnd != 0 {
+            place_other_window_now(hwnd);
+        }
+        hwnd
     }
-    hwnd
 }
 
-pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_w(
-    instance: isize,
-    template: *const u8,
-    parent: isize,
-    dlg_proc: isize,
-    init_param: isize,
-) -> isize {
-    let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_W.get() else { return 0 };
-    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-    if hwnd != 0 {
-        place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_w(
+        instance: isize,
+        template: *const u8,
+        parent: isize,
+        dlg_proc: isize,
+        init_param: isize,
+    ) -> isize {
+        let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_W.get() else { return 0 };
+        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+        if hwnd != 0 {
+            place_other_window_now(hwnd);
+        }
+        hwnd
     }
-    hwnd
 }
 
-pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_a(
-    instance: isize,
-    template: *const u8,
-    parent: isize,
-    dlg_proc: isize,
-    init_param: isize,
-) -> isize {
-    let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_A.get() else { return 0 };
-    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-    if hwnd != 0 {
-        place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_a(
+        instance: isize,
+        template: *const u8,
+        parent: isize,
+        dlg_proc: isize,
+        init_param: isize,
+    ) -> isize {
+        let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_A.get() else { return 0 };
+        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+        if hwnd != 0 {
+            place_other_window_now(hwnd);
+        }
+        hwnd
     }
-    hwnd
 }
 
 /// A top-level window the game makes that isn't put in the pane (a splash screen, which

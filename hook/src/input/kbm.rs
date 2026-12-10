@@ -158,38 +158,40 @@ fn virtual_kbm_key_state(vkey: i32, kb: &peerparty_protocol::input_shm::VirtualK
     if down { i16::MIN } else { 0 }
 }
 
-pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
-    if suppress_mouse_button(vkey) {
-        return 0;
-    }
-    match kbm_policy() {
-        KbmPolicy::PassThrough => {
-            if suppress_key_state_hotkey(vkey, real_shift_down) {
-                return 0;
-            }
-            ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) })
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
+        if suppress_mouse_button(vkey) {
+            return 0;
         }
-        KbmPolicy::BlockAll => {
-            if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
-                0
-            } else {
-                let answer = ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) });
-                note_key_answer(0, vkey, answer);
-                answer
+        match kbm_policy() {
+            KbmPolicy::PassThrough => {
+                if suppress_key_state_hotkey(vkey, real_shift_down) {
+                    return 0;
+                }
+                ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
-        }
-        KbmPolicy::Virtual(kb, mouse) => {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads GetAsyncKeyState (keyboard active={})", kb.active);
+            KbmPolicy::BlockAll => {
+                if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
+                    0
+                } else {
+                    let answer = ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    note_key_answer(0, vkey, answer);
+                    answer
+                }
             }
-            if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
-                return 0;
-            }
-            let v = virtual_kbm_key_state(vkey, &kb, &mouse);
-            match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
-                Some(seen) => v | pressed_since(v < 0, seen),
-                None => v,
+            KbmPolicy::Virtual(kb, mouse) => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: the game reads GetAsyncKeyState (keyboard active={})", kb.active);
+                }
+                if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
+                    return 0;
+                }
+                let v = virtual_kbm_key_state(vkey, &kb, &mouse);
+                match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
+                    Some(seen) => v | pressed_since(v < 0, seen),
+                    None => v,
+                }
             }
         }
     }
@@ -204,42 +206,44 @@ pub(super) fn toggle_of(vkey: i32) -> i16 {
     KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }) & 1
 }
 
-pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
-    if suppress_mouse_button(vkey) {
-        return 0;
-    }
-    match kbm_policy() {
-        KbmPolicy::PassThrough => {
-            if suppress_key_state_hotkey(vkey, real_shift_down) {
-                return 0;
-            }
-            KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) })
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
+        if suppress_mouse_button(vkey) {
+            return 0;
         }
-        KbmPolicy::BlockAll => {
-            if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
-                toggle_of(vkey)
-            } else {
-                let answer = KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) });
-                note_key_answer(1, vkey, answer);
-                answer
+        match kbm_policy() {
+            KbmPolicy::PassThrough => {
+                if suppress_key_state_hotkey(vkey, real_shift_down) {
+                    return 0;
+                }
+                KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) })
             }
-        }
-        KbmPolicy::Virtual(kb, mouse) => {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads GetKeyState (keyboard active={})", kb.active);
+            KbmPolicy::BlockAll => {
+                if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down) {
+                    toggle_of(vkey)
+                } else {
+                    let answer = KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) });
+                    note_key_answer(1, vkey, answer);
+                    answer
+                }
             }
-            if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
-                return toggle_of(vkey);
+            KbmPolicy::Virtual(kb, mouse) => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: the game reads GetKeyState (keyboard active={})", kb.active);
+                }
+                if suppress_key_state_hotkey(vkey, || (kb.active && kb.is_down(0x10)) || real_shift_down()) {
+                    return toggle_of(vkey);
+                }
+                let v = virtual_kbm_key_state(vkey, &kb, &mouse);
+                // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
+                // key's flips at each of this copy's presses of it.
+                let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {
+                    Some(k) if k < 256 => toggle_on_press(v < 0, &STATE_DOWN[k], &TOGGLED[k]),
+                    _ => toggle_of(vkey),
+                };
+                v | toggle
             }
-            let v = virtual_kbm_key_state(vkey, &kb, &mouse);
-            // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
-            // key's flips at each of this copy's presses of it.
-            let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {
-                Some(k) if k < 256 => toggle_on_press(v < 0, &STATE_DOWN[k], &TOGGLED[k]),
-                _ => toggle_of(vkey),
-            };
-            v | toggle
         }
     }
 }
@@ -265,52 +269,54 @@ fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: impl FnOnce() -> bool
     }
 }
 
-pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
-    if out.is_null() {
-        return 0;
-    }
-    match policy() {
-        Policy::PassThrough => {
-            let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
-            if rc != 0 {
-                mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
-            }
-            rc
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
+        if out.is_null() {
+            return 0;
         }
-        Policy::BlockAll => {
-            if shm::attached() {
-                unsafe { std::ptr::write_bytes(out, 0, 256) };
-                for vk in [0x14, 0x90, 0x91] {
-                    unsafe { *out.add(vk) = toggle_of(vk as i32) as u8 };
-                }
-                1
-            } else {
+        match policy() {
+            Policy::PassThrough => {
                 let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
                 if rc != 0 {
-                    let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
-                    mask_keyboard_state_hotkeys(buf, real_shift_down);
-                    if overlay::visible() {
-                        // Every key's state is followed; the call counts once at most.
-                        let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
-                        if pressed {
-                            REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
+                    mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down);
                 }
                 rc
             }
-        }
-        Policy::Virtual(snap) => {
-            static TOLD: AtomicBool = AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
+            Policy::BlockAll => {
+                if shm::attached() {
+                    unsafe { std::ptr::write_bytes(out, 0, 256) };
+                    for vk in [0x14, 0x90, 0x91] {
+                        unsafe { *out.add(vk) = toggle_of(vk as i32) as u8 };
+                    }
+                    1
+                } else {
+                    let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
+                    if rc != 0 {
+                        let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
+                        mask_keyboard_state_hotkeys(buf, real_shift_down);
+                        if overlay::visible() {
+                            // Every key's state is followed; the call counts once at most.
+                            let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
+                            if pressed {
+                                REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    rc
+                }
             }
-            let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
-            for (vk, slot) in buf.iter_mut().enumerate() {
-                *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
+            Policy::Virtual(snap) => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
+                }
+                let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
+                for (vk, slot) in buf.iter_mut().enumerate() {
+                    *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
+                }
+                mask_keyboard_state_hotkeys(buf, real_shift_down);
+                1
             }
-            mask_keyboard_state_hotkeys(buf, real_shift_down);
-            1
         }
     }
 }
@@ -335,43 +341,45 @@ pub(super) fn real_cursor_pos(pt: *mut POINT) -> i32 {
     }
 }
 
-pub(super) unsafe extern "system" fn cursor_pos(pt: *mut POINT) -> i32 {
-    // While a split-screen copy's overlay has its input, the real cursor (another
-    // pane's, or over the overlay) isn't its: it stays where it last was.
-    let p = match policy() {
-        Policy::BlockAll if shm::attached() => Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() }),
-        p => p,
-    };
-    let block_all = matches!(p, Policy::BlockAll);
-    if let Policy::Virtual(snap) = p
-        && !pt.is_null()
-    {
-        if snap.mouse.active {
-            let (x, y) = cursor::now(&snap);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn cursor_pos(pt: *mut POINT) -> i32 {
+        // While a split-screen copy's overlay has its input, the real cursor (another
+        // pane's, or over the overlay) isn't its: it stays where it last was.
+        let p = match policy() {
+            Policy::BlockAll if shm::attached() => Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() }),
+            p => p,
+        };
+        let block_all = matches!(p, Policy::BlockAll);
+        if let Policy::Virtual(snap) = p
+            && !pt.is_null()
+        {
+            if snap.mouse.active {
+                let (x, y) = cursor::now(&snap);
+                unsafe {
+                    (*pt).x = x;
+                    (*pt).y = y;
+                }
+                remember_cursor(x, y);
+                return 1;
+            }
+            // Another pane has the mouse: this copy's cursor stays where it last was (the
+            // real one is over another copy, maybe over this one's window too: every copy's
+            // window sits at the same place behind the session's). One that has never had
+            // the mouse sees it far off its window, so nothing in it is hovered.
+            let last = LAST_CURSOR.load(Ordering::Relaxed);
+            let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
             unsafe {
                 (*pt).x = x;
                 (*pt).y = y;
             }
-            remember_cursor(x, y);
             return 1;
         }
-        // Another pane has the mouse: this copy's cursor stays where it last was (the
-        // real one is over another copy, maybe over this one's window too: every copy's
-        // window sits at the same place behind the session's). One that has never had
-        // the mouse sees it far off its window, so nothing in it is hovered.
-        let last = LAST_CURSOR.load(Ordering::Relaxed);
-        let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
-        unsafe {
-            (*pt).x = x;
-            (*pt).y = y;
+        let rc = CURSOR_POS.get().map_or(0, |h| unsafe { h.call(pt) });
+        if block_all && rc != 0 && !pt.is_null() {
+            let at = unsafe { *pt };
+            note_cursor_answer(at.x, at.y);
         }
-        return 1;
+        rc
     }
-    let rc = CURSOR_POS.get().map_or(0, |h| unsafe { h.call(pt) });
-    if block_all && rc != 0 && !pt.is_null() {
-        let at = unsafe { *pt };
-        note_cursor_answer(at.x, at.y);
-    }
-    rc
 }
 

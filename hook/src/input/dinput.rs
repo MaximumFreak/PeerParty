@@ -203,64 +203,72 @@ fn hook_device_object(dev: usize) -> usize {
         + arm(&DEV_COMMAND, slot(dev, 22), per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32), "IDirectInputDevice::SendForceFeedbackCommand")
 }
 
-unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-    let Some(h) = CREATE.get() else { return E_FAIL };
-    let hr = unsafe { h.call(instance, version, iid, out, outer) };
-    if hr >= 0 && !out.is_null() && !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
-        let di = unsafe { *out };
-        if di != 0 {
-            let n = hook_input_object(di);
-            if n > 0 {
-                log!("input: DirectInput8Create: {n} IDirectInput8 methods hooked (its devices' once the first is made)");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = CREATE.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        if hr >= 0 && !out.is_null() && !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
+            let di = unsafe { *out };
+            if di != 0 {
+                let n = hook_input_object(di);
+                if n > 0 {
+                    log!("input: DirectInput8Create: {n} IDirectInput8 methods hooked (its devices' once the first is made)");
+                }
             }
         }
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
-    let Some(h) = CREATE_EX.get() else { return E_FAIL };
-    let hr = unsafe { h.call(instance, version, iid, out, outer) };
-    if hr >= 0 && !out.is_null() {
-        let di = unsafe { *out };
-        if di != 0 {
-            let n = hook_input_object(di);
-            if n > 0 {
-                log!("input: DirectInputCreateEx: {n} IDirectInput methods hooked");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = CREATE_EX.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, iid, out, outer) };
+        if hr >= 0 && !out.is_null() {
+            let di = unsafe { *out };
+            if di != 0 {
+                let n = hook_input_object(di);
+                if n > 0 {
+                    log!("input: DirectInputCreateEx: {n} IDirectInput methods hooked");
+                }
             }
         }
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-    let Some(h) = CREATE_A.get() else { return E_FAIL };
-    let hr = unsafe { h.call(instance, version, out, outer) };
-    if hr >= 0 && !out.is_null() {
-        let di = unsafe { *out };
-        if di != 0 {
-            let n = hook_input_object(di);
-            if n > 0 {
-                log!("input: DirectInputCreateA: {n} IDirectInput methods hooked");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = CREATE_A.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, out, outer) };
+        if hr >= 0 && !out.is_null() {
+            let di = unsafe { *out };
+            if di != 0 {
+                let n = hook_input_object(di);
+                if n > 0 {
+                    log!("input: DirectInputCreateA: {n} IDirectInput methods hooked");
+                }
             }
         }
+        hr
     }
-    hr
 }
 
-unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
-    let Some(h) = CREATE_W.get() else { return E_FAIL };
-    let hr = unsafe { h.call(instance, version, out, outer) };
-    if hr >= 0 && !out.is_null() {
-        let di = unsafe { *out };
-        if di != 0 {
-            let n = hook_input_object(di);
-            if n > 0 {
-                log!("input: DirectInputCreateW: {n} IDirectInput methods hooked");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+        let Some(h) = CREATE_W.get() else { return E_FAIL };
+        let hr = unsafe { h.call(instance, version, out, outer) };
+        if hr >= 0 && !out.is_null() {
+            let di = unsafe { *out };
+            if di != 0 {
+                let n = hook_input_object(di);
+                if n > 0 {
+                    log!("input: DirectInputCreateW: {n} IDirectInput methods hooked");
+                }
             }
         }
+        hr
     }
-    hr
 }
 
 /// What kind of device one is (`GetCapabilities`' device type).
@@ -1149,17 +1157,19 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
     rc
 }
 
-unsafe extern "system" fn enum_one(inst: *const u8, rf: usize) -> i32 {
-    let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
-    // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
-    let ty = unsafe { *(inst.add(36) as *const u32) } & 0xFF;
-    if (0x14..=0x1C).contains(&ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
-        ctx.dropped += 1;
-        // DIENUM_CONTINUE.
-        return 1;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum_one(inst: *const u8, rf: usize) -> i32 {
+        let ctx = unsafe { &mut *(rf as *mut EnumCtx) };
+        // DIDEVICEINSTANCE: dwSize, guidInstance (4), guidProduct (20), dwDevType (36).
+        let ty = unsafe { *(inst.add(36) as *const u32) } & 0xFF;
+        if (0x14..=0x1C).contains(&ty) && hidden_from_copy(ctx, unsafe { inst.add(4) } as *const [u8; 16]) {
+            ctx.dropped += 1;
+            // DIENUM_CONTINUE.
+            return 1;
+        }
+        let f: unsafe extern "system" fn(*const u8, usize) -> i32 = unsafe { std::mem::transmute(ctx.callback) };
+        unsafe { f(inst, ctx.context) }
     }
-    let f: unsafe extern "system" fn(*const u8, usize) -> i32 = unsafe { std::mem::transmute(ctx.callback) };
-    unsafe { f(inst, ctx.context) }
 }
 
 struct EnumCtx {

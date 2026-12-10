@@ -25,27 +25,29 @@ pub(super) fn find_own_window() -> usize {
         best: HWND,
         area: i64,
     }
-    unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
-        let f = unsafe { &mut *(l as *mut Find) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(h, &mut pid) };
-        if pid != f.pid || unsafe { IsWindowVisible(h) } == 0 || !unsafe { GetWindow(h, GW_OWNER) }.is_null() || is_dialog(h) {
-            return 1;
+    crate::sys::ffi::ffi_fn! {
+        unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+            let f = unsafe { &mut *(l as *mut Find) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            if pid != f.pid || unsafe { IsWindowVisible(h) } == 0 || !unsafe { GetWindow(h, GW_OWNER) }.is_null() || is_dialog(h) {
+                return 1;
+            }
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            if unsafe { GetClientRect(h, &mut r) } == 0 {
+                return 1;
+            }
+            let (w, h_px) = (i64::from(r.right) - i64::from(r.left), i64::from(r.bottom) - i64::from(r.top));
+            if w <= 100 || h_px <= 100 {
+                return 1;
+            }
+            let area = w.saturating_mul(h_px);
+            if area > f.area {
+                f.area = area;
+                f.best = h;
+            }
+            1
         }
-        let mut r: RECT = unsafe { std::mem::zeroed() };
-        if unsafe { GetClientRect(h, &mut r) } == 0 {
-            return 1;
-        }
-        let (w, h_px) = (i64::from(r.right) - i64::from(r.left), i64::from(r.bottom) - i64::from(r.top));
-        if w <= 100 || h_px <= 100 {
-            return 1;
-        }
-        let area = w.saturating_mul(h_px);
-        if area > f.area {
-            f.area = area;
-            f.best = h;
-        }
-        1
     }
     let mut f = Find { pid: unsafe { GetCurrentProcessId() }, best: std::ptr::null_mut(), area: 0 };
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
@@ -328,50 +330,53 @@ pub(super) fn show_deferred_created_window(hwnd: isize) {
     }
 }
 
-pub(super) unsafe extern "system" fn detour_create_window_ex_w(
-    mut ex_style: u32,
-    class_name: *const u16,
-    window_name: *const u16,
-    mut style: u32,
-    mut x: i32,
-    mut y: i32,
-    mut w: i32,
-    mut h: i32,
-    parent: isize,
-    menu: isize,
-    instance: isize,
-    param: *const core::ffi::c_void,
-) -> isize {
-    let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
-    let is_dlg = is_dialog_class_w(class_name);
-    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
-    let asked = (x, y);
-    if !is_contained {
-        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
-    }
-    const HWND_MESSAGE: isize = -3;
-    let has_comp = live_compositor_hwnd() != 0;
-    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
-        || ((style & WS_VISIBLE) != 0
-            && parent != HWND_MESSAGE
-            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
-    if defer_visible {
-        style &= !WS_VISIBLE;
-    }
-    let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
-    if is_contained && hwnd != 0 {
-        note_created_window(hwnd as usize, defer_visible);
-    } else if hwnd != 0 {
-        if asked != (x, y) {
-            told_other_placed(hwnd, asked, (x, y), is_dlg);
-        } else if is_dlg {
-            place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_window_ex_w(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: isize,
+        menu: isize,
+        instance: isize,
+        param: *const core::ffi::c_void,
+    ) -> isize {
+        let (mut ex_style, mut style, mut x, mut y, mut w, mut h) = (ex_style, style, x, y, w, h);
+        let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
+        let is_dlg = is_dialog_class_w(class_name);
+        let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+        let asked = (x, y);
+        if !is_contained {
+            place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
         }
+        const HWND_MESSAGE: isize = -3;
+        let has_comp = live_compositor_hwnd() != 0;
+        let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+            || ((style & WS_VISIBLE) != 0
+                && parent != HWND_MESSAGE
+                && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
+        if defer_visible {
+            style &= !WS_VISIBLE;
+        }
+        let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
+        if is_contained && hwnd != 0 {
+            note_created_window(hwnd as usize, defer_visible);
+        } else if hwnd != 0 {
+            if asked != (x, y) {
+                told_other_placed(hwnd, asked, (x, y), is_dlg);
+            } else if is_dlg {
+                place_other_window_now(hwnd);
+            }
+        }
+        if defer_visible && hwnd != 0 {
+            show_deferred_created_window(hwnd);
+        }
+        hwnd
     }
-    if defer_visible && hwnd != 0 {
-        show_deferred_created_window(hwnd);
-    }
-    hwnd
 }
 
 /// A window the game is making goes straight into its pane, as `reposition_window`
@@ -387,51 +392,54 @@ pub(super) fn contain_created(ex_style: &mut u32, style: &mut u32, x: &mut i32, 
     true
 }
 
-/// The ANSI form, for games built without Unicode.
-pub(super) unsafe extern "system" fn detour_create_window_ex_a(
-    mut ex_style: u32,
-    class_name: *const u8,
-    window_name: *const u8,
-    mut style: u32,
-    mut x: i32,
-    mut y: i32,
-    mut w: i32,
-    mut h: i32,
-    parent: isize,
-    menu: isize,
-    instance: isize,
-    param: *const core::ffi::c_void,
-) -> isize {
-    let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
-    let is_dlg = is_dialog_class_a(class_name);
-    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
-    let asked = (x, y);
-    if !is_contained {
-        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
-    }
-    const HWND_MESSAGE: isize = -3;
-    let has_comp = live_compositor_hwnd() != 0;
-    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
-        || ((style & WS_VISIBLE) != 0
-            && parent != HWND_MESSAGE
-            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
-    if defer_visible {
-        style &= !WS_VISIBLE;
-    }
-    let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
-    if is_contained && hwnd != 0 {
-        note_created_window(hwnd as usize, defer_visible);
-    } else if hwnd != 0 {
-        if asked != (x, y) {
-            told_other_placed(hwnd, asked, (x, y), is_dlg);
-        } else if is_dlg {
-            place_other_window_now(hwnd);
+crate::sys::ffi::ffi_fn! {
+    /// The ANSI form, for games built without Unicode.
+    pub(super) unsafe extern "system" fn detour_create_window_ex_a(
+        ex_style: u32,
+        class_name: *const u8,
+        window_name: *const u8,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: isize,
+        menu: isize,
+        instance: isize,
+        param: *const core::ffi::c_void,
+    ) -> isize {
+        let (mut ex_style, mut style, mut x, mut y, mut w, mut h) = (ex_style, style, x, y, w, h);
+        let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
+        let is_dlg = is_dialog_class_a(class_name);
+        let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+        let asked = (x, y);
+        if !is_contained {
+            place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
         }
+        const HWND_MESSAGE: isize = -3;
+        let has_comp = live_compositor_hwnd() != 0;
+        let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+            || ((style & WS_VISIBLE) != 0
+                && parent != HWND_MESSAGE
+                && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
+        if defer_visible {
+            style &= !WS_VISIBLE;
+        }
+        let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
+        if is_contained && hwnd != 0 {
+            note_created_window(hwnd as usize, defer_visible);
+        } else if hwnd != 0 {
+            if asked != (x, y) {
+                told_other_placed(hwnd, asked, (x, y), is_dlg);
+            } else if is_dlg {
+                place_other_window_now(hwnd);
+            }
+        }
+        if defer_visible && hwnd != 0 {
+            show_deferred_created_window(hwnd);
+        }
+        hwnd
     }
-    if defer_visible && hwnd != 0 {
-        show_deferred_created_window(hwnd);
-    }
-    hwnd
 }
 
 /// The pane the game's own window is kept in, when `h` is that window.
@@ -620,156 +628,172 @@ pub fn kept_show(cmd: i32) -> i32 {
     }
 }
 
-pub(super) unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 {
-    let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
-    if flags & SWP_HIDEWINDOW_FLAG != 0 {
-        hand_foreground_on_leaving(h, false);
-    } else {
-        maybe_promote_contained(h);
-    }
-    let Some(mut p) = contained(h) else {
-        let (nafter, nflags) = if is_sinkable_helper_window(h) {
-            helper_window_pos_zorder(h, after, flags, live_compositor_hwnd())
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 {
+        let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
+        if flags & SWP_HIDEWINDOW_FLAG != 0 {
+            hand_foreground_on_leaving(h, false);
         } else {
-            (after, flags)
-        };
-        if nflags & SWP_NOMOVE == 0 {
-            if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, nflags & SWP_NOSIZE != 0) {
-                told_other_placed(h, (x, y), (nx, ny), is_dlg);
-                return unsafe { hook.call(h, nafter, nx, ny, cx, cy, nflags) };
-            }
-        } else if nflags & SWP_SHOWWINDOW_FLAG != 0
-            && let Some((from, to, is_dlg)) = current_other_window_place(h)
-        {
-            told_other_placed(h, from, to, is_dlg);
-            return unsafe { hook.call(h, nafter, to.0, to.1, cx, cy, nflags & !SWP_NOMOVE) };
+            maybe_promote_contained(h);
         }
-        return unsafe { hook.call(h, nafter, x, y, cx, cy, nflags) };
-    };
-    let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
-    (p.width, p.height) = (tw as u32, th as u32);
-    let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
-    // HWND_NOTOPMOST only takes it down: that one goes through (unless also showing).
-    const HWND_NOTOPMOST: isize = -2;
-    if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
-        return unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
-    }
-    if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
-        told_kept("SetWindowPos");
-    }
-    let (nafter, nflags) = kept_window_pos_zorder(h, nflags, live_compositor_hwnd());
-    let rc = unsafe { hook.call(h, nafter, nx, ny, ncx, ncy, nflags) };
-    if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
-        tell_true_place(h, (x, y));
-    }
-    rc
-}
-
-pub(super) unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, ht: i32, repaint: i32) -> i32 {
-    let Some(hook) = MOVE_WINDOW.get() else { return 0 };
-    maybe_promote_contained(h);
-    match contained(h) {
-        Some(p) => {
-            let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
-            if (x, y, w, ht) != (p.x, p.y, tw, th) {
-                told_kept("MoveWindow");
-            }
-            let rc = unsafe { hook.call(h, p.x, p.y, tw, th, repaint) };
-            if (x, y) != (p.x, p.y) {
-                tell_true_place(h, (x, y));
-            }
-            rc
-        }
-        None => {
-            let (nx, ny) = match other_window_place(h, x, y, w, ht, false) {
-                Some((nx, ny, is_dlg)) => {
-                    told_other_placed(h, (x, y), (nx, ny), is_dlg);
-                    (nx, ny)
-                }
-                None => (x, y),
+        let Some(mut p) = contained(h) else {
+            let (nafter, nflags) = if is_sinkable_helper_window(h) {
+                helper_window_pos_zorder(h, after, flags, live_compositor_hwnd())
+            } else {
+                (after, flags)
             };
-            unsafe { hook.call(h, nx, ny, w, ht, repaint) }
+            if nflags & SWP_NOMOVE == 0 {
+                if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, nflags & SWP_NOSIZE != 0) {
+                    told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                    return unsafe { hook.call(h, nafter, nx, ny, cx, cy, nflags) };
+                }
+            } else if nflags & SWP_SHOWWINDOW_FLAG != 0
+                && let Some((from, to, is_dlg)) = current_other_window_place(h)
+            {
+                told_other_placed(h, from, to, is_dlg);
+                return unsafe { hook.call(h, nafter, to.0, to.1, cx, cy, nflags & !SWP_NOMOVE) };
+            }
+            return unsafe { hook.call(h, nafter, x, y, cx, cy, nflags) };
+        };
+        let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
+        (p.width, p.height) = (tw as u32, th as u32);
+        let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
+        // HWND_NOTOPMOST only takes it down: that one goes through (unless also showing).
+        const HWND_NOTOPMOST: isize = -2;
+        if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
+            return unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
+        }
+        if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
+            told_kept("SetWindowPos");
+        }
+        let (nafter, nflags) = kept_window_pos_zorder(h, nflags, live_compositor_hwnd());
+        let rc = unsafe { hook.call(h, nafter, nx, ny, ncx, ncy, nflags) };
+        if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+            tell_true_place(h, (x, y));
+        }
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, ht: i32, repaint: i32) -> i32 {
+        let Some(hook) = MOVE_WINDOW.get() else { return 0 };
+        maybe_promote_contained(h);
+        match contained(h) {
+            Some(p) => {
+                let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
+                if (x, y, w, ht) != (p.x, p.y, tw, th) {
+                    told_kept("MoveWindow");
+                }
+                let rc = unsafe { hook.call(h, p.x, p.y, tw, th, repaint) };
+                if (x, y) != (p.x, p.y) {
+                    tell_true_place(h, (x, y));
+                }
+                rc
+            }
+            None => {
+                let (nx, ny) = match other_window_place(h, x, y, w, ht, false) {
+                    Some((nx, ny, is_dlg)) => {
+                        told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                        (nx, ny)
+                    }
+                    None => (x, y),
+                };
+                unsafe { hook.call(h, nx, ny, w, ht, repaint) }
+            }
         }
     }
 }
 
-pub(super) unsafe extern "system" fn detour_set_window_long_w(h: isize, index: i32, v: i32) -> i32 {
-    let Some(hook) = SET_LONG_W.get() else { return 0 };
-    // x86's SetWindowLongW is its SetWindowLongPtrW (on x64 it refuses GWL_WNDPROC).
-    if cfg!(target_pointer_width = "32")
-        && index == GWLP_WNDPROC
-        && let Some(prev) = proc_set_by_game(h, true, v as isize)
-    {
-        return prev as i32;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_long_w(h: isize, index: i32, v: i32) -> i32 {
+        let Some(hook) = SET_LONG_W.get() else { return 0 };
+        // x86's SetWindowLongW is its SetWindowLongPtrW (on x64 it refuses GWL_WNDPROC).
+        if cfg!(target_pointer_width = "32")
+            && index == GWLP_WNDPROC
+            && let Some(prev) = proc_set_by_game(h, true, v as isize)
+        {
+            return prev as i32;
+        }
+        if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+            maybe_promote_contained(h);
+        }
+        let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
+        unsafe { hook.call(h, index, v) }
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
-        maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
-    unsafe { hook.call(h, index, v) }
 }
 
-pub(super) unsafe extern "system" fn detour_set_window_long_a(h: isize, index: i32, v: i32) -> i32 {
-    let Some(hook) = SET_LONG_A.get() else { return 0 };
-    if cfg!(target_pointer_width = "32")
-        && index == GWLP_WNDPROC
-        && let Some(prev) = proc_set_by_game(h, false, v as isize)
-    {
-        return prev as i32;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_long_a(h: isize, index: i32, v: i32) -> i32 {
+        let Some(hook) = SET_LONG_A.get() else { return 0 };
+        if cfg!(target_pointer_width = "32")
+            && index == GWLP_WNDPROC
+            && let Some(prev) = proc_set_by_game(h, false, v as isize)
+        {
+            return prev as i32;
+        }
+        if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+            maybe_promote_contained(h);
+        }
+        let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
+        unsafe { hook.call(h, index, v) }
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
-        maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
-    unsafe { hook.call(h, index, v) }
 }
 
-pub(super) unsafe extern "system" fn detour_set_window_long_ptr_w(h: isize, index: i32, v: isize) -> isize {
-    let Some(hook) = SET_LONG_PTR_W.get() else { return 0 };
-    if index == GWLP_WNDPROC
-        && let Some(prev) = proc_set_by_game(h, true, v)
-    {
-        return prev;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_long_ptr_w(h: isize, index: i32, v: isize) -> isize {
+        let Some(hook) = SET_LONG_PTR_W.get() else { return 0 };
+        if index == GWLP_WNDPROC
+            && let Some(prev) = proc_set_by_game(h, true, v)
+        {
+            return prev;
+        }
+        if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+            maybe_promote_contained(h);
+        }
+        let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
+        unsafe { hook.call(h, index, v) }
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
-        maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
-    unsafe { hook.call(h, index, v) }
 }
 
-pub(super) unsafe extern "system" fn detour_set_window_long_ptr_a(h: isize, index: i32, v: isize) -> isize {
-    let Some(hook) = SET_LONG_PTR_A.get() else { return 0 };
-    if index == GWLP_WNDPROC
-        && let Some(prev) = proc_set_by_game(h, false, v)
-    {
-        return prev;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_window_long_ptr_a(h: isize, index: i32, v: isize) -> isize {
+        let Some(hook) = SET_LONG_PTR_A.get() else { return 0 };
+        if index == GWLP_WNDPROC
+            && let Some(prev) = proc_set_by_game(h, false, v)
+        {
+            return prev;
+        }
+        if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+            maybe_promote_contained(h);
+        }
+        let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
+        unsafe { hook.call(h, index, v) }
     }
-    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
-        maybe_promote_contained(h);
-    }
-    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
-    unsafe { hook.call(h, index, v) }
 }
 
-pub(super) unsafe extern "system" fn detour_get_window_long_ptr_w(h: isize, index: i32) -> isize {
-    let Some(hook) = GET_LONG_PTR_W.get() else { return 0 };
-    if index == GWLP_WNDPROC
-        && let Some(p) = proc_seen_by_game(h, true)
-    {
-        return p;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_window_long_ptr_w(h: isize, index: i32) -> isize {
+        let Some(hook) = GET_LONG_PTR_W.get() else { return 0 };
+        if index == GWLP_WNDPROC
+            && let Some(p) = proc_seen_by_game(h, true)
+        {
+            return p;
+        }
+        unsafe { hook.call(h, index) }
     }
-    unsafe { hook.call(h, index) }
 }
 
-pub(super) unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> isize {
-    let Some(hook) = GET_LONG_PTR_A.get() else { return 0 };
-    if index == GWLP_WNDPROC
-        && let Some(p) = proc_seen_by_game(h, false)
-    {
-        return p;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> isize {
+        let Some(hook) = GET_LONG_PTR_A.get() else { return 0 };
+        if index == GWLP_WNDPROC
+            && let Some(p) = proc_seen_by_game(h, false)
+        {
+            return p;
+        }
+        unsafe { hook.call(h, index) }
     }
-    unsafe { hook.call(h, index) }
 }
 
 

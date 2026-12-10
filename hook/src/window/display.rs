@@ -165,31 +165,41 @@ pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usiz
     }
 }
 
-pub(super) unsafe extern "system" fn detour_change_display_ex_w(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
-    keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_W.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
-}
-
-pub(super) unsafe extern "system" fn detour_change_display_ex_a(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
-    keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_A.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
-}
-
-pub(super) unsafe extern "system" fn detour_change_display_w(mode: usize, flags: u32) -> i32 {
-    keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_W.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
-}
-
-pub(super) unsafe extern "system" fn detour_change_display_a(mode: usize, flags: u32) -> i32 {
-    keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_A.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
-}
-
-pub(super) unsafe extern "system" fn detour_get_system_metrics(index: i32) -> i32 {
-    let real = match GET_METRICS.get() {
-        Some(h) => unsafe { h.call(index) },
-        None => 0,
-    };
-    if !spoofed_metric(index) {
-        return real;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_change_display_ex_w(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_W.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
     }
-    spoof_system_metric(index, real, screen_for_caller())
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_change_display_ex_a(device: usize, mode: usize, hwnd: isize, flags: u32, param: usize) -> i32 {
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_EX_A.get().map_or(-1, |h| unsafe { h.call(device, mode, hwnd, flags, param) }))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_change_display_w(mode: usize, flags: u32) -> i32 {
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_W.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_change_display_a(mode: usize, flags: u32) -> i32 {
+        keep_display_mode(mode).unwrap_or_else(|| CHANGE_DISPLAY_A.get().map_or(-1, |h| unsafe { h.call(mode, flags) }))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_system_metrics(index: i32) -> i32 {
+        let real = match GET_METRICS.get() {
+            Some(h) => unsafe { h.call(index) },
+            None => 0,
+        };
+        if !spoofed_metric(index) {
+            return real;
+        }
+        spoof_system_metric(index, real, screen_for_caller())
+    }
 }
 
 /// Whether `spoof_system_metric` changes metric `index`: the rest skip the session's
@@ -198,22 +208,26 @@ pub(super) fn spoofed_metric(index: i32) -> bool {
     matches!(index, SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN | SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN)
 }
 
-pub(super) unsafe extern "system" fn detour_get_monitor_info_w(mon: isize, mi: *mut MonitorInfo) -> i32 {
-    let Some(h) = MONITOR_INFO_W.get() else { return 0 };
-    let ok = unsafe { h.call(mon, mi) };
-    if ok != 0 {
-        patch_monitor_info(mon, mi);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_monitor_info_w(mon: isize, mi: *mut MonitorInfo) -> i32 {
+        let Some(h) = MONITOR_INFO_W.get() else { return 0 };
+        let ok = unsafe { h.call(mon, mi) };
+        if ok != 0 {
+            patch_monitor_info(mon, mi);
+        }
+        ok
     }
-    ok
 }
 
-pub(super) unsafe extern "system" fn detour_get_monitor_info_a(mon: isize, mi: *mut MonitorInfo) -> i32 {
-    let Some(h) = MONITOR_INFO_A.get() else { return 0 };
-    let ok = unsafe { h.call(mon, mi) };
-    if ok != 0 {
-        patch_monitor_info(mon, mi);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_monitor_info_a(mon: isize, mi: *mut MonitorInfo) -> i32 {
+        let Some(h) = MONITOR_INFO_A.get() else { return 0 };
+        let ok = unsafe { h.call(mon, mi) };
+        if ok != 0 {
+            patch_monitor_info(mon, mi);
+        }
+        ok
     }
-    ok
 }
 
 /// `DEVMODEW` and `DEVMODEA`'s sizes, without driver data.
@@ -320,63 +334,72 @@ pub(super) fn display_key_a(dev: *const u8) -> String {
     String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
 }
 
-pub(super) unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
-    let Some(h) = ENUM_DISP_W.get() else { return 0 };
-    if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
-        return r;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
+        let Some(h) = ENUM_DISP_W.get() else { return 0 };
+        if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+            return r;
+        }
+        let ok = unsafe { h.call(dev, mode, dm) };
+        if ok != 0 {
+            patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
+        }
+        ok
     }
-    let ok = unsafe { h.call(dev, mode, dm) };
-    if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
-    }
-    ok
 }
 
-pub(super) unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
-    let Some(h) = ENUM_DISP_A.get() else { return 0 };
-    if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
-        return r;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
+        let Some(h) = ENUM_DISP_A.get() else { return 0 };
+        if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+            return r;
+        }
+        let ok = unsafe { h.call(dev, mode, dm) };
+        if ok != 0 {
+            patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
+        }
+        ok
     }
-    let ok = unsafe { h.call(dev, mode, dm) };
-    if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
-    }
-    ok
 }
 
-/// Whether the window really in front (not as the game is told) is one of this
-/// process's.
-
-pub(super) unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
-    let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
-    if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
-        return r;
+crate::sys::ffi::ffi_fn! {
+    /// Whether the window really in front (not as the game is told) is one of this
+    /// process's.
+    pub(super) unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
+        let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
+        if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+            return r;
+        }
+        let ok = unsafe { h.call(dev, mode, dm, flags) };
+        if ok != 0 {
+            patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
+        }
+        ok
     }
-    let ok = unsafe { h.call(dev, mode, dm, flags) };
-    if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
-    }
-    ok
 }
 
-pub(super) unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
-    let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
-    if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
-        return r;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
+        let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
+        if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+            return r;
+        }
+        let ok = unsafe { h.call(dev, mode, dm, flags) };
+        if ok != 0 {
+            patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
+        }
+        ok
     }
-    let ok = unsafe { h.call(dev, mode, dm, flags) };
-    if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
-    }
-    ok
 }
 
-pub(super) unsafe extern "system" fn detour_get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 {
-    let real = GET_METRICS_DPI.get().map_or(0, |h| unsafe { h.call(index, dpi) });
-    if !spoofed_metric(index) {
-        return real;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 {
+        let real = GET_METRICS_DPI.get().map_or(0, |h| unsafe { h.call(index, dpi) });
+        if !spoofed_metric(index) {
+            return real;
+        }
+        spoof_system_metric(index, real, screen_for_caller())
     }
-    spoof_system_metric(index, real, screen_for_caller())
 }
 
 pub(super) type MonitorEnumProc = unsafe extern "system" fn(isize, isize, *mut RECT, isize) -> i32;
@@ -416,19 +439,21 @@ pub(crate) fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
     (ok != 0 && info.sz_device[0] != 0).then_some(info.sz_device)
 }
 
-/// `EnumDisplayMonitors` of the whole desktop in a pane: one monitor, the one the pane
-/// is on, the pane's size (as `GetMonitorInfo` says it). A game that lists monitors to
-/// pick the biggest, or to span them, finds only its pane.
-pub(super) unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const RECT, f: Option<MonitorEnumProc>, data: isize) -> i32 {
-    let Some(hook) = ENUM_MONITORS.get() else { return 0 };
-    let (Some(mon), Some((w, h)), Some(f)) = (pane_monitor(), screen_for_caller(), f) else {
-        return unsafe { hook.call(hdc, clip, f, data) };
-    };
-    if hdc != 0 || !clip.is_null() {
-        return unsafe { hook.call(hdc, clip, Some(f), data) };
+crate::sys::ffi::ffi_fn! {
+    /// `EnumDisplayMonitors` of the whole desktop in a pane: one monitor, the one the pane
+    /// is on, the pane's size (as `GetMonitorInfo` says it). A game that lists monitors to
+    /// pick the biggest, or to span them, finds only its pane.
+    pub(super) unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const RECT, f: Option<MonitorEnumProc>, data: isize) -> i32 {
+        let Some(hook) = ENUM_MONITORS.get() else { return 0 };
+        let (Some(mon), Some((w, h)), Some(f)) = (pane_monitor(), screen_for_caller(), f) else {
+            return unsafe { hook.call(hdc, clip, f, data) };
+        };
+        if hdc != 0 || !clip.is_null() {
+            return unsafe { hook.call(hdc, clip, Some(f), data) };
+        }
+        let mut r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
+        unsafe { f(mon, 0, &mut r, data) };
+        1
     }
-    let mut r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
-    unsafe { f(mon, 0, &mut r, data) };
-    1
 }
 

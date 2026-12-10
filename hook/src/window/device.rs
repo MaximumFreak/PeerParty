@@ -224,14 +224,16 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         pid: u32,
         hwnds: Vec<usize>,
     }
-    unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
-        let c = unsafe { &mut *(l as *mut Collect) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(h, &mut pid) };
-        if pid == c.pid {
-            c.hwnds.push(h as usize);
+    crate::sys::ffi::ffi_fn! {
+        unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+            let c = unsafe { &mut *(l as *mut Collect) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            if pid == c.pid {
+                c.hwnds.push(h as usize);
+            }
+            1
         }
-        1
     }
     let mut c = Collect { pid: unsafe { GetCurrentProcessId() }, hwnds: Vec::new() };
     unsafe { EnumWindows(Some(each), &mut c as *mut Collect as isize) };
