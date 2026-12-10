@@ -132,17 +132,35 @@ pub enum HoldStep {
     Completed,
 }
 
+#[derive(Default)]
+enum HoldState {
+    #[default]
+    Idle,
+    Ready { target: egui::Id },
+    Holding { target: egui::Id, started: Instant, half_ticked: bool },
+    Decaying { target: egui::Id, from: f32, at: Instant },
+    Latched { target: egui::Id },
+}
+
+impl HoldState {
+    fn target(&self) -> Option<egui::Id> {
+        match *self {
+            HoldState::Idle => None,
+            HoldState::Ready { target }
+            | HoldState::Holding { target, .. }
+            | HoldState::Decaying { target, .. }
+            | HoldState::Latched { target } => Some(target),
+        }
+    }
+}
+
 /// Tracks a controller hold-to-confirm ramp (e.g. holding `A` on a destructive close button)
 /// with start + midpoint tactile ticks, a focus-entry release latch (so pre-held `A` never
 /// ramps accidentally), per-target reset (preventing cross-button hold/decay bleed), smooth
 /// cancel-decay retraction on early release, and a one-shot completion latch until released.
 #[derive(Default)]
 pub struct HoldConfirm {
-    target: Option<egui::Id>,
-    started: Option<Instant>,
-    decay: Option<(f32, Instant)>,
-    half_ticked: bool,
-    fired: bool,
+    state: HoldState,
 }
 
 impl HoldConfirm {
@@ -150,11 +168,7 @@ impl HoldConfirm {
     pub const DECAY_SECS: f32 = 0.16;
 
     pub fn reset(&mut self) {
-        self.target = None;
-        self.started = None;
-        self.decay = None;
-        self.half_ticked = false;
-        self.fired = false;
+        self.state = HoldState::Idle;
     }
 
     pub fn progress(&self, now: Instant) -> f32 {
@@ -162,14 +176,16 @@ impl HoldConfirm {
     }
 
     fn progress_with_effects(&self, now: Instant, effects: bool) -> f32 {
-        if let Some(start) = self.started && !self.fired {
-            return (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+        match self.state {
+            HoldState::Holding { started, .. } => {
+                (now.saturating_duration_since(started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0)
+            }
+            HoldState::Decaying { from, at, .. } if effects => {
+                let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS).clamp(0.0, 1.0);
+                (from * (1.0 - t)).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
         }
-        if let Some((from, at)) = self.decay && effects {
-            let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS).clamp(0.0, 1.0);
-            return (from * (1.0 - t)).clamp(0.0, 1.0);
-        }
-        0.0
     }
 
     /// Whether a hold ramp or cancel-decay retraction is visually animating right now.
@@ -185,50 +201,52 @@ impl HoldConfirm {
             self.reset();
             return HoldStep::Idle;
         };
-        if self.target != Some(id) {
-            self.target = Some(id);
-            self.started = None;
-            self.decay = None;
-            self.half_ticked = false;
-            if active {
-                self.fired = true;
-                return HoldStep::Idle;
-            }
-            self.fired = false;
+        if self.state.target() != Some(id) {
+            self.state = if active {
+                HoldState::Latched { target: id }
+            } else {
+                HoldState::Ready { target: id }
+            };
+            return HoldStep::Idle;
         }
         if !active {
-            if let Some(start) = self.started.take() && !self.fired {
-                let prev = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
-                self.decay = (prev > 0.01).then_some((prev, now));
-            } else if self.decay.is_some_and(|(_, at)| now.saturating_duration_since(at).as_secs_f32() >= Self::DECAY_SECS) {
-                self.decay = None;
+            self.state = match self.state {
+                HoldState::Holding { started, .. } => {
+                    let prev = (now.saturating_duration_since(started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+                    if prev > 0.01 {
+                        HoldState::Decaying { target: id, from: prev, at: now }
+                    } else {
+                        HoldState::Ready { target: id }
+                    }
+                }
+                HoldState::Decaying { from, at, .. } if now.saturating_duration_since(at).as_secs_f32() < Self::DECAY_SECS => {
+                    HoldState::Decaying { target: id, from, at }
+                }
+                _ => HoldState::Ready { target: id },
+            };
+            return HoldStep::Idle;
+        }
+        match &mut self.state {
+            HoldState::Latched { .. } => HoldStep::Idle,
+            HoldState::Holding { started, half_ticked, .. } => {
+                let progress = (now.saturating_duration_since(*started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+                if progress >= 1.0 {
+                    self.state = HoldState::Latched { target: id };
+                    return HoldStep::Completed;
+                }
+                let haptic = if progress >= 0.5 && !*half_ticked {
+                    *half_ticked = true;
+                    Some(pad::Haptic::Tick)
+                } else {
+                    None
+                };
+                HoldStep::Holding(haptic)
             }
-            self.half_ticked = false;
-            self.fired = false;
-            return HoldStep::Idle;
+            HoldState::Idle | HoldState::Ready { .. } | HoldState::Decaying { .. } => {
+                self.state = HoldState::Holding { target: id, started: now, half_ticked: false };
+                HoldStep::Holding(Some(pad::Haptic::Tick))
+            }
         }
-        if self.fired {
-            return HoldStep::Idle;
-        }
-        let Some(start) = self.started else {
-            self.started = Some(now);
-            self.decay = None;
-            self.half_ticked = false;
-            return HoldStep::Holding(Some(pad::Haptic::Tick));
-        };
-        let progress = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
-        if progress >= 1.0 {
-            self.fired = true;
-            self.decay = None;
-            return HoldStep::Completed;
-        }
-        let haptic = if progress >= 0.5 && !self.half_ticked {
-            self.half_ticked = true;
-            Some(pad::Haptic::Tick)
-        } else {
-            None
-        };
-        HoldStep::Holding(haptic)
     }
 }
 

@@ -230,6 +230,13 @@ mod imp {
         }
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CurtainPhase {
+        Initializing,
+        Active,
+        Closed,
+    }
+
     struct CurtainState {
         label: &'static str,
         started: Instant,
@@ -243,8 +250,7 @@ mod imp {
         pending_outputs: Vec<(u32, wl_output::WlOutput)>,
         curtains: HashMap<u32, OutputCurtain>,
         total_attached: usize,
-        initialized: bool,
-        closed: bool,
+        phase: CurtainPhase,
     }
 
     impl CurtainState {
@@ -375,7 +381,7 @@ mod imp {
                         }
                         "wl_output" => {
                             let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
-                            if state.initialized {
+                            if state.phase == CurtainPhase::Active {
                                 state.attach_output(name, out, qh);
                             } else {
                                 state.pending_outputs.push((name, out));
@@ -383,7 +389,7 @@ mod imp {
                         }
                         _ => {}
                     }
-                    if state.initialized {
+                    if state.phase == CurtainPhase::Active {
                         state.flush_pending_outputs(qh);
                     }
                 }
@@ -422,7 +428,7 @@ mod imp {
                     }
                 }
                 xdg_toplevel::Event::Close => {
-                    state.closed = true;
+                    state.phase = CurtainPhase::Closed;
                 }
                 _ => {}
             }
@@ -559,14 +565,15 @@ mod imp {
             pending_outputs: Vec::new(),
             curtains: HashMap::new(),
             total_attached: 0,
-            initialized: false,
-            closed: false,
+            phase: CurtainPhase::Initializing,
         };
         if queue.roundtrip(&mut state).is_err() {
             crate::launch::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
             return "roundtrip-error";
         }
-        state.initialized = true;
+        if state.phase == CurtainPhase::Initializing {
+            state.phase = CurtainPhase::Active;
+        }
         state.flush_pending_outputs(&qh);
         let _ = queue.roundtrip(&mut state);
         let _ = conn.flush();
@@ -575,7 +582,7 @@ mod imp {
             if stop.load(Ordering::Acquire) {
                 break "explicit";
             }
-            if state.closed {
+            if state.phase == CurtainPhase::Closed {
                 break "compositor-closed";
             }
             if let Some(p) = &dismiss_file

@@ -43,7 +43,9 @@ impl ShellUi {
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                self.confirm_close_btn_id = None;
+                if let Some(c) = &mut self.confirm_close {
+                    c.btn_id = None;
+                }
                 let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
                 let no_live_players = !view.players.iter().any(|p| !p.gone);
                 ui.push_id("players-close-btn", |ui| {
@@ -56,37 +58,40 @@ impl ShellUi {
                         actions.push(ShellAction::CloseSession);
                     }
                 } else {
-                    let lbl = if self.confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
-                    let r = shell_chrome::danger_button_resp(ui, lbl, self.confirm_close);
-                    if !has_urgent && no_live_players && !self.confirm_close {
+                    let confirming = self.confirm_close.is_some();
+                    let lbl = if confirming { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
+                    let r = shell_chrome::danger_button_resp(ui, lbl, confirming);
+                    if !has_urgent && no_live_players && !confirming {
                         take_panel_focus(&r, &mut self.focus_panel, true);
                     }
-                    if self.confirm_close {
-                        self.confirm_close_btn_id = Some(r.id);
+                    if let Some(c) = &mut self.confirm_close {
+                        c.btn_id = Some(r.id);
                         if self.last_nav_was_pad && widgets::is_focused(&r) {
                             widgets::paint_hold_confirm_overlay(ui, r.rect, 7.0, self.close_hold.progress(Instant::now()), pad_style);
                         }
                     }
                     if ui.is_enabled() && r.clicked() {
-                        if self.confirm_close {
+                        if self.confirm_close.is_some() {
                             actions.push(ShellAction::CloseSession);
-                            self.confirm_close = false;
-                            self.confirm_close_focus = false;
+                            self.confirm_close = None;
                         } else {
-                            self.confirm_close = true;
-                            self.confirm_close_focus = widgets::nav_mode();
+                            self.confirm_close = Some(super::CloseConfirm { focus: widgets::nav_mode(), btn_id: None });
                         }
                     }
-                    if self.confirm_close {
+                    if let Some(c) = &mut self.confirm_close {
+                        let mut cancelled = false;
                         ui.push_id("players-close-cancel", |ui| {
                             let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
-                            if std::mem::take(&mut self.confirm_close_focus) {
+                            if std::mem::take(&mut c.focus) {
                                 cancel.request_focus();
                             }
                             if cancel.clicked() {
-                                self.confirm_close = false;
+                                cancelled = true;
                             }
                         });
+                        if cancelled {
+                            self.confirm_close = None;
+                        }
                     }
                 }
                 });

@@ -1135,7 +1135,7 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
         stderr: Arc::default(),
         pid: 0,
     });
-    app.sessions.confirm_close = true;
+    app.sessions.confirm_close = Some(CloseConfirm { focus: false });
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
         ..Default::default()
@@ -1322,7 +1322,7 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
     run_test_frame(&ctx, raw.clone(), |_| {});
     let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
     app.nav.pad_mode = true;
-    app.sessions.confirm_close = true;
+    app.sessions.confirm_close = Some(CloseConfirm { focus: false });
     let fake_btn = egui::Id::unique("close-all-bottom-bar-test");
     app.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(fake_btn);
     ctx.memory_mut(|m| m.request_focus(fake_btn));

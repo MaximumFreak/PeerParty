@@ -57,14 +57,44 @@ struct ShellToast {
     at: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum DragPhase {
+    Pending,
+    Active { picked_at: Instant },
+}
+
 struct InputDrag {
     device: StageDevice,
     from_pane: Option<usize>,
     origin: Pos2,
     start_pos: Pos2,
     ghost_pos: Pos2,
-    picked_at: Option<Instant>,
-    active: bool,
+    phase: DragPhase,
+}
+
+impl InputDrag {
+    fn is_active(&self) -> bool {
+        matches!(self.phase, DragPhase::Active { .. })
+    }
+
+    fn picked_at(&self) -> Option<Instant> {
+        match self.phase {
+            DragPhase::Pending => None,
+            DragPhase::Active { picked_at } => Some(picked_at),
+        }
+    }
+}
+
+struct CloseConfirm {
+    focus: bool,
+    btn_id: Option<egui::Id>,
+}
+
+/// Open state of the expandable Performance Notices drawer: freezes the notice list while
+/// open so cards never pop in/out or jump vertically under D-pad/pointer navigation.
+struct PerfNoticesDrawer {
+    pinned: Vec<PerfIssue>,
+    applied: Vec<IssueKind>,
 }
 
 struct DropRipple {
@@ -219,13 +249,8 @@ pub struct ShellUi {
     perf_selected_pane: Option<usize>,
     /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
     perf_graph_frametime: bool,
-    /// True while the expandable Performance Notices drawer is open.
-    perf_notices_open: bool,
-    /// Frozen notice list captured while `perf_notices_open` is true so cards never pop in/out
-    /// or jump vertically under D-pad/pointer navigation.
-    perf_pinned_issues: Vec<PerfIssue>,
-    /// Notice kinds whose 1-click fix was triggered while the notices drawer is open.
-    perf_applied_fixes: Vec<IssueKind>,
+    /// Open Performance Notices drawer state (frozen notice list + applied fixes).
+    perf_notices: Option<PerfNoticesDrawer>,
     last_nav_was_pad: bool,
     /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
     /// sub-threshold jitter while `last_nav_was_pad` is active.
@@ -241,9 +266,7 @@ pub struct ShellUi {
     pane_rects: Vec<(usize, Rect)>,
     inputs_last_tick: Instant,
     inputs_any_active: bool,
-    confirm_close: bool,
-    confirm_close_focus: bool,
-    confirm_close_btn_id: Option<egui::Id>,
+    confirm_close: Option<CloseConfirm>,
     close_hold: crate::ui::shared::HoldConfirm,
     nav_haptic_armed: bool,
     nav_prev_focus: Option<egui::Id>,
@@ -323,9 +346,7 @@ impl ShellUi {
             sparkline_focused: false,
             perf_selected_pane: None,
             perf_graph_frametime: false,
-            perf_notices_open: false,
-            perf_pinned_issues: Vec::new(),
-            perf_applied_fixes: Vec::new(),
+            perf_notices: None,
             last_nav_was_pad: false,
             pad_pointer_anchor: None,
             mouse_logged: false,
@@ -339,9 +360,7 @@ impl ShellUi {
             pane_rects: Vec::new(),
             inputs_last_tick: now,
             inputs_any_active: false,
-            confirm_close: false,
-            confirm_close_focus: false,
-            confirm_close_btn_id: None,
+            confirm_close: None,
             close_hold: crate::ui::shared::HoldConfirm::default(),
             nav_haptic_armed: false,
             nav_prev_focus: None,
@@ -490,7 +509,7 @@ impl ShellUi {
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
             || (opening
                 && self.tab == ShellTab::Inputs
-                && (self.input_drag.as_ref().is_some_and(|d| d.active)
+                && (self.input_drag.as_ref().is_some_and(InputDrag::is_active)
                     || (self.animations
                         && (self.pad_target_pane.is_some()
                             || self.selected_device.is_some()
@@ -636,11 +655,9 @@ impl ShellUi {
             self.selected_device = None;
             self.arm_panel_focus();
             self.dirty = true;
-        } else if self.confirm_close {
-            self.confirm_close = false;
-            self.confirm_close_focus = false;
+        } else if self.confirm_close.take().is_some() {
             self.dirty = true;
-        } else if self.tab == ShellTab::Performance && self.perf_notices_open {
+        } else if self.tab == ShellTab::Performance && self.perf_notices.is_some() {
             self.close_perf_notices();
             self.arm_panel_focus();
             self.dirty = true;
@@ -652,9 +669,7 @@ impl ShellUi {
     }
 
     fn close_perf_notices(&mut self) {
-        self.perf_notices_open = false;
-        self.perf_pinned_issues.clear();
-        self.perf_applied_fixes.clear();
+        self.perf_notices = None;
     }
 
     fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
@@ -720,8 +735,7 @@ impl ShellUi {
         self.tab = next;
         self.clear_inputs_interaction();
         self.close_perf_notices();
-        self.confirm_close = false;
-        self.confirm_close_focus = false;
+        self.confirm_close = None;
         self.expanded_peer = None;
         self.block_armed = None;
         self.ctx.memory_mut(|m| {
@@ -843,8 +857,7 @@ impl ShellUi {
             self.focus_panel = false;
         }
         self.mouse_logged = false;
-        self.confirm_close = false;
-        self.confirm_close_focus = false;
+        self.confirm_close = None;
         self.active_copy_synced = false;
         self.clear_inputs_interaction();
         self.esc_prev = input::global_esc_down();
@@ -921,8 +934,7 @@ impl ShellUi {
     pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
         let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
         self.phase = ShellPhase::Closing { from: self.visual_stage };
-        self.confirm_close = false;
-        self.confirm_close_focus = false;
+        self.confirm_close = None;
         self.expanded_peer = None;
         self.block_armed = None;
         self.clear_inputs_interaction();
@@ -952,8 +964,7 @@ impl ShellUi {
         self.phase = ShellPhase::Closed;
         self.stage_t = 0.0;
         self.visual_stage = None;
-        self.confirm_close = false;
-        self.confirm_close_focus = false;
+        self.confirm_close = None;
         self.expanded_peer = None;
         self.block_armed = None;
         self.blocked_undo = None;

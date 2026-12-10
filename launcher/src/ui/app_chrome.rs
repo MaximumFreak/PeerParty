@@ -105,8 +105,7 @@ impl App {
                     self.nav.danger_confirm_btns[kind as usize] = None;
                     match kind {
                         DangerConfirm::CloseAll => {
-                            self.sessions.confirm_close = false;
-                            self.sessions.confirm_close_focus = false;
+                            self.sessions.confirm_close = None;
                             self.close_all();
                         }
                         DangerConfirm::LeaveRoom => self.complete_leave_room(),
@@ -279,9 +278,7 @@ impl App {
         if fire & pad::EAST != 0 {
             if popup {
                 key(raw, Key::Escape);
-            } else if self.sessions.confirm_close {
-                self.sessions.confirm_close = false;
-                self.sessions.confirm_close_focus = false;
+            } else if self.sessions.confirm_close.take().is_some() {
                 if let Some(id) = focused {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                 }
@@ -689,8 +686,7 @@ impl App {
                 icons::glyph_alpha(ui.painter(), gr.center(), Glyph::North, self.glyph_style(), 0.85);
             }
             if self.sessions.sessions.is_empty() {
-                self.sessions.confirm_close = false;
-                self.sessions.confirm_close_focus = false;
+                self.sessions.confirm_close = None;
             }
             self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -709,32 +705,30 @@ impl App {
                 if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
                     if !self.sessions.sessions.is_empty() {
                         ui.push_id("top-bar-close-all", |ui| {
-                            if !self.sessions.confirm_close {
-                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
-                                self.nav.shell_bar_ids.insert(r.id);
-                                if r.clicked() {
-                                    self.sessions.confirm_close = true;
-                                    self.sessions.confirm_close_focus = widgets::nav_mode();
-                                }
-                            } else {
+                            if self.sessions.confirm_close.is_some() {
                                 let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
                                 self.nav.shell_bar_ids.insert(r.id);
                                 self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
                                 if self.nav.pad_mode && widgets::is_focused(&r) {
                                     widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
                                 }
-                                if r.clicked() {
-                                    close_all = true;
-                                    self.sessions.confirm_close = false;
-                                    self.sessions.confirm_close_focus = false;
-                                }
+                                let clicked_close = r.clicked();
                                 let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
                                 self.nav.shell_bar_ids.insert(cancel.id);
-                                if std::mem::take(&mut self.sessions.confirm_close_focus) {
+                                if self.sessions.confirm_close.as_mut().is_some_and(|c| std::mem::take(&mut c.focus)) {
                                     cancel.request_focus();
                                 }
-                                if cancel.clicked() {
-                                    self.sessions.confirm_close = false;
+                                if clicked_close {
+                                    close_all = true;
+                                    self.sessions.confirm_close = None;
+                                } else if cancel.clicked() {
+                                    self.sessions.confirm_close = None;
+                                }
+                            } else {
+                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
+                                self.nav.shell_bar_ids.insert(r.id);
+                                if r.clicked() {
+                                    self.sessions.confirm_close = Some(super::CloseConfirm { focus: widgets::nav_mode() });
                                 }
                             }
                         });
@@ -857,7 +851,7 @@ impl App {
             .into_iter()
             .find(|&kind| self.nav.danger_confirm_btns[kind as usize] == Some(fid))
             .filter(|kind| match kind {
-                DangerConfirm::CloseAll => self.sessions.confirm_close,
+                DangerConfirm::CloseAll => self.sessions.confirm_close.is_some(),
                 DangerConfirm::LeaveRoom => self.view == View::Together && self.together.confirming_leave(),
                 DangerConfirm::UnblockAll => self.view == View::Together && self.together.confirming_unblock(),
             })

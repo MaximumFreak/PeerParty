@@ -47,22 +47,24 @@ impl ShellUi {
                     widgets::action_row(
                         ui,
                         |ui| {
-                            if has_live || self.perf_notices_open {
-                                let lbl = if self.perf_notices_open { t!("perf.tune_hide") } else { t!("perf.notices_view") };
+                            let notices_open = self.perf_notices.is_some();
+                            if has_live || notices_open {
+                                let lbl = if notices_open { t!("perf.tune_hide") } else { t!("perf.notices_view") };
                                 let r = ui.push_id("notices-toggle", |ui| {
-                                    shell_chrome::pill_button_resp(ui, lbl, self.perf_notices_open)
+                                    shell_chrome::pill_button_resp(ui, lbl, notices_open)
                                 }).inner;
                                 take_panel_focus(&r, &mut self.focus_panel, true);
                                 if r.clicked() {
-                                    if self.perf_notices_open {
+                                    if notices_open {
                                         self.close_perf_notices();
                                         if !has_live {
                                             self.arm_panel_focus();
                                         }
                                     } else {
-                                        self.perf_notices_open = true;
-                                        self.perf_pinned_issues = perf.issues.clone();
-                                        self.perf_applied_fixes.clear();
+                                        self.perf_notices = Some(super::PerfNoticesDrawer {
+                                            pinned: perf.issues.clone(),
+                                            applied: Vec::new(),
+                                        });
                                     }
                                     self.dirty = true;
                                 }
@@ -93,18 +95,18 @@ impl ShellUi {
         ui.add_space(6.0);
 
         ui.push_id("perf-notices-drawer", |ui| {
-            if !self.perf_notices_open {
+            let Some(drawer) = &mut self.perf_notices else {
                 return;
-            }
-            if self.perf_pinned_issues.is_empty() && !perf.issues.is_empty() {
-                self.perf_pinned_issues = perf.issues.clone();
+            };
+            if drawer.pinned.is_empty() && !perf.issues.is_empty() {
+                drawer.pinned = perf.issues.clone();
             }
             let mut applied_now = Vec::new();
-            for pinned in &self.perf_pinned_issues {
+            for pinned in &drawer.pinned {
                 ui.push_id(pinned.kind, |ui| {
                     let live = perf.issues.iter().find(|i| i.kind == pinned.kind);
                     let resolved = live.is_none();
-                    let applied = self.perf_applied_fixes.contains(&pinned.kind);
+                    let applied = drawer.applied.contains(&pinned.kind);
                     let display = live.unwrap_or(pinned);
                     let col = if resolved {
                         GOOD
@@ -158,27 +160,34 @@ impl ShellUi {
             }
             if !applied_now.is_empty() {
                 for kind in applied_now {
-                    if !self.perf_applied_fixes.contains(&kind) {
-                        self.perf_applied_fixes.push(kind);
+                    if !drawer.applied.contains(&kind) {
+                        drawer.applied.push(kind);
                     }
                 }
                 self.dirty = true;
             }
-            let has_unpinned = perf.issues.iter().any(|i| !self.perf_pinned_issues.iter().any(|p| p.kind == i.kind));
-            let has_resolved = self.perf_pinned_issues.iter().any(|p| !perf.issues.iter().any(|i| i.kind == p.kind));
+            let has_unpinned = perf.issues.iter().any(|i| !drawer.pinned.iter().any(|p| p.kind == i.kind));
+            let has_resolved = drawer.pinned.iter().any(|p| !perf.issues.iter().any(|i| i.kind == p.kind));
+            let mut refreshed = false;
             if has_unpinned || has_resolved {
                 ui.horizontal(|ui| {
                     if shell_chrome::pill_button(ui, t!("perf.notices_refresh"), false) {
-                        self.perf_pinned_issues = perf.issues.clone();
-                        self.perf_applied_fixes.clear();
-                        if self.perf_pinned_issues.is_empty() {
-                            self.perf_notices_open = false;
-                        }
-                        self.arm_panel_focus();
-                        self.dirty = true;
+                        refreshed = true;
                     }
                 });
                 ui.add_space(4.0);
+            }
+            if refreshed {
+                if perf.issues.is_empty() {
+                    self.perf_notices = None;
+                } else {
+                    self.perf_notices = Some(super::PerfNoticesDrawer {
+                        pinned: perf.issues.clone(),
+                        applied: Vec::new(),
+                    });
+                }
+                self.arm_panel_focus();
+                self.dirty = true;
             }
             ui.add_space(4.0);
         });

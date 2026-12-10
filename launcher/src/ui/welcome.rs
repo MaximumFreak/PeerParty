@@ -20,6 +20,11 @@ use crate::t;
 /// Room right of a step for its scroll bar.
 const STEP_GUTTER: i8 = 14;
 
+struct JoinPrompt {
+    code: String,
+    focus: bool,
+}
+
 pub struct Welcome {
     pub(super) step: usize,
     name: String,
@@ -33,8 +38,7 @@ pub struct Welcome {
     /// the last step can show and copy its code before anything is saved.
     new_room: String,
     /// A friend's code being pasted or typed on the last step, instead of making one.
-    join: Option<String>,
-    join_focus: bool,
+    join: Option<JoinPrompt>,
     /// The player joined a friend's room on the last step (overrides any existing room).
     joined: bool,
     public: bool,
@@ -62,7 +66,6 @@ impl Welcome {
             friends: RoomCode::parse(p.room.trim()).is_some(),
             new_room: RoomCode::generate().to_string(),
             join: None,
-            join_focus: false,
             joined: false,
             public: p.public,
             voice: p.voice,
@@ -119,12 +122,7 @@ impl Welcome {
     }
 
     pub(super) fn dismiss_join(&mut self) -> bool {
-        if self.join.take().is_some() {
-            self.join_focus = false;
-            true
-        } else {
-            false
-        }
+        self.join.take().is_some()
     }
 
     /// The answers, as settings. The room code it cleared, if it did (it may be nowhere
@@ -556,28 +554,28 @@ impl App {
             let room = RoomCode::parse(&code).map(|c| t!("together.room_name", room = c.fingerprint())).unwrap_or_default();
             widgets::card_with(ui, Some(ACCENT), |ui| {
                 ui.set_width(ui.available_width());
-                if let Some(input) = &mut w.join {
+                if let Some(join) = &mut w.join {
                     ui.add(egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2)).wrap());
-                    let r = widgets::text_field(ui, input, "PP1-XXXX-XXXX-…", (ui.available_width() - 24.0).max(80.0), 64);
-                    if std::mem::take(&mut w.join_focus) {
+                    let r = widgets::text_field(ui, &mut join.code, "PP1-XXXX-XXXX-…", (ui.available_width() - 24.0).max(80.0), 64);
+                    if std::mem::take(&mut join.focus) {
                         r.request_focus();
                     }
-                    let valid = RoomCode::parse(input.trim()).is_some();
-                    if !input.trim().is_empty() && !valid {
+                    let valid = RoomCode::parse(join.code.trim()).is_some();
+                    if !join.code.trim().is_empty() && !valid {
                         widgets::note(ui, Icon::Warning, WARN, t!("together.join_invalid"));
                     }
                     let mut finish = None;
                     if r.lost_focus() {
                         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
                         if enter && valid {
-                            finish = Some(Some(input.trim().to_string()));
+                            finish = Some(Some(join.code.trim().to_string()));
                         } else if esc {
                             finish = Some(None);
                         }
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_enabled_ui(valid, |ui| widgets::button(ui, Some(Icon::Check), t!("together.join_go"), Kind::Primary)).inner.clicked() {
-                            finish = Some(Some(input.trim().to_string()));
+                            finish = Some(Some(join.code.trim().to_string()));
                         }
                         if widgets::button(ui, Some(Icon::Paste), t!("together.paste"), Kind::Secondary).clicked() {
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
@@ -608,8 +606,7 @@ impl App {
                             self.say(t!("together.copied"), true);
                         }
                         if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                            w.join = Some(String::new());
-                            w.join_focus = true;
+                            w.join = Some(JoinPrompt { code: String::new(), focus: true });
                         }
                         ui.add(egui::Label::new(RichText::new(t!("welcome.room_send")).size(12.5).color(TEXT3)).wrap());
                     });
