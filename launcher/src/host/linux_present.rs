@@ -75,6 +75,12 @@ pub(super) fn sync_wants(
         }
     }
     *wants = w.1.clone();
+    let host_caps = blitter.host_dmabuf_caps();
+    for want in wants.iter() {
+        if let Some(dmabuf) = &want.dmabuf {
+            dmabuf.set_host_caps(host_caps.clone());
+        }
+    }
     takes.resize(wants.len(), None);
     dmabuf_seqs.resize(wants.len(), 0);
     true

@@ -1,8 +1,13 @@
 //! Linux zero-copy Vulkan DMA-BUF import, sync-fd wait semaphores, and slot tracking.
 
+use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::ptr;
 
-use peerparty_protocol::dmabuf::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, MAX_PLANES};
+use peerparty_protocol::dmabuf::{
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFormatModifiers, DmabufHostCaps,
+    MAX_MODIFIERS_PER_FORMAT, MAX_PLANES, RAW_VK_FORMATS,
+};
 
 use super::*;
 
@@ -11,6 +16,240 @@ pub(super) const VK_IMAGE_TILING_LINEAR: u32 = 1;
 pub(super) const VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: u32 = 1_000_158_000;
 pub(super) const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: u32 = 0x1;
 pub(super) const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: u32 = 0x10;
+const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: u32 = 0x1;
+const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: u32 = 0x1000;
+const VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT: u32 = 0x4;
+
+#[allow(dead_code)]
+#[repr(C)]
+struct PhysicalDeviceProperties2 {
+    s_type: u32,
+    next: *mut c_void,
+    _props_raw: [u64; 128],
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct PhysicalDeviceIDProperties {
+    s_type: u32,
+    next: *mut c_void,
+    device_uuid: [u8; 16],
+    driver_uuid: [u8; 16],
+    _luid: [u8; 8],
+    _node_mask: u32,
+    _luid_valid: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct FormatProperties2 {
+    s_type: u32,
+    next: *mut c_void,
+    _props: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct DrmFormatModifierProperties {
+    drm_format_modifier: u64,
+    plane_count: u32,
+    tiling_features: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct DrmFormatModifierPropertiesList {
+    s_type: u32,
+    next: *mut c_void,
+    count: u32,
+    props: *mut DrmFormatModifierProperties,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct PhysicalDeviceImageFormatInfo2 {
+    s_type: u32,
+    next: *const c_void,
+    format: u32,
+    image_type: u32,
+    tiling: u32,
+    usage: u32,
+    flags: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct PhysicalDeviceExternalImageFormatInfo {
+    s_type: u32,
+    next: *const c_void,
+    handle_type: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct PhysicalDeviceImageDrmFormatModifierInfo {
+    s_type: u32,
+    next: *const c_void,
+    drm_format_modifier: u64,
+    sharing_mode: u32,
+    queue_family_count: u32,
+    queue_families: *const u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct ImageFormatProperties2 {
+    s_type: u32,
+    next: *mut c_void,
+    _props: [u64; 4],
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct ExternalImageFormatProperties {
+    s_type: u32,
+    next: *mut c_void,
+    external_memory_features: u32,
+    _export_from_imported: u32,
+    _compatible: u32,
+}
+
+/// Queries this compositor GPU's `(deviceUUID, driverUUID)` and importable `SAMPLED` DRM
+/// format modifiers once at `Blitter` creation so `vk_layer` can negotiate tiled/compressed
+/// same-GPU DMA-BUFs with automatic fallback to `DRM_FORMAT_MOD_LINEAR`.
+pub(super) fn query_host_dmabuf_caps(
+    vk: &Vk,
+    instance: usize,
+    phys: usize,
+    can_import: bool,
+    supports_modifiers: bool,
+) -> Option<DmabufHostCaps> {
+    if !can_import {
+        return None;
+    }
+    type GetProps2 = unsafe extern "system" fn(usize, *mut PhysicalDeviceProperties2);
+    type GetFmt2 = unsafe extern "system" fn(usize, u32, *mut FormatProperties2);
+    type GetImgFmt2 = unsafe extern "system" fn(usize, *const PhysicalDeviceImageFormatInfo2, *mut ImageFormatProperties2) -> i32;
+
+    let get_props2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2"), GetProps2)
+        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2KHR"), GetProps2))?;
+    let mut id_props = PhysicalDeviceIDProperties {
+        s_type: 1_000_071_004,
+        next: ptr::null_mut(),
+        device_uuid: [0u8; 16],
+        driver_uuid: [0u8; 16],
+        _luid: [0u8; 8],
+        _node_mask: 0,
+        _luid_valid: 0,
+    };
+    let mut props2 = PhysicalDeviceProperties2 {
+        s_type: 1_000_059_001,
+        next: (&mut id_props as *mut PhysicalDeviceIDProperties).cast::<c_void>(),
+        _props_raw: [0u64; 128],
+    };
+    unsafe { get_props2(phys, &mut props2) };
+    if id_props.device_uuid == [0u8; 16] {
+        return None;
+    }
+
+    let mut formats = Vec::new();
+    let get_fmt2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2"), GetFmt2)
+        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2KHR"), GetFmt2));
+    let get_img_fmt2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2"), GetImgFmt2)
+        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2KHR"), GetImgFmt2));
+
+    if supports_modifiers
+        && let (Some(get_fmt2), Some(get_img_fmt2)) = (get_fmt2, get_img_fmt2)
+    {
+        let need_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        for &vk_format in &RAW_VK_FORMATS {
+            let mut mod_list = DrmFormatModifierPropertiesList {
+                s_type: 1_000_158_000,
+                next: ptr::null_mut(),
+                count: 0,
+                props: ptr::null_mut(),
+            };
+            let mut fmt_props = FormatProperties2 {
+                s_type: 1_000_059_002,
+                next: (&mut mod_list as *mut DrmFormatModifierPropertiesList).cast::<c_void>(),
+                _props: [0u32; 3],
+            };
+            unsafe { get_fmt2(phys, vk_format, &mut fmt_props) };
+            let count = (mod_list.count as usize).min(256);
+            if count == 0 {
+                continue;
+            }
+            let mut entries = vec![DrmFormatModifierProperties::default(); count];
+            mod_list.count = count as u32;
+            mod_list.props = entries.as_mut_ptr();
+            unsafe { get_fmt2(phys, vk_format, &mut fmt_props) };
+
+            let mut modifiers = Vec::new();
+            for entry in entries.iter().take(mod_list.count as usize) {
+                if modifiers.len() >= MAX_MODIFIERS_PER_FORMAT {
+                    break;
+                }
+                let m = entry.drm_format_modifier;
+                if m == DRM_FORMAT_MOD_INVALID
+                    || !(1..=MAX_PLANES as u32).contains(&entry.plane_count)
+                    || (entry.tiling_features & need_features) != need_features
+                {
+                    continue;
+                }
+                let mod_info = PhysicalDeviceImageDrmFormatModifierInfo {
+                    s_type: 1_000_158_002,
+                    next: ptr::null(),
+                    drm_format_modifier: m,
+                    sharing_mode: 0,
+                    queue_family_count: 0,
+                    queue_families: ptr::null(),
+                };
+                let ext_info = PhysicalDeviceExternalImageFormatInfo {
+                    s_type: 1_000_071_000,
+                    next: (&mod_info as *const PhysicalDeviceImageDrmFormatModifierInfo).cast::<c_void>(),
+                    handle_type: VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                };
+                let img_info = PhysicalDeviceImageFormatInfo2 {
+                    s_type: 1_000_059_004,
+                    next: (&ext_info as *const PhysicalDeviceExternalImageFormatInfo).cast::<c_void>(),
+                    format: vk_format,
+                    image_type: 1,
+                    tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                    usage: 0x4, // SAMPLED
+                    flags: 0,
+                };
+                let mut ext_props = ExternalImageFormatProperties {
+                    s_type: 1_000_071_001,
+                    next: ptr::null_mut(),
+                    external_memory_features: 0,
+                    _export_from_imported: 0,
+                    _compatible: 0,
+                };
+                let mut img_props = ImageFormatProperties2 {
+                    s_type: 1_000_059_003,
+                    next: (&mut ext_props as *mut ExternalImageFormatProperties).cast::<c_void>(),
+                    _props: [0u64; 4],
+                };
+                if unsafe { get_img_fmt2(phys, &img_info, &mut img_props) } == 0
+                    && (ext_props.external_memory_features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0
+                    && !modifiers.contains(&m)
+                {
+                    modifiers.push(m);
+                }
+            }
+            if !modifiers.is_empty() {
+                formats.push(DmabufFormatModifiers { vk_format, modifiers });
+            }
+        }
+    }
+
+    Some(DmabufHostCaps {
+        device_uuid: id_props.device_uuid,
+        driver_uuid: id_props.driver_uuid,
+        supports_modifiers: supports_modifiers && !formats.is_empty(),
+        formats,
+    })
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -323,8 +562,8 @@ impl Blitter {
         }
 
         eprintln!(
-            "peerparty: vkblit: pane {pane_idx} imported zero-copy DMA-BUF surface ({}x{}, gen {}, mod {:#x})",
-            s.width, s.height, s.generation, s.drm_modifier
+            "peerparty: vkblit: pane {pane_idx} imported zero-copy DMA-BUF surface ({}x{}, gen {}, mod {:#x}, planes {})",
+            s.width, s.height, s.generation, s.drm_modifier, s.plane_count
         );
         Some(DmabufPane {
             receiver: dmabuf.clone(),
@@ -384,6 +623,7 @@ impl Blitter {
             dmabuf.set_imported(false);
             return false;
         }
+        dmabuf.set_host_caps(self.host_dmabuf_caps.clone());
         let Some(set) = dmabuf.surface() else {
             if self.dmabuf_panes[i].is_some() {
                 self.wait();
@@ -421,6 +661,15 @@ impl Blitter {
                 None => {
                     self.dmabuf_failed[i] = Some(rx_key);
                     dmabuf.set_imported(false);
+                    if set.surface.drm_modifier != DRM_FORMAT_MOD_LINEAR
+                        && set.surface.drm_modifier != DRM_FORMAT_MOD_INVALID
+                    {
+                        eprintln!(
+                            "peerparty: vkblit: pane {i} failed to import tiled DMA-BUF (gen {gen_id}, mod {:#x}, planes {}); requesting linear fallback",
+                            set.surface.drm_modifier, set.surface.plane_count
+                        );
+                        dmabuf.send_surface_reject(gen_id, true);
+                    }
                     return false;
                 }
             }

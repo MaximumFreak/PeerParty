@@ -127,6 +127,8 @@ pub struct Blitter {
     #[cfg(unix)]
     dmabuf_ext: DmabufExt,
     #[cfg(unix)]
+    host_dmabuf_caps: Option<peerparty_protocol::dmabuf::DmabufHostCaps>,
+    #[cfg(unix)]
     dmabuf_panes: Vec<Option<DmabufPane>>,
     #[cfg(unix)]
     dmabuf_failed: Vec<Option<(usize, u32)>>,
@@ -352,6 +354,14 @@ impl Blitter {
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
         let mem_types = (0..count as usize).map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap())).collect();
         let gfx = Gfx::new(dev, &d);
+        #[cfg(unix)]
+        let host_dmabuf_caps = query_host_dmabuf_caps(
+            &vk,
+            instance,
+            phys,
+            dmabuf_ext.external_memory_fd && dmabuf_ext.external_memory_dma_buf,
+            dmabuf_ext.image_drm_format_modifier,
+        );
         let mut b = Blitter {
             vk,
             instance,
@@ -369,6 +379,8 @@ impl Blitter {
             panes: Vec::new(),
             #[cfg(unix)]
             dmabuf_ext,
+            #[cfg(unix)]
+            host_dmabuf_caps,
             #[cfg(unix)]
             dmabuf_panes: Vec::new(),
             #[cfg(unix)]
@@ -410,6 +422,13 @@ impl Blitter {
     /// Whether the full-GPU shader compositor pipeline initialized cleanly.
     pub fn has_gpu_compositor(&self) -> bool {
         self.gfx.is_some()
+    }
+
+    /// Host GPU identity and importable DRM format modifiers for zero-copy DMA-BUF
+    /// negotiation (`DmabufMsg::HostCaps`).
+    #[cfg(unix)]
+    pub fn host_dmabuf_caps(&self) -> Option<peerparty_protocol::dmabuf::DmabufHostCaps> {
+        self.host_dmabuf_caps.clone()
     }
 
     /// Current frame-in-flight slot index (`0..FRAMES`), used by `x11.rs` to pair with

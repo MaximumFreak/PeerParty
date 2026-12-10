@@ -18,7 +18,10 @@ mod imp {
     use std::time::Duration;
 
     use peerparty_core::sync::Mutex;
-    use peerparty_protocol::dmabuf::{DmabufFrame, DmabufMsg, DmabufRelease, DmabufSurface, MAX_MSG_BYTES};
+    use peerparty_protocol::dmabuf::{
+        DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
+        MAX_MSG_BYTES,
+    };
     use peerparty_protocol::frame_ring::{FLAG_DMABUF_ACTIVE, SLOTS};
 
     use crate::host::ring::RingBlock;
@@ -210,6 +213,7 @@ mod imp {
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
         peer: Mutex<Option<Arc<UnixStream>>>,
+        host_caps: Mutex<Option<DmabufHostCaps>>,
         wake: Mutex<Option<WakeFn>>,
     }
 
@@ -252,6 +256,26 @@ mod imp {
         );
     }
 
+    fn send_host_caps_on(peer: &UnixStream, caps: &DmabufHostCaps) {
+        let payload = DmabufMsg::HostCaps(caps.clone()).encode();
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &payload,
+            &[],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
+    }
+
+    fn send_surface_reject_on(peer: &UnixStream, generation: u32, force_linear: bool) {
+        let payload = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }).encode();
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &payload,
+            &[],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
+    }
+
     impl DmabufReceiver {
         /// Binds a `0600` Unix domain socket in `dir` for `(pid, slot)` and spawns its
         /// background receiver thread.
@@ -280,6 +304,7 @@ mod imp {
                 latest_frame: Mutex::new(None),
                 ring: Mutex::new(None),
                 peer: Mutex::new(None),
+                host_caps: Mutex::new(None),
                 wake: Mutex::new(None),
             });
             let bg = inner.clone();
@@ -356,6 +381,30 @@ mod imp {
         pub fn send_release(&self, generation: u32, slot: u8) {
             let Some(peer) = self.inner.peer.lock().clone() else { return };
             send_release_on(&peer, generation, slot);
+        }
+
+        /// Stores the compositor GPU's importable DRM modifier capabilities so they are
+        /// sent immediately after `Hello` (and pushes them right away if a peer is already
+        /// connected).
+        pub fn set_host_caps(&self, caps: Option<DmabufHostCaps>) {
+            let mut guard = self.inner.host_caps.lock();
+            if *guard == caps {
+                return;
+            }
+            *guard = caps.clone();
+            drop(guard);
+            if let Some(c) = caps
+                && let Some(peer) = self.inner.peer.lock().clone()
+            {
+                send_host_caps_on(&peer, &c);
+            }
+        }
+
+        /// Best-effort non-blocking write of `DmabufMsg::SurfaceReject` to ask the layer
+        /// to recreate a rejected non-linear surface with `DRM_FORMAT_MOD_LINEAR`.
+        pub fn send_surface_reject(&self, generation: u32, force_linear: bool) {
+            let Some(peer) = self.inner.peer.lock().clone() else { return };
+            send_surface_reject_on(&peer, generation, force_linear);
         }
     }
 
@@ -445,6 +494,9 @@ mod imp {
                                     logged_hello = true;
                                     eprintln!("peerparty: dmabuf: slot {} connected (pid {}, slot {})", inner.slot, h.pid, h.slot);
                                 }
+                                if let Some(caps) = inner.host_caps.lock().clone() {
+                                    send_host_caps_on(&peer, &caps);
+                                }
                             }
                             DmabufMsg::Surface(s) => {
                                 if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
@@ -464,7 +516,7 @@ mod imp {
                                 inner.latest_seq.fetch_add(1, Ordering::AcqRel);
                                 inner.fire_wake();
                             }
-                            DmabufMsg::Release(_) => {}
+                            DmabufMsg::Release(_) | DmabufMsg::HostCaps(_) | DmabufMsg::SurfaceReject(_) => {}
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => continue,
@@ -657,6 +709,45 @@ mod imp {
                 Some(DmabufMsg::Release(DmabufRelease { generation: 1, slot: 1 }))
             );
             assert!(rx.take_frame().is_none());
+
+            drop(client);
+            drop(rx);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn listener_sends_host_caps_on_hello_and_forwards_surface_reject() {
+            let dir = std::env::temp_dir().join(format!("peerparty-dmabuf-caps-test-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let rx = DmabufReceiver::create(&dir, 779, 0).expect("receiver");
+            let caps = DmabufHostCaps {
+                device_uuid: [0x42; 16],
+                driver_uuid: [0x24; 16],
+                supports_modifiers: true,
+                formats: vec![peerparty_protocol::dmabuf::DmabufFormatModifiers {
+                    vk_format: 44,
+                    modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
+                }],
+            };
+            rx.set_host_caps(Some(caps.clone()));
+
+            let client = UnixStream::connect(rx.sock_path()).expect("connect");
+            let hello = DmabufMsg::Hello(DmabufHello { pid: 779, slot: 0 });
+            send_msg_with_fds(client.as_raw_fd(), &hello.encode(), &[]).expect("send hello");
+
+            let (caps_bytes, _) = recv_msg_with_fds(client.as_raw_fd(), 1)
+                .expect("recv host caps")
+                .expect("some host caps");
+            assert_eq!(DmabufMsg::decode(&caps_bytes), Some(DmabufMsg::HostCaps(caps)));
+
+            rx.send_surface_reject(5, true);
+            let (rej_bytes, _) = recv_msg_with_fds(client.as_raw_fd(), 1)
+                .expect("recv surface reject")
+                .expect("some reject");
+            assert_eq!(
+                DmabufMsg::decode(&rej_bytes),
+                Some(DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 5, force_linear: true }))
+            );
 
             drop(client);
             drop(rx);

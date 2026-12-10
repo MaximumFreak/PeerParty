@@ -9,13 +9,68 @@ use std::os::fd::RawFd;
 use std::ptr;
 
 use peerparty_protocol::dmabuf::{
-    DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufMsg, DmabufPlane, DmabufSurface, MAX_DIMENSION,
-    MAX_PLANES, vk_format_to_dxgi,
+    DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg,
+    DmabufPlane, DmabufSurface, MAX_DIMENSION, MAX_PLANES, vk_format_raw_unorm, vk_format_to_dxgi,
 };
 use peerparty_protocol::frame_ring::SLOTS;
 
 use crate::ipc::DmabufClient;
 use crate::vk;
+
+/// Producer-side physical device identity and exportable DRM format modifiers queried once
+/// at `vkCreateDevice`.
+#[derive(Clone)]
+pub(crate) struct LocalModifierSupport {
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    /// Per raw Vulkan format: `(drm_format_modifier, plane_count)` pairs supporting
+    /// `TRANSFER_DST | SAMPLED` and DMA-BUF export on this physical device.
+    pub formats: Vec<(u32, Vec<(u64, u32)>)>,
+}
+
+/// Intersects producer and host DRM format modifiers for `raw_vk_format`, returning
+/// mutually supported non-linear `(modifier, plane_count)` pairs only when both sides
+/// share the same physical device and driver UUIDs. Returns empty when linear fallback
+/// should be used.
+pub(crate) fn negotiate_modifiers(
+    local: Option<&LocalModifierSupport>,
+    host: Option<&DmabufHostCaps>,
+    raw_vk_format: u32,
+    force_linear: bool,
+) -> Vec<(u64, u32)> {
+    if force_linear {
+        return Vec::new();
+    }
+    let (Some(local), Some(host)) = (local, host) else {
+        return Vec::new();
+    };
+    if !host.supports_modifiers
+        || local.device_uuid == [0u8; 16]
+        || local.device_uuid != host.device_uuid
+        || local.driver_uuid != host.driver_uuid
+    {
+        return Vec::new();
+    }
+    let host_mods = host.modifiers_for(raw_vk_format);
+    if host_mods.is_empty() {
+        return Vec::new();
+    }
+    let Some((_, local_mods)) = local.formats.iter().find(|(f, _)| *f == raw_vk_format) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for &(m, planes) in local_mods {
+        if m != DRM_FORMAT_MOD_LINEAR
+            && m != DRM_FORMAT_MOD_INVALID
+            && (1..=MAX_PLANES as u32).contains(&planes)
+            && host_mods.contains(&m)
+            && !out.iter().any(|&(existing, _)| existing == m)
+        {
+            out.push((m, planes));
+        }
+    }
+    out
+}
 
 /// Resolved device-level Vulkan functions used by `SwapchainCapture`.
 #[derive(Clone, Copy)]
@@ -126,8 +181,10 @@ fn poll_sync_fd_signaled(fd: RawFd) -> bool {
 
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
-    /// compositor via `DmabufMsg::Surface`. Returns `None` on any unsupported format or
-    /// Vulkan/IPC error (fail-open).
+    /// compositor via `DmabufMsg::Surface`. Prefers mutually negotiated tiled/compressed
+    /// DRM format modifiers on the same GPU and automatically falls back to
+    /// `DRM_FORMAT_MOD_LINEAR` if unavailable or if allocation fails.
+    /// Returns `None` on any unsupported format or Vulkan/IPC error (fail-open).
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
@@ -138,9 +195,12 @@ impl SwapchainCapture {
         generation: u32,
         has_drm_modifier: bool,
         has_external_fence_fd: bool,
+        local_mods: Option<&LocalModifierSupport>,
+        force_linear: bool,
         client: &mut DmabufClient,
     ) -> Option<Self> {
         let dxgi_format = vk_format_to_dxgi(meta.vk_format)?;
+        let capture_vk_format = vk_format_raw_unorm(meta.vk_format)?;
         if generation == 0
             || !(1..=MAX_DIMENSION).contains(&meta.width)
             || !(1..=MAX_DIMENSION).contains(&meta.height)
@@ -180,61 +240,68 @@ impl SwapchainCapture {
         let use_fence_fd = has_external_fence_fd && funcs.get_fence_fd.is_some();
         let can_drm_mod =
             has_drm_modifier && funcs.get_image_drm_format_modifier_properties.is_some();
+        if can_drm_mod && !force_linear {
+            // One-time bounded wait so HostCaps sent in response to Hello arrives before
+            // the first swapchain allocates its DMA-BUF ring.
+            client.wait_for_host_caps(10);
+        }
+        let negotiated = if can_drm_mod {
+            negotiate_modifiers(local_mods, client.host_caps(), capture_vk_format, force_linear)
+        } else {
+            Vec::new()
+        };
 
-        let mut slots = Vec::with_capacity(SLOTS);
-        let mut export_fds = Vec::with_capacity(SLOTS);
-        let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
-        let mut surface_plane = DmabufPlane::default();
-
-        for &cmd in &cmds {
-            let Some((slot, fd, drm_mod, plane)) = (unsafe {
-                Self::create_slot(
+        // Try negotiated tiled/compressed modifiers first; fall back to linear seamlessly.
+        let built = if !negotiated.is_empty() {
+            unsafe {
+                Self::create_slot_set(
                     device,
                     funcs,
                     mem_props,
                     meta.width,
                     meta.height,
-                    meta.vk_format,
-                    cmd,
+                    capture_vk_format,
+                    &cmds,
                     can_drm_mod,
                     use_fence_fd,
+                    &negotiated,
                 )
-            }) else {
-                close_fds(&export_fds);
-                let mut partial = Self {
-                    generation,
-                    width: meta.width,
-                    height: meta.height,
-                    queue_family,
-                    has_external_fence_fd: use_fence_fd,
-                    cmd_pool,
-                    slots,
-                    seq: 0,
-                };
-                unsafe { partial.destroy(device, funcs) };
-                return None;
-            };
-            if slots.is_empty() {
-                surface_modifier = drm_mod;
-                surface_plane = plane;
             }
-            slots.push(slot);
-            export_fds.push(fd);
+        } else {
+            None
         }
+        .or_else(|| unsafe {
+            Self::create_slot_set(
+                device,
+                funcs,
+                mem_props,
+                meta.width,
+                meta.height,
+                capture_vk_format,
+                &cmds,
+                can_drm_mod,
+                use_fence_fd,
+                &[],
+            )
+        });
 
-        let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        planes[0] = surface_plane;
+        let Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) = built
+        else {
+            unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
+            return None;
+        };
+
         let surface = DmabufSurface {
             generation,
             width: meta.width,
             height: meta.height,
-            vk_format: meta.vk_format,
+            vk_format: capture_vk_format,
             dxgi_format,
             color_space: meta.color_space,
             drm_modifier: surface_modifier,
-            plane_count: 1,
+            plane_count: surface_plane_count as u8,
             slot_count: SLOTS as u8,
-            planes,
+            planes: surface_planes,
         };
 
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
@@ -260,6 +327,82 @@ impl SwapchainCapture {
     }
 
     #[allow(clippy::too_many_arguments)]
+    unsafe fn create_slot_set(
+        device: vk::VkDevice,
+        funcs: &CaptureFuncs,
+        mem_props: &vk::VkPhysicalDeviceMemoryProperties,
+        width: u32,
+        height: u32,
+        vk_format: vk::VkFormat,
+        cmds: &[vk::VkCommandBuffer; SLOTS],
+        can_drm_mod: bool,
+        use_fence_fd: bool,
+        negotiated: &[(u64, u32)],
+    ) -> Option<(Vec<CaptureSlot>, Vec<RawFd>, u64, usize, [DmabufPlane; MAX_PLANES])> {
+        let mut slots = Vec::with_capacity(SLOTS);
+        let mut export_fds = Vec::with_capacity(SLOTS);
+        let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
+        let mut surface_plane_count = 1usize;
+        let mut surface_planes = [DmabufPlane::default(); MAX_PLANES];
+
+        for &cmd in cmds {
+            let Some((slot, fd, drm_mod, plane_count, planes)) = (unsafe {
+                Self::create_slot(
+                    device,
+                    funcs,
+                    mem_props,
+                    width,
+                    height,
+                    vk_format,
+                    cmd,
+                    can_drm_mod,
+                    use_fence_fd,
+                    negotiated,
+                )
+            }) else {
+                close_fds(&export_fds);
+                for slot in slots {
+                    unsafe { Self::destroy_slot(device, funcs, slot) };
+                }
+                return None;
+            };
+            if slots.is_empty() {
+                surface_modifier = drm_mod;
+                surface_plane_count = plane_count;
+                surface_planes = planes;
+            } else if drm_mod != surface_modifier
+                || plane_count != surface_plane_count
+                || planes != surface_planes
+            {
+                unsafe {
+                    libc::close(fd);
+                    Self::destroy_slot(device, funcs, slot);
+                }
+                close_fds(&export_fds);
+                for s in slots {
+                    unsafe { Self::destroy_slot(device, funcs, s) };
+                }
+                return None;
+            }
+            slots.push(slot);
+            export_fds.push(fd);
+        }
+        Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes))
+    }
+
+    unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, slot: CaptureSlot) {
+        if let SlotSync::SyncFd(fd) = slot.sync {
+            unsafe { libc::close(fd) };
+        }
+        unsafe {
+            (funcs.destroy_fence)(device, slot.export_fence, ptr::null());
+            (funcs.destroy_semaphore)(device, slot.done_semaphore, ptr::null());
+            (funcs.free_memory)(device, slot.memory, ptr::null());
+            (funcs.destroy_image)(device, slot.image, ptr::null());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     unsafe fn create_slot(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -270,17 +413,24 @@ impl SwapchainCapture {
         cmd: vk::VkCommandBuffer,
         can_drm_mod: bool,
         use_fence_fd: bool,
-    ) -> Option<(CaptureSlot, RawFd, u64, DmabufPlane)> {
+        negotiated: &[(u64, u32)],
+    ) -> Option<(CaptureSlot, RawFd, u64, usize, [DmabufPlane; MAX_PLANES])> {
         let linear_mod = DRM_FORMAT_MOD_LINEAR;
+        let mod_candidates: Vec<u64> = negotiated.iter().map(|&(m, _)| m).collect();
         let mut image: vk::VkImage = 0;
         let mut used_drm_mod = false;
 
         if can_drm_mod {
+            let (mod_ptr, mod_count) = if !mod_candidates.is_empty() {
+                (mod_candidates.as_ptr(), mod_candidates.len() as u32)
+            } else {
+                (&linear_mod as *const u64, 1u32)
+            };
             let mod_list = vk::VkImageDrmFormatModifierListCreateInfoEXT {
                 s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
                 p_next: ptr::null(),
-                drm_format_modifier_count: 1,
-                p_drm_format_modifiers: &linear_mod,
+                drm_format_modifier_count: mod_count,
+                p_drm_format_modifiers: mod_ptr,
             };
             let ext_img = vk::VkExternalMemoryImageCreateInfo {
                 s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
@@ -300,6 +450,9 @@ impl SwapchainCapture {
                 && image != 0
             {
                 used_drm_mod = true;
+            } else if !mod_candidates.is_empty() {
+                // Negotiated tiled modifier attempt failed: let caller fall back cleanly to linear.
+                return None;
             }
         }
 
@@ -367,34 +520,61 @@ impl SwapchainCapture {
         }
 
         let mut drm_mod = DRM_FORMAT_MOD_LINEAR;
-        let aspect_mask = if used_drm_mod {
-            if let Some(get_mod) = funcs.get_image_drm_format_modifier_properties {
-                let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
-                    s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
-                    p_next: ptr::null_mut(),
-                    drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
-                };
-                if unsafe { get_mod(device, image, &mut props) } == vk::VK_SUCCESS {
-                    drm_mod = props.drm_format_modifier;
+        let mut plane_count = 1usize;
+        if used_drm_mod {
+            let Some(get_mod) = funcs.get_image_drm_format_modifier_properties else {
+                unsafe {
+                    (funcs.free_memory)(device, memory, ptr::null());
+                    (funcs.destroy_image)(device, image, ptr::null());
                 }
+                return None;
+            };
+            let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
+                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+                p_next: ptr::null_mut(),
+                drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
+            };
+            if unsafe { get_mod(device, image, &mut props) } != vk::VK_SUCCESS {
+                unsafe {
+                    (funcs.free_memory)(device, memory, ptr::null());
+                    (funcs.destroy_image)(device, image, ptr::null());
+                }
+                return None;
             }
-            vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT
-        } else {
-            vk::VK_IMAGE_ASPECT_COLOR_BIT
-        };
+            drm_mod = props.drm_format_modifier;
+            if !mod_candidates.is_empty() {
+                let Some(&(_, pc)) = negotiated.iter().find(|&&(m, _)| m == drm_mod) else {
+                    unsafe {
+                        (funcs.free_memory)(device, memory, ptr::null());
+                        (funcs.destroy_image)(device, image, ptr::null());
+                    }
+                    return None;
+                };
+                plane_count = (pc as usize).clamp(1, MAX_PLANES);
+            }
+        }
 
-        let subres = vk::VkImageSubresource { aspect_mask, mip_level: 0, array_layer: 0 };
-        let mut layout = vk::VkSubresourceLayout::default();
-        unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
-        let offset = u32::try_from(layout.offset).ok();
-        let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0);
-        let (Some(offset), Some(stride)) = (offset, stride) else {
-            unsafe {
-                (funcs.free_memory)(device, memory, ptr::null());
-                (funcs.destroy_image)(device, image, ptr::null());
-            }
-            return None;
-        };
+        let mut planes = [DmabufPlane::default(); MAX_PLANES];
+        for p in 0..plane_count {
+            let aspect_mask = if used_drm_mod {
+                vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
+            } else {
+                vk::VK_IMAGE_ASPECT_COLOR_BIT
+            };
+            let subres = vk::VkImageSubresource { aspect_mask, mip_level: 0, array_layer: 0 };
+            let mut layout = vk::VkSubresourceLayout::default();
+            unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
+            let offset = u32::try_from(layout.offset).ok();
+            let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0);
+            let (Some(offset), Some(stride)) = (offset, stride) else {
+                unsafe {
+                    (funcs.free_memory)(device, memory, ptr::null());
+                    (funcs.destroy_image)(device, image, ptr::null());
+                }
+                return None;
+            };
+            planes[p] = DmabufPlane { offset, stride };
+        }
 
         let fd_info = vk::VkMemoryGetFdInfoKHR {
             s_type: vk::VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
@@ -468,7 +648,7 @@ impl SwapchainCapture {
             sync: SlotSync::Ready,
             host_busy: false,
         };
-        Some((slot, dmabuf_fd, drm_mod, DmabufPlane { offset, stride }))
+        Some((slot, dmabuf_fd, drm_mod, plane_count, planes))
     }
 
     fn image_create_info(
@@ -525,10 +705,11 @@ impl SwapchainCapture {
 
     /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
     ///
-    /// Returns `Some(done_semaphore)` when our submission consumed
+    /// Returns `(Some(done_semaphore), false)` when our submission consumed
     /// `present_info.p_wait_semaphores`, telling the caller to pass `done_semaphore` as
-    /// `vkQueuePresentKHR`'s single wait semaphore. Returns `None` when the frame was
-    /// skipped (original `present_info` must be passed through untouched).
+    /// `vkQueuePresentKHR`'s single wait semaphore. Returns `(None, true)` when the host
+    /// rejected this generation's tiled modifier and requested a linear rebuild; returns
+    /// `(None, false)` when the frame was skipped (original `present_info` passed through).
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn on_present(
         &mut self,
@@ -538,33 +719,48 @@ impl SwapchainCapture {
         swapchain_image: vk::VkImage,
         present_info: &vk::VkPresentInfoKHR,
         client: &mut DmabufClient,
-    ) -> Option<vk::VkSemaphore> {
-        // Drain any Release messages from the host without blocking.
+    ) -> (Option<vk::VkSemaphore>, bool) {
+        // Drain any Release / HostCaps / SurfaceReject replies without blocking.
+        let mut rejected_linear = false;
+        let gen_id = self.generation;
         if client
-            .try_recv_releases(|rel| {
-                if rel.generation == self.generation
-                    && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
-                {
-                    slot.host_busy = false;
-                }
-            })
+            .try_recv_messages(
+                |rel| {
+                    if rel.generation == gen_id
+                        && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
+                    {
+                        slot.host_busy = false;
+                    }
+                },
+                |rej| {
+                    if rej.generation == gen_id && rej.force_linear {
+                        rejected_linear = true;
+                    }
+                },
+            )
             .is_err()
         {
-            return None;
+            return (None, false);
+        }
+        if rejected_linear {
+            return (None, true);
         }
 
         let num_slots = self.slots.len();
         let start = (self.seq as usize) % num_slots;
-        let slot_idx = (0..num_slots)
+        let Some(slot_idx) = (0..num_slots)
             .map(|off| (start + off) % num_slots)
-            .find(|&idx| self.is_slot_ready(device, funcs, idx))?;
+            .find(|&idx| self.is_slot_ready(device, funcs, idx))
+        else {
+            return (None, false);
+        };
         let slot = &mut self.slots[slot_idx];
 
         if unsafe { (funcs.reset_command_buffer)(slot.cmd, 0) } != vk::VK_SUCCESS {
-            return None;
+            return (None, false);
         }
         if unsafe { (funcs.reset_fences)(device, 1, &slot.export_fence) } != vk::VK_SUCCESS {
-            return None;
+            return (None, false);
         }
 
         let begin_info = vk::VkCommandBufferBeginInfo {
@@ -574,7 +770,7 @@ impl SwapchainCapture {
             p_inheritance_info: ptr::null(),
         };
         if unsafe { (funcs.begin_command_buffer)(slot.cmd, &begin_info) } != vk::VK_SUCCESS {
-            return None;
+            return (None, false);
         }
 
         let color_range = vk::VkImageSubresourceRange {
@@ -695,7 +891,7 @@ impl SwapchainCapture {
         }
 
         if unsafe { (funcs.end_command_buffer)(slot.cmd) } != vk::VK_SUCCESS {
-            return None;
+            return (None, false);
         }
 
         let wait_count = if present_info.p_wait_semaphores.is_null() {
@@ -733,7 +929,7 @@ impl SwapchainCapture {
         if unsafe { (funcs.queue_submit)(queue, 1, &submit_info, slot.export_fence) }
             != vk::VK_SUCCESS
         {
-            return None;
+            return (None, false);
         }
 
         let mut sync_fd: c_int = -1;
@@ -776,7 +972,7 @@ impl SwapchainCapture {
         };
 
         self.seq = self.seq.wrapping_add(1);
-        Some(slot.done_semaphore)
+        (Some(slot.done_semaphore), false)
     }
 
     /// Destroys all Vulkan capture resources for this swapchain.
@@ -787,19 +983,58 @@ impl SwapchainCapture {
             }
         }
         for slot in self.slots.drain(..) {
-            if let SlotSync::SyncFd(fd) = slot.sync {
-                unsafe { libc::close(fd) };
-            }
-            unsafe {
-                (funcs.destroy_fence)(device, slot.export_fence, ptr::null());
-                (funcs.destroy_semaphore)(device, slot.done_semaphore, ptr::null());
-                (funcs.free_memory)(device, slot.memory, ptr::null());
-                (funcs.destroy_image)(device, slot.image, ptr::null());
-            }
+            unsafe { Self::destroy_slot(device, funcs, slot) };
         }
         if self.cmd_pool != 0 {
             unsafe { (funcs.destroy_command_pool)(device, self.cmd_pool, ptr::null()) };
             self.cmd_pool = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::dmabuf::DmabufFormatModifiers;
+
+    #[test]
+    fn negotiate_modifiers_intersects_same_gpu_and_falls_back_on_mismatch() {
+        let local = LocalModifierSupport {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            formats: vec![(
+                44,
+                vec![
+                    (DRM_FORMAT_MOD_LINEAR, 1),
+                    (0x0200_0000_0000_0001, 1),
+                    (0x0200_0000_0000_0002, 2),
+                    (0x0200_0000_0000_0003, 1),
+                ],
+            )],
+        };
+        let host = DmabufHostCaps {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            supports_modifiers: true,
+            formats: vec![DmabufFormatModifiers {
+                vk_format: 44,
+                modifiers: vec![0x0200_0000_0000_0002, 0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
+            }],
+        };
+
+        assert_eq!(
+            negotiate_modifiers(Some(&local), Some(&host), 44, false),
+            vec![(0x0200_0000_0000_0001, 1), (0x0200_0000_0000_0002, 2)]
+        );
+        assert!(negotiate_modifiers(Some(&local), Some(&host), 44, true).is_empty());
+        assert!(negotiate_modifiers(Some(&local), Some(&host), 37, false).is_empty());
+
+        let mut other_gpu = host.clone();
+        other_gpu.device_uuid = [0x99; 16];
+        assert!(negotiate_modifiers(Some(&local), Some(&other_gpu), 44, false).is_empty());
+
+        let mut no_mod = host;
+        no_mod.supports_modifiers = false;
+        assert!(negotiate_modifiers(Some(&local), Some(&no_mod), 44, false).is_empty());
     }
 }
