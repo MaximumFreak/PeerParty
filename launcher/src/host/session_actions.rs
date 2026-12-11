@@ -151,10 +151,7 @@ impl SessionHost {
                         }
                     }
                 }
-                ShellAction::SwapSeats(_, _)
-                | ShellAction::FreeSeat(_)
-                | ShellAction::HandKbm(_)
-                | ShellAction::ToggleKbmOff
+                ShellAction::ToggleKbmOff
                 | ShellAction::AssignInputDevice { .. }
                 | ShellAction::UnassignInputDevice { .. }
                 | ShellAction::SetLiveProfile { .. }
@@ -272,20 +269,6 @@ impl SessionHost {
     fn apply_input_shell_action(&mut self, act: shell_ui::ShellAction) {
         use shell_ui::ShellAction;
         match act {
-            ShellAction::SwapSeats(a, b) => {
-                self.swap_seat(b, a);
-            }
-            ShellAction::FreeSeat(k) => {
-                self.free_seat(k, self.focus);
-            }
-            ShellAction::HandKbm(target) => {
-                if let Some(t) = target
-                    && t < self.instances.len()
-                {
-                    self.routing.kbm_off = false;
-                    self.set_focus(t);
-                }
-            }
             ShellAction::ToggleKbmOff => {
                 self.routing.kbm_off = !self.routing.kbm_off;
                 self.routing.direct_sig = 0;

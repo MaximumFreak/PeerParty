@@ -20,6 +20,38 @@ use crate::host::input;
 #[cfg(unix)]
 use crate::host::unix::input;
 
+#[derive(Clone, Copy)]
+struct TickUiState {
+    accept_input: bool,
+    wants_kb: bool,
+    popup_open: bool,
+    modal_open: bool,
+    modal_or_popup: bool,
+    pad_scrolling: bool,
+    stick_active: bool,
+}
+
+struct TickDispatch<'a> {
+    events: &'a mut Vec<egui::Event>,
+    actions: &'a mut Vec<ShellAction>,
+    close_reason: &'a mut Option<&'static str>,
+}
+
+struct RawInputEnv<'a> {
+    screen: egui::Vec2,
+    ppp: f32,
+    hwnd: usize,
+    studio_info: &'a StudioInfo,
+    view: &'a ShellSessionView,
+}
+
+#[derive(Default)]
+struct PointerStep {
+    pressed_now: bool,
+    released_now: bool,
+    moved_now: bool,
+}
+
 impl ShellUi {
     /// Runs one interactive frame of the Unified Zoom-Out Shell.
     ///
@@ -112,9 +144,6 @@ impl ShellUi {
 
         let mut actions = Vec::new();
         let mut events = Vec::new();
-        let mut pressed_now = false;
-        let mut released_now = false;
-        let mut moved_now = false;
         let mut close_reason: Option<&'static str> = None;
         let prev_mon = self.studio.active_monitor;
 
@@ -122,6 +151,15 @@ impl ShellUi {
         let popup_open = egui::Popup::is_any_open(&self.ctx);
         let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
         let modal_or_popup = popup_open || modal_open;
+        let ui_state = TickUiState {
+            accept_input,
+            wants_kb,
+            popup_open,
+            modal_open,
+            modal_or_popup,
+            pad_scrolling,
+            stick_active,
+        };
 
         if !accept_input {
             self.input.shift_down = false;
@@ -154,490 +192,28 @@ impl ShellUi {
             self.input.esc_prev = esc_now;
         }
 
-        // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
-        // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
-        // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
-        let dir_mask = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
-        let pressed_pad = if accept_input { pad.buttons & !self.input.pad_prev } else { 0 };
-        self.input.pad_prev = pad.buttons;
-        let held_dirs = if accept_input { pad.buttons & dir_mask } else { 0 };
-        let repeat_pad = if accept_input && self.is_opening() && self.tab != ShellTab::Layout {
-            self.input.pad_repeat.step(held_dirs, Instant::now())
-        } else {
-            self.input.pad_repeat.reset();
-            0
-        };
-        let mut nav_fire = pressed_pad | repeat_pad;
-        let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
-        let can_pad_scroll = pad_scrolling && !wants_kb && (!modal_or_popup || (!popup_open && self.input_stage_allows_scroll()));
-        self.input.pad_scroll_y = if can_pad_scroll {
-            let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
-            pad.ry.signum() * norm.powf(1.5) * 1400.0
-        } else {
-            0.0
-        };
-        if let Some(app) = self.app.as_mut() {
-            app.set_embedded_pad_scroll(self.input.pad_scroll_y);
-        }
-        if accept_input && self.is_opening() {
-            let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
-            if nav_fire != 0 || layout_pad_active || can_pad_scroll {
-                widgets::set_nav_mode(true);
-                if !self.input.last_nav_was_pad {
-                    self.pointer.pad_pointer_anchor = Some(self.pointer.cursor);
-                }
-                self.input.last_nav_was_pad = true;
-                self.pointer.visible = false;
-            }
-            let now_hold = Instant::now();
-            let close_target = if self.tab == ShellTab::Players && self.input.last_nav_was_pad {
-                self.confirm_close
-                    .as_ref()
-                    .and_then(|c| c.btn_id)
-                    .filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
-            } else {
-                None
+        let held_dirs = {
+            let mut out = TickDispatch {
+                events: &mut events,
+                actions: &mut actions,
+                close_reason: &mut close_reason,
             };
-            match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
-                crate::ui::shared::HoldStep::Idle => {
-                    if self.close_hold.is_animating(now_hold) {
-                        self.ctx.request_repaint_after(Duration::from_millis(16));
-                        self.cache.dirty = true;
-                    }
-                }
-                crate::ui::shared::HoldStep::Holding(haptic) => {
-                    if let Some(h) = haptic {
-                        self.emit_haptic(h, &mut actions);
-                    }
-                    self.ctx.request_repaint_after(Duration::from_millis(16));
-                    self.cache.dirty = true;
-                }
-                crate::ui::shared::HoldStep::Completed => {
-                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
-                    actions.push(ShellAction::CloseSession);
-                    self.confirm_close = None;
-                    self.cache.dirty = true;
-                }
-            }
-            if close_target.is_some() {
-                nav_fire &= !pad::SOUTH;
-            }
-            if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb && self.trigger_osk_now() {
-                // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
-                nav_fire &= !pad::SOUTH;
-            }
-            let tabs = ShellTab::tabs(true);
-            let allow_tab_switch = !modal_or_popup && !layout_adjusting;
-            if allow_tab_switch && pressed_pad & pad::LB != 0 {
-                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
-                self.studio.exit_pad_adjust();
-                self.switch_tab(next, true);
-                self.emit_haptic(pad::Haptic::Tick, &mut actions);
-            } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
-                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                let next = tabs[(idx + 1) % tabs.len()];
-                self.studio.exit_pad_adjust();
-                self.switch_tab(next, true);
-                self.emit_haptic(pad::Haptic::Tick, &mut actions);
-            } else if !modal_or_popup && self.tab == ShellTab::Layout {
-                if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
-                    let mut sa = Vec::new();
-                    self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
-                    actions.extend(sa.into_iter().map(ShellAction::Studio));
-                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                    self.cache.dirty = true;
-                } else if !layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
-                    let mc = studio_info.monitor_count;
-                    self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
-                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                    self.cache.dirty = true;
-                } else {
-                    let mut studio_pad = pad;
-                    // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
-                    studio_pad.buttons &= !(pad::LB | pad::RB);
-                    if studio_info.monitor_count > 1 {
-                        // BACK cycles the active monitor on multi-monitor setups (matching other ShellUi tabs).
-                        studio_pad.buttons &= !pad::BACK;
-                    }
-                    let mut sa = Vec::new();
-                    let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
-                    actions.extend(sa.into_iter().map(ShellAction::Studio));
-                    if pressed_pad & pad::START != 0 {
-                        self.studio.exit_pad_adjust();
-                        close_reason = Some("controller Start");
-                    } else if studio_close {
-                        self.studio.exit_pad_adjust();
-                        close_reason = Some("controller B");
-                    }
-                    if self.studio.dirty {
-                        self.cache.dirty = true;
-                    }
-                }
-            } else if !modal_or_popup && !wants_kb && self.tab == ShellTab::Library && pressed_pad & pad::BACK != 0 {
-                self.ensure_app().focus_library_search();
-                self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                self.cache.dirty = true;
-            } else if !modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
-                let mc = view.monitor_count;
-                self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
-                self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                self.cache.dirty = true;
-            } else if pressed_pad & pad::START != 0 {
-                close_reason = Some("controller Start");
-            } else if pressed_pad & pad::EAST != 0 {
-                if modal_open {
-                    if let Some(app) = self.app.as_mut() {
-                        app.dismiss_embedded_modal();
-                    }
-                } else if popup_open {
-                    events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                    events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-                } else if wants_kb {
-                    if let Some(id) = self.ctx.memory(|m| m.focused()) {
-                        self.ctx.memory_mut(|m| m.surrender_focus(id));
-                    }
-                } else if self.inputs_tab.input_drag.take().is_some() {
-                    self.cache.dirty = true;
-                } else if self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some() {
-                    self.inputs_tab.pad_target_pane = None;
-                    self.inputs_tab.selected_device = None;
-                    self.arm_panel_focus();
-                    self.cache.dirty = true;
-                } else if self.confirm_close.take().is_some() {
-                    self.cache.dirty = true;
-                } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
-                    self.close_perf_notices();
-                    self.arm_panel_focus();
-                    self.cache.dirty = true;
-                } else if self.players_tab.block_armed.take().is_some() || self.players_tab.expanded_peer.take().is_some() {
-                    self.cache.dirty = true;
-                } else {
-                    close_reason = Some("controller B");
-                }
-            } else if self.tab == ShellTab::Inputs && self.inputs_tab.pad_target_pane.is_some() && self.inputs_tab.selected_device.is_some() {
-                // Controller pane-targeting mode: D-pad moves the glowing target halo between
-                // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
-                let total_players = view.total_players.max(view.player_count).max(1);
-                let mut cur_pane = self.inputs_tab.pad_target_pane.unwrap_or(0).min(total_players - 1);
-                if !self.inputs_tab.pane_rects.is_empty() && !self.inputs_tab.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
-                    cur_pane = self.inputs_tab.pane_rects[0].0;
-                    self.inputs_tab.pad_target_pane = Some(cur_pane);
-                }
-                if nav_fire & dir_mask != 0 {
-                    let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.inputs_tab.pane_rects, total_players);
-                    if next != cur_pane {
-                        self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                    }
-                    self.inputs_tab.pad_target_pane = Some(next);
-                    self.cache.dirty = true;
-                } else if pressed_pad & pad::SOUTH != 0 {
-                    self.commit_target_pane_assign(cur_pane, view, &mut actions);
-                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
-                } else if pressed_pad & pad::WEST != 0 {
-                    self.commit_target_pane_unassign(view, &mut actions);
-                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                }
-            } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
-                // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
-                if let Some(dev) = self.inputs_tab.focused_device.clone().or_else(|| self.inputs_tab.selected_device.clone())
-                    && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
-                {
-                    let (_, label) = dev.name_entry();
-                    actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
-                    self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
-                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
-                    self.cache.dirty = true;
-                }
-            } else if self.tab != ShellTab::Layout && nav_fire != 0 {
-                // When nothing is focused yet, arm panel-first focus so the focus ring lands
-                // directly on the active side panel's first interactive control instead of the
-                // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
-                // South (Enter) directly to egui.
-                if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
-                    self.input.nav_prev_focus = None;
-                    self.input.nav_haptic_armed = true;
-                    self.arm_panel_focus();
-                    self.cache.dirty = true;
-                } else {
-                    if nav_fire & dir_mask != 0 && !wants_kb {
-                        self.input.nav_prev_focus = self.ctx.memory(|m| m.focused());
-                        self.input.nav_haptic_armed = true;
-                    }
-                    for (bit, dir, key) in [
-                        (pad::UP, crate::ui::nav::NavDir::Up, Key::ArrowUp),
-                        (pad::DOWN, crate::ui::nav::NavDir::Down, Key::ArrowDown),
-                        (pad::LEFT, crate::ui::nav::NavDir::Left, Key::ArrowLeft),
-                        (pad::RIGHT, crate::ui::nav::NavDir::Right, Key::ArrowRight),
-                    ] {
-                        if nav_fire & bit != 0 {
-                            match crate::ui::nav::step(&self.ctx, dir) {
-                                crate::ui::nav::StepOutcome::Moved(_) => self.cache.dirty = true,
-                                crate::ui::nav::StepOutcome::Blocked => {}
-                                crate::ui::nav::StepOutcome::PassThrough | crate::ui::nav::StepOutcome::Unhandled => {
-                                    events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                                    events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-                                    self.cache.dirty = true;
-                                }
-                            }
-                        }
-                    }
-                    if nav_fire & pad::SOUTH != 0 {
-                        events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                        events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-                        self.cache.dirty = true;
-                    }
-                }
-            }
-        }
-
-        for ev in raw_inputs {
-            match ev {
-                input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
-                    self.input.shift_down = down;
-                    self.input.shift_from_os = false;
-                }
-                input::Input::Key { vk: 0x11 | 0xA2 | 0xA3, down } => {
-                    self.input.ctrl_down = down;
-                    self.input.ctrl_from_os = false;
-                }
-                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
-                    if self.input.alt_down != down {
-                        self.input.alt_down = down;
-                        self.cache.dirty = true;
-                    }
-                }
-                input::Input::Key { vk, down } => {
-                    if !down && vk == 0x09 {
-                        self.input.tab_armed = true;
-                    }
-                    let mods = self.current_modifiers();
-                    if down {
-                        self.input.last_nav_was_pad = false;
-                        if vk == 0x1B {
-                            self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, false, &mut events, &mut close_reason);
-                            continue;
-                        }
-                        if !modal_or_popup && self.handle_inputs_targeting_key(vk, view, &mut actions) {
-                            continue;
-                        }
-                        if vk == 0x09 && mods.ctrl && !mods.alt {
-                            if !modal_or_popup {
-                                let tabs = ShellTab::tabs(true);
-                                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                                let next = if mods.shift {
-                                    tabs[(idx + tabs.len() - 1) % tabs.len()]
-                                } else {
-                                    tabs[(idx + 1) % tabs.len()]
-                                };
-                                widgets::set_nav_mode(true);
-                                self.switch_tab(next, true);
-                            }
-                            continue;
-                        }
-                        if vk == 0x09 && mods.shift {
-                            if self.input.tab_armed {
-                                close_reason = Some("Shift+Tab");
-                            }
-                            continue;
-                        }
-                        if !wants_kb && self.tab == ShellTab::Layout {
-                            if vk == 0x52 {
-                                let mut sa = Vec::new();
-                                self.studio.rotate_selected(studio_info.monitor_count, &mut sa);
-                                actions.extend(sa.into_iter().map(ShellAction::Studio));
-                                self.cache.dirty = true;
-                                continue;
-                            }
-                            if vk == 0x4D {
-                                let mut sa = Vec::new();
-                                self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
-                                actions.extend(sa.into_iter().map(ShellAction::Studio));
-                                self.cache.dirty = true;
-                                continue;
-                            }
-                        }
-                        if !modal_or_popup && self.tab == ShellTab::Library {
-                            if !wants_kb && !mods.ctrl && !mods.alt && !mods.shift && vk == 0xBF {
-                                self.ensure_app().focus_library_search();
-                                self.cache.dirty = true;
-                                continue;
-                            }
-                            if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
-                                self.ensure_app().rescan_embedded();
-                                self.cache.dirty = true;
-                                continue;
-                            }
-                        }
-                        if mods.ctrl && !mods.alt {
-                            match vk {
-                                0x43 => events.push(egui::Event::Copy),
-                                0x58 => events.push(egui::Event::Cut),
-                                0x46 if !mods.shift && !modal_or_popup => {
-                                    if self.tab != ShellTab::Library {
-                                        self.switch_tab(ShellTab::Library, false);
-                                    }
-                                    self.ensure_app().focus_library_search();
-                                    self.cache.dirty = true;
-                                    continue;
-                                }
-                                0x52 if !mods.shift && !modal_or_popup && self.tab == ShellTab::Library => {
-                                    self.ensure_app().rescan_embedded();
-                                    self.cache.dirty = true;
-                                    continue;
-                                }
-                                0x31..=0x36 if !mods.shift && !modal_or_popup => {
-                                    let tabs = ShellTab::tabs(true);
-                                    if let Some(&target) = tabs.get((vk - 0x31) as usize) {
-                                        widgets::set_nav_mode(true);
-                                        self.switch_tab(target, true);
-                                    }
-                                    continue;
-                                }
-                                0x56 => {
-                                    #[cfg(windows)]
-                                    if let Some(txt) = crate::ui::shell_win::read_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND) {
-                                        events.push(egui::Event::Paste(txt));
-                                    }
-                                    #[cfg(not(windows))]
-                                    let _ = hwnd;
-                                }
-                                _ => {}
-                            }
-                        }
-                        if let Some(text) = vk_to_text(vk, mods.shift, mods.ctrl, mods.alt) {
-                            events.push(egui::Event::Text(text));
-                        }
-                    }
-                    if let Some(key) = vk_to_key(vk) {
-                        if down && matches!(key, Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
-                            widgets::set_nav_mode(true);
-                        }
-                        events.push(egui::Event::Key { key, physical_key: Some(key), pressed: down, repeat: false, modifiers: mods });
-                    }
-                    self.cache.dirty = true;
-                }
-                input::Input::Move { dx, dy } => {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let next = pos2(
-                        (self.pointer.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)),
-                        (self.pointer.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)),
-                    );
-                    if self.input.last_nav_was_pad {
-                        let anchor = *self.pointer.pad_pointer_anchor.get_or_insert(self.pointer.cursor);
-                        self.pointer.cursor = next;
-                        if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST {
-                            continue;
-                        }
-                        self.pointer.pad_pointer_anchor = Some(next);
-                    } else {
-                        self.pointer.cursor = next;
-                    }
-                    widgets::set_nav_mode(false);
-                    self.input.last_nav_was_pad = false;
-                    self.pointer.visible = true;
-                    moved_now = true;
-                    if !self.pointer.mouse_logged {
-                        self.pointer.mouse_logged = true;
-                        crate::launch::shell_note(&format!(
-                            "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                            self.pointer.cursor.x, self.pointer.cursor.y, screen.x, screen.y
-                        ));
-                    }
-                    events.push(egui::Event::PointerMoved(self.pointer.cursor));
-                    self.cache.dirty = true;
-                }
-                input::Input::Pos { x, y } => {
-                    let lx = (x - self.pointer.mon_origin.0) as f32 / ppp;
-                    let ly = (y - self.pointer.mon_origin.1) as f32 / ppp;
-                    let next = pos2(lx.clamp(0.0, (screen.x - 1.0).max(0.0)), ly.clamp(0.0, (screen.y - 1.0).max(0.0)));
-                    if self.input.last_nav_was_pad {
-                        match self.pointer.pad_pointer_anchor {
-                            None => {
-                                self.pointer.pad_pointer_anchor = Some(next);
-                                self.pointer.cursor = next;
-                                continue;
-                            }
-                            Some(anchor) if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST => {
-                                continue;
-                            }
-                            Some(_) => {
-                                self.pointer.pad_pointer_anchor = Some(next);
-                            }
-                        }
-                    }
-                    widgets::set_nav_mode(false);
-                    self.input.last_nav_was_pad = false;
-                    self.pointer.cursor = next;
-                    self.pointer.visible = true;
-                    moved_now = true;
-                    if !self.pointer.mouse_logged {
-                        self.pointer.mouse_logged = true;
-                        crate::launch::shell_note(&format!(
-                            "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                            self.pointer.cursor.x, self.pointer.cursor.y, screen.x, screen.y
-                        ));
-                    }
-                    events.push(egui::Event::PointerMoved(self.pointer.cursor));
-                    self.cache.dirty = true;
-                }
-                input::Input::Button { left: true, down } => {
-                    widgets::set_nav_mode(false);
-                    self.input.last_nav_was_pad = false;
-                    self.pointer.visible = true;
-                    if down && !self.pointer.down {
-                        pressed_now = true;
-                        if !self.pointer.mouse_logged {
-                            self.pointer.mouse_logged = true;
-                            crate::launch::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.pointer.cursor.x, self.pointer.cursor.y));
-                        }
-                    } else if !down && self.pointer.down {
-                        released_now = true;
-                    }
-                    self.pointer.down = down;
-                    events.push(egui::Event::PointerButton {
-                        pos: self.pointer.cursor,
-                        button: egui::PointerButton::Primary,
-                        pressed: down,
-                        modifiers: self.current_modifiers(),
-                    });
-                    self.cache.dirty = true;
-                }
-                input::Input::Button { left: false, down } => {
-                    self.input.last_nav_was_pad = false;
-                    self.pointer.visible = true;
-                    events.push(egui::Event::PointerButton {
-                        pos: self.pointer.cursor,
-                        button: egui::PointerButton::Secondary,
-                        pressed: down,
-                        modifiers: self.current_modifiers(),
-                    });
-                    self.cache.dirty = true;
-                }
-                input::Input::Wheel(delta) => {
-                    self.input.last_nav_was_pad = false;
-                    self.pointer.visible = true;
-                    // Match `shell_win.rs` (120 logical points per detent) and keep modifiers
-                    // clear: every ShellUi scroll area is vertical, so a lingering Shift from
-                    // `Shift+Tab` must never redirect vertical wheel scrolling sideways.
-                    events.push(egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(0.0, delta * 120.0),
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Wheel,
-                        modifiers: Modifiers::NONE,
-                    });
-                    self.cache.dirty = true;
-                }
-            }
-        }
-        if (moved_now || pressed_now) && self.studio.is_pad_adjusting() {
+            self.handle_pad_input(pad, studio_info, view, ui_state, &mut out)
+        };
+        let ptr = {
+            let env = RawInputEnv { screen, ppp, hwnd, studio_info, view };
+            let mut out = TickDispatch {
+                events: &mut events,
+                actions: &mut actions,
+                close_reason: &mut close_reason,
+            };
+            self.handle_raw_inputs(raw_inputs, &env, ui_state, &mut esc_handled, &mut out)
+        };
+        if (ptr.moved_now || ptr.pressed_now) && self.studio.is_pad_adjusting() {
             self.studio.exit_pad_adjust();
         }
         // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
-        if accept_input && !moved_now && self.pointer.visible {
+        if accept_input && !ptr.moved_now && self.pointer.visible {
             events.insert(0, egui::Event::PointerMoved(self.pointer.cursor));
         }
         self.studio.set_using_pad(self.input.last_nav_was_pad);
@@ -649,29 +225,7 @@ impl ShellUi {
             app.set_embedded_pad_mode(self.input.last_nav_was_pad);
         }
 
-        // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
-        // live game copies are rendering (cancelled immediately if the user switches tabs).
-        if self.tab != ShellTab::Players {
-            self.phase.cancel_auto_zoom();
-        } else if let ShellPhase::AutoZoom { launch_started, ready_since, .. } = &mut self.phase {
-            let target = view.total_players.max(view.player_count).max(1);
-            let gone = perf.copies.iter().filter(|c| c.gone).count();
-            let effective_target = target.saturating_sub(gone).max(1);
-            let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
-            let elapsed = launch_started.elapsed();
-            let all_live = live >= effective_target;
-            let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
-            let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
-            let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
-            if all_live || fallback_ready {
-                let since = *ready_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
-                    close_reason.get_or_insert("launch ready auto-zoom");
-                }
-            } else {
-                *ready_since = None;
-            }
-        }
+        self.update_auto_zoom(view, perf, &mut close_reason);
 
         if let Some(why) = close_reason && self.is_opening() && !view.closing {
             crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
@@ -709,8 +263,8 @@ impl ShellUi {
                 pad.connected,
                 cursor,
                 pointer_down,
-                pressed_now,
-                released_now,
+                ptr.pressed_now,
+                ptr.released_now,
                 alt_down,
                 &mut studio_actions,
                 &mut actions,
@@ -732,44 +286,8 @@ impl ShellUi {
             self.close_hold.reset();
         }
 
-        // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
-        for cmd in &out.platform_output.commands {
-            match cmd {
-                OutputCommand::CopyText(s) if !s.is_empty() => {
-                    #[cfg(windows)]
-                    crate::ui::shell_win::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
-                    actions.push(ShellAction::CopyRoomCode(s.clone()));
-                }
-                OutputCommand::OpenUrl(u) => {
-                    #[cfg(windows)]
-                    crate::ui::shell_win::open_url(&u.url);
-                    #[cfg(not(windows))]
-                    crate::platform::open_url(&u.url);
-                }
-                _ => {}
-            }
-        }
-
-        for sa in studio_actions {
-            if matches!(sa, StudioAction::Close) {
-                ask_close_shell = true;
-            } else {
-                actions.push(ShellAction::Studio(sa));
-            }
-        }
-        if self.tab != prev_tab && prev_tab == ShellTab::Library {
-            self.forget_cached_images();
-        }
-        if self.tab == ShellTab::Layout && prev_tab != ShellTab::Layout {
-            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
-        }
-        if self.studio.active_monitor != prev_mon {
-            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
-            let mon = self.studio.active_monitor;
-            self.inputs_tab.pad_target_pane = None;
-            actions.push(ShellAction::SwitchStageMonitor(mon));
-            self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
-        }
+        Self::handle_platform_commands(&out.platform_output.commands, hwnd, &mut actions);
+        ask_close_shell |= self.handle_post_frame_transitions(studio_actions, prev_tab, prev_mon, studio_info, &mut actions);
         if ask_close_shell && self.is_opening() && !view.closing {
             crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
             actions.extend(self.begin_close(studio_info));
@@ -795,12 +313,615 @@ impl ShellUi {
         self.cache.last_perf = Some(perf.clone());
         self.cache.last_accept_input = accept_input;
 
+        let gpu_out = self.finalize_frame_output(out, gpu_mode, (w, h), ppp, show_cursor);
+        (actions, gpu_out, stage_px)
+    }
+
+    fn handle_pad_input(
+        &mut self,
+        pad: StudioPad,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        ui_state: TickUiState,
+        out: &mut TickDispatch<'_>,
+    ) -> u32 {
+        // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
+        // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
+        // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
+        let dir_mask = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+        let pressed_pad = if ui_state.accept_input { pad.buttons & !self.input.pad_prev } else { 0 };
+        self.input.pad_prev = pad.buttons;
+        let held_dirs = if ui_state.accept_input { pad.buttons & dir_mask } else { 0 };
+        let repeat_pad = if ui_state.accept_input && self.is_opening() && self.tab != ShellTab::Layout {
+            self.input.pad_repeat.step(held_dirs, Instant::now())
+        } else {
+            self.input.pad_repeat.reset();
+            0
+        };
+        let mut nav_fire = pressed_pad | repeat_pad;
+        let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
+        let can_pad_scroll =
+            ui_state.pad_scrolling && !ui_state.wants_kb && (!ui_state.modal_or_popup || (!ui_state.popup_open && self.input_stage_allows_scroll()));
+        self.input.pad_scroll_y = if can_pad_scroll {
+            let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
+            pad.ry.signum() * norm.powf(1.5) * 1400.0
+        } else {
+            0.0
+        };
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_scroll(self.input.pad_scroll_y);
+        }
+        if !(ui_state.accept_input && self.is_opening()) {
+            return held_dirs;
+        }
+        let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || ui_state.stick_active);
+        if nav_fire != 0 || layout_pad_active || can_pad_scroll {
+            widgets::set_nav_mode(true);
+            if !self.input.last_nav_was_pad {
+                self.pointer.pad_pointer_anchor = Some(self.pointer.cursor);
+            }
+            self.input.last_nav_was_pad = true;
+            self.pointer.visible = false;
+        }
+        let now_hold = Instant::now();
+        let close_target = if self.tab == ShellTab::Players && self.input.last_nav_was_pad {
+            self.confirm_close
+                .as_ref()
+                .and_then(|c| c.btn_id)
+                .filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
+        } else {
+            None
+        };
+        match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
+            crate::ui::shared::HoldStep::Idle => {
+                if self.close_hold.is_animating(now_hold) {
+                    self.ctx.request_repaint_after(Duration::from_millis(16));
+                    self.cache.dirty = true;
+                }
+            }
+            crate::ui::shared::HoldStep::Holding(haptic) => {
+                if let Some(h) = haptic {
+                    self.emit_haptic(h, out.actions);
+                }
+                self.ctx.request_repaint_after(Duration::from_millis(16));
+                self.cache.dirty = true;
+            }
+            crate::ui::shared::HoldStep::Completed => {
+                self.emit_haptic(pad::Haptic::Launch, out.actions);
+                out.actions.push(ShellAction::CloseSession);
+                self.confirm_close = None;
+                self.cache.dirty = true;
+            }
+        }
+        if close_target.is_some() {
+            nav_fire &= !pad::SOUTH;
+        }
+        if pressed_pad & pad::SOUTH != 0 && !ui_state.modal_or_popup && ui_state.wants_kb && self.trigger_osk_now() {
+            // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+            nav_fire &= !pad::SOUTH;
+        }
+        let tabs = ShellTab::tabs(true);
+        let allow_tab_switch = !ui_state.modal_or_popup && !layout_adjusting;
+        if allow_tab_switch && pressed_pad & pad::LB != 0 {
+            let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+            let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
+            self.studio.exit_pad_adjust();
+            self.switch_tab(next, true);
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+        } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
+            let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+            let next = tabs[(idx + 1) % tabs.len()];
+            self.studio.exit_pad_adjust();
+            self.switch_tab(next, true);
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+        } else if !ui_state.modal_or_popup && self.tab == ShellTab::Layout {
+            if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
+                let mut sa = Vec::new();
+                self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
+                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+                self.emit_haptic(pad::Haptic::Tick, out.actions);
+                self.cache.dirty = true;
+            } else if !layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+                let mc = studio_info.monitor_count;
+                self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+                self.emit_haptic(pad::Haptic::Tick, out.actions);
+                self.cache.dirty = true;
+            } else {
+                let mut studio_pad = pad;
+                // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
+                studio_pad.buttons &= !(pad::LB | pad::RB);
+                if studio_info.monitor_count > 1 {
+                    // BACK cycles the active monitor on multi-monitor setups (matching other ShellUi tabs).
+                    studio_pad.buttons &= !pad::BACK;
+                }
+                let mut sa = Vec::new();
+                let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
+                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+                if pressed_pad & pad::START != 0 {
+                    self.studio.exit_pad_adjust();
+                    *out.close_reason = Some("controller Start");
+                } else if studio_close {
+                    self.studio.exit_pad_adjust();
+                    *out.close_reason = Some("controller B");
+                }
+                if self.studio.dirty {
+                    self.cache.dirty = true;
+                }
+            }
+        } else if !ui_state.modal_or_popup && !ui_state.wants_kb && self.tab == ShellTab::Library && pressed_pad & pad::BACK != 0 {
+            self.ensure_app().focus_library_search();
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+            self.cache.dirty = true;
+        } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+            let mc = view.monitor_count;
+            self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+            self.emit_haptic(pad::Haptic::Tick, out.actions);
+            self.cache.dirty = true;
+        } else if pressed_pad & pad::START != 0 {
+            *out.close_reason = Some("controller Start");
+        } else if pressed_pad & pad::EAST != 0 {
+            if ui_state.modal_open {
+                if let Some(app) = self.app.as_mut() {
+                    app.dismiss_embedded_modal();
+                }
+            } else if ui_state.popup_open {
+                out.events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                out.events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            } else if ui_state.wants_kb {
+                if let Some(id) = self.ctx.memory(|m| m.focused()) {
+                    self.ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+            } else if self.inputs_tab.input_drag.take().is_some() {
+                self.cache.dirty = true;
+            } else if self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some() {
+                self.inputs_tab.pad_target_pane = None;
+                self.inputs_tab.selected_device = None;
+                self.arm_panel_focus();
+                self.cache.dirty = true;
+            } else if self.confirm_close.take().is_some() {
+                self.cache.dirty = true;
+            } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
+                self.close_perf_notices();
+                self.arm_panel_focus();
+                self.cache.dirty = true;
+            } else if self.players_tab.block_armed.take().is_some() || self.players_tab.expanded_peer.take().is_some() {
+                self.cache.dirty = true;
+            } else {
+                *out.close_reason = Some("controller B");
+            }
+        } else if self.tab == ShellTab::Inputs && self.inputs_tab.pad_target_pane.is_some() && self.inputs_tab.selected_device.is_some() {
+            // Controller pane-targeting mode: D-pad moves the glowing target halo between
+            // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
+            let total_players = view.total_players.max(view.player_count).max(1);
+            let mut cur_pane = self.inputs_tab.pad_target_pane.unwrap_or(0).min(total_players - 1);
+            if !self.inputs_tab.pane_rects.is_empty() && !self.inputs_tab.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+                cur_pane = self.inputs_tab.pane_rects[0].0;
+                self.inputs_tab.pad_target_pane = Some(cur_pane);
+            }
+            if nav_fire & dir_mask != 0 {
+                let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.inputs_tab.pane_rects, total_players);
+                if next != cur_pane {
+                    self.emit_haptic(pad::Haptic::Tick, out.actions);
+                }
+                self.inputs_tab.pad_target_pane = Some(next);
+                self.cache.dirty = true;
+            } else if pressed_pad & pad::SOUTH != 0 {
+                self.commit_target_pane_assign(cur_pane, view, out.actions);
+                self.emit_haptic(pad::Haptic::Launch, out.actions);
+            } else if pressed_pad & pad::WEST != 0 {
+                self.commit_target_pane_unassign(view, out.actions);
+                self.emit_haptic(pad::Haptic::Tick, out.actions);
+            }
+        } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
+            // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
+            if let Some(dev) = self.inputs_tab.focused_device.clone().or_else(|| self.inputs_tab.selected_device.clone())
+                && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+            {
+                let (_, label) = dev.name_entry();
+                out.actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
+                self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                self.emit_haptic(pad::Haptic::Tick, out.actions);
+                self.cache.dirty = true;
+            }
+        } else if self.tab != ShellTab::Layout && nav_fire != 0 {
+            // When nothing is focused yet, arm panel-first focus so the focus ring lands
+            // directly on the active side panel's first interactive control instead of the
+            // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
+            // South (Enter) directly to egui.
+            if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                self.input.nav_prev_focus = None;
+                self.input.nav_haptic_armed = true;
+                self.arm_panel_focus();
+                self.cache.dirty = true;
+            } else {
+                if nav_fire & dir_mask != 0 && !ui_state.wants_kb {
+                    self.input.nav_prev_focus = self.ctx.memory(|m| m.focused());
+                    self.input.nav_haptic_armed = true;
+                }
+                for (bit, dir, key) in [
+                    (pad::UP, crate::ui::nav::NavDir::Up, Key::ArrowUp),
+                    (pad::DOWN, crate::ui::nav::NavDir::Down, Key::ArrowDown),
+                    (pad::LEFT, crate::ui::nav::NavDir::Left, Key::ArrowLeft),
+                    (pad::RIGHT, crate::ui::nav::NavDir::Right, Key::ArrowRight),
+                ] {
+                    if nav_fire & bit != 0 {
+                        match crate::ui::nav::step(&self.ctx, dir) {
+                            crate::ui::nav::StepOutcome::Moved(_) => self.cache.dirty = true,
+                            crate::ui::nav::StepOutcome::Blocked => {}
+                            crate::ui::nav::StepOutcome::PassThrough | crate::ui::nav::StepOutcome::Unhandled => {
+                                out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                                out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                                self.cache.dirty = true;
+                            }
+                        }
+                    }
+                }
+                if nav_fire & pad::SOUTH != 0 {
+                    out.events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                    out.events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                    self.cache.dirty = true;
+                }
+            }
+        }
+        held_dirs
+    }
+
+    fn handle_raw_inputs(
+        &mut self,
+        raw_inputs: Vec<input::Input>,
+        env: &RawInputEnv<'_>,
+        ui_state: TickUiState,
+        esc_handled: &mut bool,
+        out: &mut TickDispatch<'_>,
+    ) -> PointerStep {
+        let mut ptr = PointerStep::default();
+        for ev in raw_inputs {
+            match ev {
+                input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
+                    self.input.shift_down = down;
+                    self.input.shift_from_os = false;
+                }
+                input::Input::Key { vk: 0x11 | 0xA2 | 0xA3, down } => {
+                    self.input.ctrl_down = down;
+                    self.input.ctrl_from_os = false;
+                }
+                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
+                    if self.input.alt_down != down {
+                        self.input.alt_down = down;
+                        self.cache.dirty = true;
+                    }
+                }
+                input::Input::Key { vk, down } => {
+                    if !down && vk == 0x09 {
+                        self.input.tab_armed = true;
+                    }
+                    let mods = self.current_modifiers();
+                    if down {
+                        self.input.last_nav_was_pad = false;
+                        if vk == 0x1B {
+                            self.handle_esc_dismiss(
+                                esc_handled,
+                                ui_state.modal_open,
+                                ui_state.popup_open,
+                                ui_state.wants_kb,
+                                false,
+                                out.events,
+                                out.close_reason,
+                            );
+                            continue;
+                        }
+                        if !ui_state.modal_or_popup && self.handle_inputs_targeting_key(vk, env.view, out.actions) {
+                            continue;
+                        }
+                        if vk == 0x09 && mods.ctrl && !mods.alt {
+                            if !ui_state.modal_or_popup {
+                                let tabs = ShellTab::tabs(true);
+                                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+                                let next = if mods.shift {
+                                    tabs[(idx + tabs.len() - 1) % tabs.len()]
+                                } else {
+                                    tabs[(idx + 1) % tabs.len()]
+                                };
+                                widgets::set_nav_mode(true);
+                                self.switch_tab(next, true);
+                            }
+                            continue;
+                        }
+                        if vk == 0x09 && mods.shift {
+                            if self.input.tab_armed {
+                                *out.close_reason = Some("Shift+Tab");
+                            }
+                            continue;
+                        }
+                        if !ui_state.wants_kb && self.tab == ShellTab::Layout {
+                            if vk == 0x52 {
+                                let mut sa = Vec::new();
+                                self.studio.rotate_selected(env.studio_info.monitor_count, &mut sa);
+                                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+                                self.cache.dirty = true;
+                                continue;
+                            }
+                            if vk == 0x4D {
+                                let mut sa = Vec::new();
+                                self.studio.move_selected_monitor(env.studio_info.monitor_count, &mut sa);
+                                out.actions.extend(sa.into_iter().map(ShellAction::Studio));
+                                self.cache.dirty = true;
+                                continue;
+                            }
+                        }
+                        if !ui_state.modal_or_popup && self.tab == ShellTab::Library {
+                            if !ui_state.wants_kb && !mods.ctrl && !mods.alt && !mods.shift && vk == 0xBF {
+                                self.ensure_app().focus_library_search();
+                                self.cache.dirty = true;
+                                continue;
+                            }
+                            if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
+                                self.ensure_app().rescan_embedded();
+                                self.cache.dirty = true;
+                                continue;
+                            }
+                        }
+                        if mods.ctrl && !mods.alt {
+                            match vk {
+                                0x43 => out.events.push(egui::Event::Copy),
+                                0x58 => out.events.push(egui::Event::Cut),
+                                0x46 if !mods.shift && !ui_state.modal_or_popup => {
+                                    if self.tab != ShellTab::Library {
+                                        self.switch_tab(ShellTab::Library, false);
+                                    }
+                                    self.ensure_app().focus_library_search();
+                                    self.cache.dirty = true;
+                                    continue;
+                                }
+                                0x52 if !mods.shift && !ui_state.modal_or_popup && self.tab == ShellTab::Library => {
+                                    self.ensure_app().rescan_embedded();
+                                    self.cache.dirty = true;
+                                    continue;
+                                }
+                                0x31..=0x36 if !mods.shift && !ui_state.modal_or_popup => {
+                                    let tabs = ShellTab::tabs(true);
+                                    if let Some(&target) = tabs.get((vk - 0x31) as usize) {
+                                        widgets::set_nav_mode(true);
+                                        self.switch_tab(target, true);
+                                    }
+                                    continue;
+                                }
+                                0x56 => {
+                                    #[cfg(windows)]
+                                    if let Some(txt) = crate::ui::shell_win::read_clipboard_text(env.hwnd as windows_sys::Win32::Foundation::HWND) {
+                                        out.events.push(egui::Event::Paste(txt));
+                                    }
+                                    #[cfg(not(windows))]
+                                    let _ = env.hwnd;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(text) = vk_to_text(vk, mods.shift, mods.ctrl, mods.alt) {
+                            out.events.push(egui::Event::Text(text));
+                        }
+                    }
+                    if let Some(key) = vk_to_key(vk) {
+                        if down && matches!(key, Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+                            widgets::set_nav_mode(true);
+                        }
+                        out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: down, repeat: false, modifiers: mods });
+                    }
+                    self.cache.dirty = true;
+                }
+                input::Input::Move { dx, dy } => {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let next = pos2(
+                        (self.pointer.cursor.x + dx as f32 / env.ppp).clamp(0.0, (env.screen.x - 1.0).max(0.0)),
+                        (self.pointer.cursor.y + dy as f32 / env.ppp).clamp(0.0, (env.screen.y - 1.0).max(0.0)),
+                    );
+                    if self.input.last_nav_was_pad {
+                        let anchor = *self.pointer.pad_pointer_anchor.get_or_insert(self.pointer.cursor);
+                        self.pointer.cursor = next;
+                        if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST {
+                            continue;
+                        }
+                        self.pointer.pad_pointer_anchor = Some(next);
+                    } else {
+                        self.pointer.cursor = next;
+                    }
+                    widgets::set_nav_mode(false);
+                    self.input.last_nav_was_pad = false;
+                    self.pointer.visible = true;
+                    ptr.moved_now = true;
+                    if !self.pointer.mouse_logged {
+                        self.pointer.mouse_logged = true;
+                        crate::launch::shell_note(&format!(
+                            "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                            self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                        ));
+                    }
+                    out.events.push(egui::Event::PointerMoved(self.pointer.cursor));
+                    self.cache.dirty = true;
+                }
+                input::Input::Pos { x, y } => {
+                    let lx = (x - self.pointer.mon_origin.0) as f32 / env.ppp;
+                    let ly = (y - self.pointer.mon_origin.1) as f32 / env.ppp;
+                    let next = pos2(lx.clamp(0.0, (env.screen.x - 1.0).max(0.0)), ly.clamp(0.0, (env.screen.y - 1.0).max(0.0)));
+                    if self.input.last_nav_was_pad {
+                        match self.pointer.pad_pointer_anchor {
+                            None => {
+                                self.pointer.pad_pointer_anchor = Some(next);
+                                self.pointer.cursor = next;
+                                continue;
+                            }
+                            Some(anchor) if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST => {
+                                continue;
+                            }
+                            Some(_) => {
+                                self.pointer.pad_pointer_anchor = Some(next);
+                            }
+                        }
+                    }
+                    widgets::set_nav_mode(false);
+                    self.input.last_nav_was_pad = false;
+                    self.pointer.cursor = next;
+                    self.pointer.visible = true;
+                    ptr.moved_now = true;
+                    if !self.pointer.mouse_logged {
+                        self.pointer.mouse_logged = true;
+                        crate::launch::shell_note(&format!(
+                            "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                            self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                        ));
+                    }
+                    out.events.push(egui::Event::PointerMoved(self.pointer.cursor));
+                    self.cache.dirty = true;
+                }
+                input::Input::Button { left: true, down } => {
+                    widgets::set_nav_mode(false);
+                    self.input.last_nav_was_pad = false;
+                    self.pointer.visible = true;
+                    if down && !self.pointer.down {
+                        ptr.pressed_now = true;
+                        if !self.pointer.mouse_logged {
+                            self.pointer.mouse_logged = true;
+                            crate::launch::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.pointer.cursor.x, self.pointer.cursor.y));
+                        }
+                    } else if !down && self.pointer.down {
+                        ptr.released_now = true;
+                    }
+                    self.pointer.down = down;
+                    out.events.push(egui::Event::PointerButton {
+                        pos: self.pointer.cursor,
+                        button: egui::PointerButton::Primary,
+                        pressed: down,
+                        modifiers: self.current_modifiers(),
+                    });
+                    self.cache.dirty = true;
+                }
+                input::Input::Button { left: false, down } => {
+                    self.input.last_nav_was_pad = false;
+                    self.pointer.visible = true;
+                    out.events.push(egui::Event::PointerButton {
+                        pos: self.pointer.cursor,
+                        button: egui::PointerButton::Secondary,
+                        pressed: down,
+                        modifiers: self.current_modifiers(),
+                    });
+                    self.cache.dirty = true;
+                }
+                input::Input::Wheel(delta) => {
+                    self.input.last_nav_was_pad = false;
+                    self.pointer.visible = true;
+                    // Match `shell_win.rs` (120 logical points per detent) and keep modifiers
+                    // clear: every ShellUi scroll area is vertical, so a lingering Shift from
+                    // `Shift+Tab` must never redirect vertical wheel scrolling sideways.
+                    out.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, delta * 120.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    });
+                    self.cache.dirty = true;
+                }
+            }
+        }
+        ptr
+    }
+
+    fn update_auto_zoom(&mut self, view: &ShellSessionView, perf: &PerfSnapshot, close_reason: &mut Option<&'static str>) {
+        // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
+        // live game copies are rendering (cancelled immediately if the user switches tabs).
+        if self.tab != ShellTab::Players {
+            self.phase.cancel_auto_zoom();
+        } else if let ShellPhase::AutoZoom { launch_started, ready_since, .. } = &mut self.phase {
+            let target = view.total_players.max(view.player_count).max(1);
+            let gone = perf.copies.iter().filter(|c| c.gone).count();
+            let effective_target = target.saturating_sub(gone).max(1);
+            let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+            let elapsed = launch_started.elapsed();
+            let all_live = live >= effective_target;
+            let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
+            let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
+            let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
+            if all_live || fallback_ready {
+                let since = *ready_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
+                    close_reason.get_or_insert("launch ready auto-zoom");
+                }
+            } else {
+                *ready_since = None;
+            }
+        }
+    }
+
+    fn handle_platform_commands(commands: &[OutputCommand], hwnd: usize, actions: &mut Vec<ShellAction>) {
+        #[cfg(not(windows))]
+        let _ = hwnd;
+        // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
+        for cmd in commands {
+            match cmd {
+                OutputCommand::CopyText(s) if !s.is_empty() => {
+                    #[cfg(windows)]
+                    crate::ui::shell_win::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
+                    actions.push(ShellAction::CopyRoomCode(s.clone()));
+                }
+                OutputCommand::OpenUrl(u) => {
+                    #[cfg(windows)]
+                    crate::ui::shell_win::open_url(&u.url);
+                    #[cfg(not(windows))]
+                    crate::platform::open_url(&u.url);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_post_frame_transitions(
+        &mut self,
+        studio_actions: Vec<StudioAction>,
+        prev_tab: ShellTab,
+        prev_mon: usize,
+        studio_info: &StudioInfo,
+        actions: &mut Vec<ShellAction>,
+    ) -> bool {
+        let mut ask_close_shell = false;
+        for sa in studio_actions {
+            if matches!(sa, StudioAction::Close) {
+                ask_close_shell = true;
+            } else {
+                actions.push(ShellAction::Studio(sa));
+            }
+        }
+        if self.tab != prev_tab && prev_tab == ShellTab::Library {
+            self.forget_cached_images();
+        }
+        if self.tab == ShellTab::Layout && prev_tab != ShellTab::Layout {
+            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
+        }
+        if self.studio.active_monitor != prev_mon {
+            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
+            let mon = self.studio.active_monitor;
+            self.inputs_tab.pad_target_pane = None;
+            actions.push(ShellAction::SwitchStageMonitor(mon));
+            self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
+        }
+        ask_close_shell
+    }
+
+    fn finalize_frame_output(
+        &mut self,
+        out: egui::FullOutput,
+        gpu_mode: bool,
+        size: (u32, u32),
+        ppp: f32,
+        show_cursor: bool,
+    ) -> Option<(gpu_egui::EguiLayer, egui::TexturesDelta)> {
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
             let layer = gpu_egui::EguiLayer { shapes, pixels_per_point: ppp };
-            (actions, Some((layer, out.textures_delta)), stage_px)
+            Some((layer, out.textures_delta))
         } else {
-            self.render.resize(w as usize, h as usize);
+            self.render.resize(size.0 as usize, size.1 as usize);
             let mut rects = Vec::new();
             self.render.pointer_off(&mut rects);
             let cursor_icon = out.platform_output.cursor_icon;
@@ -813,7 +934,7 @@ impl ShellUi {
                 self.cache.overlay_rgba = Self::build_overlay_rgba(&self.render.canvas);
                 self.cache.overlay_dirty = self.cache.overlay_rgba.is_some();
             }
-            (actions, None, stage_px)
+            None
         }
     }
 }

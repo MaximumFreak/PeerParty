@@ -89,10 +89,6 @@ pub struct ShellSessionView {
     pub perf_hud: PerfHudMode,
     pub perf_hud_graph: bool,
     pub monitor_count: usize,
-    #[allow(dead_code)]
-    pub active_monitor: usize,
-    #[allow(dead_code)]
-    pub pad_active_mask: u32,
     pub closing: bool,
     pub inputs_ready: bool,
     pub profiles: Vec<InstanceInputs>,
@@ -149,12 +145,6 @@ pub struct ShellPlayerRow {
     pub visual_state: PaneVisualState,
     pub muted: bool,
     pub zoomed: bool,
-    #[allow(dead_code)]
-    pub monitor: u8,
-    #[allow(dead_code)]
-    pub input_label: String,
-    #[allow(dead_code)]
-    pub has_pad: bool,
     pub pad_pressed: bool,
 }
 
@@ -193,12 +183,6 @@ pub enum ShellAction {
     BlockPeer { copy_idx: usize, peer_id: String },
     UnblockPeer { copy_idx: usize, peer_id: String },
     FixFirewall(bool),
-    #[allow(dead_code)]
-    SwapSeats(usize, usize),
-    #[allow(dead_code)]
-    FreeSeat(usize),
-    #[allow(dead_code)]
-    HandKbm(Option<usize>),
     ToggleKbmOff,
     AssignInputDevice { target: usize, device: StageDevice },
     UnassignInputDevice { target: usize, device: StageDevice },
