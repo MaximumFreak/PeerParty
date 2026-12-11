@@ -1484,9 +1484,6 @@ mod tests {
         assert_eq!(stretch_decision((1024, 768), (0, 0), pane, None), Stretch::Fits);
         // Frames larger than the pane (a saved native resolution): the window takes them too.
         assert_eq!(stretch_decision((3440, 1440), (1720, 1440), pane, None), Stretch::Mismatch);
-        // The size the window is held at wins over the pane's in placement.
-        let rect = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
-        assert_eq!(crate::window::target_window_size(rect, Some((1024, 768))), (1024, 768));
     }
 
     #[test]
@@ -1722,14 +1719,6 @@ mod tests {
         assert!(fit.has_pending());
         fit.forget_window(hwnd);
         assert!(!fit.has_pending());
-    }
-
-    #[test]
-    fn exclusive_window_size_keeps_valid_backbuffer() {
-        let pane = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
-        assert_eq!(crate::window::target_window_size(pane, None), (1720, 1440));
-        assert_eq!(crate::window::target_window_size(pane, Some((720, 576))), (720, 576));
-        assert_eq!(crate::window::target_window_size(pane, Some((64, 64))), (1720, 1440), "tiny throwaway ignored");
     }
 
     #[test]

@@ -459,7 +459,7 @@ try {
         $env:PEERPARTY_HOOKS = 'none'
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
         Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
-        Invoke-CargoTests "$runner (32-bit)" @('-p', 'peerparty_core', '-p', 'peerparty_hook_rt', '-p', 'peerparty_hook', '--lib', '--target', 'i686-pc-windows-msvc')
+        Invoke-CargoTests "$runner (32-bit)" @('-p', 'peerparty_core', '-p', 'peerparty_hook_rt', '-p', 'peerparty_hook_video', '-p', 'peerparty_hook', '--lib', '--target', 'i686-pc-windows-msvc')
     }
 
     # Which SDK DLLs this run will load, before the exe build, so a 32-bit one can

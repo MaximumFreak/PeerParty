@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 peerparty_core = { path = "../core" }
 peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_video = { path = "../hook_video" }
 peerparty_protocol = { path = "../protocol" }
 retour = "0.3.1"
 # A module's SHA-256, streamed from its file, for the hooks file (config/hooks.rs).
