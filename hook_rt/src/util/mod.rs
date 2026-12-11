@@ -10,10 +10,10 @@
 //! - time.rs: Unix time and ISO 8601 dates.
 //! - ws.rs: WebSocket (RFC 6455) handshake and framing.
 
-pub(crate) mod crypto;
-pub(crate) mod encoding;
-pub(crate) mod http;
-pub(crate) mod json;
-pub(crate) mod local_store;
-pub(crate) mod time;
-pub(crate) mod ws;
+pub mod crypto;
+pub mod encoding;
+pub mod http;
+pub mod json;
+pub mod local_store;
+pub mod time;
+pub mod ws;

@@ -1,0 +1,7 @@
+//! Shared runtime infrastructure for PeerParty's injected hook crates:
+//! configuration, logging, Windows/PE/detour/vtable plumbing, and small utilities.
+
+pub mod config;
+pub mod log;
+pub mod sys;
+pub mod util;

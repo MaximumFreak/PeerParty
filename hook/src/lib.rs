@@ -2,14 +2,13 @@
 //! each one's multiplayer calls PeerParty's backend (watch.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos/mod.rs).
 
-// Shared infrastructure.
+// Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
+pub use peerparty_hook_rt::{log, log_gap, log_throttled, util};
 mod config;
 mod curl;
 mod hub;
 mod https;
-mod log;
 mod sys;
-mod util;
 
 // The process: module watching, the launcher's pipe, the overlay, the LAN engine.
 mod child;
