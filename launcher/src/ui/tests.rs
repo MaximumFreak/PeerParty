@@ -569,10 +569,10 @@ fn window_renders() {
         }),
         ("welcome-who", &|a: &mut App| {
             let w = a.welcome.as_mut().unwrap();
-            w.step = 1;
+            w.step = welcome::WelcomeStep::Who;
             w.preview_choices(true, true, false);
         }),
-        ("welcome-done", &|a: &mut App| a.welcome.as_mut().unwrap().step = 2),
+        ("welcome-done", &|a: &mut App| a.welcome.as_mut().unwrap().step = welcome::WelcomeStep::Done),
         ("list", &|a: &mut App| {
             a.welcome = None;
             a.settings.list_view = true;
@@ -791,9 +791,9 @@ fn steamos_prompt_state_and_ui_renders() {
     assert!(app.show_steamos_prompt());
 
     // Deferred ("Not now") -> hidden for this session.
-    app.steamos.deferred = true;
+    app.steamos.install = SteamOsInstall::Deferred;
     assert!(!app.show_steamos_prompt());
-    app.steamos.deferred = false;
+    app.steamos.install = SteamOsInstall::Unregistered;
 
     // Dismissed ("Don't ask again") for the current build -> hidden and persists via serde.
     app.settings.steamos_prompt_dismissed = true;
@@ -816,11 +816,11 @@ fn steamos_prompt_state_and_ui_renders() {
     // Already registered -> hidden even if not dismissed.
     app.settings.steamos_prompt_dismissed = false;
     app.settings.steamos_prompt_dismissed_version = None;
-    app.steamos.registered = true;
+    app.steamos.install = SteamOsInstall::Registered;
     assert!(!app.show_steamos_prompt());
 
     // Render Library with SteamOS prompt banner and Settings > General with SteamOS card.
-    app.steamos.registered = false;
+    app.steamos.install = SteamOsInstall::Unregistered;
     assert!(app.show_steamos_prompt());
 
     let (w, h) = (1440usize, 900usize);

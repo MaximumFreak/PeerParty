@@ -181,9 +181,9 @@ impl App {
                 } else if let Some(w) = self.welcome.as_mut() {
                     if w.dismiss_join() {
                         self.nav.focus_first = true;
-                    } else if w.step == 0 && w.again_mode() {
+                    } else if w.step == welcome::WelcomeStep::Hello && w.again_mode() {
                         w.begin_close(false);
-                    } else if w.step > 0 {
+                    } else if w.step != welcome::WelcomeStep::Hello {
                         w.back();
                         self.nav.focus_first = true;
                     }

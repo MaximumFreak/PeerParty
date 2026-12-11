@@ -48,6 +48,12 @@ struct WizardState {
 }
 
 /// Interactive Input Stage modal state held on `App` while open.
+#[derive(Clone, Copy, Debug)]
+enum StagePhase {
+    Open { opened_at: Instant },
+    Closing { at: Instant },
+}
+
 pub struct InputStage {
     pub game_key: String,
     pub game_name: String,
@@ -56,8 +62,7 @@ pub struct InputStage {
     show_monitor: bool,
     /// Snapshot of player count when opened.
     count: usize,
-    opened_at: Instant,
-    closing_at: Option<Instant>,
+    phase: StagePhase,
     /// Moves controller/keyboard focus into the modal's primary control on open or recovery.
     focus_first: bool,
     /// Frame-rate-independent vertical scroll velocity (points/sec) from right stick.
@@ -74,8 +79,7 @@ impl InputStage {
             wizard: None,
             show_monitor: false,
             count: count.clamp(2, SplitScreen::MAX_INSTANCES as usize),
-            opened_at: Instant::now(),
-            closing_at: None,
+            phase: StagePhase::Open { opened_at: Instant::now() },
             focus_first: true,
             pad_scroll_vel: 0.0,
         }
@@ -86,11 +90,13 @@ impl InputStage {
     }
 
     pub fn begin_close(&mut self) {
-        self.closing_at.get_or_insert_with(Instant::now);
+        if matches!(self.phase, StagePhase::Open { .. }) {
+            self.phase = StagePhase::Closing { at: Instant::now() };
+        }
     }
 
     pub fn is_closing(&self) -> bool {
-        self.closing_at.is_some()
+        matches!(self.phase, StagePhase::Closing { .. })
     }
 
     pub fn wizard_active(&self) -> bool {
@@ -412,27 +418,32 @@ pub fn show_modal(
     let mut wizard_ui_acted = esc_pressed;
     let mut wizard_banner_hovered = false;
 
-    let ease = if let Some(at) = stage.closing_at {
-        if theme::effects() {
-            let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
-            if t >= 1.0 {
+    let ease = match stage.phase {
+        StagePhase::Closing { at } => {
+            if theme::effects() {
+                let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    ctx.request_repaint();
+                    return (true, false);
+                }
+                ctx.request_repaint();
+                (1.0 - t).powi(3)
+            } else {
                 ctx.request_repaint();
                 return (true, false);
             }
-            ctx.request_repaint();
-            (1.0 - t).powi(3)
-        } else {
-            ctx.request_repaint();
-            return (true, false);
         }
-    } else if theme::effects() {
-        let t = (stage.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
-        if t < 1.0 {
-            ctx.request_repaint();
+        StagePhase::Open { opened_at } => {
+            if theme::effects() {
+                let t = (opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+                if t < 1.0 {
+                    ctx.request_repaint();
+                }
+                1.0 - (1.0 - t).powi(3)
+            } else {
+                1.0
+            }
         }
-        1.0 - (1.0 - t).powi(3)
-    } else {
-        1.0
     };
 
     let screen = ctx.content_rect();
@@ -1680,8 +1691,7 @@ mod tests {
             wizard: None,
             show_monitor: true,
             count: 2,
-            opened_at: Instant::now(),
-            closing_at: None,
+            phase: StagePhase::Open { opened_at: Instant::now() },
             focus_first: false,
             pad_scroll_vel: 0.0,
         };
@@ -1736,8 +1746,7 @@ mod tests {
             wizard: None,
             show_monitor: false,
             count: 4,
-            opened_at: Instant::now(),
-            closing_at: None,
+            phase: StagePhase::Open { opened_at: Instant::now() },
             focus_first: false,
             pad_scroll_vel: 0.0,
         };
