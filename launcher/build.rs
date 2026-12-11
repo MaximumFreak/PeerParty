@@ -132,6 +132,8 @@ fn main() {
         "hook/Cargo.toml",
         "hook_rt/src",
         "hook_rt/Cargo.toml",
+        "hook_input/src",
+        "hook_input/Cargo.toml",
         "hook_video/src",
         "hook_video/Cargo.toml",
         "core/src",

@@ -499,7 +499,7 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
 /// Lock-free check: true while the game is actively recentering its cursor (`SetCursorPos`
 /// mouselook loop) or hiding it (`ShowCursor(FALSE)`). Used to skip redundant synchronous
 /// `WM_SETCURSOR` synthesis on `WM_MOUSEMOVE` during 3D camera aim.
-pub(crate) fn cursor_suppressed() -> bool {
+pub fn cursor_suppressed() -> bool {
     RECENTERING.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed)
 }
 
@@ -507,7 +507,7 @@ pub(crate) fn cursor_suppressed() -> bool {
 /// acknowledges the coalesced move in `CursorChannel` and substitutes the live-projected
 /// hardware cursor position (or lock-free virtual cursor position) so the game always sees
 /// zero-age coordinates.
-pub(crate) fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
+pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     let ch = shm::cursor_channel();
     let seq = ch.map(|c| c.ack_latest_move());
     if !ours() || RECENTERING.load(Ordering::Relaxed) {
@@ -555,17 +555,17 @@ pub(crate) fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
 
 /// Brackets `focus_proc`'s synthetic `WM_SETCURSOR` dispatch so it knows whether the
 /// game's own handler called `SetCursor` directly.
-pub(crate) fn begin_synth_setcursor() {
+pub fn begin_synth_setcursor() {
     SYNTH_SETCURSOR_HIT.with(|f| f.set(false));
 }
 
-pub(crate) fn end_synth_setcursor() -> bool {
+pub fn end_synth_setcursor() -> bool {
     SYNTH_SETCURSOR_HIT.with(|f| f.replace(false))
 }
 
 /// Observes the thread's cursor after synthetic `WM_SETCURSOR` (catches `WNDCLASS.hCursor`
 /// and `SetClassLongPtr(GCLP_HCURSOR)` set inside `DefWindowProc` via `NtUserSetCursor`).
-pub(crate) fn observe_thread_cursor(cursor: isize) {
+pub fn observe_thread_cursor(cursor: isize) {
     if ours() && cursor != 0 {
         record_cursor_shape(cursor);
     }

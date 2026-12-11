@@ -79,9 +79,9 @@ thread_local! {
     static IN_FOCUS_GAIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) struct FocusGainGuard;
+pub struct FocusGainGuard;
 
-pub(crate) fn suppress_focus_click_buttons() -> FocusGainGuard {
+pub fn suppress_focus_click_buttons() -> FocusGainGuard {
     IN_FOCUS_GAIN.with(|n| n.set(n.get().saturating_add(1)));
     FocusGainGuard
 }

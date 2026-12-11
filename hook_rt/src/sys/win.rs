@@ -95,6 +95,15 @@ pub fn writable(p: usize, len: usize) -> bool {
     span_allows(p, len, can_write)
 }
 
+/// Win32 `OVERLAPPED` layout shared between `hook::overlapped` and `hook_input::hid`.
+#[repr(C)]
+pub struct Overlapped {
+    pub internal: usize,
+    pub internal_high: usize,
+    pub offset: u64,
+    pub event: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

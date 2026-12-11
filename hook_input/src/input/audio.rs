@@ -53,7 +53,7 @@ thread_local! {
 
 /// Runs `f` with this copy's sound devices as Windows has them, none left out:
 /// PeerParty's own voice chat, whose echo canceller numbers endpoints as Windows does.
-pub(crate) fn unfiltered<R>(f: impl FnOnce() -> R) -> R {
+pub fn unfiltered<R>(f: impl FnOnce() -> R) -> R {
     let was = UNFILTERED.with(|u| u.replace(true));
     let r = f();
     UNFILTERED.with(|u| u.set(was));

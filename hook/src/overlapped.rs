@@ -20,13 +20,7 @@ fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
 type GetResult = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, i32) -> i32;
 type GetResultEx = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, u32, i32) -> i32;
 
-#[repr(C)]
-pub struct Overlapped {
-    pub internal: usize,
-    pub internal_high: usize,
-    pub offset: u64,
-    pub event: usize,
-}
+pub use crate::sys::win::Overlapped;
 
 static RESULT: OnceLock<GenericDetour<GetResult>> = OnceLock::new();
 static RESULT_EX: OnceLock<GenericDetour<GetResultEx>> = OnceLock::new();
