@@ -33,31 +33,13 @@ use retour::GenericDetour;
 use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::read;
-use crate::watch::sdk::Sdk;
 
-/// Steam lobbies and rich presence carry invites; a game in a Demonware session (over
-/// Steam's ids) plays with players its lobbies don't list.
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: crate::net::Front::Steam,
-    namespaces: &[mm::NS],
-    current_lobby: mm::current_lobby,
-    // A game that gives no `connect` but hosts a game server invites to that.
-    my_connect: || Some(lan::my_connect()).filter(|c| !c.is_empty()).or_else(gs::server_invite),
-    in_our_session: |peer| crate::demonware::active() && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer)),
-    accept_invite: |connect, ns| {
-        let server = gs::is_server_invite(connect);
-        if ns == Some(mm::NS) || (server && ns.is_none() && lan::on()) || (!server && !connect.is_empty() && lan::takes_joins()) {
-            crate::invite::Claim::Takes
-        } else {
-            crate::invite::Claim::No
-        }
-    },
-    join_requests: None,
-    diagnosis: || Some(obj::invite_diagnosis()),
-};
-
-/// The game hears PeerParty's overlay as Steam's (`GameOverlayActivated_t`).
-pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener { on_overlay_visible: lan::overlay_activated };
+/// Which Steam module is being attached.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SteamSdk {
+    SteamApi,
+    SteamClient,
+}
 
 pub struct Typed {
     pub skip: HashSet<usize>,
@@ -313,13 +295,13 @@ pub fn delivers(id: i32) -> bool {
             .is_some_and(|v| v.iter().any(|(_, server)| !server))
 }
 
-pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
+pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
     let mut out = Typed {
         skip: HashSet::new(),
         hooked: 0,
     };
     match sdk {
-        Sdk::SteamApi => {
+        SteamSdk::SteamApi => {
             // A patched prologue stays out of the generic pass. If the detour was
             // never written, the generic pass logs the call instead.
             try_init(&mut out, exports, "SteamAPI_Init", &INIT, detour_init);
@@ -390,7 +372,7 @@ pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
                 detour_unregister_result as CallResultFn,
             );
         }
-        Sdk::SteamClient => {
+        SteamSdk::SteamClient => {
             try_bget(&mut out, exports);
             try_result(
                 &mut out,
@@ -400,7 +382,6 @@ pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
                 detour_api_result,
             );
         }
-        _ => {}
     }
     out
 }

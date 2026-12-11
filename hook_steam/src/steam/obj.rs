@@ -116,6 +116,10 @@ pub(crate) fn layout(version: &str) -> Option<(&'static str, Names)> {
 
 /// The slot of `name` in `version`, when it has the newest signature. An overloaded
 /// method's slots share a name: `name@N` is the Nth of them (from 0, in vtable order).
+pub fn layout_len(version: &str) -> Option<usize> {
+    layout(version).map(|(_, names)| names.len())
+}
+
 pub fn slot(version: &str, name: &str) -> Option<usize> {
     let names = layout(version)?.1;
     match name.rsplit_once('@').and_then(|(n, k)| Some((n, k.parse::<usize>().ok()?))) {
@@ -1858,61 +1862,6 @@ mod tests {
     }
 
     // A fake ISteamInput006's GetDigitalActionData (C++: the struct through a pointer
-    // after `this`) and two GetUserStat overloads that say which slot they are.
-    vmethod! { fn fake_digital(_this: usize, out: *mut u8, _i: u64, _a: u64) -> *mut u8 { unsafe { *out = 1; *out.add(1) = 1 }; out } }
-    vmethod! { fn fake_stat_0(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool { unsafe { *out = 10 }; true } }
-    vmethod! { fn fake_stat_1(_this: usize, _id: u64, _n: *const c_char, out: *mut u8) -> bool { unsafe { *out = 11 }; true } }
-
-    #[test]
-    fn cpp_steam_input_reads_rest_and_overloads_keep_their_slots() {
-        let _turn = crate::overlay::test_turn();
-        unsafe { std::env::set_var("PEERPARTY_ACTIVE", "1") };
-        crate::config::reload();
-        #[cfg(target_arch = "x86")]
-        type Digital = unsafe extern "thiscall" fn(usize, *mut u8, u64, u64) -> *mut u8;
-        #[cfg(not(target_arch = "x86"))]
-        type Digital = unsafe extern "C" fn(usize, *mut u8, u64, u64) -> *mut u8;
-        #[cfg(target_arch = "x86")]
-        type Stat = unsafe extern "thiscall" fn(usize, u64, *const c_char, *mut u8) -> bool;
-        #[cfg(not(target_arch = "x86"))]
-        type Stat = unsafe extern "C" fn(usize, u64, *const c_char, *mut u8) -> bool;
-
-        let v = "SteamInput006";
-        let mut vt = vec![0usize; layout(v).unwrap().1.len()];
-        let at = slot(v, "GetDigitalActionData").unwrap();
-        vt[at] = fake_digital as *const () as usize;
-        let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
-        let proxy = wrap(real, v);
-        assert_ne!(proxy, real, "ISteamInput is a stand-in");
-        let pvt = unsafe { *(proxy as *const *const usize) };
-        let f: Digital = unsafe { std::mem::transmute(*pvt.add(at)) };
-        let mut d = [0u8; 2];
-        unsafe { f(proxy, d.as_mut_ptr(), 1, 2) };
-        assert_eq!(d, [1, 1]);
-        crate::overlay::set_visible_for_test(true);
-        unsafe { f(proxy, d.as_mut_ptr(), 1, 2) };
-        crate::overlay::set_visible_for_test(false);
-        assert_eq!(d, [0, 1], "released while the overlay shows, still active");
-
-        let v = "STEAMUSERSTATS_INTERFACE_VERSION012";
-        let mut vt = vec![0usize; layout(v).unwrap().1.len()];
-        let (a, b) = (slot(v, "GetUserStat~3@0").unwrap(), slot(v, "GetUserStat~3@1").unwrap());
-        vt[a] = fake_stat_0 as *const () as usize;
-        vt[b] = fake_stat_1 as *const () as usize;
-        let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
-        let proxy = wrap(real, v);
-        assert_ne!(proxy, real, "ISteamUserStats is a stand-in");
-        let pvt = unsafe { *(proxy as *const *const usize) };
-        for (i, want) in [(a, 10u8), (b, 11)] {
-            let f: Stat = unsafe { std::mem::transmute(*pvt.add(i)) };
-            assert_ne!(unsafe { *pvt.add(i) }, crate::sys::vtable::forward_stub(i).unwrap(), "PeerParty's method in slot {i}");
-            let mut out = 0u8;
-            assert!(unsafe { f(proxy, 5, c"x".as_ptr(), &mut out) });
-            assert_eq!(out, want, "slot {i} reached its own real overload");
-        }
-        std::mem::forget(vt);
-    }
-
     #[test]
     fn the_older_flat_api_is_the_one_without_versioned_accessors() {
         let class = |names: &[&str]| returns_class_flat(names.iter().copied());

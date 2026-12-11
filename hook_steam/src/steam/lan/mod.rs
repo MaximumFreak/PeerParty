@@ -62,7 +62,7 @@ const CHANGE_RICH_PRESENCE: i32 = 0x1000;
 static ON: AtomicBool = AtomicBool::new(false);
 /// Written when steam_api loads, read on every swapped call: a read lock, so calls from
 /// several game threads never wait on each other.
-static REAL: LazyLock<RwLock<HashMap<String, usize>>> = LazyLock::new(RwLock::default);
+pub static REAL: LazyLock<RwLock<HashMap<String, usize>>> = LazyLock::new(RwLock::default);
 static MY_PRESENCE: Mutex<BTreeMap<String, String>> = Mutex::new("steam.lan.my_presence", BTreeMap::new());
 /// What each LAN player is shown as, and whether we clash (steamids.rs).
 static BOOK: LazyLock<Mutex<crate::steam::ids::Book>> = LazyLock::new(|| Mutex::new("steam.lan.book", Default::default()));
@@ -150,7 +150,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     crate::steam::obj::note_flat(exports);
     crate::steam::own::note(exports);
     crate::steam::note_dispatch(exports);
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Steam);
     ON.store(true, Ordering::Relaxed);
     log!("steam-lan on for {module_name}: LAN peers are friends, invites go over the LAN");
@@ -330,8 +330,8 @@ fn method_of(flat: &str) -> &str {
 
 mod friends;
 mod ids;
-mod input;
-mod user;
+pub(crate) mod input;
+pub(crate) mod user;
 #[cfg(test)]
 mod tests;
 

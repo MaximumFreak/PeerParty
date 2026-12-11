@@ -1,0 +1,26 @@
+[package]
+name = "peerparty_hook_steam"
+description = "Steamworks SDK interception, LAN stand-in, game server, and Web API layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Exposes internal test helpers for cross-crate integration tests in `hook`.
+test-util = []
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_input = { path = "../hook_input" }
+peerparty_hook_playfab = { path = "../hook_playfab" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../protocol" }
+retour = "0.3.1"
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

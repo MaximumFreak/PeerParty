@@ -193,13 +193,13 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn input_digital(this: usize, input: u64, action: u64) -> u16 {
+    pub unsafe extern "C" fn input_digital(this: usize, input: u64, action: u64) -> u16 {
         digital("SteamAPI_ISteamInput_GetDigitalActionData", this, input, action)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "C" fn input_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
+    pub unsafe extern "C" fn input_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
         analog("SteamAPI_ISteamInput_GetAnalogActionData", out, this, input, action)
     }
 }

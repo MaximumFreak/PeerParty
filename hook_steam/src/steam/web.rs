@@ -41,25 +41,11 @@ pub fn is_host(host: &str) -> bool {
     host.split(':').next().unwrap_or_default().trim_end_matches('.').eq_ignore_ascii_case(HOST)
 }
 
-/// The Web API on the local HTTPS server.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "steam",
-    cert_names: || vec![HOST],
-    is_host,
-    handle,
-    upgrade: None,
-    // UnityWebRequest's TLS reads the ROOT store itself, before the first lookup.
-    reads_root_early: || decided_early() == Some(true),
-};
-
-/// Lookups of the Web API's host.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "steam", is_host, redirect };
-
 /// Whether the setting, the Steam layer or the game decide before steam_api loads:
 /// Some(false) off, Some(true) on once PeerParty's Steam is, None for not a Unity game
 /// (no default).
-fn decided_early() -> Option<bool> {
-    if !net::enabled() || net::skip("steam") || crate::config::modes::official_now("steam") {
+pub fn decided_early() -> Option<bool> {
+    if !net::enabled() || net::skip("steam") || crate::host::modes::official_now("steam") {
         return Some(false);
     }
     match crate::config::HookConfig::global().steam_web {
@@ -133,7 +119,7 @@ fn server_info(now: i64) -> String {
     Json::obj(vec![("servertime", Json::int(now)), ("servertimestring", Json::str(crate::util::time::ctime(now)))]).to_string()
 }
 
-fn handle(req: &Request) -> (u16, String) {
+pub fn handle(req: &Request) -> (u16, String) {
     let path = path_of(req);
     if is_server_info(path) {
         crate::log_throttled!(2, |n| {
