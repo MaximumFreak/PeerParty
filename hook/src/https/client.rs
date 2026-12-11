@@ -184,7 +184,7 @@ fn ssl_policy(cert: *const CERT_CONTEXT, host: &str) -> io::Result<()> {
 // ---- a game's request, passed on to the real host ----
 
 /// Headers not passed on: about this connection, or ours to set.
-const HOP: &[&str] = &["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "keep-alive", "te", "upgrade", "proxy-connection", "proxy-authorization"];
+const HOP: &[&str] = &["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "keep-alive", "te", "upgrade", "expect", "proxy-connection", "proxy-authorization"];
 /// The longest answer read.
 const MAX_ANSWER: usize = 1 << 20;
 
@@ -275,12 +275,19 @@ pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
 
 /// Like `parse_response`, also reporting whether the response has explicit framing
 /// (`framed == false` means close-delimited, so EOF completes it).
-fn parse_response_framed(got: &[u8]) -> Option<(u16, String, bool, bool)> {
-    let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&got[..end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let status: u16 = lines.next()?.split(' ').nth(1)?.parse().ok()?;
-    if (100..200).contains(&status) || status == 204 || status == 304 {
+fn parse_response_framed(mut got: &[u8]) -> Option<(u16, String, bool, bool)> {
+    let (end, head, status) = loop {
+        let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = std::str::from_utf8(&got[..end]).ok()?;
+        let status: u16 = head.split("\r\n").next()?.split(' ').nth(1)?.parse().ok()?;
+        // Skip interim 1xx responses (e.g. 100 Continue, 103 Early Hints), keeping 101.
+        if (100..200).contains(&status) && status != 101 {
+            got = &got[end + 4..];
+            continue;
+        }
+        break (end, head, status);
+    };
+    if status == 101 || status == 204 || status == 304 {
         return Some((status, String::new(), true, true));
     }
     let is_chunked = head
@@ -368,5 +375,14 @@ mod tests {
         assert_eq!(parse_response(no_content), Some((204, String::new(), true)));
         let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi";
         assert_eq!(parse_response_framed(truncated), Some((200, "hi".into(), false, true)));
+        // Interim 1xx responses are skipped so the final response is parsed instead.
+        let interim_only = b"HTTP/1.1 100 Continue\r\n\r\n";
+        assert_eq!(parse_response(interim_only), None);
+        let interim_then_ok = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        assert_eq!(parse_response(interim_then_ok), Some((200, "ok".into(), true)));
+        // Expect is hop-by-hop and never forwarded with an already-complete request body.
+        let r = req("POST", "/test", &[("Expect", "100-continue"), ("X-Ok", "1")], "{}");
+        let text = String::from_utf8(request_bytes("example.com", &r)).unwrap();
+        assert!(!text.to_ascii_lowercase().contains("expect:"), "{text}");
     }
 }

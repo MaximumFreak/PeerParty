@@ -143,13 +143,17 @@ fn read_request(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Option
         .header("Transfer-Encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
+        if req
+            .header("Expect")
+            .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+            && pending.is_empty()
+        {
+            tls.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
         req.body = read_chunked(tls, pending)?;
         return Ok(Some(req));
     }
-    let len: usize = req
-        .header("Content-Length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let len = parse_content_length(&req.headers)?;
     if len > MAX_BODY {
         return Err(too_big());
     }
@@ -187,4 +191,49 @@ fn read_chunked(tls: &mut TlsStream, pending: &mut Vec<u8>) -> io::Result<Vec<u8
         pending.extend_from_slice(&chunk[..n]);
     }
     Ok(body.into_body())
+}
+
+/// Parses `Content-Length` strictly: rejects non-numeric values and conflicting duplicate
+/// headers so malformed framing never leaves unread body bytes in `pending`.
+fn parse_content_length(headers: &[(String, String)]) -> io::Result<usize> {
+    let mut len: Option<usize> = None;
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("Content-Length") {
+            continue;
+        }
+        if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad Content-Length"));
+        }
+        let parsed: usize = v
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad Content-Length"))?;
+        if let Some(prev) = len
+            && prev != parsed
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "conflicting Content-Length"));
+        }
+        len = Some(parsed);
+    }
+    Ok(len.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_length_rejects_invalid_and_conflicting_values() {
+        let hdrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+        };
+        assert_eq!(parse_content_length(&hdrs(&[])).unwrap(), 0);
+        assert_eq!(parse_content_length(&hdrs(&[("Content-Length", "42")])).unwrap(), 42);
+        assert_eq!(
+            parse_content_length(&hdrs(&[("Content-Length", "42"), ("content-length", "42")])).unwrap(),
+            42
+        );
+        assert!(parse_content_length(&hdrs(&[("Content-Length", "42"), ("Content-Length", "7")])).is_err());
+        assert!(parse_content_length(&hdrs(&[("Content-Length", "abc")])).is_err());
+        assert!(parse_content_length(&hdrs(&[("Content-Length", "+5")])).is_err());
+    }
 }
