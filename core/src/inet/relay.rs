@@ -295,7 +295,13 @@ impl RelayServer {
                     return out;
                 }
                 let key = (room_tag, token);
-                if !self.regs.contains_key(&key) {
+                if let Some(existing) = self.regs.get(&key) {
+                    // Reject cross-IP takeover of an active registration (which would
+                    // also bypass MAX_PER_IP). Same-IP port changes (NAT rebind) are allowed.
+                    if existing.addr.ip() != from.ip() {
+                        return out;
+                    }
+                } else {
                     if self.regs.len() >= MAX_REGISTRATIONS {
                         return out;
                     }
@@ -449,6 +455,38 @@ mod tests {
         // Idle expiry drops stale entries.
         let later = now + REG_TTL + Duration::from_secs(1);
         assert!(srv.handle_packet(pa, &encode_list(&room, &ta), later).is_empty());
+    }
+
+    #[test]
+    fn relay_server_blocks_cross_ip_takeover_and_allows_same_ip_rebind() {
+        let mut srv = RelayServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let now = Instant::now();
+        let pa: SocketAddr = "198.51.100.10:40001".parse().unwrap();
+        let pa_rebind: SocketAddr = "198.51.100.10:40099".parse().unwrap();
+        let attacker: SocketAddr = "203.0.113.55:50001".parse().unwrap();
+        let room = [7u8; 16];
+        let ta = [0x11; 16];
+
+        let register = |srv: &mut RelayServer, from: SocketAddr, nonce: [u8; 8], at: Instant| {
+            let rep = srv.handle_packet(from, &encode_challenge_req(&nonce), at);
+            let Some(Frame::ChallengeAck { cookie, .. }) = decode(&rep[0].1) else { panic!() };
+            srv.handle_packet(from, &encode_register(&room, &ta, &nonce, &cookie), at)
+        };
+
+        assert_eq!(decode(&register(&mut srv, pa, [1; 8], now)[0].1), Some(Frame::Registered { nonce: [1; 8] }));
+
+        // Another IP with a valid cookie cannot hijack an active registration.
+        assert!(register(&mut srv, attacker, [2; 8], now).is_empty());
+        assert!(!srv.handle_packet(pa, &encode_list(&room, &ta), now).is_empty());
+
+        // Same IP on a new port (NAT rebind) can update its own registration.
+        assert_eq!(decode(&register(&mut srv, pa_rebind, [3; 8], now)[0].1), Some(Frame::Registered { nonce: [3; 8] }));
+        assert!(srv.handle_packet(pa, &encode_list(&room, &ta), now).is_empty());
+        assert!(!srv.handle_packet(pa_rebind, &encode_list(&room, &ta), now).is_empty());
+
+        // Once expired, another IP may register the token.
+        let expired = now + REG_TTL + Duration::from_secs(1);
+        assert_eq!(decode(&register(&mut srv, attacker, [4; 8], expired)[0].1), Some(Frame::Registered { nonce: [4; 8] }));
     }
 
     #[test]
