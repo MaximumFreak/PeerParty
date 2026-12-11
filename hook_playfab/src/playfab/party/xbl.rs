@@ -87,7 +87,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         log!("party-xbl: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
         return HashSet::new();
     }
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     let n = exports.iter().filter(|e| e.name.starts_with("PartyXbl")).count();
     log!("party-xbl on for {module_name}: {n} PartyXbl functions are PeerParty's (Xbox users sign in to the LAN)");
     HashSet::new()

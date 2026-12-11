@@ -51,22 +51,6 @@ pub fn is_host(host: &str) -> bool {
     h.ends_with(HOST_SUFFIX) || h == "playfabapi.com"
 }
 
-/// PlayFab's web API on the local HTTPS server: the last service, so it answers any
-/// request no other one claims (as PlayFab's SDKs always name its host, that's theirs).
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "playfab",
-    cert_names: || vec!["*.playfabapi.com", "playfabapi.com"],
-    is_host,
-    handle: api::handle,
-    upgrade: None,
-    // PlayFab's Unity SDK calls through UnityWebRequest: UnityTls reads the ROOT store
-    // itself, maybe long before the first lookup.
-    reads_root_early: || game_wants() == Some(true),
-};
-
-/// Lookups of PlayFab's hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "playfab", is_host, redirect };
-
 /// Whether lookups of `host` come here. `PEERPARTY_PLAYFAB=0` turns it off, `=1` on
 /// for any game; otherwise it's on when the game ships or has loaded PlayFab Party,
 /// Lobby & Matchmaking or the C SDK, or when the real host doesn't resolve.
@@ -76,8 +60,8 @@ pub fn wanted(host: &str) -> bool {
 
 /// Whether the setting or the game's PlayFab SDKs decide that lookups come here; None
 /// leaves it to whether the real host answers. `PEERPARTY_SKIP=playfab` turns it off.
-fn game_wants() -> Option<bool> {
-    if !crate::net::enabled() || crate::net::skip("playfab") || crate::config::modes::official("playfab") {
+pub fn game_wants() -> Option<bool> {
+    if !crate::net::enabled() || crate::net::skip("playfab") || crate::host::modes::official("playfab") {
         return Some(false);
     }
     match crate::config::HookConfig::global().playfab {

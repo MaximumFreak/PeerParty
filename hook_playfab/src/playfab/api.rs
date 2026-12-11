@@ -917,7 +917,7 @@ fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
 /// The address a player's PlayFab lobby advertises for game port `port`: a search
 /// value of theirs that reads as an `ip:port` with that port (a dedicated server's
 /// public address, which a game looks the server up by). Blocks for a LAN search.
-pub(crate) fn lobby_address(owner: PeerId, port: u16) -> Option<String> {
+pub fn lobby_address(owner: PeerId, port: u16) -> Option<String> {
     let lan = net::lan()?;
     let lobbies = lan_lobbies(lan, crate::playfab::mp::NS);
     let found = address_in(lobbies.iter().filter(|l| l.owner == owner), port);
