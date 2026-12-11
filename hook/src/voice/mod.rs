@@ -46,7 +46,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, PeerId, SendResult};
@@ -330,7 +330,7 @@ const SWEEP_EVERY: Duration = Duration::from_millis(500);
 const RATES: std::ops::RangeInclusive<u32> = 8_000..=96_000;
 const MAX_CHANNELS: u32 = 8;
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("voice.s", Default::default()));
 
 fn socket(room: &str) -> String {
     format!("{SOCKET_PREFIX}{room}")
@@ -339,7 +339,7 @@ fn socket(room: &str) -> String {
 /// The player's own switches from the overlay, over every room of every SDK: their
 /// microphone off (nothing they say goes out), and players they don't want to hear.
 static MIC_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PLAYER_MUTED: LazyLock<Mutex<HashSet<PeerId>>> = LazyLock::new(Mutex::default);
+static PLAYER_MUTED: LazyLock<Mutex<HashSet<PeerId>>> = LazyLock::new(|| Mutex::new("voice.player_muted", Default::default()));
 
 /// The overlay's microphone switch.
 pub fn set_mic(on: bool) {
@@ -987,7 +987,7 @@ mod devices {
 
     /// The speakers open now: Some(endpoint id, or None for the communications
     /// default by number), None while closed.
-    pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> = Mutex::new(None);
+    pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> = Mutex::new("voice.speakers_open", None);
 
     /// The communications default device (Sound settings), where voice chat belongs and
     /// where the echo canceller listens; the default device if Windows won't say.
@@ -1033,7 +1033,7 @@ mod devices {
     static WANT_OUT: AtomicBool = AtomicBool::new(false);
     static STARTED: std::sync::Once = std::sync::Once::new();
     /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
-    static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> = LazyLock::new(Mutex::default);
+    static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> = LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
     /// At most this much audio waits per speaker (the rest is late and dropped).
     const MAX_QUEUE: usize = DEVICE_RATE as usize * 3 / 10;
 

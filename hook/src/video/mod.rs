@@ -23,7 +23,7 @@ mod vkshaders;
 pub(crate) mod vram;
 mod vulkan;
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use peerparty_protocol::ipc::HookMsg;
@@ -33,8 +33,8 @@ use crate::log;
 pub(super) use overlay::{Frame, frame};
 
 /// Which API drew a frame last ("" until one has).
-static API: Mutex<&'static str> = Mutex::new("");
-static LAST_VIEWPORT: Mutex<(u32, u32, usize, &'static str)> = Mutex::new((0, 0, 0, ""));
+static API: traced::Mutex<&'static str> = traced::Mutex::new("video.api", "");
+static LAST_VIEWPORT: traced::Mutex<(u32, u32, usize, &'static str)> = traced::Mutex::new("video.last_viewport", (0, 0, 0, ""));
 
 fn skipped() -> bool {
     crate::net::skip("present") || crate::net::skip("video")
@@ -120,7 +120,7 @@ pub(crate) fn presented() {
         frames: u32,
         longest: Duration,
     }
-    static PACE: Mutex<Option<Pace>> = Mutex::new(None);
+    static PACE: traced::Mutex<Option<Pace>> = traced::Mutex::new("video.pace", None);
     let now = Instant::now();
     let line = {
         let mut pace = crate::sys::lock(&PACE);

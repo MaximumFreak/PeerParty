@@ -3,7 +3,7 @@
 //! when the peer asks first, established when both agree, closed when either side or
 //! the network ends it.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use peerparty_core::{CloseReason, Event, Lan, SendResult};
@@ -14,8 +14,8 @@ use super::{Kind, add_listener, call, lan, later, listeners, remove_listener, tr
 
 static NAT_QUERIED: AtomicBool = AtomicBool::new(false);
 static RELAY: AtomicI32 = AtomicI32::new(1);
-static PORTS: Mutex<(u16, u16)> = Mutex::new((7777, 99));
-static QUEUE_LIMITS: Mutex<(u64, u64)> = Mutex::new((0, 0));
+static PORTS: Mutex<(u16, u16)> = Mutex::new("eos.p2p.ports", (7777, 99));
+static QUEUE_LIMITS: Mutex<(u64, u64)> = Mutex::new("eos.p2p.queue_limits", (0, 0));
 
 pub fn resolve(name: &str) -> Option<usize> {
     Some(match name {

@@ -33,7 +33,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::{RwLock, traced};
+#[cfg(test)]
+use peerparty_core::sync::Mutex;
 
 use crate::log;
 use crate::sys::win::{executable, readable, writable};
@@ -131,8 +133,8 @@ const W: usize = size_of::<usize>();
 const MAX_SLOTS: usize = 256;
 
 /// Original vtable -> PeerParty's copy (its slot 0).
-static COPIES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Mutex::default);
-static OURS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+static COPIES: LazyLock<traced::Mutex<HashMap<usize, usize>>> = LazyLock::new(|| traced::Mutex::new("steam.own.copies", Default::default()));
+static OURS: LazyLock<traced::Mutex<HashSet<usize>>> = LazyLock::new(|| traced::Mutex::new("steam.own.ours", Default::default()));
 
 /// Whether registered callback objects get the swapping vtable: in a game started through PeerParty, unless
 /// the game keeps steam_api's SteamID (`steamlan::own_id_on`: `steamid` mode official,

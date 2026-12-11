@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 use std::time::{Duration, Instant};
 
 use crate::log;
@@ -528,9 +528,9 @@ fn learning() -> bool {
     START.get_or_init(Instant::now).elapsed() <= LEARN_FOR
 }
 
-static FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static REGS: Mutex<Vec<(String, String, u32)>> = Mutex::new(Vec::new());
-static SIZES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+static FILES: traced::Mutex<Vec<String>> = traced::Mutex::new("saves.screen_learn.files", Vec::new());
+static REGS: traced::Mutex<Vec<(String, String, u32)>> = traced::Mutex::new("saves.screen_learn.regs", Vec::new());
+static SIZES: traced::Mutex<Vec<(u32, u32)>> = traced::Mutex::new("saves.screen_learn.sizes", Vec::new());
 
 pub(super) const TEXT_EXTS: &[&str] = &[
     "ini", "cfg", "conf", "config", "txt", "json", "xml", "yaml", "yml", "toml", "properties", "prefs", "settings", "set", "opt", "options", "lua", "vdf", "dat2",
@@ -836,9 +836,9 @@ const MAX_GUESS_FILES: usize = 48;
 const GUESS_TRIES: u32 = 3;
 
 /// Registry values recognised (key id, name), lowercase: their writes are skipped.
-static GUESSED_REGS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static GUESSED_REGS: traced::Mutex<Vec<(String, String)>> = traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new());
 /// Files looked in this run, by id, and what was recognised (empty: nothing).
-static GUESSES: LazyLock<Mutex<HashMap<String, Vec<Rule>>>> = LazyLock::new(Mutex::default);
+static GUESSES: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>> = LazyLock::new(|| traced::Mutex::new("saves.screen_learn.guesses", Default::default()));
 static CONFIRMED: AtomicBool = AtomicBool::new(false);
 
 /// Pure helper: a width that may be a display mode's.

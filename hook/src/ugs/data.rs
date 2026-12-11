@@ -17,6 +17,8 @@
 //! `PEERPARTY_UGS_DIR` replaces the folder, for tests.
 
 use std::path::PathBuf;
+use peerparty_core::sync::traced;
+#[cfg(test)]
 use peerparty_core::sync::Mutex;
 
 use crate::util::json::Json;
@@ -34,7 +36,7 @@ const CONFLICT: u32 = 7008;
 const LOCK_ALPHABET: &[u8] = b"0123456789abcdef";
 
 /// One write at a time: a read-modify-write of an owner's file.
-static FILES: Mutex<()> = Mutex::new(());
+static FILES: traced::Mutex<()> = traced::Mutex::new("ugs.data.files", ());
 
 fn root() -> Option<PathBuf> {
     crate::config::HookConfig::global().ugs_dir().or_else(|| local_store::game_dir("ugs"))

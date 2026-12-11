@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::steam::obj::{call_real, unwrap};
@@ -23,7 +23,7 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
 
 /// steam_api's flat function `want`, from the module the real `sibling` is in.
 pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
-    static FOUND: Mutex<Vec<(String, Option<usize>)>> = Mutex::new(Vec::new());
+    static FOUND: Mutex<Vec<(String, Option<usize>)>> = Mutex::new("steam.lan.input.found", Vec::new());
     if let Some((_, f)) = crate::sys::lock(&FOUND).iter().find(|(n, _)| n == want) {
         return *f;
     }

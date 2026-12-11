@@ -14,7 +14,7 @@
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;
@@ -206,7 +206,7 @@ impl Drop for RetiredFile {
 
 /// The files of the two generations before the current one, kept so the session can
 /// still map them if its `surface` came late.
-static RETIRED: Mutex<Vec<RetiredFile>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<Vec<RetiredFile>> = Mutex::new("video.pixels.retired", Vec::new());
 
 fn retire(f: Arc<PixelFile>) {
     let Ok(f) = Arc::try_unwrap(f) else {

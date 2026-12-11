@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -41,7 +41,7 @@ struct Handles {
     requests: HashMap<usize, String>,
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(Mutex::default);
+static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("xboxlive.winhttp.h", Default::default()));
 
 fn wstr(p: *const u16) -> String {
     if p.is_null() { String::new() } else { crate::sys::read::wstr(p as usize).unwrap_or_default() }

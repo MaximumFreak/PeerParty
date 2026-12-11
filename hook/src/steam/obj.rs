@@ -28,7 +28,8 @@
 use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::RwLock;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -90,14 +91,14 @@ struct Proxy {
 /// (real object, for the game server) -> stand-in, so a game asking twice gets the same
 /// object. The server's and the player's are told apart: a game server on the game's own
 /// pipe can be handed the very object the player has.
-static PROXIES: LazyLock<Mutex<HashMap<(usize, bool), usize>>> = LazyLock::new(Mutex::default);
+static PROXIES: LazyLock<Mutex<HashMap<(usize, bool), usize>>> = LazyLock::new(|| Mutex::new("steam.obj.proxies", Default::default()));
 /// stand-in -> real.
 /// Read on every call through a stand-in: a read lock, so game threads never wait on each
 /// other there.
 static REALS: LazyLock<RwLock<HashMap<usize, usize>>> = LazyLock::new(RwLock::default);
 /// Real objects by family ("SteamUser"), newest first seen, for PeerParty's own calls.
 static SEEN: LazyLock<Mutex<HashMap<&'static str, (usize, &'static str)>>> =
-    LazyLock::new(Mutex::default);
+    LazyLock::new(|| Mutex::new("steam.obj.seen", Default::default()));
 
 /// "SteamMatchMaking009" -> "SteamMatchMaking".
 fn family(version: &str) -> &str {
@@ -266,7 +267,7 @@ crate::sys::ffi::ffi_fn! {
 /// first time for each stand-in version and method, as `note_forwarded` does for the
 /// methods it doesn't answer at all.
 pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
-    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> = LazyLock::new(Mutex::default);
+    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> = LazyLock::new(|| Mutex::new("steam.obj.seen_passes", Default::default()));
     let (version, server) = if REALS.read().contains_key(&this) {
         let p = unsafe { &*(this as *const Proxy) };
         (p.version, p.server)
@@ -688,7 +689,7 @@ static DECOY_CALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 /// executable memory): the caller goes by the guess.
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
     use std::sync::atomic::Ordering::Relaxed;
-    static TRYING: Mutex<()> = Mutex::new(());
+    static TRYING: Mutex<()> = Mutex::new("steam.obj.trying", ());
     let Some(_trying) = TRYING.try_lock() else { return None };
     match FLAT_ID.load(Relaxed) {
         ID_CLASS => {
@@ -746,7 +747,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
 /// writes an invalid SteamID through its hidden return pointer and returns it, popping
 /// on x86 (thiscall) the hidden pointer and `arg_bytes` of arguments. One per size.
 fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
-    static TABLES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Mutex::default);
+    static TABLES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(|| Mutex::new("steam.obj.tables", Default::default()));
     let mut tables = crate::sys::lock(&TABLES);
     if let Some(&vt) = tables.get(&arg_bytes) {
         return Some(vt);

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::PeerId;
 
@@ -35,7 +35,7 @@ struct Registry {
     strings: HashMap<String, usize>,
 }
 
-static REG: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
+static REG: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new("eos.ids.reg", Default::default()));
 
 /// The handle for a peer's id of that kind.
 pub fn handle(kind: Kind, peer: PeerId) -> usize {

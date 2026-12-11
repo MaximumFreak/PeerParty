@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 
 use peerparty_protocol::input_shm::VirtualPad;
 use retour::GenericDetour;
@@ -68,10 +68,10 @@ pub(super) fn take_reads() -> u32 {
     WGI_READS.swap(0, Ordering::Relaxed)
 }
 /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
-static AXES: Mutex<Vec<(usize, Vec<f64>)>> = Mutex::new(Vec::new());
+static AXES: traced::Mutex<Vec<(usize, Vec<f64>)>> = traced::Mutex::new("input.wgi.axes", Vec::new());
 const MAX_HELD_RAW: usize = 16;
 /// Where each raw controller's axes sit while passing through.
-static REST: Mutex<Vec<(usize, Vec<Rest>)>> = Mutex::new(Vec::new());
+static REST: traced::Mutex<Vec<(usize, Vec<Rest>)>> = traced::Mutex::new("input.wgi.rest", Vec::new());
 
 /// How often an axis was seen in each twentieth of its range (0..=1).
 #[derive(Clone, Copy, Default)]
@@ -967,7 +967,7 @@ fn own_pad(snap: &peerparty_protocol::input_shm::InputSnapshot) -> VirtualPad {
 
 /// Multi-pad mapping from `IGamepad` COM object `this` -> `(port, last_read)` when a
 /// split-screen instance has >1 controllers assigned.
-static MULTI_GAMEPADS: Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)> = Mutex::new((0, Vec::new()));
+static MULTI_GAMEPADS: traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)> = traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new()));
 
 fn assign_multi_gamepad(this: usize, port_count: usize, now: std::time::Instant) -> Option<usize> {
     let stamp = super::seat_stamp();
@@ -1047,7 +1047,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Each gamepad's last reading handed out: (gamepad, what it said, its timestamp).
-static STAMPS: Mutex<Vec<(usize, VirtualPad, u64)>> = Mutex::new(Vec::new());
+static STAMPS: traced::Mutex<Vec<(usize, VirtualPad, u64)>> = traced::Mutex::new("input.wgi.stamps", Vec::new());
 
 /// The timestamp for gamepad `this`'s reading of `pad`: a new one whenever what it says
 /// changed, else the last one. The real timestamp is the real pad's, which moves only
@@ -1170,14 +1170,14 @@ static RAWS: Learner = Learner::new("raw controller");
 
 /// The gamepad or UI navigation controller that carries a split-screen copy's controller,
 /// and when it was last read.
-static ONE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
-static NAV_ONE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
+static ONE: traced::Mutex<Option<(usize, std::time::Instant)>> = traced::Mutex::new("input.wgi.one", None);
+static NAV_ONE: traced::Mutex<Option<(usize, std::time::Instant)>> = traced::Mutex::new("input.wgi.nav_one", None);
 
 /// Whether controller `this` in `slot` is the one standing in for the copy's controller:
 /// Windows lists every pad connected to the PC, and each answering with it would be a
 /// second controller. The first one read takes it, and another once it hasn't been read
 /// for two seconds (the game let it go).
-fn stand_in(slot: &Mutex<Option<(usize, std::time::Instant)>>, this: usize, now: std::time::Instant) -> bool {
+fn stand_in(slot: &traced::Mutex<Option<(usize, std::time::Instant)>>, this: usize, now: std::time::Instant) -> bool {
     let mut one = slot.lock();
     match *one {
         Some((p, _)) if p == this => {}

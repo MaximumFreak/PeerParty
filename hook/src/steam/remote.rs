@@ -14,7 +14,7 @@ use std::ffi::{CString, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::steam::obj::call_real;
@@ -236,7 +236,7 @@ vmethod! {
 }
 
 /// Async reads done, waiting for `FileReadAsyncComplete`: call -> the bytes read.
-static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> = LazyLock::new(Mutex::default);
+static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> = LazyLock::new(|| Mutex::new("steam.remote.reads", Default::default()));
 
 vmethod! {
     fn v_read_async(this: usize, file: *const c_char, offset: u32, len: u32) -> u64 {
@@ -333,7 +333,7 @@ vmethod! {
 }
 
 /// Write streams open: handle -> (the game's name, the bytes so far).
-static STREAMS: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>> = LazyLock::new(Mutex::default);
+static STREAMS: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>> = LazyLock::new(|| Mutex::new("steam.remote.streams", Default::default()));
 static NEXT_STREAM: AtomicU64 = AtomicU64::new(0x5050_0000_0000_0001);
 
 vmethod! {
@@ -463,7 +463,7 @@ vmethod! {
 }
 
 /// Names handed out by `GetFileNameAndSize`: the game reads them after the call.
-static NAMES: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::default);
+static NAMES: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(|| Mutex::new("steam.remote.names", Default::default()));
 
 vmethod! {
     fn v_name_and_size(this: usize, i: i32, size: *mut i32) -> *const c_char {

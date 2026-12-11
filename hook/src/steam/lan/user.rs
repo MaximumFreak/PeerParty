@@ -1,7 +1,7 @@
 use std::ffi::c_char;
 
 use peerparty_core::PeerId;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::net;
@@ -179,7 +179,7 @@ crate::sys::ffi::ffi_fn! {
 pub(super) const ENCRYPTED_APP_TICKET_RESPONSE: i32 = 154;
 
 /// The data the game asked to put in its encrypted app ticket (demonware/auth.rs).
-static TICKET_DATA: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static TICKET_DATA: Mutex<Vec<u8>> = Mutex::new("steam.lan.user.ticket_data", Vec::new());
 
 /// A game whose Demonware PeerParty answers (demonware/) asks for an encrypted app
 /// ticket to sign in with. Only the publisher can read a real one, so PeerParty makes

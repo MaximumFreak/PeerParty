@@ -30,7 +30,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::{RwLock, traced};
+#[cfg(test)]
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 
@@ -91,7 +93,7 @@ pub struct State {
 static STATE: RwLock<Option<Arc<State>>> = RwLock::new(None);
 static VFS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Seed roots handled this run (lowercase `zone\rel`).
-static SEEDED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static SEEDED: LazyLock<traced::Mutex<HashSet<String>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.seeded", Default::default()));
 /// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
 /// for, and the ones it deleted.
 static OWN: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
@@ -99,7 +101,7 @@ static OWN_ANY: AtomicBool = AtomicBool::new(false);
 static WHITEOUTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
 static WHITEOUTS_ANY: AtomicBool = AtomicBool::new(false);
 /// Player 1's lines noted this run (`discovered.txt` holds them all).
-static NOTED: LazyLock<Mutex<HashSet<Discovered>>> = LazyLock::new(Mutex::default);
+static NOTED: LazyLock<traced::Mutex<HashSet<Discovered>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.noted", Default::default()));
 static LISTING_GAP: AtomicBool = AtomicBool::new(false);
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
@@ -650,7 +652,7 @@ pub fn note(st: &State, line: Discovered) {
 
 /// Registry keys player 1's game was seen writing (`Software\<vendor>\<product>`,
 /// lowercase): a later player never reads them through (registry.rs).
-static NOTED_REGISTRY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static NOTED_REGISTRY: LazyLock<traced::Mutex<HashSet<String>>> = LazyLock::new(|| traced::Mutex::new("saves.vfs.noted_registry", Default::default()));
 
 /// Player 1's notes, read once by a later player (its game-folder saves and the keys its
 /// game writes aren't read through).

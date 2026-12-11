@@ -30,7 +30,8 @@ use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::RwLock;
+use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, PeerId};
 
 use crate::log;
@@ -62,10 +63,10 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Written when steam_api loads, read on every swapped call: a read lock, so calls from
 /// several game threads never wait on each other.
 static REAL: LazyLock<RwLock<HashMap<String, usize>>> = LazyLock::new(RwLock::default);
-static MY_PRESENCE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+static MY_PRESENCE: Mutex<BTreeMap<String, String>> = Mutex::new("steam.lan.my_presence", BTreeMap::new());
 /// What each LAN player is shown as, and whether we clash (steamids.rs).
-static BOOK: LazyLock<Mutex<crate::steam::ids::Book>> = LazyLock::new(Mutex::default);
-static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::default);
+static BOOK: LazyLock<Mutex<crate::steam::ids::Book>> = LazyLock::new(|| Mutex::new("steam.lan.book", Default::default()));
+static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(|| Mutex::new("steam.lan.strings", Default::default()));
 /// Our SteamID once settled (0 until then).
 static ME: AtomicU64 = AtomicU64::new(0);
 /// Whether `steamown` has been checked against `steam_api`'s SteamID after `ME` settled.

@@ -16,7 +16,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;
@@ -54,7 +54,7 @@ struct Noted {
 }
 
 /// The game's hooks, oldest first.
-static NOTED: Mutex<Vec<Noted>> = Mutex::new(Vec::new());
+static NOTED: Mutex<Vec<Noted>> = Mutex::new("msghook.noted", Vec::new());
 /// Whether any are noted: forwarded input skips the lock without one.
 static ANY: AtomicBool = AtomicBool::new(false);
 /// Most hooks called for one message; a game has one or two.

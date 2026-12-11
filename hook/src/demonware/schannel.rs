@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Security::Authentication::Identity::{SCHANNEL_CRED, SecBufferDesc};
@@ -109,9 +109,9 @@ fn key(h: *const SecHandle) -> Option<Handle> {
 }
 
 /// Credential -> its manual-validation twin.
-static TWINS: Mutex<Option<HashMap<Handle, SecHandle>>> = Mutex::new(None);
+static TWINS: Mutex<Option<HashMap<Handle, SecHandle>>> = Mutex::new("demonware.schannel.twins", None);
 /// Contexts started on a twin (their later calls use the twin too).
-static OURS: Mutex<Option<HashSet<Handle>>> = Mutex::new(None);
+static OURS: Mutex<Option<HashSet<Handle>>> = Mutex::new("demonware.schannel.ours", None);
 
 /// The flags of an automatic-validation credential's twin: manual validation, no
 /// revocation check.

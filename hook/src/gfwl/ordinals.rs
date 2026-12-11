@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 
 use windows_sys::Win32::Foundation::HANDLE;
@@ -26,8 +26,8 @@ use super::state::{
 };
 use crate::log;
 
-static LOGGED_MISSING: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(Mutex::default);
-static LOGGED_MISSING_NAMES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static LOGGED_MISSING: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing", Default::default()));
+static LOGGED_MISSING_NAMES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("gfwl.ordinals.logged_missing_names", Default::default()));
 
 pub fn log_missing_ordinal(ord: u16) {
     if crate::sys::lock(&LOGGED_MISSING).insert(ord) {

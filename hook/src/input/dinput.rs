@@ -28,7 +28,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualKeyboard, VirtualPad};
 use retour::GenericDetour;
@@ -320,7 +320,7 @@ struct Dev {
     last_mouse: Option<(i32, i32, i32, u32)>,
 }
 
-static DEVS: Mutex<Vec<Dev>> = Mutex::new(Vec::new());
+static DEVS: Mutex<Vec<Dev>> = Mutex::new("input.dinput.devs", Vec::new());
 
 /// `DIDATAFORMAT`.
 #[repr(C)]
@@ -664,13 +664,13 @@ fn dik_map() -> &'static [AtomicU8; 256] {
 
 /// Per-seat bindings from DirectInput joystick object pointer `this` to in-game pad port
 /// `0..MAX_PADS_PER_INSTANCE`, plus whether the binding was learnt by live button match.
-static BOUND: Mutex<(u64, Vec<(usize, usize, bool)>)> = Mutex::new((0, Vec::new()));
+static BOUND: Mutex<(u64, Vec<(usize, usize, bool)>)> = Mutex::new("input.dinput.bound", (0, Vec::new()));
 
 /// Cloaked standby DirectInput `&IG_` joystick anchor opened while unseated with
 /// `INPUT_FLAG_PAD_STANDBY`: stays at rest while unseated and carries `Joy::Pad(port 0)`
 /// once a controller claims the seat (unless the game opens the real HID pad natively).
 static STANDBY_DEV: AtomicUsize = AtomicUsize::new(0);
-static STANDBY_GUID: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+static STANDBY_GUID: Mutex<Option<[u8; 16]>> = Mutex::new("input.dinput.standby_guid", None);
 
 fn allow_standby_guid(guid: &[u8; 16]) -> bool {
     let mut guard = STANDBY_GUID.lock();

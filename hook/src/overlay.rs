@@ -24,6 +24,8 @@
 //!   on over and over.
 //! - `frame_ready`: the launcher's shared frame for drawing inside the game (present.rs).
 
+use peerparty_core::sync::traced;
+#[cfg(test)]
 use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -44,7 +46,7 @@ pub struct OverlayListener {
 
 /// Set while controllers are held back after the overlay closed (`HOLD` says how long).
 static HELD: AtomicBool = AtomicBool::new(false);
-static HOLD: Mutex<Hold> = Mutex::new(Hold { until: None });
+static HOLD: traced::Mutex<Hold> = traced::Mutex::new("overlay.hold", Hold { until: None });
 /// The launcher says when the buttons are up (within a second); this is in case it
 /// never does.
 const PADS_HELD_FOR: Duration = Duration::from_secs(2);
@@ -78,7 +80,7 @@ impl Hold {
 
 /// Set while the overlay is open and the buttons down when it opened aren't up yet
 /// (`hid_reports_fresh`), and a moment after they are.
-static FRESH: Mutex<Hold> = Mutex::new(Hold { until: None });
+static FRESH: traced::Mutex<Hold> = traced::Mutex::new("overlay.fresh", Hold { until: None });
 /// How long reports are still taken once the launcher read the buttons up: its reading
 /// and the game's are a few milliseconds apart.
 const FRESH_AFTER_UP: Duration = Duration::from_millis(60);
@@ -91,7 +93,7 @@ pub fn hid_reports_fresh() -> bool {
 
 /// What the game's invite dialog asked to invite to: used by the overlay's invite
 /// buttons until the overlay closes.
-static DIALOG: Mutex<Option<(String, Option<Lobby>)>> = Mutex::new(None);
+static DIALOG: traced::Mutex<Option<(String, Option<Lobby>)>> = traced::Mutex::new("overlay.dialog", None);
 
 pub fn visible() -> bool {
     VISIBLE.load(Ordering::Relaxed)
