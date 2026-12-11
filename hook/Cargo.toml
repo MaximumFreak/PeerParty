@@ -15,14 +15,11 @@ peerparty_hook_photon = { path = "../hook_photon" }
 peerparty_hook_rallyhere = { path = "../hook_rallyhere" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_video = { path = "../hook_video" }
+peerparty_hook_voice = { path = "../hook_voice" }
 peerparty_protocol = { path = "../protocol" }
 retour = "0.3.1"
 # A module's SHA-256, streamed from its file, for the hooks file (config/hooks.rs).
 sha2 = "0.10"
-# Voice (voice.rs): Opus in pure Rust, so the hook needs no C toolchain or codec DLL.
-# Its packet parsing and decoding are safe Rust (unsafe only in its SIMD kernels, each
-# guarded where it is called): it reads other players' packets inside the game.
-rusty-opus = "=1.1.1"
 windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_NetworkManagement_Ndis", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Pipes", "Win32_System_Environment", "Win32_System_Console"] }
 
 [target.'cfg(windows)'.build-dependencies]
@@ -34,6 +31,7 @@ peerparty_core = { path = "../core", features = ["test-util"] }
 peerparty_hook_photon = { path = "../hook_photon", features = ["test-util"] }
 peerparty_hook_rallyhere = { path = "../hook_rallyhere", features = ["test-util"] }
 peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+peerparty_hook_voice = { path = "../hook_voice", features = ["test-util"] }
 
 [lints]
 workspace = true

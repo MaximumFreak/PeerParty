@@ -62,6 +62,7 @@ pub fn init(module: *mut core::ffi::c_void) {
     crate::input::register_host();
     crate::photon::register_host();
     crate::rallyhere::register_host();
+    crate::voice::register_host();
     STARTING.with(|s| s.set(true));
     struct Started;
     impl Drop for Started {

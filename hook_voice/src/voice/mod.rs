@@ -70,10 +70,10 @@ const CH_DATA: u8 = 2;
 const JOIN: u8 = 1;
 const HERE: u8 = 2;
 const LEAVE: u8 = 3;
-pub(crate) const AUDIO: u8 = 4;
+pub const AUDIO: u8 = 4;
 const DATA: u8 = 5;
 /// An Opus packet: rate (u32), channels (u8), samples per channel (u16), the packet.
-pub(crate) const OPUS: u8 = 6;
+pub const OPUS: u8 = 6;
 /// A room's events waiting for the game: past this the oldest go (a game that never
 /// takes them, or a player sending faster than it does).
 const EVENTS_MAX: usize = 4096;
@@ -137,7 +137,7 @@ struct Room {
 /// decoder for each speaker's format, while they're in the room. Boxed: each is large,
 /// and the table moves its entries as it grows.
 #[derive(Default)]
-pub(crate) struct Opus {
+pub struct Opus {
     enc: Option<((u32, u32), Box<rusty_opus::OpusEncoder>)>,
     dec: HashMap<PeerId, ((u32, u32), Box<rusty_opus::OpusDecoder>)>,
 }
@@ -205,7 +205,7 @@ impl Opus {
     /// A speaker's OPUS message as a frame. Anything off (a format or length Opus has
     /// no such frame of, no packet at all, a packet that won't decode) is dropped; a
     /// decoder that failed starts over with the next packet.
-    pub(crate) fn decode(&mut self, from: PeerId, b: &[u8]) -> Option<Frame> {
+    pub fn decode(&mut self, from: PeerId, b: &[u8]) -> Option<Frame> {
         // An empty packet would be a lost one to the decoder (it would make one up).
         if b.len() <= 8 || b[0] != OPUS {
             return None;
@@ -591,7 +591,7 @@ fn encode_audio(f: &Frame) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decode_audio(b: &[u8]) -> Option<Frame> {
+pub fn decode_audio(b: &[u8]) -> Option<Frame> {
     if b.len() < 6 || b[0] != AUDIO {
         return None;
     }
