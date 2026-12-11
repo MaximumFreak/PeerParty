@@ -51,8 +51,22 @@ pub(crate) const WM_APP_MORPH_TO_SESSION: u32 = WM_APP + 102;
 pub(crate) const WM_APP_RESTORE_TO_LAUNCHER: u32 = WM_APP + 103;
 pub(crate) const WM_APP_UPDATE_CURSOR: u32 = WM_APP + 104;
 
-pub(super) const MODE_LAUNCHER: u8 = 0;
-pub(super) const MODE_SESSION: u8 = 1;
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShellMode {
+    Launcher = 0,
+    Session = 1,
+}
+
+impl ShellMode {
+    fn from_u8(v: u8) -> ShellMode {
+        match v {
+            1 => ShellMode::Session,
+            _ => ShellMode::Launcher,
+        }
+    }
+}
+
 pub(super) const CF_UNICODETEXT: u32 = 13;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 pub(super) const MIN_W: i32 = 900;
@@ -86,6 +100,16 @@ pub(super) struct ShellState {
     pub(super) game_icons: Mutex<(usize, usize)>,
 }
 
+impl ShellState {
+    pub(super) fn mode(&self) -> ShellMode {
+        ShellMode::from_u8(self.mode.load(Ordering::Acquire))
+    }
+
+    pub(super) fn set_mode(&self, mode: ShellMode) {
+        self.mode.store(mode as u8, Ordering::Release);
+    }
+}
+
 impl Default for ShellState {
     fn default() -> ShellState {
         ShellState {
@@ -98,7 +122,7 @@ impl Default for ShellState {
             dpi: std::sync::atomic::AtomicU32::new(96),
             launching_ppp_bits: std::sync::atomic::AtomicU32::new(0),
             surrogate: Mutex::new(None),
-            mode: AtomicU8::new(MODE_LAUNCHER),
+            mode: AtomicU8::new(ShellMode::Launcher as u8),
             session_wdata: AtomicPtr::new(std::ptr::null_mut()),
             gpu: Mutex::new(None),
             saved_wp: Mutex::new(None),
@@ -417,7 +441,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
         // Advance active in-process split-screen session lifecycle on this single window.
         if let Some(sess) = active_session.as_mut() {
-            let in_session = state.mode.load(Ordering::Acquire) == MODE_SESSION;
+            let in_session = state.mode() == ShellMode::Session;
 
             let finished = match sess.done_rx.try_recv() {
                 Ok(v) => Some(Ok(v)),
@@ -434,7 +458,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // Safety net: if the session thread panicked while still in MODE_SESSION,
                 // reclaim launcher mode immediately (keeping geometry deferred until we
                 // paint the first Library frame so there is zero black flash).
-                if state.mode.load(Ordering::Acquire) == MODE_SESSION {
+                if state.mode() == ShellMode::Session {
                     unsafe { restore_to_launcher(hwnd, &state, false, true, None) };
                 }
                 let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {

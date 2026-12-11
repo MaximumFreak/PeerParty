@@ -85,7 +85,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         SendMessageW(hwnd, WM_APP_MORPH_TO_SESSION, 0, &mut morph as *mut MorphParams as LPARAM);
     }
     assert!(morph.accepted);
-    assert_eq!(state.mode.load(Ordering::Acquire), MODE_SESSION);
+    assert_eq!(state.mode(), ShellMode::Session);
     let style_in_session = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     assert_eq!(style_in_session & WS_CAPTION, 0, "borderless session style strips caption");
     let mut buf = [0u16; 64];
@@ -102,7 +102,7 @@ fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
         SendMessageW(hwnd, WM_APP_RESTORE_TO_LAUNCHER, 0, &mut restore as *mut RestoreParams as LPARAM);
         drop(Box::from_raw(wdata));
     }
-    assert_eq!(state.mode.load(Ordering::Acquire), MODE_LAUNCHER);
+    assert_eq!(state.mode(), ShellMode::Launcher);
     let style_restored = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     assert_ne!(style_restored & WS_CAPTION, 0, "launcher style restores caption");
     let n2 = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } as usize;

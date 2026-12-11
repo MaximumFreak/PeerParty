@@ -23,7 +23,7 @@ impl Overlay {
         }
         // Split screen's tab goes with the session's second player.
         if self.page == Page::SplitScreen && !self.split() {
-            self.open(Page::Players, self.invite_mode);
+            self.open(Page::Players, self.invite_mode());
         }
         // The rows are built once a frame, and again only when something this frame
         // changed them (another page opened, a row's action done).
@@ -46,7 +46,7 @@ impl Overlay {
             }
         }
         // Page switching and closing.
-        let (page_before, invite_before) = (self.page.clone(), self.invite_mode);
+        let (page_before, mode_before) = (self.page.clone(), self.players_mode);
         let tabs = self.tabs();
         let tab_i = tabs.iter().position(|p| *p == self.page.tab()).unwrap_or(0);
         if nav.next_tab || nav.prev_tab {
@@ -66,7 +66,7 @@ impl Overlay {
                 None => out.push(Cmd::Close),
             }
         }
-        if self.page != page_before || self.invite_mode != invite_before {
+        if self.page != page_before || self.players_mode != mode_before {
             rows = self.rows();
         }
         let selectable: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.selectable).map(|(i, _)| i).collect();

@@ -40,7 +40,7 @@ impl SessionHost {
             return false;
         }
         let o = self.input.kbm_others();
-        if self.close.since.is_none()
+        if !self.close.is_closing()
             && !self.panes_stale
             && (!open || self.has_unblocked_kbm_instance())
             && o == *others
@@ -64,7 +64,7 @@ impl SessionHost {
     /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
     pub(crate) fn finish(mut self) {
         let had_compositor = self.compositor.is_some();
-        if had_compositor || self.close.since.is_some() {
+        if had_compositor || self.close.is_closing() {
             crate::launch::shell_note("session: all copies exited; finishing host");
         }
         self.input.set_direct_routing(input_hub::DirectRouting::default());
@@ -441,7 +441,7 @@ impl SessionHost {
         if self.stagger.pending_spawns.is_empty() || self.stagger.spawner.is_none() {
             return;
         }
-        if self.close.since.is_some() {
+        if self.close.is_closing() {
             self.stagger.pending_spawns.clear();
             return;
         }
@@ -695,7 +695,7 @@ impl SessionHost {
                     self.under_gamebar = true;
                     self.gamebar_changed(true);
                 }
-            } else if !shell_front && (guide_grace || self.shell.ui.is_auto_zoom_pending() || self.close.since.is_some()) {
+            } else if !shell_front && (guide_grace || self.shell.ui.is_auto_zoom_pending() || self.close.is_closing()) {
                 // Brief foreground blip right after pressing Xbox Guide, while a booting
                 // game copy pops up a startup dialog/splash, or while the session is shutting
                 // down: keep the shell visible underneath, but release low-level input capture
@@ -703,7 +703,7 @@ impl SessionHost {
                 self.set_shell_unfocused(true);
                 let pad_btns = self.shell_pad(self.shell.monitor.unwrap_or(0)).buttons;
                 self.shell.ui.sync_pad_held(pad_btns);
-                if self.shell.ui.is_auto_zoom_pending() || self.close.since.is_some() {
+                if self.shell.ui.is_auto_zoom_pending() || self.close.is_closing() {
                     self.frame_shell(false);
                 }
             } else if !shell_front {
@@ -986,7 +986,7 @@ impl SessionHost {
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let poll_monitors = self.close.since.is_none();
+        let poll_monitors = !self.close.is_closing();
         let (reconciled, hz_changed) = {
             let Some(c) = self.compositor.as_mut() else { return };
             let rec = if c.tick_with_poll(poll_monitors) {
@@ -1037,20 +1037,22 @@ impl SessionHost {
         let close_all = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel);
         if window_close || close_all {
             let how = if window_close { "the session's window was closed" } else { "Close all in PeerParty's window" };
-            if self.close.since.is_none() {
-                c.close_instances(&self.instances, how);
-                self.close.since = Some(Instant::now());
-            } else if !self.close.ended_all {
-                // Asked again while they close: ended now.
-                self.close.ended_all = true;
-                self.close.ended_all_at = Some(Instant::now());
-                c.terminate_instances(&self.instances, &format!("{how} again while closing"));
+            match self.close {
+                ClosePhase::Idle => {
+                    c.close_instances(&self.instances, how);
+                    self.close = ClosePhase::Waiting { since: Instant::now() };
+                }
+                ClosePhase::Waiting { .. } => {
+                    // Asked again while they close: ended now.
+                    self.close = ClosePhase::Escalated { at: Instant::now() };
+                    c.terminate_instances(&self.instances, &format!("{how} again while closing"));
+                }
+                ClosePhase::Escalated { .. } => {}
             }
-        } else if !self.close.ended_all && self.close.since.is_some_and(|t| t.elapsed() >= CLOSE_WAIT) {
-            self.close.ended_all = true;
-            self.close.ended_all_at = Some(Instant::now());
+        } else if let ClosePhase::Waiting { since } = self.close && since.elapsed() >= CLOSE_WAIT {
+            self.close = ClosePhase::Escalated { at: Instant::now() };
             c.terminate_instances(&self.instances, &format!("still running {} s after being asked to close", CLOSE_WAIT.as_secs()));
-        } else if self.close.ended_all && self.close.ended_all_at.is_some_and(|t| t.elapsed() >= FORCE_CLOSE_WAIT) {
+        } else if let ClosePhase::Escalated { at } = self.close && at.elapsed() >= FORCE_CLOSE_WAIT {
             c.terminate_instances(&self.instances, &format!("still alive {} s after force close; detaching", FORCE_CLOSE_WAIT.as_secs()));
             crate::launch::shell_note(&format!(
                 "session: detaching remaining copy(ies) {}s after force close so session can exit",

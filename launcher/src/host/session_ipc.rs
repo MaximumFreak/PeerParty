@@ -54,7 +54,9 @@ impl SessionHost {
                 if self.prefs.overlay && !again {
                     self.show(i, page, invite, "the game");
                     if self.panes[i].visible {
-                        self.panes[i].overlay.friend_add = friend_add;
+                        if friend_add {
+                            self.panes[i].overlay.players_mode = ui::PlayersMode::FriendAdd;
+                        }
                         self.panes[i].render.dirty = true;
                         self.panes[i].nav.game_asked = Some(asked);
                     }

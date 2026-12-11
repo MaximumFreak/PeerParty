@@ -301,6 +301,15 @@ impl PaneOverlay {
     }
 }
 
+/// Hold-chord edge tracker for opening a pane's overlay with a controller chord.
+#[derive(Clone, Copy, Default)]
+enum ChordState {
+    #[default]
+    Idle,
+    Holding { since: Instant },
+    Fired,
+}
+
 /// A pane's overlay's own navigation while it's open, and the edges of what its
 /// controller opens it with while it's closed: the pointer, a chord held or recorded.
 struct PaneNav {
@@ -319,8 +328,7 @@ struct PaneNav {
     /// The page the game asked for since the overlay opened (`HookMsg::Open`): asked
     /// again, the overlay stays where its player has gone on it.
     game_asked: Option<String>,
-    chord_since: Option<Instant>,
-    chord_fired: bool,
+    chord: ChordState,
     repeat: crate::ui::shared::RepeatTimer,
 }
 
@@ -333,8 +341,7 @@ impl PaneNav {
             pad_prev: 0,
             pads_held: None,
             game_asked: None,
-            chord_since: None,
-            chord_fired: false,
+            chord: ChordState::Idle,
             repeat: crate::ui::shared::RepeatTimer::default(),
         }
     }
@@ -463,13 +470,22 @@ pub(super) enum OverlayOwner {
 }
 
 /// Session shutdown / graceful close escalation state.
-#[derive(Default)]
-struct CloseState {
-    /// When the user asked to close the session (its window's Close, or Close all): the
-    /// copies still running after `CLOSE_WAIT` are ended, once (`ended_all`).
-    since: Option<Instant>,
-    ended_all: bool,
-    ended_all_at: Option<Instant>,
+#[derive(Clone, Copy, Default)]
+enum ClosePhase {
+    #[default]
+    Idle,
+    /// Graceful close requested at `since`: copies still running after `CLOSE_WAIT` are
+    /// terminated once.
+    Waiting { since: Instant },
+    /// Force-termination requested at `at`: remaining copies are detached after
+    /// `FORCE_CLOSE_WAIT` so the session can exit.
+    Escalated { at: Instant },
+}
+
+impl ClosePhase {
+    fn is_closing(self) -> bool {
+        !matches!(self, ClosePhase::Idle)
+    }
 }
 
 /// Per-player input profile, seat mapping, Raw Input device cache, and KB/M routing state.
@@ -606,7 +622,7 @@ struct SessionHost {
     /// The panes need telling to the copies again (a layout change, a copy's window
     /// reported).
     panes_stale: bool,
-    close: CloseState,
+    close: ClosePhase,
     nav: NavState,
     key: String,
     prefs: Prefs,
@@ -692,7 +708,7 @@ impl SessionHost {
             firewall: FirewallWatcher::new(crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()), packaged),
             saver: PrefsSync::start(&prefs),
             panes_stale: compositor.is_some(),
-            close: CloseState::default(),
+            close: ClosePhase::Idle,
             compositor,
             nav: NavState::new(),
             key: crate::ui::store::key_of(exe),

@@ -590,13 +590,31 @@ pub struct Toast {
     pub until: Instant,
 }
 
-pub struct Overlay {
-    pub page: Page,
+/// Why the Players page was opened by the game (mutually exclusive intents).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayersMode {
+    #[default]
+    Normal,
     /// Opened from the game's invite dialog: the Players page invites.
-    pub invite_mode: bool,
+    Invite,
     /// Opened from the game's "Add friend" button: the Players page says first that
     /// everyone on it is a friend already (PeerParty has no friend requests).
-    pub friend_add: bool,
+    FriendAdd,
+}
+
+/// Two-step player block confirmation and post-block undo window.
+enum BlockState {
+    Idle,
+    /// Block pressed once for this player (by id): a second press within `BLOCK_ARMED`
+    /// blocks them.
+    Armed { id: String, at: Instant },
+    /// The player just blocked: the Players page offers Undo for `BLOCK_UNDO`.
+    Blocked { id: String, name: String, at: Instant },
+}
+
+pub struct Overlay {
+    pub page: Page,
+    pub players_mode: PlayersMode,
     sel: usize,
     scroll_to_sel: bool,
     /// The selected row's `Row::key`, to find it again after a state update.
@@ -621,11 +639,7 @@ pub struct Overlay {
     /// Whether `frame` paints the panel's background itself (the host draws it once
     /// and keeps it instead: see `background`).
     pub paints_background: bool,
-    /// Block pressed once for this player (by id): a second press within BLOCK_ARMED
-    /// blocks them.
-    block_armed: Option<(String, Instant)>,
-    /// The player just blocked (id, name): the Players page offers Undo for BLOCK_UNDO.
-    blocked: Option<(String, String, Instant)>,
+    block_state: BlockState,
     /// A split-screen session's players on this PC, for the Players page (the host
     /// fills it in while the overlay is open).
     pub seats: Option<Seats>,
@@ -761,8 +775,7 @@ impl Overlay {
     pub fn new(game_name: String) -> Overlay {
         Overlay {
             page: Page::Players,
-            invite_mode: false,
-            friend_add: false,
+            players_mode: PlayersMode::Normal,
             sel: 0,
             scroll_to_sel: false,
             sel_key: None,
@@ -777,8 +790,7 @@ impl Overlay {
             firewall: None,
             panel: None,
             paints_background: true,
-            block_armed: None,
-            blocked: None,
+            block_state: BlockState::Idle,
             seats: None,
             audio_muted: false,
             audio_output: None,
@@ -787,6 +799,10 @@ impl Overlay {
             can_open_full_menu: false,
             monitor_label: None,
         }
+    }
+
+    pub fn invite_mode(&self) -> bool {
+        self.players_mode == PlayersMode::Invite
     }
 
     /// Zero-based player slot for this overlay (used for accent color and `P{n}` badge).
@@ -802,8 +818,7 @@ impl Overlay {
 
     pub fn open(&mut self, page: Page, invite_mode: bool) {
         self.page = page;
-        self.invite_mode = invite_mode;
-        self.friend_add = false;
+        self.players_mode = if invite_mode { PlayersMode::Invite } else { PlayersMode::Normal };
         self.sel = 0;
         self.scroll_to_sel = true;
         self.sel_key = None;

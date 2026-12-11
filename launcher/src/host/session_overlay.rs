@@ -75,16 +75,13 @@ impl SessionHost {
             }
             let held = chord_on && self.pane_pad(i) & chord == chord;
             let nav = &mut self.panes[i].nav;
-            match (held, nav.chord_since) {
-                (true, None) => nav.chord_since = Some(Instant::now()),
-                (true, Some(t)) if !nav.chord_fired && t.elapsed() >= chord_hold => {
-                    nav.chord_fired = true;
+            match (held, nav.chord) {
+                (true, ChordState::Idle) => nav.chord = ChordState::Holding { since: Instant::now() },
+                (true, ChordState::Holding { since }) if since.elapsed() >= chord_hold => {
+                    nav.chord = ChordState::Fired;
                     opens.push((i, format!("{} held", pad::names(chord)), false, false));
                 }
-                (false, _) => {
-                    nav.chord_since = None;
-                    nav.chord_fired = false;
-                }
+                (false, _) => nav.chord = ChordState::Idle,
                 _ => {}
             }
         }
