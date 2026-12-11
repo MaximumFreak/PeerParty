@@ -21,6 +21,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: read
 
 jobs:
   check:
@@ -372,26 +373,27 @@ jobs:
     name: Nightly Linux / SteamOS (peerparty)
     needs: check
     if: needs.check.outputs.should_build == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 15
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust (Linux + GUI deps)
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          install-gui-deps: "true"
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-testexe-launcher-v2
+          shared-key: ci-linux-testexe-launcher-v3
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layer
+        shell: bash
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_BUILD_CHANNEL: nightly
@@ -399,7 +401,7 @@ jobs:
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --profile testexe --locked -p peerparty
           cargo build --locked --release -p peerparty_vk_layer
 
