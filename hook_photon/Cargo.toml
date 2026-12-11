@@ -1,0 +1,21 @@
+[package]
+name = "peerparty_hook_photon"
+description = "Photon Realtime, PUN, Chat, Voice, Bolt, and Fusion LAN server layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Exposes internal protocol codecs for cross-crate untrusted-input fuzz tests in `hook`.
+test-util = []
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true
