@@ -142,45 +142,59 @@ fn find(h: usize) -> bool {
     with(|s| s.handles.contains(&h))
 }
 
-unsafe extern "system" fn initialize(_party: usize, _title: *const c_char, out: *mut usize) -> PartyError {
-    if out.is_null() {
-        return BAD;
-    }
-    unsafe { *out = handle() };
-    log!("party-xbl initialized");
-    OK
-}
-
-unsafe extern "system" fn ok1(_a: usize) -> PartyError {
-    OK
-}
-
-unsafe extern "system" fn ok2(_a: usize, _b: usize) -> PartyError {
-    OK
-}
-
-unsafe extern "system" fn ok5(_h: usize, _id: u32, _ok: u8, _token: usize, _sig: usize) -> PartyError {
-    OK
-}
-
-unsafe extern "system" fn ok_affinity(_thread: u32, _mask: u64) -> PartyError {
-    OK
-}
-
-unsafe extern "system" fn get_two(a: *mut usize, b: *mut usize) -> PartyError {
-    for p in [a, b] {
-        if !p.is_null() {
-            unsafe { *p = 0 };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn initialize(_party: usize, _title: *const c_char, out: *mut usize) -> PartyError {
+        if out.is_null() {
+            return BAD;
         }
+        unsafe { *out = handle() };
+        log!("party-xbl initialized");
+        OK
     }
-    OK
 }
 
-unsafe extern "system" fn get_affinity(_thread: u32, mask: *mut u64) -> PartyError {
-    if !mask.is_null() {
-        unsafe { *mask = 0 };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn ok1(_a: usize) -> PartyError {
+        OK
     }
-    OK
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn ok2(_a: usize, _b: usize) -> PartyError {
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn ok5(_h: usize, _id: u32, _ok: u8, _token: usize, _sig: usize) -> PartyError {
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn ok_affinity(_thread: u32, _mask: u64) -> PartyError {
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_two(a: *mut usize, b: *mut usize) -> PartyError {
+        for p in [a, b] {
+            if !p.is_null() {
+                unsafe { *p = 0 };
+            }
+        }
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_affinity(_thread: u32, mask: *mut u64) -> PartyError {
+        if !mask.is_null() {
+            unsafe { *mask = 0 };
+        }
+        OK
+    }
 }
 
 /// PARTY_XBL_REQUIRED_CHAT_PERMISSION_INFO_CHANGED_STATE_CHANGE.
@@ -211,61 +225,65 @@ fn permissions_changed() {
     }
 }
 
-unsafe extern "system" fn start(_h: usize, count: *mut u32, changes: *mut *const *const u32) -> PartyError {
-    if count.is_null() || changes.is_null() {
-        return BAD;
-    }
-    permissions_changed();
-    let dropped = with(|s| {
-        s.lists.clear();
-        let batch: Vec<Change> = s.queue.drain(..).collect();
-        let ptrs: Vec<*const u32> = batch.iter().map(|c| c.ptr).collect();
-        unsafe {
-            *count = ptrs.len() as u32;
-            *changes = if ptrs.is_empty() { std::ptr::null() } else { ptrs.as_ptr() };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn start(_h: usize, count: *mut u32, changes: *mut *const *const u32) -> PartyError {
+        if count.is_null() || changes.is_null() {
+            return BAD;
         }
-        if batch.is_empty() {
-            return Vec::new();
+        permissions_changed();
+        let dropped = with(|s| {
+            s.lists.clear();
+            let batch: Vec<Change> = s.queue.drain(..).collect();
+            let ptrs: Vec<*const u32> = batch.iter().map(|c| c.ptr).collect();
+            unsafe {
+                *count = ptrs.len() as u32;
+                *changes = if ptrs.is_empty() { std::ptr::null() } else { ptrs.as_ptr() };
+            }
+            if batch.is_empty() {
+                return Vec::new();
+            }
+            // Moving the Vec into the deque keeps its heap array where the game was told.
+            s.out.push_back((ptrs, batch));
+            if s.out.len() > MAX_BATCHES { s.out.pop_front().map(|(_, c)| c).unwrap_or_default() } else { Vec::new() }
+        });
+        for c in dropped {
+            (c.free)();
         }
-        // Moving the Vec into the deque keeps its heap array where the game was told.
-        s.out.push_back((ptrs, batch));
-        if s.out.len() > MAX_BATCHES { s.out.pop_front().map(|(_, c)| c).unwrap_or_default() } else { Vec::new() }
-    });
-    for c in dropped {
-        (c.free)();
+        OK
     }
-    OK
 }
 
-/// The game returns `count` changes it got, from one batch or several; each is freed
-/// once, and pointers it never got are ignored.
-unsafe extern "system" fn finish(_h: usize, count: u32, changes: *const *const u32) -> PartyError {
-    if count == 0 {
-        return OK;
-    }
-    let done = with(|s| {
-        let held: usize = s.out.iter().map(|(_, c)| c.len()).sum();
-        if changes.is_null() || count as usize > held {
-            return None;
+crate::sys::ffi::ffi_fn! {
+    /// The game returns `count` changes it got, from one batch or several; each is freed
+    /// once, and pointers it never got are ignored.
+    unsafe extern "system" fn finish(_h: usize, count: u32, changes: *const *const u32) -> PartyError {
+        if count == 0 {
+            return OK;
         }
-        let returned: Vec<*const u32> = (0..count as usize).map(|i| unsafe { changes.add(i).read_unaligned() }).collect();
-        let mut done = Vec::new();
-        for p in returned {
-            for (_, b) in s.out.iter_mut() {
-                if let Some(i) = b.iter().position(|c| c.ptr == p) {
-                    done.push(b.swap_remove(i));
-                    break;
+        let done = with(|s| {
+            let held: usize = s.out.iter().map(|(_, c)| c.len()).sum();
+            if changes.is_null() || count as usize > held {
+                return None;
+            }
+            let returned: Vec<*const u32> = (0..count as usize).map(|i| unsafe { changes.add(i).read_unaligned() }).collect();
+            let mut done = Vec::new();
+            for p in returned {
+                for (_, b) in s.out.iter_mut() {
+                    if let Some(i) = b.iter().position(|c| c.ptr == p) {
+                        done.push(b.swap_remove(i));
+                        break;
+                    }
                 }
             }
+            s.out.retain(|(_, b)| !b.is_empty());
+            Some(done)
+        });
+        let Some(done) = done else { return BAD };
+        for c in done {
+            (c.free)();
         }
-        s.out.retain(|(_, b)| !b.is_empty());
-        Some(done)
-    });
-    let Some(done) = done else { return BAD };
-    for c in done {
-        (c.free)();
+        OK
     }
-    OK
 }
 
 #[repr(C)]
@@ -277,77 +295,85 @@ struct CreateLocalCompleted {
     user: usize,
 }
 
-unsafe extern "system" fn create_local(_h: usize, xuid: u64, async_id: usize, out: *mut usize) -> PartyError {
-    let h = with(|s| {
-        if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && u.local) {
-            let h = user_ptr(u);
-            if !s.handles.contains(&h) {
-                u.context = 0;
-                s.handles.push(h);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_local(_h: usize, xuid: u64, async_id: usize, out: *mut usize) -> PartyError {
+        let h = with(|s| {
+            if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && u.local) {
+                let h = user_ptr(u);
+                if !s.handles.contains(&h) {
+                    u.context = 0;
+                    s.handles.push(h);
+                }
+                return h;
             }
-            return h;
+            let u = Box::new(ChatUser { xuid, local: true, context: 0 });
+            let h = user_ptr(&u);
+            s.users.push(u);
+            s.handles.push(h);
+            h
+        });
+        if !out.is_null() {
+            unsafe { *out = h };
         }
-        let u = Box::new(ChatUser { xuid, local: true, context: 0 });
-        let h = user_ptr(&u);
-        s.users.push(u);
-        s.handles.push(h);
-        h
-    });
-    if !out.is_null() {
-        unsafe { *out = h };
+        publish_xuid(xuid);
+        push(CreateLocalCompleted { kind: 0, result: 0, error: 0, async_id, user: h });
+        log!("party-xbl local chat user for Xbox user {xuid}");
+        OK
     }
-    publish_xuid(xuid);
-    push(CreateLocalCompleted { kind: 0, result: 0, error: 0, async_id, user: h });
-    log!("party-xbl local chat user for Xbox user {xuid}");
-    OK
 }
 
-unsafe extern "system" fn create_remote(_h: usize, xuid: u64, out: *mut usize) -> PartyError {
-    let h = with(|s| {
-        if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && !u.local) {
-            // One destroyed earlier is kept alive but forgotten: made again, it is listed
-            // again (and hears permission changes) like a new one.
-            let h = user_ptr(u);
-            if !s.handles.contains(&h) {
-                u.context = 0;
-                s.handles.push(h);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_remote(_h: usize, xuid: u64, out: *mut usize) -> PartyError {
+        let h = with(|s| {
+            if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && !u.local) {
+                // One destroyed earlier is kept alive but forgotten: made again, it is listed
+                // again (and hears permission changes) like a new one.
+                let h = user_ptr(u);
+                if !s.handles.contains(&h) {
+                    u.context = 0;
+                    s.handles.push(h);
+                }
+                return h;
             }
-            return h;
+            let u = Box::new(ChatUser { xuid, local: false, context: 0 });
+            let h = user_ptr(&u);
+            s.users.push(u);
+            s.handles.push(h);
+            h
+        });
+        if !out.is_null() {
+            unsafe { *out = h };
         }
-        let u = Box::new(ChatUser { xuid, local: false, context: 0 });
-        let h = user_ptr(&u);
-        s.users.push(u);
-        s.handles.push(h);
-        h
-    });
-    if !out.is_null() {
-        unsafe { *out = h };
+        OK
     }
-    OK
 }
 
-unsafe extern "system" fn destroy(_h: usize, user: usize) -> PartyError {
-    // Kept alive (a game may read a handle in the same batch); just forgotten.
-    with(|s| s.handles.retain(|h| *h != user));
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn destroy(_h: usize, user: usize) -> PartyError {
+        // Kept alive (a game may read a handle in the same batch); just forgotten.
+        with(|s| s.handles.retain(|h| *h != user));
+        OK
+    }
 }
 
-unsafe extern "system" fn get_users(_h: usize, count: *mut u32, users: *mut *const usize) -> PartyError {
-    if count.is_null() || users.is_null() {
-        return BAD;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_users(_h: usize, count: *mut u32, users: *mut *const usize) -> PartyError {
+        if count.is_null() || users.is_null() {
+            return BAD;
+        }
+        with(|s| {
+            if s.lists.len() >= 64 {
+                s.lists.remove(0);
+            }
+            let list = s.handles.clone();
+            unsafe {
+                *count = list.len() as u32;
+                *users = list.as_ptr();
+            }
+            s.lists.push(list);
+        });
+        OK
     }
-    with(|s| {
-        if s.lists.len() >= 64 {
-            s.lists.remove(0);
-        }
-        let list = s.handles.clone();
-        unsafe {
-            *count = list.len() as u32;
-            *users = list.as_ptr();
-        }
-        s.lists.push(list);
-    });
-    OK
 }
 
 #[repr(C)]
@@ -365,26 +391,28 @@ struct LoginCompleted {
 
 unsafe impl Send for LoginCompleted {}
 
-unsafe extern "system" fn login(user: usize, async_id: usize) -> PartyError {
-    if !find(user) {
-        return BAD;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn login(user: usize, async_id: usize) -> PartyError {
+        if !find(user) {
+            return BAD;
+        }
+        let entity = CString::new(crate::playfab::entity_id()).unwrap_or_default();
+        let token = CString::new(format!("peerparty-{}", crate::playfab::entity_id())).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        push(LoginCompleted {
+            kind: 4,
+            result: 0,
+            error: 0,
+            user,
+            async_id,
+            entity: entity.as_ptr(),
+            token: token.as_ptr(),
+            expires: now + 86_400,
+            _keep: (entity, token),
+        });
+        log!("party-xbl LoginToPlayFab: signed in as the LAN entity");
+        OK
     }
-    let entity = CString::new(crate::playfab::entity_id()).unwrap_or_default();
-    let token = CString::new(format!("peerparty-{}", crate::playfab::entity_id())).unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    push(LoginCompleted {
-        kind: 4,
-        result: 0,
-        error: 0,
-        user,
-        async_id,
-        entity: entity.as_ptr(),
-        token: token.as_ptr(),
-        expires: now + 86_400,
-        _keep: (entity, token),
-    });
-    log!("party-xbl LoginToPlayFab: signed in as the LAN entity");
-    OK
 }
 
 #[repr(C)]
@@ -426,131 +454,149 @@ fn peer_of_xuid(xuid: u64) -> Option<peerparty_core::PeerId> {
         .or_else(|| crate::xboxlive::peer_of(xuid).filter(|p| *p != lan.me()))
 }
 
-unsafe extern "system" fn entity_ids(_h: usize, count: u32, xuids: *const u64, user: usize, async_id: usize) -> PartyError {
-    let ids: Vec<u64> = if xuids.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(xuids, count as usize) }.to_vec() };
-    let mut strings = Vec::new();
-    let mut maps = Vec::new();
-    let mine: Vec<u64> = with(|s| {
-        s.users
-            .iter()
-            .filter(|u| u.local && s.handles.contains(&user_ptr(u)))
-            .map(|u| u.xuid)
-            .collect()
-    });
-    let fallback_mine = if mine.is_empty() { crate::xboxlive::my_xuid() } else { None };
-    for x in &ids {
-        let entity = if mine.contains(x) || Some(*x) == fallback_mine {
-            Some(crate::playfab::entity_id())
-        } else {
-            peer_of_xuid(*x).map(crate::playfab::entity_of)
-        };
-        if let Some(e) = entity {
-            let c = CString::new(e).unwrap_or_default();
-            maps.push(Mapping { xuid: *x, entity: c.as_ptr() });
-            strings.push(c);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn entity_ids(_h: usize, count: u32, xuids: *const u64, user: usize, async_id: usize) -> PartyError {
+        let ids: Vec<u64> = if xuids.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(xuids, count as usize) }.to_vec() };
+        let mut strings = Vec::new();
+        let mut maps = Vec::new();
+        let mine: Vec<u64> = with(|s| {
+            s.users
+                .iter()
+                .filter(|u| u.local && s.handles.contains(&user_ptr(u)))
+                .map(|u| u.xuid)
+                .collect()
+        });
+        let fallback_mine = if mine.is_empty() { crate::xboxlive::my_xuid() } else { None };
+        for x in &ids {
+            let entity = if mine.contains(x) || Some(*x) == fallback_mine {
+                Some(crate::playfab::entity_id())
+            } else {
+                peer_of_xuid(*x).map(crate::playfab::entity_of)
+            };
+            if let Some(e) = entity {
+                let c = CString::new(e).unwrap_or_default();
+                maps.push(Mapping { xuid: *x, entity: c.as_ptr() });
+                strings.push(c);
+            }
+        }
+        log!("party-xbl entity ids for {} Xbox users: {} on the LAN", ids.len(), maps.len());
+        push(EntityIdsCompleted {
+            kind: 5,
+            result: 0,
+            error: 0,
+            sandbox: c"RETAIL".as_ptr(),
+            user,
+            async_id,
+            count: maps.len() as u32,
+            mappings: maps.as_ptr(),
+            _keep: (maps, strings),
+        });
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_local(user: usize, out: *mut u8) -> PartyError {
+        let local = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.local));
+        match (local, out.is_null()) {
+            (Some(l), false) => {
+                unsafe { *out = u8::from(l) };
+                OK
+            }
+            _ => BAD,
         }
     }
-    log!("party-xbl entity ids for {} Xbox users: {} on the LAN", ids.len(), maps.len());
-    push(EntityIdsCompleted {
-        kind: 5,
-        result: 0,
-        error: 0,
-        sandbox: c"RETAIL".as_ptr(),
-        user,
-        async_id,
-        count: maps.len() as u32,
-        mappings: maps.as_ptr(),
-        _keep: (maps, strings),
-    });
-    OK
 }
 
-unsafe extern "system" fn is_local(user: usize, out: *mut u8) -> PartyError {
-    let local = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.local));
-    match (local, out.is_null()) {
-        (Some(l), false) => {
-            unsafe { *out = u8::from(l) };
-            OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn xuid(user: usize, out: *mut u64) -> PartyError {
+        let x = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.xuid));
+        match (x, out.is_null()) {
+            (Some(x), false) => {
+                unsafe { *out = x };
+                OK
+            }
+            _ => BAD,
         }
-        _ => BAD,
     }
 }
 
-unsafe extern "system" fn xuid(user: usize, out: *mut u64) -> PartyError {
-    let x = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.xuid));
-    match (x, out.is_null()) {
-        (Some(x), false) => {
-            unsafe { *out = x };
-            OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_context(user: usize, ctx: usize) -> PartyError {
+        with(|s| match s.users.iter_mut().find(|u| user_ptr(u) == user) {
+            Some(u) => {
+                u.context = ctx;
+                OK
+            }
+            None => BAD,
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_context(user: usize, out: *mut usize) -> PartyError {
+        let c = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.context));
+        match (c, out.is_null()) {
+            (Some(c), false) => {
+                unsafe { *out = c };
+                OK
+            }
+            _ => BAD,
         }
-        _ => BAD,
     }
 }
 
-unsafe extern "system" fn set_context(user: usize, ctx: usize) -> PartyError {
-    with(|s| match s.users.iter_mut().find(|u| user_ptr(u) == user) {
-        Some(u) => {
-            u.context = ctx;
-            OK
+crate::sys::ffi::ffi_fn! {
+    /// PARTY_XBL_ACCESSIBILITY_SETTINGS: two PartyBools, the language (84 + 1 chars), gender.
+    unsafe extern "system" fn accessibility(user: usize, out: *mut u8) -> PartyError {
+        if out.is_null() || !find(user) {
+            return BAD;
         }
-        None => BAD,
-    })
-}
-
-unsafe extern "system" fn get_context(user: usize, out: *mut usize) -> PartyError {
-    let c = with(|s| s.users.iter().find(|u| user_ptr(u) == user).map(|u| u.context));
-    match (c, out.is_null()) {
-        (Some(c), false) => {
-            unsafe { *out = c };
-            OK
+        unsafe {
+            std::ptr::write_bytes(out, 0, 2 + 85 + 1 + 4);
+            let lang = b"en-US";
+            std::ptr::copy_nonoverlapping(lang.as_ptr(), out.add(2), lang.len());
         }
-        _ => BAD,
+        OK
     }
 }
 
-/// PARTY_XBL_ACCESSIBILITY_SETTINGS: two PartyBools, the language (84 + 1 chars), gender.
-unsafe extern "system" fn accessibility(user: usize, out: *mut u8) -> PartyError {
-    if out.is_null() || !find(user) {
-        return BAD;
+crate::sys::ffi::ffi_fn! {
+    /// PARTY_XBL_CHAT_PERMISSION_INFO: what the real service allows with the target (see
+    /// the module comment), everything when it hasn't said.
+    unsafe extern "system" fn permission(user: usize, target: usize, out: *mut u32) -> PartyError {
+        if out.is_null() || !find(user) {
+            return BAD;
+        }
+        let xuid = with(|s| s.users.iter().find(|u| user_ptr(u) == target).map(|u| u.xuid));
+        let (mask, reason) = xuid.map_or((crate::hub::accounts::XBOX_ALL_CHAT, 0), crate::hub::accounts::xbox_chat_permission);
+        unsafe {
+            *out = mask;
+            *out.add(1) = reason;
+        }
+        OK
     }
-    unsafe {
-        std::ptr::write_bytes(out, 0, 2 + 85 + 1 + 4);
-        let lang = b"en-US";
-        std::ptr::copy_nonoverlapping(lang.as_ptr(), out.add(2), lang.len());
-    }
-    OK
 }
 
-/// PARTY_XBL_CHAT_PERMISSION_INFO: what the real service allows with the target (see
-/// the module comment), everything when it hasn't said.
-unsafe extern "system" fn permission(user: usize, target: usize, out: *mut u32) -> PartyError {
-    if out.is_null() || !find(user) {
-        return BAD;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn privacy(user: usize, out: *mut u32) -> PartyError {
+        if out.is_null() || !find(user) {
+            return BAD;
+        }
+        unsafe { *out = 0 };
+        OK
     }
-    let xuid = with(|s| s.users.iter().find(|u| user_ptr(u) == target).map(|u| u.xuid));
-    let (mask, reason) = xuid.map_or((crate::hub::accounts::XBOX_ALL_CHAT, 0), crate::hub::accounts::xbox_chat_permission);
-    unsafe {
-        *out = mask;
-        *out.add(1) = reason;
-    }
-    OK
 }
 
-unsafe extern "system" fn privacy(user: usize, out: *mut u32) -> PartyError {
-    if out.is_null() || !find(user) {
-        return BAD;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn error_message(error: u32, out: *mut *const c_char) -> PartyError {
+        if out.is_null() {
+            return BAD;
+        }
+        unsafe { *out = if error == OK { c"Success".as_ptr() } else { c"peerparty: the call failed".as_ptr() } };
+        let _: *const c_void = std::ptr::null();
+        OK
     }
-    unsafe { *out = 0 };
-    OK
-}
-
-unsafe extern "system" fn error_message(error: u32, out: *mut *const c_char) -> PartyError {
-    if out.is_null() {
-        return BAD;
-    }
-    unsafe { *out = if error == OK { c"Success".as_ptr() } else { c"peerparty: the call failed".as_ptr() } };
-    let _: *const c_void = std::ptr::null();
-    OK
 }
 
 #[cfg(test)]
