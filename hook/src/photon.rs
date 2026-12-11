@@ -50,6 +50,7 @@ pub mod wss {
 /// Wires the host `hook` crate's callbacks into `peerparty_hook_photon`.
 pub(crate) fn register_host() {
     peerparty_hook_photon::set_host(peerparty_hook_photon::PhotonHost {
+        config_modes_official: crate::config::modes::official,
         https_server: crate::https::server,
         net_enabled: crate::net::enabled,
         net_skip: crate::net::skip,
