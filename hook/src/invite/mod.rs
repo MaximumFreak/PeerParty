@@ -556,6 +556,7 @@ pub enum Decision {
 
 impl Decision {
     /// Whether the game hears "received" (it hasn't yet).
+    #[allow(dead_code)]
     pub fn received(self) -> bool {
         self != Decision::Forced
     }
