@@ -174,32 +174,44 @@ vmethod! {
     }
 }
 
-pub(super) unsafe extern "C" fn input_connected(this: usize, handles_out: *mut u64) -> i32 {
-    let Some(f) = real("SteamAPI_ISteamInput_GetConnectedControllers") else { return 0 };
-    let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
-    let n = unsafe { f(unwrap(this), handles_out) };
-    filter_connected(this, "SteamAPI_ISteamInput_GetConnectedControllers", handles_out, n)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn input_connected(this: usize, handles_out: *mut u64) -> i32 {
+        let Some(f) = real("SteamAPI_ISteamInput_GetConnectedControllers") else { return 0 };
+        let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+        let n = unsafe { f(unwrap(this), handles_out) };
+        filter_connected(this, "SteamAPI_ISteamInput_GetConnectedControllers", handles_out, n)
+    }
 }
 
-pub(super) unsafe extern "C" fn controller_connected(this: usize, handles_out: *mut u64) -> i32 {
-    let Some(f) = real("SteamAPI_ISteamController_GetConnectedControllers") else { return 0 };
-    let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
-    let n = unsafe { f(unwrap(this), handles_out) };
-    filter_connected(this, "SteamAPI_ISteamController_GetConnectedControllers", handles_out, n)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn controller_connected(this: usize, handles_out: *mut u64) -> i32 {
+        let Some(f) = real("SteamAPI_ISteamController_GetConnectedControllers") else { return 0 };
+        let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+        let n = unsafe { f(unwrap(this), handles_out) };
+        filter_connected(this, "SteamAPI_ISteamController_GetConnectedControllers", handles_out, n)
+    }
 }
 
-pub(super) unsafe extern "C" fn input_digital(this: usize, input: u64, action: u64) -> u16 {
-    digital("SteamAPI_ISteamInput_GetDigitalActionData", this, input, action)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn input_digital(this: usize, input: u64, action: u64) -> u16 {
+        digital("SteamAPI_ISteamInput_GetDigitalActionData", this, input, action)
+    }
 }
 
-pub(super) unsafe extern "C" fn input_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
-    analog("SteamAPI_ISteamInput_GetAnalogActionData", out, this, input, action)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn input_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
+        analog("SteamAPI_ISteamInput_GetAnalogActionData", out, this, input, action)
+    }
 }
 
-pub(super) unsafe extern "C" fn controller_digital(this: usize, input: u64, action: u64) -> u16 {
-    digital("SteamAPI_ISteamController_GetDigitalActionData", this, input, action)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn controller_digital(this: usize, input: u64, action: u64) -> u16 {
+        digital("SteamAPI_ISteamController_GetDigitalActionData", this, input, action)
+    }
 }
 
-pub(super) unsafe extern "C" fn controller_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
-    analog("SteamAPI_ISteamController_GetAnalogActionData", out, this, input, action)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn controller_analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
+        analog("SteamAPI_ISteamController_GetAnalogActionData", out, this, input, action)
+    }
 }

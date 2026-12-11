@@ -113,27 +113,29 @@ unsafe fn method(obj: usize, i: usize) -> Option<usize> {
     (f != 0 && MODULE.get().is_some_and(|m| *m != 0 && module_of(f) == *m)).then_some(f)
 }
 
-unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
-    let hr = unsafe { QUERY.get().unwrap().call(clsid, iid, out) };
-    if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == CLSID_UI {
-        let obj = unsafe { *out };
-        let iid = unsafe { *iid };
-        if obj != 0 && (iid == IID_UI || IID_UI_2_TO_4.contains(&iid)) {
-            unsafe { hook_methods(obj, iid != IID_UI) };
-        }
-    }
-    if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == XNETWORKING {
-        let obj = unsafe { *out };
-        let iid = unsafe { *iid };
-        if obj != 0 && VERIFY.get().is_none() && (iid == XNETWORKING || iid == IID_XNETWORKING_2) && crate::xboxlive::wanted() {
-            if let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
-                && arm(&VERIFY, unsafe { std::mem::transmute::<usize, VerifyCert>(f) }, verify_cert, "XNetworkingVerifyServerCertificate")
-            {
-                log!("xgameui: the GDK's certificate pin check hooked (PeerParty's Xbox Live hosts pass it)");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query(clsid: *const [u8; 16], iid: *const [u8; 16], out: *mut usize) -> i32 {
+        let hr = unsafe { QUERY.get().unwrap().call(clsid, iid, out) };
+        if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == CLSID_UI {
+            let obj = unsafe { *out };
+            let iid = unsafe { *iid };
+            if obj != 0 && (iid == IID_UI || IID_UI_2_TO_4.contains(&iid)) {
+                unsafe { hook_methods(obj, iid != IID_UI) };
             }
         }
+        if hr >= 0 && !out.is_null() && !clsid.is_null() && !iid.is_null() && unsafe { *clsid } == XNETWORKING {
+            let obj = unsafe { *out };
+            let iid = unsafe { *iid };
+            if obj != 0 && VERIFY.get().is_none() && (iid == XNETWORKING || iid == IID_XNETWORKING_2) && crate::xboxlive::wanted() {
+                if let Some(f) = unsafe { method(obj, SLOT_VERIFY_CERT) }
+                    && arm(&VERIFY, unsafe { std::mem::transmute::<usize, VerifyCert>(f) }, verify_cert, "XNetworkingVerifyServerCertificate")
+                {
+                    log!("xgameui: the GDK's certificate pin check hooked (PeerParty's Xbox Live hosts pass it)");
+                }
+            }
+        }
+        hr
     }
-    hr
 }
 
 /// The server certificate of a WinHTTP request (`WINHTTP_OPTION_SERVER_CERT_CONTEXT`),
@@ -154,18 +156,20 @@ fn server_cert(request: usize) -> Option<*const windows_sys::Win32::Security::Cr
     (ok != 0 && !cert.is_null()).then_some(cert)
 }
 
-unsafe extern "system" fn verify_cert(this: usize, request: usize, info: usize) -> i32 {
-    if let Some(cert) = server_cert(request) {
-        let ours = crate::https::tls::is_peerparty(cert);
-        unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
-        if ours {
-            crate::log::throttled("xgameui pin check", 2, |n| {
-                log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
-            });
-            return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn verify_cert(this: usize, request: usize, info: usize) -> i32 {
+        if let Some(cert) = server_cert(request) {
+            let ours = crate::https::tls::is_peerparty(cert);
+            unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
+            if ours {
+                crate::log::throttled("xgameui pin check", 2, |n| {
+                    log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
+                });
+                return 0;
+            }
         }
+        unsafe { VERIFY.get().unwrap().call(this, request, info) }
     }
-    unsafe { VERIFY.get().unwrap().call(this, request, info) }
 }
 
 unsafe fn hook_methods(obj: usize, extended: bool) {
@@ -202,8 +206,10 @@ unsafe fn threading<R>(f: impl FnOnce(usize) -> R) -> Option<R> {
     Some(r)
 }
 
-unsafe extern "system" fn done(_async: usize) -> i32 {
-    0
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn done(_async: usize) -> i32 {
+        0
+    }
 }
 
 /// Shows the overlay's invite page and finishes the game's request. None when there's
@@ -243,31 +249,39 @@ fn result(async_block: usize) -> Option<i32> {
     .or(Some(0))
 }
 
-unsafe extern "system" fn activity_invite(this: usize, async_block: usize, user: usize) -> i32 {
-    take(async_block, "ShowMultiplayerActivityGameInvite")
-        .unwrap_or_else(|| unsafe { ACTIVITY.get().unwrap().call(this, async_block, user) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn activity_invite(this: usize, async_block: usize, user: usize) -> i32 {
+        take(async_block, "ShowMultiplayerActivityGameInvite")
+            .unwrap_or_else(|| unsafe { ACTIVITY.get().unwrap().call(this, async_block, user) })
+    }
 }
 
-unsafe extern "system" fn activity_result(this: usize, async_block: usize) -> i32 {
-    result(async_block).unwrap_or_else(|| unsafe { ACTIVITY_RESULT.get().unwrap().call(this, async_block) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn activity_result(this: usize, async_block: usize) -> i32 {
+        result(async_block).unwrap_or_else(|| unsafe { ACTIVITY_RESULT.get().unwrap().call(this, async_block) })
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe extern "system" fn send_invite(
-    this: usize,
-    async_block: usize,
-    user: usize,
-    config: usize,
-    template: usize,
-    session: usize,
-    text: usize,
-    context: usize,
-) -> i32 {
-    take(async_block, "ShowSendGameInvite").unwrap_or_else(|| unsafe {
-        SEND.get().unwrap().call(this, async_block, user, config, template, session, text, context)
-    })
+crate::sys::ffi::ffi_fn! {
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "system" fn send_invite(
+        this: usize,
+        async_block: usize,
+        user: usize,
+        config: usize,
+        template: usize,
+        session: usize,
+        text: usize,
+        context: usize,
+    ) -> i32 {
+        take(async_block, "ShowSendGameInvite").unwrap_or_else(|| unsafe {
+            SEND.get().unwrap().call(this, async_block, user, config, template, session, text, context)
+        })
+    }
 }
 
-unsafe extern "system" fn send_result(this: usize, async_block: usize) -> i32 {
-    result(async_block).unwrap_or_else(|| unsafe { SEND_RESULT.get().unwrap().call(this, async_block) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_result(this: usize, async_block: usize) -> i32 {
+        result(async_block).unwrap_or_else(|| unsafe { SEND_RESULT.get().unwrap().call(this, async_block) })
+    }
 }

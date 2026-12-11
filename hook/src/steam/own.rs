@@ -354,62 +354,76 @@ macro_rules! flat {
     };
 }
 
-unsafe extern "C" fn request_user_stats(this: usize, id: u64) -> u64 {
-    flat!("SteamAPI_ISteamUserStats_RequestUserStats", fn(usize, u64) -> u64, 0, this, to_steam(id))
-}
-
-unsafe extern "C" fn get_user_stat_i32(this: usize, id: u64, name: *const c_char, out: *mut i32) -> bool {
-    flat!("SteamAPI_ISteamUserStats_GetUserStatInt32", fn(usize, u64, *const c_char, *mut i32) -> bool, false, this, to_steam(id), name, out)
-}
-
-unsafe extern "C" fn get_user_stat_f32(this: usize, id: u64, name: *const c_char, out: *mut f32) -> bool {
-    flat!("SteamAPI_ISteamUserStats_GetUserStatFloat", fn(usize, u64, *const c_char, *mut f32) -> bool, false, this, to_steam(id), name, out)
-}
-
-unsafe extern "C" fn get_user_achievement(this: usize, id: u64, name: *const c_char, out: *mut bool) -> bool {
-    flat!("SteamAPI_ISteamUserStats_GetUserAchievement", fn(usize, u64, *const c_char, *mut bool) -> bool, false, this, to_steam(id), name, out)
-}
-
-unsafe extern "C" fn get_user_achievement_time(this: usize, id: u64, name: *const c_char, out: *mut bool, time: *mut u32) -> bool {
-    flat!(
-        "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime",
-        fn(usize, u64, *const c_char, *mut bool, *mut u32) -> bool,
-        false,
-        this,
-        to_steam(id),
-        name,
-        out,
-        time
-    )
-}
-
-unsafe extern "C" fn download_entries_for_users(this: usize, board: u64, ids: *mut u64, n: i32) -> u64 {
-    let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(ids, n as usize) }.iter().map(|&id| to_steam(id)).collect()
-    };
-    let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
-    flat!("SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", fn(usize, u64, *mut u64, i32) -> u64, 0, this, board, p, n)
-}
-
-/// `LeaderboardEntry_t` starts with the entry's CSteamID.
-unsafe extern "C" fn get_downloaded_entry(this: usize, entries: u64, index: i32, entry: *mut u64, details: *mut i32, max: i32) -> bool {
-    let ok = flat!(
-        "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry",
-        fn(usize, u64, i32, *mut u64, *mut i32, i32) -> bool,
-        false,
-        this,
-        entries,
-        index,
-        entry,
-        details,
-        max
-    );
-    if ok && !entry.is_null() {
-        unsafe { *entry = to_game(*entry) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn request_user_stats(this: usize, id: u64) -> u64 {
+        flat!("SteamAPI_ISteamUserStats_RequestUserStats", fn(usize, u64) -> u64, 0, this, to_steam(id))
     }
-    ok
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_user_stat_i32(this: usize, id: u64, name: *const c_char, out: *mut i32) -> bool {
+        flat!("SteamAPI_ISteamUserStats_GetUserStatInt32", fn(usize, u64, *const c_char, *mut i32) -> bool, false, this, to_steam(id), name, out)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_user_stat_f32(this: usize, id: u64, name: *const c_char, out: *mut f32) -> bool {
+        flat!("SteamAPI_ISteamUserStats_GetUserStatFloat", fn(usize, u64, *const c_char, *mut f32) -> bool, false, this, to_steam(id), name, out)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_user_achievement(this: usize, id: u64, name: *const c_char, out: *mut bool) -> bool {
+        flat!("SteamAPI_ISteamUserStats_GetUserAchievement", fn(usize, u64, *const c_char, *mut bool) -> bool, false, this, to_steam(id), name, out)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_user_achievement_time(this: usize, id: u64, name: *const c_char, out: *mut bool, time: *mut u32) -> bool {
+        flat!(
+            "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime",
+            fn(usize, u64, *const c_char, *mut bool, *mut u32) -> bool,
+            false,
+            this,
+            to_steam(id),
+            name,
+            out,
+            time
+        )
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn download_entries_for_users(this: usize, board: u64, ids: *mut u64, n: i32) -> u64 {
+        let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(ids, n as usize) }.iter().map(|&id| to_steam(id)).collect()
+        };
+        let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
+        flat!("SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", fn(usize, u64, *mut u64, i32) -> u64, 0, this, board, p, n)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `LeaderboardEntry_t` starts with the entry's CSteamID.
+    unsafe extern "C" fn get_downloaded_entry(this: usize, entries: u64, index: i32, entry: *mut u64, details: *mut i32, max: i32) -> bool {
+        let ok = flat!(
+            "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry",
+            fn(usize, u64, i32, *mut u64, *mut i32, i32) -> bool,
+            false,
+            this,
+            entries,
+            index,
+            entry,
+            details,
+            max
+        );
+        if ok && !entry.is_null() {
+            unsafe { *entry = to_game(*entry) };
+        }
+        ok
+    }
 }
 
 /// Ensures `ISteamApps::GetLaunchCommandLine`'s output buffer is always NUL-terminated.
@@ -435,33 +449,39 @@ unsafe fn sanitize_launch_command_line(out: *mut c_char, max: i32, call: impl Fn
     ret
 }
 
-unsafe extern "C" fn get_launch_command_line(this: usize, out: *mut c_char, max: i32) -> i32 {
-    let call = || flat!("SteamAPI_ISteamApps_GetLaunchCommandLine", fn(usize, *mut c_char, i32) -> i32, 0, this, out, max);
-    unsafe { sanitize_launch_command_line(out, max, call) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_launch_command_line(this: usize, out: *mut c_char, max: i32) -> i32 {
+        let call = || flat!("SteamAPI_ISteamApps_GetLaunchCommandLine", fn(usize, *mut c_char, i32) -> i32, 0, this, out, max);
+        unsafe { sanitize_launch_command_line(out, max, call) }
+    }
 }
 
-unsafe extern "C" fn get_app_owner(this: usize) -> u64 {
-    let raw = flat!("SteamAPI_ISteamApps_GetAppOwner", fn(usize) -> u64, 0, this);
-    let id = to_game(raw);
-    crate::log::throttled("steamown GetAppOwner", 3, |_| log!("steamown: GetAppOwner is {raw} from steam_api, {id} to the game"));
-    id
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_app_owner(this: usize) -> u64 {
+        let raw = flat!("SteamAPI_ISteamApps_GetAppOwner", fn(usize) -> u64, 0, this);
+        let id = to_game(raw);
+        crate::log::throttled("steamown GetAppOwner", 3, |_| log!("steamown: GetAppOwner is {raw} from steam_api, {id} to the game"));
+        id
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn create_query_user_ugc(this: usize, account: u32, list: i32, matching: i32, sort: i32, creator: u32, consumer: u32, page: u32) -> u64 {
-    flat!(
-        "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest",
-        fn(usize, u32, i32, i32, i32, u32, u32, u32) -> u64,
-        0,
-        this,
-        account_to_steam(account),
-        list,
-        matching,
-        sort,
-        creator,
-        consumer,
-        page
-    )
+crate::sys::ffi::ffi_fn! {
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn create_query_user_ugc(this: usize, account: u32, list: i32, matching: i32, sort: i32, creator: u32, consumer: u32, page: u32) -> u64 {
+        flat!(
+            "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest",
+            fn(usize, u32, i32, i32, i32, u32, u32, u32) -> u64,
+            0,
+            this,
+            account_to_steam(account),
+            list,
+            matching,
+            sort,
+            creator,
+            consumer,
+            page
+        )
+    }
 }
 
 // ---- the C++ interfaces (steamobj.rs's stand-ins): the same, on the real object ----

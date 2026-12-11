@@ -63,23 +63,27 @@ fn stack() -> String {
     out.join(" < ")
 }
 
-unsafe extern "system" fn exit_hook(code: u32) {
-    if code != 0 {
-        log!("exit: the process exits with code {code} ({code:#x}); called from {}", stack());
-    }
-    crate::net::on_exit();
-    crate::saves::screen_ini::on_exit();
-    unsafe { EXIT.get().unwrap().call(code) }
-}
-
-unsafe extern "system" fn terminate_hook(process: usize, code: u32) -> i32 {
-    let me = process == usize::MAX || unsafe { windows_sys::Win32::System::Threading::GetProcessId(process as _) } == std::process::id();
-    if me && code != 0 {
-        log!("exit: the process terminates itself with code {code} ({code:#x}); called from {}", stack());
-    }
-    if me {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn exit_hook(code: u32) {
+        if code != 0 {
+            log!("exit: the process exits with code {code} ({code:#x}); called from {}", stack());
+        }
         crate::net::on_exit();
         crate::saves::screen_ini::on_exit();
+        unsafe { EXIT.get().unwrap().call(code) }
     }
-    unsafe { TERMINATE.get().unwrap().call(process, code) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn terminate_hook(process: usize, code: u32) -> i32 {
+        let me = process == usize::MAX || unsafe { windows_sys::Win32::System::Threading::GetProcessId(process as _) } == std::process::id();
+        if me && code != 0 {
+            log!("exit: the process terminates itself with code {code} ({code:#x}); called from {}", stack());
+        }
+        if me {
+            crate::net::on_exit();
+            crate::saves::screen_ini::on_exit();
+        }
+        unsafe { TERMINATE.get().unwrap().call(process, code) }
+    }
 }

@@ -87,60 +87,72 @@ static BUFFER_VTBL: BufferVtbl = BufferVtbl {
     get: buf_get,
 };
 
-unsafe extern "system" fn buf_qi(this: *mut Buffer, iid: *const Guid, out: *mut usize) -> Hresult {
-    let iid = unsafe { &*iid };
-    if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn buf_qi(this: *mut Buffer, iid: *const Guid, out: *mut usize) -> Hresult {
+        let iid = unsafe { &*iid };
+        if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
+            unsafe {
+                (*this).refs += 1;
+                *out = this as usize;
+            }
+            0
+        } else {
+            unsafe { *out = 0 };
+            0x8000_4002_u32 as i32 // E_NOINTERFACE
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn buf_add_ref(this: *mut Buffer) -> u32 {
         unsafe {
             (*this).refs += 1;
-            *out = this as usize;
+            (*this).refs
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// The buffer lives in `Capture` (a Box), so the count only tracks the DSP's references.
+    unsafe extern "system" fn buf_release(this: *mut Buffer) -> u32 {
+        unsafe {
+            (*this).refs = (*this).refs.saturating_sub(1);
+            (*this).refs
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn buf_set_length(this: *mut Buffer, len: u32) -> Hresult {
+        let b = unsafe { &mut *this };
+        if len as usize > b.data.len() {
+            return 0x8007_0057_u32 as i32; // E_INVALIDARG
+        }
+        b.len = len;
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn buf_max_length(this: *mut Buffer, out: *mut u32) -> Hresult {
+        unsafe { *out = (*this).data.len() as u32 };
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn buf_get(this: *mut Buffer, data: *mut *mut u8, len: *mut u32) -> Hresult {
+        let b = unsafe { &mut *this };
+        unsafe {
+            if !data.is_null() {
+                *data = b.data.as_mut_ptr();
+            }
+            if !len.is_null() {
+                *len = b.len;
+            }
         }
         0
-    } else {
-        unsafe { *out = 0 };
-        0x8000_4002_u32 as i32 // E_NOINTERFACE
     }
-}
-
-unsafe extern "system" fn buf_add_ref(this: *mut Buffer) -> u32 {
-    unsafe {
-        (*this).refs += 1;
-        (*this).refs
-    }
-}
-
-/// The buffer lives in `Capture` (a Box), so the count only tracks the DSP's references.
-unsafe extern "system" fn buf_release(this: *mut Buffer) -> u32 {
-    unsafe {
-        (*this).refs = (*this).refs.saturating_sub(1);
-        (*this).refs
-    }
-}
-
-unsafe extern "system" fn buf_set_length(this: *mut Buffer, len: u32) -> Hresult {
-    let b = unsafe { &mut *this };
-    if len as usize > b.data.len() {
-        return 0x8007_0057_u32 as i32; // E_INVALIDARG
-    }
-    b.len = len;
-    0
-}
-
-unsafe extern "system" fn buf_max_length(this: *mut Buffer, out: *mut u32) -> Hresult {
-    unsafe { *out = (*this).data.len() as u32 };
-    0
-}
-
-unsafe extern "system" fn buf_get(this: *mut Buffer, data: *mut *mut u8, len: *mut u32) -> Hresult {
-    let b = unsafe { &mut *this };
-    unsafe {
-        if !data.is_null() {
-            *data = b.data.as_mut_ptr();
-        }
-        if !len.is_null() {
-            *len = b.len;
-        }
-    }
-    0
 }
 
 #[repr(C)]

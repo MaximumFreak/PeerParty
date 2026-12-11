@@ -167,58 +167,62 @@ unsafe fn w_text(p: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
 }
 
-unsafe extern "system" fn acquire_a(
-    principal: *const i8,
-    package: *const i8,
-    use_: u32,
-    logon: *const c_void,
-    auth: *const c_void,
-    get_key: *const c_void,
-    arg: *const c_void,
-    cred: *mut SecHandle,
-    expiry: *mut i64,
-) -> i32 {
-    let orig = ACQ_A.get().unwrap();
-    let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-    if r == 0 && is_schannel(&unsafe { c_text(package) }) {
-        if let Some(sc) = twin_cred(use_, auth) {
-            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
-            };
-            if ok == 0 {
-                remember_twin(cred, twin);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn acquire_a(
+        principal: *const i8,
+        package: *const i8,
+        use_: u32,
+        logon: *const c_void,
+        auth: *const c_void,
+        get_key: *const c_void,
+        arg: *const c_void,
+        cred: *mut SecHandle,
+        expiry: *mut i64,
+    ) -> i32 {
+        let orig = ACQ_A.get().unwrap();
+        let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
+        if r == 0 && is_schannel(&unsafe { c_text(package) }) {
+            if let Some(sc) = twin_cred(use_, auth) {
+                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+                let ok = unsafe {
+                    orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
+                };
+                if ok == 0 {
+                    remember_twin(cred, twin);
+                }
             }
         }
+        r
     }
-    r
 }
 
-unsafe extern "system" fn acquire_w(
-    principal: *const u16,
-    package: *const u16,
-    use_: u32,
-    logon: *const c_void,
-    auth: *const c_void,
-    get_key: *const c_void,
-    arg: *const c_void,
-    cred: *mut SecHandle,
-    expiry: *mut i64,
-) -> i32 {
-    let orig = ACQ_W.get().unwrap();
-    let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
-    if r == 0 && is_schannel(&unsafe { w_text(package) }) {
-        if let Some(sc) = twin_cred(use_, auth) {
-            let mut twin: SecHandle = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
-            };
-            if ok == 0 {
-                remember_twin(cred, twin);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn acquire_w(
+        principal: *const u16,
+        package: *const u16,
+        use_: u32,
+        logon: *const c_void,
+        auth: *const c_void,
+        get_key: *const c_void,
+        arg: *const c_void,
+        cred: *mut SecHandle,
+        expiry: *mut i64,
+    ) -> i32 {
+        let orig = ACQ_W.get().unwrap();
+        let r = unsafe { orig.call(principal, package, use_, logon, auth, get_key, arg, cred, expiry) };
+        if r == 0 && is_schannel(&unsafe { w_text(package) }) {
+            if let Some(sc) = twin_cred(use_, auth) {
+                let mut twin: SecHandle = unsafe { std::mem::zeroed() };
+                let ok = unsafe {
+                    orig.call(principal, package, use_, logon, &sc as *const _ as *const c_void, get_key, arg, &mut twin, std::ptr::null_mut())
+                };
+                if ok == 0 {
+                    remember_twin(cred, twin);
+                }
             }
         }
+        r
     }
-    r
 }
 
 /// The credential a context call should use: the twin for a connection to a
@@ -246,25 +250,29 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
     }
 }
 
-/// A credential freed: its twin goes with it, and its handle is forgotten before
-/// Windows can hand the same values out again.
-unsafe extern "system" fn free_cred(cred: *mut SecHandle) -> i32 {
-    let orig = FREE_CRED.get().unwrap();
-    let twin = key(cred).and_then(|k| crate::sys::lock(&TWINS).as_mut().and_then(|t| t.remove(&k)));
-    if let Some(mut twin) = twin {
-        unsafe { orig.call(&mut twin) };
+crate::sys::ffi::ffi_fn! {
+    /// A credential freed: its twin goes with it, and its handle is forgotten before
+    /// Windows can hand the same values out again.
+    unsafe extern "system" fn free_cred(cred: *mut SecHandle) -> i32 {
+        let orig = FREE_CRED.get().unwrap();
+        let twin = key(cred).and_then(|k| crate::sys::lock(&TWINS).as_mut().and_then(|t| t.remove(&k)));
+        if let Some(mut twin) = twin {
+            unsafe { orig.call(&mut twin) };
+        }
+        unsafe { orig.call(cred) }
     }
-    unsafe { orig.call(cred) }
 }
 
-/// A context deleted: forgotten before its handle's values can come back.
-unsafe extern "system" fn delete_ctx(ctx: *mut SecHandle) -> i32 {
-    if let Some(k) = key(ctx) {
-        if let Some(s) = crate::sys::lock(&OURS).as_mut() {
-            s.remove(&k);
+crate::sys::ffi::ffi_fn! {
+    /// A context deleted: forgotten before its handle's values can come back.
+    unsafe extern "system" fn delete_ctx(ctx: *mut SecHandle) -> i32 {
+        if let Some(k) = key(ctx) {
+            if let Some(s) = crate::sys::lock(&OURS).as_mut() {
+                s.remove(&k);
+            }
         }
+        unsafe { DELETE_CTX.get().unwrap().call(ctx) }
     }
-    unsafe { DELETE_CTX.get().unwrap().call(ctx) }
 }
 
 fn note_context(new_ctx: *mut SecHandle) {
@@ -273,52 +281,56 @@ fn note_context(new_ctx: *mut SecHandle) {
     }
 }
 
-unsafe extern "system" fn isc_a(
-    cred: *mut SecHandle,
-    ctx: *mut SecHandle,
-    target: *const i8,
-    req: u32,
-    reserved: u32,
-    rep: u32,
-    input: *const SecBufferDesc,
-    reserved2: u32,
-    new_ctx: *mut SecHandle,
-    output: *mut SecBufferDesc,
-    attrs: *mut u32,
-    expiry: *mut i64,
-) -> i32 {
-    let mut twin_handle = credential_for(cred, ctx, &unsafe { c_text(target) });
-    let twin = twin_handle.is_some();
-    let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-    let r = unsafe { ISC_A.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
-    if twin {
-        note_context(new_ctx);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn isc_a(
+        cred: *mut SecHandle,
+        ctx: *mut SecHandle,
+        target: *const i8,
+        req: u32,
+        reserved: u32,
+        rep: u32,
+        input: *const SecBufferDesc,
+        reserved2: u32,
+        new_ctx: *mut SecHandle,
+        output: *mut SecBufferDesc,
+        attrs: *mut u32,
+        expiry: *mut i64,
+    ) -> i32 {
+        let mut twin_handle = credential_for(cred, ctx, &unsafe { c_text(target) });
+        let twin = twin_handle.is_some();
+        let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
+        let r = unsafe { ISC_A.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        if twin {
+            note_context(new_ctx);
+        }
+        r
     }
-    r
 }
 
-unsafe extern "system" fn isc_w(
-    cred: *mut SecHandle,
-    ctx: *mut SecHandle,
-    target: *const u16,
-    req: u32,
-    reserved: u32,
-    rep: u32,
-    input: *const SecBufferDesc,
-    reserved2: u32,
-    new_ctx: *mut SecHandle,
-    output: *mut SecBufferDesc,
-    attrs: *mut u32,
-    expiry: *mut i64,
-) -> i32 {
-    let mut twin_handle = credential_for(cred, ctx, &unsafe { w_text(target) });
-    let twin = twin_handle.is_some();
-    let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
-    let r = unsafe { ISC_W.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
-    if twin {
-        note_context(new_ctx);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn isc_w(
+        cred: *mut SecHandle,
+        ctx: *mut SecHandle,
+        target: *const u16,
+        req: u32,
+        reserved: u32,
+        rep: u32,
+        input: *const SecBufferDesc,
+        reserved2: u32,
+        new_ctx: *mut SecHandle,
+        output: *mut SecBufferDesc,
+        attrs: *mut u32,
+        expiry: *mut i64,
+    ) -> i32 {
+        let mut twin_handle = credential_for(cred, ctx, &unsafe { w_text(target) });
+        let twin = twin_handle.is_some();
+        let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
+        let r = unsafe { ISC_W.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
+        if twin {
+            note_context(new_ctx);
+        }
+        r
     }
-    r
 }
 
 /// sspicli loaded: hooks its credential and client-context calls. How many are hooked.

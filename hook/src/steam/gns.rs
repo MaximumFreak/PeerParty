@@ -702,9 +702,11 @@ fn ip_listener_server(peer: PeerId, port: u16) -> u64 {
 
 // ---- messages handed to the game ----
 
-unsafe extern "C" fn release_message(m: *mut Message) {
-    if !m.is_null() {
-        drop(unsafe { Box::from_raw(m as *mut Owned) });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn release_message(m: *mut Message) {
+        if !m.is_null() {
+            drop(unsafe { Box::from_raw(m as *mut Owned) });
+        }
     }
 }
 

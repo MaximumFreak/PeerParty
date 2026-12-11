@@ -482,26 +482,28 @@ pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
     }
 }
 
-pub(super) unsafe extern "C" fn detour_init_v2(
-    ip: u32,
-    game_port: u16,
-    query_port: u16,
-    mode: u32,
-    version: *const c_char,
-    interfaces: *const c_char,
-    err: *mut c_char,
-) -> i32 {
-    let Some(h) = INIT_V2.get() else { return 1 };
-    // Set first: steam_api fetches the server's interfaces on its new pipe during Init.
-    SERVER_STARTED.store(true, Ordering::Relaxed);
-    let rc = unsafe { h.call(ip, game_port, query_port, mode, version, interfaces, err) };
-    SERVER_STARTED.store(rc == 0, Ordering::Relaxed);
-    if rc == 0 {
-        started(ip, game_port, query_port, &s(version));
-    } else {
-        log!("steam-lan game server init failed ({rc}): {}", crate::sys::read::cstr(err as usize).unwrap_or_default());
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_init_v2(
+        ip: u32,
+        game_port: u16,
+        query_port: u16,
+        mode: u32,
+        version: *const c_char,
+        interfaces: *const c_char,
+        err: *mut c_char,
+    ) -> i32 {
+        let Some(h) = INIT_V2.get() else { return 1 };
+        // Set first: steam_api fetches the server's interfaces on its new pipe during Init.
+        SERVER_STARTED.store(true, Ordering::Relaxed);
+        let rc = unsafe { h.call(ip, game_port, query_port, mode, version, interfaces, err) };
+        SERVER_STARTED.store(rc == 0, Ordering::Relaxed);
+        if rc == 0 {
+            started(ip, game_port, query_port, &s(version));
+        } else {
+            log!("steam-lan game server init failed ({rc}): {}", crate::sys::read::cstr(err as usize).unwrap_or_default());
+        }
+        rc
     }
-    rc
 }
 
 pub(super) unsafe fn run_init(slot: &OnceLock<GenericDetour<InitFn>>, ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
@@ -517,50 +519,64 @@ pub(super) unsafe fn run_init(slot: &OnceLock<GenericDetour<InitFn>>, ip: u32, s
     ok
 }
 
-pub(super) unsafe extern "C" fn detour_init(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-    unsafe { run_init(&INIT, ip, steam_port, game_port, query_port, mode, version) }
-}
-
-pub(super) unsafe extern "C" fn detour_init_legacy(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-    unsafe { run_init(&INIT_LEGACY, ip, steam_port, game_port, query_port, mode, version) }
-}
-
-pub(super) unsafe extern "C" fn detour_init_safe(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-    unsafe { run_init(&INIT_SAFE, ip, steam_port, game_port, query_port, mode, version) }
-}
-
-pub(super) unsafe extern "C" fn detour_shutdown() {
-    log_off();
-    crate::steam::gns::on_server_shutdown();
-    crate::sys::lock(&S).server = None;
-    crate::steam::clear_server_callbacks();
-    if let Some(h) = SHUTDOWN.get() {
-        unsafe { h.call() };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_init(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        unsafe { run_init(&INIT, ip, steam_port, game_port, query_port, mode, version) }
     }
-    SERVER_STARTED.store(false, Ordering::Relaxed);
 }
 
-pub(super) unsafe extern "C" fn detour_run_callbacks() {
-    if let Some(h) = RUN_CALLBACKS.get() {
-        unsafe { h.call() };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_init_legacy(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        unsafe { run_init(&INIT_LEGACY, ip, steam_port, game_port, query_port, mode, version) }
     }
-    let _ = std::panic::catch_unwind(crate::steam::lan::pump);
-    crate::steam::deliver_server();
 }
 
-pub(super) unsafe extern "C" fn detour_get_id() -> u64 {
-    let id = my_server_id();
-    if id != 0 {
-        return id;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_init_safe(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
+        unsafe { run_init(&INIT_SAFE, ip, steam_port, game_port, query_port, mode, version) }
     }
-    GET_ID.get().map_or(0, |h| unsafe { h.call() })
 }
 
-pub(super) unsafe extern "C" fn detour_bsecure() -> bool {
-    if my_server_id() != 0 {
-        return false;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_shutdown() {
+        log_off();
+        crate::steam::gns::on_server_shutdown();
+        crate::sys::lock(&S).server = None;
+        crate::steam::clear_server_callbacks();
+        if let Some(h) = SHUTDOWN.get() {
+            unsafe { h.call() };
+        }
+        SERVER_STARTED.store(false, Ordering::Relaxed);
     }
-    BSECURE.get().is_some_and(|h| unsafe { h.call() })
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_run_callbacks() {
+        if let Some(h) = RUN_CALLBACKS.get() {
+            unsafe { h.call() };
+        }
+        let _ = std::panic::catch_unwind(crate::steam::lan::pump);
+        crate::steam::deliver_server();
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_get_id() -> u64 {
+        let id = my_server_id();
+        if id != 0 {
+            return id;
+        }
+        GET_ID.get().map_or(0, |h| unsafe { h.call() })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_bsecure() -> bool {
+        if my_server_id() != 0 {
+            return false;
+        }
+        BSECURE.get().is_some_and(|h| unsafe { h.call() })
+    }
 }
 
 pub(super) fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T) -> bool

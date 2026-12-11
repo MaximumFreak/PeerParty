@@ -671,22 +671,24 @@ fn wrap_entry(base: usize) -> bool {
     })
 }
 
-unsafe extern "system" fn packed_entry(module: usize, reason: u32, reserved: usize) -> i32 {
-    let Some(original) = crate::sys::lock(&WRAPPED).get(&module).copied() else {
-        return 1;
-    };
-    let original: DllMain = unsafe { std::mem::transmute(original) };
-    // DLL_PROCESS_ATTACH
-    if reason != 1 {
-        return unsafe { original(module, reason, reserved) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn packed_entry(module: usize, reason: u32, reserved: usize) -> i32 {
+        let Some(original) = crate::sys::lock(&WRAPPED).get(&module).copied() else {
+            return 1;
+        };
+        let original: DllMain = unsafe { std::mem::transmute(original) };
+        // DLL_PROCESS_ATTACH
+        if reason != 1 {
+            return unsafe { original(module, reason, reserved) };
+        }
+        crate::sys::swap::pause(true);
+        let ok = unsafe { original(module, reason, reserved) };
+        crate::sys::swap::pause(false);
+        if ok != 0 {
+            recheck(Some(module));
+        }
+        ok
     }
-    crate::sys::swap::pause(true);
-    let ok = unsafe { original(module, reason, reserved) };
-    crate::sys::swap::pause(false);
-    if ok != 0 {
-        recheck(Some(module));
-    }
-    ok
 }
 
 /// The game looked up a function in `module`: if it's a packed module waiting, it has
@@ -986,36 +988,38 @@ fn utf16(u: &UnicodeString) -> String {
     String::from_utf16_lossy(slice)
 }
 
-unsafe extern "system" fn on_dll(reason: u32, data: *const LdrNote, _: *mut core::ffi::c_void) {
-    if data.is_null() {
-        return;
-    }
-    if reason == 2 {
-        let base = unsafe { (*data).dll_base as usize };
-        crate::sys::lock(&SEEN).remove(&base);
-        release_attached_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), base);
-        crate::sys::lock(&PACKED).retain(|(b, _, _, _)| *b != base);
-        crate::sys::lock(&WRAPPED).remove(&base);
-        return;
-    }
-    if reason != 1 {
-        return;
-    }
-    let data = unsafe { &*data };
-    let full = unsafe { data.full_dll_name.as_ref() }
-        .map(utf16)
-        .unwrap_or_default();
-    let name = file_name(
-        unsafe { data.base_dll_name.as_ref() }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn on_dll(reason: u32, data: *const LdrNote, _0: *mut core::ffi::c_void) {
+        if data.is_null() {
+            return;
+        }
+        if reason == 2 {
+            let base = unsafe { (*data).dll_base as usize };
+            crate::sys::lock(&SEEN).remove(&base);
+            release_attached_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), base);
+            crate::sys::lock(&PACKED).retain(|(b, _, _, _)| *b != base);
+            crate::sys::lock(&WRAPPED).remove(&base);
+            return;
+        }
+        if reason != 1 {
+            return;
+        }
+        let data = unsafe { &*data };
+        let full = unsafe { data.full_dll_name.as_ref() }
             .map(utf16)
-            .unwrap_or_default(),
-        &full,
-    );
-    watch_module(Mod {
-        base: data.dll_base,
-        full,
-        name,
-    });
+            .unwrap_or_default();
+        let name = file_name(
+            unsafe { data.base_dll_name.as_ref() }
+                .map(utf16)
+                .unwrap_or_default(),
+            &full,
+        );
+        watch_module(Mod {
+            base: data.dll_base,
+            full,
+            name,
+        });
+    }
 }
 
 #[cfg(test)]
