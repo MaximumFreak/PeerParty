@@ -34,7 +34,9 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 ## Build and check
 
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
-  `cargo test --workspace --locked` must pass with no new compiler warnings.
+  `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
+  pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `launcher/build.rs`
+  rebuilding the x64 and x86 hook DLLs during unit tests (launcher tests never inject).
   `tests\run_all.ps1` also runs the two-copy SDK tests; those need SDK DLLs copied from
   games you have installed, named by `PPTEST_*` variables (docs/testing.md), and skip themselves
   without them. Never commit a game's or SDK's files, or paths to them.
