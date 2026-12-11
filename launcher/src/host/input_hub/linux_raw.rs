@@ -24,12 +24,7 @@ pub(crate) const REL_WHEEL_HI_RES: u16 = 0x0B;
 
 /// Stable 64-bit FNV-1a hash matching `backend::linux::pads::list_kbm_devices()`.
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
+    peerparty_core::hash::fnv1a64(bytes)
 }
 
 /// Returns true for Steam Input's virtual `uinput` Desktop-Config keyboard/mouse

@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Memory::{
 
 /// `s` as a NUL-terminated UTF-16 string.
 pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    peerparty_core::wide_str(s)
 }
 
 /// The base of the module that holds `addr` (0 when none does). The module's reference

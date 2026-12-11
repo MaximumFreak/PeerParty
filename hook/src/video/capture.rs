@@ -170,7 +170,7 @@ pub fn configure_as(on: bool, ring: Option<&str>, event: Option<&str>, pace: Opt
 }
 
 fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    peerparty_core::wide_str(s)
 }
 
 /// The ring's mapping: a named one (a plain name or `ShmBacking::WinMapping`), or one of

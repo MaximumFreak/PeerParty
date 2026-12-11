@@ -7,15 +7,11 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, G
 // --- Shared-memory board operations ---------------------------------------------------
 
 pub(super) fn fnv1a_hex(s: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+    format!("{:016x}", peerparty_core::hash::fnv1a64(s.as_bytes()))
 }
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    peerparty_core::wide_str(s)
 }
 
 pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {

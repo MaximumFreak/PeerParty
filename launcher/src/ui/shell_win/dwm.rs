@@ -12,7 +12,7 @@ pub(super) fn rect_to_px(r: Rect, ppp: f32) -> RECT {
 }
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    peerparty_core::wide_str(s)
 }
 
 pub(super) fn current_modifiers() -> Modifiers {

@@ -647,11 +647,7 @@ pub(super) fn hid_pin_key(h: &Hid, all: &[Hid]) -> u64 {
     if k != 0 {
         return k;
     }
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("hid-path:{:04x}:{:04x}:{}", h.vid, h.pid, h.path).bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = peerparty_core::hash::fnv1a64(format!("hid-path:{:04x}:{:04x}:{}", h.vid, h.pid, h.path).as_bytes());
     hash.max(1)
 }
 

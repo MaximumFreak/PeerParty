@@ -85,7 +85,7 @@ fn query(obj: usize, iid: &Guid) -> usize {
 }
 
 fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    peerparty_core::wide_str(s)
 }
 
 pub(crate) fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
