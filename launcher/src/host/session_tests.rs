@@ -252,7 +252,7 @@
         let mut host = SessionHost::new(copies, Some(compositor), Path::new(r"C:\Games\Some Game\game.exe"), Prefs::default(), false);
         host.set_inputs(vec![SlotInput::Auto, SlotInput::KeyboardMouse, SlotInput::Controller]);
         assert_eq!(host.focus, 1, "the keyboard player's pane has the focus");
-        host.kbm_player[0] = true;
+        host.routing.kbm_player[0] = true;
         host.instances[3].gone = true;
         assert_eq!(host.seat_open(), Some(vec![pad::Open::Later, pad::Open::No, pad::Open::Yes, pad::Open::No]));
         assert_eq!(session(1).seat_open(), None, "a copy alone hands seats out as controllers come");
@@ -260,12 +260,12 @@
         assert_eq!((seats.me, seats.keyboard), (0, Some(1)));
         assert!(seats.players[0].can_swap && !seats.players[1].can_swap && !seats.players[3].can_swap);
         host.keyboard_step(1);
-        assert_eq!((host.focus, host.kbm_off), (2, false));
+        assert_eq!((host.focus, host.routing.kbm_off), (2, false));
         host.keyboard_step(1);
-        assert!(host.kbm_off, "Off step in the cycle");
+        assert!(host.routing.kbm_off, "Off step in the cycle");
         assert_eq!(host.seats(0).unwrap().keyboard, None);
         host.keyboard_step(1);
-        assert_eq!((host.focus, host.kbm_off), (0, false), "wraps past the one that ended");
+        assert_eq!((host.focus, host.routing.kbm_off), (0, false), "wraps past the one that ended");
         // With an explicit KBM player, clicking an explicit Controller pane doesn't pull
         // KBM focus onto it; Auto panes and KBM panes still allow click-focus.
         assert!(host.click_can_focus(0), "Auto pane accepts click focus");
@@ -334,21 +334,21 @@
         assert!(!host.pane_blocked_by_ui(0) && !host.pane_blocked_by_ui(1) && !host.pane_blocked_by_ui(2));
 
         // ShellUi open on Monitor 0: only Pane 0 is blocked; Monitor 1's panes stay live.
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         assert!(host.pane_blocked_by_ui(0), "pane 0 is on Monitor 0 with ShellUi");
         assert!(!host.pane_blocked_by_ui(1), "pane 1 on Monitor 1 stays unblocked");
         assert!(!host.pane_blocked_by_ui(2), "pane 2 on Monitor 1 stays unblocked");
 
         // ShellUi retargeted to Monitor 1: Monitor 0's pane stays live; Monitor 1's panes are blocked.
-        host.shell_monitor = Some(1);
+        host.shell.monitor = Some(1);
         assert!(!host.pane_blocked_by_ui(0), "pane 0 on Monitor 0 stays unblocked");
         assert!(host.pane_blocked_by_ui(1), "pane 1 is on Monitor 1 with ShellUi");
         assert!(host.pane_blocked_by_ui(2), "pane 2 is on Monitor 1 with ShellUi");
 
         // Standalone Layout Studio scopes blocking to `layout_studio.active_monitor` (clamped).
-        host.shell_ui.active = false;
-        host.shell_monitor = None;
+        host.shell.ui.active = false;
+        host.shell.monitor = None;
         host.layout_studio.active = true;
         host.layout_studio.active_monitor = 0;
         assert!(host.pane_blocked_by_ui(0), "pane 0 is on Monitor 0 with LayoutStudio");
@@ -378,8 +378,8 @@
 
         // Combining ShellUi on Monitor 0 with Pane 1's compact overlay on Monitor 1 still
         // leaves Pane 2 on Monitor 1 completely unblocked.
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         assert!(host.pane_blocked_by_ui(0));
         assert!(host.pane_blocked_by_ui(1));
         assert!(!host.pane_blocked_by_ui(2), "pane 2 stays unblocked alongside ShellUi on Monitor 0 and compact overlay on Pane 1");
@@ -422,9 +422,9 @@
             spare: 0,
             homes: vec![],
         };
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
-        host.shell_invoker = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
+        host.shell.invoker = Some(0);
 
         // Move Pane 0 (the only pane on Monitor 0 and the ShellUi invoker) onto Monitor 1.
         let mut slots = host.compositor.as_ref().unwrap().slots().to_vec();
@@ -440,7 +440,7 @@
 
         // Even with no recorded invoker, emptying shell_monitor falls back to all pads so
         // ShellUi never soft-locks, and blocks panes so inputs do not leak while open.
-        host.shell_invoker = None;
+        host.shell.invoker = None;
         let p_fallback = host.shell_pad(0);
         assert_eq!(p_fallback.buttons, pad::SOUTH | pad::EAST | pad::NORTH);
         assert!(host.pane_blocked_by_ui(0) && host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
@@ -451,9 +451,9 @@
     #[test]
     fn other_monitor_has_unblocked_pinned_kbm_is_windows_only() {
         let mut host = multi_monitor_session();
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
-        host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
+        host.routing.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         #[cfg(windows)]
         {
             let _guard = InputTestGuard::lock();
@@ -481,7 +481,7 @@
             );
 
             // Closing ShellUi disarms local fallback cleanly.
-            host.shell_ui.active = false;
+            host.shell.ui.active = false;
             host.update_capture();
             assert_eq!(input::local_fallback_monitor(), None);
         }
@@ -495,15 +495,15 @@
     #[test]
     fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
         let mut host = multi_monitor_session();
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         host.panes[1].visible = true;
 
         // Software cursor mode (Linux / fallback): both Monitor 0 (ShellUi) and Monitor 1 (Pane 1) hide native cursor.
         assert_eq!(host.overlay_owns_mask(true, false), 0b11);
         // Hardware shell cursor active with visible pointer: Monitor 0 uses OS cursor, Monitor 1 still hides it.
-        host.shell_ui.set_hardware_cursor(true, (0, 0));
-        assert!(host.shell_ui.pointer_visible());
+        host.shell.ui.set_hardware_cursor(true, (0, 0));
+        assert!(host.shell.ui.pointer_visible());
         assert_eq!(host.overlay_owns_mask(true, true), 0b10);
         // Unfocused or under Game Bar: native cursor is never hidden.
         assert_eq!(host.overlay_owns_mask(false, false), 0);
@@ -512,8 +512,8 @@
         host.under_gamebar = false;
 
         // Standalone Layout Studio on Monitor 1 hides native cursor on Monitor 1 only.
-        host.shell_ui.active = false;
-        host.shell_monitor = None;
+        host.shell.ui.active = false;
+        host.shell.monitor = None;
         host.panes[1].visible = false;
         host.layout_studio.active = true;
         host.layout_studio.active_monitor = 1;
@@ -533,7 +533,7 @@
 
         // Still on Monitor 1: ownership stays intact.
         host.reconcile_pane_overlay_monitors();
-        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Pane(1)));
+        assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Pane(1)));
         assert!(!host.panes[1].render.dirty);
 
         // Move Pane 1 to Monitor 0 via layout update: Monitor 1 owner is cleared and Pane 1 marked dirty.
@@ -546,7 +546,7 @@
         host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
 
         host.reconcile_pane_overlay_monitors();
-        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None);
+        assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), None);
         assert!(host.panes[1].render.dirty, "moved pane should redraw its Compact Overlay on Monitor 0");
     }
 
@@ -557,8 +557,8 @@
         let _guard = InputTestGuard::lock();
         use peerparty_protocol::session::NormRect;
         let mut host = multi_monitor_session();
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
         host.panes[1].visible = true;
         host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
@@ -574,8 +574,8 @@
 
         host.reconcile_pane_overlay_monitors();
         assert!(!host.panes[1].visible, "Compact Overlay landing on shell_monitor must be hidden");
-        assert_eq!(host.monitor_overlay_owner.get(0).copied().flatten(), Some(OverlayOwner::Shell), "ShellUi owner on Monitor 0 must stay intact");
-        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
+        assert_eq!(host.shell.monitor_overlay_owner.get(0).copied().flatten(), Some(OverlayOwner::Shell), "ShellUi owner on Monitor 0 must stay intact");
+        assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
     }
 
     /// When two visible Compact Overlays merge onto Monitor 0 (e.g. after a layout change
@@ -607,7 +607,7 @@
         assert!(!host.panes[0].visible, "non-focused colliding Compact Overlay must be hidden");
         assert!(host.panes[1].visible, "focused Compact Overlay must remain visible");
         assert!(host.panes[1].render.dirty, "kept Compact Overlay must redraw on Monitor 0");
-        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
+        assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
 
         // When `self.focus` is not one of the colliding overlays, keep the lowest pane index.
         let mut host2 = multi_monitor_session();
@@ -703,7 +703,7 @@
         let mut host = multi_monitor_session();
         host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
         host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
-        host.shell_last_gpu_mon = Some(1);
+        host.shell.last_gpu_mon = Some(1);
         host.panes[1].visible = true;
         host.panes[1].render.dirty = false;
 
@@ -717,17 +717,17 @@
         assert!(recreated.contains(&1), "shifted secondary monitor should be marked recreated: {recreated:?}");
         assert!(!recreated.contains(&0), "Monitor 0 repositions in place without recreating: {recreated:?}");
 
-        host.shell_monitor = Some(1);
+        host.shell.monitor = Some(1);
         host.layout_studio.active = true;
         host.layout_studio.active_monitor = 1;
         host.layout_studio.dirty = false;
 
         host.reset_recreated_monitor_overlays(&recreated, 2);
-        assert_eq!(host.monitor_overlay_owner[1], None);
-        assert_eq!(host.shell_last_gpu_mon, None);
+        assert_eq!(host.shell.monitor_overlay_owner[1], None);
+        assert_eq!(host.shell.last_gpu_mon, None);
         assert!(host.layout_studio.dirty, "standalone LayoutStudio on recreated monitor must redraw");
         assert!(host.panes[1].render.dirty, "open Compact Overlay on recreated monitor must re-upload snapshot");
-        assert_eq!(host.monitor_overlay_owner[0], Some(OverlayOwner::Shell), "unrecreated Monitor 0 owner stays intact");
+        assert_eq!(host.shell.monitor_overlay_owner[0], Some(OverlayOwner::Shell), "unrecreated Monitor 0 owner stays intact");
     }
 
     /// Calling `open_shell_on()` for `ShellTab::Layout` while `ShellUi` is already open
@@ -738,8 +738,8 @@
         let _guard = InputTestGuard::lock();
         let mut host = multi_monitor_session();
         let slots = host.compositor.as_ref().unwrap().slots().to_vec();
-        host.shell_monitor = Some(0);
-        host.shell_ui.open(
+        host.shell.monitor = Some(0);
+        host.shell.ui.open(
             shell_ui::ShellTab::Players,
             slots,
             StudioSync::Full,
@@ -751,35 +751,35 @@
             0,
             true,
         );
-        host.shell_ui.studio.active_monitor = 0;
-        host.shell_ui.studio.selected = 0;
+        host.shell.ui.studio.active_monitor = 0;
+        host.shell.ui.studio.selected = 0;
 
         // Switching from Players -> Layout targeting Monitor 1 retargets studio to Monitor 1.
         host.open_shell_on(1, Some(1), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
-        assert!(host.shell_ui.active);
-        assert_eq!(host.shell_ui.tab, shell_ui::ShellTab::Layout);
-        assert_eq!(host.shell_ui.studio.active_monitor, 1);
-        assert_eq!(host.shell_ui.studio.selected, 1, "selected pane synced to Monitor 1");
+        assert!(host.shell.ui.active);
+        assert_eq!(host.shell.ui.tab, shell_ui::ShellTab::Layout);
+        assert_eq!(host.shell.ui.studio.active_monitor, 1);
+        assert_eq!(host.shell.ui.studio.selected, 1, "selected pane synced to Monitor 1");
 
         // Re-invoking Layout with allow_toggle=true targeting Monitor 0 retargets instead of closing.
         host.open_shell_on(0, Some(0), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
-        assert!(host.shell_ui.active, "different target monitor retargets instead of closing");
-        assert_eq!(host.shell_ui.studio.active_monitor, 0);
-        assert_eq!(host.shell_ui.studio.selected, 0, "selected pane synced to Monitor 0");
+        assert!(host.shell.ui.active, "different target monitor retargets instead of closing");
+        assert_eq!(host.shell.ui.studio.active_monitor, 0);
+        assert_eq!(host.shell.ui.studio.selected, 0, "selected pane synced to Monitor 0");
 
         // Out-of-range monitor index clamps to mon_count - 1 (Monitor 1) and retargets when !allow_toggle.
         host.open_shell_on(9, None, shell_ui::ShellTab::Layout, "Guide", false, true);
-        assert!(host.shell_ui.active);
-        assert_eq!(host.shell_ui.studio.active_monitor, 1);
-        assert_eq!(host.shell_ui.studio.selected, 1);
+        assert!(host.shell.ui.active);
+        assert_eq!(host.shell.ui.studio.active_monitor, 1);
+        assert_eq!(host.shell.ui.studio.selected, 1);
 
         // Same monitor with allow_toggle=false keeps the shell open.
         host.open_shell_on(1, None, shell_ui::ShellTab::Layout, "Guide", false, true);
-        assert!(host.shell_ui.active, "Guide never closes shell on same monitor");
+        assert!(host.shell.ui.active, "Guide never closes shell on same monitor");
 
         // Same monitor with allow_toggle=true preserves toggle-close behavior.
         host.open_shell_on(1, Some(1), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
-        assert!(!host.shell_ui.active, "same monitor with allow_toggle=true closes shell");
+        assert!(!host.shell.ui.active, "same monitor with allow_toggle=true closes shell");
     }
 
     /// Unplugging a middle monitor (M1) in a 3-monitor setup (`[M0, M1, M2]`) must remap
@@ -792,10 +792,10 @@
         let remap = [Some(0), None, Some(1)]; // M0 -> 0, M1 vanished, M2 -> 1
 
         // Case 1: ShellUi open on surviving M2 (index 2) with Layout targeting M2.
-        host.shell_monitor = Some(2);
-        host.shell_last_gpu_mon = Some(2);
+        host.shell.monitor = Some(2);
+        host.shell.last_gpu_mon = Some(2);
         host.set_monitor_overlay_owner(2, Some(OverlayOwner::Shell));
-        host.shell_ui.open(
+        host.shell.ui.open(
             shell_ui::ShellTab::Layout,
             slots.clone(),
             StudioSync::Full,
@@ -807,22 +807,22 @@
             2,
             true,
         );
-        host.shell_ui.studio.active_monitor = 2;
+        host.shell.ui.studio.active_monitor = 2;
 
         let (shell_gone, _) = host.apply_monitor_remap(Some(&remap), 2);
         assert!(!shell_gone, "surviving M2 must NOT falsely close ShellUi");
-        assert_eq!(host.shell_monitor, Some(1), "shell_monitor remaps 2 -> 1");
-        assert_eq!(host.shell_last_gpu_mon, Some(1), "shell_last_gpu_mon remaps 2 -> 1");
-        assert_eq!(host.shell_ui.studio.active_monitor, 1, "Layout active_monitor remaps 2 -> 1");
-        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Shell));
+        assert_eq!(host.shell.monitor, Some(1), "shell_monitor remaps 2 -> 1");
+        assert_eq!(host.shell.last_gpu_mon, Some(1), "shell_last_gpu_mon remaps 2 -> 1");
+        assert_eq!(host.shell.ui.studio.active_monitor, 1, "Layout active_monitor remaps 2 -> 1");
+        assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Shell));
 
         // Case 2: ShellUi open on vanished M1 (index 1) must report gone instead of hijacking M2.
-        host.shell_monitor = Some(1);
-        host.shell_last_gpu_mon = Some(1);
+        host.shell.monitor = Some(1);
+        host.shell.last_gpu_mon = Some(1);
         host.set_monitor_overlay_owner(1, Some(OverlayOwner::Shell));
         let (shell_gone, _) = host.apply_monitor_remap(Some(&remap), 2);
         assert!(shell_gone, "vanished M1 must close ShellUi instead of hijacking shifted M2");
-        assert_eq!(host.shell_last_gpu_mon, None);
+        assert_eq!(host.shell.last_gpu_mon, None);
     }
 
     struct InputTestGuard {
@@ -916,7 +916,7 @@
         {
             host.focus = 0;
             host.panes[0].visible = true;
-            host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+            host.routing.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
             host.update_capture();
             let _ = input::take();
             assert_eq!(input::local_fallback_monitor(), Some(0));
@@ -961,8 +961,8 @@
         let _guard = InputTestGuard::lock();
         let mut host = multi_monitor_session();
         host.focus = 1;
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         host.nav.keys_down = [false; 4];
 
         #[cfg(unix)]
@@ -992,8 +992,8 @@
 
         let _guard = InputTestGuard::lock();
         let mut host = multi_monitor_session();
-        host.shell_ui.active = true;
-        host.shell_monitor = Some(0);
+        host.shell.ui.active = true;
+        host.shell.monitor = Some(0);
         host.update_capture();
 
         #[cfg(windows)]
@@ -1004,7 +1004,7 @@
         // 1. Live pin keyboard to Player 2 (Monitor 1) -> switches Windows to local fallback.
         let kb = StageDevice::Keyboard { key: 42, label: "KB 2".into() };
         host.apply_shell_actions(vec![ShellAction::AssignInputDevice { target: 1, device: kb.clone() }]);
-        assert!(host.profiles[1].has_pinned_kbm());
+        assert!(host.routing.profiles[1].has_pinned_kbm());
         #[cfg(windows)]
         assert_eq!(input::local_fallback_monitor(), Some(0), "pinning KB/M on Monitor 1 arms local fallback on Monitor 0");
         #[cfg(unix)]
@@ -1012,7 +1012,7 @@
 
         // 2. Live unpin keyboard from Player 2 -> restores global hook capture on Windows.
         host.apply_shell_actions(vec![ShellAction::UnassignInputDevice { target: 1, device: kb }]);
-        assert!(!host.profiles[1].has_pinned_kbm());
+        assert!(!host.routing.profiles[1].has_pinned_kbm());
         #[cfg(windows)]
         assert_eq!(input::local_fallback_monitor(), None, "unpinning KB/M on Monitor 1 disarms local fallback");
 
@@ -1020,13 +1020,13 @@
         let mut pinned_mouse = InstanceInputs::auto();
         pinned_mouse.mouse = KbmDeviceBinding::Pinned(99);
         host.apply_shell_actions(vec![ShellAction::SetLiveProfile { target: 1, profile: pinned_mouse }]);
-        assert!(host.profiles[1].has_pinned_kbm());
+        assert!(host.routing.profiles[1].has_pinned_kbm());
         #[cfg(windows)]
         assert_eq!(input::local_fallback_monitor(), Some(0), "SetLiveProfile with pinned mouse arms local fallback");
 
         // 4. Applying an auto preset clears pinned KB/M -> disarms local fallback.
         host.apply_shell_actions(vec![ShellAction::ApplyLivePreset(vec![InstanceInputs::auto(); 3])]);
-        assert!(!host.profiles[1].has_pinned_kbm());
+        assert!(!host.routing.profiles[1].has_pinned_kbm());
         #[cfg(windows)]
         assert_eq!(input::local_fallback_monitor(), None, "ApplyLivePreset clearing pinned KB/M disarms local fallback");
 
@@ -1060,7 +1060,7 @@
         let _guard = InputTestGuard::lock();
         let mut host = multi_monitor_session();
         let slots = host.compositor.as_ref().unwrap().slots().to_vec();
-        host.shell_ui.open(
+        host.shell.ui.open(
             shell_ui::ShellTab::Players,
             slots,
             StudioSync::Full,
@@ -1072,30 +1072,30 @@
             0,
             true,
         );
-        host.shell_monitor = Some(0);
-        host.shell_ui.studio.active_monitor = 0;
+        host.shell.monitor = Some(0);
+        host.shell.ui.studio.active_monitor = 0;
 
         // 1. Shell open on Monitor 0 (Players tab), focus on Monitor 1 -> switches to Layout
         //    and retargets active_monitor + compositor stage_monitor to Monitor 1.
         host.focus = 1;
         host.open_layout_studio();
-        assert!(host.shell_ui.is_visible(), "shell stays open on tab switch + retarget");
-        assert_eq!(host.shell_ui.tab, shell_ui::ShellTab::Layout);
-        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert!(host.shell.ui.is_visible(), "shell stays open on tab switch + retarget");
+        assert_eq!(host.shell.ui.tab, shell_ui::ShellTab::Layout);
+        assert_eq!(host.shell.ui.studio.active_monitor, 1);
         assert_eq!(host.compositor.as_ref().unwrap().stage_monitor(), Some(1));
 
         // 2. Shell already open on Layout viewing Monitor 0, focus on Monitor 1 -> retargets
         //    to Monitor 1 instead of closing.
-        host.shell_ui.studio.active_monitor = 0;
+        host.shell.ui.studio.active_monitor = 0;
         host.compositor.as_mut().unwrap().set_stage_monitor_on(0, None, &host.instances);
         host.open_layout_studio();
-        assert!(host.shell_ui.is_visible(), "cross-monitor Ctrl+Alt+E on Layout must retarget, not close");
-        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert!(host.shell.ui.is_visible(), "cross-monitor Ctrl+Alt+E on Layout must retarget, not close");
+        assert_eq!(host.shell.ui.studio.active_monitor, 1);
         assert_eq!(host.compositor.as_ref().unwrap().stage_monitor(), Some(1));
 
         // 3. Pressing again with focus on the already-targeted Monitor 1 -> toggles closed.
         host.open_layout_studio();
-        assert!(!host.shell_ui.is_visible(), "same-monitor Ctrl+Alt+E on Layout closes shell");
+        assert!(!host.shell.ui.is_visible(), "same-monitor Ctrl+Alt+E on Layout closes shell");
     }
 
     /// `sync_all_fps_caps()` paces each copy's fractional VSync divisor to its own hosting
@@ -1113,8 +1113,8 @@
             inst.pid = base_pid.wrapping_add(i as u32 + 100);
             inst.ring = super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
         }
-        host.sync_frames = true;
-        host.fps_cap = crate::launch::FpsCap::Divisor(2);
+        host.perf.sync_frames = true;
+        host.perf.fps_cap = crate::launch::FpsCap::Divisor(2);
         host.sync_all_fps_caps();
 
         let r0 = host.instances[0].ring.as_ref().expect("ring 0").clone();
@@ -1139,13 +1139,13 @@
 
             // Full VSync (`Display`) paces each copy to its hosting monitor's refresh rate,
             // while VSync Off clears `pace_us` to uncapped (0).
-            host.fps_cap = crate::launch::FpsCap::Display;
-            host.sync_frames = true;
+            host.perf.fps_cap = crate::launch::FpsCap::Display;
+            host.perf.sync_frames = true;
             host.sync_all_fps_caps();
             assert_eq!(r0.header().pace_us(), 1_000_000 / 60, "Full VSync paces Pane 0 on 60 Hz TV");
             assert_eq!(r1.header().pace_us(), 1_000_000 / 60, "Full VSync paces Pane 1 on 60 Hz TV");
 
-            host.sync_frames = false;
+            host.perf.sync_frames = false;
             host.sync_all_fps_caps();
             assert_eq!(r0.header().pace_us(), 0, "VSync Off leaves Pane 0 uncapped");
             assert_eq!(r1.header().pace_us(), 0, "VSync Off leaves Pane 1 uncapped");

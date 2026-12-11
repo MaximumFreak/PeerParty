@@ -462,6 +462,132 @@ pub(super) enum OverlayOwner {
     Pane(usize),
 }
 
+/// Session shutdown / graceful close escalation state.
+#[derive(Default)]
+struct CloseState {
+    /// When the user asked to close the session (its window's Close, or Close all): the
+    /// copies still running after `CLOSE_WAIT` are ended, once (`ended_all`).
+    since: Option<Instant>,
+    ended_all: bool,
+    ended_all_at: Option<Instant>,
+}
+
+/// Per-player input profile, seat mapping, Raw Input device cache, and KB/M routing state.
+#[derive(Default)]
+struct InputRoutingState {
+    /// What each player plays with (`SessionLaunch::input`).
+    inputs: Vec<SlotInput>,
+    /// Expanded composable profiles matching `inputs` (independent KB, Mouse, and 0..=8 pads).
+    profiles: Vec<InstanceInputs>,
+    /// Maps `instance_idx -> Vec<flat_seat_idx>` in `Pads::seats` (`0..=8` ports per copy).
+    seat_map: Vec<Vec<usize>>,
+    /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
+    direct_sig: u64,
+    direct_active: bool,
+    /// Lightweight ~80ms cache of Raw Input keyboards & mice for `ShellTab::Inputs`.
+    kbm_devices_cache: Vec<input_hub::KbmDeviceInfo>,
+    kbm_devices_at: Option<Instant>,
+    /// Keyboard and mouse are kept from reaching the games (controllers only); overlay
+    /// and session hotkeys still work.
+    kbm_off: bool,
+    /// The mouse went to another player (`set_focus`): the pointer goes into its pane
+    /// once no overlay is open (`update_pointer`).
+    pointer_to_focus: bool,
+    /// Each player seen playing with the keyboard and mouse before a controller of
+    /// theirs was used (`watch_keyboard`): a controller goes to another player first.
+    kbm_player: Vec<bool>,
+    kbm_seen: KbmSeen,
+}
+
+/// Unified Zoom-Out Top-Tab Shell (`ShellUi`) hosting, GPU Layer 2 ownership, and deferred messages.
+struct ShellState {
+    /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
+    ui: shell_ui::ShellUi,
+    /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
+    monitor: Option<usize>,
+    /// Pane index that summoned `ShellUi`, if any.
+    invoker: Option<usize>,
+    /// Canonical CPU texture cache for `ShellUi` so retargeting to another monitor syncs the font atlas.
+    tex_cache: gpu_egui::EguiTextureCache,
+    /// Last GPU monitor index that received `ShellUi`'s texture deltas.
+    last_gpu_mon: Option<usize>,
+    /// Tracks which `egui::Context` (Shell vs Pane `i`) currently owns each monitor's
+    /// GPU Layer 2 `EguiTextureCache` so owner switches push a fresh font-atlas snapshot.
+    monitor_overlay_owner: Vec<Option<OverlayOwner>>,
+    /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
+    /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
+    opened_by_guide_at: Option<Instant>,
+    /// True while the Unified Shell stays visible underneath a foreground popup (such as a
+    /// startup dialog or splash screen): keyboard/mouse capture is released to that window.
+    unfocused: bool,
+    /// Hook messages queued until the Unified Shell finishes closing and releases input capture
+    /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
+    pending_after_close: Vec<(usize, HostMsg)>,
+}
+
+/// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
+struct PerfState {
+    /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
+    monitor: perf::PerfMonitor,
+    /// Host-side 2 Hz software rasterizer for the optional In-Game Performance HUD.
+    hud_renderer: perf_hud::HudRenderer,
+    /// Timestamp of the last in-game HUD bitmap push (throttled to 2 Hz, zero work when Off).
+    hud_at: Option<Instant>,
+    /// True when any pane currently has a live in-game HUD bitmap attached (so turning Off clears once).
+    #[cfg(windows)]
+    hud_pushed: bool,
+    /// Per-player FPS cap overrides (`None` = inherit global `fps_cap`).
+    pane_fps_caps: Vec<Option<u16>>,
+    /// Whether `Share GPU memory budget` was active at session launch vs saved for next launch.
+    vram_budget_at_launch: bool,
+    vram_budget_saved: bool,
+    /// Whether `Balance CPU cores` was active at launch vs live affinity state.
+    cpu_balance_at_launch: bool,
+    cpu_balance_live: bool,
+    /// Live process priority + Windows EcoQoS opt-out boost across running copies.
+    priority_boost: bool,
+    /// Cached per-monitor refresh rates (indexed by compositor monitor) refreshed at most every 5s.
+    monitor_refresh_hz: Vec<u32>,
+    monitor_refresh_at: Option<Instant>,
+    /// Compositor-locked frame pacing ("Sync games to screen", ON by default).
+    sync_frames: bool,
+    /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
+    fps_cap: crate::launch::FpsCap,
+    /// Closed-loop fair-share FPS cap applied automatically on SteamOS handhelds when
+    /// `fps_cap == FpsCap::Display` and no per-player FPS overrides are set.
+    auto_fps_cap: Option<u16>,
+    /// Hysteresis controller driving `auto_fps_cap` from live GPU and per-copy FPS telemetry.
+    auto_pacer: perf::AutoFairPacer,
+    /// Last time the handheld fair-share pacer sampled live telemetry (throttled to ~1 Hz).
+    auto_pace_at: Option<Instant>,
+    /// True once the handheld auto-pacer has logged its armed status for this session.
+    auto_pace_logged: bool,
+}
+
+/// Smart ready-gate launch stagger queue and pending seat notifications.
+struct StaggerState {
+    /// Total planned copy count for this session (including staggered copies not spawned yet).
+    total_count: usize,
+    /// Controller-connected toasts queued for seats pre-seated before their staggered pane spawned.
+    pending_seat_toasts: Vec<(usize, String)>,
+    /// Copies waiting to be started by the smart ready-gate stagger queue.
+    pending_spawns: VecDeque<u32>,
+    spawner: Option<PendingSpawner>,
+    mode: StaggerMode,
+    last_spawned_at: Instant,
+    ready_at: Option<Instant>,
+}
+
+/// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
+#[derive(Default)]
+struct TickScratch {
+    open: Vec<bool>,
+    pads_held: Vec<bool>,
+    pane_hwnds: Vec<u64>,
+    can_click: Vec<bool>,
+    pending: Vec<u32>,
+}
+
 struct SessionHost {
     /// Every copy, in pane order; a copy that ended stays, `gone`.
     instances: Vec<InstanceConn>,
@@ -480,11 +606,7 @@ struct SessionHost {
     /// The panes need telling to the copies again (a layout change, a copy's window
     /// reported).
     panes_stale: bool,
-    /// When the user asked to close the session (its window's Close, or Close all): the
-    /// copies still running after `CLOSE_WAIT` are ended, once (`ended_all`).
-    closing_since: Option<Instant>,
-    ended_all: bool,
-    ended_all_at: Option<Instant>,
+    close: CloseState,
     nav: NavState,
     key: String,
     prefs: Prefs,
@@ -507,119 +629,29 @@ struct SessionHost {
     pads_logged: Option<Vec<String>>,
     /// Ticks that panicked (each is caught; the first few go to the game's log).
     panics: u32,
-    /// What each player plays with (`SessionLaunch::input`).
-    inputs: Vec<SlotInput>,
-    /// Expanded composable profiles matching `inputs` (independent KB, Mouse, and 0..=8 pads).
-    profiles: Vec<InstanceInputs>,
-    /// Maps `instance_idx -> Vec<flat_seat_idx>` in `Pads::seats` (`0..=8` ports per copy).
-    seat_map: Vec<Vec<usize>>,
-    /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
-    direct_routing_sig: u64,
-    direct_routing_active: bool,
-    /// Lightweight ~80ms cache of Raw Input keyboards & mice for `ShellTab::Inputs`.
-    kbm_devices_cache: Vec<input_hub::KbmDeviceInfo>,
-    kbm_devices_at: Option<Instant>,
-    /// Keyboard and mouse are kept from reaching the games (controllers only); overlay
-    /// and session hotkeys still work.
-    kbm_off: bool,
-    /// The mouse went to another player (`set_focus`): the pointer goes into its pane
-    /// once no overlay is open (`update_pointer`).
-    pointer_to_focus: bool,
-    /// Each player seen playing with the keyboard and mouse before a controller of
-    /// theirs was used (`watch_keyboard`): a controller goes to another player first.
-    kbm_player: Vec<bool>,
-    kbm_seen: KbmSeen,
+    routing: InputRoutingState,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     layout_studio: LayoutStudio,
     /// Last monitor that received standalone `LayoutStudio` overlay pixels on Unix/Vulkan.
     #[cfg(unix)]
     studio_last_unix_mon: Option<usize>,
-    /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
-    shell_ui: shell_ui::ShellUi,
-    /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
-    shell_monitor: Option<usize>,
-    /// Pane index that summoned `ShellUi`, if any.
-    shell_invoker: Option<usize>,
-    /// Canonical CPU texture cache for `ShellUi` so retargeting to another monitor syncs the font atlas.
-    shell_tex_cache: gpu_egui::EguiTextureCache,
-    /// Last GPU monitor index that received `ShellUi`'s texture deltas.
-    shell_last_gpu_mon: Option<usize>,
-    /// Tracks which `egui::Context` (Shell vs Pane `i`) currently owns each monitor's
-    /// GPU Layer 2 `EguiTextureCache` so owner switches push a fresh font-atlas snapshot.
-    monitor_overlay_owner: Vec<Option<OverlayOwner>>,
-    /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
-    /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
-    shell_opened_by_guide_at: Option<Instant>,
-    /// True while the Unified Shell stays visible underneath a foreground popup (such as a
-    /// startup dialog or splash screen): keyboard/mouse capture is released to that window.
-    shell_unfocused: bool,
-    /// Hook messages queued until the Unified Shell finishes closing and releases input capture
-    /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
-    pending_after_shell_close: Vec<(usize, HostMsg)>,
-    /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
-    perf: perf::PerfMonitor,
-    /// Host-side 2 Hz software rasterizer for the optional In-Game Performance HUD.
-    perf_hud_renderer: perf_hud::HudRenderer,
-    /// Timestamp of the last in-game HUD bitmap push (throttled to 2 Hz, zero work when Off).
-    perf_hud_at: Option<Instant>,
-    /// True when any pane currently has a live in-game HUD bitmap attached (so turning Off clears once).
-    #[cfg(windows)]
-    perf_hud_pushed: bool,
-    /// Per-player FPS cap overrides (`None` = inherit global `fps_cap`).
-    pane_fps_caps: Vec<Option<u16>>,
-    /// Whether `Share GPU memory budget` was active at session launch vs saved for next launch.
-    vram_budget_at_launch: bool,
-    vram_budget_saved: bool,
-    /// Whether `Balance CPU cores` was active at launch vs live affinity state.
-    cpu_balance_at_launch: bool,
-    cpu_balance_live: bool,
-    /// Live process priority + Windows EcoQoS opt-out boost across running copies.
-    priority_boost: bool,
-    /// Cached per-monitor refresh rates (indexed by compositor monitor) refreshed at most every 5s.
-    monitor_refresh_hz: Vec<u32>,
-    monitor_refresh_at: Option<Instant>,
+    shell: ShellState,
+    perf: PerfState,
     /// Per-copy WASAPI audio mute controller.
     audio: AudioMixer,
     audio_refresh: Instant,
-    /// Total planned copy count for this session (including staggered copies not spawned yet).
-    total_count: usize,
-    /// Controller-connected toasts queued for seats pre-seated before their staggered pane spawned.
-    pending_seat_toasts: Vec<(usize, String)>,
-    /// Copies waiting to be started by the smart ready-gate stagger queue.
-    pending_spawns: VecDeque<u32>,
-    spawner: Option<PendingSpawner>,
-    stagger: StaggerMode,
-    last_spawned_at: Instant,
-    stagger_ready_at: Option<Instant>,
+    stagger: StaggerState,
     pixels: bool,
-    /// Compositor-locked frame pacing ("Sync games to screen", ON by default).
-    sync_frames: bool,
-    /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
-    fps_cap: crate::launch::FpsCap,
-    /// Closed-loop fair-share FPS cap applied automatically on SteamOS handhelds when
-    /// `fps_cap == FpsCap::Display` and no per-player FPS overrides are set.
-    auto_fps_cap: Option<u16>,
-    /// Hysteresis controller driving `auto_fps_cap` from live GPU and per-copy FPS telemetry.
-    auto_pacer: perf::AutoFairPacer,
-    /// Last time the handheld fair-share pacer sampled live telemetry (throttled to ~1 Hz).
-    auto_pace_at: Option<Instant>,
-    /// True once the handheld auto-pacer has logged its armed status for this session.
-    auto_pace_logged: bool,
     /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
     overlay_hint_shown: bool,
     game_title: String,
-    /// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
-    scratch_open: Vec<bool>,
-    scratch_pads_held: Vec<bool>,
-    scratch_pane_hwnds: Vec<u64>,
-    scratch_can_click: Vec<bool>,
-    scratch_pending: Vec<u32>,
+    scratch: TickScratch,
 }
 
 impl Drop for SessionHost {
     fn drop(&mut self) {
         if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
-            && let Some(app) = self.shell_ui.take_app()
+            && let Some(app) = self.shell.ui.take_app()
         {
             *STASHED_APP.lock() = Some(app);
         }
@@ -660,9 +692,7 @@ impl SessionHost {
             firewall: FirewallWatcher::new(crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()), packaged),
             saver: PrefsSync::start(&prefs),
             panes_stale: compositor.is_some(),
-            closing_since: None,
-            ended_all: false,
-            ended_all_at: None,
+            close: CloseState::default(),
             compositor,
             nav: NavState::new(),
             key: crate::ui::store::key_of(exe),
@@ -677,73 +707,65 @@ impl SessionHost {
             key_left_told: false,
             pads_logged: None,
             panics: 0,
-            inputs: Vec::new(),
-            profiles: Vec::new(),
-            seat_map: Vec::new(),
-            direct_routing_sig: 0,
-            direct_routing_active: false,
-            kbm_devices_cache: Vec::new(),
-            kbm_devices_at: None,
-            kbm_off: false,
-            pointer_to_focus: false,
-            kbm_player: Vec::new(),
-            kbm_seen: KbmSeen::default(),
+            routing: InputRoutingState::default(),
             layout_studio: LayoutStudio::new(),
             #[cfg(unix)]
             studio_last_unix_mon: None,
-            shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
-            shell_monitor: None,
-            shell_invoker: None,
-            shell_tex_cache: gpu_egui::EguiTextureCache::default(),
-            shell_last_gpu_mon: None,
-            monitor_overlay_owner: Vec::new(),
-            shell_opened_by_guide_at: None,
-            shell_unfocused: false,
-            pending_after_shell_close: Vec::new(),
-            perf: perf::PerfMonitor::default(),
-            perf_hud_renderer: perf_hud::HudRenderer::default(),
-            perf_hud_at: None,
-            #[cfg(windows)]
-            perf_hud_pushed: false,
-            pane_fps_caps: Vec::new(),
-            vram_budget_at_launch: true,
-            vram_budget_saved: true,
-            cpu_balance_at_launch: true,
-            cpu_balance_live: true,
-            priority_boost: false,
-            monitor_refresh_hz: Vec::new(),
-            monitor_refresh_at: None,
+            shell: ShellState {
+                ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
+                monitor: None,
+                invoker: None,
+                tex_cache: gpu_egui::EguiTextureCache::default(),
+                last_gpu_mon: None,
+                monitor_overlay_owner: Vec::new(),
+                opened_by_guide_at: None,
+                unfocused: false,
+                pending_after_close: Vec::new(),
+            },
+            perf: PerfState {
+                monitor: perf::PerfMonitor::default(),
+                hud_renderer: perf_hud::HudRenderer::default(),
+                hud_at: None,
+                #[cfg(windows)]
+                hud_pushed: false,
+                pane_fps_caps: Vec::new(),
+                vram_budget_at_launch: true,
+                vram_budget_saved: true,
+                cpu_balance_at_launch: true,
+                cpu_balance_live: true,
+                priority_boost: false,
+                monitor_refresh_hz: Vec::new(),
+                monitor_refresh_at: None,
+                sync_frames: true,
+                fps_cap: crate::launch::FpsCap::Display,
+                auto_fps_cap: None,
+                auto_pacer: perf::AutoFairPacer::default(),
+                auto_pace_at: None,
+                auto_pace_logged: false,
+            },
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
-            total_count,
-            pending_seat_toasts: Vec::new(),
-            pending_spawns: VecDeque::new(),
-            spawner: None,
-            stagger: StaggerMode::Smart,
-            last_spawned_at: Instant::now(),
-            stagger_ready_at: None,
+            stagger: StaggerState {
+                total_count,
+                pending_seat_toasts: Vec::new(),
+                pending_spawns: VecDeque::new(),
+                spawner: None,
+                mode: StaggerMode::Smart,
+                last_spawned_at: Instant::now(),
+                ready_at: None,
+            },
             pixels: false,
-            sync_frames: true,
-            fps_cap: crate::launch::FpsCap::Display,
-            auto_fps_cap: None,
-            auto_pacer: perf::AutoFairPacer::default(),
-            auto_pace_at: None,
-            auto_pace_logged: false,
             overlay_hint_shown: false,
             game_title: title,
-            scratch_open: Vec::new(),
-            scratch_pads_held: Vec::new(),
-            scratch_pane_hwnds: Vec::new(),
-            scratch_can_click: Vec::new(),
-            scratch_pending: Vec::new(),
+            scratch: TickScratch::default(),
         };
-        host.inputs = vec![SlotInput::Auto; host.instances.len()];
-        host.profiles = vec![InstanceInputs::auto(); host.instances.len()];
-        host.seat_map = (0..host.instances.len()).map(|i| vec![i]).collect();
-        host.kbm_player = vec![false; host.instances.len()];
+        host.routing.inputs = vec![SlotInput::Auto; host.instances.len()];
+        host.routing.profiles = vec![InstanceInputs::auto(); host.instances.len()];
+        host.routing.seat_map = (0..host.instances.len()).map(|i| vec![i]).collect();
+        host.routing.kbm_player = vec![false; host.instances.len()];
         if let Some(app) = STASHED_APP.lock().take() {
-            host.shell_ui.set_app(app);
-            host.shell_ui.sync_prefs(&host.prefs);
+            host.shell.ui.set_app(app);
+            host.shell.ui.sync_prefs(&host.prefs);
         }
         host.refresh_hints();
         host
@@ -751,10 +773,10 @@ impl SessionHost {
 
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
     pub(super) fn set_monitor_overlay_owner(&mut self, mon: usize, owner: Option<OverlayOwner>) {
-        if self.monitor_overlay_owner.len() <= mon {
-            self.monitor_overlay_owner.resize(mon + 1, None);
+        if self.shell.monitor_overlay_owner.len() <= mon {
+            self.shell.monitor_overlay_owner.resize(mon + 1, None);
         }
-        self.monitor_overlay_owner[mon] = owner;
+        self.shell.monitor_overlay_owner[mon] = owner;
     }
 
     /// Whether pane `i`'s game input is currently blocked by an open UI layer:
@@ -776,14 +798,14 @@ impl SessionHost {
                 return true;
             }
         }
-        if !self.shell_ui.is_visible() {
+        if !self.shell.ui.is_visible() {
             return false;
         }
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_mon = self.shell.monitor.unwrap_or(0);
         if self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == shell_mon) {
             return true;
         }
-        if self.shell_invoker == Some(i) {
+        if self.shell.invoker == Some(i) {
             return true;
         }
         self.shell_uses_all_pads_fallback(shell_mon)
@@ -793,12 +815,12 @@ impl SessionHost {
     /// live controller-seated invoker (nor spare controller), so controller navigation
     /// falls back to all pads and all panes stay blocked to prevent input leaks.
     pub(super) fn shell_uses_all_pads_fallback(&self, target_mon: usize) -> bool {
-        if !self.shell_ui.is_visible() || self.shell_monitor != Some(target_mon) || self.has_running_pane_on(target_mon) {
+        if !self.shell.ui.is_visible() || self.shell.monitor != Some(target_mon) || self.has_running_pane_on(target_mon) {
             return false;
         }
-        let invoker_has_seat = self.shell_invoker.is_some_and(|inv| {
+        let invoker_has_seat = self.shell.invoker.is_some_and(|inv| {
             self.instances.get(inv).is_some_and(|c| !c.gone)
-                && (self.seat_map.get(inv).is_some_and(|p| !p.is_empty())
+                && (self.routing.seat_map.get(inv).is_some_and(|p| !p.is_empty())
                     || matches!(self.instances[inv].spec.input_assignment, InputAssignment::Controller { .. }))
         });
         !invoker_has_seat && self.pads.spare == 0
@@ -832,29 +854,29 @@ impl SessionHost {
             None => 100,
         };
         perf::DiagContext {
-            vram_budget_on: self.vram_budget_saved,
-            cpu_balance_on: self.cpu_balance_live,
-            priority_boost_on: self.priority_boost,
+            vram_budget_on: self.perf.vram_budget_saved,
+            cpu_balance_on: self.perf.cpu_balance_live,
+            priority_boost_on: self.perf.priority_boost,
             render_scale,
         }
     }
 
-    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.fps_cap`,
-    /// falling back to `self.auto_fps_cap` when global cap is `Display`).
+    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.perf.fps_cap`,
+    /// falling back to `self.perf.auto_fps_cap` when global cap is `Display`).
     pub(super) fn effective_fps_cap_for(&self, i: usize) -> crate::launch::FpsCap {
-        match self.pane_fps_caps.get(i).copied().flatten() {
+        match self.perf.pane_fps_caps.get(i).copied().flatten() {
             Some(fps) if fps > 0 => crate::launch::FpsCap::Fixed(fps.clamp(15, 240)),
-            _ if self.fps_cap != crate::launch::FpsCap::Display => self.fps_cap,
-            _ => self.auto_fps_cap.map_or(self.fps_cap, crate::launch::FpsCap::Fixed),
+            _ if self.perf.fps_cap != crate::launch::FpsCap::Display => self.perf.fps_cap,
+            _ => self.perf.auto_fps_cap.map_or(self.perf.fps_cap, crate::launch::FpsCap::Fixed),
         }
     }
 
     /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
     pub(super) fn clear_auto_fps_cap(&mut self, reason: &str) {
-        if let Some(prev) = self.auto_fps_cap.take() {
+        if let Some(prev) = self.perf.auto_fps_cap.take() {
             crate::launch::shell_note(&format!("perf: handheld auto-pace {prev} FPS -> off ({reason})"));
         }
-        self.auto_pacer.reset_with_settle(Instant::now());
+        self.perf.auto_pacer.reset_with_settle(Instant::now());
     }
 
     /// Re-applies the active FPS cap / VSync divisor to every running copy using its
@@ -862,7 +884,7 @@ impl SessionHost {
     pub(super) fn sync_all_fps_caps(&self) {
         for (i, inst) in self.instances.iter().enumerate() {
             if !inst.gone {
-                inst.set_fps_cap(self.effective_fps_cap_for(i), self.sync_frames, self.pane_refresh_hz(i));
+                inst.set_fps_cap(self.effective_fps_cap_for(i), self.perf.sync_frames, self.pane_refresh_hz(i));
             }
         }
     }

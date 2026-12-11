@@ -361,23 +361,23 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     if let Some(pre) = look.prewarmed_input {
         host.input = pre.input;
     }
-    host.total_count = total;
-    host.kbm_player.resize(total, false);
+    host.stagger.total_count = total;
+    host.routing.kbm_player.resize(total, false);
     host.pixels = look.pixels;
-    host.sync_frames = look.sync;
-    host.fps_cap = look.fps;
-    host.vram_budget_at_launch = look.vram_budget;
-    host.vram_budget_saved = look.vram_budget;
-    host.cpu_balance_at_launch = look.cpu_balance;
-    host.cpu_balance_live = look.cpu_balance;
-    host.stagger = look.stagger;
+    host.perf.sync_frames = look.sync;
+    host.perf.fps_cap = look.fps;
+    host.perf.vram_budget_at_launch = look.vram_budget;
+    host.perf.vram_budget_saved = look.vram_budget;
+    host.perf.cpu_balance_at_launch = look.cpu_balance;
+    host.perf.cpu_balance_live = look.cpu_balance;
+    host.stagger.mode = look.stagger;
     if let Some(sp) = spawner {
         let start = host.instances.len() as u32;
         for slot in start..total as u32 {
-            host.pending_spawns.push_back(slot);
+            host.stagger.pending_spawns.push_back(slot);
         }
-        host.spawner = Some(sp);
-        host.last_spawned_at = Instant::now();
+        host.stagger.spawner = Some(sp);
+        host.stagger.last_spawned_at = Instant::now();
     }
     let all_inputs = if look.all_inputs.is_empty() { inputs } else { look.all_inputs };
     host.set_inputs(all_inputs);
@@ -408,8 +408,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         // ring block.
         if draws {
             inst.make_ring(look.pixels);
-            inst.set_sync(host.sync_frames);
-            inst.set_fps_cap(host.fps_cap, host.sync_frames, hz);
+            inst.set_sync(host.perf.sync_frames);
+            inst.set_fps_cap(host.perf.fps_cap, host.perf.sync_frames, hz);
             inst.send_capture(event.as_deref());
         }
         #[cfg(unix)]
@@ -432,8 +432,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     let pane_hwnds = host.pane_compositor_hwnds();
     host.input.publish_session_profiles(
         &mut host.instances,
-        &host.profiles,
-        &host.seat_map,
+        &host.routing.profiles,
+        &host.routing.seat_map,
         &open,
         &pads_held,
         None,
