@@ -996,12 +996,7 @@ fn recv_loop(sh: &Arc<Shared>) {
                     }
                     relay::Frame::Peers { tokens } => {
                         let now = Instant::now();
-                        let mut disc = sh.disc.lock();
-                        for t in tokens {
-                            if t != sh.relay_token && disc.relay_peers.len() < relay::MAX_PEERS_LIST {
-                                disc.relay_peers.entry(t).or_insert(now);
-                            }
-                        }
+                        sh.disc.lock().update_relay_peers(sh.relay_token, &tokens, now);
                     }
                     relay::Frame::Forward { room_tag, src, dst, payload } => {
                         if room_tag == sh.relay_room_tag
@@ -1587,5 +1582,47 @@ mod tests {
             let _ = peer_hello(&mut f, &junk, id, 1, None);
             let _ = peer_hello(&mut f, &junk, id, 1, Some("x"));
         }
+    }
+
+    #[test]
+    fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(5);
+        let me = [0xFF; 16];
+        let a = [0x01; 16];
+        let b = [0x02; 16];
+        let c = [0x03; 16];
+        let mut d = Disc {
+            dht: None,
+            next_lookup: t0,
+            started: t0,
+            stun_servers: Vec::new(),
+            stun_tx: HashMap::new(),
+            stun_mapped: HashMap::new(),
+            next_stun: t0,
+            cands: HashMap::new(),
+            statics: Vec::new(),
+            selves: HashSet::new(),
+            banned: HashMap::new(),
+            given_up: HashMap::new(),
+            next_resolve: t0,
+            next_save: t0,
+            relay: RelayState::Unconfigured,
+            relay_peers: HashMap::new(),
+        };
+
+        d.update_relay_peers(me, &[me, a, b], t0);
+        assert_eq!(d.relay_peers.len(), 2);
+        assert_eq!(d.relay_peers.get(&a), Some(&t0));
+        assert_eq!(d.relay_peers.get(&b), Some(&t0));
+        assert!(!d.relay_peers.contains_key(&me));
+
+        // Peer `a` leaves and `c` joins: `a` is evicted, `b` keeps its original first-seen
+        // timestamp, and `c` is recorded at `t1`.
+        d.update_relay_peers(me, &[b, c], t1);
+        assert_eq!(d.relay_peers.len(), 2);
+        assert!(!d.relay_peers.contains_key(&a));
+        assert_eq!(d.relay_peers.get(&b), Some(&t0));
+        assert_eq!(d.relay_peers.get(&c), Some(&t1));
     }
 }

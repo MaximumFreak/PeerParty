@@ -187,6 +187,20 @@ pub(super) struct Disc {
     pub(super) relay_peers: HashMap<[u8; 16], Instant>,
 }
 
+impl Disc {
+    /// Replaces the tracked relay peer set with the latest snapshot from the relay,
+    /// preserving first-seen timestamps for active peers and evicting departed ones so
+    /// stale tokens cannot permanently fill `MAX_PEERS_LIST` or trigger endless punches.
+    pub(super) fn update_relay_peers(&mut self, me: [u8; 16], tokens: &[[u8; 16]], now: Instant) {
+        self.relay_peers.retain(|t, _| tokens.contains(t));
+        for &t in tokens {
+            if t != me && self.relay_peers.len() < relay::MAX_PEERS_LIST {
+                self.relay_peers.entry(t).or_insert(now);
+            }
+        }
+    }
+}
+
 pub(super) fn resolve(names: &[String]) -> Vec<SocketAddr> {
     resolve_with(names, |a| a.is_ipv4())
 }
@@ -327,6 +341,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             && statics.len() >= sh.cfg.peers.len().min(1);
         d.next_resolve = now + if ok { Duration::from_secs(600) } else { Duration::from_secs(30) };
         if d.relay.set_addr(relay_addr, now) {
+            d.relay_peers.clear();
             *sh.relay_addr.lock() = relay_addr;
         }
         if !ok {
