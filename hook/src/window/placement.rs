@@ -796,4 +796,18 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+#[cfg(test)]
+mod placement_tests {
+    use super::target_window_size;
+
+    #[test]
+    fn exclusive_window_size_keeps_valid_backbuffer() {
+        let pane = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+        assert_eq!(target_window_size(pane, None), (1720, 1440));
+        assert_eq!(target_window_size(pane, Some((720, 576))), (720, 576));
+        assert_eq!(target_window_size(pane, Some((1024, 768))), (1024, 768));
+        assert_eq!(target_window_size(pane, Some((64, 64))), (1720, 1440), "tiny throwaway ignored");
+    }
+}
+
 

@@ -1935,6 +1935,7 @@ version = "1.5.4"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+ "peerparty_hook_video",
  "peerparty_protocol",
  "retour",
  "rusty-opus",
@@ -1951,6 +1952,17 @@ dependencies = [
  "peerparty_protocol",
  "retour",
  "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_hook_video"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+ "retour",
  "windows-sys 0.61.2",
 ]
 

@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_hook_video"
+description = "Graphics interception, overlay blitting, frame capture, and fullscreen containment for PeerParty's hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../protocol" }
+retour = "0.3.1"
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi"] }
+
+[dev-dependencies]
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

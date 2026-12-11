@@ -434,7 +434,7 @@ pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace:
 }
 
 /// Drops any DXGI capture/drawer state bound to `hwnd` when that window is destroyed.
-pub(crate) fn window_destroyed(hwnd: usize) {
+pub fn window_destroyed(hwnd: usize) {
     capture::clear_cloak(hwnd);
     fullscreen::forget_window(hwnd);
     if !skipped() {
@@ -452,7 +452,7 @@ pub fn ensure_viewport_hooks() {
 
 /// Installs split-screen-only Direct3D 9 hooks (`CreateDevice*` and `d3d9modes`) when
 /// split screen activates after Direct3D 9 was already hooked for single-instance play.
-pub(crate) fn attach_split_screen() {
+pub fn attach_split_screen() {
     if skipped() {
         return;
     }

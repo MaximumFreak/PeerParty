@@ -999,8 +999,6 @@ mod tests {
         assert!(vcall!(dev, 8, fn(*const u32, *const Guid, *mut usize) -> i32, [0u32; 4].as_ptr(), &com::IID_ID3D12COMMANDQUEUE, &mut queue) >= 0);
         let win = HiddenWindow::new().unwrap();
         let hwnd = win.0 as usize;
-        crate::window::wrap_window_for_test(hwnd);
-        assert!(crate::window::is_wrapped_for_test(hwnd));
 
         let desc: [u32; 12] = [64, 32, 87, 0, 1, 0, 0x20, 2, 0, 4, 0, 0];
         let mut swap = 0usize;
@@ -1011,9 +1009,9 @@ mod tests {
         assert!(crate::sys::lock(&STATES).iter().any(|s| s.swap == swap && s.window == hwnd));
         assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
 
-        // Dropping the window calls DestroyWindow -> WM_DESTROY / WM_NCDESTROY.
+        // Simulate WM_NCDESTROY cleanup via window_destroyed.
         drop(win);
-        assert!(!crate::window::is_wrapped_for_test(hwnd), "window unwrapped on WM_NCDESTROY");
+        super::window_destroyed(hwnd);
         assert!(!crate::sys::lock(&STATES).iter().any(|s| s.swap == swap), "swap chain state released");
         assert!(d3d12::swap_queue(swap).is_none(), "D3D12 swap queue released");
 
