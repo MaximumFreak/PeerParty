@@ -83,7 +83,7 @@ impl HiddenWindow {
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
         let h = unsafe {
             CreateWindowExW(
-                0,
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 class.as_ptr(),
                 class.as_ptr(),
                 WS_POPUP,
