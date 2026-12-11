@@ -156,44 +156,58 @@ pub(super) fn name_of<'a>(name: *const c_char) -> &'a str {
     if name.is_null() { "" } else { unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("") }
 }
 
-pub(super) unsafe extern "system" fn get_device_proc(dev: usize, name: *const c_char) -> Pfn {
-    let real = unsafe { GET_DEVICE_PROC.get().unwrap().call(dev, name) };
-    std::panic::catch_unwind(|| ours(name_of(name), real, Some(dev))).ok().flatten().unwrap_or(real)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_device_proc(dev: usize, name: *const c_char) -> Pfn {
+        let real = unsafe { GET_DEVICE_PROC.get().unwrap().call(dev, name) };
+        std::panic::catch_unwind(|| ours(name_of(name), real, Some(dev))).ok().flatten().unwrap_or(real)
+    }
 }
 
-pub(super) unsafe extern "system" fn get_instance_proc(inst: usize, name: *const c_char) -> Pfn {
-    let real = unsafe { GET_INSTANCE_PROC.get().unwrap().call(inst, name) };
-    std::panic::catch_unwind(|| ours(name_of(name), real, None)).ok().flatten().unwrap_or(real)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_instance_proc(inst: usize, name: *const c_char) -> Pfn {
+        let real = unsafe { GET_INSTANCE_PROC.get().unwrap().call(inst, name) };
+        std::panic::catch_unwind(|| ours(name_of(name), real, None)).ok().flatten().unwrap_or(real)
+    }
 }
 
-pub(super) unsafe extern "system" fn create_surface(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
-    let real: CreateSurface = unsafe { std::mem::transmute(real_for(None, |r| r.create_surface)) };
-    let r = unsafe { real(inst, info, alloc, out) };
-    note_surface(r, info, out);
-    r
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_surface(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
+        let real: CreateSurface = unsafe { std::mem::transmute(real_for(None, |r| r.create_surface)) };
+        let r = unsafe { real(inst, info, alloc, out) };
+        note_surface(r, info, out);
+        r
+    }
 }
 
-pub(super) unsafe extern "system" fn create_surface_export(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
-    let r = unsafe { X_CREATE_SURFACE.get().unwrap().call(inst, info, alloc, out) };
-    note_surface(r, info, out);
-    r
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_surface_export(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
+        let r = unsafe { X_CREATE_SURFACE.get().unwrap().call(inst, info, alloc, out) };
+        note_surface(r, info, out);
+        r
+    }
 }
 
-pub(super) unsafe extern "system" fn get_mem_props2(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-    let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2)) };
-    unsafe { real(phys, props) };
-    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_mem_props2(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+        let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2)) };
+        unsafe { real(phys, props) };
+        let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+    }
 }
 
-pub(super) unsafe extern "system" fn get_mem_props2_khr(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-    let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2_khr)) };
-    unsafe { real(phys, props) };
-    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_mem_props2_khr(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+        let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2_khr)) };
+        unsafe { real(phys, props) };
+        let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+    }
 }
 
-pub(super) unsafe extern "system" fn get_mem_props2_export(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
-    unsafe { X_GET_MEM_PROPS2.get().unwrap().call(phys, props) };
-    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_mem_props2_export(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+        unsafe { X_GET_MEM_PROPS2.get().unwrap().call(phys, props) };
+        let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+    }
 }
 
 pub(super) fn note_surface(r: i32, info: *const SurfaceInfo, out: *mut u64) {
@@ -246,13 +260,17 @@ pub(super) fn forget_window(swaps: &[u64]) {
     WINDOWED.store(w.len(), Ordering::Release);
 }
 
-pub(super) unsafe extern "system" fn create_device(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
-    let real: CreateDevice = unsafe { std::mem::transmute(real_for(None, |r| r.create_device)) };
-    creating_device(&|p, i, a, o| unsafe { real(p, i, a, o) }, phys, info, alloc, out)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_device(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+        let real: CreateDevice = unsafe { std::mem::transmute(real_for(None, |r| r.create_device)) };
+        creating_device(&|p, i, a, o| unsafe { real(p, i, a, o) }, phys, info, alloc, out)
+    }
 }
 
-pub(super) unsafe extern "system" fn create_device_export(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
-    creating_device(&|p, i, a, o| unsafe { X_CREATE_DEVICE.get().unwrap().call(p, i, a, o) }, phys, info, alloc, out)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_device_export(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+        creating_device(&|p, i, a, o| unsafe { X_CREATE_DEVICE.get().unwrap().call(p, i, a, o) }, phys, info, alloc, out)
+    }
 }
 
 /// Makes the device, with what importing shared textures takes added for a split-screen
@@ -286,15 +304,19 @@ pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize)
     r
 }
 
-pub(super) unsafe extern "system" fn get_queue(dev: usize, family: u32, index: u32, out: *mut usize) {
-    let real: GetQueue = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue)) };
-    unsafe { real(dev, family, index, out) };
-    note_queue(out, dev, family);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_queue(dev: usize, family: u32, index: u32, out: *mut usize) {
+        let real: GetQueue = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue)) };
+        unsafe { real(dev, family, index, out) };
+        note_queue(out, dev, family);
+    }
 }
 
-pub(super) unsafe extern "system" fn get_queue_export(dev: usize, family: u32, index: u32, out: *mut usize) {
-    unsafe { X_GET_QUEUE.get().unwrap().call(dev, family, index, out) };
-    note_queue(out, dev, family);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_queue_export(dev: usize, family: u32, index: u32, out: *mut usize) {
+        unsafe { X_GET_QUEUE.get().unwrap().call(dev, family, index, out) };
+        note_queue(out, dev, family);
+    }
 }
 
 pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
@@ -303,28 +325,36 @@ pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
     }
 }
 
-pub(super) unsafe extern "system" fn get_queue2(dev: usize, info: *const QueueInfo2, out: *mut usize) {
-    let real: GetQueue2 = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue2)) };
-    unsafe { real(dev, info, out) };
-    if !info.is_null() {
-        note_queue(out, dev, unsafe { (*info).family });
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_queue2(dev: usize, info: *const QueueInfo2, out: *mut usize) {
+        let real: GetQueue2 = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue2)) };
+        unsafe { real(dev, info, out) };
+        if !info.is_null() {
+            note_queue(out, dev, unsafe { (*info).family });
+        }
     }
 }
 
-pub(super) unsafe extern "system" fn get_queue2_export(dev: usize, info: *const QueueInfo2, out: *mut usize) {
-    unsafe { X_GET_QUEUE2.get().unwrap().call(dev, info, out) };
-    if !info.is_null() {
-        note_queue(out, dev, unsafe { (*info).family });
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_queue2_export(dev: usize, info: *const QueueInfo2, out: *mut usize) {
+        unsafe { X_GET_QUEUE2.get().unwrap().call(dev, info, out) };
+        if !info.is_null() {
+            note_queue(out, dev, unsafe { (*info).family });
+        }
     }
 }
 
-pub(super) unsafe extern "system" fn create_swapchain(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
-    let real: CreateSwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.create_swapchain)) };
-    creating_swapchain(&|d, i, a, o| unsafe { real(d, i, a, o) }, dev, info, alloc, out)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_swapchain(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
+        let real: CreateSwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.create_swapchain)) };
+        creating_swapchain(&|d, i, a, o| unsafe { real(d, i, a, o) }, dev, info, alloc, out)
+    }
 }
 
-pub(super) unsafe extern "system" fn create_swapchain_export(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
-    creating_swapchain(&|d, i, a, o| unsafe { X_CREATE_SWAPCHAIN.get().unwrap().call(d, i, a, o) }, dev, info, alloc, out)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn create_swapchain_export(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
+        creating_swapchain(&|d, i, a, o| unsafe { X_CREATE_SWAPCHAIN.get().unwrap().call(d, i, a, o) }, dev, info, alloc, out)
+    }
 }
 
 /// The image usages `surface` supports for swap chains of `dev` (None when not known).
@@ -423,15 +453,19 @@ pub(super) fn note_swapchain(dev: usize, swap: u64, info: &SwapchainInfo) {
     note_window(swap, hwnd);
 }
 
-pub(super) unsafe extern "system" fn destroy_swapchain(dev: usize, swap: u64, alloc: usize) {
-    let real: DestroySwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_swapchain)) };
-    let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
-    unsafe { real(dev, swap, alloc) }
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn destroy_swapchain(dev: usize, swap: u64, alloc: usize) {
+        let real: DestroySwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_swapchain)) };
+        let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
+        unsafe { real(dev, swap, alloc) }
+    }
 }
 
-pub(super) unsafe extern "system" fn destroy_swapchain_export(dev: usize, swap: u64, alloc: usize) {
-    let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
-    unsafe { X_DESTROY_SWAPCHAIN.get().unwrap().call(dev, swap, alloc) }
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn destroy_swapchain_export(dev: usize, swap: u64, alloc: usize) {
+        let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
+        unsafe { X_DESTROY_SWAPCHAIN.get().unwrap().call(dev, swap, alloc) }
+    }
 }
 
 /// PeerParty's views and framebuffers of a swap chain's images go before it does, once
@@ -454,15 +488,19 @@ pub(super) fn forget_swapchain(dev: usize, swap: u64) {
     }
 }
 
-pub(super) unsafe extern "system" fn destroy_device(dev: usize, alloc: usize) {
-    let real: DestroyDevice = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_device)) };
-    let _ = std::panic::catch_unwind(|| forget_device(dev));
-    unsafe { real(dev, alloc) }
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn destroy_device(dev: usize, alloc: usize) {
+        let real: DestroyDevice = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_device)) };
+        let _ = std::panic::catch_unwind(|| forget_device(dev));
+        unsafe { real(dev, alloc) }
+    }
 }
 
-pub(super) unsafe extern "system" fn destroy_device_export(dev: usize, alloc: usize) {
-    let _ = std::panic::catch_unwind(|| forget_device(dev));
-    unsafe { X_DESTROY_DEVICE.get().unwrap().call(dev, alloc) }
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn destroy_device_export(dev: usize, alloc: usize) {
+        let _ = std::panic::catch_unwind(|| forget_device(dev));
+        unsafe { X_DESTROY_DEVICE.get().unwrap().call(dev, alloc) }
+    }
 }
 
 /// Everything PeerParty made on a device goes before it does (after it's idle), with
@@ -504,14 +542,18 @@ pub fn presented_recently() -> bool {
     t != 0 && now_ms().saturating_sub(t) < 1000
 }
 
-pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
-    let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
-    let real: QueuePresent = unsafe { std::mem::transmute(real_for(dev, |r| r.present)) };
-    presenting(&|q, i| unsafe { real(q, i) }, queue, info)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
+        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let real: QueuePresent = unsafe { std::mem::transmute(real_for(dev, |r| r.present)) };
+        presenting(&|q, i| unsafe { real(q, i) }, queue, info)
+    }
 }
 
-pub(super) unsafe extern "system" fn queue_present_export(queue: usize, info: *const PresentInfo) -> i32 {
-    presenting(&|q, i| unsafe { X_PRESENT.get().unwrap().call(q, i) }, queue, info)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_present_export(queue: usize, info: *const PresentInfo) -> i32 {
+        presenting(&|q, i| unsafe { X_PRESENT.get().unwrap().call(q, i) }, queue, info)
+    }
 }
 
 /// The overlay drawn into the image, then the image copied for the session's window;

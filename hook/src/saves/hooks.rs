@@ -446,117 +446,139 @@ fn done() -> i32 {
     TRUE
 }
 
-unsafe extern "system" fn detour_create_file(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
-    if crate::input::refuse_open_w(name) {
-        return not_there();
-    }
-    touch(name);
-    let asked = name;
-    let intent = open_intent(access, disposition, flags);
-    own!(own_w, name, intent, keep, not_there());
-    own!(ini_w, name, intent, keep_ini, not_there());
-    let h = unsafe { CREATE_FILE.get().unwrap().call(name, access, share, sa, disposition, flags, template) };
-    if h != -1 && intent != Intent::Read {
-        harvest_w(asked, false);
-    }
-    crate::input::opened_w(asked, h);
-    h
-}
-
-unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
-    if crate::input::refuse_open_a(name) {
-        return not_there();
-    }
-    touch_a(name);
-    let asked = name;
-    let intent = open_intent(access, disposition, flags);
-    own!(own_a, name, intent, keep, not_there());
-    own!(ini_a, name, intent, keep_ini, not_there());
-    let h = unsafe { CREATE_FILE_A.get().unwrap().call(name, access, share, sa, disposition, flags, template) };
-    if h != -1 && intent != Intent::Read {
-        harvest_a(asked, false);
-    }
-    crate::input::opened_a(asked, h);
-    h
-}
-
-unsafe extern "system" fn detour_create_file2(name: *const u16, access: u32, share: u32, disposition: u32, params: usize) -> isize {
-    if crate::input::refuse_open_w(name) {
-        return not_there();
-    }
-    touch(name);
-    let asked = name;
-    // CREATEFILE2_EXTENDED_PARAMETERS: dwSize, dwFileAttributes, dwFileFlags.
-    let flags = if params != 0 && crate::sys::win::readable(params, 12) { unsafe { *((params + 8) as *const u32) } } else { 0 };
-    let intent = open_intent(access, disposition, flags);
-    own!(own_w, name, intent, keep, not_there());
-    own!(ini_w, name, intent, keep_ini, not_there());
-    let h = unsafe { CREATE_FILE2.get().unwrap().call(name, access, share, disposition, params) };
-    if h != -1 && intent != Intent::Read {
-        harvest_w(asked, false);
-    }
-    crate::input::opened_w(asked, h);
-    h
-}
-
-unsafe extern "system" fn detour_attrs(name: *const u16) -> u32 {
-    touch(name);
-    own!(own_w, name, Intent::Read, keep, u32::MAX);
-    unsafe { ATTRS.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_attrs_a(name: *const u8) -> u32 {
-    touch_a(name);
-    own!(own_a, name, Intent::Read, keep, u32::MAX);
-    unsafe { ATTRS_A.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_attrs_ex(name: *const u16, level: i32, info: usize) -> i32 {
-    touch(name);
-    own!(own_w, name, Intent::Read, keep, 0);
-    unsafe { ATTRS_EX.get().unwrap().call(name, level, info) }
-}
-
-unsafe extern "system" fn detour_attrs_ex_a(name: *const u8, level: i32, info: usize) -> i32 {
-    touch_a(name);
-    own!(own_a, name, Intent::Read, keep, 0);
-    unsafe { ATTRS_EX_A.get().unwrap().call(name, level, info) }
-}
-
-unsafe extern "system" fn detour_find(name: *const u16, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
-    touch(name);
-    let asked = name;
-    own!(own_w, name, Intent::Read, keep, not_there());
-    if matches!(keep, Own::Same) && vfs::state().is_some_and(|s| s.slot != 0) {
-        if let Some(p) = read::wstr(asked as usize) {
-            in_game_dir_listing(&p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_file(name: *const u16, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+        if crate::input::refuse_open_w(name) {
+            return not_there();
         }
-    }
-    unsafe { FIND.get().unwrap().call(name, level, data, op, filter, flags) }
-}
-
-unsafe extern "system" fn detour_find_a(name: *const u8, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
-    touch_a(name);
-    own!(own_a, name, Intent::Read, keep, not_there());
-    unsafe { FIND_A.get().unwrap().call(name, level, data, op, filter, flags) }
-}
-
-unsafe extern "system" fn detour_find_plain(name: *const u16, data: usize) -> isize {
-    touch(name);
-    let asked = name;
-    own!(own_w, name, Intent::Read, keep, not_there());
-    if matches!(keep, Own::Same) && vfs::state().is_some_and(|s| s.slot != 0) {
-        if let Some(p) = read::wstr(asked as usize) {
-            in_game_dir_listing(&p);
+        touch(name);
+        let asked = name;
+        let intent = open_intent(access, disposition, flags);
+        own!(own_w, name, intent, keep, not_there());
+        own!(ini_w, name, intent, keep_ini, not_there());
+        let h = unsafe { CREATE_FILE.get().unwrap().call(name, access, share, sa, disposition, flags, template) };
+        if h != -1 && intent != Intent::Read {
+            harvest_w(asked, false);
         }
+        crate::input::opened_w(asked, h);
+        h
     }
-    unsafe { FIND_PLAIN.get().unwrap().call(name, data) }
 }
 
-unsafe extern "system" fn detour_find_plain_a(name: *const u8, data: usize) -> isize {
-    touch_a(name);
-    own!(own_a, name, Intent::Read, keep, not_there());
-    unsafe { FIND_PLAIN_A.get().unwrap().call(name, data) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, share: u32, sa: usize, disposition: u32, flags: u32, template: isize) -> isize {
+        if crate::input::refuse_open_a(name) {
+            return not_there();
+        }
+        touch_a(name);
+        let asked = name;
+        let intent = open_intent(access, disposition, flags);
+        own!(own_a, name, intent, keep, not_there());
+        own!(ini_a, name, intent, keep_ini, not_there());
+        let h = unsafe { CREATE_FILE_A.get().unwrap().call(name, access, share, sa, disposition, flags, template) };
+        if h != -1 && intent != Intent::Read {
+            harvest_a(asked, false);
+        }
+        crate::input::opened_a(asked, h);
+        h
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_file2(name: *const u16, access: u32, share: u32, disposition: u32, params: usize) -> isize {
+        if crate::input::refuse_open_w(name) {
+            return not_there();
+        }
+        touch(name);
+        let asked = name;
+        // CREATEFILE2_EXTENDED_PARAMETERS: dwSize, dwFileAttributes, dwFileFlags.
+        let flags = if params != 0 && crate::sys::win::readable(params, 12) { unsafe { *((params + 8) as *const u32) } } else { 0 };
+        let intent = open_intent(access, disposition, flags);
+        own!(own_w, name, intent, keep, not_there());
+        own!(ini_w, name, intent, keep_ini, not_there());
+        let h = unsafe { CREATE_FILE2.get().unwrap().call(name, access, share, disposition, params) };
+        if h != -1 && intent != Intent::Read {
+            harvest_w(asked, false);
+        }
+        crate::input::opened_w(asked, h);
+        h
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_attrs(name: *const u16) -> u32 {
+        touch(name);
+        own!(own_w, name, Intent::Read, keep, u32::MAX);
+        unsafe { ATTRS.get().unwrap().call(name) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_attrs_a(name: *const u8) -> u32 {
+        touch_a(name);
+        own!(own_a, name, Intent::Read, keep, u32::MAX);
+        unsafe { ATTRS_A.get().unwrap().call(name) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_attrs_ex(name: *const u16, level: i32, info: usize) -> i32 {
+        touch(name);
+        own!(own_w, name, Intent::Read, keep, 0);
+        unsafe { ATTRS_EX.get().unwrap().call(name, level, info) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_attrs_ex_a(name: *const u8, level: i32, info: usize) -> i32 {
+        touch_a(name);
+        own!(own_a, name, Intent::Read, keep, 0);
+        unsafe { ATTRS_EX_A.get().unwrap().call(name, level, info) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find(name: *const u16, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
+        touch(name);
+        let asked = name;
+        own!(own_w, name, Intent::Read, keep, not_there());
+        if matches!(keep, Own::Same) && vfs::state().is_some_and(|s| s.slot != 0) {
+            if let Some(p) = read::wstr(asked as usize) {
+                in_game_dir_listing(&p);
+            }
+        }
+        unsafe { FIND.get().unwrap().call(name, level, data, op, filter, flags) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_a(name: *const u8, level: i32, data: usize, op: i32, filter: usize, flags: u32) -> isize {
+        touch_a(name);
+        own!(own_a, name, Intent::Read, keep, not_there());
+        unsafe { FIND_A.get().unwrap().call(name, level, data, op, filter, flags) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_plain(name: *const u16, data: usize) -> isize {
+        touch(name);
+        let asked = name;
+        own!(own_w, name, Intent::Read, keep, not_there());
+        if matches!(keep, Own::Same) && vfs::state().is_some_and(|s| s.slot != 0) {
+            if let Some(p) = read::wstr(asked as usize) {
+                in_game_dir_listing(&p);
+            }
+        }
+        unsafe { FIND_PLAIN.get().unwrap().call(name, data) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_plain_a(name: *const u8, data: usize) -> isize {
+        touch_a(name);
+        own!(own_a, name, Intent::Read, keep, not_there());
+        unsafe { FIND_PLAIN_A.get().unwrap().call(name, data) }
+    }
 }
 
 /// A later player lists a folder in the game's folder: its own files there aren't in it.
@@ -576,63 +598,83 @@ fn in_game_dir_listing(pattern: &str) {
     BUSY.with(|b| b.set(false));
 }
 
-unsafe extern "system" fn detour_mkdir(name: *const u16, sa: usize) -> i32 {
-    touch(name);
-    own!(own_w, name, Intent::Mkdir, keep, 0);
-    unsafe { MKDIR.get().unwrap().call(name, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_mkdir(name: *const u16, sa: usize) -> i32 {
+        touch(name);
+        own!(own_w, name, Intent::Mkdir, keep, 0);
+        unsafe { MKDIR.get().unwrap().call(name, sa) }
+    }
 }
 
-unsafe extern "system" fn detour_mkdir_a(name: *const u8, sa: usize) -> i32 {
-    touch_a(name);
-    own!(own_a, name, Intent::Mkdir, keep, 0);
-    unsafe { MKDIR_A.get().unwrap().call(name, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_mkdir_a(name: *const u8, sa: usize) -> i32 {
+        touch_a(name);
+        own!(own_a, name, Intent::Mkdir, keep, 0);
+        unsafe { MKDIR_A.get().unwrap().call(name, sa) }
+    }
 }
 
-unsafe extern "system" fn detour_mkdir_ex(template: *const u16, name: *const u16, sa: usize) -> i32 {
-    touch(name);
-    own!(own_w, template, Intent::Read, keep_t, 0);
-    own!(own_w, name, Intent::Mkdir, keep, 0);
-    unsafe { MKDIR_EX.get().unwrap().call(template, name, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_mkdir_ex(template: *const u16, name: *const u16, sa: usize) -> i32 {
+        touch(name);
+        own!(own_w, template, Intent::Read, keep_t, 0);
+        own!(own_w, name, Intent::Mkdir, keep, 0);
+        unsafe { MKDIR_EX.get().unwrap().call(template, name, sa) }
+    }
 }
 
-unsafe extern "system" fn detour_mkdir_ex_a(template: *const u8, name: *const u8, sa: usize) -> i32 {
-    touch_a(name);
-    own!(own_a, template, Intent::Read, keep_t, 0);
-    own!(own_a, name, Intent::Mkdir, keep, 0);
-    unsafe { MKDIR_EX_A.get().unwrap().call(template, name, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_mkdir_ex_a(template: *const u8, name: *const u8, sa: usize) -> i32 {
+        touch_a(name);
+        own!(own_a, template, Intent::Read, keep_t, 0);
+        own!(own_a, name, Intent::Mkdir, keep, 0);
+        unsafe { MKDIR_EX_A.get().unwrap().call(template, name, sa) }
+    }
 }
 
 // Calls that only change files: the player's own path (no `touch`: that copies an
 // id-keyed save in before the game reads it).
 
-unsafe extern "system" fn detour_delete(name: *const u16) -> i32 {
-    own!(own_w, name, Intent::Delete, keep, done());
-    unsafe { DELETE.get().unwrap().call(name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_delete(name: *const u16) -> i32 {
+        own!(own_w, name, Intent::Delete, keep, done());
+        unsafe { DELETE.get().unwrap().call(name) }
+    }
 }
 
-unsafe extern "system" fn detour_delete_a(name: *const u8) -> i32 {
-    own!(own_a, name, Intent::Delete, keep, done());
-    unsafe { DELETE_A.get().unwrap().call(name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_delete_a(name: *const u8) -> i32 {
+        own!(own_a, name, Intent::Delete, keep, done());
+        unsafe { DELETE_A.get().unwrap().call(name) }
+    }
 }
 
-unsafe extern "system" fn detour_rmdir(name: *const u16) -> i32 {
-    own!(own_w, name, Intent::RemoveDir, keep, done());
-    unsafe { RMDIR.get().unwrap().call(name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_rmdir(name: *const u16) -> i32 {
+        own!(own_w, name, Intent::RemoveDir, keep, done());
+        unsafe { RMDIR.get().unwrap().call(name) }
+    }
 }
 
-unsafe extern "system" fn detour_rmdir_a(name: *const u8) -> i32 {
-    own!(own_a, name, Intent::RemoveDir, keep, done());
-    unsafe { RMDIR_A.get().unwrap().call(name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_rmdir_a(name: *const u8) -> i32 {
+        own!(own_a, name, Intent::RemoveDir, keep, done());
+        unsafe { RMDIR_A.get().unwrap().call(name) }
+    }
 }
 
-unsafe extern "system" fn detour_set_attrs(name: *const u16, attrs: u32) -> i32 {
-    own!(own_w, name, Intent::Write, keep, done());
-    unsafe { SET_ATTRS.get().unwrap().call(name, attrs) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_set_attrs(name: *const u16, attrs: u32) -> i32 {
+        own!(own_w, name, Intent::Write, keep, done());
+        unsafe { SET_ATTRS.get().unwrap().call(name, attrs) }
+    }
 }
 
-unsafe extern "system" fn detour_set_attrs_a(name: *const u8, attrs: u32) -> i32 {
-    own!(own_a, name, Intent::Write, keep, done());
-    unsafe { SET_ATTRS_A.get().unwrap().call(name, attrs) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_set_attrs_a(name: *const u8, attrs: u32) -> i32 {
+        own!(own_a, name, Intent::Write, keep, done());
+        unsafe { SET_ATTRS_A.get().unwrap().call(name, attrs) }
+    }
 }
 
 /// Whether either path of a move was sent elsewhere: then copying across drives is let.
@@ -640,172 +682,202 @@ fn moved<T>(a: &Own<T>, b: &Own<T>) -> bool {
     matches!(a, Own::To(_)) || matches!(b, Own::To(_))
 }
 
-unsafe extern "system" fn detour_move(from: *const u16, to: *const u16) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_w, from, Intent::MoveFrom, keep_f, done());
-    own!(own_w, to, Intent::Create, keep_t, done());
-    let ok = if moved(&keep_f, &keep_t) {
-        // MoveFileW is MoveFileExW with COPY_ALLOWED already.
-        unsafe { MOVE_EX.get().map_or_else(|| MOVE.get().unwrap().call(from, to), |m| m.call(from, to, COPY_ALLOWED)) }
-    } else {
-        unsafe { MOVE.get().unwrap().call(from, to) }
-    };
-    if ok != 0 {
-        gone_w(asked);
-        harvest_w(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move(from: *const u16, to: *const u16) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_w, from, Intent::MoveFrom, keep_f, done());
+        own!(own_w, to, Intent::Create, keep_t, done());
+        let ok = if moved(&keep_f, &keep_t) {
+            // MoveFileW is MoveFileExW with COPY_ALLOWED already.
+            unsafe { MOVE_EX.get().map_or_else(|| MOVE.get().unwrap().call(from, to), |m| m.call(from, to, COPY_ALLOWED)) }
+        } else {
+            unsafe { MOVE.get().unwrap().call(from, to) }
+        };
+        if ok != 0 {
+            gone_w(asked);
+            harvest_w(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_move_a(from: *const u8, to: *const u8) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_a, from, Intent::MoveFrom, keep_f, done());
-    own!(own_a, to, Intent::Create, keep_t, done());
-    let ok = if moved(&keep_f, &keep_t) {
-        unsafe { MOVE_EX_A.get().map_or_else(|| MOVE_A.get().unwrap().call(from, to), |m| m.call(from, to, COPY_ALLOWED)) }
-    } else {
-        unsafe { MOVE_A.get().unwrap().call(from, to) }
-    };
-    if ok != 0 {
-        gone_a(asked);
-        harvest_a(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move_a(from: *const u8, to: *const u8) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_a, from, Intent::MoveFrom, keep_f, done());
+        own!(own_a, to, Intent::Create, keep_t, done());
+        let ok = if moved(&keep_f, &keep_t) {
+            unsafe { MOVE_EX_A.get().map_or_else(|| MOVE_A.get().unwrap().call(from, to), |m| m.call(from, to, COPY_ALLOWED)) }
+        } else {
+            unsafe { MOVE_A.get().unwrap().call(from, to) }
+        };
+        if ok != 0 {
+            gone_a(asked);
+            harvest_a(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_move_ex(from: *const u16, to: *const u16, flags: u32) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_w, from, Intent::MoveFrom, keep_f, done());
-    own!(own_w, to, Intent::Create, keep_t, done());
-    let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
-    let ok = unsafe { MOVE_EX.get().unwrap().call(from, to, flags) };
-    if ok != 0 {
-        gone_w(asked);
-        harvest_w(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move_ex(from: *const u16, to: *const u16, flags: u32) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_w, from, Intent::MoveFrom, keep_f, done());
+        own!(own_w, to, Intent::Create, keep_t, done());
+        let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
+        let ok = unsafe { MOVE_EX.get().unwrap().call(from, to, flags) };
+        if ok != 0 {
+            gone_w(asked);
+            harvest_w(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_move_ex_a(from: *const u8, to: *const u8, flags: u32) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_a, from, Intent::MoveFrom, keep_f, done());
-    own!(own_a, to, Intent::Create, keep_t, done());
-    let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
-    let ok = unsafe { MOVE_EX_A.get().unwrap().call(from, to, flags) };
-    if ok != 0 {
-        gone_a(asked);
-        harvest_a(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move_ex_a(from: *const u8, to: *const u8, flags: u32) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_a, from, Intent::MoveFrom, keep_f, done());
+        own!(own_a, to, Intent::Create, keep_t, done());
+        let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
+        let ok = unsafe { MOVE_EX_A.get().unwrap().call(from, to, flags) };
+        if ok != 0 {
+            gone_a(asked);
+            harvest_a(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_move_progress(from: *const u16, to: *const u16, progress: usize, data: usize, flags: u32) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_w, from, Intent::MoveFrom, keep_f, done());
-    own!(own_w, to, Intent::Create, keep_t, done());
-    let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
-    let ok = unsafe { MOVE_PROGRESS.get().unwrap().call(from, to, progress, data, flags) };
-    if ok != 0 {
-        gone_w(asked);
-        harvest_w(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move_progress(from: *const u16, to: *const u16, progress: usize, data: usize, flags: u32) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_w, from, Intent::MoveFrom, keep_f, done());
+        own!(own_w, to, Intent::Create, keep_t, done());
+        let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
+        let ok = unsafe { MOVE_PROGRESS.get().unwrap().call(from, to, progress, data, flags) };
+        if ok != 0 {
+            gone_w(asked);
+            harvest_w(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_move_progress_a(from: *const u8, to: *const u8, progress: usize, data: usize, flags: u32) -> i32 {
-    let asked = from;
-    let to_asked = to;
-    own!(own_a, from, Intent::MoveFrom, keep_f, done());
-    own!(own_a, to, Intent::Create, keep_t, done());
-    let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
-    let ok = unsafe { MOVE_PROGRESS_A.get().unwrap().call(from, to, progress, data, flags) };
-    if ok != 0 {
-        gone_a(asked);
-        harvest_a(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_move_progress_a(from: *const u8, to: *const u8, progress: usize, data: usize, flags: u32) -> i32 {
+        let asked = from;
+        let to_asked = to;
+        own!(own_a, from, Intent::MoveFrom, keep_f, done());
+        own!(own_a, to, Intent::Create, keep_t, done());
+        let flags = if moved(&keep_f, &keep_t) { flags | COPY_ALLOWED } else { flags };
+        let ok = unsafe { MOVE_PROGRESS_A.get().unwrap().call(from, to, progress, data, flags) };
+        if ok != 0 {
+            gone_a(asked);
+            harvest_a(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_replace(replaced: *const u16, replacement: *const u16, backup: *const u16, flags: u32, a: usize, b: usize) -> i32 {
-    let asked = replacement;
-    let to_asked = replaced;
-    own!(own_w, replaced, Intent::Write, keep_r, 0);
-    own!(own_w, replacement, Intent::MoveFrom, keep_n, 0);
-    own!(own_w, backup, Intent::Create, keep_b, 0);
-    let ok = unsafe { REPLACE.get().unwrap().call(replaced, replacement, backup, flags, a, b) };
-    if ok != 0 {
-        gone_w(asked);
-        harvest_w(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_replace(replaced: *const u16, replacement: *const u16, backup: *const u16, flags: u32, a: usize, b: usize) -> i32 {
+        let asked = replacement;
+        let to_asked = replaced;
+        own!(own_w, replaced, Intent::Write, keep_r, 0);
+        own!(own_w, replacement, Intent::MoveFrom, keep_n, 0);
+        own!(own_w, backup, Intent::Create, keep_b, 0);
+        let ok = unsafe { REPLACE.get().unwrap().call(replaced, replacement, backup, flags, a, b) };
+        if ok != 0 {
+            gone_w(asked);
+            harvest_w(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_replace_a(replaced: *const u8, replacement: *const u8, backup: *const u8, flags: u32, a: usize, b: usize) -> i32 {
-    let asked = replacement;
-    let to_asked = replaced;
-    own!(own_a, replaced, Intent::Write, keep_r, 0);
-    own!(own_a, replacement, Intent::MoveFrom, keep_n, 0);
-    own!(own_a, backup, Intent::Create, keep_b, 0);
-    let ok = unsafe { REPLACE_A.get().unwrap().call(replaced, replacement, backup, flags, a, b) };
-    if ok != 0 {
-        gone_a(asked);
-        harvest_a(to_asked, true);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_replace_a(replaced: *const u8, replacement: *const u8, backup: *const u8, flags: u32, a: usize, b: usize) -> i32 {
+        let asked = replacement;
+        let to_asked = replaced;
+        own!(own_a, replaced, Intent::Write, keep_r, 0);
+        own!(own_a, replacement, Intent::MoveFrom, keep_n, 0);
+        own!(own_a, backup, Intent::Create, keep_b, 0);
+        let ok = unsafe { REPLACE_A.get().unwrap().call(replaced, replacement, backup, flags, a, b) };
+        if ok != 0 {
+            gone_a(asked);
+            harvest_a(to_asked, true);
+        }
+        ok
     }
-    ok
 }
 
-unsafe extern "system" fn detour_copy(from: *const u16, to: *const u16, fail_if_exists: i32) -> i32 {
-    touch(from);
-    own!(own_w, from, Intent::Read, keep_f, 0);
-    own!(own_w, to, Intent::Create, keep_t, 0);
-    unsafe { COPY.get().unwrap().call(from, to, fail_if_exists) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_copy(from: *const u16, to: *const u16, fail_if_exists: i32) -> i32 {
+        touch(from);
+        own!(own_w, from, Intent::Read, keep_f, 0);
+        own!(own_w, to, Intent::Create, keep_t, 0);
+        unsafe { COPY.get().unwrap().call(from, to, fail_if_exists) }
+    }
 }
 
-unsafe extern "system" fn detour_copy_a(from: *const u8, to: *const u8, fail_if_exists: i32) -> i32 {
-    touch_a(from);
-    own!(own_a, from, Intent::Read, keep_f, 0);
-    own!(own_a, to, Intent::Create, keep_t, 0);
-    unsafe { COPY_A.get().unwrap().call(from, to, fail_if_exists) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_copy_a(from: *const u8, to: *const u8, fail_if_exists: i32) -> i32 {
+        touch_a(from);
+        own!(own_a, from, Intent::Read, keep_f, 0);
+        own!(own_a, to, Intent::Create, keep_t, 0);
+        unsafe { COPY_A.get().unwrap().call(from, to, fail_if_exists) }
+    }
 }
 
-unsafe extern "system" fn detour_copy_ex(from: *const u16, to: *const u16, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
-    touch(from);
-    own!(own_w, from, Intent::Read, keep_f, 0);
-    own!(own_w, to, Intent::Create, keep_t, 0);
-    unsafe { COPY_EX.get().unwrap().call(from, to, progress, data, cancel, flags) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_copy_ex(from: *const u16, to: *const u16, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
+        touch(from);
+        own!(own_w, from, Intent::Read, keep_f, 0);
+        own!(own_w, to, Intent::Create, keep_t, 0);
+        unsafe { COPY_EX.get().unwrap().call(from, to, progress, data, cancel, flags) }
+    }
 }
 
-unsafe extern "system" fn detour_copy_ex_a(from: *const u8, to: *const u8, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
-    touch_a(from);
-    own!(own_a, from, Intent::Read, keep_f, 0);
-    own!(own_a, to, Intent::Create, keep_t, 0);
-    unsafe { COPY_EX_A.get().unwrap().call(from, to, progress, data, cancel, flags) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_copy_ex_a(from: *const u8, to: *const u8, progress: usize, data: usize, cancel: usize, flags: u32) -> i32 {
+        touch_a(from);
+        own!(own_a, from, Intent::Read, keep_f, 0);
+        own!(own_a, to, Intent::Create, keep_t, 0);
+        unsafe { COPY_EX_A.get().unwrap().call(from, to, progress, data, cancel, flags) }
+    }
 }
 
-/// `CopyFile2`: how .NET's `File.Copy` copies (an HRESULT back).
-unsafe extern "system" fn detour_copy2(from: *const u16, to: *const u16, params: usize) -> i32 {
-    const E_FAIL: i32 = 0x8000_4005_u32 as i32;
-    touch(from);
-    own!(own_w, from, Intent::Read, keep_f, E_FAIL);
-    own!(own_w, to, Intent::Create, keep_t, E_FAIL);
-    unsafe { COPY2.get().unwrap().call(from, to, params) }
+crate::sys::ffi::ffi_fn! {
+    /// `CopyFile2`: how .NET's `File.Copy` copies (an HRESULT back).
+    unsafe extern "system" fn detour_copy2(from: *const u16, to: *const u16, params: usize) -> i32 {
+        const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+        touch(from);
+        own!(own_w, from, Intent::Read, keep_f, E_FAIL);
+        own!(own_w, to, Intent::Create, keep_t, E_FAIL);
+        unsafe { COPY2.get().unwrap().call(from, to, params) }
+    }
 }
 
-unsafe extern "system" fn detour_hard_link(new: *const u16, existing: *const u16, sa: usize) -> i32 {
-    own!(own_w, new, Intent::Create, keep_n, 0);
-    own!(own_w, existing, Intent::Read, keep_e, 0);
-    unsafe { HARD_LINK.get().unwrap().call(new, existing, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_hard_link(new: *const u16, existing: *const u16, sa: usize) -> i32 {
+        own!(own_w, new, Intent::Create, keep_n, 0);
+        own!(own_w, existing, Intent::Read, keep_e, 0);
+        unsafe { HARD_LINK.get().unwrap().call(new, existing, sa) }
+    }
 }
 
-unsafe extern "system" fn detour_hard_link_a(new: *const u8, existing: *const u8, sa: usize) -> i32 {
-    own!(own_a, new, Intent::Create, keep_n, 0);
-    own!(own_a, existing, Intent::Read, keep_e, 0);
-    unsafe { HARD_LINK_A.get().unwrap().call(new, existing, sa) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_hard_link_a(new: *const u8, existing: *const u8, sa: usize) -> i32 {
+        own!(own_a, new, Intent::Create, keep_n, 0);
+        own!(own_a, existing, Intent::Read, keep_e, 0);
+        unsafe { HARD_LINK_A.get().unwrap().call(new, existing, sa) }
+    }
 }
 
 /// `FILE_RENAME_INFO` / `FILE_LINK_INFORMATION`'s target, when it is a full path (not
@@ -837,90 +909,108 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     full.then_some((name_at, len, plain))
 }
 
-/// A handle's rename or hard link onto a path: the player's own path for the target, so
-/// a save written to a temporary file and renamed in stays in its folder.
-unsafe extern "system" fn detour_set_info(handle: isize, class: i32, info: *mut u8, size: u32) -> i32 {
-    const RENAME: i32 = 3;
-    const LINK: i32 = 11;
-    const RENAME_EX: i32 = 22;
-    const LINK_EX: i32 = 23;
-    let real = || unsafe { SET_INFO.get().unwrap().call(handle, class, info, size) };
-    let harvest = crate::demonware::storage::harvest_wanted();
-    if !matches!(class, RENAME | LINK | RENAME_EX | LINK_EX) || (!vfs::active() && !harvest) || BUSY.with(|b| b.get()) {
-        return real();
-    }
-    let Some((name_at, _len, target)) = rename_target(info, size) else { return real() };
-    let r = if vfs::active() {
-        BUSY.with(|b| b.set(true));
-        let r = std::panic::catch_unwind(|| vfs::route(&target, Intent::Create)).unwrap_or(Route::Same);
-        BUSY.with(|b| b.set(false));
-        r
-    } else {
-        Route::Same
-    };
-    let ok = match r {
-        Route::To(new) => {
-            let w: Vec<u16> = new.encode_utf16().collect();
-            let mut buf = vec![0u8; name_at + w.len() * 2 + 2];
-            unsafe { std::ptr::copy_nonoverlapping(info, buf.as_mut_ptr(), name_at) };
-            let len_at = name_at - 4;
-            buf[len_at..name_at].copy_from_slice(&((w.len() * 2) as u32).to_le_bytes());
-            for (i, c) in w.iter().enumerate() {
-                buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
-            }
-            crate::log::throttled("saves rename", 8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
-            unsafe { SET_INFO.get().unwrap().call(handle, class, buf.as_mut_ptr(), buf.len() as u32) }
+crate::sys::ffi::ffi_fn! {
+    /// A handle's rename or hard link onto a path: the player's own path for the target, so
+    /// a save written to a temporary file and renamed in stays in its folder.
+    unsafe extern "system" fn detour_set_info(handle: isize, class: i32, info: *mut u8, size: u32) -> i32 {
+        const RENAME: i32 = 3;
+        const LINK: i32 = 11;
+        const RENAME_EX: i32 = 22;
+        const LINK_EX: i32 = 23;
+        let real = || unsafe { SET_INFO.get().unwrap().call(handle, class, info, size) };
+        let harvest = crate::demonware::storage::harvest_wanted();
+        if !matches!(class, RENAME | LINK | RENAME_EX | LINK_EX) || (!vfs::active() && !harvest) || BUSY.with(|b| b.get()) {
+            return real();
         }
-        _ => real(),
-    };
-    if ok != 0 && harvest {
-        BUSY.with(|b| b.set(true));
-        let _ = std::panic::catch_unwind(|| crate::demonware::storage::note_lpc_write(&target, true));
-        BUSY.with(|b| b.set(false));
+        let Some((name_at, _len, target)) = rename_target(info, size) else { return real() };
+        let r = if vfs::active() {
+            BUSY.with(|b| b.set(true));
+            let r = std::panic::catch_unwind(|| vfs::route(&target, Intent::Create)).unwrap_or(Route::Same);
+            BUSY.with(|b| b.set(false));
+            r
+        } else {
+            Route::Same
+        };
+        let ok = match r {
+            Route::To(new) => {
+                let w: Vec<u16> = new.encode_utf16().collect();
+                let mut buf = vec![0u8; name_at + w.len() * 2 + 2];
+                unsafe { std::ptr::copy_nonoverlapping(info, buf.as_mut_ptr(), name_at) };
+                let len_at = name_at - 4;
+                buf[len_at..name_at].copy_from_slice(&((w.len() * 2) as u32).to_le_bytes());
+                for (i, c) in w.iter().enumerate() {
+                    buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+                }
+                crate::log::throttled("saves rename", 8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
+                unsafe { SET_INFO.get().unwrap().call(handle, class, buf.as_mut_ptr(), buf.len() as u32) }
+            }
+            _ => real(),
+        };
+        if ok != 0 && harvest {
+            BUSY.with(|b| b.set(true));
+            let _ = std::panic::catch_unwind(|| crate::demonware::storage::note_lpc_write(&target, true));
+            BUSY.with(|b| b.set(false));
+        }
+        ok
     }
-    ok
 }
 
 // `.ini` files read and written through Windows' profile calls.
 
-unsafe extern "system" fn detour_profile_str(app: *const u16, key: *const u16, default: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
-    own!(own_w, file, Intent::Read, keep, 0);
-    unsafe { PROFILE_STR.get().unwrap().call(app, key, default, out, size, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_str(app: *const u16, key: *const u16, default: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
+        own!(own_w, file, Intent::Read, keep, 0);
+        unsafe { PROFILE_STR.get().unwrap().call(app, key, default, out, size, file) }
+    }
 }
 
-unsafe extern "system" fn detour_profile_str_a(app: *const u8, key: *const u8, default: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
-    own!(own_a, file, Intent::Read, keep, 0);
-    unsafe { PROFILE_STR_A.get().unwrap().call(app, key, default, out, size, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_str_a(app: *const u8, key: *const u8, default: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
+        own!(own_a, file, Intent::Read, keep, 0);
+        unsafe { PROFILE_STR_A.get().unwrap().call(app, key, default, out, size, file) }
+    }
 }
 
-unsafe extern "system" fn detour_profile_int(app: *const u16, key: *const u16, default: i32, file: *const u16) -> u32 {
-    own!(own_w, file, Intent::Read, keep, default as u32);
-    unsafe { PROFILE_INT.get().unwrap().call(app, key, default, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_int(app: *const u16, key: *const u16, default: i32, file: *const u16) -> u32 {
+        own!(own_w, file, Intent::Read, keep, default as u32);
+        unsafe { PROFILE_INT.get().unwrap().call(app, key, default, file) }
+    }
 }
 
-unsafe extern "system" fn detour_profile_int_a(app: *const u8, key: *const u8, default: i32, file: *const u8) -> u32 {
-    own!(own_a, file, Intent::Read, keep, default as u32);
-    unsafe { PROFILE_INT_A.get().unwrap().call(app, key, default, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_int_a(app: *const u8, key: *const u8, default: i32, file: *const u8) -> u32 {
+        own!(own_a, file, Intent::Read, keep, default as u32);
+        unsafe { PROFILE_INT_A.get().unwrap().call(app, key, default, file) }
+    }
 }
 
-unsafe extern "system" fn detour_write_profile(app: *const u16, key: *const u16, value: *const u16, file: *const u16) -> i32 {
-    own!(own_w, file, Intent::Write, keep, 0);
-    unsafe { WRITE_PROFILE.get().unwrap().call(app, key, value, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_write_profile(app: *const u16, key: *const u16, value: *const u16, file: *const u16) -> i32 {
+        own!(own_w, file, Intent::Write, keep, 0);
+        unsafe { WRITE_PROFILE.get().unwrap().call(app, key, value, file) }
+    }
 }
 
-unsafe extern "system" fn detour_write_profile_a(app: *const u8, key: *const u8, value: *const u8, file: *const u8) -> i32 {
-    own!(own_a, file, Intent::Write, keep, 0);
-    unsafe { WRITE_PROFILE_A.get().unwrap().call(app, key, value, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_write_profile_a(app: *const u8, key: *const u8, value: *const u8, file: *const u8) -> i32 {
+        own!(own_a, file, Intent::Write, keep, 0);
+        unsafe { WRITE_PROFILE_A.get().unwrap().call(app, key, value, file) }
+    }
 }
 
-unsafe extern "system" fn detour_profile_section(app: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
-    own!(own_w, file, Intent::Read, keep, 0);
-    unsafe { PROFILE_SECTION.get().unwrap().call(app, out, size, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_section(app: *const u16, out: *mut u16, size: u32, file: *const u16) -> u32 {
+        own!(own_w, file, Intent::Read, keep, 0);
+        unsafe { PROFILE_SECTION.get().unwrap().call(app, out, size, file) }
+    }
 }
 
-unsafe extern "system" fn detour_profile_section_a(app: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
-    own!(own_a, file, Intent::Read, keep, 0);
-    unsafe { PROFILE_SECTION_A.get().unwrap().call(app, out, size, file) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_profile_section_a(app: *const u8, out: *mut u8, size: u32, file: *const u8) -> u32 {
+        own!(own_a, file, Intent::Read, keep, 0);
+        unsafe { PROFILE_SECTION_A.get().unwrap().call(app, out, size, file) }
+    }
 }
 
 #[cfg(test)]

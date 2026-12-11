@@ -88,57 +88,67 @@ fn early_hooks() {
     EARLY_DONE.store(true, Ordering::Release);
 }
 
-unsafe extern "system" fn create_factory_hook(riid: *const Guid, out: *mut usize) -> i32 {
-    early_hooks();
-    unsafe { CREATE_FACTORY.get().unwrap().call(riid, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_factory_hook(riid: *const Guid, out: *mut usize) -> i32 {
+        early_hooks();
+        unsafe { CREATE_FACTORY.get().unwrap().call(riid, out) }
+    }
 }
 
-unsafe extern "system" fn create_factory1_hook(riid: *const Guid, out: *mut usize) -> i32 {
-    early_hooks();
-    unsafe { CREATE_FACTORY1.get().unwrap().call(riid, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_factory1_hook(riid: *const Guid, out: *mut usize) -> i32 {
+        early_hooks();
+        unsafe { CREATE_FACTORY1.get().unwrap().call(riid, out) }
+    }
 }
 
-unsafe extern "system" fn create_factory2_hook(flags: u32, riid: *const Guid, out: *mut usize) -> i32 {
-    early_hooks();
-    unsafe { CREATE_FACTORY2.get().unwrap().call(flags, riid, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_factory2_hook(flags: u32, riid: *const Guid, out: *mut usize) -> i32 {
+        early_hooks();
+        unsafe { CREATE_FACTORY2.get().unwrap().call(flags, riid, out) }
+    }
 }
 
-unsafe extern "system" fn d3d11_create_device_hook(
-    adapter: usize,
-    driver_type: u32,
-    software: usize,
-    flags: u32,
-    levels: *const u32,
-    num_levels: u32,
-    sdk_version: u32,
-    device: *mut usize,
-    feature_level: *mut u32,
-    context: *mut usize,
-) -> i32 {
-    early_hooks();
-    unsafe { D3D11_CREATE_DEV.get().unwrap().call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn d3d11_create_device_hook(
+        adapter: usize,
+        driver_type: u32,
+        software: usize,
+        flags: u32,
+        levels: *const u32,
+        num_levels: u32,
+        sdk_version: u32,
+        device: *mut usize,
+        feature_level: *mut u32,
+        context: *mut usize,
+    ) -> i32  {
+        early_hooks();
+        unsafe { D3D11_CREATE_DEV.get().unwrap().call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, device, feature_level, context) }
+    }
 }
 
-unsafe extern "system" fn d3d11_create_device_and_swap_hook(
-    adapter: usize,
-    driver_type: u32,
-    software: usize,
-    flags: u32,
-    levels: *const u32,
-    num_levels: u32,
-    sdk_version: u32,
-    swap_desc: *const SwapChainDesc,
-    swap_chain: *mut usize,
-    device: *mut usize,
-    feature_level: *mut u32,
-    context: *mut usize,
-) -> i32 {
-    early_hooks();
-    unsafe {
-        D3D11_CREATE_DEV_SWAP
-            .get()
-            .unwrap()
-            .call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, swap_desc, swap_chain, device, feature_level, context)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn d3d11_create_device_and_swap_hook(
+        adapter: usize,
+        driver_type: u32,
+        software: usize,
+        flags: u32,
+        levels: *const u32,
+        num_levels: u32,
+        sdk_version: u32,
+        swap_desc: *const SwapChainDesc,
+        swap_chain: *mut usize,
+        device: *mut usize,
+        feature_level: *mut u32,
+        context: *mut usize,
+    ) -> i32  {
+        early_hooks();
+        unsafe {
+            D3D11_CREATE_DEV_SWAP
+                .get()
+                .unwrap()
+                .call(adapter, driver_type, software, flags, levels, num_levels, sdk_version, swap_desc, swap_chain, device, feature_level, context)
+        }
     }
 }
 
@@ -740,47 +750,57 @@ fn not_occluded(hr: i32) -> i32 {
     if hr == OCCLUDED && crate::window::in_pane() { 0 } else { hr }
 }
 
-unsafe extern "system" fn present_hook(swap: usize, sync: u32, flags: u32) -> i32 {
-    presenting(swap, flags, |paced| unsafe { PRESENT.get().unwrap().call(swap, if paced { 0 } else { sync }, flags) })
-}
-
-unsafe extern "system" fn present1_hook(swap: usize, sync: u32, flags: u32, params: usize) -> i32 {
-    presenting(swap, flags, |paced| unsafe { PRESENT1.get().unwrap().call(swap, if paced { 0 } else { sync }, flags, params) })
-}
-
-unsafe extern "system" fn resize_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32) -> i32 {
-    let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
-    let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-    let hr = unsafe { RESIZE.get().unwrap().call(swap, n, w, h, fmt, flags) };
-    let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
-    hr
-}
-
-unsafe extern "system" fn set_color_space_hook(swap: usize, space: u32) -> i32 {
-    let hr = unsafe { SET_COLOR_SPACE.get().unwrap().call(swap, space) };
-    if hr >= 0 {
-        let _ = std::panic::catch_unwind(|| {
-            if color_space(swap, 0) != space {
-                log!("video: the game's frames are in colour space {space}");
-            }
-            note_color_space(swap, space);
-        });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn present_hook(swap: usize, sync: u32, flags: u32) -> i32 {
+        presenting(swap, flags, |paced| unsafe { PRESENT.get().unwrap().call(swap, if paced { 0 } else { sync }, flags) })
     }
-    hr
 }
 
-unsafe extern "system" fn resize1_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32, mask: *const u32, queues: *const usize) -> i32 {
-    let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
-    let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-    let hr = unsafe { RESIZE1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
-    let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
-    // A Direct3D 12 swap chain may present on another queue from here on (the first
-    // buffer's): the overlay and the copies follow it.
-    if hr >= 0 && !queues.is_null() && n > 0 {
-        let q = unsafe { *queues };
-        let _ = std::panic::catch_unwind(|| d3d12::note_swap(swap, q));
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn present1_hook(swap: usize, sync: u32, flags: u32, params: usize) -> i32 {
+        presenting(swap, flags, |paced| unsafe { PRESENT1.get().unwrap().call(swap, if paced { 0 } else { sync }, flags, params) })
     }
-    hr
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn resize_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32) -> i32 {
+        let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
+        let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
+        let hr = unsafe { RESIZE.get().unwrap().call(swap, n, w, h, fmt, flags) };
+        let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_color_space_hook(swap: usize, space: u32) -> i32 {
+        let hr = unsafe { SET_COLOR_SPACE.get().unwrap().call(swap, space) };
+        if hr >= 0 {
+            let _ = std::panic::catch_unwind(|| {
+                if color_space(swap, 0) != space {
+                    log!("video: the game's frames are in colour space {space}");
+                }
+                note_color_space(swap, space);
+            });
+        }
+        hr
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn resize1_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32, mask: *const u32, queues: *const usize) -> i32 {
+        let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
+        let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
+        let hr = unsafe { RESIZE1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
+        let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
+        // A Direct3D 12 swap chain may present on another queue from here on (the first
+        // buffer's): the overlay and the copies follow it.
+        if hr >= 0 && !queues.is_null() && n > 0 {
+            let q = unsafe { *queues };
+            let _ = std::panic::catch_unwind(|| d3d12::note_swap(swap, q));
+        }
+        hr
+    }
 }
 
 #[cfg(test)]

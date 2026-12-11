@@ -167,29 +167,35 @@ fn told(flag: &AtomicBool, call: &str) {
     }
 }
 
-unsafe extern "C" fn hmd_present() -> bool {
-    if !blocked() {
-        return unsafe { HMD_PRESENT.get().unwrap().call() };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn hmd_present() -> bool {
+        if !blocked() {
+            return unsafe { HMD_PRESENT.get().unwrap().call() };
+        }
+        told(&TOLD_OPENVR, "VR_IsHmdPresent");
+        false
     }
-    told(&TOLD_OPENVR, "VR_IsHmdPresent");
-    false
 }
 
-unsafe extern "C" fn runtime_installed() -> bool {
-    if !blocked() {
-        return unsafe { RUNTIME_INSTALLED.get().unwrap().call() };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn runtime_installed() -> bool {
+        if !blocked() {
+            return unsafe { RUNTIME_INSTALLED.get().unwrap().call() };
+        }
+        told(&TOLD_OPENVR, "VR_IsRuntimeInstalled");
+        false
     }
-    told(&TOLD_OPENVR, "VR_IsRuntimeInstalled");
-    false
 }
 
-unsafe extern "C" fn ovr_detect(timeout_ms: i32) -> u64 {
-    if !blocked() {
-        return unsafe { OVR_DETECT.get().unwrap().call(timeout_ms) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn ovr_detect(timeout_ms: i32) -> u64 {
+        if !blocked() {
+            return unsafe { OVR_DETECT.get().unwrap().call(timeout_ms) };
+        }
+        told(&TOLD_OVR, "ovr_Detect");
+        // Neither the service running nor a headset connected.
+        0
     }
-    told(&TOLD_OVR, "ovr_Detect");
-    // Neither the service running nor a headset connected.
-    0
 }
 
 unsafe fn no_headset(error: *mut i32) {
@@ -198,67 +204,79 @@ unsafe fn no_headset(error: *mut i32) {
     }
 }
 
-unsafe extern "C" fn init(error: *mut i32, app: i32) -> u32 {
-    if !blocked() {
-        return unsafe { INIT.get().unwrap().call(error, app) };
-    }
-    told(&TOLD_OPENVR, "VR_InitInternal");
-    unsafe { no_headset(error) };
-    0
-}
-
-unsafe extern "C" fn init2(error: *mut i32, app: i32, info: *const u8) -> u32 {
-    if !blocked() {
-        return unsafe { INIT2.get().unwrap().call(error, app, info) };
-    }
-    told(&TOLD_OPENVR, "VR_InitInternal2");
-    unsafe { no_headset(error) };
-    0
-}
-
-unsafe extern "C" fn get_interface(version: *const u8, error: *mut i32) -> usize {
-    if !blocked() {
-        return unsafe { GET_INTERFACE.get().unwrap().call(version, error) };
-    }
-    told(&TOLD_OPENVR, "VR_GetGenericInterface");
-    unsafe { no_headset(error) };
-    0
-}
-
-unsafe extern "system" fn xr_create(info: usize, instance: *mut u64) -> i32 {
-    if !blocked() {
-        return unsafe { XR_CREATE.get().unwrap().call(info, instance) };
-    }
-    told(&TOLD_OPENXR, "xrCreateInstance");
-    XR_ERROR_RUNTIME_UNAVAILABLE
-}
-
-unsafe extern "system" fn xr_extensions(layer: *const u8, capacity: u32, count: *mut u32, props: usize) -> i32 {
-    if !blocked() {
-        return unsafe { XR_EXTENSIONS.get().unwrap().call(layer, capacity, count, props) };
-    }
-    told(&TOLD_OPENXR, "xrEnumerateInstanceExtensionProperties");
-    if !count.is_null() {
-        unsafe { count.write(0) };
-    }
-    XR_ERROR_RUNTIME_UNAVAILABLE
-}
-
-/// The loader hands out its pre-instance functions here too (Unity's OpenXR plugin
-/// finds them this way): those come to the stand-ins above.
-unsafe extern "system" fn xr_get_proc(instance: u64, name: *const u8, out: *mut usize) -> i32 {
-    if blocked() && instance == 0 && !out.is_null() {
-        let ours = match crate::sys::read::cstr(name as usize).as_deref() {
-            Some("xrCreateInstance") => Some(xr_create as XrCreateInstance as usize),
-            Some("xrEnumerateInstanceExtensionProperties") => Some(xr_extensions as XrEnumExtensions as usize),
-            _ => None,
-        };
-        if let Some(f) = ours {
-            unsafe { out.write(f) };
-            return XR_SUCCESS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn init(error: *mut i32, app: i32) -> u32 {
+        if !blocked() {
+            return unsafe { INIT.get().unwrap().call(error, app) };
         }
+        told(&TOLD_OPENVR, "VR_InitInternal");
+        unsafe { no_headset(error) };
+        0
     }
-    unsafe { XR_GET_PROC.get().unwrap().call(instance, name, out) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn init2(error: *mut i32, app: i32, info: *const u8) -> u32 {
+        if !blocked() {
+            return unsafe { INIT2.get().unwrap().call(error, app, info) };
+        }
+        told(&TOLD_OPENVR, "VR_InitInternal2");
+        unsafe { no_headset(error) };
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn get_interface(version: *const u8, error: *mut i32) -> usize {
+        if !blocked() {
+            return unsafe { GET_INTERFACE.get().unwrap().call(version, error) };
+        }
+        told(&TOLD_OPENVR, "VR_GetGenericInterface");
+        unsafe { no_headset(error) };
+        0
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn xr_create(info: usize, instance: *mut u64) -> i32 {
+        if !blocked() {
+            return unsafe { XR_CREATE.get().unwrap().call(info, instance) };
+        }
+        told(&TOLD_OPENXR, "xrCreateInstance");
+        XR_ERROR_RUNTIME_UNAVAILABLE
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn xr_extensions(layer: *const u8, capacity: u32, count: *mut u32, props: usize) -> i32 {
+        if !blocked() {
+            return unsafe { XR_EXTENSIONS.get().unwrap().call(layer, capacity, count, props) };
+        }
+        told(&TOLD_OPENXR, "xrEnumerateInstanceExtensionProperties");
+        if !count.is_null() {
+            unsafe { count.write(0) };
+        }
+        XR_ERROR_RUNTIME_UNAVAILABLE
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// The loader hands out its pre-instance functions here too (Unity's OpenXR plugin
+    /// finds them this way): those come to the stand-ins above.
+    unsafe extern "system" fn xr_get_proc(instance: u64, name: *const u8, out: *mut usize) -> i32 {
+        if blocked() && instance == 0 && !out.is_null() {
+            let ours = match crate::sys::read::cstr(name as usize).as_deref() {
+                Some("xrCreateInstance") => Some(xr_create as XrCreateInstance as usize),
+                Some("xrEnumerateInstanceExtensionProperties") => Some(xr_extensions as XrEnumExtensions as usize),
+                _ => None,
+            };
+            if let Some(f) = ours {
+                unsafe { out.write(f) };
+                return XR_SUCCESS;
+            }
+        }
+        unsafe { XR_GET_PROC.get().unwrap().call(instance, name, out) }
+    }
 }
 
 #[cfg(test)]

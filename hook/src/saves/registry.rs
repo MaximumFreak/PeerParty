@@ -384,179 +384,221 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
     true
 }
 
-unsafe extern "system" fn open_ex_w(key: isize, sub: *const u16, options: u32, sam: u32, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    let write = sam & WRITE_ACCESS != 0;
-    own!(own_w, key, sub, write, keep);
-    let mut rc = unsafe { OPEN_EX_W.get().unwrap().call(key, sub, options, sam, out) };
-    if keep.is_some() && !write && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
-        rc = unsafe { OPEN_EX_W.get().unwrap().call(k0, s0, options, sam, out) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn open_ex_w(key: isize, sub: *const u16, options: u32, sam: u32, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        let write = sam & WRITE_ACCESS != 0;
+        own!(own_w, key, sub, write, keep);
+        let mut rc = unsafe { OPEN_EX_W.get().unwrap().call(key, sub, options, sam, out) };
+        if keep.is_some() && !write && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
+            rc = unsafe { OPEN_EX_W.get().unwrap().call(k0, s0, options, sam, out) };
+        }
+        opened_w(k0, s0, out, rc);
+        rc
     }
-    opened_w(k0, s0, out, rc);
-    rc
 }
 
-unsafe extern "system" fn open_ex_a(key: isize, sub: *const u8, options: u32, sam: u32, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    let write = sam & WRITE_ACCESS != 0;
-    own!(own_a, key, sub, write, keep);
-    let mut rc = unsafe { OPEN_EX_A.get().unwrap().call(key, sub, options, sam, out) };
-    if keep.is_some() && !write && !s0.is_null() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
-        rc = unsafe { OPEN_EX_A.get().unwrap().call(k0, s0, options, sam, out) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn open_ex_a(key: isize, sub: *const u8, options: u32, sam: u32, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        let write = sam & WRITE_ACCESS != 0;
+        own!(own_a, key, sub, write, keep);
+        let mut rc = unsafe { OPEN_EX_A.get().unwrap().call(key, sub, options, sam, out) };
+        if keep.is_some() && !write && !s0.is_null() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
+            rc = unsafe { OPEN_EX_A.get().unwrap().call(k0, s0, options, sam, out) };
+        }
+        opened_a(k0, s0, out, rc);
+        rc
     }
-    opened_a(k0, s0, out, rc);
-    rc
 }
 
-unsafe extern "system" fn create_ex_w(key: isize, sub: *const u16, reserved: u32, class: *mut u16, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_w, key, sub, true, keep);
-    let rc = unsafe { CREATE_EX_W.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
-    opened_w(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn create_ex_a(key: isize, sub: *const u8, reserved: u32, class: *mut u8, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_a, key, sub, true, keep);
-    let rc = unsafe { CREATE_EX_A.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
-    opened_a(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn open_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_w, key, sub, true, keep);
-    let rc = unsafe { OPEN_W.get().unwrap().call(key, sub, out) };
-    opened_w(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn open_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_a, key, sub, true, keep);
-    let rc = unsafe { OPEN_A.get().unwrap().call(key, sub, out) };
-    opened_a(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn create_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_w, key, sub, true, keep);
-    let rc = unsafe { CREATE_W.get().unwrap().call(key, sub, out) };
-    opened_w(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn create_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-    let (k0, s0) = (key, sub);
-    own!(own_a, key, sub, true, keep);
-    let rc = unsafe { CREATE_A.get().unwrap().call(key, sub, out) };
-    opened_a(k0, s0, out, rc);
-    rc
-}
-
-unsafe extern "system" fn delete_ex_w(key: isize, sub: *const u16, sam: u32, reserved: u32) -> i32 {
-    own!(own_w, key, sub, true, keep);
-    unsafe { DELETE_EX_W.get().unwrap().call(key, sub, sam, reserved) }
-}
-
-unsafe extern "system" fn delete_ex_a(key: isize, sub: *const u8, sam: u32, reserved: u32) -> i32 {
-    own!(own_a, key, sub, true, keep);
-    unsafe { DELETE_EX_A.get().unwrap().call(key, sub, sam, reserved) }
-}
-
-unsafe extern "system" fn delete_w(key: isize, sub: *const u16) -> i32 {
-    own!(own_w, key, sub, true, keep);
-    unsafe { DELETE_W.get().unwrap().call(key, sub) }
-}
-
-unsafe extern "system" fn delete_a(key: isize, sub: *const u8) -> i32 {
-    own!(own_a, key, sub, true, keep);
-    unsafe { DELETE_A.get().unwrap().call(key, sub) }
-}
-
-unsafe extern "system" fn delete_tree_w(key: isize, sub: *const u16) -> i32 {
-    // No subkey: the key itself, which a routed open made the player's already.
-    if sub.is_null() {
-        return unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_ex_w(key: isize, sub: *const u16, reserved: u32, class: *mut u16, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_w, key, sub, true, keep);
+        let rc = unsafe { CREATE_EX_W.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
+        opened_w(k0, s0, out, rc);
+        rc
     }
-    own!(own_w, key, sub, true, keep);
-    unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) }
 }
 
-unsafe extern "system" fn delete_tree_a(key: isize, sub: *const u8) -> i32 {
-    if sub.is_null() {
-        return unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_ex_a(key: isize, sub: *const u8, reserved: u32, class: *mut u8, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_a, key, sub, true, keep);
+        let rc = unsafe { CREATE_EX_A.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
+        opened_a(k0, s0, out, rc);
+        rc
     }
-    own!(own_a, key, sub, true, keep);
-    unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) }
 }
 
-unsafe extern "system" fn get_value_w(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    if sub.is_null() {
-        return unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn open_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_w, key, sub, true, keep);
+        let rc = unsafe { OPEN_W.get().unwrap().call(key, sub, out) };
+        opened_w(k0, s0, out, rc);
+        rc
     }
-    let (k0, s0) = (key, sub);
-    own!(own_w, key, sub, false, keep);
-    let rc = unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-    if keep.is_some() && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
-        return unsafe { GET_VALUE_W.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
-    }
-    rc
 }
 
-unsafe extern "system" fn get_value_a(key: isize, sub: *const u8, value: *const u8, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    if sub.is_null() {
-        return unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn open_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_a, key, sub, true, keep);
+        let rc = unsafe { OPEN_A.get().unwrap().call(key, sub, out) };
+        opened_a(k0, s0, out, rc);
+        rc
     }
-    let (k0, s0) = (key, sub);
-    own!(own_a, key, sub, false, keep);
-    let rc = unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-    if keep.is_some() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
-        return unsafe { GET_VALUE_A.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
-    }
-    rc
 }
 
-unsafe extern "system" fn set_key_value_w(key: isize, sub: *const u16, value: *const u16, kind: u32, data: *const u8, len: u32) -> i32 {
-    if sub.is_null() {
-        return unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_w, key, sub, true, keep);
+        let rc = unsafe { CREATE_W.get().unwrap().call(key, sub, out) };
+        opened_w(k0, s0, out, rc);
+        rc
     }
-    own!(own_w, key, sub, true, keep);
-    unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) }
 }
 
-unsafe extern "system" fn set_key_value_a(key: isize, sub: *const u8, value: *const u8, kind: u32, data: *const u8, len: u32) -> i32 {
-    if sub.is_null() {
-        return unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
+        let (k0, s0) = (key, sub);
+        own!(own_a, key, sub, true, keep);
+        let rc = unsafe { CREATE_A.get().unwrap().call(key, sub, out) };
+        opened_a(k0, s0, out, rc);
+        rc
     }
-    own!(own_a, key, sub, true, keep);
-    unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) }
 }
 
-unsafe extern "system" fn delete_key_value_w(key: isize, sub: *const u16, value: *const u16) -> i32 {
-    if sub.is_null() {
-        return unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_ex_w(key: isize, sub: *const u16, sam: u32, reserved: u32) -> i32 {
+        own!(own_w, key, sub, true, keep);
+        unsafe { DELETE_EX_W.get().unwrap().call(key, sub, sam, reserved) }
     }
-    own!(own_w, key, sub, true, keep);
-    unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) }
 }
 
-unsafe extern "system" fn delete_key_value_a(key: isize, sub: *const u8, value: *const u8) -> i32 {
-    if sub.is_null() {
-        return unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_ex_a(key: isize, sub: *const u8, sam: u32, reserved: u32) -> i32 {
+        own!(own_a, key, sub, true, keep);
+        unsafe { DELETE_EX_A.get().unwrap().call(key, sub, sam, reserved) }
     }
-    own!(own_a, key, sub, true, keep);
-    unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) }
 }
 
-unsafe extern "system" fn close(key: isize) -> i32 {
-    // Before the handle's value can be reused.
-    if key != 0 {
-        unfollow(key);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_w(key: isize, sub: *const u16) -> i32 {
+        own!(own_w, key, sub, true, keep);
+        unsafe { DELETE_W.get().unwrap().call(key, sub) }
     }
-    unsafe { CLOSE.get().unwrap().call(key) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_a(key: isize, sub: *const u8) -> i32 {
+        own!(own_a, key, sub, true, keep);
+        unsafe { DELETE_A.get().unwrap().call(key, sub) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_tree_w(key: isize, sub: *const u16) -> i32 {
+        // No subkey: the key itself, which a routed open made the player's already.
+        if sub.is_null() {
+            return unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) };
+        }
+        own!(own_w, key, sub, true, keep);
+        unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_tree_a(key: isize, sub: *const u8) -> i32 {
+        if sub.is_null() {
+            return unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) };
+        }
+        own!(own_a, key, sub, true, keep);
+        unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_value_w(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        if sub.is_null() {
+            return unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+        }
+        let (k0, s0) = (key, sub);
+        own!(own_w, key, sub, false, keep);
+        let rc = unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+        if keep.is_some() && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
+            return unsafe { GET_VALUE_W.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
+        }
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_value_a(key: isize, sub: *const u8, value: *const u8, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        if sub.is_null() {
+            return unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+        }
+        let (k0, s0) = (key, sub);
+        own!(own_a, key, sub, false, keep);
+        let rc = unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
+        if keep.is_some() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
+            return unsafe { GET_VALUE_A.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
+        }
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_key_value_w(key: isize, sub: *const u16, value: *const u16, kind: u32, data: *const u8, len: u32) -> i32 {
+        if sub.is_null() {
+            return unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) };
+        }
+        own!(own_w, key, sub, true, keep);
+        unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_key_value_a(key: isize, sub: *const u8, value: *const u8, kind: u32, data: *const u8, len: u32) -> i32 {
+        if sub.is_null() {
+            return unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) };
+        }
+        own!(own_a, key, sub, true, keep);
+        unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_key_value_w(key: isize, sub: *const u16, value: *const u16) -> i32 {
+        if sub.is_null() {
+            return unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) };
+        }
+        own!(own_w, key, sub, true, keep);
+        unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_key_value_a(key: isize, sub: *const u8, value: *const u8) -> i32 {
+        if sub.is_null() {
+            return unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) };
+        }
+        own!(own_a, key, sub, true, keep);
+        unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn close(key: isize) -> i32 {
+        // Before the handle's value can be reused.
+        if key != 0 {
+            unfollow(key);
+        }
+        unsafe { CLOSE.get().unwrap().call(key) }
+    }
 }
 
 #[cfg(test)]

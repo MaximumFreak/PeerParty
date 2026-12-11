@@ -398,18 +398,24 @@ fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
     r
 }
 
-unsafe extern "system" fn swap_hook(dc: usize) -> i32 {
-    swapping(dc, || unsafe { SWAP.get().unwrap().call(dc) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn swap_hook(dc: usize) -> i32 {
+        swapping(dc, || unsafe { SWAP.get().unwrap().call(dc) })
+    }
 }
 
 /// WGL_SWAP_MAIN_PLANE: the swap that shows the frame.
 const MAIN_PLANE: u32 = 1;
 
-unsafe extern "system" fn swap_layer_hook(dc: usize, planes: u32) -> i32 {
-    let real = || unsafe { SWAP_LAYER.get().unwrap().call(dc, planes) };
-    if planes & MAIN_PLANE == 0 { real() } else { swapping(dc, real) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn swap_layer_hook(dc: usize, planes: u32) -> i32 {
+        let real = || unsafe { SWAP_LAYER.get().unwrap().call(dc, planes) };
+        if planes & MAIN_PLANE == 0 { real() } else { swapping(dc, real) }
+    }
 }
 
-unsafe extern "system" fn gdi_swap_hook(dc: usize) -> i32 {
-    swapping(dc, || unsafe { GDI_SWAP.get().unwrap().call(dc) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn gdi_swap_hook(dc: usize) -> i32 {
+        swapping(dc, || unsafe { GDI_SWAP.get().unwrap().call(dc) })
+    }
 }

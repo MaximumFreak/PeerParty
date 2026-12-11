@@ -68,14 +68,16 @@ fn install_now() {
     });
 }
 
-unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-    if queue != 0
-        && !DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-        && !IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-    {
-        let _ = std::panic::catch_unwind(|| note_queue(queue));
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
+        if queue != 0
+            && !DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue)
+            && !IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue)
+        {
+            let _ = std::panic::catch_unwind(|| note_queue(queue));
+        }
+        unsafe { EXECUTE.get().unwrap().call(queue, n, lists) }
     }
-    unsafe { EXECUTE.get().unwrap().call(queue, n, lists) }
 }
 
 /// How many direct queues are kept (a game has one or two; a few more over its life as

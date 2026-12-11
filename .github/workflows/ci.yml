@@ -67,6 +67,37 @@ jobs:
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
 
+          # Core hook areas must wrap top-level extern FFI entry points in ffi_fn! so
+          # Rust 2024's nounwind extern ABI never aborts the game process on a panic.
+          ffi_covered = [
+              "hook/src/window",
+              "hook/src/input",
+              "hook/src/saves",
+              "hook/src/video",
+              "hook/src/net",
+              "hook/src/instance.rs",
+              "hook/src/vr.rs",
+              "hook/src/pointer.rs",
+              "hook/src/screen_prefs.rs",
+              "hook/src/msghook.rs",
+          ]
+          bare_ffi = []
+          for entry in ffi_covered:
+              p = pathlib.Path(entry)
+              files = [p] if p.is_file() else sorted(f for f in p.rglob("*.rs") if "test" not in f.name)
+              for f in files:
+                  text = f.read_text(encoding="utf-8")
+                  tm = re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
+                  prod = text[:tm.start()] if tm else text
+                  for m in re.finditer(r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)', prod):
+                      snip = prod[m.end():m.end() + 300]
+                      semi, brace = snip.find(";"), snip.find("{")
+                      if brace != -1 and (semi == -1 or brace < semi):
+                          ln = prod[:m.start()].count("\n") + 1
+                          bare_ffi.append(f"{f}:{ln} {m.group(1)}")
+          if bare_ffi:
+              sys.exit("Bare extern FFI entry points in ffi_fn!-covered hook modules:\n" + "\n".join(bare_ffi))
+
           print("Hygiene checks passed.")
           EOF
 

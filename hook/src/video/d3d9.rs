@@ -593,38 +593,46 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     if hr == 0x0876_0868 && crate::window::in_pane() { 0 } else { hr }
 }
 
-unsafe extern "system" fn present_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-    presenting(dev, wnd, || unsafe { PRESENT.get().unwrap().call(dev, src, dst, wnd, dirty) })
-}
-
-unsafe extern "system" fn present_9ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-    presenting(dev, wnd, || unsafe { PRESENT_9EX.get().unwrap().call(dev, src, dst, wnd, dirty) })
-}
-
-unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-    presenting(dev, wnd, || unsafe { PRESENT_EX.get().unwrap().call(dev, src, dst, wnd, dirty, flags) })
-}
-
-/// A present through the device's swap chain: drawn and copied as the device's own when
-/// it is the device's first (implicit) swap chain, whose back buffer those use.
-unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-    let real = || unsafe { SWAP_PRESENT.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
-    if IN_PRESENT.with(|p| p.get())
-        || (!wants_split_hooks() && !HAS_TEX.load(Ordering::Acquire) && !DEVICE_LOST.load(Ordering::Acquire) && frame().is_none())
-    {
-        return real();
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn present_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
+        presenting(dev, wnd, || unsafe { PRESENT.get().unwrap().call(dev, src, dst, wnd, dirty) })
     }
-    let mut dev = 0usize;
-    // IDirect3DSwapChain9::GetDevice is slot 8.
-    if vcall!(sc, 8, fn(*mut usize) -> i32, &mut dev) < 0 || dev == 0 {
-        return real();
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn present_9ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
+        presenting(dev, wnd, || unsafe { PRESENT_9EX.get().unwrap().call(dev, src, dst, wnd, dirty) })
     }
-    let mut first = 0usize;
-    let implicit = vcall!(dev, 14, fn(u32, *mut usize) -> i32, 0, &mut first) >= 0 && first == sc;
-    release(first);
-    let hr = if implicit { presenting(dev, wnd, real) } else { real() };
-    release(dev);
-    hr
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
+        presenting(dev, wnd, || unsafe { PRESENT_EX.get().unwrap().call(dev, src, dst, wnd, dirty, flags) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// A present through the device's swap chain: drawn and copied as the device's own when
+    /// it is the device's first (implicit) swap chain, whose back buffer those use.
+    unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
+        let real = || unsafe { SWAP_PRESENT.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
+        if IN_PRESENT.with(|p| p.get())
+            || (!wants_split_hooks() && !HAS_TEX.load(Ordering::Acquire) && !DEVICE_LOST.load(Ordering::Acquire) && frame().is_none())
+        {
+            return real();
+        }
+        let mut dev = 0usize;
+        // IDirect3DSwapChain9::GetDevice is slot 8.
+        if vcall!(sc, 8, fn(*mut usize) -> i32, &mut dev) < 0 || dev == 0 {
+            return real();
+        }
+        let mut first = 0usize;
+        let implicit = vcall!(dev, 14, fn(u32, *mut usize) -> i32, 0, &mut first) >= 0 && first == sc;
+        release(first);
+        let hr = if implicit { presenting(dev, wnd, real) } else { real() };
+        release(dev);
+        hr
+    }
 }
 
 fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
@@ -663,71 +671,83 @@ fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
     hr
 }
 
-unsafe extern "system" fn reset_hook(dev: usize, pp: usize) -> i32 {
-    drop_texture();
-    d3d9capture::release_all();
-    let mut want_fs = false;
-    let hr = windowed(pp as *mut PresentParameters, |w| {
-        want_fs = w;
-        unsafe { RESET.get().unwrap().call(dev, pp) }
-    });
-    note_size(dev, pp as *const PresentParameters, 0, hr);
-    finish_d3d9_reset(dev, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reset_hook(dev: usize, pp: usize) -> i32 {
+        drop_texture();
+        d3d9capture::release_all();
+        let mut want_fs = false;
+        let hr = windowed(pp as *mut PresentParameters, |w| {
+            want_fs = w;
+            unsafe { RESET.get().unwrap().call(dev, pp) }
+        });
+        note_size(dev, pp as *const PresentParameters, 0, hr);
+        finish_d3d9_reset(dev, want_fs, hr)
+    }
 }
 
-unsafe extern "system" fn reset_9ex_hook(dev: usize, pp: usize) -> i32 {
-    drop_texture();
-    d3d9capture::release_all();
-    let mut want_fs = false;
-    let hr = windowed(pp as *mut PresentParameters, |w| {
-        want_fs = w;
-        unsafe { RESET_9EX.get().unwrap().call(dev, pp) }
-    });
-    note_size(dev, pp as *const PresentParameters, 0, hr);
-    finish_d3d9_reset(dev, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reset_9ex_hook(dev: usize, pp: usize) -> i32 {
+        drop_texture();
+        d3d9capture::release_all();
+        let mut want_fs = false;
+        let hr = windowed(pp as *mut PresentParameters, |w| {
+            want_fs = w;
+            unsafe { RESET_9EX.get().unwrap().call(dev, pp) }
+        });
+        note_size(dev, pp as *const PresentParameters, 0, hr);
+        finish_d3d9_reset(dev, want_fs, hr)
+    }
 }
 
-unsafe extern "system" fn reset_ex_hook(dev: usize, pp: usize, mode: usize) -> i32 {
-    drop_texture();
-    d3d9capture::release_all();
-    let mut want_fs = false;
-    let hr = windowed(pp as *mut PresentParameters, |w| {
-        want_fs = w;
-        unsafe { RESET_EX.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
-    });
-    note_size(dev, pp as *const PresentParameters, 0, hr);
-    finish_d3d9_reset(dev, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reset_ex_hook(dev: usize, pp: usize, mode: usize) -> i32 {
+        drop_texture();
+        d3d9capture::release_all();
+        let mut want_fs = false;
+        let hr = windowed(pp as *mut PresentParameters, |w| {
+            want_fs = w;
+            unsafe { RESET_EX.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
+        });
+        note_size(dev, pp as *const PresentParameters, 0, hr);
+        finish_d3d9_reset(dev, want_fs, hr)
+    }
 }
 
-unsafe extern "system" fn create_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
-    let mut want_fs = false;
-    let hr = windowed(pp, |w| {
-        want_fs = w;
-        unsafe { CREATE.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
-    });
-    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
-    finish_d3d9_create(out, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
+        let mut want_fs = false;
+        let hr = windowed(pp, |w| {
+            want_fs = w;
+            unsafe { CREATE.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+        });
+        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        finish_d3d9_create(out, want_fs, hr)
+    }
 }
 
-unsafe extern "system" fn create_9ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
-    let mut want_fs = false;
-    let hr = windowed(pp, |w| {
-        want_fs = w;
-        unsafe { CREATE_9EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
-    });
-    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
-    finish_d3d9_create(out, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_9ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, out: *mut usize) -> i32 {
+        let mut want_fs = false;
+        let hr = windowed(pp, |w| {
+            want_fs = w;
+            unsafe { CREATE_9EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+        });
+        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        finish_d3d9_create(out, want_fs, hr)
+    }
 }
 
-unsafe extern "system" fn create_ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, mode: usize, out: *mut usize) -> i32 {
-    // A windowed device takes no fullscreen display mode.
-    let mut want_fs = false;
-    let hr = windowed(pp, |w| {
-        want_fs = w;
-        unsafe { CREATE_EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
-    });
-    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
-    finish_d3d9_create(out, want_fs, hr)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_ex_hook(d3d: usize, adapter: u32, kind: u32, hwnd: usize, flags: u32, pp: *mut PresentParameters, mode: usize, out: *mut usize) -> i32 {
+        // A windowed device takes no fullscreen display mode.
+        let mut want_fs = false;
+        let hr = windowed(pp, |w| {
+            want_fs = w;
+            unsafe { CREATE_EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
+        });
+        note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
+        finish_d3d9_create(out, want_fs, hr)
+    }
 }
 
 /// Runs `call` with a fullscreen device's parameters made windowed while this copy is
