@@ -225,6 +225,44 @@ enum DragMode {
     },
 }
 
+/// Pointer and keyboard edge-detection state for Layout Studio.
+#[derive(Default)]
+struct StudioKbmState {
+    pointer_down: bool,
+    alt_down: bool,
+    esc_prev: bool,
+}
+
+/// Controller navigation, edge detection, and prompt state for Layout Studio.
+struct StudioPadState {
+    prev: u32,
+    lt_prev: bool,
+    rt_prev: bool,
+    mode: PadMode,
+    /// Whether controller prompts are currently shown (switches live between pad and KBM).
+    using_pad: bool,
+    style: pad::Style,
+    connected: bool,
+    moving: bool,
+    last_move_tick: Instant,
+}
+
+impl StudioPadState {
+    fn new(now: Instant) -> Self {
+        Self {
+            prev: 0,
+            lt_prev: false,
+            rt_prev: false,
+            mode: PadMode::Browse,
+            using_pad: false,
+            style: pad::Style::Xbox,
+            connected: false,
+            moving: false,
+            last_move_tick: now,
+        }
+    }
+}
+
 pub struct LayoutStudio {
     pub active: bool,
     pub slots: Vec<PaneSlot>,
@@ -237,19 +275,8 @@ pub struct LayoutStudio {
     drag: Option<DragMode>,
     /// Pointer position in points.
     cursor: Pos2,
-    pointer_down: bool,
-    alt_down: bool,
-    esc_prev: bool,
-    pad_prev: u32,
-    lt_prev: bool,
-    rt_prev: bool,
-    pad_mode: PadMode,
-    /// Whether controller prompts are currently shown (switches live between pad and KBM).
-    using_pad: bool,
-    pad_style: pad::Style,
-    pad_connected: bool,
-    pad_moving: bool,
-    last_move_tick: Instant,
+    kbm: StudioKbmState,
+    pad: StudioPadState,
     repeat: crate::ui::shared::RepeatTimer,
     ctx: egui::Context,
     render: render::Renderer,
@@ -310,19 +337,19 @@ fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, active_monitor: usize,
 
 impl LayoutStudio {
     pub(crate) fn is_pad_adjusting(&self) -> bool {
-        self.pad_mode == PadMode::Adjust
+        self.pad.mode == PadMode::Adjust
     }
 
     pub(crate) fn is_pad_toolbar(&self) -> bool {
-        matches!(self.pad_mode, PadMode::Toolbar { .. })
+        matches!(self.pad.mode, PadMode::Toolbar { .. })
     }
 
     pub(crate) fn exit_pad_adjust(&mut self) {
-        self.pad_mode = PadMode::Browse;
+        self.pad.mode = PadMode::Browse;
     }
 
     pub(crate) fn set_using_pad(&mut self, using: bool) {
-        self.using_pad = using;
+        self.pad.using_pad = using;
     }
 
     pub fn new() -> LayoutStudio {
@@ -336,18 +363,8 @@ impl LayoutStudio {
             snap: true,
             drag: None,
             cursor: Pos2::new(640.0, 360.0),
-            pointer_down: false,
-            alt_down: false,
-            esc_prev: false,
-            pad_prev: 0,
-            lt_prev: false,
-            rt_prev: false,
-            pad_mode: PadMode::Browse,
-            using_pad: false,
-            pad_style: pad::Style::Xbox,
-            pad_connected: false,
-            pad_moving: false,
-            last_move_tick: now,
+            kbm: StudioKbmState::default(),
+            pad: StudioPadState::new(now),
             repeat: crate::ui::shared::RepeatTimer::default(),
             ctx: egui::Context::default(),
             render: render::Renderer::transparent(),
@@ -376,22 +393,22 @@ impl LayoutStudio {
         self.selected = focus.min(self.slots.len().saturating_sub(1));
         self.active_monitor = self.slots.get(self.selected).map_or(0, |s| usize::from(s.monitor));
         self.drag = None;
-        self.pointer_down = false;
-        self.alt_down = input::allow_global_key_poll() && (input::alt_down() || desktop::key_down(0x12));
-        self.esc_prev = input::global_esc_down();
-        self.pad_prev = pad.buttons;
-        self.lt_prev = pad.lt;
-        self.rt_prev = pad.rt;
-        self.pad_mode = PadMode::Browse;
+        self.kbm.pointer_down = false;
+        self.kbm.alt_down = input::allow_global_key_poll() && (input::alt_down() || desktop::key_down(0x12));
+        self.kbm.esc_prev = input::global_esc_down();
+        self.pad.prev = pad.buttons;
+        self.pad.lt_prev = pad.lt;
+        self.pad.rt_prev = pad.rt;
+        self.pad.mode = PadMode::Browse;
         // Controller hints when a controller opened it (its button still down: the
         // overlay's Arrange panes pressed with it) or on Steam Deck / couch sessions,
         // else the pointer's (a keyboard shortcut, a click); a controller's first press
         // switches over (`update`).
-        self.using_pad = (pad.connected && pad.buttons != 0) || crate::host::is_couch_session() || crate::steamos::is_steamos();
-        self.pad_style = pad.style;
-        self.pad_connected = pad.connected;
-        self.pad_moving = false;
-        self.last_move_tick = Instant::now();
+        self.pad.using_pad = (pad.connected && pad.buttons != 0) || crate::host::is_couch_session() || crate::steamos::is_steamos();
+        self.pad.style = pad.style;
+        self.pad.connected = pad.connected;
+        self.pad.moving = false;
+        self.pad.last_move_tick = Instant::now();
         self.last_info = None;
         self.gpu_pointer_shown = false;
         self.notice_due = None;
@@ -413,7 +430,7 @@ impl LayoutStudio {
     /// Syncs held gamepad buttons while paused under a system overlay (Game Bar / SteamOS
     /// menu) so buttons held when dismissing the menu do not fire on resume.
     pub fn sync_pad_held(&mut self, buttons: u32) {
-        self.pad_prev = buttons;
+        self.pad.prev = buttons;
         self.repeat.reset();
     }
 
@@ -424,9 +441,9 @@ impl LayoutStudio {
         }
         self.active = false;
         self.drag = None;
-        self.pointer_down = false;
-        self.pad_mode = PadMode::Browse;
-        self.pad_moving = false;
+        self.kbm.pointer_down = false;
+        self.pad.mode = PadMode::Browse;
+        self.pad.moving = false;
         self.notice_due = None;
         #[cfg(unix)]
         {
@@ -579,8 +596,8 @@ impl LayoutStudio {
         // monitor-scoped `Input::Key` events below so another monitor's Alt never leaks in.
         if input::allow_global_key_poll() {
             let alt_now = input::alt_down() || desktop::key_down(0x12);
-            if alt_now != self.alt_down {
-                self.alt_down = alt_now;
+            if alt_now != self.kbm.alt_down {
+                self.kbm.alt_down = alt_now;
                 self.dirty = true;
             }
         }
@@ -588,16 +605,16 @@ impl LayoutStudio {
         // so Esc closes Layout Studio even if another low-level hook ahead of ours handled it,
         // without leaking cross-monitor Esc presses on Unix or Windows local fallback.
         let esc_now = input::global_esc_down();
-        if esc_now && !self.esc_prev {
+        if esc_now && !self.kbm.esc_prev {
             close_asked = true;
         }
-        self.esc_prev = esc_now;
+        self.kbm.esc_prev = esc_now;
 
         for ev in input::take() {
             match ev {
                 input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
-                    if self.alt_down != down {
-                        self.alt_down = down;
+                    if self.kbm.alt_down != down {
+                        self.kbm.alt_down = down;
                         self.dirty = true;
                     }
                 }
@@ -628,7 +645,7 @@ impl LayoutStudio {
                     self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
                     self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     moved = true;
-                    if self.using_pad {
+                    if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
                     }
                 }
@@ -636,20 +653,20 @@ impl LayoutStudio {
                     self.cursor.x = ((x - bounds.left) as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
                     self.cursor.y = ((y - bounds.top) as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     moved = true;
-                    if self.using_pad {
+                    if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
                     }
                 }
                 input::Input::Button { left: true, down } => {
-                    if self.using_pad {
+                    if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
                     }
-                    if down && !self.pointer_down {
+                    if down && !self.kbm.pointer_down {
                         pressed_now = true;
-                    } else if !down && self.pointer_down {
+                    } else if !down && self.kbm.pointer_down {
                         released_now = true;
                     }
-                    self.pointer_down = down;
+                    self.kbm.pointer_down = down;
                     events.push(egui::Event::PointerButton {
                         pos: self.cursor,
                         button: egui::PointerButton::Primary,
@@ -658,7 +675,7 @@ impl LayoutStudio {
                     });
                 }
                 input::Input::Button { left: false, down } => {
-                    if self.using_pad {
+                    if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
                     }
                     events.push(egui::Event::PointerButton {
@@ -681,8 +698,8 @@ impl LayoutStudio {
         }
 
         if close_asked {
-            if self.pad_moving {
-                self.pad_moving = false;
+            if self.pad.moving {
+                self.pad.moving = false;
                 actions.push(StudioAction::Commit(self.slots.clone()));
             }
             if self.slots != self.initial {
@@ -700,7 +717,7 @@ impl LayoutStudio {
             self.dirty = true;
         }
 
-        let want_pointer = !self.using_pad;
+        let want_pointer = !self.pad.using_pad;
         let was_pointer = if gpu_mode { self.gpu_pointer_shown } else { self.render.pointer_shown() };
         let pointer_changed = moved || want_pointer != was_pointer;
         if !self.dirty && !pointer_changed {

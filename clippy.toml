@@ -1,0 +1,4 @@
+# Threshold for `clippy::struct_excessive_bools` (default is 3).
+# Raised so normal 4-7 flag runtime structs don't churn while still catching
+# runaway bool bags unless explicitly justified with `#[expect(..., reason = ...)]`.
+max-struct-bools = 7

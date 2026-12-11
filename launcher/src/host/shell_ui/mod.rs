@@ -213,6 +213,7 @@ struct PointerState {
 }
 
 /// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal modifier/edge latches for shell input")]
 struct InputState {
     shift_down: bool,
     ctrl_down: bool,

@@ -24,6 +24,7 @@ use peerparty_protocol::env::{self, SdkMode};
 /// Every `PEERPARTY_*` variable the hook reads. A switch that can be on, off or left to
 /// PeerParty (`Option<bool>`) is None when it's unset or says neither.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal PEERPARTY_* environment config flags")]
 pub struct HookConfig {
     /// `PEERPARTY_ACTIVE`: the game was started through PeerParty (set at all).
     pub active: bool,

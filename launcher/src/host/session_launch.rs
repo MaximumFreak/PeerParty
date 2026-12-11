@@ -284,6 +284,7 @@ pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
 /// How a split-screen session's window looks: its layout, where it opens (the bounds
 /// `initial_session_monitors` gave the copies' panes), whether the copies' frames come
 /// as pixels (`ring::pixel_frames`), KBM lockout, launch staggering, and total copy count.
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal split-screen launch configuration flags")]
 pub struct SessionLook {
     pub layout: LayoutPreset,
     pub bounds: MonitorBounds,
