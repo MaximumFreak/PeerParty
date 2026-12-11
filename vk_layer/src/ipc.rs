@@ -258,54 +258,61 @@ impl DmabufClient {
         let mut tmp = [0u8; 512];
         let fd = self.stream.as_raw_fd();
         loop {
-            if self.recv_buf.len() >= MAX_RECV_BUF {
-                break;
-            }
-            let n = unsafe { libc::recv(fd, tmp.as_mut_ptr() as *mut libc::c_void, tmp.len(), libc::MSG_DONTWAIT) };
-            if n > 0 {
-                let take = (n as usize).min(MAX_RECV_BUF.saturating_sub(self.recv_buf.len()));
-                if take > 0 {
-                    self.recv_buf.extend_from_slice(&tmp[..take]);
-                }
-            } else if n == 0 {
-                self.state = ClientState::Dead;
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
-            } else {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                if err.kind() == io::ErrorKind::WouldBlock {
+            let mut hit_would_block = false;
+            loop {
+                let room = MAX_RECV_BUF.saturating_sub(self.recv_buf.len());
+                if room == 0 {
                     break;
                 }
-                self.state = ClientState::Dead;
-                return Err(err);
+                let want = tmp.len().min(room);
+                let n = unsafe { libc::recv(fd, tmp.as_mut_ptr() as *mut libc::c_void, want, libc::MSG_DONTWAIT) };
+                if n > 0 {
+                    self.recv_buf.extend_from_slice(&tmp[..n as usize]);
+                } else if n == 0 {
+                    self.state = ClientState::Dead;
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
+                } else {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if err.kind() == io::ErrorKind::WouldBlock {
+                        hit_would_block = true;
+                        break;
+                    }
+                    self.state = ClientState::Dead;
+                    return Err(err);
+                }
             }
-        }
 
-        let mut consumed = 0usize;
-        while self.recv_buf.len() - consumed >= 4 {
-            let header: [u8; 4] = self.recv_buf[consumed..consumed + 4].try_into().unwrap();
-            let len = u32::from_le_bytes(header) as usize;
-            if len == 0 || len > MAX_MSG_BYTES {
-                self.recv_buf.clear();
-                return Ok(());
+            let mut consumed = 0usize;
+            while self.recv_buf.len() - consumed >= 4 {
+                let header: [u8; 4] = self.recv_buf[consumed..consumed + 4].try_into().unwrap();
+                let len = u32::from_le_bytes(header) as usize;
+                if len == 0 || len > MAX_MSG_BYTES {
+                    self.recv_buf.clear();
+                    self.state = ClientState::Dead;
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf frame length"));
+                }
+                if self.recv_buf.len() - consumed < 4 + len {
+                    break;
+                }
+                match DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
+                    Some(DmabufMsg::Release(rel)) => on_release(rel),
+                    Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
+                    Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
+                    _ => {}
+                }
+                consumed += 4 + len;
             }
-            if self.recv_buf.len() - consumed < 4 + len {
+            if consumed == self.recv_buf.len() {
+                self.recv_buf.clear();
+            } else if consumed > 0 {
+                self.recv_buf.drain(..consumed);
+            }
+            if hit_would_block || consumed == 0 {
                 break;
             }
-            match DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
-                Some(DmabufMsg::Release(rel)) => on_release(rel),
-                Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
-                Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
-                _ => {}
-            }
-            consumed += 4 + len;
-        }
-        if consumed == self.recv_buf.len() {
-            self.recv_buf.clear();
-        } else if consumed > 0 {
-            self.recv_buf.drain(..consumed);
         }
         Ok(())
     }
@@ -589,5 +596,62 @@ mod tests {
         drop(host_stream2);
         assert!(client2.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
         assert!(client2.is_dead());
+    }
+
+    #[test]
+    fn try_recv_messages_drains_burst_exceeding_recv_buf_without_truncation() {
+        use std::io::Write;
+
+        let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            send_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            state: ClientState::Connecting,
+        };
+
+        // 300 Release frames (~6.3 KiB) exceed MAX_RECV_BUF (4096) and must all arrive intact.
+        // Write as one coalesced buffer so Linux AF_UNIX per-sendmsg sk_buff accounting does not
+        // fill the default socket buffer before the client drains it.
+        let expected: Vec<DmabufRelease> = (0..300u32)
+            .map(|i| DmabufRelease { generation: i + 1, slot: (i % 3) as u8 })
+            .collect();
+        let mut wire = Vec::with_capacity(expected.len() * 21);
+        for &rel in &expected {
+            let payload = DmabufMsg::Release(rel).encode();
+            wire.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            wire.extend_from_slice(&payload);
+        }
+        assert!(wire.len() > MAX_RECV_BUF);
+        host_stream.write_all(&wire).expect("host write burst");
+
+        let mut got = Vec::new();
+        client.try_recv_releases(|r| got.push(r)).expect("drain burst");
+        assert_eq!(got, expected);
+        assert!(!client.is_dead());
+    }
+
+    #[test]
+    fn try_recv_messages_marks_dead_on_invalid_frame_length() {
+        use std::io::Write;
+
+        let (client_stream, mut host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            send_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            state: ClientState::Connecting,
+        };
+
+        host_stream.write_all(&0u32.to_le_bytes()).expect("write zero length");
+        let err = client.try_recv_releases(|_| {}).expect_err("zero length must error");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(client.is_dead());
     }
 }
