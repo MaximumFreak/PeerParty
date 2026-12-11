@@ -864,3 +864,16 @@ fn duplicate_stranger_join_cleans_up_waiting_secret() {
     assert!(s.waiting.is_empty());
     assert!(!s.waiting_secrets.contains_key(&(stranger, "priv".into())));
 }
+
+#[test]
+fn live_session_ignores_duplicate_initial_greeting_but_reconnects_on_restart_or_resume() {
+    // First Session recorded when unknown.
+    assert!(should_keep_live_session(0, 42, 0));
+    // Duplicate initial greeting from the same session (concurrent dial / path upgrade).
+    assert!(should_keep_live_session(42, 42, 0));
+    // Peer restarted with a new session id: must reconnect.
+    assert!(!should_keep_live_session(42, 99, 0));
+    // Peer lost our connection without us noticing and sent a resume Session (`yours != 0`): must reconnect.
+    assert!(!should_keep_live_session(42, 42, 7));
+    assert!(!should_keep_live_session(42, 99, 7));
+}

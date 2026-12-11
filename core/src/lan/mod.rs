@@ -490,6 +490,16 @@ fn crosses_internet(e: &TunnelEntry) -> bool {
     e.relayed != Some(Trust::Lan)
 }
 
+/// Whether a `Msg::Session` arriving on an already-live peer (`!p.waiting`) can be
+/// accepted without tearing down the connection: either we hadn't recorded the peer's
+/// session yet (`known == 0`), or the peer's initial greeting (`yours == 0`) arrived a
+/// second time for the same session (`known == mine`) during a concurrent dial or path
+/// upgrade. A different session (`mine != known`, peer restarted) or a resume attempt
+/// (`yours != 0`, peer lost the old connection without us noticing) must reconnect.
+fn should_keep_live_session(known: u64, mine: u64, yours: u64) -> bool {
+    known == 0 || (known == mine && yours == 0)
+}
+
 impl Inner {
     /// Logs traffic on a channel that was dropped, once per peer and socket.
     fn note_drop(&self, peer: PeerId, socket: &str, why: &str) {
@@ -632,7 +642,7 @@ impl Inner {
         let Some(p) = s.peers.get_mut(&peer) else { return };
         if !p.waiting {
             let known = p.link.session;
-            if known == 0 {
+            if should_keep_live_session(known, mine, yours) {
                 p.link.session = mine;
                 return;
             }
