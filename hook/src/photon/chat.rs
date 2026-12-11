@@ -316,10 +316,11 @@ impl Chat {
                 while ch.history.len() > HISTORY {
                     ch.history.pop_front();
                 }
-                let last = ch.history.back().unwrap();
-                let e = messages_event(&name, &[last]);
-                for s in &ch.subscribers {
-                    out.push((*s, e.clone()));
+                if let Some(last) = ch.history.back() {
+                    let e = messages_event(&name, &[last]);
+                    for s in &ch.subscribers {
+                        out.push((*s, e.clone()));
+                    }
                 }
             }
             op::SEND_PRIVATE => {
@@ -351,10 +352,11 @@ impl Chat {
                 let skip = param(p, key::SKIP_MESSAGE).and_then(Value::as_bool).unwrap_or(false);
                 let message = if skip { None } else { Some(param(p, key::MESSAGE).cloned().unwrap_or(Value::Null)) };
                 for c in self.conns_of(&app, &me) {
-                    let u = self.users.get_mut(&c).unwrap();
-                    u.status = status;
-                    if !skip {
-                        u.message = message.clone();
+                    if let Some(u) = self.users.get_mut(&c) {
+                        u.status = status;
+                        if !skip {
+                            u.message = message.clone();
+                        }
                     }
                 }
                 let u = &self.users[&conn];
@@ -365,7 +367,9 @@ impl Chat {
             }
             op::ADD_FRIENDS => {
                 let friends = param(p, key::FRIENDS).and_then(Value::as_strs).unwrap_or_default();
-                self.users.get_mut(&conn).unwrap().friends.extend(friends.iter().cloned());
+                if let Some(u) = self.users.get_mut(&conn) {
+                    u.friends.extend(friends.iter().cloned());
+                }
                 // Friends already online say so at once.
                 for f in &friends {
                     if let Some(c) = self.conns_of(&app, f).first() {
@@ -376,9 +380,10 @@ impl Chat {
             }
             op::REMOVE_FRIENDS => {
                 let friends = param(p, key::FRIENDS).and_then(Value::as_strs).unwrap_or_default();
-                let u = self.users.get_mut(&conn).unwrap();
-                for f in &friends {
-                    u.friends.remove(f);
+                if let Some(u) = self.users.get_mut(&conn) {
+                    for f in &friends {
+                        u.friends.remove(f);
+                    }
                 }
             }
             op::CHANNEL_HISTORY => {

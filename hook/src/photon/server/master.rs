@@ -50,13 +50,13 @@ impl Server {
         let name = param(&req.params, key::LOBBY_NAME).and_then(Value::as_str).unwrap_or("").to_owned();
         let ty = param(&req.params, key::LOBBY_TYPE).and_then(Value::as_u8).unwrap_or(0);
         let lk = (app, name, ty);
-        if let Some(old) = self.conns.get_mut(&id).unwrap().lobby.take() {
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
             if let Some(l) = self.lobbies.get_mut(&old) {
                 l.members.remove(&id);
             }
         }
         self.lobbies.entry(lk.clone()).or_default().members.insert(id);
-        let c = self.conns.get_mut(&id).unwrap();
+        let Some(c) = self.conns.get_mut(&id) else { return };
         c.lobby = Some(lk.clone());
         c.pending_list.clear();
         let addr = c.addr;
@@ -72,7 +72,7 @@ impl Server {
     }
 
     pub(super) fn on_leave_lobby(&mut self, id: u64) {
-        if let Some(old) = self.conns.get_mut(&id).unwrap().lobby.take() {
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
             if let Some(l) = self.lobbies.get_mut(&old) {
                 l.members.remove(&id);
             }
@@ -262,8 +262,7 @@ impl Server {
                 // 0 FillRoom: fullest first; 1 SerialMatching: oldest first (list
                 // order); 2 RandomMatching.
                 match mm {
-                    _ if filter.as_ref().is_some_and(|f| f.has_order()) => {
-                        let f = filter.as_ref().unwrap();
+                    _ if let Some(f) = filter.as_ref().filter(|f| f.has_order()) => {
                         found.sort_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c)));
                     }
                     0 => found.sort_by_key(|(_, g)| std::cmp::Reverse(g.actors.len())),
@@ -297,7 +296,9 @@ impl Server {
                 g.expected.insert(u, now + PENDING_GAME_TTL);
             }
         }
-        let token = self.conns[&id].token.clone().unwrap();
+        let Some(token) = self.conns.get(&id).and_then(|c| c.token.clone()) else {
+            return;
+        };
         if let Some(p) = self.tokens.get_mut(&token) {
             p.invite = Some(gk);
         }
@@ -351,7 +352,8 @@ impl Server {
     pub(super) fn send_list_updates(&mut self) {
         let ids: Vec<u64> = self.conns.iter().filter(|(_, c)| !c.pending_list.is_empty()).map(|(i, _)| *i).collect();
         for id in ids {
-            let pending = std::mem::take(&mut self.conns.get_mut(&id).unwrap().pending_list);
+            let Some(c) = self.conns.get_mut(&id) else { continue };
+            let pending = std::mem::take(&mut c.pending_list);
             let list: Table = pending
                 .into_iter()
                 .map(|(n, v)| {
@@ -385,8 +387,7 @@ impl Server {
         let ids: Vec<(u64, AppKey)> = self
             .conns
             .iter()
-            .filter(|(_, c)| c.role() == Role::Master && c.app.is_some())
-            .map(|(i, c)| (*i, c.app.clone().unwrap()))
+            .filter_map(|(i, c)| (c.role() == Role::Master).then(|| c.app.clone().map(|app| (*i, app))).flatten())
             .collect();
         for (id, app) in ids {
             let (players, games, masters) = apps.get(&app).copied().unwrap_or_default();

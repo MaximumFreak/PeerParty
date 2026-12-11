@@ -30,12 +30,14 @@ impl Server {
     }
 
     pub(super) fn on_hello(&mut self, id: u64, d: &enet::Delivery, now: i64) {
-        let addr = self.conns[&id].addr;
+        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else { return };
         let hello = match parse_hello(&d.payload) {
             Ok(h) => h,
             Err(e) => {
                 self.log(&format!("photon: {addr} didn't start with an Init ({e})"));
-                self.conns.get_mut(&id).unwrap().kill_at = Some(now);
+                if let Some(c) = self.conns.get_mut(&id) {
+                    c.kill_at = Some(now);
+                }
                 return;
             }
         };
@@ -44,10 +46,12 @@ impl Server {
                 "photon: {addr} wants protocol {}.{}, which isn't supported",
                 hello.init.proto_major, hello.init.proto_minor
             ));
-            self.conns.get_mut(&id).unwrap().kill_at = Some(now);
+            if let Some(c) = self.conns.get_mut(&id) {
+                c.kill_at = Some(now);
+            }
             return;
         };
-        let c = self.conns.get_mut(&id).unwrap();
+        let Some(c) = self.conns.get_mut(&id) else { return };
         c.proto = Some(proto);
         c.init_app = hello.init.app_id.clone();
         let v = hello.init.version;
@@ -86,10 +90,10 @@ impl Server {
                     match dh.derive(client_pub) {
                         None => resp(0, 3, Some("bad client public key"), vec![]),
                         Some(key) => {
-                            let c = self.conns.get_mut(&id).unwrap();
+                            let Some(c) = self.conns.get_mut(&id) else { return };
+                            let Some(p) = c.proto else { return };
                             let r = resp(0, 0, None, vec![(1, Value::Bytes(dh.public.clone()))]);
                             let addr = c.addr;
-                            let p = c.proto.unwrap();
                             // Answer in the clear, then switch the key on.
                             if let Ok(b) = p.encode(&Msg::InternalResponse(r), None) {
                                 c.enet.send(0, &b, true, false);
@@ -235,10 +239,10 @@ impl Server {
                 t
             }
         };
-        let p = self.tokens.get_mut(&token).unwrap();
+        let Some(p) = self.tokens.get_mut(&token) else { return };
         p.refs += 1;
         let (app, user_id, secret, invite) = (p.app.clone(), p.user_id.clone(), p.secret, p.invite.clone());
-        let c = self.conns.get_mut(&id).unwrap();
+        let Some(c) = self.conns.get_mut(&id) else { return };
         c.token = Some(token.clone());
         c.user_id = user_id.clone();
         c.app = Some(app.clone());
@@ -270,7 +274,11 @@ impl Server {
             Role::Game => {
                 params.push((key::POSITION, Value::Int(0)));
                 match invite.filter(|k| self.games.contains_key(k)) {
-                    Some(k) => self.conns.get_mut(&id).unwrap().game = Some(k),
+                    Some(k) => {
+                        if let Some(c) = self.conns.get_mut(&id) {
+                            c.game = Some(k);
+                        }
+                    }
                     None => {
                         self.log(&format!("photon: game server client {addr} isn't invited to a room"));
                         return self.refuse(id, code, err::SERVER_FORBIDDEN, "Not invited to any game server", encrypted, now);
