@@ -171,8 +171,15 @@ pub fn send(to: Option<PeerId>, connect: &str) -> usize {
 /// Where the lobby id goes in a learned invite.
 const LOBBY_MARK: &str = "{peerparty:lobby}";
 
-/// This game's learned invite (None: none yet), read once.
-static LEARNED: Mutex<Option<Option<String>>> = Mutex::new("invite.learned", None);
+/// Cached load state of this game's learned invite template (read once from disk).
+enum LearnState {
+    Unprobed,
+    None,
+    Learned(String),
+}
+
+/// This game's learned invite template, read once.
+static LEARNED: Mutex<LearnState> = Mutex::new("invite.learned", LearnState::Unprobed);
 
 fn learned_path() -> Option<std::path::PathBuf> {
     let name = crate::util::local_store::file_name(&net::game_key())?;
@@ -181,12 +188,20 @@ fn learned_path() -> Option<std::path::PathBuf> {
 
 fn learned() -> Option<String> {
     let mut l = crate::sys::lock(&LEARNED);
-    l.get_or_insert_with(|| {
-        let t = std::fs::read_to_string(learned_path()?).ok()?;
-        let t = t.trim().to_string();
-        t.contains(LOBBY_MARK).then_some(t)
-    })
-    .clone()
+    if matches!(*l, LearnState::Unprobed) {
+        let loaded = learned_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| t.trim().to_string())
+            .filter(|t| t.contains(LOBBY_MARK));
+        *l = match loaded {
+            Some(t) => LearnState::Learned(t),
+            None => LearnState::None,
+        };
+    }
+    match &*l {
+        LearnState::Learned(t) => Some(t.clone()),
+        LearnState::Unprobed | LearnState::None => None,
+    }
 }
 
 /// The template of an invite that names `lobby_id`: the id swapped for the mark.
@@ -213,7 +228,7 @@ fn learn(connect: &str) {
     let saved = learned_path().is_some_and(|p| {
         p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::saves::write_whole(&p, t.as_bytes()).is_ok()
     });
-    *crate::sys::lock(&LEARNED) = Some(Some(t));
+    *crate::sys::lock(&LEARNED) = LearnState::Learned(t);
     log!(
         "invite: learned this game's invite from its own (the lobby id in it){}; peerparty's Invite and Join use it from now on",
         if saved { ", kept for next time" } else { ", for this run only (couldn't save it)" }

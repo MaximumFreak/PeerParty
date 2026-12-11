@@ -6,9 +6,35 @@ use super::xinput::reset_xinput_shm_fallback;
 /// controllers.
 pub(super) const BLOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The split-screen copy's seat as `Virtual` last said it (`seat`): 0 not known, 1 no
-/// controller, 2 a controller (`SEAT_SLOT`, `SEAT_KEY`).
-pub(super) static SEAT_SEEN: AtomicU32 = AtomicU32::new(0);
+/// The split-screen copy's seat state as `Virtual` last reported it.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeatStatus {
+    Unknown = 0,
+    NoController = 1,
+    Controller = 2,
+}
+
+impl SeatStatus {
+    fn from_u32(v: u32) -> SeatStatus {
+        match v {
+            1 => SeatStatus::NoController,
+            2 => SeatStatus::Controller,
+            _ => SeatStatus::Unknown,
+        }
+    }
+}
+
+/// The split-screen copy's seat as `Virtual` last said it (`seat`).
+static SEAT_SEEN: AtomicU32 = AtomicU32::new(SeatStatus::Unknown as u32);
+
+pub(super) fn seat_status() -> SeatStatus {
+    SeatStatus::from_u32(SEAT_SEEN.load(Ordering::Relaxed))
+}
+
+pub(super) fn set_seat_status(status: SeatStatus) {
+    SEAT_SEEN.store(status as u32, Ordering::Relaxed);
+}
 /// Its primary controller's `xinput_slot + 1` (0 for none) and `hid_key`.
 pub(super) static SEAT_SLOT: AtomicU32 = AtomicU32::new(0);
 pub(super) static SEAT_KEY: AtomicU64 = AtomicU64::new(0);
@@ -32,7 +58,7 @@ pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
     }
     let (base, hseq, pseq) = shm::snap_stamp();
     let stamp = (base, hseq, pseq, snap.seq, snap.flags);
-    let unchanged = base != 0 && LAST_STAMP.try_with(|c| c.get() == stamp).unwrap_or(false) && SEAT_SEEN.load(Ordering::Relaxed) != 0;
+    let unchanged = base != 0 && LAST_STAMP.try_with(|c| c.get() == stamp).unwrap_or(false) && seat_status() != SeatStatus::Unknown;
     if !unchanged {
         note_seat_snap(&snap, snap.flags);
         if base != 0 {
@@ -104,7 +130,7 @@ pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     if moved {
         SEAT_SLOT.store(slot, Ordering::Relaxed);
     }
-    if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (any_connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
+    if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (any_connected && seat_status() != SeatStatus::Controller) {
         SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
         SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
         reset_xinput_shm_fallback();
@@ -119,9 +145,9 @@ pub(super) fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
         OPENING_READS.store(0, Ordering::Relaxed);
         OPENING.store(opening, Ordering::Relaxed);
     }
-    let seen = if any_connected { 2 } else { 1 };
-    if SEAT_SEEN.load(Ordering::Relaxed) != seen {
-        SEAT_SEEN.store(seen, Ordering::Relaxed);
+    let seen = if any_connected { SeatStatus::Controller } else { SeatStatus::NoController };
+    if seat_status() != seen {
+        set_seat_status(seen);
         reset_xinput_shm_fallback();
     }
 }
@@ -189,8 +215,8 @@ pub(super) fn seat() -> Option<InputSnapshot> {
     if TEST_POLICY.lock().is_some() {
         return None;
     }
-    let seen = SEAT_SEEN.load(Ordering::Relaxed);
-    if seen == 0 || !shm::attached() {
+    let seen = seat_status();
+    if seen == SeatStatus::Unknown || !shm::attached() {
         return None;
     }
     let flags = SEAT_FLAGS.load(Ordering::Relaxed);
@@ -200,7 +226,7 @@ pub(super) fn seat() -> Option<InputSnapshot> {
     }
     let slot = SEAT_SLOT.load(Ordering::Relaxed);
     let pad = VirtualPad {
-        connected: seen == 2,
+        connected: seen == SeatStatus::Controller,
         xinput_slot: slot.checked_sub(1).and_then(|k| u8::try_from(k).ok()),
         hid_key: SEAT_KEY.load(Ordering::Relaxed),
         ..Default::default()
