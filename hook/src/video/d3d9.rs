@@ -121,6 +121,11 @@ struct LockedRect {
 /// Direct3D 9 touch window/focus state.
 const THROWAWAY_BEHAVIOR: u32 = 0x02 | 0x20 | 0x0800;
 
+/// Probe device types in order: `D3DDEVTYPE_NULLREF` (4) first so mid-session vtable
+/// discovery never opens a second WDDM `HAL` device behind an active exclusive-fullscreen
+/// device, falling back to `D3DDEVTYPE_HAL` (1) only if a wrapper/driver rejects `NULLREF`.
+const THROWAWAY_DEVTYPES: [u32; 2] = [4, 1];
+
 /// Saves and restores the calling thread's x87 FPU control word around throwaway D3D9
 /// device creation on x86, in case a driver or wrapper alters FPU precision despite
 /// `D3DCREATE_FPU_PRESERVE`.
@@ -176,8 +181,7 @@ pub fn install() -> bool {
         let d3d = unsafe { create(32) };
         if d3d != 0 {
             let mut dev = 0usize;
-            for kind in [1u32, 4] {
-                // HAL, else NULLREF.
+            for kind in THROWAWAY_DEVTYPES {
                 if vcall!(d3d, 16, fn(u32, u32, usize, u32, *const PresentParameters, *mut usize) -> i32, 0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, &mut dev) >= 0 {
                     break;
                 }
@@ -206,8 +210,7 @@ pub fn install() -> bool {
         if unsafe { create(32, &mut d3d) } >= 0 && d3d != 0 {
             let mut dev = 0usize;
             // IDirect3D9Ex::CreateDeviceEx is slot 20.
-            for kind in [1u32, 4] {
-                // HAL, else NULLREF.
+            for kind in THROWAWAY_DEVTYPES {
                 if vcall!(d3d, 20, fn(u32, u32, usize, u32, *const PresentParameters, usize, *mut usize) -> i32, 0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, 0, &mut dev) >= 0 {
                     break;
                 }
@@ -547,9 +550,12 @@ impl Drop for PresentGuard {
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     let (_guard, outer) = PresentGuard::enter();
     let lost = DEVICE_LOST.load(Ordering::Acquire);
-    if outer && !lost {
+    let split = wants_split_hooks();
+    if outer && !lost && (split || super::fullscreen::has_pending_resize()) {
         // The size it presents at, to the session (only sent when it changes), as the
-        // other APIs do: the pane is fitted to it.
+        // other APIs do: the pane is fitted to it. In single-instance play with no
+        // overlay showing, avoid touching the device's back buffer every frame (`draw`
+        // still reports the viewport whenever an overlay frame is active).
         let _ = std::panic::catch_unwind(|| report_size(dev, wnd));
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
@@ -603,9 +609,14 @@ unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wn
 /// it is the device's first (implicit) swap chain, whose back buffer those use.
 unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
     let real = || unsafe { SWAP_PRESENT.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
+    if IN_PRESENT.with(|p| p.get())
+        || (!wants_split_hooks() && !HAS_TEX.load(Ordering::Acquire) && !DEVICE_LOST.load(Ordering::Acquire) && frame().is_none())
+    {
+        return real();
+    }
     let mut dev = 0usize;
     // IDirect3DSwapChain9::GetDevice is slot 8.
-    if IN_PRESENT.with(|p| p.get()) || vcall!(sc, 8, fn(*mut usize) -> i32, &mut dev) < 0 || dev == 0 {
+    if vcall!(sc, 8, fn(*mut usize) -> i32, &mut dev) < 0 || dev == 0 {
         return real();
     }
     let mut first = 0usize;
@@ -811,6 +822,7 @@ mod tests {
         assert_ne!(THROWAWAY_BEHAVIOR & 0x02, 0, "D3DCREATE_FPU_PRESERVE must be set");
         assert_ne!(THROWAWAY_BEHAVIOR & 0x20, 0, "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set");
         assert_ne!(THROWAWAY_BEHAVIOR & 0x0800, 0, "D3DCREATE_NOWINDOWCHANGES must be set");
+        assert_eq!(THROWAWAY_DEVTYPES, [4, 1], "probe with NULLREF before HAL");
     }
 
     #[test]
