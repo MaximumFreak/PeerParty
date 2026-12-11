@@ -1,7 +1,4 @@
-pub use peerparty_hook_photon::{
-    RoomView, gave, in_use, is_photon_host, is_server_target, local_room, redirect, room_view,
-    wanted,
-};
+pub use peerparty_hook_photon::{gave, in_use, is_server_target, local_room, room_view};
 
 #[cfg(test)]
 pub use peerparty_hook_photon::{enet, fusion, gp16, gp18, message, value, ws};

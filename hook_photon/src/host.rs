@@ -11,7 +11,7 @@ use peerparty_core::{Lan, PeerId};
 /// Callbacks provided by the host `hook` crate.
 #[derive(Clone, Copy)]
 pub struct PhotonHost {
-    pub config_modes_official: fn(&str) -> bool,
+    pub config_modes_official: fn(&'static str) -> bool,
     pub https_server: fn() -> Option<Ipv4Addr>,
     pub net_enabled: fn() -> bool,
     pub net_skip: fn(&str) -> bool,
@@ -37,7 +37,7 @@ fn host() -> Option<&'static PhotonHost> {
     HOST.get()
 }
 
-pub(crate) fn config_modes_official(name: &str) -> bool {
+pub(crate) fn config_modes_official(name: &'static str) -> bool {
     host().is_some_and(|h| (h.config_modes_official)(name))
 }
 
