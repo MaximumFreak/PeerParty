@@ -973,7 +973,7 @@ fn sync_shared_ui(
     if ui.evict_overlay {
         ui.evict_overlay = false;
         overlay_cache.clear();
-        if let Some(e) = gpu.as_deref_mut().and_then(|r| r.egui.as_mut()) {
+        if let Some(e) = gpu.and_then(|r| r.egui.as_mut()) {
             e.evict_slot(1);
         }
     }
