@@ -120,7 +120,7 @@ crate::sys::ffi::ffi_fn! {
             s.requests.insert(h, format!("{verb} https://{host}{path}"));
         } else {
             let shape = super::shape(&path);
-            crate::log::throttled(&format!("xbl-winhttp {verb} {host}{shape}"), 2, |n| {
+            crate::log::throttled_key(("xbl-winhttp", &verb, &host, &shape), 2, |n| {
                 log!("xbl-winhttp {verb} https://{host}{shape} n={n}");
             });
         }

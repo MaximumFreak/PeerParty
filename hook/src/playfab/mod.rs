@@ -150,7 +150,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
-    crate::log::throttled(&format!("playfab redirect {h}"), 2, |n| {
+    crate::log::throttled_key(("playfab redirect", &h), 2, |n| {
         log!("playfab {h} -> {ip} (PeerParty's PlayFab service) n={n}")
     });
     Some(ip.to_string())

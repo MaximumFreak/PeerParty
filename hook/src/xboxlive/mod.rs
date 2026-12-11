@@ -100,7 +100,7 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
-    crate::log::throttled(&format!("xboxlive redirect {h}"), 2, |n| {
+    crate::log::throttled_key(("xboxlive redirect", &h), 2, |n| {
         log!("xboxlive {h} -> {ip} (PeerParty's Xbox Live friends, from the LAN) n={n}")
     });
     Some(ip.to_string())
@@ -287,11 +287,11 @@ pub fn handle(req: &Request) -> (u16, String) {
         }
     }
     let shape = shape(&req.path);
-    crate::log::throttled(&format!("xboxlive {} {host}{shape} {status}", req.method), 3, |n| {
+    crate::log::throttled_key(("xboxlive", &req.method, &host, &shape, &status), 3, |n| {
         log!("xboxlive {} {host}{shape} -> {status} n={n}", req.method);
     });
     if status == 404 {
-        crate::log::throttled(&format!("xboxlive unanswered {host}{shape}"), 1, |_| {
+        crate::log::throttled_key(("xboxlive unanswered", &host, &shape), 1, |_| {
             log!("xboxlive: no LAN answer for {} {host}{} (body {} bytes); the game gets 404", req.method, req.path, req.body.len());
         });
     }

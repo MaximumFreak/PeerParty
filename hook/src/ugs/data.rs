@@ -249,7 +249,7 @@ pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
             (404, error_body(404, NOT_FOUND, "Not Found", "not a peerparty Cloud Save route"))
         }
     };
-    crate::log::throttled(&format!("ugs cloud-save {method} {access}"), 3, |n| log!("ugs cloud-save {method} {access} {} n={n} -> {}", op.join("/"), reply.0));
+    crate::log::throttled_key(("ugs cloud-save", &method, &access), 3, |n| log!("ugs cloud-save {method} {access} {} n={n} -> {}", op.join("/"), reply.0));
     reply
 }
 
@@ -266,7 +266,7 @@ pub fn remote_config(method: &str, path: &str) -> Reply {
         _ => Json::Obj(vec![]),
     };
     let n = if let Json::Obj(v) = &settings { v.len() } else { 0 };
-    crate::log::throttled("ugs remote-config", 2, |c| log!("ugs remote config n={c}: {n} settings from disk"));
+    crate::log_throttled!(2, |c| log!("ugs remote config n={c}: {n} settings from disk"));
     let metadata = Json::obj(vec![
         ("assignmentId", Json::str("peerparty")),
         ("environmentId", Json::str("peerparty")),

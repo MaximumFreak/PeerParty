@@ -246,7 +246,7 @@ pub(super) fn note_window(swap: u64, hwnd: usize) {
     let mut w = crate::sys::lock(&WINDOWS);
     w.retain(|e| e.0 != swap);
     if !w.iter().any(|e| e.1 == hwnd) {
-        crate::log::throttled("video: vk window", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("video: a Vulkan swap chain presents to window 0x{hwnd:x}: drawn into and copied with Vulkan; the API above it, if any, leaves its frames alone (window {n})")
         });
     }

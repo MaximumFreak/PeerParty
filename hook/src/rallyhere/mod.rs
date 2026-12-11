@@ -174,7 +174,7 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let h = config::normalize(host);
     let ip = crate::https::server()?;
-    crate::log::throttled(&format!("rallyhere redirect {h}"), 2, |n| log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}"));
+    crate::log::throttled_key(("rallyhere redirect", &h), 2, |n| log!("rallyhere {h} -> {ip} (PeerParty's RallyHere) n={n}"));
     Some(ip.to_string())
 }
 
@@ -426,7 +426,7 @@ fn segments(path: &str) -> Vec<String> {
 pub fn handle(req: &Request) -> (u16, String) {
     let host = config::normalize(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled(&format!("rallyhere {} {host}{path}", req.method), 3, |n| log!("rallyhere {} {host}{path} n={n}", req.method));
+    crate::log::throttled_key(("rallyhere", &req.method, &host, &path), 3, |n| log!("rallyhere {} {host}{path} n={n}", req.method));
     let Some(world) = World::current() else {
         return (503, error_body(true, "service_unavailable", "PeerParty's LAN isn't running"));
     };

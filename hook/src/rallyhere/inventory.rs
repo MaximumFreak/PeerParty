@@ -68,7 +68,7 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json, _player
         ("GET", _) => super::not_implemented(method, "", bare),
         _ => {
             // A write the store owns. Refused, and said so in the log: not a gap.
-            crate::log::throttled(&format!("rallyhere store {method} {bare}"), 3, |n| log!("rallyhere {method} {bare} n={n}: a store call, refused"));
+            crate::log::throttled_key(("rallyhere store", &method, &bare), 3, |n| log!("rallyhere {method} {bare} n={n}: a store call, refused"));
             (403, error_body(true, "insufficient_permissions", "the store isn't reachable"))
         }
     }

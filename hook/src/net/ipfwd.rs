@@ -1053,7 +1053,7 @@ unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> 
     if unsafe { is_datagram(s) } {
         let via = unsafe { udp_target(s, to, len) };
         if via.is_some() {
-            crate::log::throttled("ipfwd udp connect", 4, |n| log!("ipfwd: a UDP socket connected to a stand-in goes over peerparty (n={n})"));
+            crate::log_throttled!(4, |n| log!("ipfwd: a UDP socket connected to a stand-in goes over peerparty (n={n})"));
         }
         return via;
     }

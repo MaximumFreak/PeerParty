@@ -53,7 +53,7 @@ pub fn serve(sock: UdpSocket) {
         let Some(server) = server else { continue };
         match answer(packet, from, server) {
             Some(reply) => {
-                crate::log::throttled(&format!("demonware stun {kind}"), 3, |c| {
+                crate::log::throttled_key(("demonware stun", &kind), 3, |c| {
                     log!(
                         "demonware stun: request {kind} from {from}: answered {} ({}:{}) n={c}",
                         hex(&reply),
@@ -63,7 +63,7 @@ pub fn serve(sock: UdpSocket) {
                 });
                 let _ = sock.send_to(&reply, from);
             }
-            None => crate::log::throttled(&format!("demonware stun unknown {kind}"), 5, |c| {
+            None => crate::log::throttled_key(("demonware stun unknown", &kind), 5, |c| {
                 log!("demonware stun: unknown packet from {from}: {} n={c}", hex(packet))
             }),
         }

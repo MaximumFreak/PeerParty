@@ -118,7 +118,7 @@ pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
     }
     let n = rewrite(unsafe { std::slice::from_raw_parts_mut(p, len) });
     if n > 0 {
-        crate::log::throttled("steamown callback", 4, |k| log!("steamown: steam_api's SteamID swapped for ours in a callback ({n}x, n={k})"));
+        crate::log_throttled!(4, |k| log!("steamown: steam_api's SteamID swapped for ours in a callback ({n}x, n={k})"));
     }
     n
 }
@@ -460,7 +460,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_app_owner(this: usize) -> u64 {
         let raw = flat!("SteamAPI_ISteamApps_GetAppOwner", fn(usize) -> u64, 0, this);
         let id = to_game(raw);
-        crate::log::throttled("steamown GetAppOwner", 3, |_| log!("steamown: GetAppOwner is {raw} from steam_api, {id} to the game"));
+        crate::log_throttled!(3, |_| log!("steamown: GetAppOwner is {raw} from steam_api, {id} to the game"));
         id
     }
 }

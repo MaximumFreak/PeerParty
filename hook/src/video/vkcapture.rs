@@ -479,7 +479,7 @@ impl VkCapture {
         }
         if self.pool.is_some() {
             // Presents from another family: kept simple, not copied.
-            crate::log::throttled("video: vk capture family", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("video: the game presents on Vulkan queues of more than one family; frames presented on family {family} aren't copied for the session")
             });
             return false;
@@ -726,7 +726,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
     in_flight[slot].store(generation, Ordering::Release);
     if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
         in_flight[slot].store(0, Ordering::Release);
-        crate::log::throttled("video: vk copy submit", 3, |n| log!("video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"));
+        crate::log_throttled!(3, |n| log!("video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"));
         return None;
     }
     c.entries[e].busy.store(true, Ordering::Release);
@@ -743,7 +743,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
 fn copies_on(d: &mut super::Dev, family: u32) -> bool {
     let flags = d.family_flags(family);
     if flags != 0 && flags & 0x7 == 0 {
-        crate::log::throttled("video: vk present-only queue copy", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("video: the game presents on a Vulkan queue that can't copy (family {family}, flags {flags:#x}); its frames aren't copied for the session")
         });
         return false;
@@ -807,7 +807,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         c.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
     }
     let Some((dxgi, bpp)) = pixel_format(format) else {
-        crate::log::throttled("video: vk pixel format", 1, |_| log!("video: Vulkan frames in format {format} can't be read back for the session"));
+        crate::log_throttled!(1, |_| log!("video: Vulkan frames in format {format} can't be read back for the session"));
         return None;
     };
     let kind = Kind { width: sw, height: sh, format: dxgi, color_space: dxgi_color_space(space) };

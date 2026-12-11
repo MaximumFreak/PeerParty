@@ -240,7 +240,7 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
     match twins.as_ref().and_then(|t| t.get(&k)) {
         Some(t) => {
             if first_to_demonware {
-                crate::log::throttled(&format!("demonware tls {target}"), 2, |n| {
+                crate::log::throttled_key(("demonware tls", &target), 2, |n| {
                     log!("demonware tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}")
                 });
             }

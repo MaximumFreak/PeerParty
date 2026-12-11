@@ -220,7 +220,7 @@ impl Opus {
         let shape = (rate, channels);
         if self.dec.get(&from).is_none_or(|(s, _)| *s != shape) {
             if self.dec.len() >= 64 && !self.dec.contains_key(&from) {
-                crate::log::throttled("voice: decoders full", 1, |n| {
+                crate::log_throttled!(1, |n| {
                     crate::log!("voice: a room already decodes 64 speakers: another one isn't heard ({n} packet(s) so far)");
                 });
                 return None;

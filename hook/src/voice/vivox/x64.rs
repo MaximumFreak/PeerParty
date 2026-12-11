@@ -960,7 +960,7 @@ fn issue(req: usize) -> i32 {
         return E_NOT_INITIALIZED;
     }
     let kind = unsafe { rd_i32(req, REQ_TYPE) };
-    crate::log::throttled(&format!("vivox request {kind}"), 3, |n| log!("vivox request {} n={n}", request_name(kind)));
+    crate::log::throttled_key(("vivox request", &kind), 3, |n| log!("vivox request {} n={n}", request_name(kind)));
     let lan = net::lan();
     let outs = s.handle(lan, req, kind);
     s.queue.extend(outs);
@@ -1083,7 +1083,7 @@ impl State {
                 self.apply_volumes();
             }
             req::AUX_SET_MIC_LEVEL => {
-                crate::log::gap("vivox", "microphone level (PeerParty's microphone level is automatic)");
+                crate::log_gap!("vivox", "microphone level (PeerParty's microphone level is automatic)");
             }
             req::SESSION_SET_PARTICIPANT_MUTE_FOR_ME => {
                 let h = unsafe { rd_str(req, MUTE_FOR_ME_SESSION) };
@@ -1098,7 +1098,7 @@ impl State {
                     outs.push(sess.updated(Some(p)));
                     Some(p)
                 });
-                crate::log::throttled(&format!("vivox mute for me {uri}"), 20, |n| match found {
+                crate::log::throttled_key(("vivox mute for me", &uri), 20, |n| match found {
                     Some(_) => log!("vivox: the game {} {uri} for this player n={n}", if mute { "muted" } else { "unmuted" }),
                     None => log!("vivox: the game {} {uri}, who isn't in that channel n={n}", if mute { "muted" } else { "unmuted" }),
                 });
@@ -1116,7 +1116,7 @@ impl State {
                         sess.apply_gain(p);
                     }
                 }
-                crate::log::throttled(&format!("vivox volume for me {uri}"), 20, |n| {
+                crate::log::throttled_key(("vivox volume for me", &uri), 20, |n| {
                     log!("vivox: the game set {uri} to volume {v} (50 unchanged) for this player n={n}")
                 });
             }
@@ -1434,7 +1434,7 @@ impl Session {
                 let d = distance(l, s);
                 let g = fade(&props, d);
                 let p = self.facing.map_or(0.0, |(at, up)| pan(l, at, up, s));
-                crate::log::throttled(&format!("vivox gain {peer}"), 4, |n| {
+                crate::log::throttled_key(("vivox gain", &peer), 4, |n| {
                     log!("vivox: {peer} is {d:.1} away in {}: volume {:.0}%, pan {p:+.2} n={n}", self.uri, g * 100.0)
                 });
                 (g, p)
@@ -1516,7 +1516,7 @@ fn pump(s: &mut State) {
                         if r.speaking != on {
                             r.speaking = on;
                             if on {
-                                crate::log::throttled(&format!("vivox speaking {p}"), 5, |n| {
+                                crate::log::throttled_key(("vivox speaking", &p), 5, |n| {
                                     log!("vivox: hearing {} in {}{} n={n}", r.uri, sess.uri, if r.muted { " (muted for this player)" } else { "" })
                                 });
                             }
@@ -1531,7 +1531,7 @@ fn pump(s: &mut State) {
         if talking != sess.self_speaking {
             sess.self_speaking = talking;
             if talking {
-                crate::log::throttled(&format!("vivox talking {h}"), 5, |n| log!("vivox: this player is talking in {} n={n}", sess.uri));
+                crate::log::throttled_key(("vivox talking", &h), 5, |n| log!("vivox: this player is talking in {} n={n}", sess.uri));
             }
             outs.push(sess.updated(None));
         }

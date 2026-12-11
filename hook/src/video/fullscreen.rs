@@ -480,7 +480,7 @@ pub(super) fn cancel_pending_resize(chain: usize) {
         c
     };
     if let Some((w, h)) = cancelled {
-        crate::log::throttled("video: swapchain fit cancel", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!("video: cancelled pending {w}x{h} swapchain_fit resize (buffers matched window or swap chain released)");
         });
     }
@@ -496,7 +496,7 @@ pub(super) fn note_pane_resized() {
         c
     };
     if let Some((w, h)) = cancelled {
-        crate::log::throttled("video: swapchain fit pane cancel", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!("video: cancelled pending {w}x{h} swapchain_fit resize because the pane was resized");
         });
     }
@@ -564,7 +564,7 @@ pub(super) fn note_swapchain_present(chain: usize, w: u32, h: u32, hwnd: usize) 
         (res, cancelled)
     };
     if let Some((pw, ph)) = cancelled {
-        crate::log::throttled("video: swapchain fit reverted", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!("video: pending {pw}x{ph} swapchain_fit resize cancelled before settling (presented {w}x{h}; window stays {}x{})", client.0, client.1);
         });
     }
@@ -696,7 +696,7 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
         (action, armed, cancelled, deferred_grace)
     };
     if armed {
-        crate::log::throttled("video: swapchain fit armed", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!(
                 "video: the game asked for {w}x{h} {api} buffers on its {}x{} window (pane {}x{}): waiting {}ms/{RESIZE_SETTLE_FRAMES} frames before resizing the window",
                 client.0,
@@ -707,7 +707,7 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
             );
         });
     } else if deferred_grace {
-        crate::log::throttled("video: swapchain fit grace", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!(
                 "video: deferring {w}x{h} {api} swapchain_fit request during pane-resize grace window (pane {}x{}, window {}x{})",
                 pane.0,
@@ -719,7 +719,7 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
     } else if let Some((pw, ph)) = cancelled
         && matches!(action, SwapchainAction::Ignore)
     {
-        crate::log::throttled("video: swapchain fit reverted req", 4, |_| {
+        crate::log_throttled!(4, |_| {
             log!("video: pending {pw}x{ph} swapchain_fit resize cancelled by {w}x{h} {api} request (window stays {}x{})", client.0, client.1);
         });
     }
@@ -936,7 +936,7 @@ pub fn pane_display_modes1(raw: &[ModeDesc1], vw: u32, vh: u32) -> Vec<ModeDesc1
 /// found.
 fn closest_in_pane(want: (u32, u32), closest: &mut (u32, u32), vw: u32, vh: u32) {
     if *closest != (vw, vh) {
-        crate::log::throttled("video: dxgi closest mode", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("video: the game asks DXGI for the display mode closest to {}x{}: told the pane's {vw}x{vh}, not {}x{} (call {n})", want.0, want.1, closest.0, closest.1);
         });
     }
@@ -1003,7 +1003,7 @@ crate::sys::ffi::ffi_fn! {
         }
         raw.truncate(got as usize);
         let modes = pane_display_modes(&raw, vw, vh);
-        crate::log::throttled("video: dxgi output modes", 2, |_| {
+        crate::log_throttled!(2, |_| {
             log!("video: DXGI output modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
         });
         if desc.is_null() {
@@ -1049,7 +1049,7 @@ crate::sys::ffi::ffi_fn! {
         }
         raw.truncate(got as usize);
         let modes = pane_display_modes1(&raw, vw, vh);
-        crate::log::throttled("video: dxgi output modes1", 2, |_| {
+        crate::log_throttled!(2, |_| {
             log!("video: DXGI output1 modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
         });
         if desc.is_null() {
@@ -1145,7 +1145,7 @@ crate::sys::ffi::ffi_fn! {
             told("SetFullscreenState");
         }
         // Shows whether the game re-applies its video mode (after its pane was resized, say).
-        crate::log::throttled("video: set fullscreen", 6, |n| {
+        crate::log_throttled!(6, |n| {
             log!("video: the game sets its swap chain {} (SetFullscreenState, call {n}): it stays windowed in its pane", if fullscreen != 0 { "fullscreen" } else { "windowed" });
         });
         // Back to windowed if it went fullscreen before the copy was put in a pane.
@@ -1183,7 +1183,7 @@ crate::sys::ffi::ffi_fn! {
         if keep_windowed() {
             if mode != 0 {
                 let m = unsafe { *(mode as *const ModeDesc) };
-                crate::log::throttled("video: resize target", 4, |n| {
+                crate::log_throttled!(4, |n| {
                     log!("video: the game asks for its window or display mode at {}x{} (ResizeTarget, call {n}): left as it is, the pane sizes the window", m.width, m.height);
                 });
             }
@@ -1288,7 +1288,7 @@ crate::sys::ffi::ffi_fn! {
         let orig_flags = unsafe { flags_ptr.read() };
         let (req_w, req_h, req_hwnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
         let want_fs = orig_windowed == 0;
-        crate::log::throttled("video: create swap chain", 3, |n| {
+        crate::log_throttled!(3, |n| {
             log!("video: the game creates a DXGI swap chain {req_w}x{req_h} (windowed={orig_windowed}, hwnd=0x{req_hwnd:x}, call {n})");
         });
         let new_flags = keep_flags(orig_flags, true);
@@ -1355,7 +1355,7 @@ crate::sys::ffi::ffi_fn! {
         let want_fs = !fs.is_null() && unsafe { (*fs).windowed } == 0;
         if let Some(d) = desc1 {
             let (req_w, req_h) = (d[0], d[1]);
-            crate::log::throttled("video: create swap chain hwnd", 3, |n| {
+            crate::log_throttled!(3, |n| {
                 log!("video: the game creates a DXGI swap chain for hwnd 0x{hwnd:x} at {req_w}x{req_h} (fullscreen={want_fs}, call {n})");
             });
         }

@@ -196,7 +196,7 @@ crate::sys::ffi::ffi_fn! {
                 if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) } != 0
                     && point_in_rect(pt, r)
                 {
-                    crate::log::throttled("window: WindowFromPoint spoofed", 1, |_| {
+                    crate::log_throttled!(1, |_| {
                         log!("window: WindowFromPoint({}, {}) spoofed to game window 0x{game:x} (compositor sits in front)", pt.x, pt.y);
                     });
                     return game;

@@ -72,7 +72,7 @@ pub fn tcp_target(dest: SocketAddrV4) -> Option<SocketAddrV4> {
         return None;
     }
     let ip = crate::https::server()?;
-    crate::log::throttled("photon wss", 4, |n| log!("photon: a wss:// connection to port {} is served by peerparty (n={n})", dest.port()));
+    crate::log_throttled!(4, |n| log!("photon: a wss:// connection to port {} is served by peerparty (n={n})", dest.port()));
     Some(SocketAddrV4::new(ip, 443))
 }
 

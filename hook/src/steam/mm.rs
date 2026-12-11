@@ -451,7 +451,7 @@ fn edit(lobby: u64, f: impl FnOnce(&mut Lobby)) -> bool {
     // game that sets its lobby's values again on every update would otherwise make
     // another one each time, delivered in the same dispatch, in a loop.
     if l == before {
-        crate::log::throttled("steam-lan lobby edit unchanged", 2, |n| {
+        crate::log_throttled!(2, |n| {
             log!("steam-lan a lobby edit changes nothing: no LobbyDataUpdate (n={n})");
         });
         return true;
@@ -757,7 +757,7 @@ vmethod! {
             .and_then(|l| l.members.get(index.max(0) as usize).map(|m| steam_id(m.id)))
             .unwrap_or(0);
         crate::steam::lan::dump_answer(&format!("member #{index}"), || id.to_string());
-        crate::log::throttled(&format!("steam-lan member {lobby} {index} {id}"), 1, |_| log!("steam-lan GetLobbyMemberByIndex {lobby} #{index} -> {id}"));
+        crate::log::throttled_key(("steam-lan member", &lobby, &index, &id), 1, |_| log!("steam-lan GetLobbyMemberByIndex {lobby} #{index} -> {id}"));
         unsafe { *ret = id };
         ret
     }
@@ -771,7 +771,7 @@ vmethod! {
                 let v = visible_text(&l, &k)?;
                 let mapped = crate::steam::lan::ids_in_text(l.owner, v.clone());
                 if mapped != v {
-                    crate::log::throttled(&format!("steam-lan lobby data mapped {k}"), 3, |n| {
+                    crate::log::throttled_key(("steam-lan lobby data mapped", &k), 3, |n| {
                         log!("steam-lan GetLobbyData {k}: {v} is {mapped} here (SteamIDs as this copy knows them) n={n}")
                     });
                 }
@@ -786,7 +786,7 @@ vmethod! {
     fn set_lobby_data(_this: usize, lobby: u64, key: *const c_char, value: *const c_char) -> bool {
         let (k, v) = (s(key), s(value));
         crate::steam::lan::dump("set-lobby-data", None, format!("{k}={v}").as_bytes());
-        crate::log::throttled(&format!("steam-lan set lobby data {k}"), 3, |n| {
+        crate::log::throttled_key(("steam-lan set lobby data", &k), 3, |n| {
             log!("steam-lan SetLobbyData {k}={} n={n}", v.chars().take(120).collect::<String>())
         });
         if k.is_empty() || is_hidden(&k) {
@@ -876,7 +876,7 @@ vmethod! {
             .lobby(&core_id(lobby))
             .and_then(|l| l.member(lan.me()).and_then(|m| m.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(&k)).map(|a| a.value.text() == v)))
             .unwrap_or(false);
-        crate::log::throttled("steam-lan SetLobbyMemberData", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("steam-lan SetLobbyMemberData n={n} {k}{}", if same { " (unchanged: no update)" } else { "" })
         });
         if same {
@@ -969,7 +969,7 @@ vmethod! {
                 }
                 due
             };
-            crate::log::throttled("steam-lan RequestLobbyData joined", 4, |n| {
+            crate::log_throttled!(4, |n| {
                 log!("steam-lan RequestLobbyData n={n} for a lobby we're in{}", if answer { "" } else { " (answered within the last second: not again)" })
             });
             if answer {
@@ -1072,7 +1072,7 @@ vmethod! {
     fn get_lobby_owner(_this: usize, ret: *mut u64, lobby: u64) -> *mut u64 {
         let id = view(lobby).map_or(0, |l| steam_id(l.owner));
         crate::steam::lan::dump_answer("owner", || id.to_string());
-        crate::log::throttled(&format!("steam-lan owner {lobby} {id}"), 1, |_| log!("steam-lan GetLobbyOwner {lobby} -> {id}"));
+        crate::log::throttled_key(("steam-lan owner", &lobby, &id), 1, |_| log!("steam-lan GetLobbyOwner {lobby} -> {id}"));
         unsafe { *ret = id };
         ret
     }
@@ -1092,7 +1092,7 @@ vmethod! { fn set_linked_lobby(_this: usize, _lobby: u64, _dependent: u64) -> bo
 // ---- LAN events -> Steam callbacks ----
 
 fn chat_update(lobby: u64, changed: u64, making_change: u64, state: u32) {
-    crate::log::throttled(&format!("steam-lan chat update {lobby} {changed} {state}"), 2, |n| {
+    crate::log::throttled_key(("steam-lan chat update", &lobby, &changed, &state), 2, |n| {
         log!("steam-lan LobbyChatUpdate lobby {lobby}: {changed} (by {making_change}) state {state:#x} n={n}")
     });
     crate::steam::inject(

@@ -477,7 +477,7 @@ vmethod! { fn zero_for_name(_this: usize, _name: *const c_char) -> u32 { ours();
 // Leaderboards live on GOG's servers: every request fails as if offline.
 
 fn leaderboard_gap() {
-    crate::log::gap("galaxy", "leaderboards (answered as offline)");
+    crate::log_gap!("galaxy", "leaderboards (answered as offline)");
 }
 
 vmethod! {
@@ -786,7 +786,7 @@ vmethod! { fn file_name_copy_at(_this: usize, index: u32, buf: *mut c_char, len:
 vmethod! {
     fn file_share(_this: usize, name: *const c_char, listener: usize) {
         ours();
-        crate::log::gap("galaxy", "FileShare (shared files answered as offline)");
+        crate::log_gap!("galaxy", "FileShare (shared files answered as offline)");
         let n = owned(&s(name));
         notify(FILE_SHARE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), STATS_CONNECTION_FAILURE));
     }
@@ -795,7 +795,7 @@ vmethod! {
 vmethod! {
     fn download_shared(_this: usize, id: u64, listener: usize) {
         ours();
-        crate::log::gap("galaxy", "DownloadSharedFile (shared files answered as offline)");
+        crate::log_gap!("galaxy", "DownloadSharedFile (shared files answered as offline)");
         notify(SHARED_FILE_DOWNLOAD, listener, move |l| virt!(l, 2, fn(u64, u32), id, STATS_CONNECTION_FAILURE));
     }
 }
@@ -1206,7 +1206,7 @@ vmethod! {
                 let mut packet = room.to_le_bytes().to_vec();
                 packet.extend_from_slice(text.as_bytes());
                 let r = lan.send(peer, IM, 0, &packet, true, true, true);
-                crate::log::throttled("galaxy chat send", 4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
+                crate::log_throttled!(4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
                 !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
             }
             _ => false,
@@ -1282,7 +1282,7 @@ pub fn pump() {
             log!("galaxy chat message from {from} for a room that isn't ours; dropped");
             continue;
         }
-        crate::log::throttled("galaxy chat receive", 4, |n| log!("galaxy chat message n={n} from {from}"));
+        crate::log_throttled!(4, |n| log!("galaxy chat message n={n} from {from}"));
         let raw = &p.data[8..p.data.len().min(8 + MAX_CHAT_BYTES)];
         let text = String::from_utf8_lossy(raw).into_owned();
         let m = (NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed), from, now(), text);

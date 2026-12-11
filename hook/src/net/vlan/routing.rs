@@ -319,7 +319,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
     };
     if let Some((bound_udp, local_port)) = vlan_bound {
         if !external_allowed_in_public(ip) {
-            crate::log::throttled("vlan public ssrf", 4, |n| {
+            crate::log_throttled!(4, |n| {
                 log!("vlan: refused external connect from virtual LAN socket while public sessions are on (n={n})");
             });
             return ConnectAction::Refuse(10013); // WSAEACCES
@@ -328,7 +328,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             if let Some(ext) = get_or_create_ext_udp(s, st.slot, SocketAddrV4::new(st.backing_ip, local_port))
                 && let Some(alocal) = ext.connect_alias(dest)
             {
-                crate::log::throttled(&format!("vlan ext connect {local_port}"), 2, |n| {
+                crate::log::throttled_key(("vlan ext connect", &local_port), 2, |n| {
                     log!(
                         "vlan: proxied connected UDP on slot {} port {local_port} via external companion (n={n})",
                         st.slot
@@ -508,7 +508,7 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
         return UdpSendAction::Pass;
     };
     if !external_allowed_in_public(ip) {
-        crate::log::throttled("vlan public udp ssrf", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("vlan: refused external UDP send from virtual LAN socket while public sessions are on (n={n})");
         });
         return UdpSendAction::Refuse(10013);
@@ -554,14 +554,14 @@ pub(super) fn get_or_alloc_ext_alias(
         crate::sys::lock(by_local).insert(local, from);
         crate::sys::lock(&EXT_BY_LOCAL).insert(local, from);
         a.insert(from, entry);
-        crate::log::throttled("vlan ext alias reuse", 2, |n| {
+        crate::log_throttled!(2, |n| {
             log!("vlan: reused idle external UDP alias on slot {slot} (active={}, n={n})", a.len());
         });
         return Some((sock, local, false));
     }
 
     if a.len() >= HARD_MAX_EXT_ALIASES_PER_SOCK {
-        crate::log::throttled("vlan ext alias full", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!(
                 "vlan: external UDP alias table full ({HARD_MAX_EXT_ALIASES_PER_SOCK}) on slot {slot}, dropping reply (n={n})"
             );
@@ -573,7 +573,7 @@ pub(super) fn get_or_alloc_ext_alias(
     let asock = match UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) {
         Ok(s) => s,
         Err(e) => {
-            crate::log::throttled("vlan ext alias bind err", 4, |n| {
+            crate::log_throttled!(4, |n| {
                 log!("vlan: failed to bind external UDP alias on slot {slot}: {e} (n={n})");
             });
             return None;
@@ -596,7 +596,7 @@ pub(super) fn get_or_create_ext_udp(s: usize, slot: u32, target: SocketAddrV4) -
     let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
         Ok(s) => s,
         Err(e) => {
-            crate::log::throttled("vlan ext bind err", 4, |n| {
+            crate::log_throttled!(4, |n| {
                 log!("vlan: failed to bind external UDP companion on slot {slot}: {e} (n={n})");
             });
             return None;
@@ -640,7 +640,7 @@ pub(super) fn get_or_create_ext_udp(s: usize, slot: u32, target: SocketAddrV4) -
     }
     map.insert(s, ext.clone());
     drop(map);
-    crate::log::throttled(&format!("vlan ext udp {}", target.port()), 2, |n| {
+    crate::log::throttled_key(("vlan ext udp", target.port()), 2, |n| {
         log!("vlan: external UDP companion for slot {slot} port {} -> ext_port {own_port} (n={n})", target.port());
     });
     let _ = std::thread::Builder::new().name("peerparty-vlan-ext".into()).spawn(move || {

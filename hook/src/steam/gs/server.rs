@@ -281,7 +281,7 @@ vmethod! {
         let user = match resolve_connect_user(blob, is_known, || player_at(ip)) {
             Ok(user) => user,
             Err(()) => {
-                crate::log::throttled("gs bad connect blob", 2, |n| {
+                crate::log_throttled!(2, |n| {
                     log!("steam-lan game server: rejected invalid or unknown PeerParty game-connection auth blob (len={len}, n={n})");
                 });
                 return false;

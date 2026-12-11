@@ -222,7 +222,7 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
             *len = t.len() as u32;
         }
     }
-    crate::log::throttled("steam-lan encrypted app ticket read", 2, |n| {
+    crate::log_throttled!(2, |n| {
         log!("steam-lan encrypted app ticket handed to the game ({} bytes) n={n}", t.len())
     });
     Some(true)

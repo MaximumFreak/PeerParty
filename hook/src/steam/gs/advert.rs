@@ -458,7 +458,7 @@ pub fn tick() {
             if let Some(mut l) = lan.lobby(&id) {
                 l.attrs = advert_attrs(&server);
                 let _ = lan.update(&id, Some(&l), &[], &[]);
-                crate::log::throttled("steam-lan game server advert updated", 6, |n| {
+                crate::log_throttled!(6, |n| {
                     log!(
                         "steam-lan game server advert updated: \"{}\" gamedir={} map={} port={} players={}/{} password={} tags=\"{}\" (n={n})",
                         server.name,

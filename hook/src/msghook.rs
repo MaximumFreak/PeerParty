@@ -195,7 +195,7 @@ fn call(kind: i32, w: usize, l: isize) -> bool {
 pub fn forwarded_key(w: usize, l: isize) -> bool {
     let took = call(WH_KEYBOARD, w, l);
     if ANY.load(Ordering::Relaxed) {
-        crate::log::throttled("input: thread keyboard hook", 1, |n| {
+        crate::log_throttled!(1, |n| {
             log!("input: a forwarded key went to the game's keyboard hook (n={n}, vk=0x{:02x}{})", w & 0xFF, if took { ", which took it" } else { "" });
         });
     }
@@ -216,7 +216,7 @@ pub fn forwarded_mouse(hwnd: isize, m: u32, w: usize, l: isize) -> bool {
     }
     let mut s = mouse_hook_struct(hwnd, m, w, (pt.x, pt.y));
     let took = call(WH_MOUSE, m as usize, &mut s as *mut MouseHook as isize);
-    crate::log::throttled("input: thread mouse hook", 1, |n| {
+    crate::log_throttled!(1, |n| {
         log!("input: a forwarded mouse message went to the game's mouse hook (n={n}, message 0x{m:x} at ({}, {}){})", pt.x, pt.y, if took { ", which took it" } else { "" });
     });
     took

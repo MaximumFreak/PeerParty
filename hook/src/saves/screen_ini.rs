@@ -377,7 +377,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     };
     drop(files);
     if first {
-        crate::log::throttled("window: unreal settings write", 3, |n| {
+        crate::log_throttled!(3, |n| {
             log!("window: the game saves its {what} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})", ours.display())
         });
     }
@@ -411,7 +411,7 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
     let bytes = match std::fs::read(&e.real) {
         Ok(b) => b,
         Err(err) => {
-            crate::log::throttled("window: unreal settings missing", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("window: the game's {} ({}) aren't there yet ({err}): it starts from its defaults", e.kind.what(), e.real.display())
             });
             return None;
@@ -430,7 +430,7 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
     if e.reads > 1 {
         let _ = std::fs::remove_file(dir.join(format!("{}-read{}-{}", e.n, e.reads - 1, e.name)));
     }
-    crate::log::throttled("window: unreal settings read", 3, |n| {
+    crate::log_throttled!(3, |n| {
         let what = if changed.is_empty() { "already the pane's".to_owned() } else { changed.join(", ") };
         match e.kind {
             Kind::Unreal => log!(

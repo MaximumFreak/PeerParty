@@ -771,7 +771,7 @@ pub(crate) fn reg_read(key: isize, sub: Option<String>, name: Option<String>, ki
         let nv = if is_w { pw } else { ph };
         unsafe { (data as *mut u32).write_unaligned(nv) };
         if nv != v {
-            crate::log::throttled("screen: learned reg read", 4, |_| log!("screen: the game's saved {id}\\{name} ({v}) reads as its pane's {nv} (learned)"));
+            crate::log_throttled!(4, |_| log!("screen: the game's saved {id}\\{name} ({v}) reads as its pane's {nv} (learned)"));
         }
         return;
     }
@@ -820,7 +820,7 @@ pub(crate) fn reg_skip_write(key: isize, name: Option<String>) -> bool {
     if !guessed && (learned_reg(&id, &lower).is_none() || !crate::config::screen_on("learned")) {
         return false;
     }
-    crate::log::throttled("screen: learned reg write", 2, |_| log!("screen: the game's resolution value {name} isn't saved from split screen (learned; the single-window one stays)"));
+    crate::log_throttled!(2, |_| log!("screen: the game's resolution value {name} isn't saved from split screen (learned; the single-window one stays)"));
     true
 }
 

@@ -86,7 +86,7 @@ crate::sys::ffi::ffi_fn! {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
                 crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
                 board_port_op(st, is_udp, false, bound_port, true);
-                crate::log::throttled(&format!("vlan bind {is_udp} {bound_port}"), 2, |n| {
+                crate::log::throttled_key(("vlan bind", &is_udp, &bound_port), 2, |n| {
                     log!(
                         "vlan: bound {} {ip}:{port} -> {}:{bound_port} (slot {}, n={n})",
                         if is_udp { "udp" } else { "tcp" },
@@ -115,7 +115,7 @@ crate::sys::ffi::ffi_fn! {
                     board_port_op(st, is_udp, true, bound_port, true);
                 }
                 if ns != ip {
-                    crate::log::throttled(&format!("vlan lo bind {ip}:{bound_port}"), 2, |n| {
+                    crate::log::throttled_key(("vlan lo bind", &ip, &bound_port), 2, |n| {
                         log!("vlan: isolated loopback bind {ip}:{bound_port} -> {ns}:{bound_port} (slot {}, n={n})", st.slot);
                     });
                 }
@@ -217,7 +217,7 @@ crate::sys::ffi::ffi_fn! {
                     let add = optname == IP_ADD_MEMBERSHIP;
                     board_mcast_op(st, group, port, add);
                     mark_lan_wanted();
-                    crate::log::throttled(&format!("vlan mcast {group}:{port}"), 2, |n| {
+                    crate::log::throttled_key(("vlan mcast", &group, &port), 2, |n| {
                         log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
                     });
                     return 0;

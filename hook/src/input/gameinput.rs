@@ -588,7 +588,7 @@ fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
         return false;
     }
     let Some(dev) = device_of(reading) else {
-        crate::log::gap("input", "GameInput readings of this version don't say their device through the interface GameInput.h describes: its controllers read at rest in split screen");
+        crate::log_gap!("input", "GameInput readings of this version don't say their device through the interface GameInput.h describes: its controllers read at rest in split screen");
         return false;
     };
     let count = snap.effective_pad_count();
@@ -1437,7 +1437,7 @@ fn rumble(i: usize, this: usize, params: *const u8) {
     if matches!(super::topology(), Policy::Virtual(_)) {
         let own = identity(this).is_some_and(is_own_device);
         if !own {
-            crate::log::throttled("input: gameinput rumble", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("input: GameInput rumble on a device that isn't this copy's own controller: held back");
             });
             return;

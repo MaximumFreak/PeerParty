@@ -419,7 +419,7 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
             && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)
             && releases_only_at(kind, report, header));
     if kept && matches!(pol, Policy::Virtual(_)) && spoof_raw_foreground(report, header) {
-        crate::log::throttled("input: raw foreground", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
         });
     }

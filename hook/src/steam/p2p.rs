@@ -470,7 +470,7 @@ vmethod! {
     fn send_p2p_packet(_this: usize, remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
         crate::steam::gs::note_join_activity();
         let (Some(lan), Some((peer, socket))) = (lan(), route(remote)) else {
-            crate::log::throttled(&format!("steam-lan p2p to unknown {remote}"), 2, |_| {
+            crate::log::throttled_key(("steam-lan p2p unknown", &remote), 2, |_| {
                 log!("steam-lan SendP2PPacket to {remote}, who isn't on the LAN")
             });
             return false;
@@ -488,7 +488,7 @@ vmethod! {
         let body = crate::steam::lan::ids_out(peer, body);
         let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
         let r = lan.send(peer, socket, wire_chan, &wire_body, reliable, true, true);
-        crate::log::throttled("steam-lan SendP2PPacket", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("steam-lan SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
         });
         !matches!(r, SendResult::Dropped | SendResult::NoChannel)
@@ -646,7 +646,7 @@ vmethod! {
         let body = crate::steam::lan::ids_out(peer, body);
         let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
         let r = lan.send(peer, TO_CLIENT, wire_chan, &wire_body, kind >= 2, true, true);
-        crate::log::throttled("steam-lan server SendP2PPacket", 4, |n| {
+        crate::log_throttled!(4, |n| {
             log!("steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
         });
         !matches!(r, SendResult::Dropped | SendResult::NoChannel)
@@ -819,7 +819,7 @@ vmethod! {
             let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut real);
             real
         };
-        crate::log::throttled("steam-user GetSteamID", 3, |_| log!("steam-user GetSteamID answers {id}"));
+        crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
         unsafe { *ret = id };
         ret
     }

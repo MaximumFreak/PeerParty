@@ -468,7 +468,7 @@ fn describe_login(o: usize) -> String {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn auth_login(_h: usize, o: usize, cd: usize, cb: usize) {
         let me = me();
-        crate::log::throttled("EOS_Auth_Login credentials", 4, |_| log!("eos-lan EOS_Auth_Login: {}", describe_login(o)));
+        crate::log_throttled!(4, |_| log!("eos-lan EOS_Auth_Login: {}", describe_login(o)));
         trace("EOS_Auth_Login", || format!("-> {me:?}"));
         let was = AUTHED.swap(me.is_some(), Ordering::Relaxed);
         later(move || {

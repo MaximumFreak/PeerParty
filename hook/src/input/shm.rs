@@ -358,7 +358,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
                 }
             }
             let last = (*crate::sys::lock(&LAST)).filter(|(h, _)| *h == at).map(|(_, s)| s);
-            crate::log::throttled("input: torn read", 1, |n| {
+            crate::log_throttled!(1, |n| {
                 log!("input: the session was writing this copy's input for {TRIES} tries ({n} time(s) so far): {}", if last.is_some() { "the last whole snapshot stands in" } else { "none read yet, its controllers held still for that read" });
             });
             Some(last.unwrap_or(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() }))

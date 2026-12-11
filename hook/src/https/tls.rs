@@ -491,7 +491,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(hook) = GET_CHAIN.get() else { return 0 };
         let engine = match is_ours(context) {
             Some(ours) => {
-                crate::log::throttled("https chain", 2, |n| {
+                crate::log_throttled!(2, |n| {
                     log!("https tls: game checked PeerParty's certificate n={n}, trusted")
                 });
                 ours
@@ -657,7 +657,7 @@ crate::sys::ffi::ffi_fn! {
         let ours = cert().map(|c| c.context as *const CERT_CONTEXT);
         MAKING.with(|m| m.set(false));
         let Some(ours) = ours else { return store };
-        crate::log::throttled("tls root store", 2, |n| {
+        crate::log_throttled!(2, |n| {
             log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
         });
         with_our_root(store, ours)

@@ -338,7 +338,7 @@ crate::sys::ffi::ffi_fn! {
             String::new()
         };
         note_resolved_v4(&addrs);
-        log::throttled(&format!("dns getaddrinfo {host}"), 4, |n| {
+        log::throttled_key(("dns getaddrinfo", &host), 4, |n| {
             log!("dns getaddrinfo n={n} host={host} service={service_name} -> {rc} {addrs}");
         });
         rc
@@ -363,7 +363,7 @@ crate::sys::ffi::ffi_fn! {
             String::new()
         };
         note_resolved_v4(&addrs);
-        log::throttled(&format!("dns GetAddrInfoW {host}"), 4, |n| {
+        log::throttled_key(("dns GetAddrInfoW", &host), 4, |n| {
             log!("dns GetAddrInfoW n={n} host={host} service={service_name} -> {rc} {addrs}");
         });
         rc
@@ -401,7 +401,7 @@ crate::sys::ffi::ffi_fn! {
             String::new()
         };
         note_resolved_v4(&addrs);
-        log::throttled(&format!("dns GetAddrInfoExW {host}"), 4, |n| {
+        log::throttled_key(("dns GetAddrInfoExW", &host), 4, |n| {
             log!("dns GetAddrInfoExW n={n} host={host} service={service_name} -> {rc} {addrs}");
         });
         rc
@@ -435,7 +435,7 @@ crate::sys::ffi::ffi_fn! {
             };
         }
         let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-        log::throttled(&format!("dns DnsQuery_A {host} {ty}"), 4, |n| {
+        log::throttled_key(("dns DnsQuery_A", &host, &ty), 4, |n| {
             log!("dns DnsQuery_A n={n} host={host} type={ty} -> {rc}");
         });
         rc
@@ -469,7 +469,7 @@ crate::sys::ffi::ffi_fn! {
             };
         }
         let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-        log::throttled(&format!("dns DnsQuery_W {host} {ty}"), 4, |n| {
+        log::throttled_key(("dns DnsQuery_W", &host, &ty), 4, |n| {
             log!("dns DnsQuery_W n={n} host={host} type={ty} -> {rc}");
         });
         rc
@@ -495,7 +495,7 @@ crate::sys::ffi::ffi_fn! {
         let host = host_a(name);
         let name = redirect_a(&host).unwrap_or(name);
         let rc = unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) };
-        log::throttled(&format!("dns GetAddrInfoExA {host}"), 4, |n| {
+        log::throttled_key(("dns GetAddrInfoExA", &host), 4, |n| {
             log!("dns GetAddrInfoExA n={n} host={host} -> {rc}");
         });
         rc
@@ -511,7 +511,7 @@ crate::sys::ffi::ffi_fn! {
         // gethostbyname takes a dotted address too.
         let name = redirect_a(&host).unwrap_or(name);
         let r = unsafe { hook.call(name) };
-        log::throttled(&format!("dns gethostbyname {host}"), 4, |n| {
+        log::throttled_key(("dns gethostbyname", &host), 4, |n| {
             log!("dns gethostbyname n={n} host={host} -> {}", if r.is_null() { "failed" } else { "found" });
         });
         r

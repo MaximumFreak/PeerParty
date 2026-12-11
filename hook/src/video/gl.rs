@@ -229,7 +229,7 @@ fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a 
             }
             let ctx = unsafe { (g.create_context)(dc) };
             if ctx == 0 {
-                crate::log::throttled("video: gl context", 2, |n| log!("video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"));
+                crate::log_throttled!(2, |n| log!("video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"));
                 return None;
             }
             Ctx { dc, hwnd, ctx, tex: 0, size: (0, 0), seq: None, capture: None, readback: None }
@@ -279,7 +279,7 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
         let c = all.pop().unwrap();
         retire(g, c);
         if attempt == 1 {
-            crate::log::throttled("video: gl make current", 2, |n| log!("video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"));
+            crate::log_throttled!(2, |n| log!("video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"));
         }
     }
     if !current {

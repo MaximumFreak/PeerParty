@@ -262,7 +262,7 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
         // findSessions(query): every session of this title.
         5 => {
             let found = all_sessions();
-            crate::log::throttled("demonware mm find", 3, |n| log!("demonware mm: find sessions: {} on the LAN n={n}", found.len()));
+            crate::log_throttled!(3, |n| log!("demonware mm: find sessions: {} on the LAN n={n}", found.len()));
             Some(found.iter().map(Session::result).collect())
         }
         // The sessions of some players (an array of u64 ids).

@@ -162,7 +162,7 @@ crate::sys::ffi::ffi_fn! {
             let ours = crate::https::tls::is_peerparty(cert);
             unsafe { windows_sys::Win32::Security::Cryptography::CertFreeCertificateContext(cert) };
             if ours {
-                crate::log::throttled("xgameui pin check", 2, |n| {
+                crate::log_throttled!(2, |n| {
                     log!("xgameui: the pin check met PeerParty's certificate n={n}, passed")
                 });
                 return 0;

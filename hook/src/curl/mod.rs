@@ -455,7 +455,7 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
             if crate::sys::lock(&TLS).is_ours(h) {
                 certificates(copy, h, "");
             }
-            crate::log::throttled(&format!("curl {} curlu", copy.label()), 1, |_| {
+            crate::log::throttled_key(("curl curlu", copy.label()), 1, |_| {
                 log!("gap: curl {}: a URL given as CURLOPT_CURLU; its host isn't read, so its certificate is left to curl", copy.label());
             });
         }
@@ -536,7 +536,7 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
         let code = unsafe { hook.call(h, *option, v.arg(), 0) };
         if i == 0 && local && code != 0 {
             crate::sys::lock(&TLS).unpinned(h);
-            crate::log::throttled(&format!("curl {} no pin", copy.label()), 1, |_| {
+            crate::log::throttled_key(("curl no pin", copy.label()), 1, |_| {
                 log!("gap: curl {} can't pin a public key (CURLcode {code}): its certificate check is left as it is, and refuses PeerParty's", copy.label());
             });
             return;
@@ -544,7 +544,7 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
     }
     if local {
         let host = tls::https_host(url).unwrap_or_default();
-        crate::log::throttled(&format!("curl {} pin {host}", copy.label()), 1, |_| {
+        crate::log::throttled_key(("curl pin", copy.label(), &host), 1, |_| {
             log!("curl {}: {host} is answered here; that request accepts PeerParty's certificate only", copy.label());
         });
     }

@@ -65,7 +65,7 @@ pub fn publish(channel: &str, payload: &str) {
     for (_, tx) in subs.get(channel).into_iter().flatten() {
         let _ = tx.send(Out::Text(msg.clone()));
     }
-    crate::log::throttled(&format!("ugs wire {channel}"), 5, |c| {
+    crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
         log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
     });
 }
