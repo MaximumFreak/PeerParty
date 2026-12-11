@@ -503,9 +503,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 if let Some(r) = gpu.as_mut()
                     && !r.composition
                     && wait_timeouts >= 2
-                    && !r.dcomp_failed
+                    && !r.fallbacks.dcomp_failed
                 {
-                    r.hwnd_flip_failed = true;
+                    r.fallbacks.hwnd_flip_failed = true;
                     note_all(&panes, "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition");
                 }
                 if wait_timeouts >= MAX_WAIT_TIMEOUTS {
@@ -617,14 +617,14 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             vblank_at = None;
         }
         let want_comp = size_override.is_some()
-            || r.hwnd_flip_failed
+            || r.fallbacks.hwnd_flip_failed
             || want_composition(
                 shared.need_transparency.load(Ordering::Acquire),
                 sync_interval,
                 r.allow_tearing,
                 r.display.hdr,
             );
-        if r.composition != want_comp && if want_comp { !r.dcomp_failed } else { !r.hwnd_flip_failed } {
+        if r.composition != want_comp && if want_comp { !r.fallbacks.dcomp_failed } else { !r.fallbacks.hwnd_flip_failed } {
             if r.switch_swap_chain_for(want_comp, sync_interval > 0) {
                 let mode = r.swap_mode_desc();
                 note_all(&panes, &format!("session: compositor swap chain switched to {mode}"));
@@ -651,10 +651,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 set_failed(shared, &panes, false);
                 continue;
             } else if want_comp {
-                r.dcomp_failed = true;
+                r.fallbacks.dcomp_failed = true;
                 note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
             } else {
-                r.hwnd_flip_failed = true;
+                r.fallbacks.hwnd_flip_failed = true;
                 note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
             }
         }
@@ -744,8 +744,8 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                     eprintln!("peerparty: {msg}");
                     note_all(&panes, &msg);
                 }
-                if !r.composition && sync_interval > 0 && wait_timeouts >= 2 && !r.dcomp_failed {
-                    r.hwnd_flip_failed = true;
+                if !r.composition && sync_interval > 0 && wait_timeouts >= 2 && !r.fallbacks.dcomp_failed {
+                    r.fallbacks.hwnd_flip_failed = true;
                     note_all(&panes, "session: compositor HWND flip waitable timed out under VSync; falling back to DirectComposition");
                 }
                 if wait_timeouts >= MAX_WAIT_TIMEOUTS {
@@ -820,8 +820,8 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             }
             if !r.composition && sync_interval > 0 {
                 hwnd_flip_stalls += 1;
-                if hwnd_flip_stalls >= 2 && !r.dcomp_failed {
-                    r.hwnd_flip_failed = true;
+                if hwnd_flip_stalls >= 2 && !r.fallbacks.dcomp_failed {
+                    r.fallbacks.hwnd_flip_failed = true;
                     note_all(&panes, "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition");
                 }
             }

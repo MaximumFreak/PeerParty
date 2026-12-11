@@ -259,7 +259,10 @@ mod imp {
         keyboard: Option<wl_keyboard::WlKeyboard>,
         pointer: Option<wl_pointer::WlPointer>,
         rel_pointer: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
+        /// True once the initial `xdg_surface::configure` has been acknowledged.
         configured: bool,
+        /// Latest pending `xdg_toplevel::configure` size staged until the next `xdg_surface::configure`
+        /// commit (orthogonal to `configured`: Wayland keeps sending configure resizes after init).
         pending_logical: Option<(u32, u32)>,
         logical_size: (u32, u32),
         swap_size: (u32, u32),
