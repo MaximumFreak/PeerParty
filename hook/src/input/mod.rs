@@ -104,7 +104,7 @@ use crate::sys::hook::with_lock;
 
 use kbm::hook_kbm;
 use raw::{RawDevice, hook_raw_input};
-use seat::{BLOCK_WAIT, SEAT_AT_MS, SEAT_KEY, SEAT_PADS, SEAT_SEEN, SEAT_SLOT, since_start_ms, sync_seat_from_shm, virtual_policy};
+use seat::{BLOCK_WAIT, SEAT_AT_MS, SEAT_KEY, SEAT_PADS, SEAT_SLOT, SeatStatus, seat_status, set_seat_status, since_start_ms, sync_seat_from_shm, virtual_policy};
 use xinput::{OWN_HID_READ, hook_xinput, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
@@ -161,7 +161,7 @@ pub fn policy() -> Policy {
     {
         return match snap.mode {
             InputMode::PassThrough => {
-                SEAT_SEEN.store(0, Ordering::Relaxed);
+                set_seat_status(SeatStatus::Unknown);
                 Policy::PassThrough
             }
             InputMode::BlockAll => Policy::BlockAll,
@@ -538,7 +538,7 @@ pub fn devices_changed() -> DeviceChange {
             }
         } else {
             now[0] = (
-                SEAT_SEEN.load(Ordering::Relaxed) == 2,
+                seat_status() == SeatStatus::Controller,
                 SEAT_SLOT.load(Ordering::Relaxed),
                 SEAT_KEY.load(Ordering::Relaxed),
             );

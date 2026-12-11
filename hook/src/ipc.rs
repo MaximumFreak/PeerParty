@@ -23,7 +23,7 @@
 //! game calls that would open the overlay do what they did before it existed.
 
 use std::io::{BufReader, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Once};
 use peerparty_core::sync::traced::Mutex;
@@ -37,9 +37,32 @@ use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcClient, launc
 use crate::util::json::Json;
 use crate::log;
 
+/// Lifecycle phase of the hook-to-launcher IPC link.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IpcPhase {
+    Disconnected = 0,
+    Connected = 1,
+    HandedOver = 2,
+}
+
+impl IpcPhase {
+    fn from_u8(v: u8) -> IpcPhase {
+        match v {
+            1 => IpcPhase::Connected,
+            2 => IpcPhase::HandedOver,
+            _ => IpcPhase::Disconnected,
+        }
+    }
+}
+
 static START: Once = Once::new();
 static OUT: Mutex<Option<Sender<String>>> = Mutex::new("ipc.out", None);
-static CONNECTED: AtomicBool = AtomicBool::new(false);
+static PHASE: AtomicU8 = AtomicU8::new(IpcPhase::Disconnected as u8);
+
+fn phase(order: Ordering) -> IpcPhase {
+    IpcPhase::from_u8(PHASE.load(order))
+}
 
 /// How often the state is checked for changes.
 const STATE_EVERY: Duration = Duration::from_millis(250);
@@ -63,7 +86,7 @@ pub fn enabled() -> bool {
 
 /// Whether a launcher is listening (the overlay can be shown).
 pub fn connected() -> bool {
-    CONNECTED.load(Ordering::Relaxed)
+    phase(Ordering::Relaxed) == IpcPhase::Connected
 }
 
 /// Starts the connection's threads if the launcher named where it is.
@@ -84,21 +107,19 @@ pub fn start() {
 /// goes, closing our end; the launcher talks to the newest connection.
 pub fn hand_over() {
     let mut out = crate::sys::lock(&OUT);
-    HANDED_OVER.store(true, Ordering::Release);
-    if CONNECTED.swap(false, Ordering::AcqRel) {
+    let prev = IpcPhase::from_u8(PHASE.swap(IpcPhase::HandedOver as u8, Ordering::AcqRel));
+    if prev == IpcPhase::Connected {
         log!("ipc: handing the launcher over to the game this process started");
     }
     *out = None;
 }
-
-static HANDED_OVER: AtomicBool = AtomicBool::new(false);
 
 /// Players blocked from the overlay in this run, with their fingerprints (for Undo).
 static BLOCKED: Mutex<Vec<(PeerId, String)>> = Mutex::new("ipc.blocked", Vec::new());
 
 /// Whether this process has let the launcher go to a program it started.
 pub fn handed_over() -> bool {
-    HANDED_OVER.load(Ordering::Relaxed)
+    phase(Ordering::Relaxed) == IpcPhase::HandedOver
 }
 
 /// Sends one message to the launcher (dropped when there's none).
@@ -200,7 +221,7 @@ fn run(spec: &str) {
 fn run_pipes(base: &str) {
     let deadline = Instant::now() + FIND_FOR;
     let (up, down) = loop {
-        if HANDED_OVER.load(Ordering::Relaxed) {
+        if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
             return;
         }
         let up = open_pipe(&format!("{base}-up"), true);
@@ -238,7 +259,7 @@ fn run_pipes(base: &str) {
 fn run_tcp(addr: std::net::SocketAddr, token: &str) {
     let deadline = Instant::now() + FIND_FOR;
     let IpcStreams { read, write } = loop {
-        if HANDED_OVER.load(Ordering::Relaxed) {
+        if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
             return;
         }
         match TcpIpcClient::connect(addr, token, CONNECT_TIMEOUT) {
@@ -268,11 +289,11 @@ fn serve(up: Up, down: impl Read) {
     let (tx, rx) = mpsc::channel::<String>();
     {
         let mut out = crate::sys::lock(&OUT);
-        if HANDED_OVER.load(Ordering::Acquire) {
+        if phase(Ordering::Acquire) == IpcPhase::HandedOver {
             return;
         }
         *out = Some(tx);
-        CONNECTED.store(true, Ordering::Release);
+        PHASE.store(IpcPhase::Connected as u8, Ordering::Release);
     }
     let _ = std::thread::Builder::new()
         .name("peerparty-ipc-out".into())
@@ -280,7 +301,7 @@ fn serve(up: Up, down: impl Read) {
     let mut reader = BufReader::new(down);
     let mut line = Vec::new();
     while read_line_capped(&mut reader, &mut line, MAX_HOST_LINE) {
-        if HANDED_OVER.load(Ordering::Relaxed) {
+        if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
             return;
         }
         if let Some(msg) = std::str::from_utf8(&line).ok().and_then(Json::parse) {
@@ -290,11 +311,11 @@ fn serve(up: Up, down: impl Read) {
             }
         }
     }
-    if HANDED_OVER.load(Ordering::Relaxed) {
+    if phase(Ordering::Relaxed) == IpcPhase::HandedOver {
         return;
     }
     log!("ipc: the launcher went away");
-    CONNECTED.store(false, Ordering::Relaxed);
+    let _ = PHASE.compare_exchange(IpcPhase::Connected as u8, IpcPhase::Disconnected as u8, Ordering::AcqRel, Ordering::Relaxed);
     *crate::sys::lock(&OUT) = None;
     crate::overlay::set_visible(false);
     crate::overlay::pads_released();
@@ -305,7 +326,7 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     let mut last_state = String::new();
     let mut last_sent = Instant::now() - HEARTBEAT;
     loop {
-        if HANDED_OVER.load(Ordering::Acquire) {
+        if phase(Ordering::Acquire) == IpcPhase::HandedOver {
             return;
         }
         match rx.recv_timeout(STATE_EVERY) {

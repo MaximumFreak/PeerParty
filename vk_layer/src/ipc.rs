@@ -85,6 +85,16 @@ pub(crate) fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io:
     Ok(())
 }
 
+/// Connection lifecycle of `DmabufClient`.
+enum ClientState {
+    /// Connected to the host socket, awaiting `DmabufMsg::HostCaps`.
+    Connecting,
+    /// Received `DmabufMsg::HostCaps`; ready for tiled modifier negotiation.
+    Ready(DmabufHostCaps),
+    /// Socket hit EOF or a fatal I/O error.
+    Dead,
+}
+
 /// Non-blocking Unix socket client connected to the host compositor's DMA-BUF socket.
 pub(crate) struct DmabufClient {
     stream: UnixStream,
@@ -92,8 +102,7 @@ pub(crate) struct DmabufClient {
     send_buf: Vec<u8>,
     pending_send: Vec<u8>,
     pending_off: usize,
-    host_caps: Option<DmabufHostCaps>,
-    dead: bool,
+    state: ClientState,
 }
 
 impl DmabufClient {
@@ -118,29 +127,31 @@ impl DmabufClient {
             send_buf: Vec::with_capacity(4 + 128),
             pending_send: Vec::new(),
             pending_off: 0,
-            host_caps: None,
-            dead: false,
+            state: ClientState::Connecting,
         };
         client.send_msg(&hello, &[]).ok()?;
         Some(client)
     }
 
     pub(crate) fn is_dead(&self) -> bool {
-        self.dead
+        matches!(self.state, ClientState::Dead)
     }
 
     pub(crate) fn host_caps(&self) -> Option<&DmabufHostCaps> {
-        self.host_caps.as_ref()
+        match &self.state {
+            ClientState::Ready(caps) => Some(caps),
+            ClientState::Connecting | ClientState::Dead => None,
+        }
     }
 
     /// Briefly waits (bounded to `timeout_ms`, one-time during first swapchain setup) for
     /// the host's `DmabufMsg::HostCaps` reply so tiled DRM modifiers can be negotiated.
     pub(crate) fn wait_for_host_caps(&mut self, timeout_ms: u64) {
-        if self.host_caps.is_some() || self.dead {
+        if !matches!(self.state, ClientState::Connecting) {
             return;
         }
         let _ = self.try_recv_messages(|_| {}, |_| {});
-        if self.host_caps.is_some() || self.dead || timeout_ms == 0 {
+        if !matches!(self.state, ClientState::Connecting) || timeout_ms == 0 {
             return;
         }
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -158,14 +169,14 @@ impl DmabufClient {
             if rc == 0 {
                 break;
             }
-            if self.try_recv_messages(|_| {}, |_| {}).is_err() || self.host_caps.is_some() {
+            if self.try_recv_messages(|_| {}, |_| {}).is_err() || !matches!(self.state, ClientState::Connecting) {
                 break;
             }
         }
     }
 
     fn flush_pending(&mut self) -> io::Result<()> {
-        if self.dead {
+        if self.is_dead() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
         }
         let fd = self.stream.as_raw_fd();
@@ -174,7 +185,7 @@ impl DmabufClient {
                 Ok(n) => self.pending_off += n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(e),
                 Err(e) => {
-                    self.dead = true;
+                    self.state = ClientState::Dead;
                     self.pending_send.clear();
                     self.pending_off = 0;
                     return Err(e);
@@ -220,7 +231,7 @@ impl DmabufClient {
                     return Ok(());
                 }
                 Err(e) => {
-                    self.dead = true;
+                    self.state = ClientState::Dead;
                     return Err(e);
                 }
             }
@@ -235,7 +246,7 @@ impl DmabufClient {
         mut on_release: impl FnMut(DmabufRelease),
         mut on_reject: impl FnMut(DmabufSurfaceReject),
     ) -> io::Result<()> {
-        if self.dead {
+        if self.is_dead() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf socket closed"));
         }
         if let Err(e) = self.flush_pending()
@@ -257,7 +268,7 @@ impl DmabufClient {
                     self.recv_buf.extend_from_slice(&tmp[..take]);
                 }
             } else if n == 0 {
-                self.dead = true;
+                self.state = ClientState::Dead;
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
             } else {
                 let err = io::Error::last_os_error();
@@ -267,7 +278,7 @@ impl DmabufClient {
                 if err.kind() == io::ErrorKind::WouldBlock {
                     break;
                 }
-                self.dead = true;
+                self.state = ClientState::Dead;
                 return Err(err);
             }
         }
@@ -285,7 +296,7 @@ impl DmabufClient {
             }
             match DmabufMsg::decode(&self.recv_buf[consumed + 4..consumed + 4 + len]) {
                 Some(DmabufMsg::Release(rel)) => on_release(rel),
-                Some(DmabufMsg::HostCaps(caps)) => self.host_caps = Some(caps),
+                Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
                 Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
                 _ => {}
             }
@@ -417,8 +428,7 @@ mod tests {
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
-            host_caps: None,
-            dead: false,
+            state: ClientState::Connecting,
         };
 
         let mut got = Vec::new();
@@ -477,8 +487,7 @@ mod tests {
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
-            host_caps: None,
-            dead: false,
+            state: ClientState::Connecting,
         };
 
         let mut sent_seqs = Vec::new();
@@ -559,8 +568,7 @@ mod tests {
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
-            host_caps: None,
-            dead: false,
+            state: ClientState::Connecting,
         };
 
         drop(host_stream);
@@ -576,8 +584,7 @@ mod tests {
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
-            host_caps: None,
-            dead: false,
+            state: ClientState::Connecting,
         };
         drop(host_stream2);
         assert!(client2.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
