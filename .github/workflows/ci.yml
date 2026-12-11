@@ -92,6 +92,29 @@ jobs:
           if bare_ffi:
               sys.exit("Bare extern FFI entry points in hook/src (wrap in ffi_fn!):\n" + "\n".join(bare_ffi))
 
+          # Reject brittle map/option/collection `.unwrap()` calls in production core/hook code
+          # so a missing entry or race cannot panic a networking thread or injected game hook.
+          # (OnceLock `.get().unwrap()`, slice `.try_into().unwrap()`, and infallible `last_mut()`
+          # after `push()` are intentionally excluded.)
+          brittle_unwrap_re = re.compile(
+              r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
+          )
+          brittle_unwraps = []
+          for root in ("core/src", "hook/src"):
+              for f in sorted(pathlib.Path(root).rglob("*.rs")):
+                  rel = f.as_posix()
+                  if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
+                      continue
+                  text = f.read_text(encoding="utf-8")
+                  tm = re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
+                  prod = text[:tm.start()] if tm else text
+                  for i, line in enumerate(prod.splitlines(), 1):
+                      code = line.split("//", 1)[0]
+                      if brittle_unwrap_re.search(code):
+                          brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
+          if brittle_unwraps:
+              sys.exit("Brittle map/option .unwrap() in core/src or hook/src:\n" + "\n".join(brittle_unwraps))
+
           print("Hygiene checks passed.")
           EOF
 

@@ -245,8 +245,10 @@ impl Server {
         let master_changed = g.master == nr;
         if master_changed {
             let active = g.actors.iter().filter(|a| a.inactive_until.is_none()).map(|a| a.nr).min();
-            g.master = active.unwrap_or_else(|| g.actors.iter().map(|a| a.nr).min().unwrap());
-            p.push((key::MASTER_CLIENT_ID, Value::Int(g.master)));
+            if let Some(next) = active.or_else(|| g.actors.iter().map(|a| a.nr).min()) {
+                g.master = next;
+                p.push((key::MASTER_CLIENT_ID, Value::Int(g.master)));
+            }
         }
         if g.flags & flag::SUPPRESS_ROOM_EVENTS == 0 || master_changed {
             self.deliver(gk, 0, Receivers::All, &EventMsg { code: ev::LEAVE, params: p }, 0, true);

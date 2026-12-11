@@ -261,7 +261,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             }
             TryPhase::Idle => {}
         }
-        let t = s.relay.tries.get_mut(&far).unwrap();
+        let Some(t) = s.relay.tries.get_mut(&far) else { continue };
         let tried = t.tried.clone();
         let mut hops: Vec<PeerId> = s
             .peers
@@ -272,7 +272,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             .collect();
         let order = super::by_standing(s.peers.iter().map(|(id, p)| (p.trust, p.relayed, p.joined, *id)));
         hops.sort_by_key(|h| order.iter().position(|o| o == h));
-        let t = s.relay.tries.get_mut(&far).unwrap();
+        let Some(t) = s.relay.tries.get_mut(&far) else { continue };
         let Some(&hop) = hops.first() else {
             if t.tried.is_empty() {
                 (inner.log)(&format!("lan peer {far}: no player to reach it through"));

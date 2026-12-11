@@ -372,7 +372,7 @@ pub(super) fn match_mem(match_id: &str, members: &[(String, String)]) -> Box<Mat
 pub(super) fn pump_tickets(s: &mut State) {
     let hs: Vec<usize> = s.tickets.keys().copied().collect();
     for h in hs {
-        let t = s.tickets.get_mut(&h).unwrap();
+        let Some(t) = s.tickets.get_mut(&h) else { continue };
         if t.done {
             continue;
         }

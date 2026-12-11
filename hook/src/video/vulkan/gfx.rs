@@ -456,7 +456,7 @@ impl Gfx {
                 let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, 6 * 20, 0x80) else { return false }; // VERTEX_BUFFER
                 self.quad = Some((buf, mem, ptr, (0, 0)));
             }
-            let q = self.quad.as_mut().unwrap();
+            let Some(q) = self.quad.as_mut() else { return false };
             let (fw, fh) = (w as f32, h as f32);
             let corners = [(0.0, 0.0), (fw, 0.0), (0.0, fh), (fw, 0.0), (fw, fh), (0.0, fh)];
             for (i, (x, y)) in corners.into_iter().enumerate() {

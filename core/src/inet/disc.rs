@@ -303,7 +303,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
         let gone: Vec<SocketAddr> =
             ss.values().filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f))).map(|s| s.addr).collect();
         for a in gone {
-            let mut s = ss.remove(&a).unwrap();
+            let Some(mut s) = ss.remove(&a) else { continue };
             s.send_close(&cx, now, true);
             sh.block_addr(a, s.fp.as_deref(), now);
             acts.push(Act::Log(format!("{} ({}) is on the block list: dropped", redact::addr(a), s.fp.as_deref().unwrap_or("?"))));
@@ -524,7 +524,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         ok
     });
     for (a, _) in due {
-        let c = d.cands.get_mut(&a).unwrap();
+        let Some(c) = d.cands.get_mut(&a) else { continue };
         let punch_for = c.punch_for();
         c.next_try = now + punch_for + Duration::from_secs(1);
         if punch(sh, a, punch_for) {

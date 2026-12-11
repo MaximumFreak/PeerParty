@@ -347,7 +347,7 @@ pub fn on_event(ev: &Event) {
         }
         let done: Vec<i32> = st.queries.iter().filter(|(_, q)| q.search == *search).map(|(id, _)| *id).collect();
         for id in done {
-            let q = st.queries.remove(&id).unwrap();
+            let Some(q) = st.queries.remove(&id) else { continue };
             crate::sys::lock(&DELIVERING).push(id);
             let found = results.iter().find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));
             let g = || Guard::Query(id);

@@ -245,18 +245,20 @@ impl Stream {
     }
 
     fn rtt_sample(&mut self, r: Duration) {
-        match self.srtt {
+        let s = match self.srtt {
             None => {
                 self.srtt = Some(r);
                 self.rttvar = r / 2;
+                r
             }
             Some(s) => {
                 let diff = s.abs_diff(r);
                 self.rttvar = (self.rttvar * 3 + diff) / 4;
-                self.srtt = Some((s * 7 + r) / 8);
+                let next = (s * 7 + r) / 8;
+                self.srtt = Some(next);
+                next
             }
-        }
-        let s = self.srtt.unwrap();
+        };
         self.rto = (s + (self.rttvar * 4).max(Duration::from_millis(10))).clamp(MIN_RTO, MAX_RTO);
     }
 }

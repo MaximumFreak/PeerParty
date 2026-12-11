@@ -336,8 +336,9 @@ impl State {
                 _ => None,
             }
         };
-        if let Some(result) = outcome {
-            let p = n.auth.take().unwrap();
+        if let Some(result) = outcome
+            && let Some(p) = n.auth.take()
+        {
             self.auth_done(lan, net, p, result);
         }
     }
