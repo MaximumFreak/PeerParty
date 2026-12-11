@@ -179,7 +179,7 @@ impl LayoutStudio {
         mon_count: usize,
         active_mon: usize,
         fitted: &Option<Vec<PaneSlot>>,
-        style: Style,
+        style: pad::Style,
         pad_browse: bool,
         pad_adjust: bool,
         toolbar_focus: Option<&ToolbarItem>,
@@ -325,7 +325,7 @@ impl LayoutStudio {
         pictures: &[Option<NormRect>],
         fixed_res: &[(usize, (u32, u32), (u32, u32))],
         mon_count: usize,
-        style: Style,
+        style: pad::Style,
         pad_browse: bool,
         embedded: bool,
         ui_blocked: &mut Vec<Rect>,
@@ -634,7 +634,7 @@ impl LayoutStudio {
         active_mon: usize,
         mon_count: usize,
         snap_on: bool,
-        style: Style,
+        style: pad::Style,
         pad_adjust: bool,
     ) {
         let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
@@ -806,7 +806,7 @@ impl LayoutStudio {
         ui: &mut egui::Ui,
         screen: Vec2,
         mon_count: usize,
-        style: Style,
+        style: pad::Style,
         embedded: bool,
         fixed_res: &[(usize, (u32, u32), (u32, u32))],
     ) {
