@@ -15,14 +15,17 @@ pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 
 /// Calls slot `$slot` of a COM object's vtable (stdcall on x86, the one convention on
 /// x64): `vcall!(obj, 2, fn() -> u32)` is `IUnknown::Release`.
+#[macro_export]
+#[allow(clippy::macro_metavars_in_unsafe)]
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $a:expr)*) => {{
         let obj = $obj;
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*(obj as *const *const usize)).add($slot)) };
+        let slot: usize = $slot;
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*(obj as *const *const usize)).add(slot)) };
         unsafe { f(obj $(, $a)*) }
     }};
 }
-pub(crate) use vcall;
+pub use crate::vcall;
 
 /// IUnknown::Release, for a pointer that may be null.
 pub fn release(obj: usize) {

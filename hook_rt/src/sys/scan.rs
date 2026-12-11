@@ -105,7 +105,7 @@ pub fn find(base: usize, pattern: &Pattern) -> Found {
     }
     // Outside the loader lock (retry scans), pin the module so an unload can't unmap it
     // under us; under the loader lock the module can't unload, and FreeLibrary mustn't run.
-    let _pinned = if crate::watch::in_loader() {
+    let _pinned = if crate::sys::watch_in_loader() {
         if !crate::sys::read::readable(base, 64) {
             return Found::Nowhere;
         }

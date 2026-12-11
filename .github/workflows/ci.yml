@@ -62,12 +62,12 @@ jobs:
           if bad:
               sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
 
-          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
+          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "hook_rt/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
               text = pathlib.Path(manifest).read_text(encoding="utf-8")
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
 
-          # Every top-level extern FFI entry point in hook/src/ must be wrapped in ffi_fn!
+          # Every top-level extern FFI entry point in hook/src/ and hook_rt/src/ must be wrapped in ffi_fn!
           # (or explicitly allowlisted below with direct catch_unwind/catch_ffi) so Rust 2024's
           # nounwind extern ABI never aborts the game process on a panic.
           ffi_allowlist = {
@@ -76,7 +76,12 @@ jobs:
               ("hook/src/sys/swap.rs", "chained_get_proc"),
           }
           bare_ffi = []
-          for f in sorted(p for p in pathlib.Path("hook/src").rglob("*.rs") if "test" not in p.name):
+          hook_rs = [
+              p for root in ("hook/src", "hook_rt/src")
+              for p in pathlib.Path(root).rglob("*.rs")
+              if "test" not in p.name
+          ]
+          for f in sorted(hook_rs):
               text = f.read_text(encoding="utf-8")
               tm = re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
               prod = text[:tm.start()] if tm else text
@@ -100,7 +105,7 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ("core/src", "hook/src"):
+          for root in ("core/src", "hook/src", "hook_rt/src"):
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
@@ -125,7 +130,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'hook_rt/src/**', 'hook_rt/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
           import os, re, subprocess
@@ -178,7 +183,7 @@ jobs:
                       break
                   elif f.startswith("core/") or f.startswith("protocol/"):
                       test_core = test_hook = test_launcher = win_build = linux_build = True
-                  elif f.startswith("hook/"):
+                  elif f.startswith("hook/") or f.startswith("hook_rt/"):
                       test_hook = True
                       win_build = True
                   elif f.startswith("launcher/"):
@@ -264,7 +269,7 @@ jobs:
 
       - name: Run hook tests
         shell: pwsh
-        run: cargo test --locked -p peerparty_hook
+        run: cargo test --locked -p peerparty_hook -p peerparty_hook_rt
 
   win-test-launcher:
     name: Windows Tests (launcher)
@@ -320,9 +325,9 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook -p peerparty -- -D warnings
+          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook_rt -p peerparty_hook -p peerparty -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 clippy failed" }
-          cargo clippy --locked --no-deps -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
+          cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
 
   win-build-hook-x64:

@@ -1,110 +1,43 @@
-//! The Windows and hooking plumbing every layer shares: no SDK knowledge here.
-//!
-//! - detour.rs: arming one retour detour into its slot (`arm`, `arm_at`, `hook_one`).
-//! - hook.rs: the generic logging hooks on every export, and the process-wide hook lock.
-//! - pe.rs: a module's export table, read from memory.
-//! - read.rs: safe reads of pointers a game hands over (strings, bytes).
-//! - scan.rs: finding a function in a module by its bytes (a pattern with wildcards).
-//! - win.rs: wide strings, module and export lookups, memory queries.
-//! - com.rs: GUIDs and calls through a COM vtable.
-//! - vtable.rs: C++ stand-in objects: `vmethod!` and the slot-forwarding stubs.
-//! - swap.rs: swapping an SDK's functions by name (GetProcAddress and import tables).
-//! - exitlog.rs: why a game ended.
-//! - wine.rs: whether the game runs under Wine / Proton.
+pub use peerparty_hook_rt::sys::*;
 
-pub(crate) mod com;
-pub(crate) mod detour;
 pub(crate) mod exitlog;
-pub(crate) mod ffi;
-pub(crate) mod hook;
-pub(crate) mod pe;
-pub(crate) mod read;
-pub(crate) mod scan;
 pub(crate) mod swap;
-pub(crate) mod vtable;
-pub(crate) mod win;
-pub(crate) mod wine;
 
-use peerparty_core::sync::{Mutex, MutexGuard, traced};
+/// The Steam multiplayer methods whose flat function, called on an object that isn't
+/// one of PeerParty's stand-ins, means the game plays on steam_api's own objects:
+/// a lobby made or an invite sent that way never reaches PeerParty. A flat function
+/// that came to PeerParty through the by-name swap isn't traced, and one called on a
+/// stand-in goes on to PeerParty's method, so neither is counted.
+const MULTIPLAYER: &[&str] = &[
+    "SteamAPI_ISteamMatchmaking_CreateLobby",
+    "SteamAPI_ISteamMatchmaking_JoinLobby",
+    "SteamAPI_ISteamMatchmaking_RequestLobbyList",
+    "SteamAPI_ISteamMatchmaking_InviteUserToLobby",
+    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
+    "SteamAPI_ISteamNetworking_SendP2PPacket",
+    "SteamAPI_ISteamNetworkingSockets_ConnectP2P",
+    "SteamAPI_ISteamNetworkingMessages_SendMessageToUser",
+];
 
-/// Non-poisoning mutexes accepted by [`lock`].
-pub(crate) trait Lockable {
-    type Guard<'a>
-    where
-        Self: 'a;
-
-    #[track_caller]
-    fn lock_nonpoison(&self) -> Self::Guard<'_>;
-}
-
-impl<T: ?Sized> Lockable for Mutex<T> {
-    type Guard<'a>
-        = MutexGuard<'a, T>
-    where
-        T: 'a;
-
-    #[track_caller]
-    fn lock_nonpoison(&self) -> Self::Guard<'_> {
-        self.lock()
+/// `name`'s method ("ISteamMatchmaking CreateLobby") when it's one of `MULTIPLAYER` and
+/// `this` isn't a stand-in, while PeerParty's Steam layer is on and Steam isn't left on
+/// its official servers (there every such call is steam_api's own, as it should be).
+fn steam_bypassed(name: &str, this: usize) -> Option<String> {
+    if !MULTIPLAYER.contains(&name) || this == 0 || !crate::net::enabled() || crate::net::skip("steam") || crate::config::modes::official_now("steam") {
+        return None;
     }
-}
-
-impl<T> Lockable for traced::Mutex<T> {
-    type Guard<'a>
-        = traced::MutexGuard<'a, T>
-    where
-        T: 'a;
-
-    #[track_caller]
-    fn lock_nonpoison(&self) -> Self::Guard<'_> {
-        self.lock()
+    if crate::steam::obj::is_stand_in(this) {
+        return None;
     }
+    let (iface, method) = name.strip_prefix("SteamAPI_")?.split_once('_')?;
+    Some(format!("{iface} {method}"))
 }
 
-impl<L: Lockable> Lockable for std::sync::LazyLock<L> {
-    type Guard<'a>
-        = L::Guard<'a>
-    where
-        L: 'a;
-
-    #[track_caller]
-    fn lock_nonpoison(&self) -> Self::Guard<'_> {
-        (**self).lock_nonpoison()
-    }
-}
-
-impl<L: Lockable + ?Sized> Lockable for std::sync::Arc<L> {
-    type Guard<'a>
-        = L::Guard<'a>
-    where
-        L: 'a;
-
-    #[track_caller]
-    fn lock_nonpoison(&self) -> Self::Guard<'_> {
-        (**self).lock_nonpoison()
-    }
-}
-
-/// Locks `m`, whatever happened to the last holder. Detours and SDK callbacks run on
-/// the game's threads, where a panic can't unwind (it would end the game): a lock some
-/// other thread poisoned by panicking mid-update is taken as it is, rather than turning
-/// every later call through that hook into another panic.
-#[track_caller]
-pub(crate) fn lock<L: Lockable + ?Sized>(m: &L) -> L::Guard<'_> {
-    m.lock_nonpoison()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_poisoned_lock_is_still_taken() {
-        static M: peerparty_core::sync::Mutex<u32> = peerparty_core::sync::Mutex::new(1);
-        let _ = std::thread::spawn(|| {
-            let _g = M.lock();
-            panic!("poisons it");
-        })
-        .join();
-        *super::lock(&M) += 1;
-        assert_eq!(*super::lock(&M), 2);
-    }
+/// Wires the host `hook` crate's loader-state and call-observer callbacks into `peerparty_hook_rt`.
+pub(crate) fn register_runtime_hooks() {
+    peerparty_hook_rt::sys::set_loader_hooks(crate::watch::starting, crate::watch::in_loader);
+    peerparty_hook_rt::sys::hook::set_call_observer(peerparty_hook_rt::sys::hook::CallObserver {
+        on_call: crate::steam::note_call,
+        check_bypass: steam_bypassed,
+    });
 }

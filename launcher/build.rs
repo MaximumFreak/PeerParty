@@ -130,6 +130,8 @@ fn main() {
         "hook/src",
         "hook/build.rs",
         "hook/Cargo.toml",
+        "hook_rt/src",
+        "hook_rt/Cargo.toml",
         "core/src",
         "core/Cargo.toml",
         "protocol/src",

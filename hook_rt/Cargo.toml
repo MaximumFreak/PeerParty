@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_hook_rt"
+description = "Shared runtime infrastructure for PeerParty's injected hook crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-util = []
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_protocol = { path = "../protocol" }
+retour = "0.3.1"
+sha2 = "0.10"
+windows-sys = { workspace = true }
+
+[lints]
+workspace = true

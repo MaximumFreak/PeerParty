@@ -13,6 +13,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
   sessions, port mapping).
 - `protocol`: the IPC messages, shared-memory input and frame rings, and SDK catalog shared
   between `launcher` and `hook`.
+- `hook_rt`: shared hook runtime infrastructure (`config`, `log`, `sys`, `util`) extracted from `hook` so hook subsystems can compile as separate workspace crates.
 - `hook`: the DLL injected into the game. `watch/` sees SDK modules load and hooks them;
   one module or folder per SDK (`steam/`, `eos/`, `playfab/`, `galaxy/`, `photon/`, `ugs/`,
   `demonware/`, `xboxlive/`, `rallyhere/`); `curl/` the game's own libcurl (exported, or found by the

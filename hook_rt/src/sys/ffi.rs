@@ -8,7 +8,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Fallback values returned across an FFI boundary if a Rust panic is caught.
-pub(crate) trait FfiDefault {
+pub trait FfiDefault {
     fn ffi_default() -> Self;
 }
 
@@ -76,12 +76,13 @@ impl<T> FfiDefault for Option<T> {
 /// Runs `f` inside `catch_unwind`, returning `fallback` if `f` panics so the unwind
 /// never crosses an `extern` boundary and aborts the game process.
 #[inline]
-pub(crate) fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+pub fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
 /// Defines an FFI entry point wrapped in [`catch_ffi`], returning [`FfiDefault::ffi_default()`]
 /// if the body panics so an unwind never crosses an `extern` boundary.
+#[macro_export]
 macro_rules! ffi_fn {
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
@@ -100,7 +101,7 @@ macro_rules! ffi_fn {
         }
     };
 }
-pub(crate) use ffi_fn;
+pub use crate::ffi_fn;
 
 #[cfg(test)]
 mod tests {

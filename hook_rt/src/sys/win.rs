@@ -29,6 +29,7 @@ pub fn module_of(addr: usize) -> usize {
 }
 
 /// An export of a loaded module, by name.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn proc_addr(m: HMODULE, name: &CStr) -> Option<usize> {
     use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
     if m.is_null() {

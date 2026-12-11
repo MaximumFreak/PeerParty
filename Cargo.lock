@@ -1934,12 +1934,24 @@ name = "peerparty_hook"
 version = "1.5.4"
 dependencies = [
  "peerparty_core",
+ "peerparty_hook_rt",
  "peerparty_protocol",
  "retour",
  "rusty-opus",
  "sha2",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "peerparty_hook_rt"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_protocol",
+ "retour",
+ "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

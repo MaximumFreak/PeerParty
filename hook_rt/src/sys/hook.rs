@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use peerparty_core::sync::Mutex;
 
 use retour::RawDetour;
@@ -13,6 +13,19 @@ use retour::RawDetour;
 use crate::log;
 use crate::sys::pe::Export;
 use crate::sys::read;
+
+/// Host-supplied hooks called on every logged export invocation.
+pub struct CallObserver {
+    pub on_call: fn(&str),
+    pub check_bypass: fn(&str, usize) -> Option<String>,
+}
+
+static CALL_OBSERVER: OnceLock<CallObserver> = OnceLock::new();
+
+/// Registers the host hook's per-call observer (SDK call tracking and bypass gap checks).
+pub fn set_call_observer(observer: CallObserver) {
+    let _ = CALL_OBSERVER.set(observer);
+}
 
 static HOOK_LOCK: Mutex<()> = Mutex::new(());
 
@@ -69,7 +82,7 @@ impl Drop for Paused {
 #[inline(never)]
 pub fn freeze(at: &[usize]) -> Option<Paused> {
     use windows_sys::Win32::Foundation::CloseHandle;
-    if crate::watch::starting() {
+    if crate::sys::watch_starting() {
         return None;
     }
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
@@ -162,7 +175,7 @@ struct Arena {
 /// run from a read-execute one (the same pages), so no page is ever writable and
 /// executable at once. (write, run) addresses; the code must not depend on where it
 /// is, which every stub and thunk here doesn't (absolute targets, `[rip+0]`).
-pub(crate) fn wx_block(size: usize) -> Option<(usize, usize)> {
+pub fn wx_block(size: usize) -> Option<(usize, usize)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_EXECUTE_READWRITE};
     unsafe {
@@ -484,7 +497,9 @@ unsafe extern "C" fn on_enter(
             return;
         }
         let text = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
-        crate::steam::note_call(&text);
+        if let Some(obs) = CALL_OBSERVER.get() {
+            (obs.on_call)(&text);
+        }
         #[cfg(test)]
         LAST_ARGS.set(args);
         let extra = if wants_detail(&text) {
@@ -501,40 +516,10 @@ unsafe extern "C" fn on_enter(
                 log!("call {text} n={n} {extra}");
             }
         });
-        if let Some(method) = bypassed(&text, a1) {
+        if let Some(method) = CALL_OBSERVER.get().and_then(|obs| (obs.check_bypass)(&text, a1)) {
             log::gap("steam", &format!("{method} ran on steam_api's own object, not PeerParty's stand-in: the game got that object some way PeerParty doesn't wrap, so this never reaches the LAN"));
         }
     }));
-}
-
-/// The Steam multiplayer methods whose flat function, called on an object that isn't
-/// one of PeerParty's stand-ins, means the game plays on steam_api's own objects:
-/// a lobby made or an invite sent that way never reaches PeerParty. A flat function
-/// that came to PeerParty through the by-name swap isn't traced, and one called on a
-/// stand-in goes on to PeerParty's method, so neither is counted.
-const MULTIPLAYER: &[&str] = &[
-    "SteamAPI_ISteamMatchmaking_CreateLobby",
-    "SteamAPI_ISteamMatchmaking_JoinLobby",
-    "SteamAPI_ISteamMatchmaking_RequestLobbyList",
-    "SteamAPI_ISteamMatchmaking_InviteUserToLobby",
-    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
-    "SteamAPI_ISteamNetworking_SendP2PPacket",
-    "SteamAPI_ISteamNetworkingSockets_ConnectP2P",
-    "SteamAPI_ISteamNetworkingMessages_SendMessageToUser",
-];
-
-/// `name`'s method ("ISteamMatchmaking CreateLobby") when it's one of `MULTIPLAYER` and
-/// `this` isn't a stand-in, while PeerParty's Steam layer is on and Steam isn't left on
-/// its official servers (there every such call is steam_api's own, as it should be).
-fn bypassed(name: &str, this: usize) -> Option<String> {
-    if !MULTIPLAYER.contains(&name) || this == 0 || !crate::net::enabled() || crate::net::skip("steam") || crate::config::modes::official_now("steam") {
-        return None;
-    }
-    if crate::steam::obj::is_stand_in(this) {
-        return None;
-    }
-    let (iface, method) = name.strip_prefix("SteamAPI_")?.split_once('_')?;
-    Some(format!("{iface} {method}"))
 }
 
 fn wants_detail(name: &str) -> bool {

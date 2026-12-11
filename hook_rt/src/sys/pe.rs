@@ -22,6 +22,9 @@ struct Section {
 }
 
 /// `base` is a loaded image (the `DllBase` the loader reported).
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
 pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
     unsafe {
         if base.is_null() || u16_at(base, 0)? != 0x5a4d {
@@ -139,6 +142,9 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
 
 /// The executable sections of a loaded image, as (start address, length), clipped to the
 /// image: where a function found by its bytes may be (sys/scan.rs).
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
 pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'static str> {
     unsafe {
         if base.is_null() || u16_at(base, 0)? != 0x5a4d {
@@ -176,6 +182,9 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
 
 /// A loaded image's file version (`VS_FIXEDFILEINFO`'s, as "a.b.c.d"), from its version
 /// resource: what the hooks file matches a module's build by (config/hooks.rs).
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
 pub unsafe fn file_version(base: *const u8) -> Option<String> {
     const RT_VERSION: u32 = 16;
     unsafe {
@@ -260,6 +269,9 @@ pub struct OrdinalImport {
 }
 
 /// Imports of `dll_name` (case-insensitive) from a loaded image, including ordinal imports.
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
 pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImport> {
     let mut out = Vec::new();
     if base.is_null() {
@@ -361,6 +373,9 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
 /// half laid out, and reading it faulted inside .NET's own exception handling (a .NET
 /// apphost program crashed at start under the swap). Every table read stays inside the
 /// image's SizeOfImage.
+///
+/// # Safety
+/// `base` must point to a mapped PE image in the current process for the duration of the call.
 pub unsafe fn imports(base: *const u8) -> Vec<Import> {
     let mut out = Vec::new();
     if base.is_null() {
@@ -466,6 +481,9 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
 }
 
 /// Overwrites one import slot, which normally sits in a read-only page.
+///
+/// # Safety
+/// `slot` must point to a valid, aligned IAT slot in the current process.
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
     unsafe {

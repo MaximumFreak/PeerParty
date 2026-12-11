@@ -11,6 +11,7 @@
 use std::sync::OnceLock;
 
 /// Defines a C++ virtual method for a stand-in vtable.
+#[macro_export]
 macro_rules! vmethod {
     // A `bool` return only defines al, in Rust as in MSVC, and the rest of eax/rax is
     // whatever the method left there. A game may still test the whole register (its
@@ -22,14 +23,14 @@ macro_rules! vmethod {
         unsafe extern "thiscall" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
+            $crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
         unsafe extern "C" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
+            $crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
         }
     };
     ($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
@@ -38,18 +39,18 @@ macro_rules! vmethod {
         unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            crate::sys::ffi::catch_ffi(crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
         unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            crate::sys::ffi::catch_ffi(crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
         }
     };
 }
-pub(crate) use vmethod;
+pub use crate::vmethod;
 
 /// A layout's method names in vtable order. The generated tables (steam/vt.rs,
 /// galaxy/vt.rs) keep each name once in a pool and a layout as indices into it: a table
@@ -67,6 +68,10 @@ impl Names {
 
     pub fn len(self) -> usize {
         self.ix.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.ix.is_empty()
     }
 
     pub fn get(self, i: usize) -> Option<&'static &'static str> {
@@ -162,7 +167,7 @@ fn stubs() -> Option<usize> {
 }
 
 /// The stub that forwards vtable slot `i` to the object at `this + pointer size`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn forward_stub(i: usize) -> Option<usize> {
     (i < MAX_SLOTS).then(|| stubs().map(|b| b + i * STUB)).flatten()
 }
