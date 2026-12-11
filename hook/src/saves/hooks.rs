@@ -903,9 +903,14 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     let raw = unsafe { std::slice::from_raw_parts(info.add(name_at), len) };
     let w: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let name = String::from_utf16_lossy(&w);
-    // `\??\C:\...` is the NT spelling of a full path.
-    let plain = name.strip_prefix(r"\??\").unwrap_or(&name).to_string();
-    let full = plain.get(1..3) == Some(":\\");
+    // `\??\C:\...` (NT) and `\\?\C:\...` (Win32 extended-length) both spell a full path.
+    let plain = name
+        .strip_prefix(r"\??\")
+        .or_else(|| name.strip_prefix(r"\\?\"))
+        .unwrap_or(&name)
+        .to_string();
+    let bytes = plain.as_bytes();
+    let full = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     full.then_some((name_at, len, plain))
 }
 
@@ -1128,5 +1133,40 @@ mod tests {
         assert_eq!(names, ["data_full_-99.data", "data_full_0.data"]);
         vfs::tests::uninstall();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rename_target_handles_extended_and_forward_slash_paths() {
+        fn build_info(root: usize, path: &str) -> Vec<u8> {
+            let ptr = std::mem::size_of::<usize>();
+            let root_at = ptr.max(4);
+            let len_at = root_at + ptr;
+            let name_at = len_at + 4;
+            let wide: Vec<u16> = path.encode_utf16().collect();
+            let mut buf = vec![0u8; name_at + wide.len() * 2 + 2];
+            buf[root_at..root_at + ptr].copy_from_slice(&root.to_ne_bytes());
+            buf[len_at..name_at].copy_from_slice(&((wide.len() * 2) as u32).to_le_bytes());
+            for (i, c) in wide.iter().enumerate() {
+                buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+            }
+            buf
+        }
+
+        for (raw, want) in [
+            (r"C:\Users\p\save.dat", r"C:\Users\p\save.dat"),
+            (r"\??\C:\Users\p\save.dat", r"C:\Users\p\save.dat"),
+            (r"\\?\C:\Users\p\save.dat", r"C:\Users\p\save.dat"),
+            ("C:/Users/p/save.dat", "C:/Users/p/save.dat"),
+        ] {
+            let buf = build_info(0, raw);
+            let (_, _, got) = rename_target(buf.as_ptr(), buf.len() as u32).unwrap_or_else(|| panic!("expected match for {raw}"));
+            assert_eq!(got, want);
+        }
+
+        // Relative paths and non-zero RootDirectory handles must not be rewritten.
+        let rel = build_info(0, "save.dat");
+        assert!(rename_target(rel.as_ptr(), rel.len() as u32).is_none());
+        let with_root = build_info(0x1234, r"C:\Users\p\save.dat");
+        assert!(rename_target(with_root.as_ptr(), with_root.len() as u32).is_none());
     }
 }
