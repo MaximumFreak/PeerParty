@@ -2355,8 +2355,27 @@ impl State {
         }
     }
 
+    /// Pending join requests to send to a newly connected `peer`: joins by id (whose
+    /// owner isn't known yet) go to anyone, while joins targeting a known owner only go
+    /// to that owner so lobby secrets aren't sent to unrelated peers.
+    fn pending_joins_for(&self, peer: PeerId) -> Vec<Msg> {
+        self.lobbies
+            .iter()
+            .filter(|(id, held)| {
+                held.role == Role::Joining
+                    && self.joins.contains_key(id.as_str())
+                    && (held.lobby.owner == PeerId::default() || held.lobby.owner == peer)
+            })
+            .map(|(id, _)| Msg::Join {
+                lobby: id.clone(),
+                secret: self.join_secrets.get(id).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
+
     /// What a newly connected peer needs to know about us straight away.
     fn greet(&mut self, conn: &Conn) {
+        let joins = self.pending_joins_for(conn.peer);
         let Some(p) = self.peers.get_mut(&conn.peer) else { return };
         if !self.my_presence.is_empty() {
             p.post(&Msg::Presence {
@@ -2366,11 +2385,8 @@ impl State {
         // Joins still waiting go to a peer met meanwhile: a copy that joins as it starts
         // can ask before it has met the lobby's owner. Others ignore it; the owner
         // answers a member twice alike.
-        for (id, held) in &self.lobbies {
-            if held.role == Role::Joining && self.joins.contains_key(id) {
-                let secret = self.join_secrets.get(id).cloned().unwrap_or_default();
-                p.post(&Msg::Join { lobby: id.clone(), secret });
-            }
+        for msg in joins {
+            p.post(&msg);
         }
         // And channels asked for while this peer wasn't there to hear it (a game goes
         // on sending through a second's break in the connection): asked for again, or

@@ -810,3 +810,57 @@ fn auth_ticket_proof_found_in_suffix_and_padded_buffers() {
     }
     assert_eq!(check_auth_ticket_bytes(&fake, me), None);
 }
+
+#[test]
+fn greet_joins_only_send_targeted_secrets_to_the_lobby_owner() {
+    let owner = PeerId([1; 16]);
+    let other = PeerId([2; 16]);
+    let mut s = State::default();
+    let deadline = Instant::now() + JOIN_TIMEOUT;
+
+    let mut targeted = Lobby::new("eos.lobby");
+    targeted.id = "private-lobby".into();
+    targeted.owner = owner;
+    s.lobbies.insert(targeted.id.clone(), Held::new(targeted, Role::Joining));
+    s.joins.insert("private-lobby".into(), deadline);
+    s.remember_secret("private-lobby", "top-secret");
+
+    let mut by_id = Lobby::new("eos.lobby");
+    by_id.id = "lookup-lobby".into();
+    s.lobbies.insert(by_id.id.clone(), Held::new(by_id, Role::Joining));
+    s.joins.insert("lookup-lobby".into(), deadline);
+    s.remember_secret("lookup-lobby", "id-secret");
+
+    let for_other = s.pending_joins_for(other);
+    assert_eq!(
+        for_other,
+        vec![Msg::Join { lobby: "lookup-lobby".into(), secret: "id-secret".into() }],
+        "targeted join secret must not be sent to unrelated peers"
+    );
+
+    let for_owner = s.pending_joins_for(owner);
+    assert_eq!(for_owner.len(), 2);
+    assert!(for_owner.contains(&Msg::Join { lobby: "private-lobby".into(), secret: "top-secret".into() }));
+    assert!(for_owner.contains(&Msg::Join { lobby: "lookup-lobby".into(), secret: "id-secret".into() }));
+}
+
+#[test]
+fn duplicate_stranger_join_cleans_up_waiting_secret() {
+    let me = PeerId([1; 16]);
+    let stranger = PeerId([2; 16]);
+    let mut s = State::default();
+    let mut lobby = Lobby::new("eos.lobby");
+    lobby.id = "priv".into();
+    lobby.owner = me;
+    lobby.permission = crate::lobby::Permission::InviteOnly;
+    s.lobbies.insert(lobby.id.clone(), Held::new(lobby, Role::Hosting));
+
+    s.handle(me, stranger, Msg::Join { lobby: "priv".into(), secret: "s1".into() }, true);
+    assert_eq!(s.waiting.len(), 1);
+    assert_eq!(s.waiting_secrets.get(&(stranger, "priv".into())).map(String::as_str), Some("s1"));
+
+    // Second join before JOIN_WAIT expires removes both the waiting entry and its secret.
+    s.handle(me, stranger, Msg::Join { lobby: "priv".into(), secret: "s2".into() }, true);
+    assert!(s.waiting.is_empty());
+    assert!(!s.waiting_secrets.contains_key(&(stranger, "priv".into())));
+}
