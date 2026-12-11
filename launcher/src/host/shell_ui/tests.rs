@@ -36,7 +36,7 @@
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
         assert!(shell.is_visible());
         assert_eq!(shell.stage_t, 1.0);
-        assert_eq!(shell.cursor, pos2(600.0, 400.0));
+        assert_eq!(shell.pointer.cursor, pos2(600.0, 400.0));
 
         let info = StudioInfo {
             screen: (1920, 1080),
@@ -254,7 +254,7 @@
         let perf = PerfSnapshot::default();
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         assert!(layer.is_some());
-        assert_eq!(shell.active_copy, 1, "active_copy should initialize to focus_copy on open");
+        assert_eq!(shell.players_tab.active_copy, 1, "active_copy should initialize to focus_copy on open");
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -336,7 +336,7 @@
         }
         // Returning focus re-syncs the software cursor to the real cursor position.
         shell.sync_cursor_rel((1920, 1080), Some((960, 540)));
-        assert_eq!(shell.cursor, pos2(960.0, 540.0));
+        assert_eq!(shell.pointer.cursor, pos2(960.0, 540.0));
     }
 
     #[test]
@@ -491,9 +491,9 @@
         assert!(acts.is_empty());
         assert!(layer.is_some());
         assert!(stage_px.is_some());
-        assert_eq!(shell.pane_rects.len(), 2, "both dimmed live panes should be registered");
-        assert!(shell.pane_rects[0].1.max.x <= shell.pane_rects[1].1.min.x + 1.0);
-        assert!(shell.inputs_any_active, "active keyboard should keep Touch-to-Identify pulse alive");
+        assert_eq!(shell.inputs_tab.pane_rects.len(), 2, "both dimmed live panes should be registered");
+        assert!(shell.inputs_tab.pane_rects[0].1.max.x <= shell.inputs_tab.pane_rects[1].1.min.x + 1.0);
+        assert!(shell.inputs_tab.any_active, "active keyboard should keep Touch-to-Identify pulse alive");
         assert!(shell.is_animating());
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -513,11 +513,11 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        let p2_center = shell.pane_rects[1].1.center();
+        let p2_center = shell.inputs_tab.pane_rects[1].1.center();
         let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
 
         // Simulate active sidebar drag released directly onto P2's dimmed live pane.
-        shell.input_drag = Some(InputDrag {
+        shell.inputs_tab.input_drag = Some(InputDrag {
             device: kb.clone(),
             from_pane: None,
             origin: pos2(1500.0, 300.0),
@@ -525,8 +525,8 @@
             ghost_pos: p2_center,
             phase: DragPhase::Active { picked_at: Instant::now() },
         });
-        shell.cursor = p2_center;
-        shell.pointer_down = false;
+        shell.pointer.cursor = p2_center;
+        shell.pointer.down = false;
         let mut actions = Vec::new();
         let stage_rect = compute_stage_rect(vec2(1920.0, 1080.0), ShellTab::Inputs, 1.0);
         shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, p2_center, false, false, true, false, &mut actions);
@@ -534,10 +534,10 @@
             actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
             "dropping onto P2 should emit AssignInputDevice"
         );
-        assert_eq!(shell.drop_ripples.len(), 1, "drop should spawn an expanding ripple");
+        assert_eq!(shell.inputs_tab.drop_ripples.len(), 1, "drop should spawn an expanding ripple");
 
         // Simulate active sidebar drag released outside all panes -> snap-back animation.
-        shell.input_drag = Some(InputDrag {
+        shell.inputs_tab.input_drag = Some(InputDrag {
             device: kb.clone(),
             from_pane: None,
             origin: pos2(1500.0, 300.0),
@@ -548,7 +548,7 @@
         actions.clear();
         shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, pos2(1600.0, 900.0), false, false, true, false, &mut actions);
         assert!(actions.is_empty(), "missing all panes from sidebar should not assign");
-        assert_eq!(shell.snap_backs.len(), 1, "miss should trigger smooth snap-back");
+        assert_eq!(shell.inputs_tab.snap_backs.len(), 1, "miss should trigger smooth snap-back");
     }
 
     #[test]
@@ -569,8 +569,8 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.selected_device.is_some(), "pressing A on device card should pick it up");
-        assert_eq!(shell.pad_target_pane, Some(0), "initial target should be unassigned P1");
+        assert!(shell.inputs_tab.selected_device.is_some(), "pressing A on device card should pick it up");
+        assert_eq!(shell.inputs_tab.pad_target_pane, Some(0), "initial target should be unassigned P1");
 
         // Release A, then press Right on D-pad -> target moves to P2 (1).
         let pad_idle = StudioPad { connected: true, ..StudioPad::default() };
@@ -583,7 +583,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert_eq!(shell.pad_target_pane, Some(1), "D-pad Right should move halo to P2");
+        assert_eq!(shell.inputs_tab.pad_target_pane, Some(1), "D-pad Right should move halo to P2");
 
         // Press B (East) -> cancels pane-targeting mode WITHOUT closing the shell!
         let pad_b = StudioPad { buttons: crate::host::pad::EAST, connected: true, ..StudioPad::default() };
@@ -593,13 +593,13 @@
         }
         assert!(acts.is_empty());
         assert!(shell.is_opening(), "B while targeting must cancel targeting, not close shell");
-        assert!(shell.pad_target_pane.is_none());
-        assert!(shell.selected_device.is_none());
+        assert!(shell.inputs_tab.pad_target_pane.is_none());
+        assert!(shell.inputs_tab.selected_device.is_none());
 
         // Pick again and press A -> assigns to P2!
         let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
-        shell.selected_device = Some(kb.clone());
-        shell.pad_target_pane = Some(1);
+        shell.inputs_tab.selected_device = Some(kb.clone());
+        shell.inputs_tab.pad_target_pane = Some(1);
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.5, pad_idle, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -612,8 +612,8 @@
             acts.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
             "pressing A in pane-targeting mode should assign device to targeted pane"
         );
-        assert!(shell.pad_target_pane.is_none());
-        assert!(shell.selected_device.is_none());
+        assert!(shell.inputs_tab.pad_target_pane.is_none());
+        assert!(shell.inputs_tab.selected_device.is_none());
     }
 
     #[test]
@@ -628,7 +628,7 @@
 
         // Render twice so egui ScrollArea / Area layout settles before reading P1 pill rect.
         for t in [1.0, 1.05] {
-            shell.dirty = true;
+            shell.cache.dirty = true;
             let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
             if let Some((_, mut td)) = layer {
                 td.clear();
@@ -694,7 +694,7 @@
         // Active drag: calling handle_esc_dismiss twice with the same `esc_handled` guard
         // (simulating both `esc_now` polling and `Input::Key { vk: 0x1B }` arriving on one tick)
         // must cancel only the drag and leave the shell open.
-        shell.input_drag = Some(InputDrag {
+        shell.inputs_tab.input_drag = Some(InputDrag {
             device: kb.clone(),
             from_pane: None,
             origin: pos2(1500.0, 300.0),
@@ -707,17 +707,17 @@
         let mut close_reason = None;
         shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
         shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
-        assert!(shell.input_drag.is_none(), "Esc should cancel active drag");
+        assert!(shell.inputs_tab.input_drag.is_none(), "Esc should cancel active drag");
         assert!(close_reason.is_none(), "single Esc press must not cascade into closing shell");
 
         // Selected device + pane targeting: same single-Esc guard cancels only targeting.
-        shell.selected_device = Some(kb);
-        shell.pad_target_pane = Some(0);
+        shell.inputs_tab.selected_device = Some(kb);
+        shell.inputs_tab.pad_target_pane = Some(0);
         esc_handled = false;
         shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
         shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
-        assert!(shell.selected_device.is_none());
-        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.inputs_tab.selected_device.is_none());
+        assert!(shell.inputs_tab.pad_target_pane.is_none());
         assert!(close_reason.is_none(), "single Esc press must not close shell while clearing selection");
     }
 
@@ -733,13 +733,13 @@
             td.clear();
         }
         let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
-        shell.selected_device = Some(kb.clone());
-        shell.pad_target_pane = Some(0);
+        shell.inputs_tab.selected_device = Some(kb.clone());
+        shell.inputs_tab.pad_target_pane = Some(0);
 
         let mut actions = Vec::new();
         // Right arrow (0x27) steps from P1 (0) to P2 (1).
         assert!(shell.handle_inputs_targeting_key(0x27, &view, &mut actions));
-        assert_eq!(shell.pad_target_pane, Some(1));
+        assert_eq!(shell.inputs_tab.pad_target_pane, Some(1));
         assert!(actions.is_empty());
 
         // Enter (0x0D) commits assignment to P2 (1) and clears targeting.
@@ -748,8 +748,8 @@
             actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
             "Enter in keyboard pane-targeting mode should assign device to targeted pane"
         );
-        assert!(shell.pad_target_pane.is_none());
-        assert!(shell.selected_device.is_none());
+        assert!(shell.inputs_tab.pad_target_pane.is_none());
+        assert!(shell.inputs_tab.selected_device.is_none());
     }
 
     #[test]
@@ -801,13 +801,13 @@
     fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
         let mut shell = ShellUi::new(true);
         assert!(!shell.current_modifiers().shift);
-        shell.shift_down = true;
+        shell.input.shift_down = true;
         assert!(shell.current_modifiers().shift, "tracked Shift state must be visible to Shift+Tab close even when OS key_down is false");
-        shell.ctrl_down = true;
+        shell.input.ctrl_down = true;
         assert!(shell.current_modifiers().ctrl);
-        shell.alt_down = true;
+        shell.input.alt_down = true;
         assert!(shell.current_modifiers().alt);
-        shell.shift_down = false;
+        shell.input.shift_down = false;
         assert!(!shell.current_modifiers().shift);
     }
 
@@ -829,7 +829,7 @@
         }
         let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
         let mouse = StageDevice::Mouse { key: 0x2222, label: "Optical Mouse".into() };
-        assert_eq!(shell.focused_device, Some(kb), "initial panel-first focus should land on first device card");
+        assert_eq!(shell.inputs_tab.focused_device, Some(kb), "initial panel-first focus should land on first device card");
 
         // Press D-pad Down once: must step straight to the second device card, never onto P1/P2 pills.
         let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
@@ -843,7 +843,7 @@
             td.clear();
         }
         assert_eq!(
-            shell.focused_device,
+            shell.inputs_tab.focused_device,
             Some(mouse),
             "D-pad Down should skip mouse-only P1..PN pills and move directly to the next device card"
         );
@@ -887,8 +887,8 @@
         assert_eq!((built.width, built.height), (2, 2));
         assert_eq!(&built.rgba[0..4], &[0x11, 0x22, 0x33, 0xFF]);
 
-        shell.overlay_rgba = Some(built);
-        shell.overlay_dirty = true;
+        shell.cache.overlay_rgba = Some(built);
+        shell.cache.overlay_dirty = true;
         assert!(shell.take_overlay_pixels().is_some(), "first take yields updated overlay");
         assert!(shell.take_overlay_pixels().is_none(), "idle second take avoids redundant upload");
 
@@ -1006,8 +1006,8 @@
         let mut shell = ShellUi::new(false);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open(ShellTab::Layout, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
-        assert!(!shell.shift_down && !shell.ctrl_down && !shell.alt_down);
-        assert!(shell.tab_armed, "Monitor 0 Tab must not disarm Monitor 1 ShellUi");
+        assert!(!shell.input.shift_down && !shell.input.ctrl_down && !shell.input.alt_down);
+        assert!(shell.input.tab_armed, "Monitor 0 Tab must not disarm Monitor 1 ShellUi");
         let mods = shell.current_modifiers();
         assert!(!mods.shift && !mods.ctrl && !mods.alt, "Monitor 0 modifiers must not leak into current_modifiers()");
 
@@ -1031,7 +1031,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(!shell.alt_down, "Monitor 0 Alt must not flip ShellUi alt_down during tick");
+        assert!(!shell.input.alt_down, "Monitor 0 Alt must not flip ShellUi alt_down during tick");
 
         // Monitor 1 pressing Alt still toggles ShellUi alt_down cleanly.
         assert!(input::push_key_on(1, 0xA4, true));
@@ -1039,7 +1039,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.alt_down, "Monitor 1 Alt must toggle ShellUi alt_down");
+        assert!(shell.input.alt_down, "Monitor 1 Alt must toggle ShellUi alt_down");
         assert!(shell.current_modifiers().alt);
     }
 
@@ -1049,7 +1049,7 @@
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
-        shell.perf_selected_pane = Some(0);
+        shell.perf_tab.selected_pane = Some(0);
         let info = StudioInfo {
             screen: (1920, 1080),
             monitor_count: 1,
@@ -1128,7 +1128,7 @@
             }],
         };
         for frametime_graph in [false, true] {
-            shell.perf_graph_frametime = frametime_graph;
+            shell.perf_tab.graph_frametime = frametime_graph;
             shell.mark_dirty();
             let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 2.0 + f64::from(u8::from(frametime_graph)), StudioPad::default(), &info, &view, &perf, true, 0, true);
             assert!(layer.is_some(), "Performance tab should emit a GPU layer");
@@ -1139,19 +1139,19 @@
         }
 
         // Expanding notices pins them and controller B collapses the drawer without closing the shell.
-        shell.perf_notices = Some(PerfNoticesDrawer { pinned: perf.issues.clone(), applied: Vec::new() });
+        shell.perf_tab.notices = Some(PerfNoticesDrawer { pinned: perf.issues.clone(), applied: Vec::new() });
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.perf_notices.is_some());
+        assert!(shell.perf_tab.notices.is_some());
         let pad_b = StudioPad { connected: true, buttons: crate::host::pad::EAST, ..Default::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.1, pad_b, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.perf_notices.is_none(), "B should collapse the notices drawer first");
+        assert!(shell.perf_tab.notices.is_none(), "B should collapse the notices drawer first");
         assert!(shell.is_opening(), "B collapsing notices must not close the shell");
     }
 
@@ -1226,7 +1226,7 @@
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.5, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
-        assert!(shell.perf_notices.is_none(), "notices must not auto-expand");
+        assert!(shell.perf_tab.notices.is_none(), "notices must not auto-expand");
         assert_eq!(shell.ctx.memory(|m| m.focused()), focused_before, "new notices must not shift or steal D-pad focus");
     }
 
@@ -1254,25 +1254,25 @@
         let perf = PerfSnapshot::default();
         shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0, true);
         // Simulate Shift held when Shift+Tab opened the shell, whose OS release was missed.
-        shell.shift_down = true;
-        shell.shift_from_os = true;
+        shell.input.shift_down = true;
+        shell.input.shift_from_os = true;
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
         if input::allow_global_key_poll() && !crate::host::desktop::key_down(0x10) {
-            assert!(!shell.shift_down && !shell.shift_from_os, "OS-seeded shift_down must self-heal once OS Shift is up");
+            assert!(!shell.input.shift_down && !shell.input.shift_from_os, "OS-seeded shift_down must self-heal once OS Shift is up");
         }
         // Shift pressed via hook while ShellUi is open (`shift_from_os == false`) must persist.
-        shell.shift_down = true;
-        shell.shift_from_os = false;
+        shell.input.shift_down = true;
+        shell.input.shift_from_os = false;
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.shift_down, "hook-tracked shift_down must persist for Shift+Tab close");
+        assert!(shell.input.shift_down, "hook-tracked shift_down must persist for Shift+Tab close");
     }
 
     #[test]
@@ -1317,8 +1317,8 @@
         }
         shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0, true);
         // Even with Shift held (e.g. immediately after Shift+Tab), wheel must scroll vertically.
-        shell.shift_down = true;
-        shell.shift_from_os = false;
+        shell.input.shift_down = true;
+        shell.input.shift_from_os = false;
         #[cfg(windows)]
         input::push_local(input::Input::Wheel(-1.0));
         #[cfg(unix)]
@@ -1341,7 +1341,7 @@
             Some((egui::MouseWheelUnit::Point, vec2(0.0, -120.0), egui::Modifiers::NONE)),
             "vertical wheel after reopen must emit 120pt Point delta with no Shift modifier"
         );
-        shell.egui_fast_anim = true;
+        shell.cache.egui_fast_anim = true;
         assert!(shell.is_fast_animating(), "active egui smooth-scroll/tween must arm fast 8ms tick pacing");
     }
 
@@ -1378,8 +1378,8 @@
         let perf = PerfSnapshot::default();
         // Even with show_pointer=true (e.g. SteamOS Desktop Mode), on_steamos starts in pad mode.
         shell.open(ShellTab::Layout, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, true);
-        assert!(shell.last_nav_was_pad, "SteamOS should start ShellUi in controller hint mode");
-        assert!(!shell.pointer_visible, "SteamOS should hide software pointer until deliberate mouse move");
+        assert!(shell.input.last_nav_was_pad, "SteamOS should start ShellUi in controller hint mode");
+        assert!(!shell.pointer.visible, "SteamOS should hide software pointer until deliberate mouse move");
 
         // Initial synthetic Input::Pos establishes baseline without clearing pad mode.
         #[cfg(windows)]
@@ -1393,7 +1393,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.last_nav_was_pad, "initial Input::Pos must not exit pad mode");
+        assert!(shell.input.last_nav_was_pad, "initial Input::Pos must not exit pad mode");
 
         // Sub-threshold Input::Move jitter stays in pad mode.
         #[cfg(windows)]
@@ -1404,7 +1404,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.last_nav_was_pad, "sub-threshold pointer jitter must not exit pad mode");
+        assert!(shell.input.last_nav_was_pad, "sub-threshold pointer jitter must not exit pad mode");
 
         // Deliberate pointer travel exits pad mode and reveals the pointer.
         #[cfg(windows)]
@@ -1415,8 +1415,8 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(!shell.last_nav_was_pad, "deliberate pointer move must exit pad mode");
-        assert!(shell.pointer_visible, "deliberate pointer move must reveal pointer");
+        assert!(!shell.input.last_nav_was_pad, "deliberate pointer move must exit pad mode");
+        assert!(shell.pointer.visible, "deliberate pointer move must reveal pointer");
     }
 
     #[test]

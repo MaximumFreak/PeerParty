@@ -34,8 +34,8 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
     ) {
         let now = Instant::now();
-        let dt_s = now.saturating_duration_since(self.inputs_last_tick).as_secs_f32().clamp(0.001, 0.05);
-        self.inputs_last_tick = now;
+        let dt_s = now.saturating_duration_since(self.inputs_tab.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.inputs_tab.last_tick = now;
 
         let count = view.total_players.max(view.player_count).max(self.studio.slots.len()).max(1);
         let profiles = effective_profiles(view, count);
@@ -43,7 +43,7 @@ impl ShellUi {
         // 1. Collect active-monitor pane rects.
         let mon_count = view.monitor_count.max(1);
         let active_mon = self.studio.active_monitor.min(mon_count - 1);
-        self.pane_rects.clear();
+        self.inputs_tab.pane_rects.clear();
         for (i, slot) in self.studio.slots.iter().enumerate() {
             if i >= count {
                 break;
@@ -56,18 +56,18 @@ impl ShellUi {
             }
             let mapped = if studio_info.zoomed == Some(i) { stage_rect } else { map_slot_to_stage(slot, stage_rect) };
             if mapped.width() >= 28.0 && mapped.height() >= 20.0 {
-                self.pane_rects.push((i, mapped));
+                self.inputs_tab.pane_rects.push((i, mapped));
             }
         }
 
         // 2. Step active drag-and-drop state machine (pickup threshold, spring-lerp, release).
-        if let Some(drag) = self.input_drag.as_mut() {
+        if let Some(drag) = self.inputs_tab.input_drag.as_mut() {
             if pointer_down {
                 if !drag.is_active() && cursor.distance(drag.start_pos) > INPUT_DRAG_THRESHOLD {
                     drag.phase = DragPhase::Active { picked_at: now };
                     drag.ghost_pos = drag.origin;
-                    self.selected_device = None;
-                    self.pad_target_pane = None;
+                    self.inputs_tab.selected_device = None;
+                    self.inputs_tab.pad_target_pane = None;
                 }
                 if drag.is_active() {
                     if self.animations {
@@ -80,13 +80,13 @@ impl ShellUi {
                         drag.ghost_pos = cursor;
                     }
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    self.dirty = true;
+                    self.cache.dirty = true;
                 }
             }
             if released_now || !pointer_down {
-                let finished = self.input_drag.take().expect("drag present");
+                let finished = self.inputs_tab.input_drag.take().expect("drag present");
                 if finished.is_active() {
-                    let hit = self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).copied();
+                    let hit = self.inputs_tab.pane_rects.iter().find(|(_, r)| r.contains(cursor)).copied();
                     let (_, label) = finished.device.name_entry();
                     if let Some((target, rect)) = hit {
                         if finished.from_pane != Some(target) {
@@ -108,38 +108,39 @@ impl ShellUi {
                         self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = src + 1), ACCENT_HI);
                     } else if self.animations {
                         // Sidebar drag missed all panes -> smooth snap-back to origin.
-                        self.snap_backs.push(SnapBack {
+                        self.inputs_tab.snap_backs.push(SnapBack {
                             device: finished.device,
                             from: finished.ghost_pos,
                             to: finished.origin,
                             started_at: now,
                         });
                     }
-                    self.dirty = true;
+                    self.cache.dirty = true;
                 }
             }
         }
 
         // Prune expired ripples and snap-backs.
-        self.drop_ripples.retain(|r| r.started_at.elapsed().as_secs_f32() < INPUT_DROP_RIPPLE_SECS);
-        self.snap_backs.retain(|s| s.started_at.elapsed().as_secs_f32() < INPUT_SNAP_BACK_SECS);
+        self.inputs_tab.drop_ripples.retain(|r| r.started_at.elapsed().as_secs_f32() < INPUT_DROP_RIPPLE_SECS);
+        self.inputs_tab.snap_backs.retain(|s| s.started_at.elapsed().as_secs_f32() < INPUT_SNAP_BACK_SECS);
 
-        let has_active_drag = self.input_drag.as_ref().is_some_and(InputDrag::is_active);
+        let has_active_drag = self.inputs_tab.input_drag.as_ref().is_some_and(InputDrag::is_active);
         let drag_dev_clone: Option<StageDevice> = self
+            .inputs_tab
             .input_drag
             .as_ref()
             .filter(|d| d.is_active())
             .map(|d| d.device.clone())
-            .or_else(|| self.selected_device.clone());
-        let is_targeting = has_active_drag || self.pad_target_pane.is_some() || self.selected_device.is_some();
-        let pointer_free = self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
+            .or_else(|| self.inputs_tab.selected_device.clone());
+        let is_targeting = has_active_drag || self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some();
+        let pointer_free = self.pointer.visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
         let hovered_drag_pane = if has_active_drag {
-            self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
+            self.inputs_tab.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
         } else {
             None
         };
-        let hovered_select_pane = if !has_active_drag && self.selected_device.is_some() && pointer_free {
-            self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
+        let hovered_select_pane = if !has_active_drag && self.inputs_tab.selected_device.is_some() && pointer_free {
+            self.inputs_tab.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
         } else {
             None
         };
@@ -147,7 +148,7 @@ impl ShellUi {
         let pane_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("shell-inputs-stage"));
         let p = ctx.layer_painter(pane_layer);
         let pulse_wave = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
-        let panes_snapshot = self.pane_rects.clone();
+        let panes_snapshot = self.inputs_tab.pane_rects.clone();
 
         // 3. Draw each dimmed live view pane as an interactive drop target & device overlay.
         for (i, mapped) in panes_snapshot {
@@ -159,9 +160,10 @@ impl ShellUi {
             let prof = profiles.get(i).cloned().unwrap_or_else(InstanceInputs::auto);
             let pname = view.players.get(i).map_or_else(|| t!("game.input_player", n = i + 1), |pl| pl.name.clone());
             let is_target_pane = hovered_drag_pane == Some(i)
-                || self.pad_target_pane == Some(i)
+                || self.inputs_tab.pad_target_pane == Some(i)
                 || hovered_select_pane == Some(i);
             let ripple_boost = self
+                .inputs_tab
                 .drop_ripples
                 .iter()
                 .filter(|r| r.pane == i)
@@ -514,10 +516,10 @@ impl ShellUi {
                                 }
                             }
                         }
-                        if pressed_now && chip_hov && self.input_drag.is_none() {
+                        if pressed_now && chip_hov && self.inputs_tab.input_drag.is_none() {
                             interactive_hit = true;
                             if let Some(ref pdev) = chip.pinned_dev {
-                                self.input_drag = Some(InputDrag {
+                                self.inputs_tab.input_drag = Some(InputDrag {
                                     device: pdev.clone(),
                                     from_pane: Some(i),
                                     origin: cr.center(),
@@ -525,7 +527,7 @@ impl ShellUi {
                                     ghost_pos: cr.center(),
                                     phase: DragPhase::Pending,
                                 });
-                                self.dirty = true;
+                                self.cache.dirty = true;
                             }
                         }
 
@@ -557,7 +559,7 @@ impl ShellUi {
 
             // Click-to-assign on pane body when a device is selected.
             if pressed_now && !interactive_hit && !has_active_drag && card.contains(cursor) && pointer_free {
-                if let Some(dev) = self.selected_device.take() {
+                if let Some(dev) = self.inputs_tab.selected_device.take() {
                     let (_, label) = dev.name_entry();
                     let moved = owner_of_device(&profiles, &dev).is_some_and(|(o, _)| o != i);
                     actions.push(ShellAction::AssignInputDevice { target: i, device: dev });
@@ -568,8 +570,8 @@ impl ShellUi {
                         t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
                     };
                     self.show_toast(msg, col);
-                    self.pad_target_pane = None;
-                    self.dirty = true;
+                    self.inputs_tab.pad_target_pane = None;
+                    self.cache.dirty = true;
                 }
             }
         }
@@ -578,7 +580,7 @@ impl ShellUi {
         let fx_layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-inputs-fx"));
         let fx_p = ctx.layer_painter(fx_layer);
 
-        for rip in &self.drop_ripples {
+        for rip in &self.inputs_tab.drop_ripples {
             let t = (rip.started_at.elapsed().as_secs_f32() / INPUT_DROP_RIPPLE_SECS).clamp(0.0, 1.0);
             let rease = 1.0 - (1.0 - t).powi(3);
             let radius = 14.0 + 72.0 * rease;
@@ -587,7 +589,7 @@ impl ShellUi {
             fx_p.circle_filled(rip.center, radius * 0.45, rip.color.gamma_multiply(0.16 * alpha));
         }
 
-        for sb in &self.snap_backs {
+        for sb in &self.inputs_tab.snap_backs {
             let t = (sb.started_at.elapsed().as_secs_f32() / INPUT_SNAP_BACK_SECS).clamp(0.0, 1.0);
             let sease = 1.0 - (1.0 - t).powi(3);
             let pos = pos2(sb.from.x + (sb.to.x - sb.from.x) * sease, sb.from.y + (sb.to.y - sb.from.y) * sease);
@@ -595,7 +597,7 @@ impl ShellUi {
             draw_drag_ghost_card(&fx_p, pos, &sb.device, None, false, 1.0 - 0.08 * t, fade);
         }
 
-        if let Some(drag) = self.input_drag.as_ref().filter(|d| d.is_active()) {
+        if let Some(drag) = self.inputs_tab.input_drag.as_ref().filter(|d| d.is_active()) {
             let pick_t = if self.animations {
                 drag.picked_at().map_or(1.0, |at| (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0))
             } else {

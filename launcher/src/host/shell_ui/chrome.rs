@@ -36,13 +36,99 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
-        self.sparkline_focused = false;
+        self.perf_tab.sparkline_focused = false;
         let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
         let bg_a = if self.stage_t >= 0.99 { 255 } else { (255.0 * ease).round() as u8 };
         let backdrop = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), bg_a);
 
         // 1. Paint 4 ambient backdrop quads AROUND `stage_rect` so Layer 1 live game panes
         // inside `stage_rect` remain 100% crisp, un-dimmed, and native HDR/SDR.
+        let clicked_mon_pill = self.draw_stage_backdrop(
+            ui,
+            screen,
+            stage_rect,
+            ease,
+            backdrop,
+            studio_info,
+            view,
+            perf,
+            cursor,
+            pressed_now,
+            released_now,
+            ask_close_shell,
+        );
+
+        // Wait until the zoom has progressed slightly before popping full chrome panels in.
+        if ease < 0.25 {
+            return;
+        }
+
+        // 2. Unified 52px Top Tab Bar (shared visual language with out-of-game via `shell_chrome`).
+        let avg_fps = average_live_fps(perf);
+        self.draw_top_bar(ui, screen, ease, view, perf, avg_fps, pad_style, pad_connected, ask_close_shell);
+
+        // 3. Tab body content with subtle 130ms tab-switch cross-fade & directional micro-slide.
+        self.draw_tab_body(
+            ui,
+            screen,
+            stage_rect,
+            ease,
+            studio_info,
+            view,
+            perf,
+            avg_fps,
+            pad_style,
+            cursor,
+            pointer_down,
+            pressed_now,
+            released_now,
+            alt_down,
+            studio_actions,
+            actions,
+            ask_close_shell,
+        );
+
+        // 3b. Dimmed Live View Panes & Fluid Drag-and-Drop Overlay for `ShellTab::Inputs`.
+        if self.tab == ShellTab::Inputs && !view.closing && ease > 0.05 && stage_rect.width() > 60.0 && stage_rect.height() > 40.0 {
+            self.draw_inputs_stage_overlay(
+                ui.ctx(),
+                stage_rect,
+                ease,
+                studio_info,
+                view,
+                cursor,
+                pointer_down,
+                pressed_now,
+                released_now,
+                clicked_mon_pill,
+                actions,
+            );
+        }
+
+        // 4. Unified 34px Contextual Bottom Hint Bar.
+        self.draw_bottom_hint_bar(ui, screen, ease, view, pad_style, pad_connected);
+
+        // 5. Finalize spatial focus tracking (nearest-survivor recovery) & transient toast.
+        crate::ui::nav::end_frame(ui.ctx());
+        self.draw_toast(ui.ctx(), screen, ease);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stage_backdrop(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        stage_rect: Rect,
+        ease: f32,
+        backdrop: Color32,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        cursor: Pos2,
+        pressed_now: bool,
+        released_now: bool,
+        ask_close_shell: &mut bool,
+    ) -> bool {
         let mut clicked_mon_pill = false;
         let bg_painter = ui.ctx().layer_painter(egui::LayerId::background());
         if self.tab == ShellTab::Library {
@@ -166,7 +252,7 @@ impl ShellUi {
                             let lbl = format!("M{}", m + 1);
                             let gal = mon_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
-                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx()) && pointer_free;
+                            let hov_m = mr.contains(cursor) && self.pointer.visible && !egui::Popup::is_any_open(ui.ctx()) && pointer_free;
                             if hov_m {
                                 hovered_mon_pill = true;
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -213,7 +299,7 @@ impl ShellUi {
                     let hovered_stage = self.tab != ShellTab::Inputs
                         && !hovered_perf_osd
                         && sr.contains(cursor)
-                        && self.pointer_visible
+                        && self.pointer.visible
                         && !hovered_mon_pill
                         && !clicked_mon_pill
                         && !egui::Popup::is_any_open(ui.ctx())
@@ -300,16 +386,24 @@ impl ShellUi {
                 }
             }
         }
+        clicked_mon_pill
+    }
 
-        // Wait until the zoom has progressed slightly before popping full chrome panels in.
-        if ease < 0.25 {
-            return;
-        }
-
-        let avg_fps = average_live_fps(perf);
+    #[allow(clippy::too_many_arguments)]
+    fn draw_top_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        ease: f32,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        avg_fps: f32,
+        pad_style: Style,
+        pad_connected: bool,
+        ask_close_shell: &mut bool,
+    ) {
         let lib_count = self.app.as_ref().map_or(0, |a| a.library_count());
 
-        // 2. Unified 52px Top Tab Bar (shared visual language with out-of-game via `shell_chrome`).
         let top_y = (ease - 1.0) * TOP_BAR_H;
         egui::Area::new(egui::Id::unique("shell-top-bar"))
             .order(egui::Order::Foreground)
@@ -330,7 +424,7 @@ impl ShellUi {
                         shell_chrome::brand_header(ui, "PeerParty", true);
                         ui.add_space(10.0);
 
-                        let show_tab_bumpers = self.last_nav_was_pad
+                        let show_tab_bumpers = self.input.last_nav_was_pad
                             && (pad_connected || self.on_steamos)
                             && !(self.tab == ShellTab::Layout && self.studio.is_pad_adjusting());
                         if show_tab_bumpers {
@@ -398,8 +492,29 @@ impl ShellUi {
                     });
                 });
             });
+    }
 
-        // 3. Tab body content with subtle 130ms tab-switch cross-fade & directional micro-slide.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tab_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        stage_rect: Rect,
+        ease: f32,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        avg_fps: f32,
+        pad_style: Style,
+        cursor: Pos2,
+        pointer_down: bool,
+        pressed_now: bool,
+        released_now: bool,
+        alt_down: bool,
+        studio_actions: &mut Vec<StudioAction>,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
         let tab_t = if self.animations {
             self.tab_anim_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0))
         } else {
@@ -501,8 +616,8 @@ impl ShellUi {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                                 crate::ui::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                                    if self.pad_scroll_y.abs() > 1.0 {
-                                        let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                                    if self.input.pad_scroll_y.abs() > 1.0 {
+                                        let dy = self.input.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                                     }
                                     updated_prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
@@ -556,7 +671,7 @@ impl ShellUi {
                     self.animations = after.effects;
                     let enabled_haptics = !self.haptics && after.haptics;
                     self.haptics = after.haptics;
-                    if enabled_haptics && self.last_nav_was_pad {
+                    if enabled_haptics && self.input.last_nav_was_pad {
                         actions.push(ShellAction::Haptic(crate::host::pad::Haptic::Tick));
                     }
                     actions.push(ShellAction::SyncPrefs(before, after));
@@ -599,8 +714,8 @@ impl ShellUi {
                                     });
                                 }
                                 scroll.show(ui, |ui| {
-                                    if self.pad_scroll_y.abs() > 1.0 {
-                                        let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                                    if self.input.pad_scroll_y.abs() > 1.0 {
+                                        let dy = self.input.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                                     }
                                     crate::ui::nav::scope_trapped(ui, ("shell-panel", self.tab as u8), |ui| {
@@ -616,29 +731,21 @@ impl ShellUi {
                 crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", self.tab as u8));
             }
         }
+    }
 
-        // 3b. Dimmed Live View Panes & Fluid Drag-and-Drop Overlay for `ShellTab::Inputs`.
-        if self.tab == ShellTab::Inputs && !view.closing && ease > 0.05 && stage_rect.width() > 60.0 && stage_rect.height() > 40.0 {
-            self.draw_inputs_stage_overlay(
-                ui.ctx(),
-                stage_rect,
-                ease,
-                studio_info,
-                view,
-                cursor,
-                pointer_down,
-                pressed_now,
-                released_now,
-                clicked_mon_pill,
-                actions,
-            );
-        }
-
-        // 4. Unified 34px Contextual Bottom Hint Bar.
+    fn draw_bottom_hint_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        ease: f32,
+        view: &ShellSessionView,
+        pad_style: Style,
+        pad_connected: bool,
+    ) {
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
         let nav_active = widgets::nav_mode();
-        let pad_hints = self.last_nav_was_pad && (pad_connected || self.on_steamos);
-        let spark_focused = self.sparkline_focused;
+        let pad_hints = self.input.last_nav_was_pad && (pad_connected || self.on_steamos);
+        let spark_focused = self.perf_tab.sparkline_focused;
         let on_close_confirm = self.tab == ShellTab::Players
             && self.confirm_close
                 .as_ref()
@@ -691,7 +798,7 @@ impl ShellUi {
                             (Some(Glyph::Back), "", t!("shell.hint_search")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Performance if self.perf_notices.is_some() => vec![
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::East), "", t!("perf.tune_hide")),
@@ -704,7 +811,7 @@ impl ShellUi {
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Inputs if self.pad_target_pane.is_some() => vec![
+                        ShellTab::Inputs if self.inputs_tab.pad_target_pane.is_some() => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_choose_screen")),
                             (Some(Glyph::South), "", t!("shell.hint_assign")),
                             (Some(Glyph::East), "", t!("common.cancel")),
@@ -745,7 +852,7 @@ impl ShellUi {
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_return")),
                         ],
-                        ShellTab::Performance if self.perf_notices.is_some() => vec![
+                        ShellTab::Performance if self.perf_tab.notices.is_some() => vec![
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
@@ -756,7 +863,7 @@ impl ShellUi {
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
-                        ShellTab::Inputs if self.selected_device.is_some() => vec![
+                        ShellTab::Inputs if self.inputs_tab.selected_device.is_some() => vec![
                             (None, "←→", t!("shell.hint_choose_screen")),
                             (None, "Enter", t!("shell.hint_assign")),
                             (None, "Esc", t!("common.cancel")),
@@ -803,10 +910,6 @@ impl ShellUi {
                 let right = format!("PeerParty {}", crate::update::current_version_tag());
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
-
-        // 5. Finalize spatial focus tracking (nearest-survivor recovery) & transient toast.
-        crate::ui::nav::end_frame(ui.ctx());
-        self.draw_toast(ui.ctx(), screen, ease);
     }
 
     pub(super) fn draw_toast(&mut self, ctx: &egui::Context, screen: Vec2, shell_ease: f32) {

@@ -27,10 +27,10 @@ impl ShellUi {
         let kbs: Vec<&KbmDeviceInfo> = view.kbm_devices.iter().filter(|d| d.kind == KbmKind::Keyboard).collect();
         let mice: Vec<&KbmDeviceInfo> = view.kbm_devices.iter().filter(|d| d.kind == KbmKind::Mouse).collect();
         let has_any_device = !kbs.is_empty() || !mice.is_empty() || !view.pad_devices.is_empty();
-        self.inputs_any_active = view.kbm_devices.iter().any(|d| d.active)
+        self.inputs_tab.any_active = view.kbm_devices.iter().any(|d| d.active)
             || view.pad_devices.iter().any(|d| d.active)
             || view.players.iter().any(|p| p.pad_pressed);
-        self.focused_device = None;
+        self.inputs_tab.focused_device = None;
 
         ui.label(RichText::new(t!("shell.inputs_title")).font(theme::strong(16.0)).color(TEXT));
         ui.add(egui::Label::new(RichText::new(t!("shell.inputs_sub")).font(theme::font(11.5)).color(TEXT3)).wrap());
@@ -68,10 +68,10 @@ impl ShellUi {
 
         // Selected / controller-picked device banner (unconditional push_id so parent auto-IDs stay stable).
         ui.push_id("inputs-selected-banner", |ui| {
-        if let Some(sel) = self.selected_device.clone() {
+        if let Some(sel) = self.inputs_tab.selected_device.clone() {
             ui.add_space(8.0);
             let (_, dev_lbl) = sel.name_entry();
-            let banner_txt = if self.pad_target_pane.is_some() {
+            let banner_txt = if self.inputs_tab.pad_target_pane.is_some() {
                 t!("shell.inputs_pad_banner", dev = dev_lbl)
             } else {
                 t!("shell.inputs_select_banner", dev = dev_lbl)
@@ -96,9 +96,9 @@ impl ShellUi {
                     );
                 });
             if cancel {
-                self.selected_device = None;
-                self.pad_target_pane = None;
-                self.dirty = true;
+                self.inputs_tab.selected_device = None;
+                self.inputs_tab.pad_target_pane = None;
+                self.cache.dirty = true;
             }
         }
         });
@@ -205,7 +205,7 @@ impl ShellUi {
             for i in (row_start..row_end).rev() {
                 px -= pill_w;
                 let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
-                if self.pointer_visible
+                if self.pointer.visible
                     && !egui::Popup::is_any_open(ui.ctx())
                     && ui.clip_rect().intersect(pr).contains(cursor)
                 {
@@ -222,10 +222,10 @@ impl ShellUi {
         let resp = if pointer_over_pill { resp } else { resp.on_hover_cursor(egui::CursorIcon::Grab) };
         let focused = widgets::is_focused(&resp);
         if focused {
-            self.focused_device = Some(dev.clone());
+            self.inputs_tab.focused_device = Some(dev.clone());
         }
-        let selected = self.selected_device.as_ref() == Some(dev);
-        let dragging_this = self.input_drag.as_ref().is_some_and(|d| d.is_active() && d.device == *dev);
+        let selected = self.inputs_tab.selected_device.as_ref() == Some(dev);
+        let dragging_this = self.inputs_tab.input_drag.as_ref().is_some_and(|d| d.is_active() && d.device == *dev);
         let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || focused || selected);
 
         let p = ui.painter();
@@ -313,7 +313,7 @@ impl ShellUi {
         // P1..PN mini-buttons are strictly mouse-only (`Sense::hover()`, never focusable)
         // so D-pad / Left Stick / keyboard navigation steps cleanly from device card to device card.
         let mut pill_hit = false;
-        let pointer_free = self.pointer_visible && !egui::Popup::is_any_open(ui.ctx());
+        let pointer_free = self.pointer.visible && !egui::Popup::is_any_open(ui.ctx());
         for (i, pr) in pill_rects {
             #[cfg(test)]
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("shell-inputs-pill", &tok, i)), pr));
@@ -340,9 +340,9 @@ impl ShellUi {
             );
             if pressed_now && phov {
                 pill_hit = true;
-                self.selected_device = None;
-                self.pad_target_pane = None;
-                self.dirty = true;
+                self.inputs_tab.selected_device = None;
+                self.inputs_tab.pad_target_pane = None;
+                self.cache.dirty = true;
                 if is_owner {
                     actions.push(ShellAction::UnassignInputDevice { target: i, device: dev.clone() });
                     self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = i + 1), ACCENT_HI);
@@ -363,13 +363,13 @@ impl ShellUi {
 
         // Arm smooth drag-and-drop when pressing on the visible card body (outside P1..PN pills).
         if pressed_now
-            && self.pointer_visible
+            && self.pointer.visible
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.clip_rect().intersect(rect).contains(cursor)
             && !pointer_over_pill
-            && self.input_drag.is_none()
+            && self.inputs_tab.input_drag.is_none()
         {
-            self.input_drag = Some(InputDrag {
+            self.inputs_tab.input_drag = Some(InputDrag {
                 device: dev.clone(),
                 from_pane: None,
                 origin: rect.center(),
@@ -377,25 +377,25 @@ impl ShellUi {
                 ghost_pos: rect.center(),
                 phase: DragPhase::Pending,
             });
-            self.dirty = true;
+            self.cache.dirty = true;
         }
 
         // Card body click / controller A: pick up device.
         if !pill_hit && resp.clicked() && !dragging_this {
-            if self.last_nav_was_pad || widgets::nav_mode() {
-                let target = next_unassigned_pane(profiles, dev, player_count, &self.pane_rects);
-                self.selected_device = Some(dev.clone());
-                self.pad_target_pane = Some(target);
+            if self.input.last_nav_was_pad || widgets::nav_mode() {
+                let target = next_unassigned_pane(profiles, dev, player_count, &self.inputs_tab.pane_rects);
+                self.inputs_tab.selected_device = Some(dev.clone());
+                self.inputs_tab.pad_target_pane = Some(target);
                 ui.ctx().memory_mut(|m| {
                     if let Some(fid) = m.focused() {
                         m.surrender_focus(fid);
                     }
                 });
             } else {
-                self.pad_target_pane = None;
-                self.selected_device = if selected { None } else { Some(dev.clone()) };
+                self.inputs_tab.pad_target_pane = None;
+                self.inputs_tab.selected_device = if selected { None } else { Some(dev.clone()) };
             }
-            self.dirty = true;
+            self.cache.dirty = true;
         }
 
         widgets::ring(ui, &resp, 9.0);
