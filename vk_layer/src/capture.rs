@@ -72,6 +72,33 @@ pub(crate) fn negotiate_modifiers(
     out
 }
 
+/// Action requested by `SwapchainCapture::on_present` after draining host replies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresentAction {
+    /// Keep the current capture ring.
+    Keep,
+    /// Host rejected this generation's tiled modifier; rebuild with `force_linear = true`.
+    RebuildLinear,
+    /// Late `HostCaps` arrived after an initial linear fallback; rebuild to negotiate tiled.
+    UpgradeTiled,
+}
+
+/// Returns `true` when an early linear capture ring created before `HostCaps` arrived can
+/// now be upgraded to a mutually supported tiled/compressed DRM modifier.
+pub(crate) fn should_upgrade_on_host_caps(
+    negotiated_with_caps: bool,
+    can_drm_mod: bool,
+    force_linear: bool,
+    local: Option<&LocalModifierSupport>,
+    host: Option<&DmabufHostCaps>,
+    raw_vk_format: u32,
+) -> bool {
+    !negotiated_with_caps
+        && can_drm_mod
+        && !force_linear
+        && !negotiate_modifiers(local, host, raw_vk_format, false).is_empty()
+}
+
 /// Resolved device-level Vulkan functions used by `SwapchainCapture`.
 #[derive(Clone, Copy)]
 pub(crate) struct CaptureFuncs {
@@ -138,7 +165,10 @@ pub(crate) struct SwapchainCapture {
     generation: u32,
     width: u32,
     height: u32,
+    capture_vk_format: u32,
     queue_family: u32,
+    can_drm_mod: bool,
+    negotiated_with_caps: bool,
     has_external_fence_fd: bool,
     cmd_pool: vk::VkCommandPool,
     slots: Vec<CaptureSlot>,
@@ -245,6 +275,7 @@ impl SwapchainCapture {
             // the first swapchain allocates its DMA-BUF ring.
             client.wait_for_host_caps(10);
         }
+        let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
             negotiate_modifiers(local_mods, client.host_caps(), capture_vk_format, force_linear)
         } else {
@@ -312,7 +343,10 @@ impl SwapchainCapture {
             generation,
             width: meta.width,
             height: meta.height,
+            capture_vk_format,
             queue_family,
+            can_drm_mod,
+            negotiated_with_caps,
             has_external_fence_fd: use_fence_fd,
             cmd_pool,
             slots,
@@ -705,11 +739,12 @@ impl SwapchainCapture {
 
     /// Records and submits a GPU-only copy of `swapchain_image` into the next free slot.
     ///
-    /// Returns `(Some(done_semaphore), false)` when our submission consumed
+    /// Returns `(Some(done_semaphore), PresentAction::Keep)` when our submission consumed
     /// `present_info.p_wait_semaphores`, telling the caller to pass `done_semaphore` as
-    /// `vkQueuePresentKHR`'s single wait semaphore. Returns `(None, true)` when the host
-    /// rejected this generation's tiled modifier and requested a linear rebuild; returns
-    /// `(None, false)` when the frame was skipped (original `present_info` passed through).
+    /// `vkQueuePresentKHR`'s single wait semaphore. Returns `(None, RebuildLinear)` when the
+    /// host rejected this generation's tiled modifier, `(None, UpgradeTiled)` when late
+    /// `HostCaps` arrived with mutually supported tiled modifiers for an early linear ring,
+    /// or `(None, Keep)` when the frame was skipped (original `present_info` passed through).
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn on_present(
         &mut self,
@@ -718,8 +753,9 @@ impl SwapchainCapture {
         funcs: &CaptureFuncs,
         swapchain_image: vk::VkImage,
         present_info: &vk::VkPresentInfoKHR,
+        local_mods: Option<&LocalModifierSupport>,
         client: &mut DmabufClient,
-    ) -> (Option<vk::VkSemaphore>, bool) {
+    ) -> (Option<vk::VkSemaphore>, PresentAction) {
         // Drain any Release / HostCaps / SurfaceReject replies without blocking.
         let mut rejected_linear = false;
         let gen_id = self.generation;
@@ -740,10 +776,24 @@ impl SwapchainCapture {
             )
             .is_err()
         {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
         if rejected_linear {
-            return (None, true);
+            return (None, PresentAction::RebuildLinear);
+        }
+        if !self.negotiated_with_caps && client.host_caps().is_some() {
+            // Mark caps observed once so cross-GPU or linear-only hosts never re-check.
+            self.negotiated_with_caps = true;
+            if should_upgrade_on_host_caps(
+                false,
+                self.can_drm_mod,
+                false,
+                local_mods,
+                client.host_caps(),
+                self.capture_vk_format,
+            ) {
+                return (None, PresentAction::UpgradeTiled);
+            }
         }
 
         let num_slots = self.slots.len();
@@ -752,15 +802,15 @@ impl SwapchainCapture {
             .map(|off| (start + off) % num_slots)
             .find(|&idx| self.is_slot_ready(device, funcs, idx))
         else {
-            return (None, false);
+            return (None, PresentAction::Keep);
         };
         let slot = &mut self.slots[slot_idx];
 
         if unsafe { (funcs.reset_command_buffer)(slot.cmd, 0) } != vk::VK_SUCCESS {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
         if unsafe { (funcs.reset_fences)(device, 1, &slot.export_fence) } != vk::VK_SUCCESS {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
 
         let begin_info = vk::VkCommandBufferBeginInfo {
@@ -770,7 +820,7 @@ impl SwapchainCapture {
             p_inheritance_info: ptr::null(),
         };
         if unsafe { (funcs.begin_command_buffer)(slot.cmd, &begin_info) } != vk::VK_SUCCESS {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
 
         let color_range = vk::VkImageSubresourceRange {
@@ -891,7 +941,7 @@ impl SwapchainCapture {
         }
 
         if unsafe { (funcs.end_command_buffer)(slot.cmd) } != vk::VK_SUCCESS {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
 
         let wait_count = if present_info.p_wait_semaphores.is_null() {
@@ -929,7 +979,7 @@ impl SwapchainCapture {
         if unsafe { (funcs.queue_submit)(queue, 1, &submit_info, slot.export_fence) }
             != vk::VK_SUCCESS
         {
-            return (None, false);
+            return (None, PresentAction::Keep);
         }
 
         let mut sync_fd: c_int = -1;
@@ -972,7 +1022,7 @@ impl SwapchainCapture {
         };
 
         self.seq = self.seq.wrapping_add(1);
-        (Some(slot.done_semaphore), false)
+        (Some(slot.done_semaphore), PresentAction::Keep)
     }
 
     /// Destroys all Vulkan capture resources for this swapchain.
@@ -1036,5 +1086,39 @@ mod tests {
         let mut no_mod = host;
         no_mod.supports_modifiers = false;
         assert!(negotiate_modifiers(Some(&local), Some(&no_mod), 44, false).is_empty());
+    }
+
+    #[test]
+    fn should_upgrade_on_late_host_caps_only_when_linear_before_caps_and_tiled_matches() {
+        let local = LocalModifierSupport {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            formats: vec![(
+                44,
+                vec![(DRM_FORMAT_MOD_LINEAR, 1), (0x0100_0000_0000_0004, 2)],
+            )],
+        };
+        let host = DmabufHostCaps {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            supports_modifiers: true,
+            formats: vec![DmabufFormatModifiers {
+                vk_format: 44,
+                modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
+            }],
+        };
+
+        // Early linear ring created before HostCaps arrived upgrades once matching caps arrive.
+        assert!(should_upgrade_on_host_caps(false, true, false, Some(&local), Some(&host), 44));
+        // Already negotiated with caps: never rebuild again.
+        assert!(!should_upgrade_on_host_caps(true, true, false, Some(&local), Some(&host), 44));
+        // No DRM modifier extension or forced linear after reject: never upgrade.
+        assert!(!should_upgrade_on_host_caps(false, false, false, Some(&local), Some(&host), 44));
+        assert!(!should_upgrade_on_host_caps(false, true, true, Some(&local), Some(&host), 44));
+        // Caps not received yet or no mutually supported tiled modifier: stay linear.
+        assert!(!should_upgrade_on_host_caps(false, true, false, Some(&local), None, 44));
+        let mut other_gpu = host;
+        other_gpu.device_uuid = [0x99; 16];
+        assert!(!should_upgrade_on_host_caps(false, true, false, Some(&local), Some(&other_gpu), 44));
     }
 }

@@ -57,7 +57,9 @@ mod linux {
         }
     }
 
-    use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainCapture, SwapchainMeta};
+    use crate::capture::{
+        CaptureFuncs, LocalModifierSupport, PresentAction, SwapchainCapture, SwapchainMeta,
+    };
     use crate::ipc::DmabufClient;
     use crate::{is_layer_enabled, vk};
 
@@ -937,25 +939,34 @@ mod linux {
                                     None => entry.capture_failed = true,
                                 }
                             }
-                            let mut rejected_linear = false;
+                            let mut action = PresentAction::Keep;
                             if let Some(cap) = entry.capture.as_mut()
                                 && let Some(&swap_img) = entry.meta.images.get(img_idx)
                             {
-                                let (sem, rej) = cap.on_present(
+                                let (sem, act) = cap.on_present(
                                     state.device(),
                                     queue,
                                     funcs,
                                     swap_img,
                                     &present_info,
+                                    state.local_mods.as_ref(),
                                     client,
                                 );
                                 done_semaphore = sem;
-                                rejected_linear = rej;
+                                action = act;
                             }
-                            if rejected_linear {
-                                entry.force_linear = true;
-                                if let Some(cap) = entry.capture.take() {
-                                    dead_captures.push(cap);
+                            match action {
+                                PresentAction::Keep => {}
+                                PresentAction::RebuildLinear => {
+                                    entry.force_linear = true;
+                                    if let Some(cap) = entry.capture.take() {
+                                        dead_captures.push(cap);
+                                    }
+                                }
+                                PresentAction::UpgradeTiled => {
+                                    if let Some(cap) = entry.capture.take() {
+                                        dead_captures.push(cap);
+                                    }
                                 }
                             }
                             socket_dead = client.is_dead();
