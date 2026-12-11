@@ -1,0 +1,53 @@
+# Fast workspace unit and loopback tests without building/embedding hook DLLs into the
+# launcher. Launcher unit tests never inject, so `PEERPARTY_HOOKS=none` avoids spawning
+# nested x64 + x86 `peerparty_hook` builds from `launcher/build.rs`.
+#
+# Usage:
+#   tests\unit.ps1
+#   tests\unit.ps1 -p peerparty_hook log::
+#   tests\unit.ps1 -NoNextest -- --nocapture
+
+param(
+    [switch]$NoNextest,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$CargoArgs = @()
+)
+
+$ErrorActionPreference = 'Continue'
+$root = Split-Path $PSScriptRoot
+$savedHooks = [Environment]::GetEnvironmentVariable('PEERPARTY_HOOKS', 'Process')
+$savedLoopback = [Environment]::GetEnvironmentVariable('PEERPARTY_LOOPBACK', 'Process')
+
+$hasTarget = $false
+foreach ($a in $CargoArgs) {
+    if ($a -eq '-p' -or $a -eq '--package' -or $a -eq '--workspace' -or $a -eq '--manifest-path') {
+        $hasTarget = $true
+        break
+    }
+}
+
+$argsList = @('--locked')
+if (-not $hasTarget) { $argsList += '--workspace' }
+if ($CargoArgs.Count -gt 0) { $argsList += $CargoArgs }
+
+$useNextest = (-not $NoNextest) -and [bool](Get-Command cargo-nextest -ErrorAction SilentlyContinue)
+
+Push-Location $root
+try {
+    $env:PEERPARTY_HOOKS = 'none'
+    $env:PEERPARTY_LOOPBACK = '1'
+    if ($useNextest) {
+        & cargo nextest run @argsList
+    }
+    else {
+        & cargo test @argsList
+    }
+    exit $LASTEXITCODE
+}
+finally {
+    if ($null -eq $savedHooks) { Remove-Item Env:\PEERPARTY_HOOKS -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_HOOKS -Value $savedHooks }
+    if ($null -eq $savedLoopback) { Remove-Item Env:\PEERPARTY_LOOPBACK -ErrorAction SilentlyContinue }
+    else { Set-Item Env:\PEERPARTY_LOOPBACK -Value $savedLoopback }
+    Pop-Location
+}
