@@ -533,101 +533,17 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         if shared.quit.load(Ordering::Acquire) {
             break;
         }
-        // What the session wants.
-        {
-            let w = shared.want.lock();
-            if w.0 != seen {
-                seen = w.0;
-                if w.1.len() < panes.len() {
-                    for p in panes.drain(w.1.len()..) {
-                        if !p.draw.preview
-                            && let Some(r) = &p.draw.ring
-                        {
-                            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                                | r.header().set_flag(FLAG_HIDDEN, false);
-                            if wake_copy {
-                                r.signal_pace();
-                            }
-                            r.header().stop_reading();
-                        }
-                    }
-                }
-                panes.resize_with(w.1.len(), Pane::default);
-                for (p, d) in panes.iter_mut().zip(w.1.iter()) {
-                    let same_surface = match (&p.draw.surface, &d.surface) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !same_surface {
-                        // A new set: the old one's last frame stays up meanwhile.
-                        let old = p.opened.take().filter(|o| o.last.is_some());
-                        p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
-                        p.failed = None;
-                        p.failed_on = None;
-                        if !p.draw.preview
-                            && (d.surface.is_none() || d.preview)
-                            && let Some(r) = &p.draw.ring
-                        {
-                            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                                | r.header().set_flag(FLAG_HIDDEN, false);
-                            if wake_copy {
-                                r.signal_pace();
-                            }
-                            r.header().stop_reading();
-                        }
-                    } else if !p.draw.preview
-                        && d.preview
-                        && let Some(r) = &p.draw.ring
-                    {
-                        let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                            | r.header().set_flag(FLAG_HIDDEN, false);
-                        if wake_copy {
-                            r.signal_pace();
-                        }
-                        r.header().stop_reading();
-                    }
-                    if d.toast.is_none() {
-                        p.toast_tex = None;
-                    }
-                    if d.hud.is_none() {
-                        p.hud_tex = None;
-                    }
-                    p.draw = d.clone();
-                }
-                dirty = true;
-            }
-        }
-        // GPU `egui` UI layers (underlay + overlay) and accumulated texture deltas.
-        {
-            let mut ui = shared.ui.lock();
-            if ui.rev != ui_seen {
-                ui_seen = ui.rev;
-                if ui.evict_underlay {
-                    ui.evict_underlay = false;
-                    underlay_cache.clear();
-                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
-                        e.evict_slot(0);
-                    }
-                }
-                if ui.evict_overlay {
-                    ui.evict_overlay = false;
-                    overlay_cache.clear();
-                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
-                        e.evict_slot(1);
-                    }
-                }
-                underlay = ui.underlay.clone();
-                overlay = ui.overlay.clone();
-                for d in ui.underlay_deltas.drain(..) {
-                    underlay_cache.apply_delta(d);
-                }
-                for d in ui.overlay_deltas.drain(..) {
-                    overlay_cache.apply_delta(d);
-                }
-                dirty = true;
-            }
-        }
+        sync_shared_want(shared, &mut panes, &mut seen, &mut dirty);
+        sync_shared_ui(
+            shared,
+            gpu.as_mut(),
+            &mut ui_seen,
+            &mut underlay,
+            &mut overlay,
+            &mut underlay_cache,
+            &mut overlay_cache,
+            &mut dirty,
+        );
         // Optional GPU stage zoom transform (zoom-out shell frame).
         {
             let s = shared.stage.lock();
@@ -742,38 +658,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
             }
         }
-        for (i, p) in panes.iter_mut().enumerate() {
-            if p.opened.is_none()
-                && let Some(s) = p.draw.surface.clone()
-                && p.failed.as_ref().is_none_or(|f| !Arc::ptr_eq(f, &s))
-            {
-                p.opened = r.open(&s);
-                if p.opened.is_none() {
-                    let on = if s.pixels.is_some() { None } else { luid_of(s.textures[0]).filter(|l| *l != r.luid) };
-                    eprintln!(
-                        "peerparty: session: copy {}'s frames (set {}, format {}) can't be drawn by the window's device{}; its window is shown instead",
-                        i + 1,
-                        s.generation,
-                        s.format,
-                        if on.is_some() { " (they're on another graphics adapter)" } else { "" }
-                    );
-                    p.failed = Some(s);
-                    p.failed_on = on;
-                    // Not the old set's last frame forever: the thumbnail takes over.
-                    if p.previous.take().is_some() {
-                        dirty = true;
-                    }
-                    if !p.draw.preview
-                        && let Some(ring) = &p.draw.ring
-                    {
-                        if ring.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
-                            ring.signal_pace();
-                        }
-                        ring.header().stop_reading();
-                    }
-                }
-            }
-        }
+        open_pane_surfaces(r, &mut panes, &mut dirty);
         // The copies' frames moved to another adapter (a splash screen on one GPU, the
         // game on the other): with nothing drawn from this device, move to that one.
         if panes.iter().all(|p| p.opened.is_none() && p.previous.is_none())
@@ -958,44 +843,11 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         // sample input at VBlank and land their frame in the same refresh (1-VBlank latency).
         // Release fences always signal immediately so GPU slots free without delay.
         let defer_pace = late_latch && hr == 0 && !instant;
-        // Signal pace and release fences for every visible pane that produced a frame —
-        // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
-        // whose quads were skipped — so running games keep their exact native framerate.
-        for (i, slot_opt) in take.iter().enumerate() {
-            let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
-            let p = &mut panes[i];
-            if p.draw.preview || p.draw.dest.width == 0 || p.draw.dest.height == 0 {
-                continue;
-            }
-            let Some(ring) = p.draw.ring.as_ref() else { continue };
-            if !defer_pace {
-                ring.header().presented();
-                ring.signal_pace();
-            }
-            // The previous set's frame (drawn while the new one has none), or the last
-            // frame of a set the copy has moved on from, isn't released.
-            let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else { continue };
-            o.released += 1;
-            vcall!(r.ctx4, 147, fn(usize, u64) -> i32, o.release, o.released);
-            ring.header().release(o.surface.generation, slot, o.released);
-        }
-        vcall!(r.ctx, 111, fn() -> ());
+        signal_post_present(r, &mut panes, &take, &taken, defer_pace);
         if defer_pace {
             waiting_for_vblank = true;
         }
         dirty = false;
-        // Each pane's frames as shown, in its copy's log now and then.
-        let now = std::time::Instant::now();
-        for (i, p) in panes.iter_mut().enumerate() {
-            if p.draw.preview {
-                continue;
-            }
-            let Some(o) = p.opened.as_ref() else { continue };
-            p.shown.presented(o.last.map(|(_, seq)| seq));
-            if let Some(line) = p.shown.report(now) {
-                crate::launch::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
-            }
-        }
         // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: start over on a new device.
         if hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32 {
             let msg = format!("session: the window's graphics device was lost ({hr:#x}); making a new one");
@@ -1026,6 +878,192 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
     }
     drop(panes);
     drop(gpu);
+}
+
+fn sync_shared_want(shared: &Shared, panes: &mut Vec<Pane>, seen: &mut u64, dirty: &mut bool) {
+    let w = shared.want.lock();
+    if w.0 == *seen {
+        return;
+    }
+    *seen = w.0;
+    if w.1.len() < panes.len() {
+        for p in panes.drain(w.1.len()..) {
+            if !p.draw.preview
+                && let Some(r) = &p.draw.ring
+            {
+                let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                    | r.header().set_flag(FLAG_HIDDEN, false);
+                if wake_copy {
+                    r.signal_pace();
+                }
+                r.header().stop_reading();
+            }
+        }
+    }
+    panes.resize_with(w.1.len(), Pane::default);
+    for (p, d) in panes.iter_mut().zip(w.1.iter()) {
+        let same_surface = match (&p.draw.surface, &d.surface) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_surface {
+            // A new set: the old one's last frame stays up meanwhile.
+            let old = p.opened.take().filter(|o| o.last.is_some());
+            p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
+            p.failed = None;
+            p.failed_on = None;
+            if !p.draw.preview
+                && (d.surface.is_none() || d.preview)
+                && let Some(r) = &p.draw.ring
+            {
+                let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                    | r.header().set_flag(FLAG_HIDDEN, false);
+                if wake_copy {
+                    r.signal_pace();
+                }
+                r.header().stop_reading();
+            }
+        } else if !p.draw.preview
+            && d.preview
+            && let Some(r) = &p.draw.ring
+        {
+            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                | r.header().set_flag(FLAG_HIDDEN, false);
+            if wake_copy {
+                r.signal_pace();
+            }
+            r.header().stop_reading();
+        }
+        if d.toast.is_none() {
+            p.toast_tex = None;
+        }
+        if d.hud.is_none() {
+            p.hud_tex = None;
+        }
+        p.draw = d.clone();
+    }
+    *dirty = true;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_shared_ui(
+    shared: &Shared,
+    gpu: Option<&mut Renderer>,
+    ui_seen: &mut u64,
+    underlay: &mut Option<crate::host::gpu_egui::EguiLayer>,
+    overlay: &mut Option<crate::host::gpu_egui::EguiLayer>,
+    underlay_cache: &mut crate::host::gpu_egui::EguiTextureCache,
+    overlay_cache: &mut crate::host::gpu_egui::EguiTextureCache,
+    dirty: &mut bool,
+) {
+    let mut ui = shared.ui.lock();
+    if ui.rev == *ui_seen {
+        return;
+    }
+    *ui_seen = ui.rev;
+    let mut gpu = gpu;
+    if ui.evict_underlay {
+        ui.evict_underlay = false;
+        underlay_cache.clear();
+        if let Some(e) = gpu.as_deref_mut().and_then(|r| r.egui.as_mut()) {
+            e.evict_slot(0);
+        }
+    }
+    if ui.evict_overlay {
+        ui.evict_overlay = false;
+        overlay_cache.clear();
+        if let Some(e) = gpu.as_deref_mut().and_then(|r| r.egui.as_mut()) {
+            e.evict_slot(1);
+        }
+    }
+    *underlay = ui.underlay.clone();
+    *overlay = ui.overlay.clone();
+    for d in ui.underlay_deltas.drain(..) {
+        underlay_cache.apply_delta(d);
+    }
+    for d in ui.overlay_deltas.drain(..) {
+        overlay_cache.apply_delta(d);
+    }
+    *dirty = true;
+}
+
+fn open_pane_surfaces(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) {
+    for (i, p) in panes.iter_mut().enumerate() {
+        if p.opened.is_none()
+            && let Some(s) = p.draw.surface.clone()
+            && p.failed.as_ref().is_none_or(|f| !Arc::ptr_eq(f, &s))
+        {
+            p.opened = r.open(&s);
+            if p.opened.is_none() {
+                let on = if s.pixels.is_some() { None } else { luid_of(s.textures[0]).filter(|l| *l != r.luid) };
+                eprintln!(
+                    "peerparty: session: copy {}'s frames (set {}, format {}) can't be drawn by the window's device{}; its window is shown instead",
+                    i + 1,
+                    s.generation,
+                    s.format,
+                    if on.is_some() { " (they're on another graphics adapter)" } else { "" }
+                );
+                p.failed = Some(s);
+                p.failed_on = on;
+                // Not the old set's last frame forever: the thumbnail takes over.
+                if p.previous.take().is_some() {
+                    *dirty = true;
+                }
+                if !p.draw.preview
+                    && let Some(ring) = &p.draw.ring
+                {
+                    if ring.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
+                        ring.signal_pace();
+                    }
+                    ring.header().stop_reading();
+                }
+            }
+        }
+    }
+}
+
+fn signal_post_present(
+    r: &Renderer,
+    panes: &mut [Pane],
+    take: &[Option<(usize, u64)>],
+    taken: &[bool],
+    defer_pace: bool,
+) {
+    // Signal pace and release fences for every visible pane that produced a frame —
+    // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
+    // whose quads were skipped — so running games keep their exact native framerate.
+    for (i, slot_opt) in take.iter().enumerate() {
+        let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
+        let p = &mut panes[i];
+        if p.draw.preview || p.draw.dest.width == 0 || p.draw.dest.height == 0 {
+            continue;
+        }
+        let Some(ring) = p.draw.ring.as_ref() else { continue };
+        if !defer_pace {
+            ring.header().presented();
+            ring.signal_pace();
+        }
+        // The previous set's frame (drawn while the new one has none), or the last
+        // frame of a set the copy has moved on from, isn't released.
+        let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else { continue };
+        o.released += 1;
+        vcall!(r.ctx4, 147, fn(usize, u64) -> i32, o.release, o.released);
+        ring.header().release(o.surface.generation, slot, o.released);
+    }
+    vcall!(r.ctx, 111, fn() -> ());
+    // Each pane's frames as shown, in its copy's log now and then.
+    let now = std::time::Instant::now();
+    for (i, p) in panes.iter_mut().enumerate() {
+        if p.draw.preview {
+            continue;
+        }
+        let Some(o) = p.opened.as_ref() else { continue };
+        p.shown.presented(o.last.map(|(_, seq)| seq));
+        if let Some(line) = p.shown.report(now) {
+            crate::launch::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
+        }
+    }
 }
 
 pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {

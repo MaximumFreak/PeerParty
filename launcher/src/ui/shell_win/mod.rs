@@ -325,151 +325,19 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             // Morph to borderless fullscreen *once* immediately on launch start so the
             // window never jumps or flickers when `morph_to_session` attaches.
             if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) {
-                let morph_start = Instant::now();
-                save_window_placement_if_needed(hwnd, &state);
-                if unsafe { IsIconic(hwnd) } != 0 {
-                    unsafe { ShowWindow(hwnd, SW_RESTORE) };
-                }
-                let from_size = client_size(hwnd);
-                let target_size = (target_bounds.width.max(1), target_bounds.height.max(1));
-                let use_dcomp_pre_resize = state.gpu.lock().as_ref().is_some_and(Gpu::is_composition);
-                // Freeze the last clean Library frame while preparing Launching meshes so
-                // the render thread never races ahead to present a stale Library frame at
-                // the expanded fullscreen size.
-                if let Some(g) = state.gpu.lock().as_ref() {
-                    g.set_hold_frame(true);
-                }
-                struct ClearSizeOverride<'a>(&'a ShellState);
-                impl Drop for ClearSizeOverride<'_> {
-                    fn drop(&mut self) {
-                        if let Some(g) = self.0.gpu.lock().as_ref() {
-                            g.clear_target_size_override();
-                            g.set_hold_frame(false);
-                        }
-                    }
-                }
-                let _clear_override = ClearSizeOverride(&state);
-                let build_launching = |size: (u32, u32)| -> Option<(EguiLayer, egui::TexturesDelta)> {
-                    if unsafe { IsIconic(hwnd) } != 0 {
-                        return None;
-                    }
-                    let dpi_now = if use_dcomp_pre_resize && target_bounds.dpi >= 96 {
-                        target_bounds.dpi
-                    } else {
-                        unsafe { GetDpiForWindow(hwnd) }.max(96)
-                    };
-                    state.dpi.store(dpi_now, Ordering::Release);
-                    let (cw, ch) = size;
-                    let ppp = launching_ppp(dpi_now, overlay_scale);
-                    state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
-                    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-                    let mut raw = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-                        time: Some(started.elapsed().as_secs_f64()),
-                        focused: state.focused.load(Ordering::Acquire),
-                        ..Default::default()
-                    };
-                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                    let out = ctx.run_ui(raw, |ui| {
-                        let _ = crate::ui::shell_chrome::draw_launching_shell(
-                            ui,
-                            screen,
-                            &name,
-                            usize::from(split_players),
-                            &launching_slots,
-                            staggered,
-                            lib_count,
-                            false,
-                            false,
-                        );
-                    });
-                    let shapes = ctx.tessellate(out.shapes, ppp);
-                    Some((EguiLayer { shapes, pixels_per_point: ppp }, out.textures_delta))
-                };
-                let present_launching = |frame: Option<(EguiLayer, egui::TexturesDelta)>, size: (u32, u32), dcomp_override: bool| {
-                    let Some((layer, mut delta)) = frame else { return };
-                    let guard = state.gpu.lock();
-                    if let Some(g) = guard.as_ref() {
-                        let before = g.present_seq();
-                        if dcomp_override {
-                            g.set_underlay_with_size_override(Some(layer), delta, Some(size));
-                        } else {
-                            g.set_underlay(Some(layer), delta);
-                        }
-                        g.wait_for_present_size(hwnd, before, size, Duration::from_millis(120));
-                    } else {
-                        delta.clear();
-                    }
-                };
-                // Warm up pass 0 and pre-tessellate pass 1 on CPU BEFORE touching the window or
-                // VSync boundary. When resizing from maximized/windowed on DirectComposition,
-                // align to a fresh VSync via `dwm_flush()` and then immediately run
-                // `Present(0, 0)` + `Commit()` + `SetWindowLongPtrW` + `SetWindowPos` inside
-                // that single DWM frame so the taskbar hides and the expanded Launching frame
-                // land atomically on the exact same VSync (zero 1-frame taskbar clip/jump).
-                let pre_size = if use_dcomp_pre_resize { target_size } else { client_size(hwnd) };
-                if let Some((_, mut warm_delta)) = build_launching(pre_size) {
-                    if let Some(g) = state.gpu.lock().as_ref() {
-                        g.queue_underlay_delta(warm_delta);
-                    } else {
-                        warm_delta.clear();
-                    }
-                }
-                let ready_frame = build_launching(pre_size);
-                set_dwm_transitions_disabled(hwnd, true);
-                set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
-                let was_zoomed = unsafe { IsZoomed(hwnd) != 0 };
-                let need_vsync_align = use_dcomp_pre_resize && (from_size != target_size || was_zoomed);
-                if need_vsync_align {
-                    dwm_flush();
-                }
-                let commit_start = Instant::now();
-                present_launching(ready_frame, pre_size, use_dcomp_pre_resize);
-                let pre_done = Instant::now();
-                let (bw, bh) = (
-                    i32::try_from(target_bounds.width).unwrap_or(i32::MAX),
-                    i32::try_from(target_bounds.height).unwrap_or(i32::MAX),
+                morph_for_launch(
+                    hwnd,
+                    &state,
+                    &ctx,
+                    started,
+                    &name,
+                    split_players,
+                    &launching_slots,
+                    staggered,
+                    lib_count,
+                    overlay_scale,
+                    target_bounds,
                 );
-                state.fullscreen_morphed.store(true, Ordering::Release);
-                *state.drag_rect_px.lock() = None;
-                unsafe {
-                    let was_visible = IsWindowVisible(hwnd) != 0;
-                    let is_fg = was_visible && GetForegroundWindow() == hwnd;
-                    let style = if was_visible { COMPOSITOR_STYLE } else { COMPOSITOR_STYLE & !WS_VISIBLE };
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
-                    let (insert_after, flags) = early_morph_swp_target(was_visible, is_fg);
-                    SetWindowPos(
-                        hwnd,
-                        insert_after,
-                        target_bounds.x,
-                        target_bounds.y,
-                        bw,
-                        bh,
-                        flags,
-                    );
-                }
-                // Strip the extended DWM frame margin AFTER WS_CAPTION is removed so DWM
-                // never sees an overlapped window with zero margins mid-morph.
-                extend_frame_for_shadow(hwnd, 0);
-                let swp_done = Instant::now();
-                if !use_dcomp_pre_resize {
-                    let post_size = client_size(hwnd);
-                    let post_frame = build_launching(post_size);
-                    present_launching(post_frame, post_size, false);
-                }
-                dwm_flush();
-                set_dwm_transitions_disabled(hwnd, false);
-                let (after_w, after_h) = client_size(hwnd);
-                crate::launch::shell_note(&format!(
-                    "early fullscreen morph: t+{}ms (align={}ms pre_present={}ms swp={}ms flush={}ms dcomp_pre={use_dcomp_pre_resize} {}x{} -> {after_w}x{after_h})",
-                    launch_elapsed_ms(),
-                    commit_start.duration_since(morph_start).as_millis(),
-                    pre_done.duration_since(commit_start).as_millis(),
-                    swp_done.duration_since(pre_done).as_millis(),
-                    swp_done.elapsed().as_millis(),
-                    from_size.0,
-                    from_size.1,
-                ));
             }
             crate::host::set_unified_shell_mode(true);
             crate::host::register_persistent_shell(hwnd as usize);
@@ -1035,6 +903,169 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     }
     let _ = PointCheck(POINT { x: 0, y: 0 });
     Ok(())
+}
+
+/// Morphs the persistent launcher window to borderless fullscreen once at split-screen
+/// launch start, pre-presenting the Launching `Session` tab on the same VSync boundary.
+#[allow(clippy::too_many_arguments)]
+fn morph_for_launch(
+    hwnd: HWND,
+    state: &ShellState,
+    ctx: &egui::Context,
+    started: Instant,
+    name: &str,
+    split_players: u8,
+    launching_slots: &[peerparty_protocol::session::PaneSlot],
+    staggered: bool,
+    lib_count: usize,
+    overlay_scale: f32,
+    target_bounds: crate::host::MonitorBounds,
+) {
+    let morph_start = Instant::now();
+    save_window_placement_if_needed(hwnd, state);
+    if unsafe { IsIconic(hwnd) } != 0 {
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    }
+    let from_size = client_size(hwnd);
+    let target_size = (target_bounds.width.max(1), target_bounds.height.max(1));
+    let use_dcomp_pre_resize = state.gpu.lock().as_ref().is_some_and(Gpu::is_composition);
+    // Freeze the last clean Library frame while preparing Launching meshes so
+    // the render thread never races ahead to present a stale Library frame at
+    // the expanded fullscreen size.
+    if let Some(g) = state.gpu.lock().as_ref() {
+        g.set_hold_frame(true);
+    }
+    struct ClearSizeOverride<'a>(&'a ShellState);
+    impl Drop for ClearSizeOverride<'_> {
+        fn drop(&mut self) {
+            if let Some(g) = self.0.gpu.lock().as_ref() {
+                g.clear_target_size_override();
+                g.set_hold_frame(false);
+            }
+        }
+    }
+    let _clear_override = ClearSizeOverride(state);
+    let build_launching = |size: (u32, u32)| -> Option<(EguiLayer, egui::TexturesDelta)> {
+        if unsafe { IsIconic(hwnd) } != 0 {
+            return None;
+        }
+        let dpi_now = if use_dcomp_pre_resize && target_bounds.dpi >= 96 {
+            target_bounds.dpi
+        } else {
+            unsafe { GetDpiForWindow(hwnd) }.max(96)
+        };
+        state.dpi.store(dpi_now, Ordering::Release);
+        let (cw, ch) = size;
+        let ppp = launching_ppp(dpi_now, overlay_scale);
+        state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
+        let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+            time: Some(started.elapsed().as_secs_f64()),
+            focused: state.focused.load(Ordering::Acquire),
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let out = ctx.run_ui(raw, |ui| {
+            let _ = crate::ui::shell_chrome::draw_launching_shell(
+                ui,
+                screen,
+                name,
+                usize::from(split_players),
+                launching_slots,
+                staggered,
+                lib_count,
+                false,
+                false,
+            );
+        });
+        let shapes = ctx.tessellate(out.shapes, ppp);
+        Some((EguiLayer { shapes, pixels_per_point: ppp }, out.textures_delta))
+    };
+    let present_launching = |frame: Option<(EguiLayer, egui::TexturesDelta)>, size: (u32, u32), dcomp_override: bool| {
+        let Some((layer, mut delta)) = frame else { return };
+        let guard = state.gpu.lock();
+        if let Some(g) = guard.as_ref() {
+            let before = g.present_seq();
+            if dcomp_override {
+                g.set_underlay_with_size_override(Some(layer), delta, Some(size));
+            } else {
+                g.set_underlay(Some(layer), delta);
+            }
+            g.wait_for_present_size(hwnd, before, size, Duration::from_millis(120));
+        } else {
+            delta.clear();
+        }
+    };
+    // Warm up pass 0 and pre-tessellate pass 1 on CPU BEFORE touching the window or
+    // VSync boundary. When resizing from maximized/windowed on DirectComposition,
+    // align to a fresh VSync via `dwm_flush()` and then immediately run
+    // `Present(0, 0)` + `Commit()` + `SetWindowLongPtrW` + `SetWindowPos` inside
+    // that single DWM frame so the taskbar hides and the expanded Launching frame
+    // land atomically on the exact same VSync (zero 1-frame taskbar clip/jump).
+    let pre_size = if use_dcomp_pre_resize { target_size } else { client_size(hwnd) };
+    if let Some((_, mut warm_delta)) = build_launching(pre_size) {
+        if let Some(g) = state.gpu.lock().as_ref() {
+            g.queue_underlay_delta(warm_delta);
+        } else {
+            warm_delta.clear();
+        }
+    }
+    let ready_frame = build_launching(pre_size);
+    set_dwm_transitions_disabled(hwnd, true);
+    set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
+    let was_zoomed = unsafe { IsZoomed(hwnd) != 0 };
+    let need_vsync_align = use_dcomp_pre_resize && (from_size != target_size || was_zoomed);
+    if need_vsync_align {
+        dwm_flush();
+    }
+    let commit_start = Instant::now();
+    present_launching(ready_frame, pre_size, use_dcomp_pre_resize);
+    let pre_done = Instant::now();
+    let (bw, bh) = (
+        i32::try_from(target_bounds.width).unwrap_or(i32::MAX),
+        i32::try_from(target_bounds.height).unwrap_or(i32::MAX),
+    );
+    state.fullscreen_morphed.store(true, Ordering::Release);
+    *state.drag_rect_px.lock() = None;
+    unsafe {
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        let is_fg = was_visible && GetForegroundWindow() == hwnd;
+        let style = if was_visible { COMPOSITOR_STYLE } else { COMPOSITOR_STYLE & !WS_VISIBLE };
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+        let (insert_after, flags) = early_morph_swp_target(was_visible, is_fg);
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            target_bounds.x,
+            target_bounds.y,
+            bw,
+            bh,
+            flags,
+        );
+    }
+    // Strip the extended DWM frame margin AFTER WS_CAPTION is removed so DWM
+    // never sees an overlapped window with zero margins mid-morph.
+    extend_frame_for_shadow(hwnd, 0);
+    let swp_done = Instant::now();
+    if !use_dcomp_pre_resize {
+        let post_size = client_size(hwnd);
+        let post_frame = build_launching(post_size);
+        present_launching(post_frame, post_size, false);
+    }
+    dwm_flush();
+    set_dwm_transitions_disabled(hwnd, false);
+    let (after_w, after_h) = client_size(hwnd);
+    crate::launch::shell_note(&format!(
+        "early fullscreen morph: t+{}ms (align={}ms pre_present={}ms swp={}ms flush={}ms dcomp_pre={use_dcomp_pre_resize} {}x{} -> {after_w}x{after_h})",
+        launch_elapsed_ms(),
+        commit_start.duration_since(morph_start).as_millis(),
+        pre_done.duration_since(commit_start).as_millis(),
+        swp_done.duration_since(pre_done).as_millis(),
+        swp_done.elapsed().as_millis(),
+        from_size.0,
+        from_size.1,
+    ));
 }
 
 

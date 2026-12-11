@@ -63,7 +63,6 @@ impl LayoutStudio {
         let canvas_size = canvas.size();
         let origin = canvas.min.to_vec2();
         let local_cursor = pos2(self.cursor.x - origin.x, self.cursor.y - origin.y);
-        let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         let count = self.slots.len();
         let mon_count = info.monitor_count.max(1);
         self.active_monitor = self.active_monitor.min(mon_count - 1);
@@ -86,6 +85,107 @@ impl LayoutStudio {
         let mut ui_blocked: Vec<Rect> = Vec::new();
 
         // 1. Top floating toolbar (docked below the shell tab bar when embedded).
+        let bar_rect = self.draw_top_toolbar(
+            ui,
+            screen,
+            bar_y,
+            count,
+            mon_count,
+            active_mon,
+            &fitted,
+            style,
+            pad_browse,
+            pad_adjust,
+            toolbar_focus.as_ref(),
+            embedded,
+            actions,
+        );
+        ui_blocked.push(bar_rect.expand(4.0));
+
+        // 2. Per-pane control pills on the active monitor (avoiding overlap with top toolbar).
+        let active_mon = self.active_monitor.min(mon_count - 1);
+        let mut order: Vec<usize> = (0..count).filter(|&i| self.slots.get(i).is_some_and(|s| slot_monitor(s, mon_count) == active_mon)).collect();
+        order.sort_by_key(|&i| (self.slots[i].z, i));
+
+        self.draw_pane_pills(
+            ui,
+            screen,
+            canvas_size,
+            origin,
+            bar_rect,
+            info,
+            &order,
+            &shown,
+            &pictures,
+            &fixed_res,
+            mon_count,
+            style,
+            pad_browse,
+            embedded,
+            &mut ui_blocked,
+            actions,
+        );
+
+        // 3. Direct manipulation (dividers, corners/edges, move/swap) inside `canvas`.
+        let hovered_divider = self.handle_canvas_drag(
+            ui,
+            canvas,
+            canvas_size,
+            local_cursor,
+            info,
+            &dividers,
+            &shown,
+            &pictures,
+            active_mon,
+            mon_count,
+            snap_on,
+            pressed_now,
+            released_now,
+            &ui_blocked,
+            actions,
+        );
+
+        // 4. Paint pane frames, corner handles, shared dividers, and swap/adjust indicators.
+        self.paint_canvas_overlay(
+            ui,
+            screen,
+            canvas,
+            canvas_size,
+            origin,
+            info,
+            &order,
+            &shown,
+            &pictures,
+            &dividers,
+            hovered_divider,
+            active_mon,
+            mon_count,
+            snap_on,
+            style,
+            pad_adjust,
+        );
+
+        // 5. Bottom prompt / hint bar & fixed-resolution notice.
+        self.draw_bottom_hints_and_notice(ui, screen, mon_count, style, embedded, &fixed_res);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_top_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        bar_y: f32,
+        count: usize,
+        mon_count: usize,
+        active_mon: usize,
+        fitted: &Option<Vec<PaneSlot>>,
+        style: Style,
+        pad_browse: bool,
+        pad_adjust: bool,
+        toolbar_focus: Option<&ToolbarItem>,
+        embedded: bool,
+        actions: &mut Vec<StudioAction>,
+    ) -> Rect {
         let bar_h = 42.0;
         let top_area = egui::Area::new(egui::Id::unique("studio-toolbar"))
             .order(egui::Order::Foreground)
@@ -116,7 +216,7 @@ impl LayoutStudio {
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
                                     let lbl = format!("M{} ({n_here})", m + 1);
-                                    let focused = toolbar_focus == Some(ToolbarItem::Monitor(m));
+                                    let focused = toolbar_focus == Some(&ToolbarItem::Monitor(m));
                                     if pill_button_focused(ui, &lbl, m == active_mon, false, focused, None, style, Some(t!("studio.tip_monitor"))) {
                                         self.set_active_monitor(m, mon_count);
                                     }
@@ -128,7 +228,7 @@ impl LayoutStudio {
                             }
                             for (label, preset, tip) in preset_list(count, mon_count) {
                                 let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
-                                let focused = toolbar_focus.as_ref() == Some(&ToolbarItem::Preset(preset.clone()));
+                                let focused = toolbar_focus == Some(&ToolbarItem::Preset(preset.clone()));
                                 if pill_button_focused(ui, label, is_cur, false, focused, None, style, tip) {
                                     self.slots = preset.to_slots_for(count, mon_count);
                                     self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
@@ -140,13 +240,13 @@ impl LayoutStudio {
                             if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Rb, style);
                             }
-                            if let Some(f) = &fitted
+                            if let Some(f) = fitted
                                 && pill_button_focused(
                                     ui,
                                     t!("studio.fit_pictures"),
                                     false,
                                     false,
-                                    toolbar_focus == Some(ToolbarItem::FitPictures),
+                                    toolbar_focus == Some(&ToolbarItem::FitPictures),
                                     pad_browse.then_some(Glyph::LStick),
                                     style,
                                     Some(t!("studio.tip_fit_pictures")),
@@ -161,7 +261,7 @@ impl LayoutStudio {
                             let alt_bypass = self.snap && self.alt_down;
                             let snap_label = if alt_bypass { t!("studio.snap_alt_off") } else { t!("studio.snap") };
                             let snap_glyph = pad_adjust.then_some(Glyph::North);
-                            let snap_focused = toolbar_focus == Some(ToolbarItem::Snap);
+                            let snap_focused = toolbar_focus == Some(&ToolbarItem::Snap);
                             if pill_button_warn(ui, snap_label, self.snap && !alt_bypass, alt_bypass, snap_focused, snap_glyph, style, Some(t!("studio.tip_snap"))) {
                                 self.snap = !self.snap;
                                 self.dirty = true;
@@ -176,7 +276,7 @@ impl LayoutStudio {
                                     t!("studio.reset"),
                                     false,
                                     false,
-                                    toolbar_focus == Some(ToolbarItem::Reset),
+                                    toolbar_focus == Some(&ToolbarItem::Reset),
                                     pad_browse.then_some(Glyph::RStick),
                                     style,
                                     Some(t!("studio.tip_reset")),
@@ -208,15 +308,31 @@ impl LayoutStudio {
                 ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(tr, 12.0));
                 paint_specular_top(ui.painter(), tr, 12.0, 28);
             });
-        let bar_rect = top_area.response.rect;
-        ui_blocked.push(bar_rect.expand(4.0));
+        top_area.response.rect
+    }
 
-        // 2. Per-pane control pills on the active monitor (avoiding overlap with top toolbar).
-        let active_mon = self.active_monitor.min(mon_count - 1);
-        let mut order: Vec<usize> = (0..count).filter(|&i| self.slots.get(i).is_some_and(|s| slot_monitor(s, mon_count) == active_mon)).collect();
-        order.sort_by_key(|&i| (self.slots[i].z, i));
-
-        for &i in &order {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pane_pills(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        canvas_size: Vec2,
+        origin: Vec2,
+        bar_rect: Rect,
+        info: &StudioInfo,
+        order: &[usize],
+        shown: &[NormRect],
+        pictures: &[Option<NormRect>],
+        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        mon_count: usize,
+        style: Style,
+        pad_browse: bool,
+        embedded: bool,
+        ui_blocked: &mut Vec<Rect>,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
+        for &i in order {
             let pr = to_canvas(shown[i]);
             let p_info = info.players.get(i);
             let pname = p_info.map(|p| p.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("");
@@ -361,12 +477,32 @@ impl LayoutStudio {
                 });
             ui_blocked.push(resp.response.rect.expand(2.0));
         }
+    }
 
-        // 3. Direct manipulation (dividers, corners/edges, move/swap) inside `canvas`.
+    #[allow(clippy::too_many_arguments)]
+    fn handle_canvas_drag(
+        &mut self,
+        ui: &mut egui::Ui,
+        canvas: Rect,
+        canvas_size: Vec2,
+        local_cursor: Pos2,
+        info: &StudioInfo,
+        dividers: &[SharedDivider],
+        shown: &[NormRect],
+        pictures: &[Option<NormRect>],
+        active_mon: usize,
+        mon_count: usize,
+        snap_on: bool,
+        pressed_now: bool,
+        released_now: bool,
+        ui_blocked: &[Rect],
+        actions: &mut Vec<StudioAction>,
+    ) -> Option<usize> {
+        let picture = |i: usize| info.pictures.get(i).copied().flatten();
         let over_ui = ui_blocked.iter().any(|r| r.contains(self.cursor));
         let in_canvas = canvas.expand(12.0).contains(self.cursor);
         let hovered_divider = if !over_ui && in_canvas && !self.using_pad && self.drag.is_none() {
-            hit_divider(&dividers, local_cursor, canvas_size)
+            hit_divider(dividers, local_cursor, canvas_size)
         } else {
             None
         };
@@ -478,15 +614,37 @@ impl LayoutStudio {
             }
             self.dirty = true;
         }
+        hovered_divider
+    }
 
-        // 4. Paint pane frames, corner handles, shared dividers, and swap/adjust indicators.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_canvas_overlay(
+        &self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        canvas: Rect,
+        canvas_size: Vec2,
+        origin: Vec2,
+        info: &StudioInfo,
+        order: &[usize],
+        shown: &[NormRect],
+        pictures: &[Option<NormRect>],
+        dividers: &[SharedDivider],
+        hovered_divider: Option<usize>,
+        active_mon: usize,
+        mon_count: usize,
+        snap_on: bool,
+        style: Style,
+        pad_adjust: bool,
+    ) {
+        let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         let p = ui.painter();
         let swap_target = match &self.drag {
             Some(DragMode::Move { pane, swap_target: Some(target), .. }) => Some((*pane, *target)),
             _ => None,
         };
 
-        for &i in &order {
+        for &i in order {
             let pr = to_canvas(shown[i]);
             let color = PLAYER_COLORS[i % PLAYER_COLORS.len()];
             let is_sel = i == self.selected;
@@ -641,8 +799,17 @@ impl LayoutStudio {
             paint_specular_top(p, badge, 8.0, 30);
             p.with_clip_rect(badge.shrink(4.0)).galley(pos2(badge.center().x - gal.size().x / 2.0, badge.center().y - gal.size().y / 2.0), gal, TEXT);
         }
+    }
 
-        // 5. Bottom prompt / hint bar (standalone mode only — embedded mode uses `ShellUi`'s unified bottom bar).
+    fn draw_bottom_hints_and_notice(
+        &self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        mon_count: usize,
+        style: Style,
+        embedded: bool,
+        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+    ) {
         let hints_h = if !embedded {
             let hints_resp = egui::Area::new(egui::Id::unique("studio-hints"))
                 .order(egui::Order::Foreground)

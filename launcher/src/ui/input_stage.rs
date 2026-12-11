@@ -474,461 +474,542 @@ pub fn show_modal(
             ui.scope_builder(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
                 frame.show(ui, |ui| {
                     super::nav::scope_trapped(ui, "modal-input-stage", |ui| {
-                    // --- Header & Quick Presets ---
-                    let full_title = format!("{} — {}", t!("input_stage.title"), stage.game_name);
-                    let spacing_x = ui.spacing().item_spacing.x;
-                    let right_btns_w = button_width(ui, true, t!("input_stage.done"))
-                        + button_width(ui, true, t!("input_stage.monitor"))
-                        + spacing_x * 2.0
-                        + 8.0;
-                    let title_w = (ui.available_width() - 32.0 - 6.0 - spacing_x * 2.0 - right_btns_w).max(140.0);
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        ui.painter().rect_filled(ir, 9.0, ACCENT.gamma_multiply(0.16));
-                        Icon::Sliders.paint(ui.painter(), ir.center(), 16.0, ACCENT_HI);
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(title_w);
-                            ui.set_max_width(title_w);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&full_title).font(theme::strong(17.0)).color(TEXT))
-                                    .truncate(),
-                            )
-                            .on_hover_text(&full_title);
-                            ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.sub")).size(12.0).color(TEXT2)).wrap());
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let done_resp = widgets::button(ui, Some(Icon::Check), t!("input_stage.done"), widgets::Kind::Primary);
-                            if std::mem::take(&mut stage.focus_first) && widgets::nav_mode() {
-                                done_resp.request_focus();
-                            }
-                            if done_resp.clicked() {
-                                closed = true;
-                            }
-                            if widgets::button(
-                                ui,
-                                Some(Icon::Info),
-                                t!("input_stage.monitor"),
-                                if stage.show_monitor { widgets::Kind::Secondary } else { widgets::Kind::Ghost },
-                            )
-                            .clicked()
-                            {
-                                stage.show_monitor = !stage.show_monitor;
-                            }
-                        });
-                    });
-
-                    ui.add_space(10.0);
-
-                    // --- Preset Toolbar + Wizard trigger ---
-                    ui.horizontal_wrapped(|ui| {
-                        if widgets::button(ui, Some(Icon::Bolt), t!("input_stage.preset_auto"), widgets::Kind::Secondary).clicked() {
-                            profiles = vec![InstanceInputs::auto(); count];
-                            changed = true;
-                        }
-                        if widgets::button(ui, Some(Icon::Keyboard), t!("input_stage.preset_split_kbm"), widgets::Kind::Secondary).clicked() {
-                            profiles = apply_preset_split_kbm(count, kbm);
-                            for dev in kbm {
-                                let prefix = if dev.kind == KbmKind::Keyboard { "kb" } else { "mouse" };
-                                o.remember_input_name(&format!("{prefix}:{:016x}", dev.key), &dev.label);
-                            }
-                            changed = true;
-                        }
-                        if widgets::button(ui, Some(Icon::Gamepad), t!("input_stage.preset_two_pads"), widgets::Kind::Secondary).clicked() {
-                            profiles = apply_preset_two_pads(count);
-                            changed = true;
-                        }
-                        if widgets::button(ui, Some(Icon::Gamepad), t!("input_stage.preset_pads_only"), widgets::Kind::Secondary).clicked() {
-                            profiles = apply_preset_pads_only(count);
-                            changed = true;
-                        }
-                        ui.add_space(8.0);
-                        let wiz_on = stage.wizard.is_some();
-                        if widgets::button(
+                        draw_modal_header_and_presets(
                             ui,
-                            Some(Icon::Search),
-                            t!("input_stage.wizard"),
-                            if wiz_on { widgets::Kind::Primary } else { widgets::Kind::Secondary },
-                        )
-                        .clicked()
-                        {
-                            wizard_ui_acted = true;
-                            if wiz_on {
-                                stage.wizard = None;
-                            } else {
-                                let seen: HashMap<u64, bool> = kbm.iter().map(|d| (d.key, d.active)).collect();
-                                stage.wizard = Some(WizardState { slot: 0, kbm_seen_active: seen, last_pad_id: None, pad_armed: false });
-                                stage.selected = None;
-                            }
-                        }
-                    });
+                            stage,
+                            o,
+                            count,
+                            kbm,
+                            &mut profiles,
+                            &mut changed,
+                            &mut closed,
+                            &mut wizard_ui_acted,
+                        );
+                        wizard_banner_hovered = draw_wizard_or_selection_banner(
+                            ui,
+                            ctx,
+                            stage,
+                            count,
+                            kbm,
+                            &mut wizard_ui_acted,
+                        );
 
-                    // --- Active Guided Wizard Banner ---
-                    if let Some(wiz) = stage.wizard.as_mut() {
                         ui.add_space(8.0);
-                        let slot = wiz.slot;
-                        let col = PLAYER_COLORS[slot % PLAYER_COLORS.len()];
-                        let banner = egui::Frame::new()
-                            .fill(col.gamma_multiply(0.14))
-                            .stroke(Stroke::new(1.2, col.gamma_multiply(0.75)))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(12, 8));
-                        let mut advance = false;
-                        let mut finish = false;
-                        let is_last = slot + 1 >= count;
-                        let next_lbl = if is_last { t!("input_stage.wizard_done") } else { t!("input_stage.wizard_next") };
-                        let banner_resp = banner.show(ui, |ui| {
-                            let sx = ui.spacing().item_spacing.x;
-                            let btns_w = button_width(ui, false, t!("game.input_cancel"))
-                                + button_width(ui, false, next_lbl)
-                                + sx * 2.0
-                                + 8.0;
-                            let prompt_w = (ui.available_width() - 12.0 - sx - btns_w).max(120.0);
-                            ui.horizontal(|ui| {
-                                let pulse = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.4, 1.0);
-                                let (dr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                fx::dot(ui.painter(), dr.center(), 4.5, col.gamma_multiply(pulse));
-                                ui.vertical(|ui| {
-                                    ui.set_width(prompt_w);
-                                    ui.set_max_width(prompt_w);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(t!("input_stage.wizard_prompt", n = slot + 1))
-                                                .font(theme::strong(13.0))
-                                                .color(TEXT),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if widgets::button(ui, None, t!("game.input_cancel"), widgets::Kind::Ghost).clicked() {
-                                        finish = true;
-                                    }
-                                    if widgets::button(ui, None, next_lbl, widgets::Kind::Primary).clicked() {
-                                        if is_last {
-                                            finish = true;
-                                        } else {
-                                            advance = true;
-                                        }
-                                    }
-                                });
-                            });
+
+                        // Reserve space for optional live monitor drawer at the bottom without
+                        // ever pushing the body or drawer past the modal's bottom edge.
+                        let avail_h = ui.available_height();
+                        let monitor_reserve = if stage.show_monitor { 114.0 } else { 0.0 };
+                        let body_h = (avail_h - monitor_reserve).max(120.0).min(avail_h);
+
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), body_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                            let gap_cols = 12.0;
+                            let total_w = ui.available_width();
+                            let dock_w = (total_w * 0.34).clamp(160.0, 300.0).min(((total_w - gap_cols) * 0.45).max(120.0));
+                            let cards_w = (total_w - dock_w - gap_cols).max(120.0);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            draw_hardware_dock_column(ui, dock_w, body_h, stage, o, count, pads, kbm, &mut profiles, &mut changed);
+                            ui.add_space(gap_cols);
+                            draw_instance_cards_column(ui, cards_w, body_h, stage, o, count, player_names, pads, kbm, &mut profiles, &mut changed);
                         });
-                        wizard_banner_hovered = banner_resp.response.contains_pointer();
-                        if finish {
-                            wizard_ui_acted = true;
-                            stage.wizard = None;
-                        } else if advance {
-                            wizard_ui_acted = true;
-                            wiz.slot += 1;
-                            wiz.kbm_seen_active = kbm.iter().map(|d| (d.key, d.active)).collect();
-                            wiz.last_pad_id = None;
-                            wiz.pad_armed = false;
+
+                        if stage.show_monitor {
+                            draw_live_monitor_drawer(ui, &profiles, kbm, pads);
                         }
-                    } else if let Some(sel) = stage.selected.clone() {
-                        ui.add_space(6.0);
-                        let mut clear_sel = false;
-                        egui::Frame::new()
-                            .fill(ACCENT.gamma_multiply(0.14))
-                            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                let cancel_w = mini_btn_width(ui, t!("game.input_cancel")) + ui.spacing().item_spacing.x + 8.0;
-                                let text_w = (ui.available_width() - cancel_w).max(120.0);
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(text_w);
-                                        ui.set_max_width(text_w);
-                                        let (_, lbl) = sel.name_entry();
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(format!("{lbl} — {}", t!("input_stage.select_hint")))
-                                                    .size(12.0)
-                                                    .color(TEXT),
-                                            )
-                                            .wrap(),
-                                        );
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if mini_btn(ui, t!("game.input_cancel"), TEXT2) {
-                                            clear_sel = true;
-                                        }
-                                    });
-                                });
-                            });
-                        if clear_sel {
-                            stage.selected = None;
-                        }
-                    }
-
-                    ui.add_space(8.0);
-
-                    // Reserve space for optional live monitor drawer at the bottom without
-                    // ever pushing the body or drawer past the modal's bottom edge.
-                    let avail_h = ui.available_height();
-                    let monitor_reserve = if stage.show_monitor { 114.0 } else { 0.0 };
-                    let body_h = (avail_h - monitor_reserve).max(120.0).min(avail_h);
-
-                    ui.allocate_ui_with_layout(vec2(ui.available_width(), body_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        let gap_cols = 12.0;
-                        let total_w = ui.available_width();
-                        // --- Left Column: Live Hardware Dock ---
-                        let dock_w = (total_w * 0.34).clamp(160.0, 300.0).min(((total_w - gap_cols) * 0.45).max(120.0));
-                        let cards_w = (total_w - dock_w - gap_cols).max(120.0);
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.allocate_ui_with_layout(vec2(dock_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            egui::Frame::new()
-                                .fill(theme::BG)
-                                .stroke(Stroke::new(1.0, theme::line()))
-                                .corner_radius(CornerRadius::same(12))
-                                .inner_margin(Margin::same(10))
-                                .show(ui, |ui| {
-                                    ui.set_min_width((dock_w - 20.0).max(160.0));
-                                    ui.set_min_height((body_h - 20.0).max(80.0));
-                                    ui.label(egui::RichText::new(t!("input_stage.dock_title")).font(theme::strong(13.5)).color(TEXT));
-                                    ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.select_hint")).size(11.0).color(TEXT3)).wrap());
-                                    ui.add_space(6.0);
-                                    // Keep default ScrollSource on the device dock so dragging device pills
-                                    // onto player cards never fights vertical list scrolling.
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("input-stage-dock")
-                                        .auto_shrink([false, false])
-                                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                                        .show(ui, |ui| {
-                                            egui::Frame::new()
-                                                .inner_margin(Margin { left: 0, right: 6, top: 0, bottom: 0 })
-                                                .show(ui, |ui| {
-                                        // Keyboards
-                                        dock_section(ui, t!("input_stage.sec_keyboards"));
-                                        let kbs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).collect();
-                                        if kbs.is_empty() {
-                                            ui.label(egui::RichText::new(t!("input_stage.none")).size(11.5).color(TEXT3));
-                                        } else {
-                                            for dev in kbs {
-                                                let sd = StageDevice::Keyboard { key: dev.key, label: dev.label.clone() };
-                                                let owner = owner_of_kbm(&profiles, KbmKind::Keyboard, dev.key);
-                                                let sub_badge = if dev.active && !dev.last_activity.is_empty() {
-                                                    format!("{} · {}", dev.last_activity, dev.badge)
-                                                } else {
-                                                    dev.badge.clone()
-                                                };
-                                                if let Some(assign_to) = draw_dock_device(
-                                                    ui,
-                                                    Icon::Keyboard,
-                                                    &dev.label,
-                                                    &sub_badge,
-                                                    dev.active,
-                                                    owner.map(|p| (p, None)),
-                                                    stage.selected.as_ref() == Some(&sd),
-                                                    count,
-                                                    &sd,
-                                                ) {
-                                                    if let Some(target) = assign_to {
-                                                        assign_device_to_instance(&mut profiles, target, &sd);
-                                                        let (tok, lbl) = sd.name_entry();
-                                                        o.remember_input_name(&tok, &lbl);
-                                                        stage.selected = None;
-                                                        changed = true;
-                                                    } else {
-                                                        stage.selected = if stage.selected.as_ref() == Some(&sd) { None } else { Some(sd) };
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        ui.add_space(8.0);
-                                        // Mice
-                                        dock_section(ui, t!("input_stage.sec_mice"));
-                                        let mice: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).collect();
-                                        if mice.is_empty() {
-                                            ui.label(egui::RichText::new(t!("input_stage.none")).size(11.5).color(TEXT3));
-                                        } else {
-                                            for dev in mice {
-                                                let sd = StageDevice::Mouse { key: dev.key, label: dev.label.clone() };
-                                                let owner = owner_of_kbm(&profiles, KbmKind::Mouse, dev.key);
-                                                let sub_badge = if dev.active && !dev.last_activity.is_empty() {
-                                                    format!("{} · {}", dev.last_activity, dev.badge)
-                                                } else {
-                                                    dev.badge.clone()
-                                                };
-                                                if let Some(assign_to) = draw_dock_device(
-                                                    ui,
-                                                    Icon::Mouse,
-                                                    &dev.label,
-                                                    &sub_badge,
-                                                    dev.active,
-                                                    owner.map(|p| (p, None)),
-                                                    stage.selected.as_ref() == Some(&sd),
-                                                    count,
-                                                    &sd,
-                                                ) {
-                                                    if let Some(target) = assign_to {
-                                                        assign_device_to_instance(&mut profiles, target, &sd);
-                                                        let (tok, lbl) = sd.name_entry();
-                                                        o.remember_input_name(&tok, &lbl);
-                                                        stage.selected = None;
-                                                        changed = true;
-                                                    } else {
-                                                        stage.selected = if stage.selected.as_ref() == Some(&sd) { None } else { Some(sd) };
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        ui.add_space(8.0);
-                                        // Controllers & Wheels
-                                        dock_section(ui, t!("input_stage.sec_controllers"));
-                                        if pads.is_empty() {
-                                            ui.label(egui::RichText::new(t!("input_stage.none")).size(11.5).color(TEXT3));
-                                        } else {
-                                            for dev in pads {
-                                                let Some(pin) = DevicePin::parse(&dev.id) else { continue };
-                                                let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
-                                                let owner = owner_of_pad(&profiles, &dev.id);
-                                                if let Some(assign_to) = draw_dock_device(
-                                                    ui,
-                                                    Icon::Gamepad,
-                                                    &dev.label,
-                                                    &dev.badge,
-                                                    dev.active,
-                                                    owner.map(|(p, port)| (p, Some(port))),
-                                                    stage.selected.as_ref() == Some(&sd),
-                                                    count,
-                                                    &sd,
-                                                ) {
-                                                    if let Some(target) = assign_to {
-                                                        assign_device_to_instance(&mut profiles, target, &sd);
-                                                        o.remember_input_name(&dev.id, &dev.label);
-                                                        stage.selected = None;
-                                                        changed = true;
-                                                    } else {
-                                                        stage.selected = if stage.selected.as_ref() == Some(&sd) { None } else { Some(sd) };
-                                                    }
-                                                }
-                                            }
-                                        }
-                                                });
-                                    });
-                                });
-                        });
-
-                        ui.add_space(gap_cols);
-
-                        // --- Right Column: Color-Coded Instance Cards ---
-                        ui.allocate_ui_with_layout(vec2(cards_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            widgets::vscroll()
-                                .id_salt("input-stage-cards")
-                                .auto_shrink([false, false])
-                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                                .show(ui, |ui| {
-                                    if stage.pad_scroll_vel.abs() > 1.0 && stage.wizard.is_none() {
-                                        let dy = stage.pad_scroll_vel * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
-                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
-                                    }
-                                    egui::Frame::new()
-                                        .inner_margin(Margin { left: 0, right: 8, top: 0, bottom: 2 })
-                                        .show(ui, |ui| {
-                                            let avail_w = ui.available_width();
-                                            let cols = if avail_w >= 480.0 { 2 } else { 1 };
-                                            let gap = 10.0;
-                                            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(200.0);
-                                            let mut row_start = 0;
-                                            while row_start < count {
-                                                ui.horizontal_top(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = gap;
-                                                    for col_i in 0..cols {
-                                                        let idx = row_start + col_i;
-                                                        if idx >= count {
-                                                            break;
-                                                        }
-                                                        let pname = player_names.get(idx).cloned().unwrap_or_else(|| t!("game.input_player", n = idx + 1));
-                                                        let wiz_focus = stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
-                                                        ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                                            ui.set_width(card_w);
-                                                            ui.set_max_width(card_w);
-                                                            if draw_instance_card(
-                                                                ui,
-                                                                idx,
-                                                                card_w,
-                                                                &pname,
-                                                                &mut profiles,
-                                                                stage.selected.as_ref(),
-                                                                wiz_focus,
-                                                                kbm,
-                                                                pads,
-                                                                &mut o.split_input_names,
-                                                            ) {
-                                                                if stage.selected.is_some() {
-                                                                    stage.selected = None;
-                                                                }
-                                                                changed = true;
-                                                            }
-                                                        });
-                                                    }
-                                                });
-                                                ui.add_space(gap);
-                                                row_start += cols;
-                                            }
-                                        });
-                                });
-                        });
-                    });
-
-                    // --- Optional Live Input Monitor Drawer ---
-                    if stage.show_monitor {
-                        ui.add_space(8.0);
-                        let cursor_mode = if multi_mouse_in(&profiles) {
-                            t!("input_stage.cursor_multi")
-                        } else {
-                            t!("input_stage.cursor_hw")
-                        };
-                        let mon_out = egui::Frame::new()
-                            .fill(theme::FIELD)
-                            .stroke(Stroke::new(1.0, theme::line()))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(egui::RichText::new(t!("input_stage.monitor")).font(theme::strong(12.0)).color(TEXT));
-                                    super::shell_chrome::top_bar_divider_h(ui, 14.0);
-                                    ui.label(egui::RichText::new(cursor_mode).size(11.5).color(ACCENT_HI));
-                                    super::shell_chrome::top_bar_divider_h(ui, 14.0);
-                                    let kb_n = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).count();
-                                    let ms_n = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).count();
-                                    let counts = format!(
-                                        "{} · {} · {}",
-                                        t!("game.input_kb_count", n = kb_n),
-                                        t!("game.input_mouse_count", n = ms_n),
-                                        t!("game.input_pad_count", n = pads.len()),
-                                    );
-                                    ui.label(egui::RichText::new(counts).size(11.5).color(TEXT2));
-                                });
-                                ui.add_space(4.0);
-                                widgets::vscroll()
-                                    .id_salt("input-stage-monitor-tokens")
-                                    .max_height(52.0)
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            for (i, prof) in profiles.iter().enumerate() {
-                                                let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-                                                ui.label(egui::RichText::new(format!("P{}: {}", i + 1, prof.to_token())).size(11.0).color(col));
-                                                ui.add_space(8.0);
-                                            }
-                                        });
-                                    });
-                            });
-                        let mr = mon_out.response.rect;
-                        let mhi = Rect::from_min_size(mr.min + vec2(10.0, 1.0), vec2((mr.width() - 20.0).max(0.0), 1.0));
-                        ui.painter().rect_filled(mhi, 0.5, Color32::from_white_alpha(16));
-                    }
                     });
                 });
             });
         });
 
     // Floating drag-and-drop ghost pill under the cursor while dragging a device.
+    draw_drag_ghost_pill(ctx);
+
+    // Step the "Press to Assign All" guided wizard after modal controls so clicking
+    // Next/Cancel or pressing Escape never accidentally pins that mouse/keyboard.
+    if !closing {
+        step_guided_wizard(stage, o, kbm, active_pad, wizard_ui_acted, wizard_banner_hovered, closed, &mut profiles, &mut changed);
+    }
+
+    if changed {
+        for (i, prof) in profiles.iter().enumerate() {
+            o.set_split_profile(i, prof);
+        }
+    }
+    if closed && !closing && theme::effects() {
+        stage.begin_close();
+        ctx.request_repaint();
+        return (false, changed);
+    }
+    (closed, changed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_modal_header_and_presets(
+    ui: &mut egui::Ui,
+    stage: &mut InputStage,
+    o: &mut GameOptions,
+    count: usize,
+    kbm: &[KbmDeviceInfo],
+    profiles: &mut Vec<InstanceInputs>,
+    changed: &mut bool,
+    closed: &mut bool,
+    wizard_ui_acted: &mut bool,
+) {
+    let full_title = format!("{} — {}", t!("input_stage.title"), stage.game_name);
+    let spacing_x = ui.spacing().item_spacing.x;
+    let right_btns_w = button_width(ui, true, t!("input_stage.done"))
+        + button_width(ui, true, t!("input_stage.monitor"))
+        + spacing_x * 2.0
+        + 8.0;
+    let title_w = (ui.available_width() - 32.0 - 6.0 - spacing_x * 2.0 - right_btns_w).max(140.0);
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        ui.painter().rect_filled(ir, 9.0, ACCENT.gamma_multiply(0.16));
+        Icon::Sliders.paint(ui.painter(), ir.center(), 16.0, ACCENT_HI);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.set_width(title_w);
+            ui.set_max_width(title_w);
+            ui.add(
+                egui::Label::new(egui::RichText::new(&full_title).font(theme::strong(17.0)).color(TEXT))
+                    .truncate(),
+            )
+            .on_hover_text(&full_title);
+            ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.sub")).size(12.0).color(TEXT2)).wrap());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let done_resp = widgets::button(ui, Some(Icon::Check), t!("input_stage.done"), widgets::Kind::Primary);
+            if std::mem::take(&mut stage.focus_first) && widgets::nav_mode() {
+                done_resp.request_focus();
+            }
+            if done_resp.clicked() {
+                *closed = true;
+            }
+            if widgets::button(
+                ui,
+                Some(Icon::Info),
+                t!("input_stage.monitor"),
+                if stage.show_monitor { widgets::Kind::Secondary } else { widgets::Kind::Ghost },
+            )
+            .clicked()
+            {
+                stage.show_monitor = !stage.show_monitor;
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    ui.horizontal_wrapped(|ui| {
+        if widgets::button(ui, Some(Icon::Bolt), t!("input_stage.preset_auto"), widgets::Kind::Secondary).clicked() {
+            *profiles = vec![InstanceInputs::auto(); count];
+            *changed = true;
+        }
+        if widgets::button(ui, Some(Icon::Keyboard), t!("input_stage.preset_split_kbm"), widgets::Kind::Secondary).clicked() {
+            *profiles = apply_preset_split_kbm(count, kbm);
+            for dev in kbm {
+                let prefix = if dev.kind == KbmKind::Keyboard { "kb" } else { "mouse" };
+                o.remember_input_name(&format!("{prefix}:{:016x}", dev.key), &dev.label);
+            }
+            *changed = true;
+        }
+        if widgets::button(ui, Some(Icon::Gamepad), t!("input_stage.preset_two_pads"), widgets::Kind::Secondary).clicked() {
+            *profiles = apply_preset_two_pads(count);
+            *changed = true;
+        }
+        if widgets::button(ui, Some(Icon::Gamepad), t!("input_stage.preset_pads_only"), widgets::Kind::Secondary).clicked() {
+            *profiles = apply_preset_pads_only(count);
+            *changed = true;
+        }
+        ui.add_space(8.0);
+        let wiz_on = stage.wizard.is_some();
+        if widgets::button(
+            ui,
+            Some(Icon::Search),
+            t!("input_stage.wizard"),
+            if wiz_on { widgets::Kind::Primary } else { widgets::Kind::Secondary },
+        )
+        .clicked()
+        {
+            *wizard_ui_acted = true;
+            if wiz_on {
+                stage.wizard = None;
+            } else {
+                let seen: HashMap<u64, bool> = kbm.iter().map(|d| (d.key, d.active)).collect();
+                stage.wizard = Some(WizardState { slot: 0, kbm_seen_active: seen, last_pad_id: None, pad_armed: false });
+                stage.selected = None;
+            }
+        }
+    });
+}
+
+fn draw_wizard_or_selection_banner(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    stage: &mut InputStage,
+    count: usize,
+    kbm: &[KbmDeviceInfo],
+    wizard_ui_acted: &mut bool,
+) -> bool {
+    let mut wizard_banner_hovered = false;
+    if let Some(wiz) = stage.wizard.as_mut() {
+        ui.add_space(8.0);
+        let slot = wiz.slot;
+        let col = PLAYER_COLORS[slot % PLAYER_COLORS.len()];
+        let banner = egui::Frame::new()
+            .fill(col.gamma_multiply(0.14))
+            .stroke(Stroke::new(1.2, col.gamma_multiply(0.75)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 8));
+        let mut advance = false;
+        let mut finish = false;
+        let is_last = slot + 1 >= count;
+        let next_lbl = if is_last { t!("input_stage.wizard_done") } else { t!("input_stage.wizard_next") };
+        let banner_resp = banner.show(ui, |ui| {
+            let sx = ui.spacing().item_spacing.x;
+            let btns_w = button_width(ui, false, t!("game.input_cancel"))
+                + button_width(ui, false, next_lbl)
+                + sx * 2.0
+                + 8.0;
+            let prompt_w = (ui.available_width() - 12.0 - sx - btns_w).max(120.0);
+            ui.horizontal(|ui| {
+                let pulse = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.4, 1.0);
+                let (dr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                fx::dot(ui.painter(), dr.center(), 4.5, col.gamma_multiply(pulse));
+                ui.vertical(|ui| {
+                    ui.set_width(prompt_w);
+                    ui.set_max_width(prompt_w);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t!("input_stage.wizard_prompt", n = slot + 1))
+                                .font(theme::strong(13.0))
+                                .color(TEXT),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::button(ui, None, t!("game.input_cancel"), widgets::Kind::Ghost).clicked() {
+                        finish = true;
+                    }
+                    if widgets::button(ui, None, next_lbl, widgets::Kind::Primary).clicked() {
+                        if is_last {
+                            finish = true;
+                        } else {
+                            advance = true;
+                        }
+                    }
+                });
+            });
+        });
+        wizard_banner_hovered = banner_resp.response.contains_pointer();
+        if finish {
+            *wizard_ui_acted = true;
+            stage.wizard = None;
+        } else if advance {
+            *wizard_ui_acted = true;
+            wiz.slot += 1;
+            wiz.kbm_seen_active = kbm.iter().map(|d| (d.key, d.active)).collect();
+            wiz.last_pad_id = None;
+            wiz.pad_armed = false;
+        }
+    } else if let Some(sel) = stage.selected.clone() {
+        ui.add_space(6.0);
+        let mut clear_sel = false;
+        egui::Frame::new()
+            .fill(ACCENT.gamma_multiply(0.14))
+            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                let cancel_w = mini_btn_width(ui, t!("game.input_cancel")) + ui.spacing().item_spacing.x + 8.0;
+                let text_w = (ui.available_width() - cancel_w).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(text_w);
+                        ui.set_max_width(text_w);
+                        let (_, lbl) = sel.name_entry();
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{lbl} — {}", t!("input_stage.select_hint")))
+                                    .size(12.0)
+                                    .color(TEXT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if mini_btn(ui, t!("game.input_cancel"), TEXT2) {
+                            clear_sel = true;
+                        }
+                    });
+                });
+            });
+        if clear_sel {
+            stage.selected = None;
+        }
+    }
+    wizard_banner_hovered
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hardware_dock_column(
+    ui: &mut egui::Ui,
+    dock_w: f32,
+    body_h: f32,
+    stage: &mut InputStage,
+    o: &mut GameOptions,
+    count: usize,
+    pads: &[DeviceInfo],
+    kbm: &[KbmDeviceInfo],
+    profiles: &mut [InstanceInputs],
+    changed: &mut bool,
+) {
+    ui.allocate_ui_with_layout(vec2(dock_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        egui::Frame::new()
+            .fill(theme::BG)
+            .stroke(Stroke::new(1.0, theme::line()))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_min_width((dock_w - 20.0).max(160.0));
+                ui.set_min_height((body_h - 20.0).max(80.0));
+                ui.label(egui::RichText::new(t!("input_stage.dock_title")).font(theme::strong(13.5)).color(TEXT));
+                ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.select_hint")).size(11.0).color(TEXT3)).wrap());
+                ui.add_space(6.0);
+                // Keep default ScrollSource on the device dock so dragging device pills
+                // onto player cards never fights vertical list scrolling.
+                egui::ScrollArea::vertical()
+                    .id_salt("input-stage-dock")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .inner_margin(Margin { left: 0, right: 6, top: 0, bottom: 0 })
+                            .show(ui, |ui| {
+                                draw_dock_kbm_section(ui, KbmKind::Keyboard, stage, o, count, kbm, profiles, changed);
+                                ui.add_space(8.0);
+                                draw_dock_kbm_section(ui, KbmKind::Mouse, stage, o, count, kbm, profiles, changed);
+                                ui.add_space(8.0);
+                                dock_section(ui, t!("input_stage.sec_controllers"));
+                                if pads.is_empty() {
+                                    ui.label(egui::RichText::new(t!("input_stage.none")).size(11.5).color(TEXT3));
+                                } else {
+                                    for dev in pads {
+                                        let Some(pin) = DevicePin::parse(&dev.id) else { continue };
+                                        let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
+                                        let owner = owner_of_pad(profiles, &dev.id);
+                                        if let Some(assign_to) = draw_dock_device(
+                                            ui,
+                                            Icon::Gamepad,
+                                            &dev.label,
+                                            &dev.badge,
+                                            dev.active,
+                                            owner.map(|(p, port)| (p, Some(port))),
+                                            stage.selected.as_ref() == Some(&sd),
+                                            count,
+                                            &sd,
+                                        ) {
+                                            if let Some(target) = assign_to {
+                                                assign_device_to_instance(profiles, target, &sd);
+                                                o.remember_input_name(&dev.id, &dev.label);
+                                                stage.selected = None;
+                                                *changed = true;
+                                            } else {
+                                                stage.selected = if stage.selected.as_ref() == Some(&sd) { None } else { Some(sd) };
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                    });
+            });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dock_kbm_section(
+    ui: &mut egui::Ui,
+    kind: KbmKind,
+    stage: &mut InputStage,
+    o: &mut GameOptions,
+    count: usize,
+    kbm: &[KbmDeviceInfo],
+    profiles: &mut [InstanceInputs],
+    changed: &mut bool,
+) {
+    let (title, icon) = match kind {
+        KbmKind::Keyboard => (t!("input_stage.sec_keyboards"), Icon::Keyboard),
+        KbmKind::Mouse => (t!("input_stage.sec_mice"), Icon::Mouse),
+    };
+    dock_section(ui, title);
+    let devs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == kind).collect();
+    if devs.is_empty() {
+        ui.label(egui::RichText::new(t!("input_stage.none")).size(11.5).color(TEXT3));
+        return;
+    }
+    for dev in devs {
+        let sd = match kind {
+            KbmKind::Keyboard => StageDevice::Keyboard { key: dev.key, label: dev.label.clone() },
+            KbmKind::Mouse => StageDevice::Mouse { key: dev.key, label: dev.label.clone() },
+        };
+        let owner = owner_of_kbm(profiles, kind, dev.key);
+        let sub_badge = if dev.active && !dev.last_activity.is_empty() {
+            format!("{} · {}", dev.last_activity, dev.badge)
+        } else {
+            dev.badge.clone()
+        };
+        if let Some(assign_to) = draw_dock_device(
+            ui,
+            icon,
+            &dev.label,
+            &sub_badge,
+            dev.active,
+            owner.map(|p| (p, None)),
+            stage.selected.as_ref() == Some(&sd),
+            count,
+            &sd,
+        ) {
+            if let Some(target) = assign_to {
+                assign_device_to_instance(profiles, target, &sd);
+                let (tok, lbl) = sd.name_entry();
+                o.remember_input_name(&tok, &lbl);
+                stage.selected = None;
+                *changed = true;
+            } else {
+                stage.selected = if stage.selected.as_ref() == Some(&sd) { None } else { Some(sd) };
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_instance_cards_column(
+    ui: &mut egui::Ui,
+    cards_w: f32,
+    body_h: f32,
+    stage: &mut InputStage,
+    o: &mut GameOptions,
+    count: usize,
+    player_names: &[String],
+    pads: &[DeviceInfo],
+    kbm: &[KbmDeviceInfo],
+    profiles: &mut [InstanceInputs],
+    changed: &mut bool,
+) {
+    ui.allocate_ui_with_layout(vec2(cards_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        widgets::vscroll()
+            .id_salt("input-stage-cards")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                if stage.pad_scroll_vel.abs() > 1.0 && stage.wizard.is_none() {
+                    let dy = stage.pad_scroll_vel * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
+                egui::Frame::new()
+                    .inner_margin(Margin { left: 0, right: 8, top: 0, bottom: 2 })
+                    .show(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        let cols = if avail_w >= 480.0 { 2 } else { 1 };
+                        let gap = 10.0;
+                        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(200.0);
+                        let mut row_start = 0;
+                        while row_start < count {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for col_i in 0..cols {
+                                    let idx = row_start + col_i;
+                                    if idx >= count {
+                                        break;
+                                    }
+                                    let pname = player_names.get(idx).cloned().unwrap_or_else(|| t!("game.input_player", n = idx + 1));
+                                    let wiz_focus = stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
+                                    ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.set_width(card_w);
+                                        ui.set_max_width(card_w);
+                                        if draw_instance_card(
+                                            ui,
+                                            idx,
+                                            card_w,
+                                            &pname,
+                                            profiles,
+                                            stage.selected.as_ref(),
+                                            wiz_focus,
+                                            kbm,
+                                            pads,
+                                            &mut o.split_input_names,
+                                        ) {
+                                            if stage.selected.is_some() {
+                                                stage.selected = None;
+                                            }
+                                            *changed = true;
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(gap);
+                            row_start += cols;
+                        }
+                    });
+            });
+    });
+}
+
+fn draw_live_monitor_drawer(
+    ui: &mut egui::Ui,
+    profiles: &[InstanceInputs],
+    kbm: &[KbmDeviceInfo],
+    pads: &[DeviceInfo],
+) {
+    ui.add_space(8.0);
+    let cursor_mode = if multi_mouse_in(profiles) {
+        t!("input_stage.cursor_multi")
+    } else {
+        t!("input_stage.cursor_hw")
+    };
+    let mon_out = egui::Frame::new()
+        .fill(theme::FIELD)
+        .stroke(Stroke::new(1.0, theme::line()))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(t!("input_stage.monitor")).font(theme::strong(12.0)).color(TEXT));
+                super::shell_chrome::top_bar_divider_h(ui, 14.0);
+                ui.label(egui::RichText::new(cursor_mode).size(11.5).color(ACCENT_HI));
+                super::shell_chrome::top_bar_divider_h(ui, 14.0);
+                let kb_n = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).count();
+                let ms_n = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).count();
+                let counts = format!(
+                    "{} · {} · {}",
+                    t!("game.input_kb_count", n = kb_n),
+                    t!("game.input_mouse_count", n = ms_n),
+                    t!("game.input_pad_count", n = pads.len()),
+                );
+                ui.label(egui::RichText::new(counts).size(11.5).color(TEXT2));
+            });
+            ui.add_space(4.0);
+            widgets::vscroll()
+                .id_salt("input-stage-monitor-tokens")
+                .max_height(52.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, prof) in profiles.iter().enumerate() {
+                            let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+                            ui.label(egui::RichText::new(format!("P{}: {}", i + 1, prof.to_token())).size(11.0).color(col));
+                            ui.add_space(8.0);
+                        }
+                    });
+                });
+        });
+    let mr = mon_out.response.rect;
+    let mhi = Rect::from_min_size(mr.min + vec2(10.0, 1.0), vec2((mr.width() - 20.0).max(0.0), 1.0));
+    ui.painter().rect_filled(mhi, 0.5, Color32::from_white_alpha(16));
+}
+
+fn draw_drag_ghost_pill(ctx: &egui::Context) {
     if let Some(drag_dev) = egui::DragAndDrop::payload::<StageDevice>(ctx)
         && let Some(pos) = ctx.pointer_hover_pos()
     {
@@ -957,56 +1038,54 @@ pub fn show_modal(
                     });
             });
     }
+}
 
-    // Step the "Press to Assign All" guided wizard after modal controls so clicking
-    // Next/Cancel or pressing Escape never accidentally pins that mouse/keyboard.
-    if !closing && let Some(wiz) = stage.wizard.as_mut() {
-        for dev in kbm {
-            let was = wiz.kbm_seen_active.insert(dev.key, dev.active).unwrap_or(false);
-            let skip = wizard_ui_acted
-                || closed
-                || (dev.kind == KbmKind::Mouse && wizard_banner_hovered)
-                || (dev.kind == KbmKind::Keyboard && dev.last_activity == "Esc");
-            if dev.active && !was && !skip {
-                let sd = match dev.kind {
-                    KbmKind::Keyboard => StageDevice::Keyboard { key: dev.key, label: dev.label.clone() },
-                    KbmKind::Mouse => StageDevice::Mouse { key: dev.key, label: dev.label.clone() },
-                };
-                assign_device_to_instance(&mut profiles, wiz.slot, &sd);
-                let (tok, lbl) = sd.name_entry();
-                o.remember_input_name(&tok, &lbl);
-                changed = true;
-            }
-        }
-        if !wiz.pad_armed {
-            if active_pad.is_none() {
-                wiz.pad_armed = true;
-            }
-        } else if !wizard_ui_acted && !closed
-            && let Some(dev) = active_pad
-            && wiz.last_pad_id.as_deref() != Some(dev.id.as_str())
-            && let Some(pin) = DevicePin::parse(&dev.id)
-        {
-            let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
-            assign_device_to_instance(&mut profiles, wiz.slot, &sd);
-            o.remember_input_name(&dev.id, &dev.label);
-            wiz.last_pad_id = Some(dev.id.clone());
-            wiz.pad_armed = false;
-            changed = true;
+#[allow(clippy::too_many_arguments)]
+fn step_guided_wizard(
+    stage: &mut InputStage,
+    o: &mut GameOptions,
+    kbm: &[KbmDeviceInfo],
+    active_pad: Option<&DeviceInfo>,
+    wizard_ui_acted: bool,
+    wizard_banner_hovered: bool,
+    closed: bool,
+    profiles: &mut [InstanceInputs],
+    changed: &mut bool,
+) {
+    let Some(wiz) = stage.wizard.as_mut() else { return };
+    for dev in kbm {
+        let was = wiz.kbm_seen_active.insert(dev.key, dev.active).unwrap_or(false);
+        let skip = wizard_ui_acted
+            || closed
+            || (dev.kind == KbmKind::Mouse && wizard_banner_hovered)
+            || (dev.kind == KbmKind::Keyboard && dev.last_activity == "Esc");
+        if dev.active && !was && !skip {
+            let sd = match dev.kind {
+                KbmKind::Keyboard => StageDevice::Keyboard { key: dev.key, label: dev.label.clone() },
+                KbmKind::Mouse => StageDevice::Mouse { key: dev.key, label: dev.label.clone() },
+            };
+            assign_device_to_instance(profiles, wiz.slot, &sd);
+            let (tok, lbl) = sd.name_entry();
+            o.remember_input_name(&tok, &lbl);
+            *changed = true;
         }
     }
-
-    if changed {
-        for (i, prof) in profiles.iter().enumerate() {
-            o.set_split_profile(i, prof);
+    if !wiz.pad_armed {
+        if active_pad.is_none() {
+            wiz.pad_armed = true;
         }
+    } else if !wizard_ui_acted && !closed
+        && let Some(dev) = active_pad
+        && wiz.last_pad_id.as_deref() != Some(dev.id.as_str())
+        && let Some(pin) = DevicePin::parse(&dev.id)
+    {
+        let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
+        assign_device_to_instance(profiles, wiz.slot, &sd);
+        o.remember_input_name(&dev.id, &dev.label);
+        wiz.last_pad_id = Some(dev.id.clone());
+        wiz.pad_armed = false;
+        *changed = true;
     }
-    if closed && !closing && theme::effects() {
-        stage.begin_close();
-        ctx.request_repaint();
-        return (false, changed);
-    }
-    (closed, changed)
 }
 
 fn dock_section(ui: &mut egui::Ui, label: &str) {
