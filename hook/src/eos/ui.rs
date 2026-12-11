@@ -57,39 +57,53 @@ fn user(o: *const LocalUserOptions) -> usize {
     if o.is_null() { 0 } else { unsafe { (*o).LocalUserId } }
 }
 
-unsafe extern "system" fn show_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
-    let local = user(o);
-    let r = if crate::overlay::page("friends", None) { SUCCESS } else { NOT_CONFIGURED };
-    later(move || unsafe { call(cb, &CompletionId { ResultCode: r, ClientData: cd, Id: local }) });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn show_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
+        let local = user(o);
+        let r = if crate::overlay::page("friends", None) { SUCCESS } else { NOT_CONFIGURED };
+        later(move || unsafe { call(cb, &CompletionId { ResultCode: r, ClientData: cd, Id: local }) });
+    }
 }
 
-unsafe extern "system" fn hide_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
-    let local = user(o);
-    crate::overlay::close();
-    later(move || unsafe { call(cb, &CompletionId { ResultCode: SUCCESS, ClientData: cd, Id: local }) });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn hide_friends(_h: usize, o: *const LocalUserOptions, cd: usize, cb: usize) {
+        let local = user(o);
+        crate::overlay::close();
+        later(move || unsafe { call(cb, &CompletionId { ResultCode: SUCCESS, ClientData: cd, Id: local }) });
+    }
 }
 
-unsafe extern "system" fn friends_visible(_h: usize, _o: *const LocalUserOptions) -> i32 {
-    i32::from(crate::overlay::visible())
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friends_visible(_h: usize, _o: *const LocalUserOptions) -> i32 {
+        i32::from(crate::overlay::visible())
+    }
 }
 
-unsafe extern "system" fn show_profile(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-    let (local, target) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
-    let peer = ids::peer_of_epic(target);
-    let r = if crate::overlay::page("profile", peer) { SUCCESS } else { NOT_CONFIGURED };
-    later(move || unsafe { call(cb, &CompletionTwoIds { ResultCode: r, ClientData: cd, First: local, Second: target }) });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn show_profile(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
+        let (local, target) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
+        let peer = ids::peer_of_epic(target);
+        let r = if crate::overlay::page("profile", peer) { SUCCESS } else { NOT_CONFIGURED };
+        later(move || unsafe { call(cb, &CompletionTwoIds { ResultCode: r, ClientData: cd, First: local, Second: target }) });
+    }
 }
 
-unsafe extern "system" fn notify_display(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::DisplaySettings, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_display(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::DisplaySettings, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
-unsafe extern "system" fn success(_h: usize, _o: usize) -> i32 {
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn success(_h: usize, _o: usize) -> i32 {
+        SUCCESS
+    }
 }
 
 /// PeerParty's overlay opened or closed (overlay.rs tells every `OverlayListener`):

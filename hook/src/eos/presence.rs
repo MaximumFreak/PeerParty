@@ -222,88 +222,98 @@ fn target(o: *const UsersOptions) -> Option<PeerId> {
     ids::peer_of_epic(unsafe { (*o).TargetUserId })
 }
 
-unsafe extern "system" fn query_presence(_h: usize, o: *const UsersOptions, cd: usize, cb: usize) {
-    let (local, remote) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
-    let r = match target(o) {
-        Some(p) if presence_of(p).is_some() => SUCCESS,
-        Some(_) => NOT_FOUND,
-        None => INVALID_PARAMETERS,
-    };
-    later(move || {
-        let info = QueryInfo {
-            ResultCode: r,
-            ClientData: cd,
-            LocalUserId: local,
-            TargetUserId: remote,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_presence(_h: usize, o: *const UsersOptions, cd: usize, cb: usize) {
+        let (local, remote) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } };
+        let r = match target(o) {
+            Some(p) if presence_of(p).is_some() => SUCCESS,
+            Some(_) => NOT_FOUND,
+            None => INVALID_PARAMETERS,
         };
-        unsafe { call(cb, &info) };
-    });
+        later(move || {
+            let info = QueryInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LocalUserId: local,
+                TargetUserId: remote,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
 }
 
-unsafe extern "system" fn has_presence(_h: usize, o: *const UsersOptions) -> i32 {
-    target(o).and_then(presence_of).is_some() as i32
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn has_presence(_h: usize, o: *const UsersOptions) -> i32 {
+        target(o).and_then(presence_of).is_some() as i32
+    }
 }
 
-unsafe extern "system" fn copy_presence(_h: usize, o: *const UsersOptions, out: *mut usize) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_presence(_h: usize, o: *const UsersOptions, out: *mut usize) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = target(o) else {
+            return INVALID_PARAMETERS;
+        };
+        let Some(m) = presence_of(peer) else {
+            return NOT_FOUND;
+        };
+        let mut keep = Vec::new();
+        let records: Vec<DataRecord> = m
+            .data
+            .iter()
+            .map(|(k, v)| DataRecord {
+                ApiVersion: 1,
+                Key: owned_str(&mut keep, k),
+                Value: owned_str(&mut keep, v),
+            })
+            .collect();
+        let info = Info {
+            ApiVersion: 3,
+            Status: m.status.unwrap_or(ONLINE),
+            UserId: ids::epic(peer),
+            ProductId: owned_str(&mut keep, &super::product_id()),
+            ProductVersion: owned_str(&mut keep, ""),
+            Platform: owned_str(&mut keep, "WIN"),
+            RichText: owned_str(&mut keep, m.rich.as_deref().unwrap_or("")),
+            RecordsCount: records.len() as i32,
+            Records: std::ptr::null(),
+            ProductName: owned_str(&mut keep, ""),
+            IntegratedPlatform: owned_str(&mut keep, ""),
+        };
+        struct Block {
+            info: Info,
+            records: Vec<DataRecord>,
+        }
+        let p = hand_out(Block { info, records }, keep) as *mut Block;
+        unsafe {
+            (*p).info.Records = (*p).records.as_ptr();
+            *out = &(*p).info as *const Info as usize;
+        }
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = target(o) else {
-        return INVALID_PARAMETERS;
-    };
-    let Some(m) = presence_of(peer) else {
-        return NOT_FOUND;
-    };
-    let mut keep = Vec::new();
-    let records: Vec<DataRecord> = m
-        .data
-        .iter()
-        .map(|(k, v)| DataRecord {
-            ApiVersion: 1,
-            Key: owned_str(&mut keep, k),
-            Value: owned_str(&mut keep, v),
-        })
-        .collect();
-    let info = Info {
-        ApiVersion: 3,
-        Status: m.status.unwrap_or(ONLINE),
-        UserId: ids::epic(peer),
-        ProductId: owned_str(&mut keep, &super::product_id()),
-        ProductVersion: owned_str(&mut keep, ""),
-        Platform: owned_str(&mut keep, "WIN"),
-        RichText: owned_str(&mut keep, m.rich.as_deref().unwrap_or("")),
-        RecordsCount: records.len() as i32,
-        Records: std::ptr::null(),
-        ProductName: owned_str(&mut keep, ""),
-        IntegratedPlatform: owned_str(&mut keep, ""),
-    };
-    struct Block {
-        info: Info,
-        records: Vec<DataRecord>,
-    }
-    let p = hand_out(Block { info, records }, keep) as *mut Block;
-    unsafe {
-        (*p).info.Records = (*p).records.as_ptr();
-        *out = &(*p).info as *const Info as usize;
-    }
-    SUCCESS
 }
 
-unsafe extern "system" fn free(p: usize) {
-    release(p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn free(p: usize) {
+        release(p);
+    }
 }
 
-unsafe extern "system" fn create_modification(_h: usize, _o: usize, out: *mut usize) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_modification(_h: usize, _o: usize, out: *mut usize) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        // Starts from what we have: a modification only changes what it sets.
+        let m = Box::new(crate::sys::lock(&MINE).clone());
+        let k = &*m as *const Mine as usize;
+        crate::sys::lock(&EDITS).insert(k, m);
+        unsafe { *out = k };
+        SUCCESS
     }
-    // Starts from what we have: a modification only changes what it sets.
-    let m = Box::new(crate::sys::lock(&MINE).clone());
-    let k = &*m as *const Mine as usize;
-    crate::sys::lock(&EDITS).insert(k, m);
-    unsafe { *out = k };
-    SUCCESS
 }
 
 fn with_edit(h: usize, f: impl FnOnce(&mut Mine) -> i32) -> i32 {
@@ -313,40 +323,46 @@ fn with_edit(h: usize, f: impl FnOnce(&mut Mine) -> i32) -> i32 {
     }
 }
 
-unsafe extern "system" fn mod_set_status(h: usize, o: *const super::abi::I32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_status(h: usize, o: *const super::abi::I32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let s = unsafe { (*o).Value };
+        if !(0..=4).contains(&s) {
+            return 3008; // EOS_Presence_StatusInvalid
+        }
+        with_edit(h, |m| {
+            m.status = Some(s);
+            SUCCESS
+        })
     }
-    let s = unsafe { (*o).Value };
-    if !(0..=4).contains(&s) {
-        return 3008; // EOS_Presence_StatusInvalid
-    }
-    with_edit(h, |m| {
-        m.status = Some(s);
-        SUCCESS
-    })
 }
 
-unsafe extern "system" fn mod_set_rich_text(h: usize, o: *const super::abi::PtrOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_rich_text(h: usize, o: *const super::abi::PtrOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let t = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        with_edit(h, |m| {
+            m.rich = Some(t);
+            SUCCESS
+        })
     }
-    let t = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-    with_edit(h, |m| {
-        m.rich = Some(t);
-        SUCCESS
-    })
 }
 
-unsafe extern "system" fn mod_set_join_info(h: usize, o: *const super::abi::PtrOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_join_info(h: usize, o: *const super::abi::PtrOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let j = unsafe { text((*o).Value as *const c_char) }.filter(|s| !s.is_empty());
+        with_edit(h, |m| {
+            m.join = j;
+            SUCCESS
+        })
     }
-    let j = unsafe { text((*o).Value as *const c_char) }.filter(|s| !s.is_empty());
-    with_edit(h, |m| {
-        m.join = j;
-        SUCCESS
-    })
 }
 
 unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String>)>> {
@@ -369,115 +385,133 @@ unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String
     )
 }
 
-unsafe extern "system" fn mod_set_data(h: usize, o: *const RecordsOptions) -> i32 {
-    let Some(rs) = (unsafe { records(o) }) else {
-        return INVALID_PARAMETERS;
-    };
-    with_edit(h, |m| {
-        for (k, v) in rs {
-            m.data.insert(k, v.unwrap_or_default());
-        }
-        SUCCESS
-    })
-}
-
-/// DeleteData's records are `{ApiVersion, Key}`: the same start as a data record.
-unsafe extern "system" fn mod_delete_data(h: usize, o: *const RecordsOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let o = unsafe { &*o };
-    if o.RecordsCount < 0 || (o.RecordsCount > 0 && o.Records.is_null()) {
-        return INVALID_PARAMETERS;
-    }
-    #[allow(non_snake_case)]
-    #[repr(C)]
-    struct RecordId {
-        ApiVersion: i32,
-        Key: *const c_char,
-    }
-    let ids = if o.RecordsCount == 0 { &[] } else { unsafe { std::slice::from_raw_parts(o.Records as *const RecordId, o.RecordsCount as usize) } };
-    let keys: Vec<String> = ids.iter().filter_map(|r| unsafe { text(r.Key) }).collect();
-    with_edit(h, |m| {
-        for k in keys {
-            m.data.remove(&k);
-        }
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_ignore(h: usize, _o: usize) -> i32 {
-    with_edit(h, |_| SUCCESS)
-}
-
-unsafe extern "system" fn mod_release(h: usize) {
-    crate::sys::lock(&EDITS).remove(&h);
-}
-
-unsafe extern "system" fn set_presence(_h: usize, o: *const SetPresenceOptions, cd: usize, cb: usize) {
-    let (local, edit) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).Modification) } };
-    let new = crate::sys::lock(&EDITS).get(&edit).map(|m| (**m).clone());
-    let r = match new {
-        Some(m) => {
-            trace("EOS_Presence_SetPresence", || {
-                format!("status={:?} rich={:?} join={:?} data={}", m.status, m.rich, m.join, m.data.len())
-            });
-            crate::net::set_presence("eos", to_keys(&m));
-            *crate::sys::lock(&MINE) = m;
-            SUCCESS
-        }
-        None => INVALID_PARAMETERS,
-    };
-    later(move || {
-        let info = SetPresenceInfo {
-            ResultCode: r,
-            ClientData: cd,
-            LocalUserId: local,
-            RichPresenceResultCode: r,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_data(h: usize, o: *const RecordsOptions) -> i32 {
+        let Some(rs) = (unsafe { records(o) }) else {
+            return INVALID_PARAMETERS;
         };
-        unsafe { call(cb, &info) };
-    });
-    // Our own presence changed too.
-    if r == SUCCESS {
-        if let Some(me) = lan().map(|l| l.me()) {
-            later(move || changed(me));
+        with_edit(h, |m| {
+            for (k, v) in rs {
+                m.data.insert(k, v.unwrap_or_default());
+            }
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// DeleteData's records are `{ApiVersion, Key}`: the same start as a data record.
+    unsafe extern "system" fn mod_delete_data(h: usize, o: *const RecordsOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let o = unsafe { &*o };
+        if o.RecordsCount < 0 || (o.RecordsCount > 0 && o.Records.is_null()) {
+            return INVALID_PARAMETERS;
+        }
+        #[allow(non_snake_case)]
+        #[repr(C)]
+        struct RecordId {
+            ApiVersion: i32,
+            Key: *const c_char,
+        }
+        let ids = if o.RecordsCount == 0 { &[] } else { unsafe { std::slice::from_raw_parts(o.Records as *const RecordId, o.RecordsCount as usize) } };
+        let keys: Vec<String> = ids.iter().filter_map(|r| unsafe { text(r.Key) }).collect();
+        with_edit(h, |m| {
+            for k in keys {
+                m.data.remove(&k);
+            }
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_ignore(h: usize, _o: usize) -> i32 {
+        with_edit(h, |_| SUCCESS)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_release(h: usize) {
+        crate::sys::lock(&EDITS).remove(&h);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_presence(_h: usize, o: *const SetPresenceOptions, cd: usize, cb: usize) {
+        let (local, edit) = if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).Modification) } };
+        let new = crate::sys::lock(&EDITS).get(&edit).map(|m| (**m).clone());
+        let r = match new {
+            Some(m) => {
+                trace("EOS_Presence_SetPresence", || {
+                    format!("status={:?} rich={:?} join={:?} data={}", m.status, m.rich, m.join, m.data.len())
+                });
+                crate::net::set_presence("eos", to_keys(&m));
+                *crate::sys::lock(&MINE) = m;
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        };
+        later(move || {
+            let info = SetPresenceInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LocalUserId: local,
+                RichPresenceResultCode: r,
+            };
+            unsafe { call(cb, &info) };
+        });
+        // Our own presence changed too.
+        if r == SUCCESS {
+            if let Some(me) = lan().map(|l| l.me()) {
+                later(move || changed(me));
+            }
         }
     }
 }
 
-unsafe extern "system" fn get_join_info(_h: usize, o: *const UsersOptions, buf: *mut c_char, len: *mut i32) -> i32 {
-    if len.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let Some(peer) = target(o) else {
-        return INVALID_PARAMETERS;
-    };
-    let Some(join) = presence_of(peer).and_then(|m| m.join) else {
-        return NOT_FOUND;
-    };
-    let need = join.len() as i32 + 1;
-    unsafe {
-        if buf.is_null() || *len < need {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_join_info(_h: usize, o: *const UsersOptions, buf: *mut c_char, len: *mut i32) -> i32 {
+        if len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let Some(peer) = target(o) else {
+            return INVALID_PARAMETERS;
+        };
+        let Some(join) = presence_of(peer).and_then(|m| m.join) else {
+            return NOT_FOUND;
+        };
+        let need = join.len() as i32 + 1;
+        unsafe {
+            if buf.is_null() || *len < need {
+                *len = need;
+                return LIMIT_EXCEEDED;
+            }
+            std::ptr::copy_nonoverlapping(join.as_ptr(), buf as *mut u8, join.len());
+            *buf.add(join.len()) = 0;
             *len = need;
-            return LIMIT_EXCEEDED;
         }
-        std::ptr::copy_nonoverlapping(join.as_ptr(), buf as *mut u8, join.len());
-        *buf.add(join.len()) = 0;
-        *len = need;
+        SUCCESS
     }
-    SUCCESS
 }
 
-unsafe extern "system" fn notify_changed(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::PresenceChanged, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_changed(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::PresenceChanged, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_join_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::JoinGameAccepted, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_join_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::JoinGameAccepted, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
 fn changed(peer: PeerId) {

@@ -272,75 +272,79 @@ fn complete(cb: usize, cd: usize, result: i32, lobby_id: &str) {
 
 // ---- lifecycle ----
 
-unsafe extern "system" fn create_lobby(
-    _h: usize,
-    o: *const abi::CreateLobbyOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let (Some(lan), false) = (lan(), o.is_null()) else {
-        return complete(cb, cd, NO_CONNECTION, "");
-    };
-    let o = unsafe { &*o };
-    let v = o.ApiVersion;
-    let Some(permission) = u8::try_from(o.PermissionLevel).ok().and_then(Permission::from_u8) else {
-        return complete(cb, cd, INVALID_PARAMETERS, "");
-    };
-    let mut spec = Lobby::new(NS);
-    spec.max_members = o.MaxLobbyMembers.max(1);
-    spec.permission = permission;
-    spec.allow_invites = v < abi::CREATELOBBY_ALLOW_INVITES || o.bAllowInvites != 0;
-    if v >= abi::CREATELOBBY_BUCKET {
-        spec.bucket = unsafe { text(o.BucketId) }.unwrap_or_default();
-    }
-    spec.host_migration = v < abi::CREATELOBBY_DISABLE_MIGRATION || o.bDisableHostMigration == 0;
-    if v >= abi::CREATELOBBY_LOBBY_ID {
-        spec.id = unsafe { text(o.LobbyId) }.unwrap_or_default();
-    }
-    spec.join_by_id = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bEnableJoinById != 0;
-    // bEnableRTCRoom and LocalRTCOptions follow bDisableHostMigration (eos_lobby_types.h),
-    // one version on: in an older struct they'd be read from past its end.
-    let rtc = v >= abi::CREATELOBBY_RTC && o.bEnableRTCRoom != 0;
-    if rtc {
-        super::rtc::lobby_voice(o.LocalRTCOptions);
-    }
-    // What LobbyDetails_CopyInfo says back, on every member's PC: kept with the lobby.
-    let rejoin = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bRejoinAfterKickRequiresInvite != 0;
-    for (key, on) in [(FLAG_PRESENCE, v >= abi::CREATELOBBY_PRESENCE && o.bPresenceEnabled != 0), (FLAG_RTC, rtc), (FLAG_REJOIN, rejoin)] {
-        if on {
-            peerparty_core::set_attr(&mut spec.attrs, Attr { key: key.into(), value: peerparty_core::Value::Bool(true), public: true });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_lobby(
+        _h: usize,
+        o: *const abi::CreateLobbyOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (Some(lan), false) = (lan(), o.is_null()) else {
+            return complete(cb, cd, NO_CONNECTION, "");
+        };
+        let o = unsafe { &*o };
+        let v = o.ApiVersion;
+        let Some(permission) = u8::try_from(o.PermissionLevel).ok().and_then(Permission::from_u8) else {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        let mut spec = Lobby::new(NS);
+        spec.max_members = o.MaxLobbyMembers.max(1);
+        spec.permission = permission;
+        spec.allow_invites = v < abi::CREATELOBBY_ALLOW_INVITES || o.bAllowInvites != 0;
+        if v >= abi::CREATELOBBY_BUCKET {
+            spec.bucket = unsafe { text(o.BucketId) }.unwrap_or_default();
         }
-    }
-    match lan.create_lobby(spec) {
-        Ok(l) => {
-            if rtc {
-                super::rtc::lobby_voice_for(&l.id, o.LocalRTCOptions);
+        spec.host_migration = v < abi::CREATELOBBY_DISABLE_MIGRATION || o.bDisableHostMigration == 0;
+        if v >= abi::CREATELOBBY_LOBBY_ID {
+            spec.id = unsafe { text(o.LobbyId) }.unwrap_or_default();
+        }
+        spec.join_by_id = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bEnableJoinById != 0;
+        // bEnableRTCRoom and LocalRTCOptions follow bDisableHostMigration (eos_lobby_types.h),
+        // one version on: in an older struct they'd be read from past its end.
+        let rtc = v >= abi::CREATELOBBY_RTC && o.bEnableRTCRoom != 0;
+        if rtc {
+            super::rtc::lobby_voice(o.LocalRTCOptions);
+        }
+        // What LobbyDetails_CopyInfo says back, on every member's PC: kept with the lobby.
+        let rejoin = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bRejoinAfterKickRequiresInvite != 0;
+        for (key, on) in [(FLAG_PRESENCE, v >= abi::CREATELOBBY_PRESENCE && o.bPresenceEnabled != 0), (FLAG_RTC, rtc), (FLAG_REJOIN, rejoin)] {
+            if on {
+                peerparty_core::set_attr(&mut spec.attrs, Attr { key: key.into(), value: peerparty_core::Value::Bool(true), public: true });
             }
-            trace("EOS_Lobby_CreateLobby", || {
-                format!(
-                    "v={v} id={} bucket={} max={}",
-                    l.id, l.bucket, l.max_members
-                )
-            });
-            complete(cb, cd, SUCCESS, &l.id)
         }
-        Err(e) => complete(cb, cd, lobby_error(e), ""),
+        match lan.create_lobby(spec) {
+            Ok(l) => {
+                if rtc {
+                    super::rtc::lobby_voice_for(&l.id, o.LocalRTCOptions);
+                }
+                trace("EOS_Lobby_CreateLobby", || {
+                    format!(
+                        "v={v} id={} bucket={} max={}",
+                        l.id, l.bucket, l.max_members
+                    )
+                });
+                complete(cb, cd, SUCCESS, &l.id)
+            }
+            Err(e) => complete(cb, cd, lobby_error(e), ""),
+        }
     }
 }
 
-unsafe extern "system" fn destroy_lobby(
-    _h: usize,
-    o: *const abi::LobbyIdOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let id = (!o.is_null())
-        .then(|| unsafe { text((*o).LobbyId) })
-        .flatten()
-        .unwrap_or_default();
-    let r = lan().map_or(Err(LobbyError::NotFound), |l| l.destroy(&id));
-    drop_join(&id);
-    complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn destroy_lobby(
+        _h: usize,
+        o: *const abi::LobbyIdOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).LobbyId) })
+            .flatten()
+            .unwrap_or_default();
+        let r = lan().map_or(Err(LobbyError::NotFound), |l| l.destroy(&id));
+        drop_join(&id);
+        complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+    }
 }
 
 /// A join in flight that the game gave up on (it left, or destroyed, the lobby first):
@@ -375,59 +379,65 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
     }
 }
 
-unsafe extern "system" fn leave_lobby(
-    _h: usize,
-    o: *const abi::LobbyIdOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let id = (!o.is_null())
-        .then(|| unsafe { text((*o).LobbyId) })
-        .flatten()
-        .unwrap_or_default();
-    let r = lan().map_or(Err(LobbyError::NotFound), |l| l.leave(&id));
-    trace("EOS_Lobby_LeaveLobby", || format!("{id} -> {r:?}"));
-    drop_join(&id);
-    complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn leave_lobby(
+        _h: usize,
+        o: *const abi::LobbyIdOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).LobbyId) })
+            .flatten()
+            .unwrap_or_default();
+        let r = lan().map_or(Err(LobbyError::NotFound), |l| l.leave(&id));
+        trace("EOS_Lobby_LeaveLobby", || format!("{id} -> {r:?}"));
+        drop_join(&id);
+        complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+    }
 }
 
-unsafe extern "system" fn join_lobby(
-    _h: usize,
-    o: *const abi::JoinLobbyOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let target = (!o.is_null())
-        .then(|| {
-            H.lock()
-                .details
-                .get(&unsafe { (*o).LobbyDetailsHandle })
-                .map(|l| (**l).clone())
-        })
-        .flatten();
-    let (Some(lan), Some(target)) = (lan(), target) else {
-        return complete(cb, cd, INVALID_PARAMETERS, "");
-    };
-    trace("EOS_Lobby_JoinLobby", || {
-        format!("{} owner={}", target.id, target.owner)
-    });
-    let id = target.id.clone();
-    begin_join(id, cb, cd, || lan.join(&target));
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn join_lobby(
+        _h: usize,
+        o: *const abi::JoinLobbyOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let target = (!o.is_null())
+            .then(|| {
+                H.lock()
+                    .details
+                    .get(&unsafe { (*o).LobbyDetailsHandle })
+                    .map(|l| (**l).clone())
+            })
+            .flatten();
+        let (Some(lan), Some(target)) = (lan(), target) else {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        trace("EOS_Lobby_JoinLobby", || {
+            format!("{} owner={}", target.id, target.owner)
+        });
+        let id = target.id.clone();
+        begin_join(id, cb, cd, || lan.join(&target));
+    }
 }
 
-unsafe extern "system" fn join_lobby_by_id(
-    _h: usize,
-    o: *const abi::JoinLobbyByIdOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let id = (!o.is_null())
-        .then(|| unsafe { text((*o).LobbyId) })
-        .flatten();
-    let (Some(lan), Some(id)) = (lan(), id) else {
-        return complete(cb, cd, INVALID_PARAMETERS, "");
-    };
-    begin_join(id.clone(), cb, cd, || lan.join_by_id(NS, &id));
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn join_lobby_by_id(
+        _h: usize,
+        o: *const abi::JoinLobbyByIdOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).LobbyId) })
+            .flatten();
+        let (Some(lan), Some(id)) = (lan(), id) else {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        begin_join(id.clone(), cb, cd, || lan.join_by_id(NS, &id));
+    }
 }
 
 unsafe fn member_action(
@@ -453,70 +463,88 @@ unsafe fn member_action(
     complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
 }
 
-unsafe extern "system" fn promote_member(
-    _h: usize,
-    o: *const abi::MemberActionOptions,
-    cd: usize,
-    cb: usize,
-) {
-    unsafe { member_action(o, cd, cb, |l, id, t| l.promote(id, t)) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn promote_member(
+        _h: usize,
+        o: *const abi::MemberActionOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        unsafe { member_action(o, cd, cb, |l, id, t| l.promote(id, t)) }
+    }
 }
 
-unsafe extern "system" fn kick_member(
-    _h: usize,
-    o: *const abi::MemberActionOptions,
-    cd: usize,
-    cb: usize,
-) {
-    unsafe { member_action(o, cd, cb, |l, id, t| l.kick(id, t)) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn kick_member(
+        _h: usize,
+        o: *const abi::MemberActionOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        unsafe { member_action(o, cd, cb, |l, id, t| l.kick(id, t)) }
+    }
 }
 
-/// No invites on the LAN; the query succeeds with none.
-unsafe extern "system" fn query_invites(
-    _h: usize,
-    o: *const abi::LocalUserOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let local = if o.is_null() {
-        0
-    } else {
-        unsafe { (*o).LocalUserId }
-    };
-    later(move || {
-        let info = abi::CompletionId {
-            ResultCode: SUCCESS,
-            ClientData: cd,
-            Id: local,
+crate::sys::ffi::ffi_fn! {
+    /// No invites on the LAN; the query succeeds with none.
+    unsafe extern "system" fn query_invites(
+        _h: usize,
+        o: *const abi::LocalUserOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let local = if o.is_null() {
+            0
+        } else {
+            unsafe { (*o).LocalUserId }
         };
-        unsafe { call(cb, &info) };
-    });
+        later(move || {
+            let info = abi::CompletionId {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+                Id: local,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
 }
 
-unsafe extern "system" fn free(p: usize) {
-    release(p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn free(p: usize) {
+        release(p);
+    }
 }
 
 // ---- notifications ----
 
-unsafe extern "system" fn notify_update(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::LobbyUpdate, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_update(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::LobbyUpdate, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_member_update(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::LobbyMemberUpdate, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_member_update(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::LobbyMemberUpdate, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_member_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::LobbyMemberStatus, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_member_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::LobbyMemberStatus, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::Never, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::Never, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
 /// Lobby events for another front end's lobbies (Steam's are "steam:<id>").
@@ -717,106 +745,120 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
     }
 }
 
-unsafe extern "system" fn notify_invite_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::LobbyInviteReceived, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_invite_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::LobbyInviteReceived, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_invite_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::LobbyInviteAccepted, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_invite_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::LobbyInviteAccepted, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn notify_join_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::JoinLobbyAccepted, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_join_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::JoinLobbyAccepted, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn send_invite(
-    _h: usize,
-    o: *const abi::SendInviteOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let (id, target) = if o.is_null() {
-        (String::new(), None)
-    } else {
-        unsafe {
-            (
-                text((*o).LobbyId).unwrap_or_default(),
-                ids::peer_of_puid((*o).TargetUserId),
-            )
-        }
-    };
-    let lobby = lan().and_then(|l| l.lobby(&id));
-    let r = match (lan(), lobby, target) {
-        (Some(l), Some(lobby), Some(t)) => {
-            let connect = crate::invite::connect_of(crate::net::Front::Steam);
-            if l.invite(Some(t), &connect, Some(&lobby)) > 0 {
-                SUCCESS
-            } else {
-                NOT_FOUND
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_invite(
+        _h: usize,
+        o: *const abi::SendInviteOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (id, target) = if o.is_null() {
+            (String::new(), None)
+        } else {
+            unsafe {
+                (
+                    text((*o).LobbyId).unwrap_or_default(),
+                    ids::peer_of_puid((*o).TargetUserId),
+                )
             }
-        }
-        (_, None, _) => NOT_FOUND,
-        _ => INVALID_USER,
-    };
-    trace("EOS_Lobby_SendInvite", || format!("{id} -> {target:?} {r}"));
-    complete(cb, cd, r, &id);
-}
-
-unsafe extern "system" fn reject_invite(
-    _h: usize,
-    o: *const abi::RejectInviteOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let id = (!o.is_null())
-        .then(|| unsafe { text((*o).InviteId) })
-        .flatten()
-        .unwrap_or_default();
-    let mut h = crate::sys::lock(&H);
-    let before = h.invites.len();
-    h.invites.retain(|(i, _, _)| *i != id);
-    let r = if h.invites.len() < before {
-        SUCCESS
-    } else {
-        NOT_FOUND
-    };
-    drop(h);
-    complete(cb, cd, r, &id);
-}
-
-unsafe extern "system" fn invite_count(_h: usize, _o: usize) -> u32 {
-    crate::sys::lock(&H).invites.len() as u32
-}
-
-unsafe extern "system" fn invite_id_by_index(
-    _h: usize,
-    o: *const abi::IndexOptions,
-    buf: *mut c_char,
-    len: *mut i32,
-) -> i32 {
-    if o.is_null() || len.is_null() {
-        return INVALID_PARAMETERS;
+        };
+        let lobby = lan().and_then(|l| l.lobby(&id));
+        let r = match (lan(), lobby, target) {
+            (Some(l), Some(lobby), Some(t)) => {
+                let connect = crate::invite::connect_of(crate::net::Front::Steam);
+                if l.invite(Some(t), &connect, Some(&lobby)) > 0 {
+                    SUCCESS
+                } else {
+                    NOT_FOUND
+                }
+            }
+            (_, None, _) => NOT_FOUND,
+            _ => INVALID_USER,
+        };
+        trace("EOS_Lobby_SendInvite", || format!("{id} -> {target:?} {r}"));
+        complete(cb, cd, r, &id);
     }
-    let i = unsafe { (*o).Index } as usize;
-    let Some(id) = H
-        .lock()
-        .invites
-        .get(i)
-        .map(|(id, _, _)| id.clone())
-    else {
-        return NOT_FOUND;
-    };
-    let need = id.len() as i32 + 1;
-    unsafe {
-        if buf.is_null() || *len < need {
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reject_invite(
+        _h: usize,
+        o: *const abi::RejectInviteOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).InviteId) })
+            .flatten()
+            .unwrap_or_default();
+        let mut h = crate::sys::lock(&H);
+        let before = h.invites.len();
+        h.invites.retain(|(i, _, _)| *i != id);
+        let r = if h.invites.len() < before {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        };
+        drop(h);
+        complete(cb, cd, r, &id);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn invite_count(_h: usize, _o: usize) -> u32 {
+        crate::sys::lock(&H).invites.len() as u32
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn invite_id_by_index(
+        _h: usize,
+        o: *const abi::IndexOptions,
+        buf: *mut c_char,
+        len: *mut i32,
+    ) -> i32 {
+        if o.is_null() || len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let i = unsafe { (*o).Index } as usize;
+        let Some(id) = H
+            .lock()
+            .invites
+            .get(i)
+            .map(|(id, _, _)| id.clone())
+        else {
+            return NOT_FOUND;
+        };
+        let need = id.len() as i32 + 1;
+        unsafe {
+            if buf.is_null() || *len < need {
+                *len = need;
+                return LIMIT_EXCEEDED;
+            }
+            std::ptr::copy_nonoverlapping(id.as_ptr(), buf as *mut u8, id.len());
+            *buf.add(id.len()) = 0;
             *len = need;
-            return LIMIT_EXCEEDED;
         }
-        std::ptr::copy_nonoverlapping(id.as_ptr(), buf as *mut u8, id.len());
-        *buf.add(id.len()) = 0;
-        *len = need;
+        SUCCESS
     }
-    SUCCESS
 }
 
 fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
@@ -827,71 +869,77 @@ fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
     SUCCESS
 }
 
-unsafe extern "system" fn copy_by_invite(
-    _h: usize,
-    o: *const abi::PtrOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-    let lobby = H
-        .lock()
-        .invites
-        .iter()
-        .find(|(i, _, _)| *i == id)
-        .map(|(_, l, _)| l.clone());
-    match lobby {
-        Some(l) => hand_out_details(l, out),
-        None => NOT_FOUND,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_by_invite(
+        _h: usize,
+        o: *const abi::PtrOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        let lobby = H
+            .lock()
+            .invites
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, l, _)| l.clone());
+        match lobby {
+            Some(l) => hand_out_details(l, out),
+            None => NOT_FOUND,
+        }
     }
 }
 
-unsafe extern "system" fn copy_by_ui_event(
-    _h: usize,
-    o: *const abi::UiEventIdOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let ev = unsafe { (*o).UiEventId };
-    let lobby = crate::sys::lock(&H).ui_events.get(&ev).cloned();
-    match lobby {
-        Some(l) => hand_out_details(l, out),
-        None => NOT_FOUND,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_by_ui_event(
+        _h: usize,
+        o: *const abi::UiEventIdOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let ev = unsafe { (*o).UiEventId };
+        let lobby = crate::sys::lock(&H).ui_events.get(&ev).cloned();
+        match lobby {
+            Some(l) => hand_out_details(l, out),
+            None => NOT_FOUND,
+        }
     }
 }
 
 // ---- modification ----
 
-unsafe extern "system" fn update_lobby_modification(
-    _h: usize,
-    o: *const abi::LobbyIdOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_lobby_modification(
+        _h: usize,
+        o: *const abi::LobbyIdOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let id = unsafe { text((*o).LobbyId) }.unwrap_or_default();
+        let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else {
+            return NOT_FOUND;
+        };
+        let m = Box::new(ModObj {
+            lobby_id: id,
+            edited: lobby,
+            lobby_changed: false,
+            member_set: Vec::new(),
+            member_remove: Vec::new(),
+        });
+        let k = key(&*m);
+        crate::sys::lock(&H).mods.insert(k, m);
+        unsafe { *out = k };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let id = unsafe { text((*o).LobbyId) }.unwrap_or_default();
-    let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else {
-        return NOT_FOUND;
-    };
-    let m = Box::new(ModObj {
-        lobby_id: id,
-        edited: lobby,
-        lobby_changed: false,
-        member_set: Vec::new(),
-        member_remove: Vec::new(),
-    });
-    let k = key(&*m);
-    crate::sys::lock(&H).mods.insert(k, m);
-    unsafe { *out = k };
-    SUCCESS
 }
 
 fn with_mod(handle: usize, f: impl FnOnce(&mut ModObj) -> i32) -> i32 {
@@ -901,194 +949,218 @@ fn with_mod(handle: usize, f: impl FnOnce(&mut ModObj) -> i32) -> i32 {
     }
 }
 
-unsafe extern "system" fn mod_set_bucket(h: usize, o: *const abi::PtrOptions) -> i32 {
-    let Some(b) = (!o.is_null())
-        .then(|| unsafe { text((*o).Value as *const c_char) })
-        .flatten()
-    else {
-        return INVALID_PARAMETERS;
-    };
-    with_mod(h, |m| {
-        m.edited.bucket = b;
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_set_permission(h: usize, o: *const abi::I32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let Some(p) = u8::try_from(unsafe { (*o).Value }).ok().and_then(Permission::from_u8) else {
-        return INVALID_PARAMETERS;
-    };
-    with_mod(h, |m| {
-        m.edited.permission = p;
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_set_max_members(h: usize, o: *const abi::U32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let n = unsafe { (*o).Value };
-    with_mod(h, |m| {
-        m.edited.max_members = n.max(1);
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let allow = unsafe { (*o).Value } != 0;
-    with_mod(h, |m| {
-        m.edited.allow_invites = allow;
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_ignore(h: usize, _o: usize) -> i32 {
-    with_mod(h, |_| SUCCESS)
-}
-
-unsafe extern "system" fn mod_add_attribute(h: usize, o: *const abi::AddAttributeOptions) -> i32 {
-    let Some(a) = (!o.is_null())
-        .then(|| unsafe { read_attr((*o).Attribute, (*o).Visibility) })
-        .flatten()
-    else {
-        return INVALID_PARAMETERS;
-    };
-    crate::log!(
-        "eos-lan lobby attribute {} = {:?} ({})",
-        a.key,
-        a.value,
-        if a.public { "public" } else { "private" }
-    );
-    if ours(&a) {
-        return INVALID_PARAMETERS;
-    }
-    with_mod(h, |m| {
-        peerparty_core::set_attr(&mut m.edited.attrs, a);
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_remove_attribute(h: usize, o: *const abi::KeyOptions) -> i32 {
-    let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
-        return INVALID_PARAMETERS;
-    };
-    if k.starts_with(char::from(1)) {
-        return INVALID_PARAMETERS;
-    }
-    with_mod(h, |m| {
-        peerparty_core::remove_attr(&mut m.edited.attrs, &k);
-        m.lobby_changed = true;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_add_member_attribute(
-    h: usize,
-    o: *const abi::AddAttributeOptions,
-) -> i32 {
-    let Some(a) = (!o.is_null())
-        .then(|| unsafe { read_attr((*o).Attribute, (*o).Visibility) })
-        .flatten()
-    else {
-        return INVALID_PARAMETERS;
-    };
-    with_mod(h, |m| {
-        m.member_remove.retain(|k| !k.eq_ignore_ascii_case(&a.key));
-        peerparty_core::set_attr(&mut m.member_set, a);
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_remove_member_attribute(h: usize, o: *const abi::KeyOptions) -> i32 {
-    let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
-        return INVALID_PARAMETERS;
-    };
-    with_mod(h, |m| {
-        peerparty_core::remove_attr(&mut m.member_set, &k);
-        m.member_remove.push(k);
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn mod_release(h: usize) {
-    crate::sys::lock(&H).mods.remove(&h);
-}
-
-unsafe extern "system" fn update_lobby(
-    _h: usize,
-    o: *const abi::UpdateLobbyOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let m = (!o.is_null())
-        .then(|| {
-            let h = crate::sys::lock(&H);
-            h.mods
-                .get(&unsafe { (*o).LobbyModificationHandle })
-                .map(|m| {
-                    (
-                        m.lobby_id.clone(),
-                        m.lobby_changed.then(|| m.edited.clone()),
-                        m.member_set.clone(),
-                        m.member_remove.clone(),
-                    )
-                })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_bucket(h: usize, o: *const abi::PtrOptions) -> i32 {
+        let Some(b) = (!o.is_null())
+            .then(|| unsafe { text((*o).Value as *const c_char) })
+            .flatten()
+        else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| {
+            m.edited.bucket = b;
+            m.lobby_changed = true;
+            SUCCESS
         })
-        .flatten();
-    let Some((id, edited, set, remove)) = m else {
-        return complete(cb, cd, INVALID_PARAMETERS, "");
-    };
-    let r = lan().map_or(Err(LobbyError::NotFound), |l| {
-        l.update(&id, edited.as_ref(), &set, &remove)
-    });
-    trace("EOS_Lobby_UpdateLobby", || {
-        format!(
-            "{id} lobby={} member_set={} -> {r:?}",
-            edited.is_some(),
-            set.len()
-        )
-    });
-    complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_permission(h: usize, o: *const abi::I32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let Some(p) = u8::try_from(unsafe { (*o).Value }).ok().and_then(Permission::from_u8) else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| {
+            m.edited.permission = p;
+            m.lobby_changed = true;
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_max_members(h: usize, o: *const abi::U32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let n = unsafe { (*o).Value };
+        with_mod(h, |m| {
+            m.edited.max_members = n.max(1);
+            m.lobby_changed = true;
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_set_invites(h: usize, o: *const abi::I32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let allow = unsafe { (*o).Value } != 0;
+        with_mod(h, |m| {
+            m.edited.allow_invites = allow;
+            m.lobby_changed = true;
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_ignore(h: usize, _o: usize) -> i32 {
+        with_mod(h, |_| SUCCESS)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_add_attribute(h: usize, o: *const abi::AddAttributeOptions) -> i32 {
+        let Some(a) = (!o.is_null())
+            .then(|| unsafe { read_attr((*o).Attribute, (*o).Visibility) })
+            .flatten()
+        else {
+            return INVALID_PARAMETERS;
+        };
+        crate::log!(
+            "eos-lan lobby attribute {} = {:?} ({})",
+            a.key,
+            a.value,
+            if a.public { "public" } else { "private" }
+        );
+        if ours(&a) {
+            return INVALID_PARAMETERS;
+        }
+        with_mod(h, |m| {
+            peerparty_core::set_attr(&mut m.edited.attrs, a);
+            m.lobby_changed = true;
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_remove_attribute(h: usize, o: *const abi::KeyOptions) -> i32 {
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        if k.starts_with(char::from(1)) {
+            return INVALID_PARAMETERS;
+        }
+        with_mod(h, |m| {
+            peerparty_core::remove_attr(&mut m.edited.attrs, &k);
+            m.lobby_changed = true;
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_add_member_attribute(
+        h: usize,
+        o: *const abi::AddAttributeOptions,
+    ) -> i32 {
+        let Some(a) = (!o.is_null())
+            .then(|| unsafe { read_attr((*o).Attribute, (*o).Visibility) })
+            .flatten()
+        else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| {
+            m.member_remove.retain(|k| !k.eq_ignore_ascii_case(&a.key));
+            peerparty_core::set_attr(&mut m.member_set, a);
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_remove_member_attribute(h: usize, o: *const abi::KeyOptions) -> i32 {
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        with_mod(h, |m| {
+            peerparty_core::remove_attr(&mut m.member_set, &k);
+            m.member_remove.push(k);
+            SUCCESS
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn mod_release(h: usize) {
+        crate::sys::lock(&H).mods.remove(&h);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_lobby(
+        _h: usize,
+        o: *const abi::UpdateLobbyOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let m = (!o.is_null())
+            .then(|| {
+                let h = crate::sys::lock(&H);
+                h.mods
+                    .get(&unsafe { (*o).LobbyModificationHandle })
+                    .map(|m| {
+                        (
+                            m.lobby_id.clone(),
+                            m.lobby_changed.then(|| m.edited.clone()),
+                            m.member_set.clone(),
+                            m.member_remove.clone(),
+                        )
+                    })
+            })
+            .flatten();
+        let Some((id, edited, set, remove)) = m else {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        };
+        let r = lan().map_or(Err(LobbyError::NotFound), |l| {
+            l.update(&id, edited.as_ref(), &set, &remove)
+        });
+        trace("EOS_Lobby_UpdateLobby", || {
+            format!(
+                "{id} lobby={} member_set={} -> {r:?}",
+                edited.is_some(),
+                set.len()
+            )
+        });
+        complete(cb, cd, r.map_or_else(lobby_error, |_| SUCCESS), &id);
+    }
 }
 
 // ---- search ----
 
-unsafe extern "system" fn create_search(
-    _h: usize,
-    o: *const abi::U32Options,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let mut query = Query::new(NS);
-    if !o.is_null() {
-        let max = unsafe { (*o).Value };
-        if max > 0 {
-            query.max_results = max.min(200);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_search(
+        _h: usize,
+        o: *const abi::U32Options,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
         }
+        let mut query = Query::new(NS);
+        if !o.is_null() {
+            let max = unsafe { (*o).Value };
+            if max > 0 {
+                query.max_results = max.min(200);
+            }
+        }
+        let s = Box::new(SearchObj {
+            query,
+            results: Vec::new(),
+            searching: false,
+        });
+        let k = key(&*s);
+        crate::sys::lock(&H).searches.insert(k, s);
+        unsafe { *out = k };
+        SUCCESS
     }
-    let s = Box::new(SearchObj {
-        query,
-        results: Vec::new(),
-        searching: false,
-    });
-    let k = key(&*s);
-    crate::sys::lock(&H).searches.insert(k, s);
-    unsafe { *out = k };
-    SUCCESS
 }
 
 fn with_search(handle: usize, f: impl FnOnce(&mut SearchObj) -> i32) -> i32 {
@@ -1098,27 +1170,31 @@ fn with_search(handle: usize, f: impl FnOnce(&mut SearchObj) -> i32) -> i32 {
     }
 }
 
-unsafe extern "system" fn search_set_lobby_id(h: usize, o: *const abi::PtrOptions) -> i32 {
-    let id = (!o.is_null())
-        .then(|| unsafe { text((*o).Value as *const c_char) })
-        .flatten();
-    with_search(h, |s| {
-        s.query.lobby_id = id;
-        SUCCESS
-    })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_set_lobby_id(h: usize, o: *const abi::PtrOptions) -> i32 {
+        let id = (!o.is_null())
+            .then(|| unsafe { text((*o).Value as *const c_char) })
+            .flatten();
+        with_search(h, |s| {
+            s.query.lobby_id = id;
+            SUCCESS
+        })
+    }
 }
 
-unsafe extern "system" fn search_set_target(h: usize, o: *const abi::PtrOptions) -> i32 {
-    let target = (!o.is_null())
-        .then(|| ids::peer_of_puid(unsafe { (*o).Value }))
-        .flatten();
-    if target.is_none() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_set_target(h: usize, o: *const abi::PtrOptions) -> i32 {
+        let target = (!o.is_null())
+            .then(|| ids::peer_of_puid(unsafe { (*o).Value }))
+            .flatten();
+        if target.is_none() {
+            return INVALID_PARAMETERS;
+        }
+        with_search(h, |s| {
+            s.query.member = target;
+            SUCCESS
+        })
     }
-    with_search(h, |s| {
-        s.query.member = target;
-        SUCCESS
-    })
 }
 
 fn filter_key(f: &Filter) -> Option<&str> {
@@ -1130,187 +1206,203 @@ fn filter_key(f: &Filter) -> Option<&str> {
     }
 }
 
-unsafe extern "system" fn search_set_parameter(
-    h: usize,
-    o: *const abi::SetParameterOptions,
-) -> i32 {
-    let Some(a) = (!o.is_null())
-        .then(|| unsafe { read_attr((*o).Parameter, abi::VISIBILITY_PUBLIC) })
-        .flatten()
-    else {
-        return INVALID_PARAMETERS;
-    };
-    let op = op(unsafe { (*o).ComparisonOp });
-    let as_int = |v: &Value| match v {
-        Value::Int(i) => *i,
-        Value::Double(d) => *d as i64,
-        _ => 0,
-    };
-    let filter = match a.key.to_ascii_lowercase().as_str() {
-        "bucket" => Filter::Bucket {
-            op,
-            value: a.value.text(),
-        },
-        "mincurrentmembers" => Filter::MinMembers(as_int(&a.value)),
-        "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
-        _ => Filter::Attr {
-            key: a.key.clone(),
-            op,
-            value: a.value.clone(),
-        },
-    };
-    with_search(h, |s| {
-        let k = filter_key(&filter).map(|k| k.to_ascii_lowercase());
-        s.query
-            .filters
-            .retain(|f| filter_key(f).map(|x| x.to_ascii_lowercase()) != k);
-        s.query.filters.push(filter);
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn search_remove_parameter(
-    h: usize,
-    o: *const abi::RemoveParameterOptions,
-) -> i32 {
-    let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
-        return INVALID_PARAMETERS;
-    };
-    with_search(h, |s| {
-        let before = s.query.filters.len();
-        s.query
-            .filters
-            .retain(|f| !filter_key(f).is_some_and(|x| x.eq_ignore_ascii_case(&k)));
-        if s.query.filters.len() == before {
-            NOT_FOUND
-        } else {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_set_parameter(
+        h: usize,
+        o: *const abi::SetParameterOptions,
+    ) -> i32 {
+        let Some(a) = (!o.is_null())
+            .then(|| unsafe { read_attr((*o).Parameter, abi::VISIBILITY_PUBLIC) })
+            .flatten()
+        else {
+            return INVALID_PARAMETERS;
+        };
+        let op = op(unsafe { (*o).ComparisonOp });
+        let as_int = |v: &Value| match v {
+            Value::Int(i) => *i,
+            Value::Double(d) => *d as i64,
+            _ => 0,
+        };
+        let filter = match a.key.to_ascii_lowercase().as_str() {
+            "bucket" => Filter::Bucket {
+                op,
+                value: a.value.text(),
+            },
+            "mincurrentmembers" => Filter::MinMembers(as_int(&a.value)),
+            "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
+            _ => Filter::Attr {
+                key: a.key.clone(),
+                op,
+                value: a.value.clone(),
+            },
+        };
+        with_search(h, |s| {
+            let k = filter_key(&filter).map(|k| k.to_ascii_lowercase());
+            s.query
+                .filters
+                .retain(|f| filter_key(f).map(|x| x.to_ascii_lowercase()) != k);
+            s.query.filters.push(filter);
             SUCCESS
-        }
-    })
+        })
+    }
 }
 
-unsafe extern "system" fn search_set_max(h: usize, o: *const abi::U32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let n = unsafe { (*o).Value };
-    if n == 0 || n > 200 {
-        return INVALID_PARAMETERS;
-    }
-    with_search(h, |s| {
-        s.query.max_results = n;
-        SUCCESS
-    })
-}
-
-unsafe extern "system" fn search_find(h: usize, _o: usize, cd: usize, cb: usize) {
-    let Some(lan) = lan() else {
-        return later(move || unsafe {
-            call(
-                cb,
-                &abi::Completion {
-                    ResultCode: NO_CONNECTION,
-                    ClientData: cd,
-                },
-            )
-        });
-    };
-    let query = {
-        let mut hs = crate::sys::lock(&H);
-        match hs.searches.get_mut(&h) {
-            Some(s) if s.searching => Err(ALREADY_PENDING),
-            Some(s) => {
-                // Exactly one of: a lobby id, a member, or attribute parameters.
-                let modes = s.query.lobby_id.is_some() as u8
-                    + s.query.member.is_some() as u8
-                    + (!s.query.filters.is_empty()) as u8;
-                if modes != 1 {
-                    Err(INVALID_PARAMETERS)
-                } else {
-                    s.searching = true;
-                    s.results.clear();
-                    Ok(s.query.clone())
-                }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_remove_parameter(
+        h: usize,
+        o: *const abi::RemoveParameterOptions,
+    ) -> i32 {
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+            return INVALID_PARAMETERS;
+        };
+        with_search(h, |s| {
+            let before = s.query.filters.len();
+            s.query
+                .filters
+                .retain(|f| !filter_key(f).is_some_and(|x| x.eq_ignore_ascii_case(&k)));
+            if s.query.filters.len() == before {
+                NOT_FOUND
+            } else {
+                SUCCESS
             }
-            None => Err(INVALID_PARAMETERS),
+        })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_set_max(h: usize, o: *const abi::U32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
         }
-    };
-    match query {
-        Ok(q) => {
-            trace("EOS_LobbySearch_Find", || format!("{q:?}"));
-            let id = lan.search(q);
-            crate::sys::lock(&H).finds.insert(id, (h, cb, cd));
+        let n = unsafe { (*o).Value };
+        if n == 0 || n > 200 {
+            return INVALID_PARAMETERS;
         }
-        Err(r) => later(move || unsafe {
-            call(
-                cb,
-                &abi::Completion {
-                    ResultCode: r,
-                    ClientData: cd,
-                },
-            )
-        }),
+        with_search(h, |s| {
+            s.query.max_results = n;
+            SUCCESS
+        })
     }
 }
 
-unsafe extern "system" fn search_count(h: usize, _o: usize) -> u32 {
-    H.lock()
-        .searches
-        .get(&h)
-        .filter(|s| !s.searching)
-        .map_or(0, |s| s.results.len() as u32)
-}
-
-unsafe extern "system" fn search_copy_result(
-    h: usize,
-    o: *const abi::U32Options,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_find(h: usize, _o: usize, cd: usize, cb: usize) {
+        let Some(lan) = lan() else {
+            return later(move || unsafe {
+                call(
+                    cb,
+                    &abi::Completion {
+                        ResultCode: NO_CONNECTION,
+                        ClientData: cd,
+                    },
+                )
+            });
+        };
+        let query = {
+            let mut hs = crate::sys::lock(&H);
+            match hs.searches.get_mut(&h) {
+                Some(s) if s.searching => Err(ALREADY_PENDING),
+                Some(s) => {
+                    // Exactly one of: a lobby id, a member, or attribute parameters.
+                    let modes = s.query.lobby_id.is_some() as u8
+                        + s.query.member.is_some() as u8
+                        + (!s.query.filters.is_empty()) as u8;
+                    if modes != 1 {
+                        Err(INVALID_PARAMETERS)
+                    } else {
+                        s.searching = true;
+                        s.results.clear();
+                        Ok(s.query.clone())
+                    }
+                }
+                None => Err(INVALID_PARAMETERS),
+            }
+        };
+        match query {
+            Ok(q) => {
+                trace("EOS_LobbySearch_Find", || format!("{q:?}"));
+                let id = lan.search(q);
+                crate::sys::lock(&H).finds.insert(id, (h, cb, cd));
+            }
+            Err(r) => later(move || unsafe {
+                call(
+                    cb,
+                    &abi::Completion {
+                        ResultCode: r,
+                        ClientData: cd,
+                    },
+                )
+            }),
+        }
     }
-    unsafe { *out = 0 };
-    let i = unsafe { (*o).Value } as usize;
-    let mut hs = crate::sys::lock(&H);
-    let Some(lobby) = hs
-        .searches
-        .get(&h)
-        .filter(|s| !s.searching)
-        .and_then(|s| s.results.get(i).cloned())
-    else {
-        return INVALID_PARAMETERS;
-    };
-    let d = Box::new(lobby);
-    let k = key(&*d);
-    hs.details.insert(k, d);
-    unsafe { *out = k };
-    SUCCESS
 }
 
-unsafe extern "system" fn search_release(h: usize) {
-    let mut hs = crate::sys::lock(&H);
-    hs.searches.remove(&h);
-    hs.finds.retain(|_, (handle, _, _)| *handle != h);
-}
-
-unsafe extern "system" fn copy_details_handle(
-    _h: usize,
-    o: *const abi::PtrOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_count(h: usize, _o: usize) -> u32 {
+        H.lock()
+            .searches
+            .get(&h)
+            .filter(|s| !s.searching)
+            .map_or(0, |s| s.results.len() as u32)
     }
-    unsafe { *out = 0 };
-    let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-    let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else {
-        return NOT_FOUND;
-    };
-    let d = Box::new(lobby);
-    let k = key(&*d);
-    crate::sys::lock(&H).details.insert(k, d);
-    unsafe { *out = k };
-    SUCCESS
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_copy_result(
+        h: usize,
+        o: *const abi::U32Options,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let i = unsafe { (*o).Value } as usize;
+        let mut hs = crate::sys::lock(&H);
+        let Some(lobby) = hs
+            .searches
+            .get(&h)
+            .filter(|s| !s.searching)
+            .and_then(|s| s.results.get(i).cloned())
+        else {
+            return INVALID_PARAMETERS;
+        };
+        let d = Box::new(lobby);
+        let k = key(&*d);
+        hs.details.insert(k, d);
+        unsafe { *out = k };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn search_release(h: usize) {
+        let mut hs = crate::sys::lock(&H);
+        hs.searches.remove(&h);
+        hs.finds.retain(|_, (handle, _, _)| *handle != h);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_details_handle(
+        _h: usize,
+        o: *const abi::PtrOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        let Some(lobby) = lan().and_then(|l| l.lobby(&id)) else {
+            return NOT_FOUND;
+        };
+        let d = Box::new(lobby);
+        let k = key(&*d);
+        crate::sys::lock(&H).details.insert(k, d);
+        unsafe { *out = k };
+        SUCCESS
+    }
 }
 
 // ---- details ----
@@ -1322,8 +1414,10 @@ fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
     }
 }
 
-unsafe extern "system" fn details_owner(h: usize, _o: usize) -> usize {
-    with_details(h, 0, |l| ids::puid(l.owner))
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_owner(h: usize, _o: usize) -> usize {
+        with_details(h, 0, |l| ids::puid(l.owner))
+    }
 }
 
 /// Lobby settings only CopyInfo reports, kept as attributes the game never sees (a key
@@ -1352,94 +1446,106 @@ fn flag(l: &Lobby, key: &str) -> i32 {
     l.attr(key).is_some() as i32
 }
 
-unsafe extern "system" fn details_copy_info(h: usize, _o: usize, out: *mut usize) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let Some(l) = with_details(h, None, |l| Some(l.clone())) else {
-        return INVALID_PARAMETERS;
-    };
-    let mut keep = Vec::new();
-    let info = abi::LobbyDetailsInfo {
-        ApiVersion: abi::LOBBYDETAILS_INFO_API,
-        LobbyId: owned_str(&mut keep, &l.id),
-        LobbyOwnerUserId: ids::puid(l.owner),
-        PermissionLevel: l.permission as i32,
-        AvailableSlots: l.open_slots(),
-        MaxMembers: l.max_members,
-        bAllowInvites: l.allow_invites as i32,
-        BucketId: owned_str(&mut keep, &l.bucket),
-        bAllowHostMigration: l.host_migration as i32,
-        bRTCRoomEnabled: flag(&l, FLAG_RTC),
-        bAllowJoinById: l.join_by_id as i32,
-        bRejoinAfterKickRequiresInvite: flag(&l, FLAG_REJOIN),
-        bPresenceEnabled: flag(&l, FLAG_PRESENCE),
-        AllowedPlatformIds: 0,
-        AllowedPlatformIdsCount: 0,
-    };
-    unsafe { *out = hand_out(info, keep) };
-    SUCCESS
-}
-
-unsafe extern "system" fn details_attr_count(h: usize, _o: usize) -> u32 {
-    with_details(h, 0, |l| game_attrs(l).len() as u32)
-}
-
-unsafe extern "system" fn details_attr_by_index(
-    h: usize,
-    o: *const abi::U32Options,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let i = unsafe { (*o).Value } as usize;
-    match with_details(h, None, |l| game_attrs(l).get(i).map(|a| (*a).clone())) {
-        Some(a) => {
-            unsafe { *out = hand_out_attr(&a) };
-            SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_copy_info(h: usize, _o: usize, out: *mut usize) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
         }
-        None => INVALID_PARAMETERS,
+        unsafe { *out = 0 };
+        let Some(l) = with_details(h, None, |l| Some(l.clone())) else {
+            return INVALID_PARAMETERS;
+        };
+        let mut keep = Vec::new();
+        let info = abi::LobbyDetailsInfo {
+            ApiVersion: abi::LOBBYDETAILS_INFO_API,
+            LobbyId: owned_str(&mut keep, &l.id),
+            LobbyOwnerUserId: ids::puid(l.owner),
+            PermissionLevel: l.permission as i32,
+            AvailableSlots: l.open_slots(),
+            MaxMembers: l.max_members,
+            bAllowInvites: l.allow_invites as i32,
+            BucketId: owned_str(&mut keep, &l.bucket),
+            bAllowHostMigration: l.host_migration as i32,
+            bRTCRoomEnabled: flag(&l, FLAG_RTC),
+            bAllowJoinById: l.join_by_id as i32,
+            bRejoinAfterKickRequiresInvite: flag(&l, FLAG_REJOIN),
+            bPresenceEnabled: flag(&l, FLAG_PRESENCE),
+            AllowedPlatformIds: 0,
+            AllowedPlatformIdsCount: 0,
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
     }
 }
 
-unsafe extern "system" fn details_attr_by_key(
-    h: usize,
-    o: *const abi::PtrOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_attr_count(h: usize, _o: usize) -> u32 {
+        with_details(h, 0, |l| game_attrs(l).len() as u32)
     }
-    unsafe { *out = 0 };
-    let k = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
-    match with_details(h, None, |l| l.attr(&k).filter(|a| !ours(a)).cloned()) {
-        Some(a) => {
-            unsafe { *out = hand_out_attr(&a) };
-            SUCCESS
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_attr_by_index(
+        h: usize,
+        o: *const abi::U32Options,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
         }
-        None => {
-            let have = with_details(h, String::new(), |l| {
-                game_attrs(l).iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(",")
-            });
-            crate::log!("eos-lan LobbyDetails attribute {k} not found (has: {have})");
-            NOT_FOUND
+        unsafe { *out = 0 };
+        let i = unsafe { (*o).Value } as usize;
+        match with_details(h, None, |l| game_attrs(l).get(i).map(|a| (*a).clone())) {
+            Some(a) => {
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
         }
     }
 }
 
-unsafe extern "system" fn details_member_count(h: usize, _o: usize) -> u32 {
-    with_details(h, 0, |l| l.members.len() as u32)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_attr_by_key(
+        h: usize,
+        o: *const abi::PtrOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let k = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
+        match with_details(h, None, |l| l.attr(&k).filter(|a| !ours(a)).cloned()) {
+            Some(a) => {
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => {
+                let have = with_details(h, String::new(), |l| {
+                    game_attrs(l).iter().map(|a| a.key.as_str()).collect::<Vec<_>>().join(",")
+                });
+                crate::log!("eos-lan LobbyDetails attribute {k} not found (has: {have})");
+                NOT_FOUND
+            }
+        }
+    }
 }
 
-unsafe extern "system" fn details_member_by_index(h: usize, o: *const abi::U32Options) -> usize {
-    if o.is_null() {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_count(h: usize, _o: usize) -> u32 {
+        with_details(h, 0, |l| l.members.len() as u32)
     }
-    let i = unsafe { (*o).Value } as usize;
-    with_details(h, 0, |l| l.members.get(i).map_or(0, |m| ids::puid(m.id)))
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_by_index(h: usize, o: *const abi::U32Options) -> usize {
+        if o.is_null() {
+            return 0;
+        }
+        let i = unsafe { (*o).Value } as usize;
+        with_details(h, 0, |l| l.members.get(i).map_or(0, |m| ids::puid(m.id)))
+    }
 }
 
 fn member_attrs(h: usize, target: usize) -> Option<Vec<Attr>> {
@@ -1447,77 +1553,87 @@ fn member_attrs(h: usize, target: usize) -> Option<Vec<Attr>> {
     with_details(h, None, |l| l.member(peer).map(|m| m.attrs.clone()))
 }
 
-unsafe extern "system" fn details_member_attr_count(h: usize, o: *const abi::PtrOptions) -> u32 {
-    if o.is_null() {
-        return 0;
-    }
-    member_attrs(h, unsafe { (*o).Value }).map_or(0, |a| a.len() as u32)
-}
-
-unsafe extern "system" fn details_member_attr_by_index(
-    h: usize,
-    o: *const abi::TargetAttrIndexOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let (target, i) = unsafe { ((*o).TargetUserId, (*o).AttrIndex as usize) };
-    match member_attrs(h, target).and_then(|a| a.get(i).cloned()) {
-        Some(a) => {
-            unsafe { *out = hand_out_attr(&a) };
-            SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_attr_count(h: usize, o: *const abi::PtrOptions) -> u32 {
+        if o.is_null() {
+            return 0;
         }
-        None => INVALID_PARAMETERS,
+        member_attrs(h, unsafe { (*o).Value }).map_or(0, |a| a.len() as u32)
     }
 }
 
-unsafe extern "system" fn details_member_attr_by_key(
-    h: usize,
-    o: *const abi::TargetAttrKeyOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = 0 };
-    let (target, k) = unsafe { ((*o).TargetUserId, text((*o).AttrKey).unwrap_or_default()) };
-    match member_attrs(h, target).and_then(|a| peerparty_core::find_attr(&a, &k).cloned()) {
-        Some(a) => {
-            unsafe { *out = hand_out_attr(&a) };
-            SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_attr_by_index(
+        h: usize,
+        o: *const abi::TargetAttrIndexOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
         }
-        None => NOT_FOUND,
+        unsafe { *out = 0 };
+        let (target, i) = unsafe { ((*o).TargetUserId, (*o).AttrIndex as usize) };
+        match member_attrs(h, target).and_then(|a| a.get(i).cloned()) {
+            Some(a) => {
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        }
     }
 }
 
-unsafe extern "system" fn details_member_info(
-    h: usize,
-    o: *const abi::PtrOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_attr_by_key(
+        h: usize,
+        o: *const abi::TargetAttrKeyOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let (target, k) = unsafe { ((*o).TargetUserId, text((*o).AttrKey).unwrap_or_default()) };
+        match member_attrs(h, target).and_then(|a| peerparty_core::find_attr(&a, &k).cloned()) {
+            Some(a) => {
+                unsafe { *out = hand_out_attr(&a) };
+                SUCCESS
+            }
+            None => NOT_FOUND,
+        }
     }
-    unsafe { *out = 0 };
-    let target = unsafe { (*o).Value };
-    if member_attrs(h, target).is_none() {
-        return NOT_FOUND;
-    }
-    let info = abi::LobbyMemberInfo {
-        ApiVersion: abi::LOBBYDETAILS_MEMBERINFO_API,
-        UserId: target,
-        // EOS_OPT_Unknown; every LAN peer is on this platform.
-        Platform: 0,
-        bAllowsCrossplay: 1,
-    };
-    unsafe { *out = hand_out(info, Vec::new()) };
-    SUCCESS
 }
 
-unsafe extern "system" fn details_release(h: usize) {
-    crate::sys::lock(&H).details.remove(&h);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_member_info(
+        h: usize,
+        o: *const abi::PtrOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let target = unsafe { (*o).Value };
+        if member_attrs(h, target).is_none() {
+            return NOT_FOUND;
+        }
+        let info = abi::LobbyMemberInfo {
+            ApiVersion: abi::LOBBYDETAILS_MEMBERINFO_API,
+            UserId: target,
+            // EOS_OPT_Unknown; every LAN peer is on this platform.
+            Platform: 0,
+            bAllowsCrossplay: 1,
+        };
+        unsafe { *out = hand_out(info, Vec::new()) };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn details_release(h: usize) {
+        crate::sys::lock(&H).details.remove(&h);
+    }
 }
 
 #[cfg(test)]

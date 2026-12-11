@@ -103,58 +103,72 @@ fn name_of(peer: peerparty_core::PeerId) -> String {
     super::clamp(&name, MAX_NAME_BYTES).to_string()
 }
 
-unsafe extern "system" fn free(p: usize) {
-    release(p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn free(p: usize) {
+        release(p);
+    }
 }
 
-unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Listen::Never, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Listen::Never, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
 // ---- Connect ----
 
-unsafe extern "system" fn connect_login(_h: usize, _o: usize, cd: usize, cb: usize) {
-    let me = me();
-    trace("EOS_Connect_Login", || format!("-> {me:?}"));
-    let was = CONNECTED.swap(me.is_some(), Ordering::Relaxed);
-    later(move || {
-        let info = abi::ConnectLoginInfo {
-            ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
-            ClientData: cd,
-            LocalUserId: me.map_or(0, ids::puid),
-            ContinuanceToken: 0,
-        };
-        unsafe { call(cb, &info) };
-        if let (Some(me), false) = (me, was) {
-            for (f, cd) in listeners(Listen::ConnectLoginStatus, None) {
-                let status = abi::ConnectLoginStatusChangedInfo {
-                    ClientData: cd,
-                    LocalUserId: ids::puid(me),
-                    PreviousStatus: 0,
-                    CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
-                };
-                unsafe { call(f, &status) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_login(_h: usize, _o: usize, cd: usize, cb: usize) {
+        let me = me();
+        trace("EOS_Connect_Login", || format!("-> {me:?}"));
+        let was = CONNECTED.swap(me.is_some(), Ordering::Relaxed);
+        later(move || {
+            let info = abi::ConnectLoginInfo {
+                ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
+                ClientData: cd,
+                LocalUserId: me.map_or(0, ids::puid),
+                ContinuanceToken: 0,
+            };
+            unsafe { call(cb, &info) };
+            if let (Some(me), false) = (me, was) {
+                for (f, cd) in listeners(Listen::ConnectLoginStatus, None) {
+                    let status = abi::ConnectLoginStatusChangedInfo {
+                        ClientData: cd,
+                        LocalUserId: ids::puid(me),
+                        PreviousStatus: 0,
+                        CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
+                    };
+                    unsafe { call(f, &status) };
+                }
             }
-        }
-    });
+        });
+    }
 }
 
-unsafe extern "system" fn connect_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-    CONNECTED.store(false, Ordering::Relaxed);
-    complete_with_me(cd, cb, ids::puid);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
+        CONNECTED.store(false, Ordering::Relaxed);
+        complete_with_me(cd, cb, ids::puid);
+    }
 }
 
-unsafe extern "system" fn connect_create_user(_h: usize, _o: usize, cd: usize, cb: usize) {
-    CONNECTED.store(me().is_some(), Ordering::Relaxed);
-    complete_with_me(cd, cb, ids::puid);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_create_user(_h: usize, _o: usize, cd: usize, cb: usize) {
+        CONNECTED.store(me().is_some(), Ordering::Relaxed);
+        complete_with_me(cd, cb, ids::puid);
+    }
 }
 
-unsafe extern "system" fn connect_query_ok(_h: usize, _o: usize, cd: usize, cb: usize) {
-    complete_with_me(cd, cb, ids::puid);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_query_ok(_h: usize, _o: usize, cd: usize, cb: usize) {
+        complete_with_me(cd, cb, ids::puid);
+    }
 }
 
 /// Completes `{ResultCode, ClientData, LocalUserId}` with our id.
@@ -170,83 +184,97 @@ fn complete_with_me(cd: usize, cb: usize, id: fn(peerparty_core::PeerId) -> usiz
     });
 }
 
-unsafe extern "system" fn connect_count(_h: usize) -> i32 {
-    CONNECTED.load(Ordering::Relaxed) as i32
-}
-
-unsafe extern "system" fn connect_by_index(_h: usize, index: i32) -> usize {
-    match (index, me(), CONNECTED.load(Ordering::Relaxed)) {
-        (0, Some(me), true) => ids::puid(me),
-        _ => 0,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_count(_h: usize) -> i32 {
+        CONNECTED.load(Ordering::Relaxed) as i32
     }
 }
 
-unsafe extern "system" fn connect_status(_h: usize, id: usize) -> i32 {
-    let mine = me().is_some_and(|m| ids::peer_of_puid(id) == Some(m));
-    if mine && CONNECTED.load(Ordering::Relaxed) {
-        abi::LOGIN_STATUS_LOGGED_IN
-    } else {
-        0
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_by_index(_h: usize, index: i32) -> usize {
+        match (index, me(), CONNECTED.load(Ordering::Relaxed)) {
+            (0, Some(me), true) => ids::puid(me),
+            _ => 0,
+        }
     }
 }
 
-unsafe extern "system" fn connect_notify_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Listen::ConnectLoginStatus, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_status(_h: usize, id: usize) -> i32 {
+        let mine = me().is_some_and(|m| ids::peer_of_puid(id) == Some(m));
+        if mine && CONNECTED.load(Ordering::Relaxed) {
+            abi::LOGIN_STATUS_LOGGED_IN
+        } else {
+            0
+        }
+    }
 }
 
-unsafe extern "system" fn connect_account_count(
-    _h: usize,
-    o: *const abi::ProductUserTarget,
-) -> u32 {
-    if o.is_null() {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_notify_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Listen::ConnectLoginStatus, f, cd, None)
     }
-    ids::peer_of_puid(unsafe { (*o).TargetUserId }).is_some() as u32
 }
 
-/// One "external account" per player: the LAN identity, shown by its name.
-unsafe extern "system" fn connect_copy_user_info(
-    _h: usize,
-    o: *const abi::ProductUserTarget,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_account_count(
+        _h: usize,
+        o: *const abi::ProductUserTarget,
+    ) -> u32 {
+        if o.is_null() {
+            return 0;
+        }
+        ids::peer_of_puid(unsafe { (*o).TargetUserId }).is_some() as u32
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
-        return INVALID_USER;
-    };
-    let mut keep = Vec::new();
-    let info = abi::ExternalAccountInfo {
-        ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
-        ProductUserId: ids::puid(peer),
-        DisplayName: owned_str(&mut keep, &name_of(peer)),
-        AccountId: owned_str(&mut keep, &peer.hex()),
-        // EOS_EAT_EPIC
-        AccountIdType: 0,
-        LastLoginTime: -1,
-    };
-    unsafe { *out = hand_out(info, keep) };
-    SUCCESS
 }
 
-unsafe extern "system" fn connect_copy_by_index(
-    h: usize,
-    o: *const abi::CopyByIndexOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    /// One "external account" per player: the LAN identity, shown by its name.
+    unsafe extern "system" fn connect_copy_user_info(
+        _h: usize,
+        o: *const abi::ProductUserTarget,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
+            return INVALID_USER;
+        };
+        let mut keep = Vec::new();
+        let info = abi::ExternalAccountInfo {
+            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
+            ProductUserId: ids::puid(peer),
+            DisplayName: owned_str(&mut keep, &name_of(peer)),
+            AccountId: owned_str(&mut keep, &peer.hex()),
+            // EOS_EAT_EPIC
+            AccountIdType: 0,
+            LastLoginTime: -1,
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    if ids::peer_of_puid(unsafe { (*o).TargetUserId }).is_none() {
-        return INVALID_USER;
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_copy_by_index(
+        h: usize,
+        o: *const abi::CopyByIndexOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        if ids::peer_of_puid(unsafe { (*o).TargetUserId }).is_none() {
+            return INVALID_USER;
+        }
+        if unsafe { (*o).ExternalAccountInfoIndex } != 0 {
+            return NOT_FOUND;
+        }
+        unsafe { connect_copy_user_info(h, o.cast(), out) }
     }
-    if unsafe { (*o).ExternalAccountInfoIndex } != 0 {
-        return NOT_FOUND;
-    }
-    unsafe { connect_copy_user_info(h, o.cast(), out) }
 }
 
 /// EOS_EExternalAccountType: EPIC 0, STEAM 1, PSN 2, XBL 3.
@@ -275,22 +303,24 @@ fn external_id(peer: peerparty_core::PeerId, kind: i32) -> String {
     }
 }
 
-unsafe extern "system" fn connect_get_puid_mapping(
-    _h: usize,
-    o: *const abi::GetProductUserIdMappingOptions,
-    buf: *mut c_char,
-    len: *mut i32,
-) -> i32 {
-    if o.is_null() || len.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_get_puid_mapping(
+        _h: usize,
+        o: *const abi::GetProductUserIdMappingOptions,
+        buf: *mut c_char,
+        len: *mut i32,
+    ) -> i32 {
+        if o.is_null() || len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let (kind, target) = unsafe { ((*o).AccountIdType, (*o).TargetProductUserId) };
+        let Some(peer) = ids::peer_of_puid(target) else {
+            return NOT_FOUND;
+        };
+        let text = external_id(peer, kind);
+        trace("EOS_Connect_GetProductUserIdMapping", || format!("type {kind} {peer:?} -> {text}"));
+        unsafe { copy_text(&text, buf, len) }
     }
-    let (kind, target) = unsafe { ((*o).AccountIdType, (*o).TargetProductUserId) };
-    let Some(peer) = ids::peer_of_puid(target) else {
-        return NOT_FOUND;
-    };
-    let text = external_id(peer, kind);
-    trace("EOS_Connect_GetProductUserIdMapping", || format!("type {kind} {peer:?} -> {text}"));
-    unsafe { copy_text(&text, buf, len) }
 }
 
 /// Copies `text` and its terminator into an EOS caller's buffer, or says how long it
@@ -309,84 +339,96 @@ unsafe fn copy_text(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
     SUCCESS
 }
 
-unsafe extern "system" fn connect_get_mapping(_h: usize, o: *const abi::GetExternalAccountMappingOptions) -> usize {
-    if o.is_null() {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_get_mapping(_h: usize, o: *const abi::GetExternalAccountMappingOptions) -> usize {
+        if o.is_null() {
+            return 0;
+        }
+        let (kind, id) = unsafe { ((*o).AccountIdType, (*o).TargetExternalUserId) };
+        let id = if id.is_null() { String::new() } else { crate::sys::read::cstr(id as usize).unwrap_or_default() };
+        let peer = peer_of_external(kind, &id);
+        trace("EOS_Connect_GetExternalAccountMapping", || format!("type {kind} {id} -> {peer:?}"));
+        peer.map_or(0, ids::puid)
     }
-    let (kind, id) = unsafe { ((*o).AccountIdType, (*o).TargetExternalUserId) };
-    let id = if id.is_null() { String::new() } else { crate::sys::read::cstr(id as usize).unwrap_or_default() };
-    let peer = peer_of_external(kind, &id);
-    trace("EOS_Connect_GetExternalAccountMapping", || format!("type {kind} {id} -> {peer:?}"));
-    peer.map_or(0, ids::puid)
 }
 
-/// The player's account of the type asked for: Xbox Live (their XUID) or the LAN one.
-unsafe extern "system" fn connect_copy_by_account_type(
-    _h: usize,
-    o: *const abi::CopyByAccountTypeOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    /// The player's account of the type asked for: Xbox Live (their XUID) or the LAN one.
+    unsafe extern "system" fn connect_copy_by_account_type(
+        _h: usize,
+        o: *const abi::CopyByAccountTypeOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let kind = unsafe { (*o).AccountIdType };
+        if kind == EAT_EPIC {
+            return unsafe { connect_copy_user_info(_h, o.cast(), out) };
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
+            return INVALID_USER;
+        };
+        // A LAN player has an Xbox Live and a Steam account as the LAN layer shows them,
+        // and no other kind: a record typed EPIC would be read as the kind asked for.
+        if kind != EAT_XBL && kind != EAT_STEAM {
+            return NOT_FOUND;
+        }
+        let mut keep = Vec::new();
+        let info = abi::ExternalAccountInfo {
+            ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
+            ProductUserId: ids::puid(peer),
+            DisplayName: owned_str(&mut keep, &name_of(peer)),
+            AccountId: owned_str(&mut keep, &external_id(peer, kind)),
+            AccountIdType: kind,
+            LastLoginTime: -1,
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
     }
-    let kind = unsafe { (*o).AccountIdType };
-    if kind == EAT_EPIC {
-        return unsafe { connect_copy_user_info(_h, o.cast(), out) };
-    }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_puid(unsafe { (*o).TargetUserId }) else {
-        return INVALID_USER;
-    };
-    // A LAN player has an Xbox Live and a Steam account as the LAN layer shows them,
-    // and no other kind: a record typed EPIC would be read as the kind asked for.
-    if kind != EAT_XBL && kind != EAT_STEAM {
-        return NOT_FOUND;
-    }
-    let mut keep = Vec::new();
-    let info = abi::ExternalAccountInfo {
-        ApiVersion: abi::CONNECT_EXTERNALACCOUNTINFO_API,
-        ProductUserId: ids::puid(peer),
-        DisplayName: owned_str(&mut keep, &name_of(peer)),
-        AccountId: owned_str(&mut keep, &external_id(peer, kind)),
-        AccountIdType: kind,
-        LastLoginTime: -1,
-    };
-    unsafe { *out = hand_out(info, keep) };
-    SUCCESS
 }
 
-unsafe extern "system" fn connect_copy_id_token(
-    _h: usize,
-    o: *const abi::LocalUserOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect_copy_id_token(
+        _h: usize,
+        o: *const abi::LocalUserOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).LocalUserId }) else {
+            return INVALID_USER;
+        };
+        let mut keep = Vec::new();
+        let token = abi::ConnectIdToken {
+            ApiVersion: abi::CONNECT_IDTOKEN_API,
+            ProductUserId: ids::puid(peer),
+            JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
+        };
+        unsafe { *out = hand_out(token, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_puid(unsafe { (*o).LocalUserId }) else {
-        return INVALID_USER;
-    };
-    let mut keep = Vec::new();
-    let token = abi::ConnectIdToken {
-        ApiVersion: abi::CONNECT_IDTOKEN_API,
-        ProductUserId: ids::puid(peer),
-        JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
-    };
-    unsafe { *out = hand_out(token, keep) };
-    SUCCESS
 }
 
-unsafe extern "system" fn puid_to_string(id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
-    unsafe { ids::to_string(Kind::Product, id, buf, len) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn puid_to_string(id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
+        unsafe { ids::to_string(Kind::Product, id, buf, len) }
+    }
 }
 
-unsafe extern "system" fn puid_from_string(s: *const c_char) -> usize {
-    unsafe { ids::from_string(Kind::Product, s) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn puid_from_string(s: *const c_char) -> usize {
+        unsafe { ids::from_string(Kind::Product, s) }
+    }
 }
 
-unsafe extern "system" fn puid_is_valid(id: usize) -> i32 {
-    ids::peer_of_puid(id).is_some() as i32
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn puid_is_valid(id: usize) -> i32 {
+        ids::peer_of_puid(id).is_some() as i32
+    }
 }
 
 // ---- Auth ----
@@ -423,138 +465,162 @@ fn describe_login(o: usize) -> String {
     format!("credential type {} ({}), token {}", credential_name(c.Type), c.Type, if given { "given" } else { "none" })
 }
 
-unsafe extern "system" fn auth_login(_h: usize, o: usize, cd: usize, cb: usize) {
-    let me = me();
-    crate::log::throttled("EOS_Auth_Login credentials", 4, |_| log!("eos-lan EOS_Auth_Login: {}", describe_login(o)));
-    trace("EOS_Auth_Login", || format!("-> {me:?}"));
-    let was = AUTHED.swap(me.is_some(), Ordering::Relaxed);
-    later(move || {
-        let id = me.map_or(0, ids::epic);
-        let info = abi::AuthLoginInfo {
-            ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
-            ClientData: cd,
-            LocalUserId: id,
-            PinGrantInfo: 0,
-            ContinuanceToken: 0,
-            AccountFeatureRestrictedInfo: 0,
-            SelectedAccountId: id,
-        };
-        unsafe { call(cb, &info) };
-        if me.is_some() && !was {
-            for (f, cd) in listeners(Listen::AuthLoginStatus, None) {
-                let status = abi::AuthLoginStatusChangedInfo {
-                    ClientData: cd,
-                    LocalUserId: id,
-                    PrevStatus: 0,
-                    CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
-                };
-                unsafe { call(f, &status) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_login(_h: usize, o: usize, cd: usize, cb: usize) {
+        let me = me();
+        crate::log::throttled("EOS_Auth_Login credentials", 4, |_| log!("eos-lan EOS_Auth_Login: {}", describe_login(o)));
+        trace("EOS_Auth_Login", || format!("-> {me:?}"));
+        let was = AUTHED.swap(me.is_some(), Ordering::Relaxed);
+        later(move || {
+            let id = me.map_or(0, ids::epic);
+            let info = abi::AuthLoginInfo {
+                ResultCode: if me.is_some() { SUCCESS } else { NO_CONNECTION },
+                ClientData: cd,
+                LocalUserId: id,
+                PinGrantInfo: 0,
+                ContinuanceToken: 0,
+                AccountFeatureRestrictedInfo: 0,
+                SelectedAccountId: id,
+            };
+            unsafe { call(cb, &info) };
+            if me.is_some() && !was {
+                for (f, cd) in listeners(Listen::AuthLoginStatus, None) {
+                    let status = abi::AuthLoginStatusChangedInfo {
+                        ClientData: cd,
+                        LocalUserId: id,
+                        PrevStatus: 0,
+                        CurrentStatus: abi::LOGIN_STATUS_LOGGED_IN,
+                    };
+                    unsafe { call(f, &status) };
+                }
             }
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
+        AUTHED.store(false, Ordering::Relaxed);
+        complete_with_me(cd, cb, ids::epic);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_count(_h: usize) -> i32 {
+        AUTHED.load(Ordering::Relaxed) as i32
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_by_index(_h: usize, index: i32) -> usize {
+        match (index, me(), AUTHED.load(Ordering::Relaxed)) {
+            (0, Some(me), true) => ids::epic(me),
+            _ => 0,
         }
-    });
-}
-
-unsafe extern "system" fn auth_logout(_h: usize, _o: usize, cd: usize, cb: usize) {
-    AUTHED.store(false, Ordering::Relaxed);
-    complete_with_me(cd, cb, ids::epic);
-}
-
-unsafe extern "system" fn auth_count(_h: usize) -> i32 {
-    AUTHED.load(Ordering::Relaxed) as i32
-}
-
-unsafe extern "system" fn auth_by_index(_h: usize, index: i32) -> usize {
-    match (index, me(), AUTHED.load(Ordering::Relaxed)) {
-        (0, Some(me), true) => ids::epic(me),
-        _ => 0,
     }
 }
 
-unsafe extern "system" fn auth_status(_h: usize, id: usize) -> i32 {
-    let mine = me().is_some_and(|m| ids::peer_of_epic(id) == Some(m));
-    if mine && AUTHED.load(Ordering::Relaxed) {
-        abi::LOGIN_STATUS_LOGGED_IN
-    } else {
-        0
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_status(_h: usize, id: usize) -> i32 {
+        let mine = me().is_some_and(|m| ids::peer_of_epic(id) == Some(m));
+        if mine && AUTHED.load(Ordering::Relaxed) {
+            abi::LOGIN_STATUS_LOGGED_IN
+        } else {
+            0
+        }
     }
 }
 
-unsafe extern "system" fn auth_selected(_h: usize, local: usize, out: *mut usize) -> i32 {
-    if out.is_null() || ids::peer_of_epic(local).is_none() {
-        return INVALID_USER;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_selected(_h: usize, local: usize, out: *mut usize) -> i32 {
+        if out.is_null() || ids::peer_of_epic(local).is_none() {
+            return INVALID_USER;
+        }
+        unsafe { *out = local };
+        SUCCESS
     }
-    unsafe { *out = local };
-    SUCCESS
 }
 
-unsafe extern "system" fn auth_copy_token(
-    _h: usize,
-    _o: usize,
-    local: usize,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_copy_token(
+        _h: usize,
+        _o: usize,
+        local: usize,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_epic(local) else {
+            return INVALID_USER;
+        };
+        let mut keep = Vec::new();
+        let token = abi::AuthToken {
+            ApiVersion: abi::AUTH_TOKEN_API,
+            App: owned_str(&mut keep, "peerparty"),
+            ClientId: owned_str(&mut keep, "peerparty"),
+            AccountId: ids::epic(peer),
+            AccessToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
+            ExpiresIn: 86400.0,
+            ExpiresAt: owned_str(&mut keep, "2099-01-01T00:00:00.000Z"),
+            // EOS_ATT_USER
+            AuthType: 1,
+            RefreshToken: owned_str(&mut keep, ""),
+            RefreshExpiresIn: 0.0,
+            RefreshExpiresAt: owned_str(&mut keep, ""),
+        };
+        unsafe { *out = hand_out(token, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_epic(local) else {
-        return INVALID_USER;
-    };
-    let mut keep = Vec::new();
-    let token = abi::AuthToken {
-        ApiVersion: abi::AUTH_TOKEN_API,
-        App: owned_str(&mut keep, "peerparty"),
-        ClientId: owned_str(&mut keep, "peerparty"),
-        AccountId: ids::epic(peer),
-        AccessToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
-        ExpiresIn: 86400.0,
-        ExpiresAt: owned_str(&mut keep, "2099-01-01T00:00:00.000Z"),
-        // EOS_ATT_USER
-        AuthType: 1,
-        RefreshToken: owned_str(&mut keep, ""),
-        RefreshExpiresIn: 0.0,
-        RefreshExpiresAt: owned_str(&mut keep, ""),
-    };
-    unsafe { *out = hand_out(token, keep) };
-    SUCCESS
 }
 
-unsafe extern "system" fn auth_copy_id_token(
-    _h: usize,
-    o: *const abi::AuthCopyIdTokenOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_copy_id_token(
+        _h: usize,
+        o: *const abi::AuthCopyIdTokenOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_epic(unsafe { (*o).AccountId }) else {
+            return INVALID_USER;
+        };
+        let mut keep = Vec::new();
+        let token = abi::AuthIdToken {
+            ApiVersion: abi::AUTH_IDTOKEN_API,
+            AccountId: ids::epic(peer),
+            JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
+        };
+        unsafe { *out = hand_out(token, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_epic(unsafe { (*o).AccountId }) else {
-        return INVALID_USER;
-    };
-    let mut keep = Vec::new();
-    let token = abi::AuthIdToken {
-        ApiVersion: abi::AUTH_IDTOKEN_API,
-        AccountId: ids::epic(peer),
-        JsonWebToken: owned_str(&mut keep, &format!("peerparty.{}", peer.hex())),
-    };
-    unsafe { *out = hand_out(token, keep) };
-    SUCCESS
 }
 
-unsafe extern "system" fn auth_notify_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Listen::AuthLoginStatus, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn auth_notify_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Listen::AuthLoginStatus, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn epic_to_string(id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
-    unsafe { ids::to_string(Kind::Epic, id, buf, len) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn epic_to_string(id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
+        unsafe { ids::to_string(Kind::Epic, id, buf, len) }
+    }
 }
 
-unsafe extern "system" fn epic_from_string(s: *const c_char) -> usize {
-    unsafe { ids::from_string(Kind::Epic, s) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn epic_from_string(s: *const c_char) -> usize {
+        unsafe { ids::from_string(Kind::Epic, s) }
+    }
 }
 
-unsafe extern "system" fn epic_is_valid(id: usize) -> i32 {
-    ids::peer_of_epic(id).is_some() as i32
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn epic_is_valid(id: usize) -> i32 {
+        ids::peer_of_epic(id).is_some() as i32
+    }
 }
 
 // ---- Friends: every LAN player of this game ----
@@ -570,130 +636,144 @@ fn lan_friends() -> Vec<peerparty_core::PeerId> {
     v
 }
 
-unsafe extern "system" fn friends_query(
-    _h: usize,
-    o: *const abi::LocalUserOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let local = if o.is_null() {
-        0
-    } else {
-        unsafe { (*o).LocalUserId }
-    };
-    later(move || {
-        let info = abi::CompletionId {
-            ResultCode: SUCCESS,
-            ClientData: cd,
-            Id: local,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friends_query(
+        _h: usize,
+        o: *const abi::LocalUserOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let local = if o.is_null() {
+            0
+        } else {
+            unsafe { (*o).LocalUserId }
         };
-        unsafe { call(cb, &info) };
-    });
-}
-
-unsafe extern "system" fn friends_count(_h: usize, _o: usize) -> i32 {
-    lan_friends().len() as i32
-}
-
-unsafe extern "system" fn friend_at_index(_h: usize, o: *const abi::IndexOptions) -> usize {
-    if o.is_null() {
-        return 0;
+        later(move || {
+            let info = abi::CompletionId {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+                Id: local,
+            };
+            unsafe { call(cb, &info) };
+        });
     }
-    let i = unsafe { (*o).Index } as usize;
-    lan_friends().get(i).map_or(0, |p| ids::epic(*p))
 }
 
-unsafe extern "system" fn friend_status(_h: usize, o: *const abi::FriendStatusOptions) -> i32 {
-    if o.is_null() {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friends_count(_h: usize, _o: usize) -> i32 {
+        lan_friends().len() as i32
     }
-    let target = ids::peer_of_epic(unsafe { (*o).TargetUserId });
-    if target.is_some_and(|t| lan_friends().contains(&t)) {
-        abi::FRIENDS_STATUS_FRIENDS
-    } else {
-        0
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friend_at_index(_h: usize, o: *const abi::IndexOptions) -> usize {
+        if o.is_null() {
+            return 0;
+        }
+        let i = unsafe { (*o).Index } as usize;
+        lan_friends().get(i).map_or(0, |p| ids::epic(*p))
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn friend_status(_h: usize, o: *const abi::FriendStatusOptions) -> i32 {
+        if o.is_null() {
+            return 0;
+        }
+        let target = ids::peer_of_epic(unsafe { (*o).TargetUserId });
+        if target.is_some_and(|t| lan_friends().contains(&t)) {
+            abi::FRIENDS_STATUS_FRIENDS
+        } else {
+            0
+        }
     }
 }
 
 // ---- UserInfo ----
 
-unsafe extern "system" fn userinfo_query(
-    _h: usize,
-    o: *const abi::UserInfoTargetOptions,
-    cd: usize,
-    cb: usize,
-) {
-    let (local, target) = if o.is_null() {
-        (0, 0)
-    } else {
-        unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
-    };
-    let known = ids::peer_of_epic(target).is_some();
-    later(move || {
-        let info = abi::CompletionTwoIds {
-            ResultCode: if known { SUCCESS } else { NOT_FOUND },
-            ClientData: cd,
-            First: local,
-            Second: target,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_query(
+        _h: usize,
+        o: *const abi::UserInfoTargetOptions,
+        cd: usize,
+        cb: usize,
+    ) {
+        let (local, target) = if o.is_null() {
+            (0, 0)
+        } else {
+            unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
         };
-        unsafe { call(cb, &info) };
-    });
+        let known = ids::peer_of_epic(target).is_some();
+        later(move || {
+            let info = abi::CompletionTwoIds {
+                ResultCode: if known { SUCCESS } else { NOT_FOUND },
+                ClientData: cd,
+                First: local,
+                Second: target,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
 }
 
-unsafe extern "system" fn userinfo_copy(
-    _h: usize,
-    o: *const abi::UserInfoTargetOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_copy(
+        _h: usize,
+        o: *const abi::UserInfoTargetOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_epic(unsafe { (*o).TargetUserId }) else {
+            return NOT_FOUND;
+        };
+        let name = name_of(peer);
+        let mut keep = Vec::new();
+        let info = abi::UserInfo {
+            ApiVersion: abi::USERINFO_API,
+            UserId: ids::epic(peer),
+            Country: owned_str(&mut keep, ""),
+            DisplayName: owned_str(&mut keep, &name),
+            PreferredLanguage: owned_str(&mut keep, "en"),
+            Nickname: owned_str(&mut keep, &name),
+            DisplayNameSanitized: owned_str(&mut keep, &name),
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_epic(unsafe { (*o).TargetUserId }) else {
-        return NOT_FOUND;
-    };
-    let name = name_of(peer);
-    let mut keep = Vec::new();
-    let info = abi::UserInfo {
-        ApiVersion: abi::USERINFO_API,
-        UserId: ids::epic(peer),
-        Country: owned_str(&mut keep, ""),
-        DisplayName: owned_str(&mut keep, &name),
-        PreferredLanguage: owned_str(&mut keep, "en"),
-        Nickname: owned_str(&mut keep, &name),
-        DisplayNameSanitized: owned_str(&mut keep, &name),
-    };
-    unsafe { *out = hand_out(info, keep) };
-    SUCCESS
 }
 
 /// EOS_OPT_Epic.
 const PLATFORM_EPIC: u32 = 100;
 
-unsafe extern "system" fn userinfo_best_name(
-    _h: usize,
-    o: *const abi::UserInfoTargetOptions,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() || o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn userinfo_best_name(
+        _h: usize,
+        o: *const abi::UserInfoTargetOptions,
+        out: *mut usize,
+    ) -> i32 {
+        if out.is_null() || o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = 0 };
+        let Some(peer) = ids::peer_of_epic(unsafe { (*o).TargetUserId }) else {
+            return NOT_FOUND;
+        };
+        let name = name_of(peer);
+        let mut keep = Vec::new();
+        let info = abi::BestDisplayName {
+            ApiVersion: abi::BESTDISPLAYNAME_API,
+            UserId: ids::epic(peer),
+            DisplayName: owned_str(&mut keep, &name),
+            DisplayNameSanitized: owned_str(&mut keep, &name),
+            Nickname: owned_str(&mut keep, &name),
+            PlatformType: PLATFORM_EPIC,
+        };
+        unsafe { *out = hand_out(info, keep) };
+        SUCCESS
     }
-    unsafe { *out = 0 };
-    let Some(peer) = ids::peer_of_epic(unsafe { (*o).TargetUserId }) else {
-        return NOT_FOUND;
-    };
-    let name = name_of(peer);
-    let mut keep = Vec::new();
-    let info = abi::BestDisplayName {
-        ApiVersion: abi::BESTDISPLAYNAME_API,
-        UserId: ids::epic(peer),
-        DisplayName: owned_str(&mut keep, &name),
-        DisplayNameSanitized: owned_str(&mut keep, &name),
-        Nickname: owned_str(&mut keep, &name),
-        PlatformType: PLATFORM_EPIC,
-    };
-    unsafe { *out = hand_out(info, keep) };
-    SUCCESS
 }
 
 #[cfg(test)]
