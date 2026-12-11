@@ -1937,6 +1937,7 @@ dependencies = [
  "peerparty_hook_eos",
  "peerparty_hook_input",
  "peerparty_hook_photon",
+ "peerparty_hook_playfab",
  "peerparty_hook_rallyhere",
  "peerparty_hook_rt",
  "peerparty_hook_video",
@@ -1975,6 +1976,15 @@ version = "1.5.4"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+]
+
+[[package]]
+name = "peerparty_hook_playfab"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_hook_voice",
 ]
 
 [[package]]

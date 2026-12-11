@@ -51,19 +51,6 @@ use exports::resolve;
 
 pub const NS: &str = "playfab.lobby";
 pub const CONNECT_PREFIX: &str = "LBL-";
-
-/// PlayFab lobbies carry invites; a lobby's connection string is this library's alone
-/// when the game uses it.
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: crate::net::Front::PfLobby,
-    namespaces: &[NS],
-    current_lobby: || None,
-    my_connect: current_connect,
-    in_our_session: |_| false,
-    accept_invite: |connect, _| if connect.starts_with(CONNECT_PREFIX) { crate::invite::Claim::SoleWhenUsed } else { crate::invite::Claim::No },
-    join_requests: None,
-    diagnosis: || None,
-};
 const ARRANGED_PREFIX: &str = "LBA-";
 const ENTITY_TYPE: &str = "title_player_account";
 /// How long a member of a match keeps trying to join the lobby its creator makes.
@@ -875,7 +862,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         log!("pfmp-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
         return HashSet::new();
     }
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::PfLobby);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("PF")).count();

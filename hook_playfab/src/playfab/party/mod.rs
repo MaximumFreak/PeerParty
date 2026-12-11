@@ -48,7 +48,7 @@ use crate::sys::pe::Export;
 
 use exports::{note, resolve};
 
-pub(crate) const NS: &str = "party.network";
+pub const NS: &str = "party.network";
 const SOCKET_PREFIX: &str = "party:";
 const DESCRIPTOR_PREFIX: &str = "PP1-";
 const REGION: &str = "LAN";
@@ -607,7 +607,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
         log!("party-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
         return HashSet::new();
     }
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
     LOADED.store(true, Ordering::Relaxed);
     let ours = exports.iter().filter(|e| e.name.starts_with("Party")).count();
