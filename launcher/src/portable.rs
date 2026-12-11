@@ -42,9 +42,31 @@ static MODE: OnceLock<Mode> = OnceLock::new();
 /// make the next start portable again).
 static MOVED_TO: OnceLock<PathBuf> = OnceLock::new();
 
-/// `peerparty-data` beside this exe.
+/// Resolves the executable path that owns portable mode: when running as a Linux
+/// AppImage (`$APPIMAGE` is set to an absolute path), prefer it over `current_exe()`,
+/// which points inside the read-only ephemeral FUSE mount.
+fn resolve_exe(appimage: Option<&std::ffi::OsStr>, current_exe: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = appimage.filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Some(p);
+    }
+    current_exe
+}
+
+fn exe_path() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let appimage = std::env::var_os("APPIMAGE");
+    #[cfg(not(target_os = "linux"))]
+    let appimage: Option<std::ffi::OsString> = None;
+
+    if let Some(p) = resolve_exe(appimage.as_deref(), None) {
+        return Ok(p);
+    }
+    std::env::current_exe()
+}
+
+/// `peerparty-data` beside this exe (or beside `$APPIMAGE` on Linux).
 pub fn folder() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join(FOLDER))
+    Some(exe_path().ok()?.parent()?.join(FOLDER))
 }
 
 fn named() -> Option<PathBuf> {
@@ -149,7 +171,7 @@ pub fn switch(on: bool) -> Result<PathBuf, SwitchError> {
 
 /// Starts the window again (`--moved`), finding the folder afresh.
 pub fn restart() -> io::Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = exe_path()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--moved");
     if mode() == Mode::Portable {
@@ -327,5 +349,16 @@ mod tests {
         let _ = child.wait();
         assert_eq!(named, exe.file_name().map(|n| n.to_string_lossy().into_owned()));
         let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn resolve_exe_prefers_absolute_appimage_over_mount_exe() {
+        use std::ffi::OsStr;
+        let mount = PathBuf::from("/tmp/.mount_PeerPa123/usr/bin/peerparty");
+        let appimage = if cfg!(windows) { r"C:\Apps\PeerParty.AppImage" } else { "/home/player/PeerParty.AppImage" };
+        assert_eq!(resolve_exe(Some(OsStr::new(appimage)), Some(mount.clone())), Some(PathBuf::from(appimage)));
+        assert_eq!(resolve_exe(Some(OsStr::new("")), Some(mount.clone())), Some(mount.clone()));
+        assert_eq!(resolve_exe(Some(OsStr::new("relative/PeerParty.AppImage")), Some(mount.clone())), Some(mount.clone()));
+        assert_eq!(resolve_exe(None, Some(mount.clone())), Some(mount));
     }
 }

@@ -220,10 +220,45 @@ fn lock(path: &Path) -> Option<bool> {
     if busy { Some(false) } else { None }
 }
 
-/// How many other processes run the program `exe`.
+/// Extracts `key`'s value from a NUL-delimited `/proc/<pid>/environ` buffer.
+fn environ_value<'a>(raw: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let prefix = key.as_bytes();
+    raw.split(|&b| b == 0).find_map(|entry| {
+        let rest = entry.strip_prefix(prefix)?;
+        let val = rest.strip_prefix(b"=")?;
+        (!val.is_empty()).then_some(val)
+    })
+}
+
+fn process_appimage(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let val = environ_value(&raw, "APPIMAGE")?;
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(val));
+    path.is_absolute().then_some(path)
+}
+
+fn is_same_copy(other_exe: Option<&Path>, my_exe: &Path, my_appimage: Option<&Path>, other_appimage: impl FnOnce() -> Option<PathBuf>) -> bool {
+    let Some(other_exe) = other_exe else { return false };
+    if other_exe == my_exe {
+        return true;
+    }
+    let Some(my_appimage) = my_appimage else { return false };
+    other_exe.file_name() == my_exe.file_name() && other_appimage().as_deref() == Some(my_appimage)
+}
+
+/// How many other processes run the program `exe` (or the same `$APPIMAGE`, since each
+/// AppImage invocation mounts at a distinct ephemeral `/tmp/.mount_*` path).
 pub fn copies_running(exe: &Path) -> usize {
     let me = std::process::id();
-    linux::processes().into_iter().filter(|&p| p != me && process_exe(p).as_deref() == Some(exe)).count()
+    let appimage = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    linux::processes()
+        .into_iter()
+        .filter(|&p| p != me && is_same_copy(process_exe(p).as_deref(), exe, appimage.as_deref(), || process_appimage(p)))
+        .count()
 }
 
 /// The local time now: year, month, day, hour, minute, second.
@@ -467,5 +502,43 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&desktop_path).unwrap(), custom);
 
         let _ = std::fs::remove_dir_all(&data_home);
+    }
+
+    #[test]
+    fn appimage_copy_matching_tracks_distinct_mounts_without_false_positives() {
+        let raw = b"HOME=/home/player\0APPIMAGE=/home/player/PeerParty.AppImage\0USER=player\0";
+        assert_eq!(environ_value(raw, "APPIMAGE"), Some(b"/home/player/PeerParty.AppImage".as_slice()));
+        assert_eq!(environ_value(raw, "APPIMAGE_OTHER"), None);
+        assert_eq!(environ_value(b"APPIMAGE=\0", "APPIMAGE"), None);
+
+        let my_exe = Path::new("/tmp/.mount_PeerPaAAA/usr/bin/peerparty");
+        let my_app = Path::new("/home/player/PeerParty.AppImage");
+        // Another invocation of the same AppImage mounted at a different /tmp/.mount_* path.
+        assert!(is_same_copy(
+            Some(Path::new("/tmp/.mount_PeerPaBBB/usr/bin/peerparty")),
+            my_exe,
+            Some(my_app),
+            || Some(my_app.to_path_buf()),
+        ));
+        // Own FUSE runtime parent or a spawned browser inheriting $APPIMAGE must not match.
+        assert!(!is_same_copy(
+            Some(Path::new("/home/player/PeerParty.AppImage")),
+            my_exe,
+            Some(my_app),
+            || Some(my_app.to_path_buf()),
+        ));
+        assert!(!is_same_copy(
+            Some(Path::new("/usr/bin/firefox")),
+            my_exe,
+            Some(my_app),
+            || Some(my_app.to_path_buf()),
+        ));
+        // Different AppImage file on disk must not match.
+        assert!(!is_same_copy(
+            Some(Path::new("/tmp/.mount_PeerPaCCC/usr/bin/peerparty")),
+            my_exe,
+            Some(my_app),
+            || Some(PathBuf::from("/opt/other/PeerParty.AppImage")),
+        ));
     }
 }
