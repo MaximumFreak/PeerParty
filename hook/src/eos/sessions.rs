@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, Permission, Query, Value};
 
@@ -228,7 +228,7 @@ struct Handles {
     registered: HashMap<String, Vec<peerparty_core::PeerId>>,
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(Mutex::default);
+static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.sessions.h", Default::default()));
 
 fn key<T>(b: &T) -> usize {
     b as *const T as usize

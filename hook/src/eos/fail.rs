@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use super::abi::result;
 
@@ -192,7 +192,7 @@ pub fn handler(class: Class, slots: u8) -> Option<usize> {
 const THUNKS: usize = 4096;
 const THUNK: usize = 64;
 
-static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static NAMES: Mutex<Vec<&'static str>> = Mutex::new("eos.fail.names", Vec::new());
 static CALLED: [AtomicBool; THUNKS] = [const { AtomicBool::new(false) }; THUNKS];
 
 crate::sys::ffi::ffi_fn! {

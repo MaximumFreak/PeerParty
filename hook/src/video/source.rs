@@ -17,7 +17,7 @@
 //! name) and restored once the viewport updates or times out.
 
 use std::ffi::{CStr, c_char};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -58,7 +58,7 @@ struct State {
     patched_cmd: Option<(usize, u32, Instant)>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+static STATE: Mutex<Option<State>> = Mutex::new("video.source.state", None);
 
 type CreateInterfaceFn = unsafe extern "C" fn(*const c_char, *mut i32) -> usize;
 

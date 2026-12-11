@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, PeerId};
@@ -114,7 +114,7 @@ fn invite_number(id: &str) -> u64 {
     id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("eos.custominvites.s", Default::default()));
 
 #[allow(non_snake_case)]
 #[repr(C)]

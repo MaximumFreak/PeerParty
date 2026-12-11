@@ -37,7 +37,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use retour::GenericDetour;
@@ -69,7 +69,7 @@ static OUTPUT_CLOSEST: OnceLock<GenericDetour<FindClosestMode>> = OnceLock::new(
 static OUTPUT_CLOSEST1: OnceLock<GenericDetour<FindClosestMode1>> = OnceLock::new();
 
 /// Swap chains the game asked to be fullscreen, kept windowed.
-static WANTED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+static WANTED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("video.fullscreen.wanted", Default::default()));
 static WANTED_ANY: AtomicBool = AtomicBool::new(false);
 /// Packed `(w | (h << 32))` backbuffer size of an exclusive-fullscreen swap chain when it
 /// differs from the pane's virtual size (0 when inactive or matching the pane).
@@ -80,9 +80,9 @@ static TOLD: AtomicBool = AtomicBool::new(false);
 /// than the window's and the pane's: the window is held at it (0: none).
 static STRETCHED_SIZE: AtomicU64 = AtomicU64::new(0);
 /// A frames/window mismatch being watched: the frames' packed size, and since when.
-static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new("video.fullscreen.mismatch", None);
 /// Recent `swapchain_fit` transitions for the active game window (`SwapchainFit`).
-static SWAPCHAIN_FIT: Mutex<SwapchainFit> = Mutex::new(SwapchainFit::new());
+static SWAPCHAIN_FIT: Mutex<SwapchainFit> = Mutex::new("video.fullscreen.swapchain_fit", SwapchainFit::new());
 /// Fast-path flag: true while `SWAPCHAIN_FIT` has a pending non-pane size awaiting
 /// presentation confirmation (avoids locking on the steady-state present hot path).
 static HAS_PENDING_RESIZE: AtomicBool = AtomicBool::new(false);

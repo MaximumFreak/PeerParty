@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Query, Value};
@@ -156,10 +156,10 @@ fn save(s: &Saved) {
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
 /// Matchmaking decides one ticket at a time (the LAN search before it runs without it:
 /// each search takes only its own answer from the shared event queue).
-static MATCHING: Mutex<()> = Mutex::new(());
+static MATCHING: Mutex<()> = Mutex::new("playfab.api.matching", ());
 
 fn ok(data: Json) -> (u16, String) {
     let body = Json::obj(vec![

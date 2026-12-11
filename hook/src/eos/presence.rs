@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{Event, Lan, PeerId};
 
@@ -120,9 +120,9 @@ struct Mine {
     join: Option<String>,
 }
 
-static MINE: LazyLock<Mutex<Mine>> = LazyLock::new(Mutex::default);
+static MINE: LazyLock<Mutex<Mine>> = LazyLock::new(|| Mutex::new("eos.presence.mine", Default::default()));
 static EDITS: LazyLock<Mutex<std::collections::HashMap<usize, Box<Mine>>>> =
-    LazyLock::new(Mutex::default);
+    LazyLock::new(|| Mutex::new("eos.presence.edits", Default::default()));
 static NEXT_UI_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub fn resolve(name: &str) -> Option<usize> {

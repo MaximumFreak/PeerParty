@@ -22,7 +22,7 @@
 //! A copy alone (no input block) has the real cursor, and its calls go through.
 
 use std::cell::Cell;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -108,7 +108,7 @@ pub(super) struct Own {
     pub held_next: usize,
 }
 
-static OWN: Mutex<Own> = Mutex::new(Own {
+static OWN: traced::Mutex<Own> = traced::Mutex::new("input.cursor.own", Own {
     anchor: None,
     last_set: None,
     recentering: false,

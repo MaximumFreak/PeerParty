@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Once};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};
@@ -83,12 +83,12 @@ pub enum Choice {
     Device(String),
 }
 
-static SNAP: LazyLock<Mutex<Arc<Snapshot>>> = LazyLock::new(Mutex::default);
+static SNAP: LazyLock<Mutex<Arc<Snapshot>>> = LazyLock::new(|| Mutex::new("voice.endpoints.snap", Default::default()));
 static STARTED: Once = Once::new();
 /// Snapshots taken so far (0: none yet).
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 /// [input, output].
-static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| Mutex::new([Choice::Communications, Choice::Communications]));
+static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| Mutex::new("voice.endpoints.choice", [Choice::Communications, Choice::Communications]));
 
 fn side(enumerator: usize, flow: u32) -> Side {
     let mut list = Vec::new();

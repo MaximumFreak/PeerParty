@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::Instant;
 
 use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value};
@@ -222,7 +222,7 @@ impl State {
     }
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("steam.mm.s", Default::default()));
 
 fn lan() -> Option<&'static Lan> {
     net::lan()
@@ -306,7 +306,7 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
 /// The lobby the game most recently created or joined. A game can be in several at
 /// once (one makes a fresh lobby when a player joins, without leaving the last), and
 /// invites and the overlay's Join go to the newest.
-static LATEST: Mutex<Option<u64>> = Mutex::new(None);
+static LATEST: Mutex<Option<u64>> = Mutex::new("steam.mm.latest", None);
 
 fn note_latest(lobby: u64) {
     *crate::sys::lock(&LATEST) = Some(lobby);

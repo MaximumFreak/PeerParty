@@ -20,7 +20,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -35,19 +35,19 @@ static READ: OnceLock<GenericDetour<ReadFile>> = OnceLock::new();
 
 /// Which device handles are HID devices (`device::of_handle`), most recently used last;
 /// files, pipes and the console are never kept (`GetFileType` tells them apart at once).
-static KNOWN: Mutex<Vec<(usize, Option<device::Hid>)>> = Mutex::new(Vec::new());
+static KNOWN: Mutex<Vec<(usize, Option<device::Hid>)>> = Mutex::new("input.hid.known", Vec::new());
 /// How many device handles `KNOWN` keeps; the least recently used goes.
 const KNOWN_MAX: usize = 128;
 /// Handles of other players' controllers, unplugged for this copy (until one turns out
 /// to be its own after all: `judge`).
-static GONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static GONE: Mutex<Vec<usize>> = Mutex::new("input.hid.gone", Vec::new());
 static GONE_ANY: AtomicBool = AtomicBool::new(false);
 static KNOWN_ANY: AtomicBool = AtomicBool::new(false);
-static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.held", Vec::new());
 /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
 /// standby handles, so reads never leak another player's live inputs while unseated.
-static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
-static PENDING: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.standby_rest", Vec::new());
+static PENDING: Mutex<Vec<(usize, usize, usize)>> = Mutex::new("input.hid.pending", Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 static OWN_READS: AtomicU32 = AtomicU32::new(0);
 /// Reads answered with the held report while the overlay showed (`serve_held`).
@@ -111,7 +111,7 @@ static READ_EX: OnceLock<GenericDetour<ReadFileEx>> = OnceLock::new();
 static WRITE_EX: OnceLock<GenericDetour<WriteFileEx>> = OnceLock::new();
 /// `ReadFileEx` reads held still in flight: (overlapped, handle, buffer, the game's
 /// completion routine).
-static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> = Mutex::new(Vec::new());
+static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> = Mutex::new("input.hid.ex_pending", Vec::new());
 /// Writes (output reports: rumble, lights, and over Bluetooth a DualSense's sound and
 /// haptics) held back from other players' controllers.
 static BLOCKED_WRITES: AtomicU32 = AtomicU32::new(0);
@@ -506,7 +506,7 @@ fn judge(h: usize) -> Read {
 }
 
 /// What each HID handle read last (`judge`, split screen), so a change goes in the log.
-static LAST_READ: Mutex<Vec<(usize, Read)>> = Mutex::new(Vec::new());
+static LAST_READ: Mutex<Vec<(usize, Read)>> = Mutex::new("input.hid.last_read", Vec::new());
 
 /// Into the log when handle `h` (device `d`) starts reading as `r`, and why.
 fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {

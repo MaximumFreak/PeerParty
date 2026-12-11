@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_protocol::input_shm::{InputSnapshot, hid_instance_key, hid_key};
 
@@ -305,7 +305,7 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
 /// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
 /// `xinput_ig_index` is `Some(Some(n))` for `&IG_0n`, `Some(None)` for `&IG_` without
 /// digits, and `None` for non-XInput paths.
-static RAW: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>> = Mutex::new(Vec::new());
+static RAW: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>> = Mutex::new("input.device.raw", Vec::new());
 
 thread_local! {
     /// Inside `of_raw` already on this thread: another program's hook of what it calls
@@ -483,12 +483,12 @@ pub(super) fn is_xinput_path(path: &[u16]) -> bool {
 }
 
 /// Paths already judged, with what they are and whether the last open was refused.
-static PATHS: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>> = Mutex::new(Vec::new());
+static PATHS: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>> = Mutex::new("input.device.paths", Vec::new());
 
 /// The single cloaked `&IG_` XInput HID device exposed while this copy is unseated with
 /// `INPUT_FLAG_PAD_STANDBY` (so Raw Input + HID + XInput engines complete startup
 /// initialization and poll XInput, while reads stay at rest until a pad claims the seat).
-static STANDBY_ANCHOR: Mutex<Option<Hid>> = Mutex::new(None);
+static STANDBY_ANCHOR: Mutex<Option<Hid>> = Mutex::new("input.device.standby_anchor", None);
 
 fn matches_anchor(d: &Hid, anchor: &Hid) -> bool {
     (anchor.inst != 0 && d.inst == anchor.inst) || (anchor.key != 0 && d.key == anchor.key)
@@ -636,7 +636,7 @@ pub(super) fn game_opens_pads() -> bool {
 /// handle the hook didn't see opened (another way in, or before the file hooks) has no
 /// path to tell an XInput controller's from another player's own, and is only unplugged
 /// when the devices present place it (`place`).
-static OPENED: Mutex<Vec<(usize, bool, u64)>> = Mutex::new(Vec::new());
+static OPENED: Mutex<Vec<(usize, bool, u64)>> = Mutex::new("input.device.opened", Vec::new());
 static OPENED_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) fn opened_any() -> bool {
@@ -730,7 +730,7 @@ pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
 /// Devices already placed, by vendor, product and serial key: where each is plugged in
 /// and whether it's an XInput controller's HID side.
 type Placed = (u16, u16, u64, Option<(u64, bool)>);
-static SIDES: Mutex<Vec<Placed>> = Mutex::new(Vec::new());
+static SIDES: Mutex<Vec<Placed>> = Mutex::new("input.device.sides", Vec::new());
 
 /// Which of the HID devices present device `d` (opened before the hook could see its
 /// path) is: the one with its vendor, product and serial number (or none). Its key by
@@ -793,7 +793,7 @@ pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
 const KBM_CACHE_CAP: usize = 64;
 static KBM_CACHE_DEV: [std::sync::atomic::AtomicIsize; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicIsize::new(0) }; KBM_CACHE_CAP];
 static KBM_CACHE_KEY: [std::sync::atomic::AtomicU64; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicU64::new(0) }; KBM_CACHE_CAP];
-static KBM_CACHE_WRITE: Mutex<()> = Mutex::new(());
+static KBM_CACHE_WRITE: Mutex<()> = Mutex::new("input.device.kbm_cache_write", ());
 static KBM_CACHE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Stable `kbm_device_key` for Raw Input keyboard/mouse handle `dev`.

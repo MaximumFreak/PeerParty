@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{
     Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, MemberStatus, Op, Permission, Query,
@@ -65,7 +65,7 @@ struct Handles {
     next_invite: u64,
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(Mutex::default);
+static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.lobby.h", Default::default()));
 
 fn key<T>(b: &T) -> usize {
     b as *const T as usize

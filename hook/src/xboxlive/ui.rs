@@ -23,7 +23,7 @@
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -84,7 +84,7 @@ static VERIFY: OnceLock<GenericDetour<VerifyCert>> = OnceLock::new();
 /// xgameruntime.dll's base: every vtable entry hooked must point inside it.
 static MODULE: OnceLock<usize> = OnceLock::new();
 /// The async blocks PeerParty finished, until the game asks for their result.
-static OURS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+static OURS: Mutex<Option<HashSet<usize>>> = Mutex::new("xboxlive.ui.ours", None);
 
 /// xgameruntime.dll loaded (watch.rs).
 pub fn attach(exports: &[Export]) -> usize {

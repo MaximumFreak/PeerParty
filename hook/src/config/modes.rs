@@ -16,7 +16,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_entry, sdk_label};
@@ -28,9 +28,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(2);
 
 /// Each auto service's check result, when it has finished.
-static PROBED: Mutex<Vec<(&'static str, bool)>> = Mutex::new(Vec::new());
+static PROBED: Mutex<Vec<(&'static str, bool)>> = Mutex::new("config.modes.probed", Vec::new());
 /// Decisions already made (they don't change during a run).
-static DECIDED: Mutex<Vec<(&'static str, bool)>> = Mutex::new(Vec::new());
+static DECIDED: Mutex<Vec<(&'static str, bool)>> = Mutex::new("config.modes.decided", Vec::new());
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
 pub fn mode(sdk: &str) -> Mode {

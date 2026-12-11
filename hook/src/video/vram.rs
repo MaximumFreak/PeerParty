@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -106,7 +106,7 @@ const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: u32 = 1;
 type QueryVideoMemoryInfoFn = unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32;
 
 static QUERY_VIDEO_MEM: OnceLock<GenericDetour<QueryVideoMemoryInfoFn>> = OnceLock::new();
-static ADAPTER_VRAM: LazyLock<Mutex<HashMap<usize, u64>>> = LazyLock::new(Mutex::default);
+static ADAPTER_VRAM: LazyLock<Mutex<HashMap<usize, u64>>> = LazyLock::new(|| Mutex::new("video.vram.adapter_vram", Default::default()));
 static LOGGED_DXGI: AtomicBool = AtomicBool::new(false);
 static LOGGED_VK: AtomicBool = AtomicBool::new(false);
 

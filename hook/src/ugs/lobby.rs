@@ -28,7 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::Duration;
 
 use peerparty_core::{find_attr, remove_attr, set_attr, Attr, Filter, JoinResult, Lobby, LobbyError, Member, MemberStatus, Op, PeerId, Query, Value};
@@ -326,8 +326,8 @@ struct Tracked {
     updated: String,
 }
 
-static TRACK: LazyLock<Mutex<HashMap<String, Tracked>>> = LazyLock::new(Mutex::default);
-static KICKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static TRACK: LazyLock<Mutex<HashMap<String, Tracked>>> = LazyLock::new(|| Mutex::new("ugs.lobby.track", Default::default()));
+static KICKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("ugs.lobby.kicked", Default::default()));
 
 pub fn channel(id: &str) -> String {
     format!("lobby:{id}")

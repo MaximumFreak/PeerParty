@@ -31,7 +31,7 @@ mod users;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
@@ -52,7 +52,7 @@ pub(crate) fn lan() -> Option<&'static Lan> {
 // ---- callbacks, always run from EOS_Platform_Tick ----
 
 type Later = Box<dyn FnOnce() + Send>;
-static LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
+static LATER: Mutex<Vec<Later>> = Mutex::new("eos.later", Vec::new());
 
 /// The ProductUserId string `peer` has in this process, as `EOS_ProductUserId_ToString` writes
 /// it: what a game gets for its player and hands back to `EOS_RTC_JoinRoom` and the like.
@@ -65,7 +65,7 @@ pub(crate) fn later(f: impl FnOnce() + Send + 'static) {
     crate::sys::lock(&LATER).push(Box::new(f));
 }
 
-static DUE: Mutex<Vec<(Instant, Later)>> = Mutex::new(Vec::new());
+static DUE: Mutex<Vec<(Instant, Later)>> = Mutex::new("eos.due", Vec::new());
 
 /// Runs `f` on the first tick after `wait`. For calls a LAN finishes so much faster than
 /// Epic's servers that games racing their own UI against them break.
@@ -120,7 +120,7 @@ struct Listener {
     socket: Option<String>,
 }
 
-static LISTENERS: LazyLock<Mutex<BTreeMap<u64, Listener>>> = LazyLock::new(Mutex::default);
+static LISTENERS: LazyLock<Mutex<BTreeMap<u64, Listener>>> = LazyLock::new(|| Mutex::new("eos.listeners", Default::default()));
 
 pub(crate) fn add_listener(
     kind: Kind,
@@ -188,7 +188,7 @@ struct Owned {
 unsafe impl Send for Owned {}
 
 /// Handed-out values by start address.
-static OWNED: LazyLock<Mutex<BTreeMap<usize, Owned>>> = LazyLock::new(Mutex::default);
+static OWNED: LazyLock<Mutex<BTreeMap<usize, Owned>>> = LazyLock::new(|| Mutex::new("eos.owned", Default::default()));
 
 /// Keeps `value` (and the strings it points into) alive until `release`. The game may
 /// be given a field inside it (an attribute with its data beside it), so `release`
@@ -460,7 +460,7 @@ fn interface_of(name: &str) -> Option<&str> {
 /// Whether the LAN layer answers functions of `name`'s interface (so its handles there
 /// are PeerParty's): some function of the table with that prefix is answered.
 fn lan_interface(name: &str) -> bool {
-    static OURS: LazyLock<Mutex<std::collections::HashMap<String, bool>>> = LazyLock::new(Mutex::default);
+    static OURS: LazyLock<Mutex<std::collections::HashMap<String, bool>>> = LazyLock::new(|| Mutex::new("eos.ours", Default::default()));
     let Some(prefix) = interface_of(name) else { return false };
     if let Some(v) = crate::sys::lock(&OURS).get(prefix) {
         return *v;
@@ -484,7 +484,7 @@ fn guess(name: &str) -> (fail::Class, u8) {
     }
 }
 
-static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("eos.noted", Default::default()));
 
 fn note(name: &str, what: &str) {
     if crate::sys::lock(&NOTED).insert(name.to_string()) {

@@ -4,7 +4,7 @@
 //! (`ShmBacking::FileMmap`, used by a Linux host with a game under Wine) read-only and
 //! reads lock-free seqlock snapshots for `input::policy()`.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use peerparty_protocol::input_shm::{
@@ -26,11 +26,11 @@ struct View {
 /// Mapped block: never unmapped during the process lifetime so input threads reading
 /// without a lock never race with unmapping.
 static VIEW: AtomicPtr<View> = AtomicPtr::new(std::ptr::null_mut());
-static VIEW_NAME: Mutex<String> = Mutex::new(String::new());
+static VIEW_NAME: traced::Mutex<String> = traced::Mutex::new("input.shm.view_name", String::new());
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// Last complete snapshot read for a block `(base, snapshot)`, returned if the writer is
 /// mid-publish when a reader polls.
-static LAST: Mutex<Option<(usize, InputSnapshot)>> = Mutex::new(None);
+static LAST: traced::Mutex<Option<(usize, InputSnapshot)>> = traced::Mutex::new("input.shm.last", None);
 /// Last observed `InputMode` (u32::MAX before the first read), so transitions are logged.
 static LAST_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
 

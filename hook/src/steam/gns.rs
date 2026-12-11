@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::Instant;
 
 use peerparty_core::{CloseReason, Event, Lan, PeerId};
@@ -228,7 +228,7 @@ struct State {
     sessions: HashSet<PeerId>,
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("steam.gns.s", Default::default()));
 static ANNOUNCED: AtomicBool = AtomicBool::new(false);
 /// A game server's sockets interface is in use; SERVER_ANNOUNCED once it has been told
 /// the relay network and authentication are ready.

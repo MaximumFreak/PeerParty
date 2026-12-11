@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Permission, Query, Value};
@@ -136,7 +136,7 @@ pub struct AcceptedInvite {
     pub host_ip: Ipv4Addr,
 }
 
-static ACCEPTED_INVITE: LazyLock<Mutex<Option<AcceptedInvite>>> = LazyLock::new(Mutex::default);
+static ACCEPTED_INVITE: LazyLock<traced::Mutex<Option<AcceptedInvite>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.accepted_invite", Default::default()));
 
 /// Resolves the IPv4 address a GFWL peer should be reached at, preferring its virtual
 /// LAN address when split-screen/multi-instance isolation is active so same-PC slots
@@ -227,8 +227,8 @@ pub unsafe fn invite_get_accepted_info(out_info: *mut u8) -> u32 {
 
 // --- Per-user contexts & properties -----------------------------------------------------
 
-static USER_CONTEXTS: LazyLock<Mutex<HashMap<u32, u32>>> = LazyLock::new(Mutex::default);
-static USER_PROPS: LazyLock<Mutex<HashMap<u32, Vec<u8>>>> = LazyLock::new(Mutex::default);
+static USER_CONTEXTS: LazyLock<traced::Mutex<HashMap<u32, u32>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.user_contexts", Default::default()));
+static USER_PROPS: LazyLock<traced::Mutex<HashMap<u32, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.user_props", Default::default()));
 
 pub fn set_user_context(ctx_id: u32, val: u32) {
     let mut map = crate::sys::lock(&USER_CONTEXTS);
@@ -309,7 +309,7 @@ pub enum EnumKind {
     Empty,
 }
 
-static ENUMS: LazyLock<Mutex<HashMap<usize, EnumKind>>> = LazyLock::new(Mutex::default);
+static ENUMS: LazyLock<traced::Mutex<HashMap<usize, EnumKind>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.enums", Default::default()));
 
 pub fn create_empty_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
     if !buf_size.is_null() {
@@ -438,7 +438,7 @@ pub struct SessionState {
     pub lobby_id: Option<String>,
 }
 
-static SESSIONS: LazyLock<Mutex<HashMap<usize, SessionState>>> = LazyLock::new(Mutex::default);
+static SESSIONS: LazyLock<traced::Mutex<HashMap<usize, SessionState>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.sessions", Default::default()));
 
 pub unsafe fn session_create(
     flags: u32,
@@ -614,7 +614,7 @@ pub fn close_handle(h: usize) -> i32 {
 
 // --- Protected Buffers ------------------------------------------------------------------
 
-static PBUFFERS: LazyLock<Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(Mutex::default);
+static PBUFFERS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.pbuffers", Default::default()));
 
 pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
     if out_ptr.is_null() {
@@ -679,8 +679,8 @@ pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size:
 
 pub const WSAEINVAL: i32 = 10022;
 
-static XNET_ADDRS: LazyLock<Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> = LazyLock::new(Mutex::default);
-static XNET_QOS: LazyLock<Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(Mutex::default);
+static XNET_ADDRS: LazyLock<traced::Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_addrs", Default::default()));
+static XNET_QOS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> = LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_qos", Default::default()));
 
 /// XNADDR is 36 bytes:
 ///   +0: ina (4), +4: inaOnline (4), +8: wPortOnline (2, big-endian),

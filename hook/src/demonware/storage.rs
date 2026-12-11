@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::log;
@@ -490,7 +490,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
 // --- Official-mode LPC harvester ------------------------------------------------------------
 
 /// Previously copied LPC files: lowercase filename -> (len, mtime secs).
-static HARVESTED: LazyLock<Mutex<HashMap<String, (u64, u32)>>> = LazyLock::new(Mutex::default);
+static HARVESTED: LazyLock<traced::Mutex<HashMap<String, (u64, u32)>>> = LazyLock::new(|| traced::Mutex::new("demonware.storage.harvested", Default::default()));
 static SWEEP_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the Demonware layer is running against official servers and should snapshot

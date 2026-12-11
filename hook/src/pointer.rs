@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -183,9 +183,9 @@ pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<Ve
 
 const NO_POINTER: Pointer = Pointer { x: 0, y: 0, buttons: 0, flags: 0, change: 0, wheel: 0, frame: 0, entered: false, keys: 0 };
 /// The pointer as the forwarded messages moved it on.
-static POINTER: Mutex<Pointer> = Mutex::new(NO_POINTER);
+static POINTER: Mutex<Pointer> = Mutex::new("pointer.pointer", NO_POINTER);
 /// The pointer as the message being handled has it (`show`): what `GetPointerInfo` says.
-static SHOWN: Mutex<Pointer> = Mutex::new(NO_POINTER);
+static SHOWN: Mutex<Pointer> = Mutex::new("pointer.shown", NO_POINTER);
 
 /// The game window is about to handle a pointer message made with pointer `p`.
 pub fn show(p: Pointer) {

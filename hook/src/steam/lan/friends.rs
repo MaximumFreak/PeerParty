@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::net;
@@ -45,7 +45,7 @@ pub(super) fn extra_friends(this: usize) -> Vec<(PeerId, String)> {
 /// a moment: games ask for the count every frame. Not HasFriend: some steam_api builds
 /// answer it yes for every SteamID, and one build's crashes on any call.
 pub(super) fn real_friends(this: usize) -> Vec<u64> {
-    static CACHE: Mutex<Option<(usize, Instant, Vec<u64>)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(usize, Instant, Vec<u64>)>> = Mutex::new("steam.lan.friends.cache", None);
     let n = real_call!(
         "SteamAPI_ISteamFriends_GetFriendCount",
         fn(usize, i32) -> i32,

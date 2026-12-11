@@ -24,7 +24,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::https::client::{Waits, pass_on};
@@ -38,7 +38,7 @@ const WAITS: Waits = Waits { connect: Duration::from_secs(3), answer: Duration::
 /// After a failure the LAN answers alone for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-static FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static FAILED_AT: Mutex<Option<Instant>> = Mutex::new("xboxlive.real.failed_at", None);
 
 fn wanted() -> bool {
     crate::config::HookConfig::global().xbl_real != Some(false)
@@ -82,7 +82,7 @@ struct Learned {
     permissions: HashMap<(u64, String), Verdict>,
 }
 
-static LEARNED: Mutex<Option<Learned>> = Mutex::new(None);
+static LEARNED: Mutex<Option<Learned>> = Mutex::new("xboxlive.real.learned", None);
 /// Goes up each time what's learned changes (party/xbl.rs tells the game).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 

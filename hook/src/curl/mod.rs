@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::{Mutex, traced};
 
 use retour::GenericDetour;
 
@@ -127,7 +127,7 @@ const CLEANUPS: [Cleanup; COPIES_MAX] = [cleanup::<0>, cleanup::<1>, cleanup::<2
 const RESETS: [Cleanup; COPIES_MAX] = [reset::<0>, reset::<1>, reset::<2>, reset::<3>];
 /// Every function address hooked here: one found twice (exported and listed) is
 /// hooked once.
-static HOOKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static HOOKED: traced::Mutex<Vec<usize>> = traced::Mutex::new("curl.hooked", Vec::new());
 
 #[derive(Default)]
 struct Call {
@@ -211,8 +211,8 @@ struct Calls {
     slots: HashMap<usize, &'static Slot>,
 }
 
-static CALLS: LazyLock<Mutex<Calls>> = LazyLock::new(Mutex::default);
-static TLS: LazyLock<Mutex<tls::Handles>> = LazyLock::new(Mutex::default);
+static CALLS: LazyLock<traced::Mutex<Calls>> = LazyLock::new(|| traced::Mutex::new("curl.calls", Default::default()));
+static TLS: LazyLock<traced::Mutex<tls::Handles>> = LazyLock::new(|| traced::Mutex::new("curl.tls", Default::default()));
 
 /// Whether the game's calls are traced (curl's here, WinHTTP's in xboxlive/winhttp.rs).
 pub fn trace() -> bool {

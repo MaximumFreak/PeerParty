@@ -19,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::Duration;
 
 use crate::util::json::Json;
@@ -33,9 +33,9 @@ enum Out {
 }
 
 /// Who listens on each channel: (connection id, its outbox).
-static SUBS: LazyLock<Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>> = LazyLock::new(Mutex::default);
+static SUBS: LazyLock<Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>> = LazyLock::new(|| Mutex::new("ugs.wire.subs", Default::default()));
 /// Each channel's publication offset.
-static OFFSETS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+static OFFSETS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(|| Mutex::new("ugs.wire.offsets", Default::default()));
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 /// Sends a lobby event (a LobbyPatches JSON text) to the channel's subscribers.

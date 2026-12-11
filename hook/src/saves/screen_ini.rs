@@ -39,7 +39,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use super::vfs::Intent;
@@ -271,7 +271,7 @@ struct Entry {
     dirty: Option<Instant>,
 }
 
-static FILES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
+static FILES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(|| Mutex::new("saves.screen_ini.files", Default::default()));
 static USED: AtomicBool = AtomicBool::new(false);
 static MERGING: AtomicBool = AtomicBool::new(false);
 /// Our file is handed out to the game first and opened by it after: a merge waits this

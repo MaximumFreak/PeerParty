@@ -31,7 +31,7 @@ pub(crate) mod typing;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Once;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lobby, PeerId};
@@ -172,7 +172,7 @@ pub fn send(to: Option<PeerId>, connect: &str) -> usize {
 const LOBBY_MARK: &str = "{peerparty:lobby}";
 
 /// This game's learned invite (None: none yet), read once.
-static LEARNED: Mutex<Option<Option<String>>> = Mutex::new(None);
+static LEARNED: Mutex<Option<Option<String>>> = Mutex::new("invite.learned", None);
 
 fn learned_path() -> Option<std::path::PathBuf> {
     let name = crate::util::local_store::file_name(&net::game_key())?;
@@ -300,7 +300,7 @@ pub fn current_lobby() -> Option<Lobby> {
 pub const JOIN_REQUEST: &str = "peerparty:join-request";
 
 /// Players we asked to invite us, and when: their invite is accepted without asking.
-static JOINING: Mutex<Vec<(PeerId, Instant)>> = Mutex::new(Vec::new());
+static JOINING: Mutex<Vec<(PeerId, Instant)>> = Mutex::new("invite.joining", Vec::new());
 const JOIN_WAIT: Duration = Duration::from_secs(20);
 
 /// The answers to a Join request that sends no invite, back to the player who asked:
@@ -576,12 +576,12 @@ impl Pending {
 
 type Key = (PeerId, String, Option<String>);
 
-static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+static PENDING: Mutex<Vec<Pending>> = Mutex::new("invite.pending", Vec::new());
 /// Invites the player accepted, and when a front end was first told so. A game often
 /// runs two SDKs' front ends, each handed the same invite and each asking `decision`:
 /// all of them hear "accepted" for `FORCED_FOR` from the first, not only whichever
 /// asked first.
-static FORCED: Mutex<Vec<(Key, Option<Instant>)>> = Mutex::new(Vec::new());
+static FORCED: Mutex<Vec<(Key, Option<Instant>)>> = Mutex::new("invite.forced", Vec::new());
 const FORCED_FOR: Duration = Duration::from_secs(2);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Bumped whenever the pending list changes, so ipc.rs knows to send it.

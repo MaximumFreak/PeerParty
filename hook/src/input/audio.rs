@@ -20,7 +20,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -65,7 +65,7 @@ fn bypassed() -> bool {
 }
 
 /// Collections handed to the game with endpoints left out: the indices kept.
-static FILTERED: Mutex<Vec<(usize, Vec<u32>)>> = Mutex::new(Vec::new());
+static FILTERED: Mutex<Vec<(usize, Vec<u32>)>> = Mutex::new("input.audio.filtered", Vec::new());
 
 const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
@@ -233,7 +233,7 @@ fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usiz
 /// The device containers looked up last, for a moment for the same seat (looking means
 /// opening every HID device).
 type Cached = Option<(std::time::Instant, (bool, u64), Vec<[u8; 16]>)>;
-static CACHE: Mutex<Cached> = Mutex::new(None);
+static CACHE: Mutex<Cached> = Mutex::new("input.audio.cache", None);
 
 /// The container of devices built into the PC (`GUID_CONTAINER_ID_BASE`,
 /// {00000000-0000-0000-FFFF-FFFFFFFFFFFF}): a handheld's own controller is in it, and so

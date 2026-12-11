@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{Event, Lan};
 
@@ -53,7 +53,7 @@ const DATA_HANDLE: usize = 0x5050_DA7A;
 /// The game uses lobby voice rooms.
 static LOBBY_VOICE: AtomicBool = AtomicBool::new(false);
 /// Lobby ids whose room we're in, and lobbies whose room the game left by hand.
-static LOBBY_ROOMS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Mutex::default);
+static LOBBY_ROOMS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new("eos.rtc.lobby_rooms", Default::default()));
 static LOCAL: AtomicUsize = AtomicUsize::new(0);
 
 fn key(room: &str) -> String {
@@ -106,7 +106,7 @@ impl RoomWish {
 
 /// What the game asked for each lobby's room (CreateLobby's or JoinRTCRoom's
 /// LocalRTCOptions); a lobby not here gets the SDK's defaults.
-static LOBBY_WISHES: LazyLock<Mutex<HashMap<String, RoomWish>>> = LazyLock::new(Mutex::default);
+static LOBBY_WISHES: LazyLock<Mutex<HashMap<String, RoomWish>>> = LazyLock::new(|| Mutex::new("eos.rtc.lobby_wishes", Default::default()));
 
 /// The game created a lobby with a voice room (`lobby`), or asked for one's room again;
 /// `options` is its LocalRTCOptions.
@@ -682,7 +682,7 @@ crate::sys::ffi::ffi_fn! {
 fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     struct Kept(DeviceInfo);
     unsafe impl Send for Kept {}
-    static KEPT: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>> = LazyLock::new(Mutex::default);
+    static KEPT: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>> = LazyLock::new(|| Mutex::new("eos.rtc.kept", Default::default()));
     if o.is_null() {
         return 0;
     }
@@ -1025,7 +1025,7 @@ fn fire_lobby_room(lobby: &str, connected: bool) {
 /// its room by hand), left with it.
 fn sync_lobby_rooms() {
     // Every tick: looked at four times a second at most.
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new("eos.rtc.last", None);
     {
         let mut last = crate::sys::lock(&LAST);
         if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {

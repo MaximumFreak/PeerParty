@@ -21,7 +21,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_protocol::saves::{self as layout, Discovered};
 use retour::GenericDetour;
@@ -37,7 +37,7 @@ const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4
 
 /// Handles the game holds to `HKCU\Software` itself: a key opened under one is a path
 /// under `Software`.
-static SOFTWARE: LazyLock<Mutex<HashSet<isize>>> = LazyLock::new(Mutex::default);
+static SOFTWARE: LazyLock<Mutex<HashSet<isize>>> = LazyLock::new(|| Mutex::new("saves.registry.software", Default::default()));
 /// How many: none nearly always, and then every RegCloseKey and every open under some
 /// other key passes without the lock.
 static SOFTWARE_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -375,7 +375,7 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
         return false;
     }
     let root: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
-    static TOLD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    static TOLD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("saves.registry.told", Default::default()));
     let root = root.join("\\");
     let mut told = crate::sys::lock(&TOLD);
     if told.len() < 32 && told.insert(root.to_lowercase()) {

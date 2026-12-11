@@ -18,7 +18,7 @@
 //! for other games it takes `PEERPARTY_STEAM_WEB=1`. `PEERPARTY_STEAM_WEB=0`, the Steam
 //! layer turned off or Steam's official servers turn it off.
 
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ const WAITS: Waits = Waits { connect: Duration::from_secs(3), answer: Duration::
 /// instead of each waiting out WAITS.
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 
-static FAILED_AT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+static FAILED_AT: Mutex<Option<(Instant, String)>> = Mutex::new("steam.web.failed_at", None);
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is the Web API's.
 pub fn is_host(host: &str) -> bool {

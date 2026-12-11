@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -38,10 +38,10 @@ struct Module {
     resolve: Resolver,
 }
 
-static MODULES: Mutex<Vec<Module>> = Mutex::new(Vec::new());
-static PATCHED: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(Mutex::default);
+static MODULES: Mutex<Vec<Module>> = Mutex::new("sys.swap.modules", Vec::new());
+static PATCHED: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(|| Mutex::new("sys.swap.patched", Default::default()));
 /// (importer, SDK) pairs whose imports point here.
-static IMPORTERS: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(Mutex::default);
+static IMPORTERS: LazyLock<Mutex<HashSet<(usize, usize)>>> = LazyLock::new(|| Mutex::new("sys.swap.importers", Default::default()));
 
 type GetProcAddressFn = unsafe extern "system" fn(usize, *const u8) -> usize;
 type GetProcAddressForCallerFn = unsafe extern "system" fn(usize, *const u8, usize) -> usize;
@@ -52,8 +52,8 @@ static GET_PROC_FOR_CALLER: OnceLock<GenericDetour<GetProcAddressForCallerFn>> =
 /// kernelbase's own GetProcAddress, which the import-table detour calls.
 static REAL_GET_PROC: AtomicUsize = AtomicUsize::new(0);
 /// Modules whose GetProcAddress imports point here, and modules never to touch.
-static IAT_DONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
-static LEAVE_ALONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+static IAT_DONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("sys.swap.iat_done", Default::default()));
+static LEAVE_ALONE: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("sys.swap.leave_alone", Default::default()));
 
 fn inline() -> bool {
     static INLINE: OnceLock<bool> = OnceLock::new();
@@ -176,7 +176,7 @@ fn module_name(base: usize) -> String {
 /// that hands on to it: CHAINS of them at most.
 const CHAINS: usize = 16;
 static CHAIN_NEXT: [AtomicUsize; CHAINS] = [const { AtomicUsize::new(0) }; CHAINS];
-static CHAIN_LOCK: Mutex<()> = Mutex::new(());
+static CHAIN_LOCK: Mutex<()> = Mutex::new("sys.swap.chain_lock", ());
 
 macro_rules! chained_detours {
     ($($n:literal)*) => { [$(chained_get_proc::<$n> as GetProcAddressFn),*] };

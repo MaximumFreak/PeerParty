@@ -22,7 +22,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CString, c_char, c_void};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -72,7 +72,7 @@ const MAX_BATCHES: usize = 16;
 
 unsafe impl Send for State {}
 
-static S: Mutex<Option<State>> = Mutex::new(None);
+static S: Mutex<Option<State>> = Mutex::new("playfab.party.xbl.s", None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = crate::sys::lock(&S);

@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError};
@@ -136,7 +136,7 @@ enum Caller {
     Other,
 }
 
-static CALLERS: Mutex<Vec<(usize, Caller, String)>> = Mutex::new(Vec::new());
+static CALLERS: Mutex<Vec<(usize, Caller, String)>> = Mutex::new("instance.callers", Vec::new());
 
 /// Directories whose binaries belong to this game (lower case, ending with `\`).
 fn game_dirs() -> &'static Vec<String> {
@@ -291,7 +291,7 @@ where
 /// Normalized keys of caller-isolated sync objects that this process successfully created
 /// via a `Create*` call, so later `Open*` / `Create*` calls on the same name from unpacked
 /// code or helper DLLs in the same process still resolve to this process's renamed object.
-static RENAMED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static RENAMED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.renamed", Default::default()));
 const MAX_RENAMED: usize = 512;
 
 /// Normalizes a Win32 sync object name for `RENAMED`: lower-cased, with an optional
@@ -363,7 +363,7 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
 }
 
 fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= 64 || !seen.insert(text.to_string()) {
@@ -374,7 +374,7 @@ fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
 }
 
 fn log_unrenamed_open(api: &str, text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= MAX_FOUND || !seen.insert(format!("{api}:{text}")) {
@@ -491,7 +491,7 @@ fn found(api: &str, name: *const u16, renamed: bool, handle: isize, open: bool) 
 
 #[inline(never)]
 fn note_found(api: &str, name: *const u16, open: bool) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     let Some(text) = read::wstr(name as usize) else { return };
     if text.contains("-peerparty-") || shared_on_purpose(&text) {
         return;
@@ -644,7 +644,7 @@ fn stem_only_match(name: &str, stem: &str) -> bool {
 }
 
 fn log_starter_mapping(text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= MAX_FOUND || !seen.insert(text.to_string()) {

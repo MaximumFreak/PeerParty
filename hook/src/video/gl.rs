@@ -18,7 +18,7 @@
 //! there (`super::lower_layer_presents`).
 
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -85,7 +85,7 @@ struct Ctx {
 }
 
 /// The contexts, the most recently used last.
-static CTX: Mutex<Vec<Ctx>> = Mutex::new(Vec::new());
+static CTX: Mutex<Vec<Ctx>> = Mutex::new("video.gl.ctx", Vec::new());
 /// At most this many are kept: the oldest goes first.
 const MAX_CTX: usize = 8;
 

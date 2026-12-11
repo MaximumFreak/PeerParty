@@ -29,7 +29,7 @@ use std::ffi::{CString, c_char};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use super::{
     Gid, SIGNED_IN, by_value, c_str, copy_out, friends_list, galaxy_id, gid, lan, later, my_id, my_name, name_of, ours, peer_of, real_method,
@@ -197,7 +197,7 @@ struct Ext {
     visit: String,
 }
 
-static X: LazyLock<Mutex<Ext>> = LazyLock::new(Mutex::default);
+static X: LazyLock<Mutex<Ext>> = LazyLock::new(|| Mutex::new("galaxy.ext.x", Default::default()));
 static NEXT_INDEX: AtomicU32 = AtomicU32::new(0);
 static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(1);
 static SESSION: LazyLock<u64> = LazyLock::new(|| {

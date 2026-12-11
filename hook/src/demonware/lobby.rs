@@ -23,7 +23,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +35,7 @@ use super::hex;
 
 /// The session key of the latest sign-in, for a client auth whose server ticket isn't
 /// PeerParty's (it should always be).
-static LAST_KEY: Mutex<Option<[u8; 24]>> = Mutex::new(None);
+static LAST_KEY: Mutex<Option<[u8; 24]>> = Mutex::new("demonware.lobby.last_key", None);
 
 pub fn remember_session_key(key: [u8; 24]) {
     *crate::sys::lock(&LAST_KEY) = Some(key);

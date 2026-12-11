@@ -57,7 +57,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Lan, PeerId};
@@ -597,12 +597,12 @@ impl Default for State {
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("voice.vivox.x64.state", Default::default()));
 /// Requests allocated by PeerParty's `vx_req_*_create` hooks that haven't yet been
 /// handed to an `Out` response or freed via `destroy_req`. Only these may be passed to
 /// `HeapFree(GetProcessHeap(), ...)`: unintercepted `vx_req_*_create` exports allocate
 /// on the real Vivox DLL's own heap.
-static OWNED_REQS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+static OWNED_REQS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("voice.vivox.x64.owned_reqs", Default::default()));
 
 fn alloc_req(kind: i32) -> usize {
     let p = heap_alloc(REQ_SIZE);
@@ -666,7 +666,7 @@ pub fn looked_up(module: usize) {
     if IMPORTS_DONE.load(Ordering::Relaxed) || SDK_BASE.load(Ordering::Relaxed) == 0 {
         return;
     }
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static LAST: Mutex<Option<Instant>> = Mutex::new("voice.vivox.x64.last", None);
     {
         let mut last = crate::sys::lock(&LAST);
         if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
