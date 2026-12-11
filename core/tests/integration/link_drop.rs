@@ -39,12 +39,16 @@ fn start(game: &str, port: u16, name: &str) -> Lan {
 
 /// Ticks every engine and keeps its events, until `done` or `secs` pass.
 fn pump(lans: &[&Lan], seen: &mut [Vec<Event>], secs: u64, what: &str, done: impl Fn(&[Vec<Event>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(seen) {
-        tick(lans, seen);
-        assert!(Instant::now() < deadline, "timed out waiting for {what}: {seen:#?}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(secs), || {
+            if done(seen) {
+                return true;
+            }
+            tick(lans, seen);
+            false
+        }),
+        "timed out waiting for {what}: {seen:#?}"
+    );
 }
 
 /// One frame of every engine: timers (acknowledgements, resend requests) and events.
@@ -122,16 +126,21 @@ fn three_in_a_lobby(tag: &str) -> (Lan, Lan, Lan, Vec<Vec<Event>>, String) {
 /// left by a retired connection is only asked for again from `tick`.
 fn receive_all(a: &Lan, b: &Lan, c: &Lan, seen: &mut [Vec<Event>], n: usize) -> Vec<Vec<u8>> {
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while got.len() < n {
-        tick(&[a, b, c], seen);
-        while let Some(p) = a.receive_where(None, |s| s == "game") {
-            assert_eq!(p.peer, b.me());
-            got.push(p.data);
-        }
-        assert!(Instant::now() < deadline, "only {} of {n} arrived", got.len());
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(20), || {
+            if got.len() >= n {
+                return true;
+            }
+            tick(&[a, b, c], seen);
+            while let Some(p) = a.receive_where(None, |s| s == "game") {
+                assert_eq!(p.peer, b.me());
+                got.push(p.data);
+            }
+            got.len() >= n
+        }),
+        "only {} of {n} arrived",
+        got.len()
+    );
     got
 }
 

@@ -134,16 +134,17 @@ fn pump(lans: &[&Lan], seen: &mut [Vec<Event>]) {
 }
 
 fn wait_all(lans: &[&Lan], seen: &mut [Vec<Event>], secs: u64, done: impl Fn(&[Vec<Event>]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(seen) {
-        pump(lans, seen);
-        assert!(
-            Instant::now() < deadline,
-            "timed out; events {seen:#?}; status {:#?}",
-            lans.iter().map(|l| l.public_status()).collect::<Vec<_>>()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(secs), || {
+            if done(seen) {
+                return true;
+            }
+            pump(lans, seen);
+            false
+        }),
+        "timed out; events {seen:#?}; status {:#?}",
+        lans.iter().map(|l| l.public_status()).collect::<Vec<_>>()
+    );
 }
 
 fn joined(seen: &[Event], who: PeerId) -> bool {

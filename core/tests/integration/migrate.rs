@@ -64,15 +64,19 @@ fn start(game: &str, name: &str, disc: u16, room: Option<inet::Config>, public: 
 
 /// Ticks both and keeps their events until `done`.
 fn pump_until(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>, secs: u64, what: &str, done: impl Fn(&Lan, &Lan) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(a, b) {
-        a.tick();
-        b.tick();
-        ea.extend(a.poll());
-        eb.extend(b.poll());
-        assert!(Instant::now() < deadline, "timed out waiting for {what}; a {ea:#?}; b {eb:#?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(secs), || {
+            if done(a, b) {
+                return true;
+            }
+            a.tick();
+            b.tick();
+            ea.extend(a.poll());
+            eb.extend(b.poll());
+            false
+        }),
+        "timed out waiting for {what}; a {ea:#?}; b {eb:#?}"
+    );
 }
 
 fn joined(e: &[Event], who: PeerId) -> usize {
@@ -84,13 +88,17 @@ fn left(e: &[Event], who: PeerId) -> usize {
 }
 
 fn wait_event(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !seen.iter().any(&want) {
-        lan.tick();
-        seen.extend(lan.poll());
-        assert!(Instant::now() < deadline, "timed out; events so far: {seen:#?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(secs), || {
+            if seen.iter().any(&want) {
+                return true;
+            }
+            lan.tick();
+            seen.extend(lan.poll());
+            false
+        }),
+        "timed out; events so far: {seen:#?}"
+    );
 }
 
 /// Opens channel "game" from b to a (both ways usable afterwards).
@@ -481,17 +489,22 @@ fn more_than_four_players_behind_one_address_all_connect() {
         })
         .collect();
     let mut seen = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !players.iter().all(|p| joined(&seen, p.me()) == 1) {
-        hub.tick();
-        seen.extend(hub.poll());
-        for p in &players {
-            p.tick();
-            p.poll();
-        }
-        assert!(Instant::now() < deadline, "hub saw {seen:#?}; status {:#?}", hub.public_status());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(40), || {
+            if players.iter().all(|p| joined(&seen, p.me()) == 1) {
+                return true;
+            }
+            hub.tick();
+            seen.extend(hub.poll());
+            for p in &players {
+                p.tick();
+                p.poll();
+            }
+            false
+        }),
+        "hub saw {seen:#?}; status {:#?}",
+        hub.public_status()
+    );
     assert!(players.iter().all(|p| hub.peer_trust(p.me()) == Some(Trust::Public)));
     for p in &players {
         p.shutdown();

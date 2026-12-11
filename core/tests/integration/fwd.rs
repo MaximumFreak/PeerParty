@@ -35,16 +35,20 @@ fn start(game: &str, port: u16, name: &str) -> Lan {
 }
 
 fn meet(a: &Lan, b: &Lan) {
-    let deadline = Instant::now() + Duration::from_secs(10);
     let (mut ma, mut mb) = (false, false);
-    while !(ma && mb) {
-        a.tick();
-        b.tick();
-        ma |= a.poll().contains(&Event::PeerJoined(b.me()));
-        mb |= b.poll().contains(&Event::PeerJoined(a.me()));
-        assert!(Instant::now() < deadline, "the engines didn't meet");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(10), || {
+            if ma && mb {
+                return true;
+            }
+            a.tick();
+            b.tick();
+            ma |= a.poll().contains(&Event::PeerJoined(b.me()));
+            mb |= b.poll().contains(&Event::PeerJoined(a.me()));
+            ma && mb
+        }),
+        "the engines didn't meet"
+    );
 }
 
 #[test]
