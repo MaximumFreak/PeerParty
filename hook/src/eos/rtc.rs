@@ -203,31 +203,41 @@ pub(super) fn resolve(name: &str) -> Option<usize> {
     })
 }
 
-unsafe extern "system" fn get_audio(_h: usize) -> usize {
-    // EOS plays on the system's default devices until the game picks others.
-    static FIRST: std::sync::Once = std::sync::Once::new();
-    FIRST.call_once(|| {
-        voice::choose_device(false, voice::Choice::System);
-        voice::choose_device(true, voice::Choice::System);
-        voice::watch_devices();
-    });
-    AUDIO_HANDLE
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_audio(_h: usize) -> usize {
+        // EOS plays on the system's default devices until the game picks others.
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            voice::choose_device(false, voice::Choice::System);
+            voice::choose_device(true, voice::Choice::System);
+            voice::watch_devices();
+        });
+        AUDIO_HANDLE
+    }
 }
 
-unsafe extern "system" fn get_data(_h: usize) -> usize {
-    DATA_HANDLE
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_data(_h: usize) -> usize {
+        DATA_HANDLE
+    }
 }
 
-unsafe extern "system" fn success(_h: usize, _o: usize) -> i32 {
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn success(_h: usize, _o: usize) -> i32 {
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
-    add_listener(Kind::Never, cb, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
+        add_listener(Kind::Never, cb, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
 /// Options that start `{ApiVersion, LocalUserId, RoomName}` (most of RTC's).
@@ -312,26 +322,30 @@ fn join_target(o: &JoinRoomOptions) -> Option<(String, String)> {
     })
 }
 
-unsafe extern "system" fn join_room(_h: usize, o: *const JoinRoomOptions, cd: usize, cb: usize) {
-    let (Some(lan), false) = (lan(), o.is_null()) else {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", NoRoomOptions { count: 0, options: 0 });
-    };
-    let o = unsafe { &*o };
-    let Some((room, voice_key)) = join_target(o) else {
-        return complete(cb, cd, INVALID_PARAMETERS, o.LocalUserId, "", NoRoomOptions { count: 0, options: 0 });
-    };
-    LOCAL.store(o.LocalUserId, Ordering::Relaxed);
-    voice::join(lan, &voice_key, o.bManualAudioInputEnabled == 0, o.bManualAudioOutputEnabled == 0);
-    trace("EOS_RTC_JoinRoom", || format!("{room} flags={:#x}", o.Flags));
-    complete(cb, cd, SUCCESS, o.LocalUserId, &room, NoRoomOptions { count: 0, options: 0 });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn join_room(_h: usize, o: *const JoinRoomOptions, cd: usize, cb: usize) {
+        let (Some(lan), false) = (lan(), o.is_null()) else {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", NoRoomOptions { count: 0, options: 0 });
+        };
+        let o = unsafe { &*o };
+        let Some((room, voice_key)) = join_target(o) else {
+            return complete(cb, cd, INVALID_PARAMETERS, o.LocalUserId, "", NoRoomOptions { count: 0, options: 0 });
+        };
+        LOCAL.store(o.LocalUserId, Ordering::Relaxed);
+        voice::join(lan, &voice_key, o.bManualAudioInputEnabled == 0, o.bManualAudioOutputEnabled == 0);
+        trace("EOS_RTC_JoinRoom", || format!("{room} flags={:#x}", o.Flags));
+        complete(cb, cd, SUCCESS, o.LocalUserId, &room, NoRoomOptions { count: 0, options: 0 });
+    }
 }
 
-unsafe extern "system" fn leave_room(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) {
-    let Some((local, room)) = room_of(o) else {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", ());
-    };
-    let left = lan().is_some_and(|l| voice::leave(l, &key(&room)));
-    complete(cb, cd, if left { SUCCESS } else { NOT_FOUND }, local, &room, ());
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn leave_room(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) {
+        let Some((local, room)) = room_of(o) else {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", ());
+        };
+        let left = lan().is_some_and(|l| voice::leave(l, &key(&room)));
+        complete(cb, cd, if left { SUCCESS } else { NOT_FOUND }, local, &room, ());
+    }
 }
 
 #[allow(non_snake_case)]
@@ -344,17 +358,19 @@ struct BlockOptions {
     bBlocked: i32,
 }
 
-unsafe extern "system" fn block_participant(_h: usize, o: *const BlockOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn block_participant(_h: usize, o: *const BlockOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let r = match ids::peer_of_puid(o.ParticipantId) {
+            Some(p) if voice::set_blocked(&key(&room), p, o.bBlocked != 0) => SUCCESS,
+            _ => NOT_FOUND,
+        };
+        complete(cb, cd, r, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bBlocked });
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let r = match ids::peer_of_puid(o.ParticipantId) {
-        Some(p) if voice::set_blocked(&key(&room), p, o.bBlocked != 0) => SUCCESS,
-        _ => NOT_FOUND,
-    };
-    complete(cb, cd, r, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bBlocked });
 }
 
 fn notify_room(kind: Kind, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
@@ -362,22 +378,24 @@ fn notify_room(kind: Kind, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
     add_listener(kind, cb, cd, room)
 }
 
-unsafe extern "system" fn notify_participant_status(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
-    let id = notify_room(Kind::RtcParticipantStatus, o, cd, cb);
-    replay_members(o, id, move |me, name, puid| {
-        let info = ParticipantStatusInfo {
-            ClientData: cd,
-            LocalUserId: me,
-            RoomName: name,
-            ParticipantId: puid,
-            ParticipantStatus: STATUS_JOINED,
-            ParticipantMetadataCount: 0,
-            ParticipantMetadata: 0,
-            bParticipantInBlocklist: 0,
-        };
-        unsafe { call(cb, &info) };
-    });
-    id
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_participant_status(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
+        let id = notify_room(Kind::RtcParticipantStatus, o, cd, cb);
+        replay_members(o, id, move |me, name, puid| {
+            let info = ParticipantStatusInfo {
+                ClientData: cd,
+                LocalUserId: me,
+                RoomName: name,
+                ParticipantId: puid,
+                ParticipantStatus: STATUS_JOINED,
+                ParticipantMetadataCount: 0,
+                ParticipantMetadata: 0,
+                bParticipantInBlocklist: 0,
+            };
+            unsafe { call(cb, &info) };
+        });
+        id
+    }
 }
 
 /// A LAN room fills within a tick, long before Epic's would have: a listener added
@@ -422,21 +440,23 @@ struct SendAudioOptions {
     Buffer: *const AudioBuffer,
 }
 
-unsafe extern "system" fn send_audio(_h: usize, o: *const SendAudioOptions) -> i32 {
-    let (Some(lan), false) = (lan(), o.is_null()) else { return INVALID_PARAMETERS };
-    let o = unsafe { &*o };
-    if o.Buffer.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_audio(_h: usize, o: *const SendAudioOptions) -> i32 {
+        let (Some(lan), false) = (lan(), o.is_null()) else { return INVALID_PARAMETERS };
+        let o = unsafe { &*o };
+        if o.Buffer.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let b = unsafe { &*o.Buffer };
+        if b.Frames.is_null() || b.Channels == 0 || b.SampleRate == 0 {
+            return INVALID_PARAMETERS;
+        }
+        let n = b.FramesCount as usize * b.Channels as usize;
+        let samples = unsafe { std::slice::from_raw_parts(b.Frames, n) }.to_vec();
+        let room = str_of(o.RoomName);
+        let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
+        if voice::send_audio(lan, &key(&room), &f) { SUCCESS } else { NOT_FOUND }
     }
-    let b = unsafe { &*o.Buffer };
-    if b.Frames.is_null() || b.Channels == 0 || b.SampleRate == 0 {
-        return INVALID_PARAMETERS;
-    }
-    let n = b.FramesCount as usize * b.Channels as usize;
-    let samples = unsafe { std::slice::from_raw_parts(b.Frames, n) }.to_vec();
-    let room = str_of(o.RoomName);
-    let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
-    if voice::send_audio(lan, &key(&room), &f) { SUCCESS } else { NOT_FOUND }
 }
 
 #[allow(non_snake_case)]
@@ -448,14 +468,16 @@ struct StatusOptions {
     Status: i32,
 }
 
-unsafe extern "system" fn update_sending(_h: usize, o: *const StatusOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", 0i32);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_sending(_h: usize, o: *const StatusOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", 0i32);
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let ok = voice::set_sending(&key(&room), o.Status == AUDIO_ENABLED);
+        complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.Status);
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let ok = voice::set_sending(&key(&room), o.Status == AUDIO_ENABLED);
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.Status);
 }
 
 /// UpdateReceiving (audio) and RTCData's UpdateReceiving share this layout.
@@ -469,15 +491,17 @@ struct ReceivingOptions {
     bEnabled: i32,
 }
 
-unsafe extern "system" fn update_receiving(_h: usize, o: *const ReceivingOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_receiving(_h: usize, o: *const ReceivingOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let peer = ids::peer_of_puid(o.ParticipantId);
+        let ok = (o.ParticipantId == 0 || peer.is_some()) && voice::set_receiving(&key(&room), peer, o.bEnabled != 0);
+        complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bEnabled });
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let peer = ids::peer_of_puid(o.ParticipantId);
-    let ok = (o.ParticipantId == 0 || peer.is_some()) && voice::set_receiving(&key(&room), peer, o.bEnabled != 0);
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bEnabled });
 }
 
 #[allow(non_snake_case)]
@@ -489,14 +513,18 @@ struct VolumeOptions {
     Volume: f32,
 }
 
-/// Sending volume scales our voice as it goes to the room; receiving volume scales
-/// everything PeerParty plays from it.
-unsafe extern "system" fn update_sending_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
-    update_volume(o, cd, cb, voice::set_sending_volume)
+crate::sys::ffi::ffi_fn! {
+    /// Sending volume scales our voice as it goes to the room; receiving volume scales
+    /// everything PeerParty plays from it.
+    unsafe extern "system" fn update_sending_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
+        update_volume(o, cd, cb, voice::set_sending_volume)
+    }
 }
 
-unsafe extern "system" fn update_receiving_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
-    update_volume(o, cd, cb, |room, v| voice::set_volume(room, None, v))
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_receiving_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
+        update_volume(o, cd, cb, |room, v| voice::set_volume(room, None, v))
+    }
 }
 
 fn update_volume(o: *const VolumeOptions, cd: usize, cb: usize, set: impl Fn(&str, f32) -> bool) {
@@ -519,22 +547,28 @@ struct ParticipantVolumeOptions {
     Volume: f32,
 }
 
-unsafe extern "system" fn update_participant_volume(_h: usize, o: *const ParticipantVolumeOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerVolume { peer: 0, volume: 0.0 });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn update_participant_volume(_h: usize, o: *const ParticipantVolumeOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerVolume { peer: 0, volume: 0.0 });
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let ok = ids::peer_of_puid(o.ParticipantId).is_some_and(|p| voice::set_volume(&key(&room), Some(p), o.Volume));
+        complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerVolume { peer: o.ParticipantId, volume: o.Volume });
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let ok = ids::peer_of_puid(o.ParticipantId).is_some_and(|p| voice::set_volume(&key(&room), Some(p), o.Volume));
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerVolume { peer: o.ParticipantId, volume: o.Volume });
 }
 
-unsafe extern "system" fn notify_audio_participant(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
-    notify_room(Kind::RtcAudioParticipant, o, cd, cb)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_audio_participant(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
+        notify_room(Kind::RtcAudioParticipant, o, cd, cb)
+    }
 }
 
-unsafe extern "system" fn notify_before_render(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
-    notify_room(Kind::RtcBeforeRender, o, cd, cb)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_before_render(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
+        notify_room(Kind::RtcBeforeRender, o, cd, cb)
+    }
 }
 
 #[allow(non_snake_case)]
@@ -551,19 +585,23 @@ struct PlatformUserInfo {
     user: *const c_char,
 }
 
-unsafe extern "system" fn platform_user(_h: usize, o: *const PlatformUserOptions, cd: usize, cb: usize) {
-    let user = if o.is_null() { 0 } else { intern(&str_of(unsafe { (*o).PlatformUserId })) as usize };
-    later(move || {
-        let info = PlatformUserInfo { result: SUCCESS, client_data: cd, user: user as *const c_char };
-        unsafe { call(cb, &info) };
-    });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn platform_user(_h: usize, o: *const PlatformUserOptions, cd: usize, cb: usize) {
+        let user = if o.is_null() { 0 } else { intern(&str_of(unsafe { (*o).PlatformUserId })) as usize };
+        later(move || {
+            let info = PlatformUserInfo { result: SUCCESS, client_data: cd, user: user as *const c_char };
+            unsafe { call(cb, &info) };
+        });
+    }
 }
 
-unsafe extern "system" fn query_devices(_h: usize, _o: usize, cd: usize, cb: usize) {
-    later(move || {
-        let info = super::abi::Completion { ResultCode: SUCCESS, ClientData: cd };
-        unsafe { call(cb, &info) };
-    });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_devices(_h: usize, _o: usize, cd: usize, cb: usize) {
+        later(move || {
+            let info = super::abi::Completion { ResultCode: SUCCESS, ClientData: cd };
+            unsafe { call(cb, &info) };
+        });
+    }
 }
 
 /// Input and output device information share one layout (and the deprecated
@@ -591,12 +629,16 @@ fn device_list(output: bool) -> Vec<(voice::Endpoint, bool)> {
     side.list.iter().map(|e| (e.clone(), side.system.as_deref() == Some(e.id.as_str()))).collect()
 }
 
-unsafe extern "system" fn input_count(_h: usize, _o: usize) -> u32 {
-    device_list(false).len() as u32
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn input_count(_h: usize, _o: usize) -> u32 {
+        device_list(false).len() as u32
+    }
 }
 
-unsafe extern "system" fn output_count(_h: usize, _o: usize) -> u32 {
-    device_list(true).len() as u32
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn output_count(_h: usize, _o: usize) -> u32 {
+        device_list(true).len() as u32
+    }
 }
 
 unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> i32 {
@@ -617,16 +659,22 @@ unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> 
     SUCCESS
 }
 
-unsafe extern "system" fn copy_input(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
-    unsafe { copy_device(o, out, false) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_input(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
+        unsafe { copy_device(o, out, false) }
+    }
 }
 
-unsafe extern "system" fn copy_output(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
-    unsafe { copy_device(o, out, true) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn copy_output(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
+        unsafe { copy_device(o, out, true) }
+    }
 }
 
-unsafe extern "system" fn release_device(p: usize) {
-    release(p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn release_device(p: usize) {
+        release(p);
+    }
 }
 
 /// The deprecated by-index calls hand out a pointer the SDK owns: each distinct
@@ -651,12 +699,16 @@ fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     })
 }
 
-unsafe extern "system" fn input_by_index(_h: usize, o: *const IndexOptions) -> usize {
-    device_by_index(o, false)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn input_by_index(_h: usize, o: *const IndexOptions) -> usize {
+        device_by_index(o, false)
+    }
 }
 
-unsafe extern "system" fn output_by_index(_h: usize, o: *const IndexOptions) -> usize {
-    device_by_index(o, true)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn output_by_index(_h: usize, o: *const IndexOptions) -> usize {
+        device_by_index(o, true)
+    }
 }
 
 /// Device settings start `{ApiVersion, LocalUserId, RealDeviceId}` (the deprecated
@@ -691,26 +743,36 @@ unsafe fn device_settings(o: *const DeviceSettingsOptions, cd: usize, cb: usize,
     });
 }
 
-unsafe extern "system" fn input_settings(_h: usize, o: *const DeviceSettingsOptions, cd: usize, cb: usize) {
-    unsafe { device_settings(o, cd, cb, false) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn input_settings(_h: usize, o: *const DeviceSettingsOptions, cd: usize, cb: usize) {
+        unsafe { device_settings(o, cd, cb, false) }
+    }
 }
 
-unsafe extern "system" fn output_settings(_h: usize, o: *const DeviceSettingsOptions, cd: usize, cb: usize) {
-    unsafe { device_settings(o, cd, cb, true) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn output_settings(_h: usize, o: *const DeviceSettingsOptions, cd: usize, cb: usize) {
+        unsafe { device_settings(o, cd, cb, true) }
+    }
 }
 
-unsafe extern "system" fn old_input_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
-    unsafe { choose(o, false) };
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn old_input_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
+        unsafe { choose(o, false) };
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn old_output_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
-    unsafe { choose(o, true) };
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn old_output_settings(_h: usize, o: *const DeviceSettingsOptions) -> i32 {
+        unsafe { choose(o, true) };
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn notify_devices_changed(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
-    add_listener(Kind::RtcAudioDevices, cb, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_devices_changed(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
+        add_listener(Kind::RtcAudioDevices, cb, cd, None)
+    }
 }
 
 /// Windows' devices changed since the last look: AudioDevicesChanged.
@@ -743,22 +805,24 @@ struct SendDataOptions {
     Data: *const u8,
 }
 
-unsafe extern "system" fn send_data(_h: usize, o: *const SendDataOptions) -> i32 {
-    let (Some(lan), false) = (lan(), o.is_null()) else { return INVALID_PARAMETERS };
-    let o = unsafe { &*o };
-    if o.DataLengthBytes > MAX_DATA {
-        return LIMIT_EXCEEDED;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_data(_h: usize, o: *const SendDataOptions) -> i32 {
+        let (Some(lan), false) = (lan(), o.is_null()) else { return INVALID_PARAMETERS };
+        let o = unsafe { &*o };
+        if o.DataLengthBytes > MAX_DATA {
+            return LIMIT_EXCEEDED;
+        }
+        if o.Data.is_null() && o.DataLengthBytes > 0 {
+            return INVALID_PARAMETERS;
+        }
+        let data = if o.DataLengthBytes == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(o.Data, o.DataLengthBytes as usize) }.to_vec()
+        };
+        let room = str_of(o.RoomName);
+        if voice::send_data(lan, &key(&room), &data) { SUCCESS } else { NOT_FOUND }
     }
-    if o.Data.is_null() && o.DataLengthBytes > 0 {
-        return INVALID_PARAMETERS;
-    }
-    let data = if o.DataLengthBytes == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(o.Data, o.DataLengthBytes as usize) }.to_vec()
-    };
-    let room = str_of(o.RoomName);
-    if voice::send_data(lan, &key(&room), &data) { SUCCESS } else { NOT_FOUND }
 }
 
 #[allow(non_snake_case)]
@@ -770,44 +834,52 @@ struct DataSendingOptions {
     bDataEnabled: i32,
 }
 
-unsafe extern "system" fn data_sending(_h: usize, o: *const DataSendingOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", 0i32);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn data_sending(_h: usize, o: *const DataSendingOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", 0i32);
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let ok = voice::set_data_sending(&key(&room), o.bDataEnabled != 0);
+        complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.bDataEnabled);
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let ok = voice::set_data_sending(&key(&room), o.bDataEnabled != 0);
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.bDataEnabled);
 }
 
-/// Receiving data is always on (the data is the game's own; it can ignore it).
-unsafe extern "system" fn data_receiving(_h: usize, o: *const ReceivingOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+crate::sys::ffi::ffi_fn! {
+    /// Receiving data is always on (the data is the game's own; it can ignore it).
+    unsafe extern "system" fn data_receiving(_h: usize, o: *const ReceivingOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, 0, "", PeerFlag { peer: 0, flag: 0 });
+        }
+        let o = unsafe { &*o };
+        let room = str_of(o.RoomName);
+        let ok = voice::joined(&key(&room));
+        complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bEnabled });
     }
-    let o = unsafe { &*o };
-    let room = str_of(o.RoomName);
-    let ok = voice::joined(&key(&room));
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bEnabled });
 }
 
-unsafe extern "system" fn notify_data(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
-    notify_room(Kind::RtcData, o, cd, cb)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_data(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
+        notify_room(Kind::RtcData, o, cd, cb)
+    }
 }
 
-unsafe extern "system" fn notify_data_participant(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
-    let id = notify_room(Kind::RtcDataParticipant, o, cd, cb);
-    replay_members(o, id, move |me, name, puid| {
-        let info = DataParticipantInfo {
-            ClientData: cd,
-            LocalUserId: me,
-            RoomName: name,
-            ParticipantId: puid,
-            DataStatus: DATA_ENABLED,
-        };
-        unsafe { call(cb, &info) };
-    });
-    id
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_data_participant(_h: usize, o: *const RoomOptions, cd: usize, cb: usize) -> u64 {
+        let id = notify_room(Kind::RtcDataParticipant, o, cd, cb);
+        replay_members(o, id, move |me, name, puid| {
+            let info = DataParticipantInfo {
+                ClientData: cd,
+                LocalUserId: me,
+                RoomName: name,
+                ParticipantId: puid,
+                DataStatus: DATA_ENABLED,
+            };
+            unsafe { call(cb, &info) };
+        });
+        id
+    }
 }
 
 // ---- the lobby's room ----
@@ -826,48 +898,54 @@ fn in_room_lobby(lobby: &str) -> bool {
     lan().is_some_and(|l| l.my_lobbies("eos.lobby").iter().any(|x| x.id == lobby && lobby_has_room(x)))
 }
 
-unsafe extern "system" fn get_rtc_room_name(
-    _h: usize,
-    o: *const LobbyRoomOptions,
-    out: *mut c_char,
-    len: *mut u32,
-) -> i32 {
-    if o.is_null() || len.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_rtc_room_name(
+        _h: usize,
+        o: *const LobbyRoomOptions,
+        out: *mut c_char,
+        len: *mut u32,
+    ) -> i32 {
+        if o.is_null() || len.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        // Asking is no reason to start voice: only a lobby with a room has one.
+        let lobby = str_of(unsafe { (*o).LobbyId });
+        if !in_room_lobby(&lobby) {
+            return NOT_FOUND;
+        }
+        let name = lobby_room(&lobby);
+        let need = name.len() as u32 + 1;
+        let have = unsafe { *len };
+        unsafe { *len = need };
+        if out.is_null() || have < need {
+            return LIMIT_EXCEEDED;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(name.as_ptr(), out as *mut u8, name.len());
+            *out.add(name.len()) = 0;
+        }
+        SUCCESS
     }
-    // Asking is no reason to start voice: only a lobby with a room has one.
-    let lobby = str_of(unsafe { (*o).LobbyId });
-    if !in_room_lobby(&lobby) {
-        return NOT_FOUND;
-    }
-    let name = lobby_room(&lobby);
-    let need = name.len() as u32 + 1;
-    let have = unsafe { *len };
-    unsafe { *len = need };
-    if out.is_null() || have < need {
-        return LIMIT_EXCEEDED;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(name.as_ptr(), out as *mut u8, name.len());
-        *out.add(name.len()) = 0;
-    }
-    SUCCESS
 }
 
-unsafe extern "system" fn is_rtc_room_connected(_h: usize, o: *const LobbyRoomOptions, out: *mut i32) -> i32 {
-    if o.is_null() || out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_rtc_room_connected(_h: usize, o: *const LobbyRoomOptions, out: *mut i32) -> i32 {
+        if o.is_null() || out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let lobby = str_of(unsafe { (*o).LobbyId });
+        if !in_room_lobby(&lobby) {
+            return NOT_FOUND;
+        }
+        unsafe { *out = voice::joined(&key(&lobby_room(&lobby))) as i32 };
+        SUCCESS
     }
-    let lobby = str_of(unsafe { (*o).LobbyId });
-    if !in_room_lobby(&lobby) {
-        return NOT_FOUND;
-    }
-    unsafe { *out = voice::joined(&key(&lobby_room(&lobby))) as i32 };
-    SUCCESS
 }
 
-unsafe extern "system" fn notify_lobby_room(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
-    add_listener(Kind::LobbyRtcConnection, cb, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_lobby_room(_h: usize, _o: usize, cd: usize, cb: usize) -> u64 {
+        add_listener(Kind::LobbyRtcConnection, cb, cd, None)
+    }
 }
 
 #[repr(C)]
@@ -885,34 +963,38 @@ fn lobby_done(cb: usize, cd: usize, r: i32, lobby: &str) {
     });
 }
 
-unsafe extern "system" fn join_lobby_room(_h: usize, o: *const LobbyRoomOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return lobby_done(cb, cd, INVALID_PARAMETERS, "");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn join_lobby_room(_h: usize, o: *const LobbyRoomOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return lobby_done(cb, cd, INVALID_PARAMETERS, "");
+        }
+        let o = unsafe { &*o };
+        let lobby = str_of(o.LobbyId);
+        if !in_room_lobby(&lobby) {
+            return lobby_done(cb, cd, NOT_FOUND, &lobby);
+        }
+        lobby_voice_for(&lobby, o.LocalRTCOptions);
+        crate::sys::lock(&LOBBY_ROOMS).remove(&lobby);
+        // Now, not when the tick's throttle next lets it: the game hears it's in.
+        sync_lobby_rooms_now();
+        lobby_done(cb, cd, SUCCESS, &lobby);
     }
-    let o = unsafe { &*o };
-    let lobby = str_of(o.LobbyId);
-    if !in_room_lobby(&lobby) {
-        return lobby_done(cb, cd, NOT_FOUND, &lobby);
-    }
-    lobby_voice_for(&lobby, o.LocalRTCOptions);
-    crate::sys::lock(&LOBBY_ROOMS).remove(&lobby);
-    // Now, not when the tick's throttle next lets it: the game hears it's in.
-    sync_lobby_rooms_now();
-    lobby_done(cb, cd, SUCCESS, &lobby);
 }
 
-unsafe extern "system" fn leave_lobby_room(_h: usize, o: *const LobbyRoomOptions, cd: usize, cb: usize) {
-    if o.is_null() {
-        return lobby_done(cb, cd, INVALID_PARAMETERS, "");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn leave_lobby_room(_h: usize, o: *const LobbyRoomOptions, cd: usize, cb: usize) {
+        if o.is_null() {
+            return lobby_done(cb, cd, INVALID_PARAMETERS, "");
+        }
+        let lobby = str_of(unsafe { (*o).LobbyId });
+        let Some(lan) = lan() else { return lobby_done(cb, cd, NOT_FOUND, &lobby) };
+        let left = voice::leave(lan, &key(&lobby_room(&lobby)));
+        if left {
+            crate::sys::lock(&LOBBY_ROOMS).insert(lobby.clone(), false);
+            fire_lobby_room(&lobby, false);
+        }
+        lobby_done(cb, cd, if left { SUCCESS } else { NOT_FOUND }, &lobby);
     }
-    let lobby = str_of(unsafe { (*o).LobbyId });
-    let Some(lan) = lan() else { return lobby_done(cb, cd, NOT_FOUND, &lobby) };
-    let left = voice::leave(lan, &key(&lobby_room(&lobby)));
-    if left {
-        crate::sys::lock(&LOBBY_ROOMS).insert(lobby.clone(), false);
-        fire_lobby_room(&lobby, false);
-    }
-    lobby_done(cb, cd, if left { SUCCESS } else { NOT_FOUND }, &lobby);
 }
 
 #[allow(non_snake_case)]

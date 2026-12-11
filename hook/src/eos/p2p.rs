@@ -68,65 +68,67 @@ fn is_me(local: usize) -> bool {
     lan().is_some_and(|l| ids::peer_of_puid(local) == Some(l.me()))
 }
 
-unsafe extern "system" fn send_packet(_h: usize, o: *const abi::SendPacketOptions) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let (api_version, local_user, remote_user, socket_ptr, channel, data_len, data_ptr, allow_delayed) = unsafe {
-        (
-            std::ptr::addr_of!((*o).ApiVersion).read(),
-            std::ptr::addr_of!((*o).LocalUserId).read(),
-            std::ptr::addr_of!((*o).RemoteUserId).read(),
-            std::ptr::addr_of!((*o).SocketId).read(),
-            std::ptr::addr_of!((*o).Channel).read(),
-            std::ptr::addr_of!((*o).DataLengthBytes).read(),
-            std::ptr::addr_of!((*o).Data).read(),
-            std::ptr::addr_of!((*o).bAllowDelayedDelivery).read(),
-        )
-    };
-    let Some(socket) = (unsafe { socket_name(socket_ptr) }) else {
-        return INVALID_PARAMETERS;
-    };
-    if data_len > 0 && data_ptr.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let Some(remote) = ids::peer_of_puid(remote_user) else {
-        return INVALID_USER;
-    };
-    if !is_me(local_user) {
-        return INVALID_USER;
-    }
-    if data_len > abi::P2P_MAX_PACKET_SIZE {
-        return LIMIT_EXCEEDED;
-    }
-    let data = if data_len == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(data_ptr, data_len as usize) }
-    };
-    // A game from before the reliability field never asked to lose packets.
-    let reliable = api_version < abi::SENDPACKET_RELIABILITY
-        || unsafe { std::ptr::addr_of!((*o).Reliability).read() } != 0;
-    let auto_accept = api_version < abi::SENDPACKET_DISABLE_AUTO_ACCEPT
-        || unsafe { std::ptr::addr_of!((*o).bDisableAutoAcceptConnection).read() } == 0;
-    let r = lan.send(
-        remote,
-        &socket,
-        channel,
-        data,
-        reliable,
-        allow_delayed != 0,
-        auto_accept,
-    );
-    trace("EOS_P2P_SendPacket", || {
-        format!("{remote} {socket}/{} {}B {r:?}", channel, data.len())
-    });
-    match r {
-        SendResult::NoChannel => NO_CONNECTION,
-        _ => SUCCESS,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_packet(_h: usize, o: *const abi::SendPacketOptions) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let (api_version, local_user, remote_user, socket_ptr, channel, data_len, data_ptr, allow_delayed) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).LocalUserId).read(),
+                std::ptr::addr_of!((*o).RemoteUserId).read(),
+                std::ptr::addr_of!((*o).SocketId).read(),
+                std::ptr::addr_of!((*o).Channel).read(),
+                std::ptr::addr_of!((*o).DataLengthBytes).read(),
+                std::ptr::addr_of!((*o).Data).read(),
+                std::ptr::addr_of!((*o).bAllowDelayedDelivery).read(),
+            )
+        };
+        let Some(socket) = (unsafe { socket_name(socket_ptr) }) else {
+            return INVALID_PARAMETERS;
+        };
+        if data_len > 0 && data_ptr.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let Some(remote) = ids::peer_of_puid(remote_user) else {
+            return INVALID_USER;
+        };
+        if !is_me(local_user) {
+            return INVALID_USER;
+        }
+        if data_len > abi::P2P_MAX_PACKET_SIZE {
+            return LIMIT_EXCEEDED;
+        }
+        let data = if data_len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(data_ptr, data_len as usize) }
+        };
+        // A game from before the reliability field never asked to lose packets.
+        let reliable = api_version < abi::SENDPACKET_RELIABILITY
+            || unsafe { std::ptr::addr_of!((*o).Reliability).read() } != 0;
+        let auto_accept = api_version < abi::SENDPACKET_DISABLE_AUTO_ACCEPT
+            || unsafe { std::ptr::addr_of!((*o).bDisableAutoAcceptConnection).read() } == 0;
+        let r = lan.send(
+            remote,
+            &socket,
+            channel,
+            data,
+            reliable,
+            allow_delayed != 0,
+            auto_accept,
+        );
+        trace("EOS_P2P_SendPacket", || {
+            format!("{remote} {socket}/{} {}B {r:?}", channel, data.len())
+        });
+        match r {
+            SendResult::NoChannel => NO_CONNECTION,
+            _ => SUCCESS,
+        }
     }
 }
 
@@ -138,97 +140,101 @@ unsafe fn requested_channel(version: i32, cutoff: i32, field: *const *const u8) 
     (!p.is_null()).then(|| unsafe { *p })
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe extern "system" fn receive_packet(
-    _h: usize,
-    o: *const abi::ReceivePacketOptions,
-    out_peer: *mut usize,
-    out_socket: *mut abi::SocketId,
-    out_channel: *mut u8,
-    out_data: *mut u8,
-    out_bytes: *mut u32,
-) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null()
-        || out_peer.is_null()
-        || out_socket.is_null()
-        || out_channel.is_null()
-        || out_bytes.is_null()
-    {
-        return INVALID_PARAMETERS;
-    }
-    let (api_version, local_user, max_data_size) = unsafe {
-        (
-            std::ptr::addr_of!((*o).ApiVersion).read(),
-            std::ptr::addr_of!((*o).LocalUserId).read(),
-            std::ptr::addr_of!((*o).MaxDataSizeBytes).read(),
-        )
-    };
-    if !is_me(local_user) {
-        return INVALID_USER;
-    }
-    if max_data_size > 0 && out_data.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let channel = unsafe {
-        requested_channel(
-            api_version,
-            abi::RECEIVEPACKET_REQUESTED_CHANNEL,
-            std::ptr::addr_of!((*o).RequestedChannel),
-        )
-    };
-    let Some(p) = lan.receive_where(channel, is_eos_socket) else {
-        return NOT_FOUND;
-    };
-    // A short buffer truncates; the packet is consumed either way.
-    let n = p.data.len().min(max_data_size as usize);
-    unsafe {
-        *out_peer = ids::puid(p.peer);
-        out_socket.write(socket_id(&p.socket));
-        *out_channel = p.channel;
-        if n > 0 && !out_data.is_null() {
-            std::ptr::copy_nonoverlapping(p.data.as_ptr(), out_data, n);
+crate::sys::ffi::ffi_fn! {
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "system" fn receive_packet(
+        _h: usize,
+        o: *const abi::ReceivePacketOptions,
+        out_peer: *mut usize,
+        out_socket: *mut abi::SocketId,
+        out_channel: *mut u8,
+        out_data: *mut u8,
+        out_bytes: *mut u32,
+    ) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null()
+            || out_peer.is_null()
+            || out_socket.is_null()
+            || out_channel.is_null()
+            || out_bytes.is_null()
+        {
+            return INVALID_PARAMETERS;
         }
-        *out_bytes = n as u32;
+        let (api_version, local_user, max_data_size) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).LocalUserId).read(),
+                std::ptr::addr_of!((*o).MaxDataSizeBytes).read(),
+            )
+        };
+        if !is_me(local_user) {
+            return INVALID_USER;
+        }
+        if max_data_size > 0 && out_data.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let channel = unsafe {
+            requested_channel(
+                api_version,
+                abi::RECEIVEPACKET_REQUESTED_CHANNEL,
+                std::ptr::addr_of!((*o).RequestedChannel),
+            )
+        };
+        let Some(p) = lan.receive_where(channel, is_eos_socket) else {
+            return NOT_FOUND;
+        };
+        // A short buffer truncates; the packet is consumed either way.
+        let n = p.data.len().min(max_data_size as usize);
+        unsafe {
+            *out_peer = ids::puid(p.peer);
+            out_socket.write(socket_id(&p.socket));
+            *out_channel = p.channel;
+            if n > 0 && !out_data.is_null() {
+                std::ptr::copy_nonoverlapping(p.data.as_ptr(), out_data, n);
+            }
+            *out_bytes = n as u32;
+        }
+        SUCCESS
     }
-    SUCCESS
 }
 
-unsafe extern "system" fn next_packet_size(
-    _h: usize,
-    o: *const abi::PacketSizeOptions,
-    out: *mut u32,
-) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() || out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let (api_version, local_user) = unsafe {
-        (
-            std::ptr::addr_of!((*o).ApiVersion).read(),
-            std::ptr::addr_of!((*o).LocalUserId).read(),
-        )
-    };
-    if !is_me(local_user) {
-        return INVALID_USER;
-    }
-    let channel = unsafe {
-        requested_channel(
-            api_version,
-            abi::PACKETSIZE_REQUESTED_CHANNEL,
-            std::ptr::addr_of!((*o).RequestedChannel),
-        )
-    };
-    match lan.next_packet_size_where(channel, is_eos_socket) {
-        Some(n) => {
-            unsafe { *out = n as u32 };
-            SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn next_packet_size(
+        _h: usize,
+        o: *const abi::PacketSizeOptions,
+        out: *mut u32,
+    ) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() || out.is_null() {
+            return INVALID_PARAMETERS;
         }
-        None => NOT_FOUND,
+        let (api_version, local_user) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).LocalUserId).read(),
+            )
+        };
+        if !is_me(local_user) {
+            return INVALID_USER;
+        }
+        let channel = unsafe {
+            requested_channel(
+                api_version,
+                abi::PACKETSIZE_REQUESTED_CHANNEL,
+                std::ptr::addr_of!((*o).RequestedChannel),
+            )
+        };
+        match lan.next_packet_size_where(channel, is_eos_socket) {
+            Some(n) => {
+                unsafe { *out = n as u32 };
+                SUCCESS
+            }
+            None => NOT_FOUND,
+        }
     }
 }
 
@@ -244,59 +250,65 @@ unsafe fn optional_socket(s: *const abi::SocketId) -> Result<Option<String>, i32
     unsafe { socket_name(s) }.map(Some).ok_or(INVALID_PARAMETERS)
 }
 
-unsafe extern "system" fn accept_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn accept_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        if !is_me(unsafe { (*o).LocalUserId }) {
+            return INVALID_USER;
+        }
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
+            return INVALID_USER;
+        };
+        let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
+            return INVALID_PARAMETERS;
+        };
+        trace("EOS_P2P_AcceptConnection", || format!("{peer} {socket}"));
+        lan.accept(peer, &socket);
+        SUCCESS
     }
-    if !is_me(unsafe { (*o).LocalUserId }) {
-        return INVALID_USER;
-    }
-    let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
-        return INVALID_USER;
-    };
-    let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
-        return INVALID_PARAMETERS;
-    };
-    trace("EOS_P2P_AcceptConnection", || format!("{peer} {socket}"));
-    lan.accept(peer, &socket);
-    SUCCESS
 }
 
-unsafe extern "system" fn close_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn close_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        if !is_me(unsafe { (*o).LocalUserId }) {
+            return INVALID_USER;
+        }
+        let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
+            return INVALID_USER;
+        };
+        let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
+            return INVALID_PARAMETERS;
+        };
+        lan.close(peer, socket.as_deref());
+        SUCCESS
     }
-    if !is_me(unsafe { (*o).LocalUserId }) {
-        return INVALID_USER;
-    }
-    let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
-        return INVALID_USER;
-    };
-    let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
-        return INVALID_PARAMETERS;
-    };
-    lan.close(peer, socket.as_deref());
-    SUCCESS
 }
 
-unsafe extern "system" fn close_connections(_h: usize, o: *const abi::LocalSocketOptions) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() || !is_me(unsafe { (*o).LocalUserId }) {
-        return INVALID_USER;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn close_connections(_h: usize, o: *const abi::LocalSocketOptions) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() || !is_me(unsafe { (*o).LocalUserId }) {
+            return INVALID_USER;
+        }
+        let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
+            return INVALID_PARAMETERS;
+        };
+        lan.close_socket(&socket);
+        SUCCESS
     }
-    let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
-        return INVALID_PARAMETERS;
-    };
-    lan.close_socket(&socket);
-    SUCCESS
 }
 
 unsafe fn notify(kind: Kind, o: *const abi::LocalSocketOptions, cd: usize, f: usize) -> u64 {
@@ -308,167 +320,197 @@ unsafe fn notify(kind: Kind, o: *const abi::LocalSocketOptions, cd: usize, f: us
     add_listener(kind, f, cd, socket)
 }
 
-unsafe extern "system" fn notify_request(
-    _h: usize,
-    o: *const abi::LocalSocketOptions,
-    cd: usize,
-    f: usize,
-) -> u64 {
-    unsafe { notify(Kind::P2PRequest, o, cd, f) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_request(
+        _h: usize,
+        o: *const abi::LocalSocketOptions,
+        cd: usize,
+        f: usize,
+    ) -> u64 {
+        unsafe { notify(Kind::P2PRequest, o, cd, f) }
+    }
 }
 
-unsafe extern "system" fn notify_established(
-    _h: usize,
-    o: *const abi::LocalSocketOptions,
-    cd: usize,
-    f: usize,
-) -> u64 {
-    unsafe { notify(Kind::P2PEstablished, o, cd, f) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_established(
+        _h: usize,
+        o: *const abi::LocalSocketOptions,
+        cd: usize,
+        f: usize,
+    ) -> u64 {
+        unsafe { notify(Kind::P2PEstablished, o, cd, f) }
+    }
 }
 
-unsafe extern "system" fn notify_closed(
-    _h: usize,
-    o: *const abi::LocalSocketOptions,
-    cd: usize,
-    f: usize,
-) -> u64 {
-    unsafe { notify(Kind::P2PClosed, o, cd, f) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_closed(
+        _h: usize,
+        o: *const abi::LocalSocketOptions,
+        cd: usize,
+        f: usize,
+    ) -> u64 {
+        unsafe { notify(Kind::P2PClosed, o, cd, f) }
+    }
 }
 
-unsafe extern "system" fn notify_interrupted(
-    _h: usize,
-    o: *const abi::LocalSocketOptions,
-    cd: usize,
-    f: usize,
-) -> u64 {
-    unsafe { notify(Kind::P2PInterrupted, o, cd, f) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_interrupted(
+        _h: usize,
+        o: *const abi::LocalSocketOptions,
+        cd: usize,
+        f: usize,
+    ) -> u64 {
+        unsafe { notify(Kind::P2PInterrupted, o, cd, f) }
+    }
 }
 
-unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::Never, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::Never, f, cd, None)
+    }
 }
 
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
-/// A LAN peer is always reached directly.
-unsafe extern "system" fn query_nat(_h: usize, _o: usize, cd: usize, cb: usize) {
-    NAT_QUERIED.store(true, Ordering::Relaxed);
-    later(move || {
-        let info = abi::NatTypeInfo {
-            ResultCode: SUCCESS,
-            ClientData: cd,
-            // EOS_NAT_Open
-            NATType: 1,
+crate::sys::ffi::ffi_fn! {
+    /// A LAN peer is always reached directly.
+    unsafe extern "system" fn query_nat(_h: usize, _o: usize, cd: usize, cb: usize) {
+        NAT_QUERIED.store(true, Ordering::Relaxed);
+        later(move || {
+            let info = abi::NatTypeInfo {
+                ResultCode: SUCCESS,
+                ClientData: cd,
+                // EOS_NAT_Open
+                NATType: 1,
+            };
+            unsafe { call(cb, &info) };
+        });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_nat(_h: usize, _o: usize, out: *mut i32) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        if !NAT_QUERIED.load(Ordering::Relaxed) {
+            return NOT_FOUND;
+        }
+        unsafe { *out = 1 };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_relay(_h: usize, o: *const abi::I32Options) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        RELAY.store(unsafe { (*o).Value }, Ordering::Relaxed);
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_relay(_h: usize, _o: usize, out: *mut i32) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = RELAY.load(Ordering::Relaxed) };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_ports(_h: usize, o: *const abi::PortRangeOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        *crate::sys::lock(&PORTS) = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_ports(_h: usize, _o: usize, port: *mut u16, extra: *mut u16) -> i32 {
+        if port.is_null() || extra.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let (p, n) = *crate::sys::lock(&PORTS);
+        unsafe {
+            *port = p;
+            *extra = n;
+        }
+        SUCCESS
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_queue_size(_h: usize, o: *const abi::PacketQueueSizeOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        *crate::sys::lock(&QUEUE_LIMITS) = unsafe {
+            (
+                (*o).IncomingPacketQueueMaxSizeBytes,
+                (*o).OutgoingPacketQueueMaxSizeBytes,
+            )
         };
-        unsafe { call(cb, &info) };
-    });
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn get_nat(_h: usize, _o: usize, out: *mut i32) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn queue_info(_h: usize, _o: usize, out: *mut abi::PacketQueueInfo) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let (count, bytes) = lan().map_or((0, 0), |l| l.inbox_size());
+        let (max_in, max_out) = *crate::sys::lock(&QUEUE_LIMITS);
+        unsafe {
+            out.write(abi::PacketQueueInfo {
+                IncomingPacketQueueMaxSizeBytes: max_in,
+                IncomingPacketQueueCurrentSizeBytes: bytes,
+                IncomingPacketQueueCurrentPacketCount: count,
+                OutgoingPacketQueueMaxSizeBytes: max_out,
+                OutgoingPacketQueueCurrentSizeBytes: 0,
+                OutgoingPacketQueueCurrentPacketCount: 0,
+            })
+        };
+        SUCCESS
     }
-    if !NAT_QUERIED.load(Ordering::Relaxed) {
-        return NOT_FOUND;
-    }
-    unsafe { *out = 1 };
-    SUCCESS
 }
 
-unsafe extern "system" fn set_relay(_h: usize, o: *const abi::I32Options) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    RELAY.store(unsafe { (*o).Value }, Ordering::Relaxed);
-    SUCCESS
-}
-
-unsafe extern "system" fn get_relay(_h: usize, _o: usize, out: *mut i32) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    unsafe { *out = RELAY.load(Ordering::Relaxed) };
-    SUCCESS
-}
-
-unsafe extern "system" fn set_ports(_h: usize, o: *const abi::PortRangeOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    *crate::sys::lock(&PORTS) = unsafe { ((*o).Port, (*o).MaxAdditionalPortsToTry) };
-    SUCCESS
-}
-
-unsafe extern "system" fn get_ports(_h: usize, _o: usize, port: *mut u16, extra: *mut u16) -> i32 {
-    if port.is_null() || extra.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let (p, n) = *crate::sys::lock(&PORTS);
-    unsafe {
-        *port = p;
-        *extra = n;
-    }
-    SUCCESS
-}
-
-unsafe extern "system" fn set_queue_size(_h: usize, o: *const abi::PacketQueueSizeOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    *crate::sys::lock(&QUEUE_LIMITS) = unsafe {
-        (
-            (*o).IncomingPacketQueueMaxSizeBytes,
-            (*o).OutgoingPacketQueueMaxSizeBytes,
-        )
-    };
-    SUCCESS
-}
-
-unsafe extern "system" fn queue_info(_h: usize, _o: usize, out: *mut abi::PacketQueueInfo) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let (count, bytes) = lan().map_or((0, 0), |l| l.inbox_size());
-    let (max_in, max_out) = *crate::sys::lock(&QUEUE_LIMITS);
-    unsafe {
-        out.write(abi::PacketQueueInfo {
-            IncomingPacketQueueMaxSizeBytes: max_in,
-            IncomingPacketQueueCurrentSizeBytes: bytes,
-            IncomingPacketQueueCurrentPacketCount: count,
-            OutgoingPacketQueueMaxSizeBytes: max_out,
-            OutgoingPacketQueueCurrentSizeBytes: 0,
-            OutgoingPacketQueueCurrentPacketCount: 0,
-        })
-    };
-    SUCCESS
-}
-
-unsafe extern "system" fn clear_queue(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let Some(lan) = lan() else {
-        return NO_CONNECTION;
-    };
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    if !is_me(unsafe { (*o).LocalUserId }) {
-        return INVALID_USER;
-    }
-    let remote = unsafe { (*o).RemoteUserId };
-    let peer = if remote == 0 {
-        None
-    } else {
-        let Some(p) = ids::peer_of_puid(remote) else {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn clear_queue(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
+        let Some(lan) = lan() else {
+            return NO_CONNECTION;
+        };
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
+        }
+        let remote = unsafe { (*o).RemoteUserId };
+        let peer = if remote == 0 {
+            None
+        } else {
+            let Some(p) = ids::peer_of_puid(remote) else {
+                return INVALID_USER;
+            };
+            Some(p)
         };
-        Some(p)
-    };
-    let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
-        return INVALID_PARAMETERS;
-    };
-    lan.clear(peer, socket.as_deref());
-    SUCCESS
+        let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
+            return INVALID_PARAMETERS;
+        };
+        lan.clear(peer, socket.as_deref());
+        SUCCESS
+    }
 }
 
 pub fn on_event(lan: &Lan, ev: &Event) {

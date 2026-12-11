@@ -195,10 +195,12 @@ const THUNK: usize = 64;
 static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static CALLED: [AtomicBool; THUNKS] = [const { AtomicBool::new(false) }; THUNKS];
 
-unsafe extern "system" fn called(id: usize) {
-    if CALLED.get(id).is_some_and(|c| !c.swap(true, Ordering::Relaxed)) {
-        let name = NAMES.lock().get(id).copied().unwrap_or("?");
-        crate::log::gap("eos", &format!("{name} (outside the LAN layer: answered as offline)"));
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn called(id: usize) {
+        if CALLED.get(id).is_some_and(|c| !c.swap(true, Ordering::Relaxed)) {
+            let name = NAMES.lock().get(id).copied().unwrap_or("?");
+            crate::log::gap("eos", &format!("{name} (outside the LAN layer: answered as offline)"));
+        }
     }
 }
 

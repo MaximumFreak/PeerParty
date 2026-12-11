@@ -236,67 +236,73 @@ fn me() -> Option<PeerId> {
     lan().map(|l| l.me())
 }
 
-unsafe extern "system" fn set_custom_invite(_h: usize, o: *const SetCustomInviteOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let payload = unsafe { text((*o).Payload) }.unwrap_or_default();
-    if payload.len() > MAX_PAYLOAD {
-        return INVALID_PARAMETERS;
-    }
-    trace("EOS_CustomInvites_SetCustomInvite", || format!("payload={payload:?}"));
-    crate::sys::lock(&S).payload = Some(payload);
-    SUCCESS
-}
-
-unsafe extern "system" fn send_custom_invite(_h: usize, o: *const SendCustomInviteOptions, cd: usize, cb: usize) {
-    let (local, targets) = if o.is_null() {
-        (0, Vec::new())
-    } else {
-        let o = unsafe { &*o };
-        let count = o.TargetUserIdsCount as usize;
-        let max_targets = (isize::MAX as usize) / size_of::<usize>();
-        let targets = if o.TargetUserIds.is_null() || count == 0 || count > max_targets {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(o.TargetUserIds, count) }.to_vec()
-        };
-        (o.LocalUserId, targets)
-    };
-    let payload = crate::sys::lock(&S).payload.clone();
-    let r = match payload {
-        _ if targets.is_empty() => INVALID_PARAMETERS,
-        // The SDK wants SetCustomInvite first.
-        None => INVALID_REQUEST,
-        Some(p) => {
-            let connect = format!("{INVITE}{p}");
-            let sent = targets
-                .iter()
-                .filter_map(|t| ids::peer_of_puid(*t))
-                .filter(|peer| send_to(*peer, &connect))
-                .count();
-            trace("EOS_CustomInvites_SendCustomInvite", || format!("to {sent} of {} target(s)", targets.len()));
-            if sent > 0 { SUCCESS } else { NOT_FOUND }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_custom_invite(_h: usize, o: *const SetCustomInviteOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
         }
-    };
-    later(move || {
-        let info = SendCustomInviteInfo {
-            ResultCode: r,
-            ClientData: cd,
-            LocalUserId: local,
-            TargetUserIds: if targets.is_empty() { std::ptr::null() } else { targets.as_ptr() },
-            TargetUserIdsCount: targets.len() as u32,
-        };
-        unsafe { call(cb, &info) };
-    });
+        let payload = unsafe { text((*o).Payload) }.unwrap_or_default();
+        if payload.len() > MAX_PAYLOAD {
+            return INVALID_PARAMETERS;
+        }
+        trace("EOS_CustomInvites_SetCustomInvite", || format!("payload={payload:?}"));
+        crate::sys::lock(&S).payload = Some(payload);
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn finalize_invite(_h: usize, o: *const FinalizeInviteOptions) -> i32 {
-    if o.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_custom_invite(_h: usize, o: *const SendCustomInviteOptions, cd: usize, cb: usize) {
+        let (local, targets) = if o.is_null() {
+            (0, Vec::new())
+        } else {
+            let o = unsafe { &*o };
+            let count = o.TargetUserIdsCount as usize;
+            let max_targets = (isize::MAX as usize) / size_of::<usize>();
+            let targets = if o.TargetUserIds.is_null() || count == 0 || count > max_targets {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(o.TargetUserIds, count) }.to_vec()
+            };
+            (o.LocalUserId, targets)
+        };
+        let payload = crate::sys::lock(&S).payload.clone();
+        let r = match payload {
+            _ if targets.is_empty() => INVALID_PARAMETERS,
+            // The SDK wants SetCustomInvite first.
+            None => INVALID_REQUEST,
+            Some(p) => {
+                let connect = format!("{INVITE}{p}");
+                let sent = targets
+                    .iter()
+                    .filter_map(|t| ids::peer_of_puid(*t))
+                    .filter(|peer| send_to(*peer, &connect))
+                    .count();
+                trace("EOS_CustomInvites_SendCustomInvite", || format!("to {sent} of {} target(s)", targets.len()));
+                if sent > 0 { SUCCESS } else { NOT_FOUND }
+            }
+        };
+        later(move || {
+            let info = SendCustomInviteInfo {
+                ResultCode: r,
+                ClientData: cd,
+                LocalUserId: local,
+                TargetUserIds: if targets.is_empty() { std::ptr::null() } else { targets.as_ptr() },
+                TargetUserIdsCount: targets.len() as u32,
+            };
+            unsafe { call(cb, &info) };
+        });
     }
-    let id = unsafe { text((*o).CustomInviteId) }.unwrap_or_default();
-    if crate::sys::lock(&S).received.remove(&id).is_some() { SUCCESS } else { NOT_FOUND }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn finalize_invite(_h: usize, o: *const FinalizeInviteOptions) -> i32 {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        let id = unsafe { text((*o).CustomInviteId) }.unwrap_or_default();
+        if crate::sys::lock(&S).received.remove(&id).is_some() { SUCCESS } else { NOT_FOUND }
+    }
 }
 
 fn local_target(o: *const LocalTargetOptions) -> (usize, usize) {
@@ -315,18 +321,20 @@ fn complete(cb: usize, cd: usize, r: i32, local: usize, target: usize) {
     });
 }
 
-unsafe extern "system" fn send_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-    let (local, target) = local_target(o);
-    let r = match ids::peer_of_puid(target) {
-        Some(peer) if send_to(peer, RTJ) => {
-            crate::sys::lock(&S).ask(peer, Instant::now());
-            SUCCESS
-        }
-        Some(_) => NOT_FOUND,
-        None => INVALID_PARAMETERS,
-    };
-    trace("EOS_CustomInvites_SendRequestToJoin", || format!("result={r}"));
-    complete(cb, cd, r, local, target);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
+        let (local, target) = local_target(o);
+        let r = match ids::peer_of_puid(target) {
+            Some(peer) if send_to(peer, RTJ) => {
+                crate::sys::lock(&S).ask(peer, Instant::now());
+                SUCCESS
+            }
+            Some(_) => NOT_FOUND,
+            None => INVALID_PARAMETERS,
+        };
+        trace("EOS_CustomInvites_SendRequestToJoin", || format!("result={r}"));
+        complete(cb, cd, r, local, target);
+    }
 }
 
 /// Answers a request to join we received; false if there was none from that player.
@@ -337,62 +345,86 @@ fn answer(peer: PeerId, accept: bool) -> bool {
     send_to(peer, if accept { RTJ_ACCEPT } else { RTJ_REJECT })
 }
 
-unsafe extern "system" fn accept_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-    let (local, target) = local_target(o);
-    let r = match ids::peer_of_puid(target) {
-        // Already answered (accepted at once on arrival) is still a success.
-        Some(peer) => {
-            answer(peer, true);
-            SUCCESS
-        }
-        None => INVALID_PARAMETERS,
-    };
-    complete(cb, cd, r, local, target);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn accept_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
+        let (local, target) = local_target(o);
+        let r = match ids::peer_of_puid(target) {
+            // Already answered (accepted at once on arrival) is still a success.
+            Some(peer) => {
+                answer(peer, true);
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        };
+        complete(cb, cd, r, local, target);
+    }
 }
 
-unsafe extern "system" fn reject_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-    let (local, target) = local_target(o);
-    let r = match ids::peer_of_puid(target) {
-        Some(peer) => {
-            answer(peer, false);
-            SUCCESS
-        }
-        None => INVALID_PARAMETERS,
-    };
-    complete(cb, cd, r, local, target);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn reject_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
+        let (local, target) = local_target(o);
+        let r = match ids::peer_of_puid(target) {
+            Some(peer) => {
+                answer(peer, false);
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        };
+        complete(cb, cd, r, local, target);
+    }
 }
 
-unsafe extern "system" fn disable_request_to_join(_h: usize, _o: usize) -> i32 {
-    crate::sys::lock(&S).rtj_disabled = true;
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn disable_request_to_join(_h: usize, _o: usize) -> i32 {
+        crate::sys::lock(&S).rtj_disabled = true;
+        SUCCESS
+    }
 }
 
-unsafe extern "system" fn notify_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::CustomInviteReceived, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::CustomInviteReceived, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::CustomInviteAccepted, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::CustomInviteAccepted, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::CustomInviteRejected, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::CustomInviteRejected, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_rtj_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::RequestToJoinReceived, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_rtj_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::RequestToJoinReceived, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_rtj_response(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::RequestToJoinResponse, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_rtj_response(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::RequestToJoinResponse, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_rtj_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::RequestToJoinAccepted, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_rtj_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::RequestToJoinAccepted, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_rtj_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::RequestToJoinRejected, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_rtj_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::RequestToJoinRejected, f, cd, None)
+    }
 }
-unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-    add_listener(Kind::Never, f, cd, None)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
+        add_listener(Kind::Never, f, cd, None)
+    }
 }
-unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-    remove_listener(id);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
+        remove_listener(id);
+    }
 }
 
 /// A custom invite arrived: Received, then Accepted when the player accepts it (at once

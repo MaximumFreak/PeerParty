@@ -235,13 +235,15 @@ fn complete(cb: usize, info: Done) {
 
 // ---- queries and metadata ----
 
-unsafe extern "system" fn query_file(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
-    // Both stores: the one the game means is told by which function it called, but a
-    // file present in either answers the same (Title Storage is normally empty here).
-    let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
-    let found = [Store::Player, Store::Title].iter().any(|s| path(*s, &name).is_some_and(|p| p.is_file()));
-    trace("EOS_*Storage_QueryFile", || format!("{name} found={found}"));
-    complete(cb, Done { result: if found { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_file(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
+        // Both stores: the one the game means is told by which function it called, but a
+        // file present in either answers the same (Title Storage is normally empty here).
+        let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
+        let found = [Store::Player, Store::Title].iter().any(|s| path(*s, &name).is_some_and(|p| p.is_file()));
+        trace("EOS_*Storage_QueryFile", || format!("{name} found={found}"));
+        complete(cb, Done { result: if found { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+    }
 }
 
 fn query_list(store: Store, cd: usize, cb: usize) {
@@ -252,26 +254,34 @@ fn query_list(store: Store, cd: usize, cb: usize) {
     });
 }
 
-unsafe extern "system" fn title_query_list(_h: usize, _o: usize, cd: usize, cb: usize) {
-    query_list(Store::Title, cd, cb);
-}
-
-unsafe extern "system" fn player_query_list(_h: usize, _o: usize, cd: usize, cb: usize) {
-    query_list(Store::Player, cd, cb);
-}
-
-/// TitleStorage returns the count itself.
-unsafe extern "system" fn title_count(_h: usize, _o: usize) -> u32 {
-    files(Store::Title).len() as u32
-}
-
-/// PlayerDataStorage returns a result and writes the count.
-unsafe extern "system" fn player_count(_h: usize, _o: usize, out: *mut i32) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn title_query_list(_h: usize, _o: usize, cd: usize, cb: usize) {
+        query_list(Store::Title, cd, cb);
     }
-    unsafe { *out = files(Store::Player).len() as i32 };
-    SUCCESS
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_query_list(_h: usize, _o: usize, cd: usize, cb: usize) {
+        query_list(Store::Player, cd, cb);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// TitleStorage returns the count itself.
+    unsafe extern "system" fn title_count(_h: usize, _o: usize) -> u32 {
+        files(Store::Title).len() as u32
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// PlayerDataStorage returns a result and writes the count.
+    unsafe extern "system" fn player_count(_h: usize, _o: usize, out: *mut i32) -> i32 {
+        if out.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        unsafe { *out = files(Store::Player).len() as i32 };
+        SUCCESS
+    }
 }
 
 fn metadata(store: Store, name: &str) -> Option<usize> {
@@ -323,29 +333,41 @@ fn copy_by_name(store: Store, o: *const NameOptions, out: *mut usize) -> i32 {
     }
 }
 
-unsafe extern "system" fn title_copy_at(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
-    copy_at(Store::Title, o, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn title_copy_at(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
+        copy_at(Store::Title, o, out)
+    }
 }
 
-unsafe extern "system" fn player_copy_at(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
-    copy_at(Store::Player, o, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_copy_at(_h: usize, o: *const IndexOptions, out: *mut usize) -> i32 {
+        copy_at(Store::Player, o, out)
+    }
 }
 
-unsafe extern "system" fn title_copy_by_name(_h: usize, o: *const NameOptions, out: *mut usize) -> i32 {
-    copy_by_name(Store::Title, o, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn title_copy_by_name(_h: usize, o: *const NameOptions, out: *mut usize) -> i32 {
+        copy_by_name(Store::Title, o, out)
+    }
 }
 
-unsafe extern "system" fn player_copy_by_name(_h: usize, o: *const NameOptions, out: *mut usize) -> i32 {
-    copy_by_name(Store::Player, o, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_copy_by_name(_h: usize, o: *const NameOptions, out: *mut usize) -> i32 {
+        copy_by_name(Store::Player, o, out)
+    }
 }
 
-unsafe extern "system" fn free(p: usize) {
-    release(p);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn free(p: usize) {
+        release(p);
+    }
 }
 
-unsafe extern "system" fn delete_cache(_h: usize, _o: usize, cd: usize, cb: usize) -> i32 {
-    complete(cb, Done { result: SUCCESS, client_data: cd, local: me_id() });
-    SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn delete_cache(_h: usize, _o: usize, cd: usize, cb: usize) -> i32 {
+        complete(cb, Done { result: SUCCESS, client_data: cd, local: me_id() });
+        SUCCESS
+    }
 }
 
 // ---- transfers ----
@@ -438,129 +460,147 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
     handle
 }
 
-unsafe extern "system" fn title_read(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
-    read(Store::Title, o, cd, cb)
-}
-
-unsafe extern "system" fn player_read(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
-    read(Store::Player, o, cd, cb)
-}
-
-unsafe extern "system" fn player_write(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
-    if o.is_null() {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn title_read(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
+        read(Store::Title, o, cd, cb)
     }
-    let o = unsafe { &*o };
-    let name = unsafe { text(o.filename) };
-    let (chunk, data_cb, progress_cb) = (if o.chunk == 0 { 4096 } else { o.chunk } as usize, o.data_callback, o.progress_callback);
-    let req = new_request(&name);
-    let handle = handle_of(&req);
-    trace("EOS_PlayerDataStorage_WriteFile", || name.clone());
-    later(move || {
-        let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
-        let local = me_id();
-        let mut contents = Vec::new();
-        let mut buf = vec![0u8; chunk];
-        let mut result = SUCCESS;
-        loop {
-            if req.canceled.load(Ordering::Relaxed) {
-                result = CANCELED;
-                break;
-            }
-            let info = WriteData { client_data: cd, local, filename: c_name.as_ptr(), buffer_length: chunk as u32 };
-            let mut written = 0u32;
-            let answer = if data_cb == 0 {
-                WRITE_COMPLETE
-            } else {
-                let f: unsafe extern "system" fn(*const WriteData, *mut u8, *mut u32) -> i32 = unsafe { std::mem::transmute(data_cb) };
-                unsafe { f(&info, buf.as_mut_ptr(), &mut written) }
-            };
-            contents.extend_from_slice(&buf[..(written as usize).min(chunk)]);
-            if progress_cb != 0 {
-                let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
-                unsafe { call(progress_cb, &p) };
-            }
-            match answer {
-                WRITE_CONTINUE => continue,
-                WRITE_COMPLETE => break,
-                WRITE_CANCEL => {
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_read(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
+        read(Store::Player, o, cd, cb)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_write(_h: usize, o: *const TransferOptions, cd: usize, cb: usize) -> usize {
+        if o.is_null() {
+            return 0;
+        }
+        let o = unsafe { &*o };
+        let name = unsafe { text(o.filename) };
+        let (chunk, data_cb, progress_cb) = (if o.chunk == 0 { 4096 } else { o.chunk } as usize, o.data_callback, o.progress_callback);
+        let req = new_request(&name);
+        let handle = handle_of(&req);
+        trace("EOS_PlayerDataStorage_WriteFile", || name.clone());
+        later(move || {
+            let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
+            let local = me_id();
+            let mut contents = Vec::new();
+            let mut buf = vec![0u8; chunk];
+            let mut result = SUCCESS;
+            loop {
+                if req.canceled.load(Ordering::Relaxed) {
                     result = CANCELED;
                     break;
                 }
-                _ => {
-                    result = FAILED;
-                    break;
+                let info = WriteData { client_data: cd, local, filename: c_name.as_ptr(), buffer_length: chunk as u32 };
+                let mut written = 0u32;
+                let answer = if data_cb == 0 {
+                    WRITE_COMPLETE
+                } else {
+                    let f: unsafe extern "system" fn(*const WriteData, *mut u8, *mut u32) -> i32 = unsafe { std::mem::transmute(data_cb) };
+                    unsafe { f(&info, buf.as_mut_ptr(), &mut written) }
+                };
+                contents.extend_from_slice(&buf[..(written as usize).min(chunk)]);
+                if progress_cb != 0 {
+                    let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
+                    unsafe { call(progress_cb, &p) };
+                }
+                match answer {
+                    WRITE_CONTINUE => continue,
+                    WRITE_COMPLETE => break,
+                    WRITE_CANCEL => {
+                        result = CANCELED;
+                        break;
+                    }
+                    _ => {
+                        result = FAILED;
+                        break;
+                    }
                 }
             }
-        }
-        if result == SUCCESS {
-            let saved = path(Store::Player, &name).and_then(|p| {
-                std::fs::create_dir_all(p.parent()?).ok()?;
-                crate::ipc::local_store("EOS", &p);
-                crate::saves::write_whole(&p, &contents).ok()
-            });
-            if saved.is_none() {
-                result = FAILED;
+            if result == SUCCESS {
+                let saved = path(Store::Player, &name).and_then(|p| {
+                    std::fs::create_dir_all(p.parent()?).ok()?;
+                    crate::ipc::local_store("EOS", &p);
+                    crate::saves::write_whole(&p, &contents).ok()
+                });
+                if saved.is_none() {
+                    result = FAILED;
+                }
             }
+            req.done.store(true, Ordering::Relaxed);
+            let info = FileDone { result, client_data: cd, local, filename: c_name.as_ptr() };
+            unsafe { call(cb, &info) };
+        });
+        handle
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_delete(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
+        let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
+        let ok = path(Store::Player, &name).is_some_and(|p| std::fs::remove_file(p).is_ok());
+        complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_duplicate(_h: usize, o: *const DuplicateOptions, cd: usize, cb: usize) {
+        let ok = !o.is_null() && {
+            let (src, dst) = unsafe { (text((*o).source), text((*o).destination)) };
+            matches!((path(Store::Player, &src), path(Store::Player, &dst)), (Some(s), Some(d)) if std::fs::copy(&s, &d).is_ok())
+        };
+        complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn request_state(h: usize) -> i32 {
+        match request(h) {
+            Some(r) if r.canceled.load(Ordering::Relaxed) => CANCELED,
+            Some(r) if r.done.load(Ordering::Relaxed) => SUCCESS,
+            Some(_) => REQUEST_IN_PROGRESS,
+            None => INVALID_PARAMETERS,
         }
-        req.done.store(true, Ordering::Relaxed);
-        let info = FileDone { result, client_data: cd, local, filename: c_name.as_ptr() };
-        unsafe { call(cb, &info) };
-    });
-    handle
-}
-
-unsafe extern "system" fn player_delete(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
-    let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
-    let ok = path(Store::Player, &name).is_some_and(|p| std::fs::remove_file(p).is_ok());
-    complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
-}
-
-unsafe extern "system" fn player_duplicate(_h: usize, o: *const DuplicateOptions, cd: usize, cb: usize) {
-    let ok = !o.is_null() && {
-        let (src, dst) = unsafe { (text((*o).source), text((*o).destination)) };
-        matches!((path(Store::Player, &src), path(Store::Player, &dst)), (Some(s), Some(d)) if std::fs::copy(&s, &d).is_ok())
-    };
-    complete(cb, Done { result: if ok { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
-}
-
-unsafe extern "system" fn request_state(h: usize) -> i32 {
-    match request(h) {
-        Some(r) if r.canceled.load(Ordering::Relaxed) => CANCELED,
-        Some(r) if r.done.load(Ordering::Relaxed) => SUCCESS,
-        Some(_) => REQUEST_IN_PROGRESS,
-        None => INVALID_PARAMETERS,
     }
 }
 
-unsafe extern "system" fn request_filename(h: usize, size: u32, out: *mut c_char, out_len: *mut i32) -> i32 {
-    let Some(r) = request(h) else { return INVALID_PARAMETERS };
-    let bytes = r.filename.as_bytes();
-    if !out_len.is_null() {
-        unsafe { *out_len = bytes.len() as i32 + 1 };
-    }
-    if out.is_null() || (size as usize) < bytes.len() + 1 {
-        return LIMIT_EXCEEDED;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
-        *out.add(bytes.len()) = 0;
-    }
-    SUCCESS
-}
-
-unsafe extern "system" fn request_cancel(h: usize) -> i32 {
-    match request(h) {
-        Some(r) => {
-            r.canceled.store(true, Ordering::Relaxed);
-            SUCCESS
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn request_filename(h: usize, size: u32, out: *mut c_char, out_len: *mut i32) -> i32 {
+        let Some(r) = request(h) else { return INVALID_PARAMETERS };
+        let bytes = r.filename.as_bytes();
+        if !out_len.is_null() {
+            unsafe { *out_len = bytes.len() as i32 + 1 };
         }
-        None => INVALID_PARAMETERS,
+        if out.is_null() || (size as usize) < bytes.len() + 1 {
+            return LIMIT_EXCEEDED;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+            *out.add(bytes.len()) = 0;
+        }
+        SUCCESS
     }
 }
 
-unsafe extern "system" fn request_release(h: usize) {
-    crate::sys::lock(&REQUESTS).retain(|r| handle_of(r) != h);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn request_cancel(h: usize) -> i32 {
+        match request(h) {
+            Some(r) => {
+                r.canceled.store(true, Ordering::Relaxed);
+                SUCCESS
+            }
+            None => INVALID_PARAMETERS,
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn request_release(h: usize) {
+        crate::sys::lock(&REQUESTS).retain(|r| handle_of(r) != h);
+    }
 }
 
 
