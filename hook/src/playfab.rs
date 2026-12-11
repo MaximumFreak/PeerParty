@@ -1,6 +1,4 @@
-pub use peerparty_hook_playfab::{
-    HOST_SUFFIX, api, core_loaded, entity_id, entity_of, is_host, party, redirect, wanted,
-};
+pub use peerparty_hook_playfab::{api, core_loaded, entity_of, is_host, party, redirect};
 
 pub mod mp {
     pub use peerparty_hook_playfab::mp::{CONNECT_PREFIX, NS, attach, current_connect};
