@@ -262,85 +262,115 @@ fn current(k: usize, this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
     hr
 }
 
-unsafe extern "system" fn adapter_count0(this: usize) -> u32 {
-    adapter_count(0, this)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_count0(this: usize) -> u32 {
+        adapter_count(0, this)
+    }
 }
-unsafe extern "system" fn adapter_count1(this: usize) -> u32 {
-    adapter_count(1, this)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_count1(this: usize) -> u32 {
+        adapter_count(1, this)
+    }
 }
-unsafe extern "system" fn adapter_ident0(this: usize, adapter: u32, flags: u32, out: *mut AdapterIdentifierPrefix) -> i32 {
-    adapter_ident(0, this, adapter, flags, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_ident0(this: usize, adapter: u32, flags: u32, out: *mut AdapterIdentifierPrefix) -> i32 {
+        adapter_ident(0, this, adapter, flags, out)
+    }
 }
-unsafe extern "system" fn adapter_ident1(this: usize, adapter: u32, flags: u32, out: *mut AdapterIdentifierPrefix) -> i32 {
-    adapter_ident(1, this, adapter, flags, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_ident1(this: usize, adapter: u32, flags: u32, out: *mut AdapterIdentifierPrefix) -> i32 {
+        adapter_ident(1, this, adapter, flags, out)
+    }
 }
-unsafe extern "system" fn adapter_mon0(this: usize, adapter: u32) -> isize {
-    adapter_mon(0, this, adapter)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_mon0(this: usize, adapter: u32) -> isize {
+        adapter_mon(0, this, adapter)
+    }
 }
-unsafe extern "system" fn adapter_mon1(this: usize, adapter: u32) -> isize {
-    adapter_mon(1, this, adapter)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn adapter_mon1(this: usize, adapter: u32) -> isize {
+        adapter_mon(1, this, adapter)
+    }
 }
-unsafe extern "system" fn count0(this: usize, adapter: u32, format: u32) -> u32 {
-    count(0, this, adapter, format)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn count0(this: usize, adapter: u32, format: u32) -> u32 {
+        count(0, this, adapter, format)
+    }
 }
-unsafe extern "system" fn count1(this: usize, adapter: u32, format: u32) -> u32 {
-    count(1, this, adapter, format)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn count1(this: usize, adapter: u32, format: u32) -> u32 {
+        count(1, this, adapter, format)
+    }
 }
-unsafe extern "system" fn enum0(this: usize, adapter: u32, format: u32, index: u32, out: *mut DisplayMode) -> i32 {
-    enum_modes(0, this, adapter, format, index, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum0(this: usize, adapter: u32, format: u32, index: u32, out: *mut DisplayMode) -> i32 {
+        enum_modes(0, this, adapter, format, index, out)
+    }
 }
-unsafe extern "system" fn enum1(this: usize, adapter: u32, format: u32, index: u32, out: *mut DisplayMode) -> i32 {
-    enum_modes(1, this, adapter, format, index, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum1(this: usize, adapter: u32, format: u32, index: u32, out: *mut DisplayMode) -> i32 {
+        enum_modes(1, this, adapter, format, index, out)
+    }
 }
-unsafe extern "system" fn current0(this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
-    current(0, this, adapter, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn current0(this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
+        current(0, this, adapter, out)
+    }
 }
-unsafe extern "system" fn current1(this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
-    current(1, this, adapter, out)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn current1(this: usize, adapter: u32, out: *mut DisplayMode) -> i32 {
+        current(1, this, adapter, out)
+    }
 }
 
-unsafe extern "system" fn count_ex(this: usize, adapter: u32, filter: usize) -> u32 {
-    let real = unsafe { COUNT_EX.get().unwrap().call(this, adapter, filter) };
-    match pane() {
-        Some(p) => {
-            told("GetAdapterModeCountEx", p);
-            pane_count(real)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn count_ex(this: usize, adapter: u32, filter: usize) -> u32 {
+        let real = unsafe { COUNT_EX.get().unwrap().call(this, adapter, filter) };
+        match pane() {
+            Some(p) => {
+                told("GetAdapterModeCountEx", p);
+                pane_count(real)
+            }
+            None => real,
         }
-        None => real,
     }
 }
 
-unsafe extern "system" fn enum_ex(this: usize, adapter: u32, filter: usize, index: u32, out: *mut DisplayModeEx) -> i32 {
-    let real = |i: u32, out: *mut DisplayModeEx| unsafe { ENUM_EX.get().unwrap().call(this, adapter, filter, i, out) };
-    let Some(p) = pane() else { return real(index, out) };
-    told("EnumAdapterModesEx", p);
-    if out.is_null() {
-        return real(index, out);
-    }
-    let mut first = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
-    let ok = real(0, &mut first) >= 0;
-    let mut now = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
-    let refresh = if unsafe { CURRENT_EX.get().unwrap().call(this, adapter, &mut now, std::ptr::null_mut()) } >= 0 { now.refresh } else { 0 };
-    let plain = ok.then_some(DisplayMode { width: first.width, height: first.height, refresh: first.refresh, format: first.format });
-    match pane_mode(index, plain, refresh, p) {
-        Some(m) => {
-            unsafe { *out = DisplayModeEx { size: (*out).size, width: m.width, height: m.height, refresh: m.refresh, format: m.format, scanline: first.scanline } };
-            0
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum_ex(this: usize, adapter: u32, filter: usize, index: u32, out: *mut DisplayModeEx) -> i32 {
+        let real = |i: u32, out: *mut DisplayModeEx| unsafe { ENUM_EX.get().unwrap().call(this, adapter, filter, i, out) };
+        let Some(p) = pane() else { return real(index, out) };
+        told("EnumAdapterModesEx", p);
+        if out.is_null() {
+            return real(index, out);
         }
-        None => D3DERR_INVALIDCALL,
+        let mut first = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
+        let ok = real(0, &mut first) >= 0;
+        let mut now = DisplayModeEx { size: std::mem::size_of::<DisplayModeEx>() as u32, ..DisplayModeEx::default() };
+        let refresh = if unsafe { CURRENT_EX.get().unwrap().call(this, adapter, &mut now, std::ptr::null_mut()) } >= 0 { now.refresh } else { 0 };
+        let plain = ok.then_some(DisplayMode { width: first.width, height: first.height, refresh: first.refresh, format: first.format });
+        match pane_mode(index, plain, refresh, p) {
+            Some(m) => {
+                unsafe { *out = DisplayModeEx { size: (*out).size, width: m.width, height: m.height, refresh: m.refresh, format: m.format, scanline: first.scanline } };
+                0
+            }
+            None => D3DERR_INVALIDCALL,
+        }
     }
 }
 
-unsafe extern "system" fn current_ex(this: usize, adapter: u32, out: *mut DisplayModeEx, rotation: *mut u32) -> i32 {
-    let hr = unsafe { CURRENT_EX.get().unwrap().call(this, adapter, out, rotation) };
-    if hr >= 0
-        && !out.is_null()
-        && let Some(p) = pane()
-    {
-        told("GetAdapterDisplayModeEx", p);
-        unsafe { ((*out).width, (*out).height) = p };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn current_ex(this: usize, adapter: u32, out: *mut DisplayModeEx, rotation: *mut u32) -> i32 {
+        let hr = unsafe { CURRENT_EX.get().unwrap().call(this, adapter, out, rotation) };
+        if hr >= 0
+            && !out.is_null()
+            && let Some(p) = pane()
+        {
+            told("GetAdapterDisplayModeEx", p);
+            unsafe { ((*out).width, (*out).height) = p };
+        }
+        hr
     }
-    hr
 }
 
 #[cfg(test)]

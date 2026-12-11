@@ -198,36 +198,38 @@ fn dedicated_vram_of(adapter: usize) -> u64 {
     bytes
 }
 
-unsafe extern "system" fn query_video_memory_info_hook(
-    adapter: usize,
-    node: u32,
-    segment_group: u32,
-    info: *mut VideoMemoryInfo,
-) -> i32 {
-    let hr = unsafe { QUERY_VIDEO_MEM.get().unwrap().call(adapter, node, segment_group, info) };
-    if hr < 0 || segment_group != SEGMENT_LOCAL || info.is_null() {
-        return hr;
-    }
-    let Some(n) = share() else { return hr };
-    let _ = std::panic::catch_unwind(|| {
-        let dedicated = dedicated_vram_of(adapter);
-        let mem = unsafe { &mut *info };
-        let before = mem.budget;
-        let capped = fair_budget(dedicated, before, n);
-        if capped < before {
-            mem.budget = capped;
-            mem.available_for_reservation = mem.available_for_reservation.min(capped / 2);
-            if !LOGGED_DXGI.swap(true, Ordering::Relaxed) {
-                log!(
-                    "video: DXGI local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB GPU)",
-                    before / (1024 * 1024),
-                    capped / (1024 * 1024),
-                    dedicated / (1024 * 1024)
-                );
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_video_memory_info_hook(
+        adapter: usize,
+        node: u32,
+        segment_group: u32,
+        info: *mut VideoMemoryInfo,
+    ) -> i32 {
+        let hr = unsafe { QUERY_VIDEO_MEM.get().unwrap().call(adapter, node, segment_group, info) };
+        if hr < 0 || segment_group != SEGMENT_LOCAL || info.is_null() {
+            return hr;
         }
-    });
-    hr
+        let Some(n) = share() else { return hr };
+        let _ = std::panic::catch_unwind(|| {
+            let dedicated = dedicated_vram_of(adapter);
+            let mem = unsafe { &mut *info };
+            let before = mem.budget;
+            let capped = fair_budget(dedicated, before, n);
+            if capped < before {
+                mem.budget = capped;
+                mem.available_for_reservation = mem.available_for_reservation.min(capped / 2);
+                if !LOGGED_DXGI.swap(true, Ordering::Relaxed) {
+                    log!(
+                        "video: DXGI local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB GPU)",
+                        before / (1024 * 1024),
+                        capped / (1024 * 1024),
+                        dedicated / (1024 * 1024)
+                    );
+                }
+            }
+        });
+        hr
+    }
 }
 
 /// Walks a `VkPhysicalDeviceMemoryProperties2`'s `pNext` chain and clamps any

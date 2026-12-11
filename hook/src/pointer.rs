@@ -255,26 +255,30 @@ static GET_TOUCH: OnceLock<GenericDetour<GetOther>> = OnceLock::new();
 pub static ENABLE: OnceLock<GenericDetour<Enable>> = OnceLock::new();
 pub static IS_ON: OnceLock<GenericDetour<IsOn>> = OnceLock::new();
 
-/// A split-screen copy (`window::focus_spoofed`) asking for pointer messages is told it
-/// has them, and gets them made from the forwarded mouse.
-unsafe extern "system" fn enable(on: i32) -> i32 {
-    if crate::window::focus_spoofed() {
-        let was = ON.swap(on != 0, Ordering::Relaxed);
-        if on != 0 && !was {
-            log!("window: the game takes the mouse as pointer messages: the session's forwarded mouse reaches it as those");
-        } else if on == 0 && was {
-            log!("window: the game turned pointer messages off: the forwarded mouse reaches it as mouse messages again");
+crate::sys::ffi::ffi_fn! {
+    /// A split-screen copy (`window::focus_spoofed`) asking for pointer messages is told it
+    /// has them, and gets them made from the forwarded mouse.
+    unsafe extern "system" fn enable(on: i32) -> i32 {
+        if crate::window::focus_spoofed() {
+            let was = ON.swap(on != 0, Ordering::Relaxed);
+            if on != 0 && !was {
+                log!("window: the game takes the mouse as pointer messages: the session's forwarded mouse reaches it as those");
+            } else if on == 0 && was {
+                log!("window: the game turned pointer messages off: the forwarded mouse reaches it as mouse messages again");
+            }
+            return 1;
         }
-        return 1;
+        ENABLE.get().map_or(0, |h| unsafe { h.call(on) })
     }
-    ENABLE.get().map_or(0, |h| unsafe { h.call(on) })
 }
 
-unsafe extern "system" fn is_on() -> i32 {
-    if crate::window::focus_spoofed() {
-        return i32::from(on());
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_on() -> i32 {
+        if crate::window::focus_spoofed() {
+            return i32::from(on());
+        }
+        IS_ON.get().map_or(0, |h| unsafe { h.call() })
     }
-    IS_ON.get().map_or(0, |h| unsafe { h.call() })
 }
 
 /// The mouse pointer's `POINTER_INFO` as the message being handled has it.
@@ -324,58 +328,72 @@ unsafe fn one_entry(count: *mut u32, out: *mut PointerInfo) -> i32 {
     1
 }
 
-unsafe extern "system" fn get_frame(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
-    if on() && id == MOUSE_ID {
-        return unsafe { one_entry(count, out) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_frame(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
+        if on() && id == MOUSE_ID {
+            return unsafe { one_entry(count, out) };
+        }
+        GET_FRAME.get().map_or(0, |h| unsafe { h.call(id, count, out) })
     }
-    GET_FRAME.get().map_or(0, |h| unsafe { h.call(id, count, out) })
 }
 
-unsafe extern "system" fn get_history(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
-    if on() && id == MOUSE_ID {
-        return unsafe { one_entry(count, out) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_history(id: u32, count: *mut u32, out: *mut PointerInfo) -> i32 {
+        if on() && id == MOUSE_ID {
+            return unsafe { one_entry(count, out) };
+        }
+        GET_HISTORY.get().map_or(0, |h| unsafe { h.call(id, count, out) })
     }
-    GET_HISTORY.get().map_or(0, |h| unsafe { h.call(id, count, out) })
 }
 
-/// The mouse's cursor: id 0, the system's one.
-unsafe extern "system" fn get_cursor_id(id: u32, out: *mut u32) -> i32 {
-    if on() && id == MOUSE_ID && !out.is_null() {
-        unsafe { *out = 0 };
-        return 1;
+crate::sys::ffi::ffi_fn! {
+    /// The mouse's cursor: id 0, the system's one.
+    unsafe extern "system" fn get_cursor_id(id: u32, out: *mut u32) -> i32 {
+        if on() && id == MOUSE_ID && !out.is_null() {
+            unsafe { *out = 0 };
+            return 1;
+        }
+        GET_CURSOR_ID.get().map_or(0, |h| unsafe { h.call(id, out) })
     }
-    GET_CURSOR_ID.get().map_or(0, |h| unsafe { h.call(id, out) })
 }
 
-unsafe extern "system" fn get_info(id: u32, out: *mut PointerInfo) -> i32 {
-    if on() && id == MOUSE_ID && !out.is_null() {
-        unsafe { out.write(info_now()) };
-        return 1;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_info(id: u32, out: *mut PointerInfo) -> i32 {
+        if on() && id == MOUSE_ID && !out.is_null() {
+            unsafe { out.write(info_now()) };
+            return 1;
+        }
+        GET_INFO.get().map_or(0, |h| unsafe { h.call(id, out) })
     }
-    GET_INFO.get().map_or(0, |h| unsafe { h.call(id, out) })
 }
 
-unsafe extern "system" fn get_type(id: u32, out: *mut u32) -> i32 {
-    if on() && id == MOUSE_ID && !out.is_null() {
-        unsafe { *out = PT_MOUSE };
-        return 1;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_type(id: u32, out: *mut u32) -> i32 {
+        if on() && id == MOUSE_ID && !out.is_null() {
+            unsafe { *out = PT_MOUSE };
+            return 1;
+        }
+        GET_TYPE.get().map_or(0, |h| unsafe { h.call(id, out) })
     }
-    GET_TYPE.get().map_or(0, |h| unsafe { h.call(id, out) })
 }
 
-/// A mouse has no pen or touch data.
-unsafe extern "system" fn get_pen(id: u32, out: *mut u8) -> i32 {
-    if on() && id == MOUSE_ID {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    /// A mouse has no pen or touch data.
+    unsafe extern "system" fn get_pen(id: u32, out: *mut u8) -> i32 {
+        if on() && id == MOUSE_ID {
+            return 0;
+        }
+        GET_PEN.get().map_or(0, |h| unsafe { h.call(id, out) })
     }
-    GET_PEN.get().map_or(0, |h| unsafe { h.call(id, out) })
 }
 
-unsafe extern "system" fn get_touch(id: u32, out: *mut u8) -> i32 {
-    if on() && id == MOUSE_ID {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_touch(id: u32, out: *mut u8) -> i32 {
+        if on() && id == MOUSE_ID {
+            return 0;
+        }
+        GET_TOUCH.get().map_or(0, |h| unsafe { h.call(id, out) })
     }
-    GET_TOUCH.get().map_or(0, |h| unsafe { h.call(id, out) })
 }
 
 /// The pointer calls, from user32's export list or the loaded module

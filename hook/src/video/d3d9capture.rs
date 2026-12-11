@@ -748,38 +748,42 @@ fn dxvk() -> Option<(usize, usize)> {
 
 static DXVK: OnceLock<Option<(usize, usize)>> = OnceLock::new();
 
-unsafe extern "system" fn create9(version: u32) -> usize {
-    if EARLY.with(|e| e.get()) {
-        return unsafe { CREATE9.get().unwrap().call(version) };
-    }
-    match dxvk() {
-        Some((c9, _)) => {
-            let f: Create9 = unsafe { std::mem::transmute(c9) };
-            unsafe { f(version) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create9(version: u32) -> usize {
+        if EARLY.with(|e| e.get()) {
+            return unsafe { CREATE9.get().unwrap().call(version) };
         }
-        None => {
-            early_hooks();
-            let on12 = create9_on12(version);
-            if on12 != 0 {
-                return on12;
+        match dxvk() {
+            Some((c9, _)) => {
+                let f: Create9 = unsafe { std::mem::transmute(c9) };
+                unsafe { f(version) }
             }
-            unsafe { CREATE9.get().unwrap().call(version) }
+            None => {
+                early_hooks();
+                let on12 = create9_on12(version);
+                if on12 != 0 {
+                    return on12;
+                }
+                unsafe { CREATE9.get().unwrap().call(version) }
+            }
         }
     }
 }
 
-unsafe extern "system" fn create9ex(version: u32, out: *mut usize) -> i32 {
-    if EARLY.with(|e| e.get()) {
-        return unsafe { CREATE9EX.get().unwrap().call(version, out) };
-    }
-    match dxvk() {
-        Some((_, c9ex)) => {
-            let f: Create9Ex = unsafe { std::mem::transmute(c9ex) };
-            unsafe { f(version, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create9ex(version: u32, out: *mut usize) -> i32 {
+        if EARLY.with(|e| e.get()) {
+            return unsafe { CREATE9EX.get().unwrap().call(version, out) };
         }
-        None => {
-            early_hooks();
-            unsafe { CREATE9EX.get().unwrap().call(version, out) }
+        match dxvk() {
+            Some((_, c9ex)) => {
+                let f: Create9Ex = unsafe { std::mem::transmute(c9ex) };
+                unsafe { f(version, out) }
+            }
+            None => {
+                early_hooks();
+                unsafe { CREATE9EX.get().unwrap().call(version, out) }
+            }
         }
     }
 }

@@ -142,23 +142,29 @@ fn set_hook(real: Option<&GenericDetour<SetHookFn>>, id: i32, proc_: usize, modu
     hook
 }
 
-unsafe extern "system" fn set_hook_a(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-    set_hook(SET_A.get(), id, proc_, module, thread)
-}
-
-unsafe extern "system" fn set_hook_w(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
-    set_hook(SET_W.get(), id, proc_, module, thread)
-}
-
-unsafe extern "system" fn unhook(hook: isize) -> i32 {
-    if ANY.load(Ordering::Acquire) {
-        let mut v = crate::sys::lock(&NOTED);
-        v.retain(|x| x.hook != hook);
-        if v.is_empty() {
-            ANY.store(false, Ordering::Release);
-        }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_hook_a(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
+        set_hook(SET_A.get(), id, proc_, module, thread)
     }
-    UNHOOK.get().map_or(0, |h| unsafe { h.call(hook) })
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_hook_w(id: i32, proc_: usize, module: isize, thread: u32) -> isize {
+        set_hook(SET_W.get(), id, proc_, module, thread)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn unhook(hook: isize) -> i32 {
+        if ANY.load(Ordering::Acquire) {
+            let mut v = crate::sys::lock(&NOTED);
+            v.retain(|x| x.hook != hook);
+            if v.is_empty() {
+                ANY.store(false, Ordering::Release);
+            }
+        }
+        UNHOOK.get().map_or(0, |h| unsafe { h.call(hook) })
+    }
 }
 
 /// Whether the game installed a keyboard or mouse hook that's still there.

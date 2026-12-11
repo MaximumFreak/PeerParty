@@ -47,82 +47,84 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i32 {
-    let real = BIND.get().unwrap();
-    if bypassed() {
-        return unsafe { real.call(s, name, len) };
-    }
-    if caller_is_peerparty() {
-        note_own_socket(s);
-        return unsafe { real.call(s, name, len) };
-    }
-    // Defensive: overwrite any stale handle-reuse mark when a game thread binds `s`.
-    note_socket_owner(s, false);
-    let Some(st) = state() else {
-        return unsafe { real.call(s, name, len) };
-    };
-    let Some((addr, v6)) = (unsafe { parse_sa(name, len) }) else {
-        return unsafe { real.call(s, name, len) };
-    };
-    let ip = *addr.ip();
-    let port = addr.port();
-    let is_udp = unsafe { is_udp_socket(s) };
-
-    // 1. Unspecified (`0.0.0.0` / `[::]`), virtual LAN IP, or PC's real LAN IP:
-    //    bind to this slot's kernel backing IP (`127.100.0.<slot+1>`).
-    if ip.is_unspecified() || ip == st.virtual_ip || real_interfaces(st).0.contains(&ip) {
-        // Defer TCP `bind(0.0.0.0:0)` (ConnectEx prerequisite) until connect/listen so
-        // external ConnectEx binds `0.0.0.0:0` normally.
-        if !is_udp && ip.is_unspecified() && port == 0 {
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::DeferredTcp { v6 });
-            return 0;
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i32 {
+        let real = BIND.get().unwrap();
+        if bypassed() {
+            return unsafe { real.call(s, name, len) };
         }
-        mark_lan_wanted();
-        let buf = unsafe { copy_with_addr(name, len, SocketAddrV4::new(st.backing_ip, port), v6) };
-        let rc = unsafe { real.call(s, buf.as_ptr(), len.min(28)) };
-        if rc == 0 {
-            let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
-            board_port_op(st, is_udp, false, bound_port, true);
-            crate::log::throttled(&format!("vlan bind {is_udp} {bound_port}"), 2, |n| {
-                log!(
-                    "vlan: bound {} {ip}:{port} -> {}:{bound_port} (slot {}, n={n})",
-                    if is_udp { "udp" } else { "tcp" },
-                    st.backing_ip,
-                    st.slot
-                );
-            });
+        if caller_is_peerparty() {
+            note_own_socket(s);
+            return unsafe { real.call(s, name, len) };
         }
-        return rc;
-    }
-
-    // 2. Explicit loopback bind (`127.0..span.x.y`): namespace per slot so hardcoded
-    //    loopback bridges (`127.0.1.x`, `127.3.1.x`, `127.3.2.x`, `127.0.0.1:fixed`)
-    //    never collide across copies!
-    if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span) {
-        let rc = if ns != ip {
-            let buf = unsafe { copy_with_addr(name, len, SocketAddrV4::new(ns, port), v6) };
-            unsafe { real.call(s, buf.as_ptr(), len.min(28)) }
-        } else {
-            unsafe { real.call(s, name, len) }
+        // Defensive: overwrite any stale handle-reuse mark when a game thread binds `s`.
+        note_socket_owner(s, false);
+        let Some(st) = state() else {
+            return unsafe { real.call(s, name, len) };
         };
-        if rc == 0 {
-            let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
-            if ip == Ipv4Addr::LOCALHOST {
-                board_port_op(st, is_udp, true, bound_port, true);
+        let Some((addr, v6)) = (unsafe { parse_sa(name, len) }) else {
+            return unsafe { real.call(s, name, len) };
+        };
+        let ip = *addr.ip();
+        let port = addr.port();
+        let is_udp = unsafe { is_udp_socket(s) };
+
+        // 1. Unspecified (`0.0.0.0` / `[::]`), virtual LAN IP, or PC's real LAN IP:
+        //    bind to this slot's kernel backing IP (`127.100.0.<slot+1>`).
+        if ip.is_unspecified() || ip == st.virtual_ip || real_interfaces(st).0.contains(&ip) {
+            // Defer TCP `bind(0.0.0.0:0)` (ConnectEx prerequisite) until connect/listen so
+            // external ConnectEx binds `0.0.0.0:0` normally.
+            if !is_udp && ip.is_unspecified() && port == 0 {
+                crate::sys::lock(&SOCKETS).insert(s, SockKind::DeferredTcp { v6 });
+                return 0;
             }
-            if ns != ip {
-                crate::log::throttled(&format!("vlan lo bind {ip}:{bound_port}"), 2, |n| {
-                    log!("vlan: isolated loopback bind {ip}:{bound_port} -> {ns}:{bound_port} (slot {}, n={n})", st.slot);
+            mark_lan_wanted();
+            let buf = unsafe { copy_with_addr(name, len, SocketAddrV4::new(st.backing_ip, port), v6) };
+            let rc = unsafe { real.call(s, buf.as_ptr(), len.min(28)) };
+            if rc == 0 {
+                let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
+                crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
+                board_port_op(st, is_udp, false, bound_port, true);
+                crate::log::throttled(&format!("vlan bind {is_udp} {bound_port}"), 2, |n| {
+                    log!(
+                        "vlan: bound {} {ip}:{port} -> {}:{bound_port} (slot {}, n={n})",
+                        if is_udp { "udp" } else { "tcp" },
+                        st.backing_ip,
+                        st.slot
+                    );
                 });
             }
+            return rc;
         }
-        return rc;
-    }
 
-    unsafe { real.call(s, name, len) }
+        // 2. Explicit loopback bind (`127.0..span.x.y`): namespace per slot so hardcoded
+        //    loopback bridges (`127.0.1.x`, `127.3.1.x`, `127.3.2.x`, `127.0.0.1:fixed`)
+        //    never collide across copies!
+        if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span) {
+            let rc = if ns != ip {
+                let buf = unsafe { copy_with_addr(name, len, SocketAddrV4::new(ns, port), v6) };
+                unsafe { real.call(s, buf.as_ptr(), len.min(28)) }
+            } else {
+                unsafe { real.call(s, name, len) }
+            };
+            if rc == 0 {
+                let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
+                crate::sys::lock(&SOCKETS).insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
+                if ip == Ipv4Addr::LOCALHOST {
+                    board_port_op(st, is_udp, true, bound_port, true);
+                }
+                if ns != ip {
+                    crate::log::throttled(&format!("vlan lo bind {ip}:{bound_port}"), 2, |n| {
+                        log!("vlan: isolated loopback bind {ip}:{bound_port} -> {ns}:{bound_port} (slot {}, n={n})", st.slot);
+                    });
+                }
+            }
+            return rc;
+        }
+
+        unsafe { real.call(s, name, len) }
+    }
 }
 
 /// Binds a `DeferredTcp` socket onto `backing_ip:0` and promotes its `SOCKETS` entry
@@ -144,186 +146,198 @@ pub(super) unsafe fn materialize_deferred_tcp(s: usize, backing_ip: Ipv4Addr) ->
     Some(Ok(port))
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_listen(s: usize, backlog: i32) -> i32 {
-    let real = LISTEN.get().unwrap();
-    if !caller_is_peerparty()
-        && let Some(st) = state()
-    {
-        if let Some(res) = unsafe { materialize_deferred_tcp(s, st.backing_ip) } {
-            match res {
-                Ok(port) => {
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_listen(s: usize, backlog: i32) -> i32 {
+        let real = LISTEN.get().unwrap();
+        if !caller_is_peerparty()
+            && let Some(st) = state()
+        {
+            if let Some(res) = unsafe { materialize_deferred_tcp(s, st.backing_ip) } {
+                match res {
+                    Ok(port) => {
+                        mark_lan_wanted();
+                        board_port_op(st, false, false, port, true);
+                    }
+                    Err(rc) => return rc,
+                }
+            } else {
+                let bound_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+                    Some(SockKind::VlanBound { is_udp: false, port, .. }) if port != 0 => Some(port),
+                    _ => None,
+                };
+                if let Some(port) = bound_port {
                     mark_lan_wanted();
                     board_port_op(st, false, false, port, true);
                 }
-                Err(rc) => return rc,
-            }
-        } else {
-            let bound_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
-                Some(SockKind::VlanBound { is_udp: false, port, .. }) if port != 0 => Some(port),
-                _ => None,
-            };
-            if let Some(port) = bound_port {
-                mark_lan_wanted();
-                board_port_op(st, false, false, port, true);
             }
         }
+        unsafe { real.call(s, backlog) }
     }
-    unsafe { real.call(s, backlog) }
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_getsockname(s: usize, name: *mut u8, namelen: *mut i32) -> i32 {
-    let real = GETSOCKNAME.get().unwrap();
-    if caller_is_peerparty() {
-        return unsafe { real.call(s, name, namelen) };
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_getsockname(s: usize, name: *mut u8, namelen: *mut i32) -> i32 {
+        let real = GETSOCKNAME.get().unwrap();
+        if caller_is_peerparty() {
+            return unsafe { real.call(s, name, namelen) };
+        }
+        if let Some(st) = state() {
+            let _ = unsafe { materialize_deferred_tcp(s, st.backing_ip) };
+        }
+        let rc = unsafe { real.call(s, name, namelen) };
+        if rc == 0 {
+            unsafe { rewrite_local_addr(s, name, namelen) };
+        }
+        rc
     }
-    if let Some(st) = state() {
-        let _ = unsafe { materialize_deferred_tcp(s, st.backing_ip) };
-    }
-    let rc = unsafe { real.call(s, name, namelen) };
-    if rc == 0 {
-        unsafe { rewrite_local_addr(s, name, namelen) };
-    }
-    rc
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
-    let real = SETSOCKOPT.get().unwrap();
-    if caller_is_peerparty() {
-        return unsafe { real.call(s, level, optname, optval, optlen) };
-    }
-    let Some(st) = state() else {
-        return unsafe { real.call(s, level, optname, optval, optlen) };
-    };
-    let vlan_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
-        Some(SockKind::VlanBound { is_udp: true, port, .. }) => Some(port),
-        _ => None,
-    };
-    if let Some(port) = vlan_port {
-        if level == IPPROTO_IP {
-            // `ip_mreq`: `{ imr_multiaddr: in_addr, imr_interface: in_addr }` (8 bytes).
-            if (optname == IP_ADD_MEMBERSHIP || optname == IP_DROP_MEMBERSHIP) && !optval.is_null() && optlen >= 8 {
-                let b = unsafe { std::slice::from_raw_parts(optval, 8) };
-                let group = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                let add = optname == IP_ADD_MEMBERSHIP;
-                board_mcast_op(st, group, port, add);
-                mark_lan_wanted();
-                crate::log::throttled(&format!("vlan mcast {group}:{port}"), 2, |n| {
-                    log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
-                });
-                return 0;
-            }
-            if optname == IP_MULTICAST_IF && !optval.is_null() && optlen >= 4 {
-                let b = unsafe { std::slice::from_raw_parts(optval, 4) };
-                let ip = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-                if ip == st.virtual_ip {
-                    let backing = st.backing_ip.octets();
-                    let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
+        let real = SETSOCKOPT.get().unwrap();
+        if caller_is_peerparty() {
+            return unsafe { real.call(s, level, optname, optval, optlen) };
+        }
+        let Some(st) = state() else {
+            return unsafe { real.call(s, level, optname, optval, optlen) };
+        };
+        let vlan_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+            Some(SockKind::VlanBound { is_udp: true, port, .. }) => Some(port),
+            _ => None,
+        };
+        if let Some(port) = vlan_port {
+            if level == IPPROTO_IP {
+                // `ip_mreq`: `{ imr_multiaddr: in_addr, imr_interface: in_addr }` (8 bytes).
+                if (optname == IP_ADD_MEMBERSHIP || optname == IP_DROP_MEMBERSHIP) && !optval.is_null() && optlen >= 8 {
+                    let b = unsafe { std::slice::from_raw_parts(optval, 8) };
+                    let group = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
+                    let add = optname == IP_ADD_MEMBERSHIP;
+                    board_mcast_op(st, group, port, add);
+                    mark_lan_wanted();
+                    crate::log::throttled(&format!("vlan mcast {group}:{port}"), 2, |n| {
+                        log!("vlan: {} multicast {group}:{port} on slot {} (n={n})", if add { "joined" } else { "left" }, st.slot);
+                    });
                     return 0;
                 }
-            }
-            if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
-                let on = unsafe { *optval } != 0;
-                if let Some(SockKind::VlanBound { mcast_loop, .. }) = crate::sys::lock(&SOCKETS).get_mut(&s) {
-                    *mcast_loop = on;
+                if optname == IP_MULTICAST_IF && !optval.is_null() && optlen >= 4 {
+                    let b = unsafe { std::slice::from_raw_parts(optval, 4) };
+                    let ip = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
+                    if ip == st.virtual_ip {
+                        let backing = st.backing_ip.octets();
+                        let _ = unsafe { real.call(s, level, optname, backing.as_ptr(), 4) };
+                        return 0;
+                    }
+                }
+                if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
+                    let on = unsafe { *optval } != 0;
+                    if let Some(SockKind::VlanBound { mcast_loop, .. }) = crate::sys::lock(&SOCKETS).get_mut(&s) {
+                        *mcast_loop = on;
+                    }
                 }
             }
+            if level == SOL_SOCKET && optname == SO_BROADCAST {
+                mark_lan_wanted();
+            }
         }
-        if level == SOL_SOCKET && optname == SO_BROADCAST {
-            mark_lan_wanted();
-        }
+        unsafe { real.call(s, level, optname, optval, optlen) }
     }
-    unsafe { real.call(s, level, optname, optval, optlen) }
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
-    let real = CLOSESOCKET.get().unwrap();
-    // Always clear `OWN_SOCKETS` even when bypassed so recycled Windows SOCKET handles
-    // never linger as own sockets.
-    crate::sys::lock(&OWN_SOCKETS).remove(&s);
-    if bypassed() {
-        return unsafe { real.call(s) };
-    }
-    crate::sys::lock(&ALIASED_PEERS).remove(&s);
-    if let Some(st) = state() {
-        let removed = {
-            let mut m = crate::sys::lock(&SOCKETS);
-            let k = m.remove(&s);
-            let still_held = match k {
-                Some(SockKind::VlanBound { is_udp, port, .. }) => m
-                    .values()
-                    .any(|v| matches!(v, SockKind::VlanBound { is_udp: u, port: p, .. } if *u == is_udp && *p == port)),
-                Some(SockKind::LoopbackBound { is_udp, orig_ip, port }) if orig_ip == Ipv4Addr::LOCALHOST => m
-                    .values()
-                    .any(|v| matches!(v, SockKind::LoopbackBound { is_udp: u, orig_ip: ip, port: p } if *u == is_udp && *ip == Ipv4Addr::LOCALHOST && *p == port)),
-                _ => true,
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
+        let real = CLOSESOCKET.get().unwrap();
+        // Always clear `OWN_SOCKETS` even when bypassed so recycled Windows SOCKET handles
+        // never linger as own sockets.
+        crate::sys::lock(&OWN_SOCKETS).remove(&s);
+        if bypassed() {
+            return unsafe { real.call(s) };
+        }
+        crate::sys::lock(&ALIASED_PEERS).remove(&s);
+        if let Some(st) = state() {
+            let removed = {
+                let mut m = crate::sys::lock(&SOCKETS);
+                let k = m.remove(&s);
+                let still_held = match k {
+                    Some(SockKind::VlanBound { is_udp, port, .. }) => m
+                        .values()
+                        .any(|v| matches!(v, SockKind::VlanBound { is_udp: u, port: p, .. } if *u == is_udp && *p == port)),
+                    Some(SockKind::LoopbackBound { is_udp, orig_ip, port }) if orig_ip == Ipv4Addr::LOCALHOST => m
+                        .values()
+                        .any(|v| matches!(v, SockKind::LoopbackBound { is_udp: u, orig_ip: ip, port: p } if *u == is_udp && *ip == Ipv4Addr::LOCALHOST && *p == port)),
+                    _ => true,
+                };
+                k.filter(|_| !still_held)
             };
-            k.filter(|_| !still_held)
-        };
-        if let Some(kind) = removed {
-            match kind {
-                SockKind::VlanBound { is_udp, port, .. } => board_port_op(st, is_udp, false, port, false),
-                SockKind::LoopbackBound { is_udp, orig_ip, port } if orig_ip == Ipv4Addr::LOCALHOST => {
-                    board_port_op(st, is_udp, true, port, false);
+            if let Some(kind) = removed {
+                match kind {
+                    SockKind::VlanBound { is_udp, port, .. } => board_port_op(st, is_udp, false, port, false),
+                    SockKind::LoopbackBound { is_udp, orig_ip, port } if orig_ip == Ipv4Addr::LOCALHOST => {
+                        board_port_op(st, is_udp, true, port, false);
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            // Release `EXT_UDP` lock before dropping `ext`: `ExtUdp` owns a `UdpSocket` whose
+            // `Drop` calls `closesocket`, which would deadlock if `EXT_UDP` were still held.
+            let ext = crate::sys::lock(&EXT_UDP).remove(&s);
+            if let Some(ext) = ext {
+                ext.dead.store(true, Ordering::Relaxed);
+                let _bypass = BypassGuard::enter();
+                drop(ext);
             }
         }
-        // Release `EXT_UDP` lock before dropping `ext`: `ExtUdp` owns a `UdpSocket` whose
-        // `Drop` calls `closesocket`, which would deadlock if `EXT_UDP` were still held.
-        let ext = crate::sys::lock(&EXT_UDP).remove(&s);
-        if let Some(ext) = ext {
-            ext.dead.store(true, Ordering::Relaxed);
-            let _bypass = BypassGuard::enter();
-            drop(ext);
-        }
+        unsafe { real.call(s) }
     }
-    unsafe { real.call(s) }
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: i32) -> i32 {
-    let real = GETHOSTNAME.get().unwrap();
-    if !caller_is_peerparty()
-        && let Some(st) = state()
-        && let Some(synth) = st.synthetic_hostname.as_deref()
-        && !name.is_null()
-        && namelen > 0
-    {
-        let bytes = synth.as_bytes();
-        if bytes.len() < namelen as usize {
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
-                *name.add(bytes.len()) = 0;
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: i32) -> i32 {
+        let real = GETHOSTNAME.get().unwrap();
+        if !caller_is_peerparty()
+            && let Some(st) = state()
+            && let Some(synth) = st.synthetic_hostname.as_deref()
+            && !name.is_null()
+            && namelen > 0
+        {
+            let bytes = synth.as_bytes();
+            if bytes.len() < namelen as usize {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
+                    *name.add(bytes.len()) = 0;
+                }
+                return 0;
             }
-            return 0;
         }
+        unsafe { real.call(name, namelen) }
     }
-    unsafe { real.call(name, namelen) }
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_gethostnamew(name: *mut u16, namelen: i32) -> i32 {
-    let real = GETHOSTNAMEW.get().unwrap();
-    if !caller_is_peerparty()
-        && let Some(st) = state()
-        && let Some(synth) = st.synthetic_hostname.as_deref()
-        && !name.is_null()
-        && namelen > 0
-    {
-        let w: Vec<u16> = synth.encode_utf16().collect();
-        if w.len() < namelen as usize {
-            unsafe {
-                std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
-                *name.add(w.len()) = 0;
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_gethostnamew(name: *mut u16, namelen: i32) -> i32 {
+        let real = GETHOSTNAMEW.get().unwrap();
+        if !caller_is_peerparty()
+            && let Some(st) = state()
+            && let Some(synth) = st.synthetic_hostname.as_deref()
+            && !name.is_null()
+            && namelen > 0
+        {
+            let w: Vec<u16> = synth.encode_utf16().collect();
+            if w.len() < namelen as usize {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
+                    *name.add(w.len()) = 0;
+                }
+                return 0;
             }
-            return 0;
         }
+        unsafe { real.call(name, namelen) }
     }
-    unsafe { real.call(name, namelen) }
 }
 
 // --- iphlpapi.dll adapter enumeration hooks -------------------------------------------
@@ -364,128 +378,134 @@ pub(super) fn write_ip_str(dst: &mut [i8; 16], ip: Ipv4Addr) {
     }
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_get_adapters_addresses(
-    family: u32,
-    flags: u32,
-    reserved: *mut core::ffi::c_void,
-    buf: *mut IP_ADAPTER_ADDRESSES_LH,
-    size: *mut u32,
-) -> u32 {
-    let real = GET_ADAPTERS_ADDRESSES.get().unwrap();
-    let rc = unsafe { real.call(family, flags, reserved, buf, size) };
-    if rc != 0 || buf.is_null() || caller_is_peerparty() {
-        return rc;
-    }
-    let Some(st) = state() else { return rc };
-    let err = unsafe { GetLastError() };
-    let wsa = unsafe { WSAGetLastError() };
-    let mut primary_done = false;
-    let mut p = buf;
-    while !p.is_null() {
-        let a = unsafe { &mut *p };
-        if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-            let mut has_v4 = false;
-            let mut u = a.FirstUnicastAddress;
-            while !u.is_null() {
-                let ua = unsafe { &mut *u };
-                if !ua.Address.lpSockaddr.is_null() && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
-                    let sin = unsafe { &mut *(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
-                    if sin.sin_family == AF_INET {
-                        has_v4 = true;
-                        if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                            sin.sin_addr = IN_ADDR {
-                                S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
-                                    S_addr: u32::from_ne_bytes(st.virtual_ip.octets()),
-                                },
-                            };
-                            ua.OnLinkPrefixLength = 12;
-                        }
-                    }
-                }
-                u = ua.Next;
-            }
-            if has_v4 {
-                if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                    a.PhysicalAddress[..6].copy_from_slice(&st.virtual_mac);
-                    a.PhysicalAddressLength = 6;
-                    let mut gw = a.FirstGatewayAddress;
-                    while !gw.is_null() {
-                        let g = unsafe { &mut *gw };
-                        if !g.Address.lpSockaddr.is_null() && g.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
-                            let sin = unsafe { &mut *(g.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
-                            if sin.sin_family == AF_INET {
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_get_adapters_addresses(
+        family: u32,
+        flags: u32,
+        reserved: *mut core::ffi::c_void,
+        buf: *mut IP_ADAPTER_ADDRESSES_LH,
+        size: *mut u32,
+    ) -> u32  {
+        let real = GET_ADAPTERS_ADDRESSES.get().unwrap();
+        let rc = unsafe { real.call(family, flags, reserved, buf, size) };
+        if rc != 0 || buf.is_null() || caller_is_peerparty() {
+            return rc;
+        }
+        let Some(st) = state() else { return rc };
+        let err = unsafe { GetLastError() };
+        let wsa = unsafe { WSAGetLastError() };
+        let mut primary_done = false;
+        let mut p = buf;
+        while !p.is_null() {
+            let a = unsafe { &mut *p };
+            if a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                let mut has_v4 = false;
+                let mut u = a.FirstUnicastAddress;
+                while !u.is_null() {
+                    let ua = unsafe { &mut *u };
+                    if !ua.Address.lpSockaddr.is_null() && ua.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
+                        let sin = unsafe { &mut *(ua.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                        if sin.sin_family == AF_INET {
+                            has_v4 = true;
+                            if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
                                 sin.sin_addr = IN_ADDR {
                                     S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
-                                        S_addr: u32::from_ne_bytes(VLAN_GATEWAY.octets()),
+                                        S_addr: u32::from_ne_bytes(st.virtual_ip.octets()),
                                     },
                                 };
+                                ua.OnLinkPrefixLength = 12;
                             }
                         }
-                        gw = g.Next;
                     }
-                    primary_done = true;
-                } else if primary_done && a.OperStatus == IF_OPER_STATUS_UP {
-                    a.OperStatus = IF_OPER_STATUS_DOWN;
+                    u = ua.Next;
+                }
+                if has_v4 {
+                    if !primary_done && a.OperStatus == IF_OPER_STATUS_UP {
+                        a.PhysicalAddress[..6].copy_from_slice(&st.virtual_mac);
+                        a.PhysicalAddressLength = 6;
+                        let mut gw = a.FirstGatewayAddress;
+                        while !gw.is_null() {
+                            let g = unsafe { &mut *gw };
+                            if !g.Address.lpSockaddr.is_null() && g.Address.iSockaddrLength >= size_of::<SOCKADDR_IN>() as i32 {
+                                let sin = unsafe { &mut *(g.Address.lpSockaddr.cast::<SOCKADDR_IN>()) };
+                                if sin.sin_family == AF_INET {
+                                    sin.sin_addr = IN_ADDR {
+                                        S_un: windows_sys::Win32::Networking::WinSock::IN_ADDR_0 {
+                                            S_addr: u32::from_ne_bytes(VLAN_GATEWAY.octets()),
+                                        },
+                                    };
+                                }
+                            }
+                            gw = g.Next;
+                        }
+                        primary_done = true;
+                    } else if primary_done && a.OperStatus == IF_OPER_STATUS_UP {
+                        a.OperStatus = IF_OPER_STATUS_DOWN;
+                    }
                 }
             }
+            p = a.Next;
         }
-        p = a.Next;
+        unsafe {
+            SetLastError(err);
+            WSASetLastError(wsa);
+        }
+        rc
     }
-    unsafe {
-        SetLastError(err);
-        WSASetLastError(wsa);
-    }
-    rc
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_get_adapters_info(buf: *mut IP_ADAPTER_INFO, size: *mut u32) -> u32 {
-    let real = GET_ADAPTERS_INFO.get().unwrap();
-    let rc = unsafe { real.call(buf, size) };
-    if rc != 0 || buf.is_null() || caller_is_peerparty() {
-        return rc;
-    }
-    let Some(st) = state() else { return rc };
-    let mut p = buf;
-    while !p.is_null() {
-        let a = unsafe { &mut *p };
-        if a.Type != IF_TYPE_SOFTWARE_LOOPBACK {
-            write_ip_str(&mut a.IpAddressList.IpAddress.String, st.virtual_ip);
-            write_ip_str(&mut a.IpAddressList.IpMask.String, VLAN_MASK);
-            write_ip_str(&mut a.GatewayList.IpAddress.String, VLAN_GATEWAY);
-            a.Address[..6].copy_from_slice(&st.virtual_mac);
-            a.AddressLength = 6;
-            break;
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_get_adapters_info(buf: *mut IP_ADAPTER_INFO, size: *mut u32) -> u32 {
+        let real = GET_ADAPTERS_INFO.get().unwrap();
+        let rc = unsafe { real.call(buf, size) };
+        if rc != 0 || buf.is_null() || caller_is_peerparty() {
+            return rc;
         }
-        p = a.Next;
+        let Some(st) = state() else { return rc };
+        let mut p = buf;
+        while !p.is_null() {
+            let a = unsafe { &mut *p };
+            if a.Type != IF_TYPE_SOFTWARE_LOOPBACK {
+                write_ip_str(&mut a.IpAddressList.IpAddress.String, st.virtual_ip);
+                write_ip_str(&mut a.IpAddressList.IpMask.String, VLAN_MASK);
+                write_ip_str(&mut a.GatewayList.IpAddress.String, VLAN_GATEWAY);
+                a.Address[..6].copy_from_slice(&st.virtual_mac);
+                a.AddressLength = 6;
+                break;
+            }
+            p = a.Next;
+        }
+        rc
     }
-    rc
 }
 
-#[inline(never)]
-pub(super) unsafe extern "system" fn detour_get_ip_addr_table(table: *mut MIB_IPADDRTABLE, size: *mut u32, order: i32) -> u32 {
-    let real = GET_IP_ADDR_TABLE.get().unwrap();
-    let rc = unsafe { real.call(table, size, order) };
-    if rc != 0 || table.is_null() || caller_is_peerparty() {
-        return rc;
-    }
-    let Some(st) = state() else { return rc };
-    let count = unsafe { (*table).dwNumEntries } as usize;
-    let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
-    let mut done = false;
-    for r in rows {
-        let ip = Ipv4Addr::from(r.dwAddr.to_ne_bytes());
-        if ip.is_loopback() || ip.is_unspecified() {
-            continue;
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_get_ip_addr_table(table: *mut MIB_IPADDRTABLE, size: *mut u32, order: i32) -> u32 {
+        let real = GET_IP_ADDR_TABLE.get().unwrap();
+        let rc = unsafe { real.call(table, size, order) };
+        if rc != 0 || table.is_null() || caller_is_peerparty() {
+            return rc;
         }
-        if !done {
-            r.dwAddr = u32::from_ne_bytes(st.virtual_ip.octets());
-            r.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
-            done = true;
+        let Some(st) = state() else { return rc };
+        let count = unsafe { (*table).dwNumEntries } as usize;
+        let rows = unsafe { std::slice::from_raw_parts_mut((*table).table.as_mut_ptr(), count) };
+        let mut done = false;
+        for r in rows {
+            let ip = Ipv4Addr::from(r.dwAddr.to_ne_bytes());
+            if ip.is_loopback() || ip.is_unspecified() {
+                continue;
+            }
+            if !done {
+                r.dwAddr = u32::from_ne_bytes(st.virtual_ip.octets());
+                r.dwMask = u32::from_ne_bytes(VLAN_MASK.octets());
+                done = true;
+            }
         }
+        rc
     }
-    rc
 }
 
 pub(super) fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> bool) -> usize {

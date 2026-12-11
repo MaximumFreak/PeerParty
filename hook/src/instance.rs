@@ -426,40 +426,46 @@ unsafe fn open_sync(
     h
 }
 
-unsafe extern "system" fn detour_create(
-    attrs: *const core::ffi::c_void,
-    owner: i32,
-    name: *const u16,
-) -> isize {
-    let Some(hook) = CREATE.get() else { return 0 };
-    let renamed = rename(name, "CreateMutexW", true);
-    let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
-    let h = unsafe { hook.call(attrs, owner, at) };
-    note_created(name, renamed.is_some(), h);
-    found("CreateMutexW", name, renamed.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create(
+        attrs: *const core::ffi::c_void,
+        owner: i32,
+        name: *const u16,
+    ) -> isize  {
+        let Some(hook) = CREATE.get() else { return 0 };
+        let renamed = rename(name, "CreateMutexW", true);
+        let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
+        let h = unsafe { hook.call(attrs, owner, at) };
+        note_created(name, renamed.is_some(), h);
+        found("CreateMutexW", name, renamed.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_create_ex(
-    attrs: *const core::ffi::c_void,
-    name: *const u16,
-    flags: u32,
-    access: u32,
-) -> isize {
-    let Some(hook) = CREATE_EX.get() else {
-        return 0;
-    };
-    let renamed = rename(name, "CreateMutexExW", true);
-    let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
-    let h = unsafe { hook.call(attrs, at, flags, access) };
-    note_created(name, renamed.is_some(), h);
-    found("CreateMutexExW", name, renamed.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_create_ex(
+        attrs: *const core::ffi::c_void,
+        name: *const u16,
+        flags: u32,
+        access: u32,
+    ) -> isize  {
+        let Some(hook) = CREATE_EX.get() else {
+            return 0;
+        };
+        let renamed = rename(name, "CreateMutexExW", true);
+        let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
+        let h = unsafe { hook.call(attrs, at, flags, access) };
+        note_created(name, renamed.is_some(), h);
+        found("CreateMutexExW", name, renamed.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_open(access: u32, inherit: i32, name: *const u16) -> isize {
-    let Some(hook) = OPEN.get() else { return 0 };
-    unsafe { open_sync(hook, "OpenMutexW", access, inherit, name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_open(access: u32, inherit: i32, name: *const u16) -> isize {
+        let Some(hook) = OPEN.get() else { return 0 };
+        unsafe { open_sync(hook, "OpenMutexW", access, inherit, name) }
+    }
 }
 
 /// `name`, renamed for this copy when it's a single-instance check's (`rename`).
@@ -557,58 +563,72 @@ fn same_program(pid: u32) -> bool {
     theirs.is_some() && theirs == mine
 }
 
-unsafe extern "system" fn detour_event(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> isize {
-    let Some(hook) = EVENT.get() else { return 0 };
-    let (keep, at) = named(name, "CreateEventW", true);
-    let h = unsafe { hook.call(attrs, manual, initial, at) };
-    note_created(name, keep.is_some(), h);
-    found("CreateEventW", name, keep.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_event(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> isize {
+        let Some(hook) = EVENT.get() else { return 0 };
+        let (keep, at) = named(name, "CreateEventW", true);
+        let h = unsafe { hook.call(attrs, manual, initial, at) };
+        note_created(name, keep.is_some(), h);
+        found("CreateEventW", name, keep.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_event_ex(attrs: *const core::ffi::c_void, name: *const u16, flags: u32, access: u32) -> isize {
-    let Some(hook) = EVENT_EX.get() else { return 0 };
-    let (keep, at) = named(name, "CreateEventExW", true);
-    let h = unsafe { hook.call(attrs, at, flags, access) };
-    note_created(name, keep.is_some(), h);
-    found("CreateEventExW", name, keep.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_event_ex(attrs: *const core::ffi::c_void, name: *const u16, flags: u32, access: u32) -> isize {
+        let Some(hook) = EVENT_EX.get() else { return 0 };
+        let (keep, at) = named(name, "CreateEventExW", true);
+        let h = unsafe { hook.call(attrs, at, flags, access) };
+        note_created(name, keep.is_some(), h);
+        found("CreateEventExW", name, keep.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_open_event(access: u32, inherit: i32, name: *const u16) -> isize {
-    let Some(hook) = OPEN_EVENT.get() else { return 0 };
-    unsafe { open_sync(hook, "OpenEventW", access, inherit, name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_open_event(access: u32, inherit: i32, name: *const u16) -> isize {
+        let Some(hook) = OPEN_EVENT.get() else { return 0 };
+        unsafe { open_sync(hook, "OpenEventW", access, inherit, name) }
+    }
 }
 
-unsafe extern "system" fn detour_semaphore(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16) -> isize {
-    let Some(hook) = SEMAPHORE.get() else { return 0 };
-    let (keep, at) = named(name, "CreateSemaphoreW", true);
-    let h = unsafe { hook.call(attrs, initial, max, at) };
-    note_created(name, keep.is_some(), h);
-    found("CreateSemaphoreW", name, keep.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_semaphore(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16) -> isize {
+        let Some(hook) = SEMAPHORE.get() else { return 0 };
+        let (keep, at) = named(name, "CreateSemaphoreW", true);
+        let h = unsafe { hook.call(attrs, initial, max, at) };
+        note_created(name, keep.is_some(), h);
+        found("CreateSemaphoreW", name, keep.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_semaphore_ex(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16, flags: u32, access: u32) -> isize {
-    let Some(hook) = SEMAPHORE_EX.get() else { return 0 };
-    let (keep, at) = named(name, "CreateSemaphoreExW", true);
-    let h = unsafe { hook.call(attrs, initial, max, at, flags, access) };
-    note_created(name, keep.is_some(), h);
-    found("CreateSemaphoreExW", name, keep.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_semaphore_ex(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16, flags: u32, access: u32) -> isize {
+        let Some(hook) = SEMAPHORE_EX.get() else { return 0 };
+        let (keep, at) = named(name, "CreateSemaphoreExW", true);
+        let h = unsafe { hook.call(attrs, initial, max, at, flags, access) };
+        note_created(name, keep.is_some(), h);
+        found("CreateSemaphoreExW", name, keep.is_some(), h, false);
+        h
+    }
 }
 
-unsafe extern "system" fn detour_open_semaphore(access: u32, inherit: i32, name: *const u16) -> isize {
-    let Some(hook) = OPEN_SEMAPHORE.get() else { return 0 };
-    unsafe { open_sync(hook, "OpenSemaphoreW", access, inherit, name) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_open_semaphore(access: u32, inherit: i32, name: *const u16) -> isize {
+        let Some(hook) = OPEN_SEMAPHORE.get() else { return 0 };
+        unsafe { open_sync(hook, "OpenSemaphoreW", access, inherit, name) }
+    }
 }
 
-unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> isize {
-    let Some(hook) = MAPPING.get() else { return 0 };
-    let (keep, at) = named(name, "CreateFileMappingW", false);
-    let h = unsafe { hook.call(file, attrs, protect, high, low, at) };
-    found("CreateFileMappingW", name, keep.is_some(), h, false);
-    h
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> isize {
+        let Some(hook) = MAPPING.get() else { return 0 };
+        let (keep, at) = named(name, "CreateFileMappingW", false);
+        let h = unsafe { hook.call(file, attrs, protect, high, low, at) };
+        found("CreateFileMappingW", name, keep.is_some(), h, false);
+        h
+    }
 }
 
 /// Whether `name` matched `single_instance` solely because it embeds `stem` (and not an
@@ -634,32 +654,34 @@ fn log_starter_mapping(text: &str) {
     log!("instance OpenFileMappingW {text}: opened unrenamed mapping from starter");
 }
 
-unsafe extern "system" fn detour_open_mapping(access: u32, inherit: i32, name: *const u16) -> isize {
-    let Some(hook) = OPEN_MAPPING.get() else { return 0 };
-    let prev_err = unsafe { GetLastError() };
-    let (keep, at) = named(name, "OpenFileMappingW", false);
-    let mut h = unsafe { hook.call(access, inherit, at) };
-    // A starter in the same install folder may hand launch state to its child via a file
-    // mapping named after the child's exe; the starter didn't rename it because its own
-    // exe name differed. Fall back to the unrenamed name only for stem-only matches in a
-    // followed child (explicit single-instance markers stay isolated, and PeerParty copies
-    // never create an unrenamed mapping).
-    if h == 0 && keep.is_some() && crate::child::was_followed() {
-        let err = unsafe { GetLastError() };
-        if let Some(text) = read::wstr(name as usize) {
-            if stem_only_match(&text, stem()) {
-                h = unsafe { hook.call(access, inherit, name) };
-                if h != 0 {
-                    log_starter_mapping(&text);
-                    unsafe { SetLastError(prev_err) };
-                    return h;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_open_mapping(access: u32, inherit: i32, name: *const u16) -> isize {
+        let Some(hook) = OPEN_MAPPING.get() else { return 0 };
+        let prev_err = unsafe { GetLastError() };
+        let (keep, at) = named(name, "OpenFileMappingW", false);
+        let mut h = unsafe { hook.call(access, inherit, at) };
+        // A starter in the same install folder may hand launch state to its child via a file
+        // mapping named after the child's exe; the starter didn't rename it because its own
+        // exe name differed. Fall back to the unrenamed name only for stem-only matches in a
+        // followed child (explicit single-instance markers stay isolated, and PeerParty copies
+        // never create an unrenamed mapping).
+        if h == 0 && keep.is_some() && crate::child::was_followed() {
+            let err = unsafe { GetLastError() };
+            if let Some(text) = read::wstr(name as usize) {
+                if stem_only_match(&text, stem()) {
+                    h = unsafe { hook.call(access, inherit, name) };
+                    if h != 0 {
+                        log_starter_mapping(&text);
+                        unsafe { SetLastError(prev_err) };
+                        return h;
+                    }
                 }
             }
+            unsafe { SetLastError(err) };
         }
-        unsafe { SetLastError(err) };
+        found("OpenFileMappingW", name, keep.is_some(), h, true);
+        h
     }
-    found("OpenFileMappingW", name, keep.is_some(), h, true);
-    h
 }
 
 // ---- FindWindow ----
@@ -727,36 +749,44 @@ fn skip_others(first: isize, mut next: impl FnMut(isize) -> isize) -> isize {
     0
 }
 
-unsafe extern "system" fn detour_find_w(class: *const u16, title: *const u16) -> isize {
-    let Some(hook) = FIND_W.get() else { return 0 };
-    let first = unsafe { hook.call(class, title) };
-    match FIND_EX_W.get() {
-        Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
-        None if other_copy(first) => 0,
-        None => first,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_w(class: *const u16, title: *const u16) -> isize {
+        let Some(hook) = FIND_W.get() else { return 0 };
+        let first = unsafe { hook.call(class, title) };
+        match FIND_EX_W.get() {
+            Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
+            None if other_copy(first) => 0,
+            None => first,
+        }
     }
 }
 
-unsafe extern "system" fn detour_find_a(class: *const u8, title: *const u8) -> isize {
-    let Some(hook) = FIND_A.get() else { return 0 };
-    let first = unsafe { hook.call(class, title) };
-    match FIND_EX_A.get() {
-        Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
-        None if other_copy(first) => 0,
-        None => first,
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_a(class: *const u8, title: *const u8) -> isize {
+        let Some(hook) = FIND_A.get() else { return 0 };
+        let first = unsafe { hook.call(class, title) };
+        match FIND_EX_A.get() {
+            Some(ex) => skip_others(first, |after| unsafe { ex.call(0, after, class, title) }),
+            None if other_copy(first) => 0,
+            None => first,
+        }
     }
 }
 
-unsafe extern "system" fn detour_find_ex_w(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize {
-    let Some(hook) = FIND_EX_W.get() else { return 0 };
-    let first = unsafe { hook.call(parent, after, class, title) };
-    skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_ex_w(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize {
+        let Some(hook) = FIND_EX_W.get() else { return 0 };
+        let first = unsafe { hook.call(parent, after, class, title) };
+        skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
+    }
 }
 
-unsafe extern "system" fn detour_find_ex_a(parent: isize, after: isize, class: *const u8, title: *const u8) -> isize {
-    let Some(hook) = FIND_EX_A.get() else { return 0 };
-    let first = unsafe { hook.call(parent, after, class, title) };
-    skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_find_ex_a(parent: isize, after: isize, class: *const u8, title: *const u8) -> isize {
+        let Some(hook) = FIND_EX_A.get() else { return 0 };
+        let first = unsafe { hook.call(parent, after, class, title) };
+        skip_others(first, |after| unsafe { hook.call(parent, after, class, title) })
+    }
 }
 
 #[cfg(test)]

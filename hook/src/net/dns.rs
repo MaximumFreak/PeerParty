@@ -320,210 +320,226 @@ fn host_w(p: *const u16) -> String {
     }
 }
 
-unsafe extern "system" fn detour_gai(
-    node: *const i8,
-    service: *const i8,
-    hints: *const core::ffi::c_void,
-    result: *mut *mut u8,
-) -> i32 {
-    let Some(hook) = GAI.get() else { return 11001 };
-    let host = host_a(node);
-    let service_name = host_a(service);
-    let node = redirect_a(&host).unwrap_or(node);
-    let rc = unsafe { hook.call(node, service, hints, result) };
-    let addrs = if rc == 0 && !result.is_null() {
-        read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
-    } else {
-        String::new()
-    };
-    note_resolved_v4(&addrs);
-    log::throttled(&format!("dns getaddrinfo {host}"), 4, |n| {
-        log!("dns getaddrinfo n={n} host={host} service={service_name} -> {rc} {addrs}");
-    });
-    rc
-}
-
-unsafe extern "system" fn detour_gaiw(
-    node: *const u16,
-    service: *const u16,
-    hints: *const core::ffi::c_void,
-    result: *mut *mut u8,
-) -> i32 {
-    let Some(hook) = GAIW.get() else { return 11001 };
-    let host = host_w(node);
-    let service_name = host_w(service);
-    let node = redirect_w(&host).unwrap_or(node);
-    let rc = unsafe { hook.call(node, service, hints, result) };
-    let addrs = if rc == 0 && !result.is_null() {
-        read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
-    } else {
-        String::new()
-    };
-    note_resolved_v4(&addrs);
-    log::throttled(&format!("dns GetAddrInfoW {host}"), 4, |n| {
-        log!("dns GetAddrInfoW n={n} host={host} service={service_name} -> {rc} {addrs}");
-    });
-    rc
-}
-
-unsafe extern "system" fn detour_gaiexw(
-    name: *const u16,
-    service: *const u16,
-    namespace: u32,
-    nsp: *mut core::ffi::c_void,
-    hints: *const core::ffi::c_void,
-    result: *mut *mut u8,
-    timeout: *mut core::ffi::c_void,
-    overlapped: *mut core::ffi::c_void,
-    completion: *mut core::ffi::c_void,
-    handle: *mut *mut core::ffi::c_void,
-) -> i32 {
-    let Some(hook) = GAIEXW.get() else {
-        return 11001;
-    };
-    let host = host_w(name);
-    let service_name = host_w(service);
-    let name = redirect_w(&host).unwrap_or(name);
-    let rc = unsafe {
-        hook.call(
-            name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle,
-        )
-    };
-    // Overlapped lookups complete later; the addresses aren't filled in yet.
-    let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
-        read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
-    } else {
-        String::new()
-    };
-    note_resolved_v4(&addrs);
-    log::throttled(&format!("dns GetAddrInfoExW {host}"), 4, |n| {
-        log!("dns GetAddrInfoExW n={n} host={host} service={service_name} -> {rc} {addrs}");
-    });
-    rc
-}
-
-unsafe extern "system" fn detour_dnsa(
-    name: *const i8,
-    ty: u16,
-    options: u32,
-    extra: *mut core::ffi::c_void,
-    results: *mut *mut core::ffi::c_void,
-    reserved: *mut *mut core::ffi::c_void,
-) -> i32 {
-    let Some(hook) = DNSA.get() else { return 9003 };
-    let host = host_a(name);
-    if !results.is_null()
-        && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_ANSI)
-    {
-        log!("dns DnsQuery_A host={host} type={ty} -> answered here");
-        return match answer {
-            Ok(r) => {
-                unsafe { *results = r.cast() };
-                0
-            }
-            Err(code) => {
-                unsafe { *results = std::ptr::null_mut() };
-                code
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gai(
+        node: *const i8,
+        service: *const i8,
+        hints: *const core::ffi::c_void,
+        result: *mut *mut u8,
+    ) -> i32  {
+        let Some(hook) = GAI.get() else { return 11001 };
+        let host = host_a(node);
+        let service_name = host_a(service);
+        let node = redirect_a(&host).unwrap_or(node);
+        let rc = unsafe { hook.call(node, service, hints, result) };
+        let addrs = if rc == 0 && !result.is_null() {
+            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
+        } else {
+            String::new()
         };
+        note_resolved_v4(&addrs);
+        log::throttled(&format!("dns getaddrinfo {host}"), 4, |n| {
+            log!("dns getaddrinfo n={n} host={host} service={service_name} -> {rc} {addrs}");
+        });
+        rc
     }
-    let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-    log::throttled(&format!("dns DnsQuery_A {host} {ty}"), 4, |n| {
-        log!("dns DnsQuery_A n={n} host={host} type={ty} -> {rc}");
-    });
-    rc
 }
 
-unsafe extern "system" fn detour_dnsw(
-    name: *const u16,
-    ty: u16,
-    options: u32,
-    extra: *mut core::ffi::c_void,
-    results: *mut *mut core::ffi::c_void,
-    reserved: *mut *mut core::ffi::c_void,
-) -> i32 {
-    let Some(hook) = DNSW.get() else { return 9003 };
-    let host = host_w(name);
-    if !results.is_null()
-        && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE)
-    {
-        log!("dns DnsQuery_W host={host} type={ty} -> answered here");
-        return match answer {
-            Ok(r) => {
-                unsafe { *results = r.cast() };
-                0
-            }
-            Err(code) => {
-                unsafe { *results = std::ptr::null_mut() };
-                code
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gaiw(
+        node: *const u16,
+        service: *const u16,
+        hints: *const core::ffi::c_void,
+        result: *mut *mut u8,
+    ) -> i32  {
+        let Some(hook) = GAIW.get() else { return 11001 };
+        let host = host_w(node);
+        let service_name = host_w(service);
+        let node = redirect_w(&host).unwrap_or(node);
+        let rc = unsafe { hook.call(node, service, hints, result) };
+        let addrs = if rc == 0 && !result.is_null() {
+            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
+        } else {
+            String::new()
         };
+        note_resolved_v4(&addrs);
+        log::throttled(&format!("dns GetAddrInfoW {host}"), 4, |n| {
+            log!("dns GetAddrInfoW n={n} host={host} service={service_name} -> {rc} {addrs}");
+        });
+        rc
     }
-    let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-    log::throttled(&format!("dns DnsQuery_W {host} {ty}"), 4, |n| {
-        log!("dns DnsQuery_W n={n} host={host} type={ty} -> {rc}");
-    });
-    rc
 }
 
-unsafe extern "system" fn detour_gaiexa(
-    name: *const i8,
-    service: *const i8,
-    namespace: u32,
-    nsp: *mut core::ffi::c_void,
-    hints: *const core::ffi::c_void,
-    result: *mut *mut u8,
-    timeout: *mut core::ffi::c_void,
-    overlapped: *mut core::ffi::c_void,
-    completion: *mut core::ffi::c_void,
-    handle: *mut *mut core::ffi::c_void,
-) -> i32 {
-    let Some(hook) = GAIEXA.get() else {
-        return 11001;
-    };
-    let host = host_a(name);
-    let name = redirect_a(&host).unwrap_or(name);
-    let rc = unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) };
-    log::throttled(&format!("dns GetAddrInfoExA {host}"), 4, |n| {
-        log!("dns GetAddrInfoExA n={n} host={host} -> {rc}");
-    });
-    rc
-}
-
-unsafe extern "system" fn detour_ghbn(name: *const i8) -> *mut u8 {
-    let Some(hook) = GHBN.get() else {
-        return std::ptr::null_mut();
-    };
-    let host = host_a(name);
-    // gethostbyname takes a dotted address too.
-    let name = redirect_a(&host).unwrap_or(name);
-    let r = unsafe { hook.call(name) };
-    log::throttled(&format!("dns gethostbyname {host}"), 4, |n| {
-        log!("dns gethostbyname n={n} host={host} -> {}", if r.is_null() { "failed" } else { "found" });
-    });
-    r
-}
-
-unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
-    let Some(hook) = DNSEX.get() else { return 9003 };
-    if !req.is_null() && !res.is_null() {
-        let (name, ty) = unsafe { ((*req).name, (*req).ty) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gaiexw(
+        name: *const u16,
+        service: *const u16,
+        namespace: u32,
+        nsp: *mut core::ffi::c_void,
+        hints: *const core::ffi::c_void,
+        result: *mut *mut u8,
+        timeout: *mut core::ffi::c_void,
+        overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void,
+        handle: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = GAIEXW.get() else {
+            return 11001;
+        };
         let host = host_w(name);
-        if let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE) {
-            // Answered at once: a request with a callback may complete synchronously.
-            log!("dns DnsQueryEx host={host} type={ty} -> answered here");
-            let (status, records) = match answer {
-                Ok(r) => (0, r),
-                Err(code) => (code, std::ptr::null_mut()),
-            };
-            unsafe {
-                (*res).status = status;
-                (*res).records = records;
-            }
-            return status;
-        }
+        let service_name = host_w(service);
+        let name = redirect_w(&host).unwrap_or(name);
+        let rc = unsafe {
+            hook.call(
+                name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle,
+            )
+        };
+        // Overlapped lookups complete later; the addresses aren't filled in yet.
+        let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
+            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
+        } else {
+            String::new()
+        };
+        note_resolved_v4(&addrs);
+        log::throttled(&format!("dns GetAddrInfoExW {host}"), 4, |n| {
+            log!("dns GetAddrInfoExW n={n} host={host} service={service_name} -> {rc} {addrs}");
+        });
+        rc
     }
-    unsafe { hook.call(req, res, cancel) }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_dnsa(
+        name: *const i8,
+        ty: u16,
+        options: u32,
+        extra: *mut core::ffi::c_void,
+        results: *mut *mut core::ffi::c_void,
+        reserved: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = DNSA.get() else { return 9003 };
+        let host = host_a(name);
+        if !results.is_null()
+            && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_ANSI)
+        {
+            log!("dns DnsQuery_A host={host} type={ty} -> answered here");
+            return match answer {
+                Ok(r) => {
+                    unsafe { *results = r.cast() };
+                    0
+                }
+                Err(code) => {
+                    unsafe { *results = std::ptr::null_mut() };
+                    code
+                }
+            };
+        }
+        let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
+        log::throttled(&format!("dns DnsQuery_A {host} {ty}"), 4, |n| {
+            log!("dns DnsQuery_A n={n} host={host} type={ty} -> {rc}");
+        });
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_dnsw(
+        name: *const u16,
+        ty: u16,
+        options: u32,
+        extra: *mut core::ffi::c_void,
+        results: *mut *mut core::ffi::c_void,
+        reserved: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = DNSW.get() else { return 9003 };
+        let host = host_w(name);
+        if !results.is_null()
+            && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE)
+        {
+            log!("dns DnsQuery_W host={host} type={ty} -> answered here");
+            return match answer {
+                Ok(r) => {
+                    unsafe { *results = r.cast() };
+                    0
+                }
+                Err(code) => {
+                    unsafe { *results = std::ptr::null_mut() };
+                    code
+                }
+            };
+        }
+        let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
+        log::throttled(&format!("dns DnsQuery_W {host} {ty}"), 4, |n| {
+            log!("dns DnsQuery_W n={n} host={host} type={ty} -> {rc}");
+        });
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gaiexa(
+        name: *const i8,
+        service: *const i8,
+        namespace: u32,
+        nsp: *mut core::ffi::c_void,
+        hints: *const core::ffi::c_void,
+        result: *mut *mut u8,
+        timeout: *mut core::ffi::c_void,
+        overlapped: *mut core::ffi::c_void,
+        completion: *mut core::ffi::c_void,
+        handle: *mut *mut core::ffi::c_void,
+    ) -> i32  {
+        let Some(hook) = GAIEXA.get() else {
+            return 11001;
+        };
+        let host = host_a(name);
+        let name = redirect_a(&host).unwrap_or(name);
+        let rc = unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) };
+        log::throttled(&format!("dns GetAddrInfoExA {host}"), 4, |n| {
+            log!("dns GetAddrInfoExA n={n} host={host} -> {rc}");
+        });
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_ghbn(name: *const i8) -> *mut u8 {
+        let Some(hook) = GHBN.get() else {
+            return std::ptr::null_mut();
+        };
+        let host = host_a(name);
+        // gethostbyname takes a dotted address too.
+        let name = redirect_a(&host).unwrap_or(name);
+        let r = unsafe { hook.call(name) };
+        log::throttled(&format!("dns gethostbyname {host}"), 4, |n| {
+            log!("dns gethostbyname n={n} host={host} -> {}", if r.is_null() { "failed" } else { "found" });
+        });
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
+        let Some(hook) = DNSEX.get() else { return 9003 };
+        if !req.is_null() && !res.is_null() {
+            let (name, ty) = unsafe { ((*req).name, (*req).ty) };
+            let host = host_w(name);
+            if let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE) {
+                // Answered at once: a request with a callback may complete synchronously.
+                log!("dns DnsQueryEx host={host} type={ty} -> answered here");
+                let (status, records) = match answer {
+                    Ok(r) => (0, r),
+                    Err(code) => (code, std::ptr::null_mut()),
+                };
+                unsafe {
+                    (*res).status = status;
+                    (*res).records = records;
+                }
+                return status;
+            }
+        }
+        unsafe { hook.call(req, res, cancel) }
+    }
 }
 
 #[cfg(test)]

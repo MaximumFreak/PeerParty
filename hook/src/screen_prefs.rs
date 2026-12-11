@@ -238,34 +238,40 @@ fn missing(name: Option<String>, kind: *mut u32, data: *mut u8, len: *mut u32, r
     missing_with(name, unity_pane(), kind, data, len, rc)
 }
 
-unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    let rc = unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) };
-    if rc == ERROR_SUCCESS && !data.is_null() {
-        patch(name_w(name), kind, data, len);
-        crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        let rc = unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) };
+        if rc == ERROR_SUCCESS && !data.is_null() {
+            patch(name_w(name), kind, data, len);
+            crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+        }
+        missing(name_w(name), kind, data, len, rc)
     }
-    missing(name_w(name), kind, data, len, rc)
 }
 
-unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    let rc = unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) };
-    if rc == ERROR_SUCCESS && !data.is_null() {
-        patch(name_a(name), kind, data, len);
-        crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        let rc = unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) };
+        if rc == ERROR_SUCCESS && !data.is_null() {
+            patch(name_a(name), kind, data, len);
+            crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
+        }
+        missing(name_a(name), kind, data, len, rc)
     }
-    missing(name_a(name), kind, data, len, rc)
 }
 
-unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    // A later player's own key, when the subkey names a game's (saves/registry.rs).
-    let routed = crate::saves::registry::subkey_w(key, sub);
-    let (key, sub) = routed.as_ref().map_or((key, sub), |(k, s)| (*k, s.as_ptr()));
-    let rc = unsafe { GET_W.get().unwrap().call(key, sub, name, flags, kind, data, len) };
-    if rc == ERROR_SUCCESS && !data.is_null() {
-        patch(name_w(name), kind, data, len);
-        crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        // A later player's own key, when the subkey names a game's (saves/registry.rs).
+        let routed = crate::saves::registry::subkey_w(key, sub);
+        let (key, sub) = routed.as_ref().map_or((key, sub), |(k, s)| (*k, s.as_ptr()));
+        let rc = unsafe { GET_W.get().unwrap().call(key, sub, name, flags, kind, data, len) };
+        if rc == ERROR_SUCCESS && !data.is_null() {
+            patch(name_w(name), kind, data, len);
+            crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
+        }
+        missing(name_w(name), kind, data, len, rc)
     }
-    missing(name_w(name), kind, data, len, rc)
 }
 
 /// Whether RegGetValueW has this module's detour (saves/registry.rs then leaves it).
@@ -273,27 +279,33 @@ pub fn get_value_hooked() -> bool {
     GET_W.get().is_some()
 }
 
-unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    let rc = unsafe { ENUM_W.get().unwrap().call(key, i, name, name_len, reserved, kind, data, len) };
-    if rc == ERROR_SUCCESS && !data.is_null() {
-        patch(name_w(name), kind, data, len);
-        crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        let rc = unsafe { ENUM_W.get().unwrap().call(key, i, name, name_len, reserved, kind, data, len) };
+        if rc == ERROR_SUCCESS && !data.is_null() {
+            patch(name_w(name), kind, data, len);
+            crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
+        }
+        rc
     }
-    rc
 }
 
-unsafe extern "system" fn set_w(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-    if skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name)) {
-        return ERROR_SUCCESS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_w(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
+        if skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name)) {
+            return ERROR_SUCCESS;
+        }
+        unsafe { SET_W.get().unwrap().call(key, name, reserved, kind, data, len) }
     }
-    unsafe { SET_W.get().unwrap().call(key, name, reserved, kind, data, len) }
 }
 
-unsafe extern "system" fn set_a(key: isize, name: *const u8, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-    if skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name)) {
-        return ERROR_SUCCESS;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_a(key: isize, name: *const u8, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
+        if skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name)) {
+            return ERROR_SUCCESS;
+        }
+        unsafe { SET_A.get().unwrap().call(key, name, reserved, kind, data, len) }
     }
-    unsafe { SET_A.get().unwrap().call(key, name, reserved, kind, data, len) }
 }
 
 /// Hooks kernelbase's registry value calls, in a copy with a pane.
@@ -406,28 +418,34 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
     unsafe { real(name, f) };
 }
 
-unsafe extern "C" fn add_il2cpp(name: *const u8, f: usize) {
-    unsafe { register_call(REAL_ADD_IL2CPP.load(Ordering::Acquire), name, f) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn add_il2cpp(name: *const u8, f: usize) {
+        unsafe { register_call(REAL_ADD_IL2CPP.load(Ordering::Acquire), name, f) };
+    }
 }
 
-unsafe extern "C" fn add_mono(name: *const u8, f: usize) {
-    unsafe { register_call(REAL_ADD_MONO.load(Ordering::Acquire), name, f) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn add_mono(name: *const u8, f: usize) {
+        unsafe { register_call(REAL_ADD_MONO.load(Ordering::Acquire), name, f) };
+    }
 }
 
-unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
-    let real = REAL_SET_RESOLUTION.load(Ordering::Acquire);
-    if real == 0 {
-        return;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
+        let real = REAL_SET_RESOLUTION.load(Ordering::Acquire);
+        if real == 0 {
+            return;
+        }
+        let (rw, rh) = pane_resolution(w, h, crate::window::virtual_size().filter(|_| crate::config::screen_on("unity_setres")));
+        if (rw, rh) != (w, h) {
+            let m = mode as u32;
+            crate::log::throttled("window: set resolution", 3, |n| {
+                log!("window: the game asks for {w}x{h} (mode {m}): its pane's {rw}x{rh} instead (call {n})");
+            });
+        }
+        let real: SetResolution = unsafe { std::mem::transmute(real) };
+        unsafe { real(rw, rh, mode, rate) };
     }
-    let (rw, rh) = pane_resolution(w, h, crate::window::virtual_size().filter(|_| crate::config::screen_on("unity_setres")));
-    if (rw, rh) != (w, h) {
-        let m = mode as u32;
-        crate::log::throttled("window: set resolution", 3, |n| {
-            log!("window: the game asks for {w}x{h} (mode {m}): its pane's {rw}x{rh} instead (call {n})");
-        });
-    }
-    let real: SetResolution = unsafe { std::mem::transmute(real) };
-    unsafe { real(rw, rh, mode, rate) };
 }
 
 #[cfg(test)]

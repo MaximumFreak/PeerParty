@@ -843,24 +843,28 @@ fn passes(kind: u32, reading: usize) -> bool {
     }
 }
 
-unsafe extern "system" fn relay_v0(token: u64, relay: usize, reading: usize, overrun: bool) {
-    let r = unsafe { &*(relay as *const Relay) };
-    if !passes(r.kind, reading) {
-        return;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn relay_v0(token: u64, relay: usize, reading: usize, overrun: bool) {
+        let r = unsafe { &*(relay as *const Relay) };
+        if !passes(r.kind, reading) {
+            return;
+        }
+        note_reached(r.kind, reading, false);
+        let f: CallbackV0 = unsafe { std::mem::transmute(r.callback) };
+        unsafe { f(token, r.context, reading, overrun) }
     }
-    note_reached(r.kind, reading, false);
-    let f: CallbackV0 = unsafe { std::mem::transmute(r.callback) };
-    unsafe { f(token, r.context, reading, overrun) }
 }
 
-unsafe extern "system" fn relay(token: u64, relay: usize, reading: usize) {
-    let r = unsafe { &*(relay as *const Relay) };
-    if !passes(r.kind, reading) {
-        return;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn relay(token: u64, relay: usize, reading: usize) {
+        let r = unsafe { &*(relay as *const Relay) };
+        if !passes(r.kind, reading) {
+            return;
+        }
+        note_reached(r.kind, reading, false);
+        let f: Callback = unsafe { std::mem::transmute(r.callback) };
+        unsafe { f(token, r.context, reading) }
     }
-    note_reached(r.kind, reading, false);
-    let f: Callback = unsafe { std::mem::transmute(r.callback) };
-    unsafe { f(token, r.context, reading) }
 }
 
 /// A connected controller device seen by a device callback (held AddRef'd while connected
@@ -973,52 +977,54 @@ fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, status: u32) {
     }
 }
 
-unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usize, timestamp: u64, current_status: u32, previous_status: u32) {
-    let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
-    let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
-    if r.stopped.load(Ordering::Acquire) {
-        return;
-    }
-    let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-    let Policy::Virtual(snap) = super::topology() else {
-        unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-        return;
-    };
-    // Wildcard callbacks also see keyboards and mice: pass those straight through.
-    if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
-        unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-        return;
-    }
-    if device == 0 {
-        return;
-    }
-    super::first_use(&super::USED_GAMEINPUT, "GameInput controllers (its own device's callbacks and readings only)");
-    hook_rumble(device);
-    let Some(dev_id) = identity(device) else { return };
-    note_seen_device(dev_id, device, timestamp, current_status);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usize, timestamp: u64, current_status: u32, previous_status: u32) {
+        let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
+        let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
+        if r.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
+        let Policy::Virtual(snap) = super::topology() else {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            return;
+        };
+        // Wildcard callbacks also see keyboards and mice: pass those straight through.
+        if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            return;
+        }
+        if device == 0 {
+            return;
+        }
+        super::first_use(&super::USED_GAMEINPUT, "GameInput controllers (its own device's callbacks and readings only)");
+        hook_rumble(device);
+        let Some(dev_id) = identity(device) else { return };
+        note_seen_device(dev_id, device, timestamp, current_status);
 
-    let connected = current_status & DEVICE_CONNECTED != 0;
-    if is_own_device(dev_id) {
-        if connected {
-            r.record_announced(dev_id, device, current_status);
-            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-        } else {
-            let removed = r.take_announced(dev_id);
-            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            if let Some((dev_ref, _)) = removed {
-                unsafe { release(dev_ref) };
+        let connected = current_status & DEVICE_CONNECTED != 0;
+        if is_own_device(dev_id) {
+            if connected {
+                r.record_announced(dev_id, device, current_status);
+                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            } else {
+                let removed = r.take_announced(dev_id);
+                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+                if let Some((dev_ref, _)) = removed {
+                    unsafe { release(dev_ref) };
+                }
             }
+        } else if connected {
+            let known = all_own_known(&snap);
+            let why = if known { "isn't this copy's controller" } else { "waiting to learn this copy's controller" };
+            log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
+            if !known {
+                wake_probe();
+            }
+        } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            unsafe { release(dev_ref) };
         }
-    } else if connected {
-        let known = all_own_known(&snap);
-        let why = if known { "isn't this copy's controller" } else { "waiting to learn this copy's controller" };
-        log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
-        if !known {
-            wake_probe();
-        }
-    } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
-        unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-        unsafe { release(dev_ref) };
     }
 }
 
