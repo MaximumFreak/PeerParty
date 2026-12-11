@@ -22,10 +22,10 @@ impl SessionHost {
         }
         let Some(c) = self.compositor.as_ref() else { return 0 };
         let mon_count = c.monitors().len();
-        let shell_visible = self.shell_ui.is_visible();
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_visible = self.shell.ui.is_visible();
+        let shell_mon = self.shell.monitor.unwrap_or(0);
         let mut mask = 0u64;
-        if shell_visible && (!hw_shell_cursor || !self.shell_ui.pointer_visible()) && shell_mon < 64 {
+        if shell_visible && (!hw_shell_cursor || !self.shell.ui.pointer_visible()) && shell_mon < 64 {
             mask |= 1u64 << shell_mon;
         }
         if self.layout_studio.active {
@@ -55,15 +55,15 @@ impl SessionHost {
         // The mouse went to another player: a pointer left over another pane would hold
         // the game's cursor at its pane's edge until it crossed over. Not while an overlay
         // or Layout Studio is open (the pointer is working it): once it closes.
-        if self.pointer_to_focus && (self.kbm_off || self.instances.get(f).is_none_or(|i| i.gone)) {
-            self.pointer_to_focus = false;
+        if self.routing.pointer_to_focus && (self.routing.kbm_off || self.instances.get(f).is_none_or(|i| i.gone)) {
+            self.routing.pointer_to_focus = false;
         }
-        if self.pointer_to_focus
+        if self.routing.pointer_to_focus
             && front
             && !self.pane_blocked_by_ui(f)
             && let Some(c) = self.compositor.as_ref()
         {
-            self.pointer_to_focus = false;
+            self.routing.pointer_to_focus = false;
             if desktop::in_front(std::process::id()) && c.pointer_into(f) {
                 self.instances[f].send(&HostMsg::Note { text: "session: the mouse was over another pane: the pointer moved to the middle of this one, whose player has it now".into() });
             }
@@ -75,9 +75,9 @@ impl SessionHost {
         let fb = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_channel()).and_then(|ch| ch.read_feedback());
         let cursor_bmp = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active();
-        let shell_visible = self.shell_ui.is_visible();
+        let shell_visible = self.shell.ui.is_visible();
         let shell_on = self.shell_active();
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_mon = self.shell.monitor.unwrap_or(0);
         let focus_blocked = self.pane_blocked_by_ui(f);
         let (ours, hw_shell_cursor, shell_mon_bounds) = {
             let Some(c) = self.compositor.as_ref() else { return };
@@ -90,7 +90,7 @@ impl SessionHost {
             (ours, hw_shell_cursor, shell_mon_bounds)
         };
         input::set_hardware_cursor(hw_shell_cursor, shell_mon_bounds);
-        let shell_ptr_visible = self.shell_ui.pointer_visible();
+        let shell_ptr_visible = self.shell.ui.pointer_visible();
         let studio_on = self.layout_studio.active;
         let overlay_owns_mask = self.overlay_owns_mask(ours, hw_shell_cursor);
         let Some(c) = self.compositor.as_mut() else { return };
@@ -117,12 +117,12 @@ impl SessionHost {
         };
         // Never confine the OS pointer to a game pane on another monitor while ShellUi
         // or Layout Studio is open, so the cursor remains free to reach the overlay.
-        let lock = active && !shell_on && !studio_on && !self.kbm_off && !multi_mouse && (clipped || recentering);
-        let shape = if active && !self.kbm_off && !multi_mouse { shape } else { None };
-        let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
-        let idle_hide = active && (self.kbm_off || focused_has_pad);
+        let lock = active && !shell_on && !studio_on && !self.routing.kbm_off && !multi_mouse && (clipped || recentering);
+        let shape = if active && !self.routing.kbm_off && !multi_mouse { shape } else { None };
+        let game_hide = active && (multi_mouse || (!self.routing.kbm_off && (hidden_show || hidden_shape || recentering)));
+        let idle_hide = active && (self.routing.kbm_off || focused_has_pad);
         let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns_mask, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
-        c.set_shell_cursor_on(shell_mon, (hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
+        c.set_shell_cursor_on(shell_mon, (hw_shell_cursor && shell_ptr_visible).then(|| self.shell.ui.cursor_icon()));
         if pointer_changed {
             let text = if lock {
                 if game_hide {
@@ -137,7 +137,7 @@ impl SessionHost {
         }
         if let Some((hidden, still)) = c.take_pointer_change() {
             let text = if hidden {
-                format!("session: the pointer hides: the mouse sat still while {} ({still} mouse moves that didn't move it left out)", if self.kbm_off { "keyboard and mouse are off" } else { "controllers play" })
+                format!("session: the pointer hides: the mouse sat still while {} ({still} mouse moves that didn't move it left out)", if self.routing.kbm_off { "keyboard and mouse are off" } else { "controllers play" })
             } else {
                 format!("session: the pointer shows: the mouse moved ({still} mouse moves that didn't move it left out)")
             };
@@ -148,29 +148,29 @@ impl SessionHost {
     /// Starts the session with keyboard and mouse kept from the games (controllers only),
     /// unless a player explicitly chose keyboard and mouse.
     pub(super) fn set_kbm_off(&mut self, off: bool) {
-        let any_explicit_kbm = self.profiles.iter().any(|p| p.is_kbm_only() || p.has_pinned_kbm());
+        let any_explicit_kbm = self.routing.profiles.iter().any(|p| p.is_kbm_only() || p.has_pinned_kbm());
         if off && !any_explicit_kbm {
-            self.kbm_off = true;
+            self.routing.kbm_off = true;
             self.cur().send(&HostMsg::Note { text: "input: keyboard and mouse to games are off (controllers only; overlay and Ctrl+Alt+1-4 still work)".into() });
         }
     }
 
-    /// Rebuilds `self.profiles` and `self.seat_map` from `self.inputs` and pushes
+    /// Rebuilds `self.routing.profiles` and `self.routing.seat_map` from `self.routing.inputs` and pushes
     /// flattened per-port pins and explicit flags to `Pads`.
     /// When every instance has <= 1 pad port, flat seat index equals instance index
     /// (100% compatible with classic 1-pad seating and tests). When any instance has >1
     /// pad ports, ports are flattened sequentially across instances.
     pub(super) fn rebuild_seat_map(&mut self) {
-        let total = self.total_count.max(self.instances.len()).max(self.inputs.len());
-        self.inputs.resize(total, SlotInput::Auto);
-        let prev_seat_map = self.seat_map.clone();
-        self.profiles = self.inputs.iter().map(SlotInput::to_profile).collect();
-        let any_multi = self.profiles.iter().any(|p| p.pads.len() > 1);
+        let total = self.stagger.total_count.max(self.instances.len()).max(self.routing.inputs.len());
+        self.routing.inputs.resize(total, SlotInput::Auto);
+        let prev_seat_map = self.routing.seat_map.clone();
+        self.routing.profiles = self.routing.inputs.iter().map(SlotInput::to_profile).collect();
+        let any_multi = self.routing.profiles.iter().any(|p| p.pads.len() > 1);
         let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(total);
         let mut pins: Vec<Option<pad::DevicePin>> = Vec::new();
         let mut explicit: Vec<bool> = Vec::new();
         if !any_multi {
-            for prof in &self.profiles {
+            for prof in &self.routing.profiles {
                 let idx = pins.len();
                 match prof.pads.first().copied() {
                     Some(PadPortBinding::Auto) => {
@@ -196,7 +196,7 @@ impl SessionHost {
                 }
             }
         } else {
-            for prof in &self.profiles {
+            for prof in &self.routing.profiles {
                 let mut ports = Vec::with_capacity(prof.pads.len());
                 for binding in prof.pads.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE) {
                     let flat = pins.len();
@@ -241,11 +241,11 @@ impl SessionHost {
             self.input.remap_last_pads(new_len, &old_to_new);
             self.input.pads().remap_seats(new_len, &old_to_new);
         }
-        self.seat_map = seat_map;
+        self.routing.seat_map = seat_map;
         let pads = self.input.pads();
         pads.set_pins(pins);
         pads.set_explicit_pads(explicit);
-        self.direct_routing_sig = 0; // force direct routing refresh
+        self.routing.direct_sig = 0; // force direct routing refresh
     }
 
     /// True when >= 2 distinct physical mice are simultaneously routed to different
@@ -255,7 +255,7 @@ impl SessionHost {
     pub(super) fn multi_mouse_active(&self) -> bool {
         let mut first_pinned: u64 = 0;
         let mut has_other_shared_mouse = false;
-        for (i, prof) in self.profiles.iter().enumerate() {
+        for (i, prof) in self.routing.profiles.iter().enumerate() {
             if self.instances.get(i).is_some_and(|inst| inst.gone) || prof.mode == InstanceInputMode::WatchOnly {
                 continue;
             }
@@ -268,7 +268,7 @@ impl SessionHost {
                     }
                 }
                 KbmDeviceBinding::Shared => {
-                    if !self.kbm_off && self.focus == i {
+                    if !self.routing.kbm_off && self.focus == i {
                         has_other_shared_mouse = true;
                     }
                 }
@@ -285,15 +285,15 @@ impl SessionHost {
         // Per-instance `active` already blocks only instances blocked by an open UI layer
         // (`pane_blocked_by_ui`) or WatchOnly; global `paused` applies only when the session
         // leaves foreground or KB/M is off so unblocked monitors stay live while `ShellUi` is open.
-        let paused = !front || self.kbm_off;
+        let paused = !front || self.routing.kbm_off;
         let shell_on = self.shell_active();
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_mon = self.shell.monitor.unwrap_or(0);
         let multi_mouse = self.multi_mouse_active();
         let has_session = self.compositor.is_some();
         let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1);
         let mut any_routing = false;
         let mut shared_mouse_idx: Option<usize> = None;
-        for (i, prof) in self.profiles.iter().enumerate() {
+        for (i, prof) in self.routing.profiles.iter().enumerate() {
             let has_block = self.instances.get(i).is_some_and(|inst| inst.input.is_some());
             if !has_block {
                 continue;
@@ -325,16 +325,16 @@ impl SessionHost {
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 3);
             }
         }
-        if !any_routing && !self.direct_routing_active {
+        if !any_routing && !self.routing.direct_active {
             return;
         }
-        if any_routing && self.direct_routing_active && sig == self.direct_routing_sig {
+        if any_routing && self.routing.direct_active && sig == self.routing.direct_sig {
             return;
         }
-        self.direct_routing_sig = if any_routing { sig } else { 0 };
-        self.direct_routing_active = any_routing;
+        self.routing.direct_sig = if any_routing { sig } else { 0 };
+        self.routing.direct_active = any_routing;
         let mut routing = input_hub::DirectRouting { paused, ..Default::default() };
-        for i in 0..self.profiles.len() {
+        for i in 0..self.routing.profiles.len() {
             let blocked = self.pane_blocked_by_ui(i);
             let other_mon = self.compositor.as_ref().is_some_and(|c| c.pane_monitor(i) != shell_mon);
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
@@ -344,7 +344,7 @@ impl SessionHost {
             let (cw, ch) = inst.screen_size().unwrap_or((1280, 720));
             let gone = inst.gone;
             let Some(block) = inst.input.as_mut() else { continue };
-            let prof = &self.profiles[i];
+            let prof = &self.routing.profiles[i];
             let active = prof.mode != InstanceInputMode::WatchOnly && !gone && !blocked;
             if let KbmDeviceBinding::Pinned(kb_key) = prof.keyboard {
                 routing.keyboards.insert(kb_key, input_hub::DirectKbTarget {
@@ -392,13 +392,13 @@ impl SessionHost {
     /// What each player plays with, for a session just started: each one's said in
     /// their game's log, and the session starts with the keyboard player's pane focused.
     pub(super) fn set_inputs(&mut self, inputs: Vec<SlotInput>) {
-        let total = self.total_count.max(self.instances.len());
-        self.inputs = inputs;
-        self.inputs.resize(total, SlotInput::Auto);
+        let total = self.stagger.total_count.max(self.instances.len());
+        self.routing.inputs = inputs;
+        self.routing.inputs.resize(total, SlotInput::Auto);
         self.rebuild_seat_map();
-        let has_kbm = self.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
+        let has_kbm = self.routing.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
         for k in 0..self.instances.len() {
-            let what = match &self.inputs[k] {
+            let what = match &self.routing.inputs[k] {
                 SlotInput::Auto => "a controller (the first one used that no other player has), and the keyboard and mouse while their pane has the focus".to_string(),
                 SlotInput::KeyboardMouse => "the keyboard and mouse, never a controller".to_string(),
                 SlotInput::Controller if has_kbm => "a controller (clicking their pane won't pull the keyboard and mouse onto it; Ctrl+Alt+1-9 still can)".to_string(),
@@ -409,7 +409,7 @@ impl SessionHost {
             };
             self.instances[k].send(&HostMsg::Note { text: format!("input: player {} plays with {what}", k + 1) });
         }
-        if let Some(k) = self.profiles.iter().position(InstanceInputs::wants_shared_kbm_focus)
+        if let Some(k) = self.routing.profiles.iter().position(InstanceInputs::wants_shared_kbm_focus)
             && k < self.instances.len()
         {
             self.instances[k].send(&HostMsg::Note { text: format!("input: the session starts with player {}'s pane focused: theirs are the keyboard and mouse", k + 1) });
@@ -420,18 +420,18 @@ impl SessionHost {
     /// Live mid-session update of instance `k`'s composable `InstanceInputs` profile
     /// (called from the live Input Stage / Overlay without restarting any game copy).
     pub fn apply_live_profile(&mut self, k: usize, profile: InstanceInputs) {
-        if k >= self.total_count.max(self.instances.len()) {
+        if k >= self.stagger.total_count.max(self.instances.len()) {
             return;
         }
         // Deduplicate pinned keyboard, mouse, or controller from other instances.
         let pinned_kb = match profile.keyboard { KbmDeviceBinding::Pinned(id) => Some(id), _ => None };
         let pinned_ms = match profile.mouse { KbmDeviceBinding::Pinned(id) => Some(id), _ => None };
         let pinned_pads: Vec<pad::DevicePin> = profile.pads.iter().filter_map(|p| match *p { PadPortBinding::Pinned(pin) => Some(pin), _ => None }).collect();
-        for j in 0..self.inputs.len() {
+        for j in 0..self.routing.inputs.len() {
             if j == k {
                 continue;
             }
-            let mut other = self.inputs[j].to_profile();
+            let mut other = self.routing.inputs[j].to_profile();
             let mut changed = false;
             if let Some(id) = pinned_kb && other.keyboard == KbmDeviceBinding::Pinned(id) {
                 other.keyboard = KbmDeviceBinding::None;
@@ -449,11 +449,11 @@ impl SessionHost {
                 }
             }
             if changed {
-                self.inputs[j] = other.into_slot_input();
+                self.routing.inputs[j] = other.into_slot_input();
             }
         }
         let token = profile.to_token();
-        self.inputs[k] = profile.into_slot_input();
+        self.routing.inputs[k] = profile.into_slot_input();
         self.rebuild_seat_map();
         if let Some(inst) = self.instances.get(k) {
             inst.send(&HostMsg::Note { text: format!("input: live profile updated for player {} -> {token}", k + 1) });
@@ -464,31 +464,31 @@ impl SessionHost {
     /// When a player explicitly chose keyboard and mouse, clicking an explicit
     /// controller player's pane won't steal focus onto it (Ctrl+Alt+1-9 still can).
     pub(super) fn click_can_focus(&self, i: usize) -> bool {
-        let has_kbm = self.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
-        !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller))
+        let has_kbm = self.routing.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
+        !(has_kbm && self.routing.inputs.get(i).is_some_and(SlotInput::is_controller))
     }
 
     /// Whether each flattened controller seat may take a controller now (`Pads::set_open`);
     /// None for a copy alone. Includes planned seats waiting on staggered launch so boot
     /// pre-seating works while copy 0 is starting up.
     pub(super) fn seat_open(&self) -> Option<Vec<pad::Open>> {
-        let total = self.total_count.max(self.instances.len());
+        let total = self.stagger.total_count.max(self.instances.len());
         if self.compositor.is_none() || total <= 1 {
             return None;
         }
-        let flat_count = self.seat_map.iter().flat_map(|v| v.iter().copied()).max().map_or(0, |m| m + 1).max(total);
+        let flat_count = self.routing.seat_map.iter().flat_map(|v| v.iter().copied()).max().map_or(0, |m| m + 1).max(total);
         let mut open = vec![pad::Open::No; flat_count];
-        for (k, ports) in self.seat_map.iter().enumerate() {
+        for (k, ports) in self.routing.seat_map.iter().enumerate() {
             if self.instances.get(k).is_some_and(|i| i.gone) {
                 continue;
             }
-            let Some(prof) = self.profiles.get(k) else { continue };
+            let Some(prof) = self.routing.profiles.get(k) else { continue };
             if prof.mode == InstanceInputMode::WatchOnly {
                 continue;
             }
             for (port_idx, &flat) in ports.iter().enumerate() {
                 let state = match prof.pads.get(port_idx).copied() {
-                    Some(PadPortBinding::Auto) if self.kbm_player.get(k) == Some(&true) => pad::Open::Later,
+                    Some(PadPortBinding::Auto) if self.routing.kbm_player.get(k) == Some(&true) => pad::Open::Later,
                     Some(PadPortBinding::Auto | PadPortBinding::AnyPad | PadPortBinding::Pinned(_)) => pad::Open::Yes,
                     None => pad::Open::No,
                 };
@@ -502,7 +502,7 @@ impl SessionHost {
 
     /// Maps a flattened `Pads` seat index back to `(instance_idx, pad_port_idx)`.
     pub(super) fn instance_for_flat_seat(&self, flat: usize) -> Option<(usize, usize)> {
-        for (inst, ports) in self.seat_map.iter().enumerate() {
+        for (inst, ports) in self.routing.seat_map.iter().enumerate() {
             if let Some(port) = ports.iter().position(|&s| s == flat) {
                 return Some((inst, port));
             }
@@ -526,7 +526,7 @@ impl SessionHost {
         let confirmed = std::mem::take(&mut pads.newly_confirmed);
         let notes = std::mem::take(&mut pads.notes);
         self.pads = PadFrame { all, per: pads.per.clone(), spare: pads.spare, homes: std::mem::take(&mut pads.homes) };
-        let session = self.compositor.is_some() && self.total_count.max(self.instances.len()) > 1;
+        let session = self.compositor.is_some() && self.stagger.total_count.max(self.instances.len()) > 1;
         for (seat, name) in seated.into_iter().chain(confirmed) {
             let (inst_idx, port_idx) = self.instance_for_flat_seat(seat).unwrap_or((seat, 0));
             let to = if inst_idx < self.instances.len() { inst_idx } else { self.focus };
@@ -534,7 +534,7 @@ impl SessionHost {
             // player (one playing alone needn't be).
             let product = session.then(|| self.input.pads().product_name(seat)).flatten();
             let named = product.as_ref().map(|p| format!(", {p:?}")).unwrap_or_default();
-            let port_suffix = if self.seat_map.get(inst_idx).is_some_and(|p| p.len() > 1) {
+            let port_suffix = if self.routing.seat_map.get(inst_idx).is_some_and(|p| p.len() > 1) {
                 format!(" port {}", port_idx + 1)
             } else {
                 String::new()
@@ -546,8 +546,8 @@ impl SessionHost {
                 self.instances[to].send(&HostMsg::Note { text });
             }
             // Why a player who'd used the keyboard got a controller anyway.
-            if session && port_idx == 0 && self.kbm_player.get(inst_idx) == Some(&false) {
-                let (keys, all) = if self.kbm_seen.pane == inst_idx { (self.kbm_seen.key_count, self.kbm_seen.count) } else { (0, 0) };
+            if session && port_idx == 0 && self.routing.kbm_player.get(inst_idx) == Some(&false) {
+                let (keys, all) = if self.routing.kbm_seen.pane == inst_idx { (self.routing.kbm_seen.key_count, self.routing.kbm_seen.count) } else { (0, 0) };
                 let text = format!(
                     "input: player {} wasn't the keyboard player yet ({keys} keys, {all} presses counted in their pane; {KBM_PLAYER_KEY_PRESSES} key or {KBM_PLAYER_PRESSES} presses make one, and presses into a startup dialog, the overlay or another window don't count)",
                     inst_idx + 1
@@ -564,8 +564,8 @@ impl SessionHost {
                 if inst_idx < self.panes.len() {
                     self.panes[inst_idx].overlay.toast(crate::t!("toast.pad_connected", name = p), crate::t!("toast.pad_connected_detail", n = inst_idx + 1));
                 } else {
-                    self.pending_seat_toasts.retain(|(s, _)| *s != inst_idx);
-                    self.pending_seat_toasts.push((inst_idx, p));
+                    self.stagger.pending_seat_toasts.retain(|(s, _)| *s != inst_idx);
+                    self.stagger.pending_seat_toasts.push((inst_idx, p));
                 }
             }
         }
@@ -588,19 +588,19 @@ impl SessionHost {
             return;
         }
         let presses = self.input.kbm_presses();
-        let new = presses.saturating_sub(self.kbm_seen.last);
-        self.kbm_seen.last = presses;
+        let new = presses.saturating_sub(self.routing.kbm_seen.last);
+        self.routing.kbm_seen.last = presses;
         let key_presses = self.input.kbm_key_presses();
-        let new_keys = key_presses.saturating_sub(self.kbm_seen.last_keys);
-        self.kbm_seen.last_keys = key_presses;
+        let new_keys = key_presses.saturating_sub(self.routing.kbm_seen.last_keys);
+        self.routing.kbm_seen.last_keys = key_presses;
         let f = self.focus;
         // Early-out before Win32 foreground/class queries on quiet 60 Hz ticks.
         if (new == 0 && new_keys == 0)
             || !front
-            || self.kbm_off
+            || self.routing.kbm_off
             || self.pane_blocked_by_ui(f)
-            || self.kbm_player.get(f) != Some(&false)
-            || self.inputs.get(f) != Some(&SlotInput::Auto)
+            || self.routing.kbm_player.get(f) != Some(&false)
+            || self.routing.inputs.get(f) != Some(&SlotInput::Auto)
         {
             return;
         }
@@ -609,30 +609,30 @@ impl SessionHost {
         if fg.dialog || !comp_front {
             return;
         }
-        if self.kbm_seen.pane != f {
-            self.kbm_seen.pane = f;
-            self.kbm_seen.count = 0;
-            self.kbm_seen.key_count = 0;
+        if self.routing.kbm_seen.pane != f {
+            self.routing.kbm_seen.pane = f;
+            self.routing.kbm_seen.count = 0;
+            self.routing.kbm_seen.key_count = 0;
         }
         let info = self.input.pads().seat_info();
-        let has_confirmed_pad = self.seat_map.get(f).is_some_and(|ports| {
+        let has_confirmed_pad = self.routing.seat_map.get(f).is_some_and(|ports| {
             ports.iter().any(|&s| info.get(s).is_some_and(Option::is_some) && !self.input.pads().is_tentative(s))
         });
         if has_confirmed_pad {
             return;
         }
-        self.kbm_seen.count += new;
-        self.kbm_seen.key_count += new_keys;
-        if self.kbm_seen.key_count >= KBM_PLAYER_KEY_PRESSES || self.kbm_seen.count >= KBM_PLAYER_PRESSES {
-            self.kbm_player[f] = true;
+        self.routing.kbm_seen.count += new;
+        self.routing.kbm_seen.key_count += new_keys;
+        if self.routing.kbm_seen.key_count >= KBM_PLAYER_KEY_PRESSES || self.routing.kbm_seen.count >= KBM_PLAYER_PRESSES {
+            self.routing.kbm_player[f] = true;
             let text = format!(
                 "input: player {} plays with the keyboard and mouse ({} keys, {} total presses in their pane, no controller of theirs used yet): a controller used next goes to another player first",
                 f + 1,
-                self.kbm_seen.key_count,
-                self.kbm_seen.count
+                self.routing.kbm_seen.key_count,
+                self.routing.kbm_seen.count
             );
             self.instances[f].send(&HostMsg::Note { text });
-            let flats: Vec<usize> = self.seat_map.get(f).cloned().unwrap_or_default();
+            let flats: Vec<usize> = self.routing.seat_map.get(f).cloned().unwrap_or_default();
             for flat in flats {
                 if let Some((to_flat, pad_name)) = self.input.pads().migrate_tentative(flat) {
                     let (to_inst, _) = self.instance_for_flat_seat(to_flat).unwrap_or((to_flat, 0));
@@ -657,13 +657,13 @@ impl SessionHost {
         }
         let info = self.input.pads().seat_info();
         let n = self.instances.len();
-        let takes_pad = |k: usize, s: &SessionHost| !s.instances[k].gone && s.seat_map.get(k).is_some_and(|p| !p.is_empty());
+        let takes_pad = |k: usize, s: &SessionHost| !s.instances[k].gone && s.routing.seat_map.get(k).is_some_and(|p| !p.is_empty());
         let pad_players = (0..n).filter(|&k| takes_pad(k, self)).count();
         let players = (0..n)
             .map(|k| {
-                let ports = self.seat_map.get(k).map(Vec::as_slice).unwrap_or(&[]);
+                let ports = self.routing.seat_map.get(k).map(Vec::as_slice).unwrap_or(&[]);
                 let seated_ports: Vec<_> = ports.iter().filter_map(|&flat| info.get(flat).cloned().flatten()).collect();
-                let prof = self.profiles.get(k);
+                let prof = self.routing.profiles.get(k);
                 let detail = if self.instances[k].gone {
                     crate::t!("overlay.seat_gone").to_string()
                 } else if prof.is_some_and(InstanceInputs::has_pinned_kbm) {
@@ -697,7 +697,7 @@ impl SessionHost {
                     match seated_ports.first() {
                         Some(s) if s.here => crate::t!("overlay.seat_pad", kind = style_word(s.style)),
                         Some(s) => crate::t!("overlay.seat_away", kind = style_word(s.style)),
-                        None if self.kbm_player.get(k) == Some(&true) => crate::t!("overlay.seat_later").to_string(),
+                        None if self.routing.kbm_player.get(k) == Some(&true) => crate::t!("overlay.seat_later").to_string(),
                         None => crate::t!("overlay.seat_none").to_string(),
                     }
                 };
@@ -705,16 +705,16 @@ impl SessionHost {
                 ui::PlayerSeat { detail, can_swap: takes_pad(k, self) && pad_players > 1, can_free: takes_pad(k, self) && !seated_ports.is_empty(), can_add_pad }
             })
             .collect();
-        Some(ui::Seats { players, me, keyboard: (!self.kbm_off).then_some(self.focus) })
+        Some(ui::Seats { players, me, keyboard: (!self.routing.kbm_off).then_some(self.focus) })
     }
 
     /// Player `k`'s primary controller trades places with the next player's who plays with one.
     pub(super) fn swap_seat(&mut self, k: usize, asked_by: usize) {
         let n = self.instances.len();
-        let takes_pad = |j: usize| !self.instances[j].gone && self.seat_map.get(j).is_some_and(|p| !p.is_empty());
+        let takes_pad = |j: usize| !self.instances[j].gone && self.routing.seat_map.get(j).is_some_and(|p| !p.is_empty());
         let Some(other) = (1..n).map(|d| (k + d) % n).find(|&j| takes_pad(j)) else { return };
-        let Some(&flat_a) = self.seat_map.get(k).and_then(|p| p.first()) else { return };
-        let Some(&flat_b) = self.seat_map.get(other).and_then(|p| p.first()) else { return };
+        let Some(&flat_a) = self.routing.seat_map.get(k).and_then(|p| p.first()) else { return };
+        let Some(&flat_b) = self.routing.seat_map.get(other).and_then(|p| p.first()) else { return };
         self.input.pads().swap(flat_a, flat_b);
         let need = flat_a.max(flat_b) + 1;
         if self.pads.per.len() < need {
@@ -740,7 +740,7 @@ impl SessionHost {
 
     /// Player `k`'s controller(s) are let go: the next controller used takes their seat.
     pub(super) fn free_seat(&mut self, k: usize, asked_by: usize) {
-        let flats: Vec<usize> = self.seat_map.get(k).cloned().unwrap_or_default();
+        let flats: Vec<usize> = self.routing.seat_map.get(k).cloned().unwrap_or_default();
         for flat in flats {
             self.input.pads().free(flat);
         }
@@ -752,17 +752,17 @@ impl SessionHost {
     pub(super) fn keyboard_step(&mut self, d: i32) {
         let mut opts: Vec<Option<usize>> = (0..self.instances.len()).filter(|&j| !self.instances[j].gone).map(Some).collect();
         opts.push(None);
-        let cur = if self.kbm_off { None } else { Some(self.focus) };
+        let cur = if self.routing.kbm_off { None } else { Some(self.focus) };
         let at = opts.iter().position(|&o| o == cur).unwrap_or(0) as i32;
         match opts[(at + d).rem_euclid(opts.len() as i32) as usize] {
             Some(j) => {
-                self.kbm_off = false;
+                self.routing.kbm_off = false;
                 let text = format!("input: the keyboard and mouse go to player {} (from the overlay)", j + 1);
                 self.instances[j].send(&HostMsg::Note { text });
                 self.set_focus(j);
             }
             None => {
-                self.kbm_off = true;
+                self.routing.kbm_off = true;
                 self.cur().send(&HostMsg::Note { text: "input: keyboard and mouse to games turned off (controllers only, from the overlay)".into() });
             }
         }
@@ -775,7 +775,7 @@ impl SessionHost {
         if self.compositor.is_none() || self.instances.len() <= 1 {
             return self.pads.all;
         }
-        let own = if let Some(ports) = self.seat_map.get(i) {
+        let own = if let Some(ports) = self.routing.seat_map.get(i) {
             ports.iter().fold(0u32, |acc, &flat| acc | self.pads.per.get(flat).copied().unwrap_or(0))
         } else {
             match self.instances.get(i).map(|c| &c.spec.input_assignment) {

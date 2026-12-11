@@ -15,7 +15,7 @@ impl SessionHost {
         if c.monitors().len() <= 1 {
             return;
         }
-        let host_mon = self.shell_monitor.unwrap_or(0);
+        let host_mon = self.shell.monitor.unwrap_or(0);
         let (title, detail) = (title.into(), detail.into());
         for i in 0..self.panes.len() {
             if !self.instances[i].gone && c.pane_monitor(i) != host_mon {
@@ -34,23 +34,23 @@ impl SessionHost {
                 }
                 ShellAction::CloseSession => {
                     self.input.stop_rumble();
-                    self.shell_ui.cancel_auto_zoom();
+                    self.shell.ui.cancel_auto_zoom();
                     if let Some(c) = self.compositor.as_ref() {
-                        if self.closing_since.is_none() {
+                        if self.close.since.is_none() {
                             c.close_instances(&self.instances, "Close Session in Unified Shell");
-                            self.closing_since = Some(Instant::now());
-                        } else if !self.ended_all {
-                            self.ended_all = true;
-                            self.ended_all_at = Some(Instant::now());
+                            self.close.since = Some(Instant::now());
+                        } else if !self.close.ended_all {
+                            self.close.ended_all = true;
+                            self.close.ended_all_at = Some(Instant::now());
                             c.terminate_instances(&self.instances, "Force Close in Unified Shell");
                         }
-                    } else if self.closing_since.is_none() {
-                        self.closing_since = Some(Instant::now());
+                    } else if self.close.since.is_none() {
+                        self.close.since = Some(Instant::now());
                     }
                 }
                 ShellAction::SwitchGame(req) => {
                     self.input.stop_rumble();
-                    self.shell_ui.cancel_auto_zoom();
+                    self.shell.ui.cancel_auto_zoom();
                     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
                         *PENDING_SWITCH_GAME.lock() = Some(req);
                     } else if let Ok(exe) = std::env::current_exe() {
@@ -59,89 +59,11 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_ref() {
                         c.close_instances(&self.instances, "Switch Game from Unified Shell Library");
                     }
-                    if self.closing_since.is_none() {
-                        self.closing_since = Some(Instant::now());
+                    if self.close.since.is_none() {
+                        self.close.since = Some(Instant::now());
                     }
                 }
-                ShellAction::SyncPrefs(before, after) => {
-                    // Diff only the fields edited in the embedded UI so per-game or CLI `--set`
-                    // overrides active for this session are never clobbered.
-                    macro_rules! sync_field {
-                        ($f:ident) => {
-                            if after.$f != before.$f {
-                                self.prefs.$f = after.$f.clone();
-                            }
-                        };
-                    }
-                    sync_field!(name);
-                    sync_field!(other_name);
-                    sync_field!(third_name);
-                    sync_field!(fourth_name);
-                    sync_field!(extra_names);
-                    sync_field!(room);
-                    sync_field!(public);
-                    sync_field!(public_name);
-                    sync_field!(public_voice);
-                    sync_field!(internet);
-                    sync_field!(auto_accept);
-                    sync_field!(voice);
-                    sync_field!(effects);
-                    sync_field!(language);
-                    sync_field!(overlay);
-                    sync_field!(overlay_scale);
-                    sync_field!(glyphs);
-                    sync_field!(hotkeys);
-                    sync_field!(toasts);
-                    sync_field!(perf_hud);
-                    sync_field!(perf_hud_graph);
-
-                    self.file_seen = crate::ui::store::Settings::modified();
-                    self.file_prefs = after.clone();
-
-                    if after.effects != before.effects {
-                        crate::ui::theme::set_effects(self.prefs.effects);
-                    }
-                    if after.language != before.language {
-                        crate::i18n::set(&self.prefs.language);
-                    }
-                    if after.room != before.room {
-                        let val = self.prefs.room.clone();
-                        for inst in self.instances.iter().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "room".into(), value: val.clone() });
-                        }
-                    }
-                    if after.public != before.public {
-                        let val = if self.prefs.public { "1" } else { "0" };
-                        for inst in self.instances.iter().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "public".into(), value: val.into() });
-                        }
-                    }
-                    if after.internet != before.internet {
-                        let val = if self.prefs.internet { "1" } else { "0" };
-                        for inst in self.instances.iter().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "internet".into(), value: val.into() });
-                        }
-                    }
-                    if after.auto_accept != before.auto_accept {
-                        let val = if self.prefs.auto_accept { "auto" } else { "ask" };
-                        for inst in self.instances.iter().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "auto_accept".into(), value: val.into() });
-                        }
-                    }
-                    if after.name != before.name && !self.prefs.name.trim().is_empty() {
-                        let val = self.prefs.name.clone();
-                        if let Some(inst) = self.instances.first().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "name".into(), value: val });
-                        }
-                    }
-                    if after.voice != before.voice {
-                        let val = if self.prefs.voice { "on" } else { "off" };
-                        for inst in self.instances.iter().filter(|c| !c.gone) {
-                            inst.send(&HostMsg::Set { key: "voice".into(), value: val.into() });
-                        }
-                    }
-                    self.refresh_hints();
-                }
+                ShellAction::SyncPrefs(before, after) => self.apply_sync_prefs(before, after),
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 #[cfg(unix)]
                 ShellAction::SetAudioPerDisplay(on) => {
@@ -165,8 +87,8 @@ impl SessionHost {
                         .get(ci)
                         .and_then(|inst| inst.state.pending.iter().find(|p| p.id == id))
                         .is_some_and(|p| !p.code.is_empty());
-                    if is_code && self.shell_ui.is_visible() {
-                        self.pending_after_shell_close.push((ci, HostMsg::Accept { id }));
+                    if is_code && self.shell.ui.is_visible() {
+                        self.shell.pending_after_close.push((ci, HostMsg::Accept { id }));
                     } else if let Some(inst) = self.instances.get(ci) {
                         inst.send(&HostMsg::Accept { id });
                     }
@@ -192,8 +114,8 @@ impl SessionHost {
                     }
                 }
                 ShellAction::PasteCode(ci) => {
-                    if self.shell_ui.is_visible() {
-                        self.pending_after_shell_close.push((ci, HostMsg::Paste));
+                    if self.shell.ui.is_visible() {
+                        self.shell.pending_after_close.push((ci, HostMsg::Paste));
                     } else if let Some(inst) = self.instances.get(ci) {
                         inst.send(&HostMsg::Paste);
                     }
@@ -219,330 +141,40 @@ impl SessionHost {
                 ShellAction::FixFirewall(public) => {
                     if !self.firewall.fixing() {
                         if desktop::exclusive_fullscreen() {
-                            self.shell_ui.show_toast(crate::t!("toast.fullscreen_fix"), crate::ui::theme::WARN);
+                            self.shell.ui.show_toast(crate::t!("toast.fullscreen_fix"), crate::ui::theme::WARN);
                         } else {
                             self.finish_shell_close("Fix Firewall");
                             self.firewall.fix(public);
                         }
                     }
                 }
-                ShellAction::SwapSeats(a, b) => {
-                    self.swap_seat(b, a);
-                }
-                ShellAction::FreeSeat(k) => {
-                    self.free_seat(k, self.focus);
-                }
-                ShellAction::HandKbm(target) => {
-                    if let Some(t) = target
-                        && t < self.instances.len()
-                    {
-                        self.kbm_off = false;
-                        self.set_focus(t);
-                    }
-                }
-                ShellAction::ToggleKbmOff => {
-                    self.kbm_off = !self.kbm_off;
-                    self.direct_routing_sig = 0;
-                    self.sync_direct_routing(true);
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("input: keyboard and mouse in games turned {}", if self.kbm_off { "off" } else { "on" }),
-                    });
-                    self.toast_other_monitors(
-                        if self.kbm_off { "Keyboard & mouse off" } else { "Keyboard & mouse on" },
-                        "Updated from Full Menu",
-                    );
-                }
-                ShellAction::AssignInputDevice { target, device } => {
-                    let total = self.total_count.max(self.instances.len()).max(target + 1);
-                    let mut profiles: Vec<InstanceInputs> = self.inputs.iter().map(SlotInput::to_profile).collect();
-                    profiles.resize_with(total, InstanceInputs::auto);
-                    crate::ui::input_stage::assign_device_to_instance(&mut profiles, target, &device);
-                    self.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
-                    if matches!(
-                        device,
-                        crate::ui::input_stage::StageDevice::Keyboard { .. } | crate::ui::input_stage::StageDevice::Mouse { .. }
-                    ) {
-                        self.kbm_off = false;
-                    }
-                    self.rebuild_seat_map();
-                    self.sync_direct_routing(true);
-                    self.update_capture();
-                    let (_, label) = device.name_entry();
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("input: assigned {label} to player {}", target + 1),
-                    });
-                }
-                ShellAction::UnassignInputDevice { target, device } => {
-                    let total = self.total_count.max(self.instances.len());
-                    let mut profiles: Vec<InstanceInputs> = self.inputs.iter().map(SlotInput::to_profile).collect();
-                    profiles.resize_with(total, InstanceInputs::auto);
-                    crate::ui::input_stage::unassign_device_from_instance(&mut profiles, target, &device);
-                    self.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
-                    self.rebuild_seat_map();
-                    self.sync_direct_routing(true);
-                    self.update_capture();
-                    let (_, label) = device.name_entry();
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("input: unassigned {label} from player {}", target + 1),
-                    });
-                }
-                ShellAction::SetLiveProfile { target, profile } => {
-                    if matches!(profile.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(profile.mouse, KbmDeviceBinding::Pinned(_)) {
-                        self.kbm_off = false;
-                    }
-                    self.apply_live_profile(target, profile);
-                    self.sync_direct_routing(true);
-                    self.update_capture();
-                }
-                ShellAction::ApplyLivePreset(preset) => {
-                    let total = self.total_count.max(self.instances.len());
-                    let mut next = preset;
-                    next.resize_with(total, InstanceInputs::auto);
-                    if next.iter().any(|p| matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(p.mouse, KbmDeviceBinding::Pinned(_))) {
-                        self.kbm_off = false;
-                    }
-                    self.inputs = next.into_iter().map(InstanceInputs::into_slot_input).collect();
-                    self.rebuild_seat_map();
-                    self.sync_direct_routing(true);
-                    self.update_capture();
-                    self.cur().send(&HostMsg::Note {
-                        text: "input: applied live input preset".into(),
-                    });
-                    self.toast_other_monitors("Input preset applied", "Controller and keyboard assignments updated");
-                }
-                ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
-                ShellAction::SetFpsCap(cap) => {
-                    self.clear_auto_fps_cap("manual FPS cap");
-                    self.pane_fps_caps.clear();
-                    self.fps_cap = if cap == 0 {
-                        crate::launch::FpsCap::Display
-                    } else {
-                        crate::launch::FpsCap::Fixed(cap.clamp(15, 240))
-                    };
-                    let interval = if self.sync_frames { self.fps_cap.sync_divisor() } else { 0 };
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_sync_interval(interval);
-                    }
-                    self.sync_all_fps_caps();
-                    let label = if cap == 0 { "Auto".to_string() } else { format!("{cap} FPS") };
-                    self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {label}") });
-                    self.toast_other_monitors("FPS cap updated", label);
-                }
-                ShellAction::SetUpscale(on) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        let rs = c.render_scale();
-                        c.set_quality(rs, on);
-                    }
-                }
-                ShellAction::SetRenderScale(pct) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        let up = c.upscale();
-                        c.clear_pane_render_scales();
-                        c.set_quality(pct, up);
-                    }
-                    self.panes_stale = true;
-                    let lbl = if pct == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                        "Auto".to_string()
-                    } else {
-                        format!("{pct}%")
-                    };
-                    self.cur().send(&HostMsg::Note { text: format!("session: resolution scale set to {lbl} for all players") });
-                    self.toast_other_monitors("Resolution scale updated", lbl);
-                }
-                ShellAction::SetPaneRenderScale { index, scale } => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_pane_render_scale(index, scale);
-                    }
-                    self.panes_stale = true;
-                    let lbl = match scale {
-                        Some(p) => format!("{p}%"),
-                        None => format!("Auto ({}%)", self.compositor.as_ref().map_or(100, |c| c.pane_render_scale(index))),
-                    };
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("session: P{} resolution scale set to {lbl}", index + 1),
-                    });
-                    self.shell_ui.show_toast(
-                        crate::t!("perf.toast_pane_scale", n = index + 1, scale = lbl),
-                        crate::ui::theme::ACCENT_HI,
-                    );
-                }
-                ShellAction::SetPaneFpsCap { index, cap } => {
-                    self.clear_auto_fps_cap("per-player FPS cap");
-                    if self.pane_fps_caps.len() <= index {
-                        self.pane_fps_caps.resize(index + 1, None);
-                    }
-                    self.pane_fps_caps[index] = cap.filter(|&c| c > 0).map(|c| c.clamp(15, 240));
-                    self.sync_all_fps_caps();
-                    let lbl = match self.pane_fps_caps[index] {
-                        Some(fps) => format!("{fps} FPS"),
-                        None => "Auto".to_string(),
-                    };
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("session: P{} FPS cap set to {lbl}", index + 1),
-                    });
-                    self.shell_ui.show_toast(
-                        crate::t!("perf.toast_pane_fps", n = index + 1, cap = lbl),
-                        crate::ui::theme::ACCENT_HI,
-                    );
-                }
-                ShellAction::SetVramBudget(on) => {
-                    self.vram_budget_saved = on;
-                    let key = self.key.clone();
-                    crate::ui::store::Settings::update(|s| {
-                        s.games.entry(key).or_default().split_no_vram_budget = !on;
-                    });
-                    self.cur().send(&HostMsg::Note {
-                        text: format!(
-                            "session: Share GPU memory budget saved as {} (takes effect on next session restart)",
-                            if on { "on" } else { "off" }
-                        ),
-                    });
-                    self.shell_ui.show_toast(
-                        crate::t!("perf.toast_vram_saved"),
-                        crate::ui::theme::WARN,
-                    );
-                }
-                ShellAction::SetCpuBalance(on) => {
-                    self.cpu_balance_live = on;
-                    let key = self.key.clone();
-                    crate::ui::store::Settings::update(|s| {
-                        s.games.entry(key).or_default().split_no_cpu_balance = !on;
-                    });
-                    let count = perf::apply_cpu_balance_live(&self.instances, on);
-                    self.cur().send(&HostMsg::Note {
-                        text: format!(
-                            "session: Balance CPU cores {} (applied core affinity live to {count} copies; worker thread cap applies on restart)",
-                            if on { "enabled" } else { "disabled" }
-                        ),
-                    });
-                    let msg = if on {
-                        crate::t!("perf.toast_cpu_on")
-                    } else {
-                        crate::t!("perf.toast_cpu_off")
-                    };
-                    self.shell_ui.show_toast(msg, crate::ui::theme::GOOD);
-                }
-                ShellAction::SetPriorityBoost(on) => {
-                    self.priority_boost = on;
-                    let count = perf::apply_priority_boost_live(&self.instances, on);
-                    self.cur().send(&HostMsg::Note {
-                        text: format!(
-                            "session: game process priority boost {} ({count} copies updated live)",
-                            if on { "enabled" } else { "restored to normal" }
-                        ),
-                    });
-                    let msg = if on {
-                        crate::t!("perf.toast_priority_on")
-                    } else {
-                        crate::t!("perf.toast_priority_off")
-                    };
-                    self.shell_ui.show_toast(msg, crate::ui::theme::GOOD);
-                }
-                ShellAction::SetPerfHudMode(mode) => {
-                    self.prefs.perf_hud = mode.as_pref().into();
-                    self.save_prefs();
-                    self.perf_hud_at = None;
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("session: in-game performance HUD set to {}", mode.as_pref()),
-                    });
-                    self.shell_ui.show_toast(
-                        crate::t!("perf.toast_hud_mode", mode = mode.label()),
-                        crate::ui::theme::ACCENT_HI,
-                    );
-                }
-                ShellAction::SetPerfHudGraph(on) => {
-                    self.prefs.perf_hud_graph = on;
-                    self.save_prefs();
-                    self.perf_hud_at = None;
-                }
-                ShellAction::ApplyPerfPreset(preset) => {
-                    use perf::PerfPreset;
-                    let mut follow = Vec::new();
-                    match preset {
-                        PerfPreset::Native => {
-                            follow.push(ShellAction::SetSync(StudioSync::Full));
-                            follow.push(ShellAction::SetFpsCap(0));
-                            follow.push(ShellAction::SetRenderScale(100));
-                            follow.push(ShellAction::SetUpscale(true));
-                        }
-                        PerfPreset::Balanced => {
-                            follow.push(ShellAction::SetSync(StudioSync::Full));
-                            follow.push(ShellAction::SetFpsCap(0));
-                            follow.push(ShellAction::SetRenderScale(85));
-                            follow.push(ShellAction::SetUpscale(true));
-                        }
-                        PerfPreset::Performance => {
-                            follow.push(ShellAction::SetSync(StudioSync::Full));
-                            follow.push(ShellAction::SetFpsCap(60));
-                            follow.push(ShellAction::SetRenderScale(75));
-                            follow.push(ShellAction::SetUpscale(true));
-                            if !self.priority_boost {
-                                follow.push(ShellAction::SetPriorityBoost(true));
-                            }
-                        }
-                        PerfPreset::Quiet => {
-                            follow.push(ShellAction::SetSync(StudioSync::Half));
-                            follow.push(ShellAction::SetRenderScale(65));
-                            follow.push(ShellAction::SetUpscale(true));
-                        }
-                    }
-                    self.pane_fps_caps.clear();
-                    self.apply_shell_actions(follow);
-                    self.shell_ui.show_toast(
-                        crate::t!("perf.toast_preset", preset = preset.label()),
-                        crate::ui::theme::GOOD,
-                    );
-                }
-                ShellAction::ApplyPerfFix(fix) => {
-                    use perf::PerfFix;
-                    let follow = match fix {
-                        PerfFix::LockSharedFps(fps) => {
-                            self.pane_fps_caps.clear();
-                            vec![ShellAction::SetFpsCap(fps)]
-                        }
-                        PerfFix::SetRenderScale(pct) => vec![ShellAction::SetRenderScale(pct), ShellAction::SetUpscale(true)],
-                        PerfFix::SetHalfRefresh => {
-                            self.pane_fps_caps.clear();
-                            vec![ShellAction::SetSync(StudioSync::Half)]
-                        }
-                        PerfFix::EnableVramBudget => vec![ShellAction::SetVramBudget(true)],
-                        PerfFix::EnableCpuBalance => vec![ShellAction::SetCpuBalance(true)],
-                        PerfFix::EnablePriorityBoost => vec![ShellAction::SetPriorityBoost(true)],
-                    };
-                    self.apply_shell_actions(follow);
-                }
-                ShellAction::SavePerfDefaults => {
-                    let key = self.key.clone();
-                    let sync_on = self.sync_frames;
-                    let fps = self.fps_cap;
-                    let scale = self.compositor.as_ref().map_or(100, CompositorWindow::render_scale);
-                    let upscale = self.compositor.as_ref().is_none_or(CompositorWindow::upscale);
-                    let vram_on = self.vram_budget_saved;
-                    let cpu_on = self.cpu_balance_live;
-                    crate::ui::store::Settings::update(|s| {
-                        let g = s.games.entry(key).or_default();
-                        g.split_no_sync = !sync_on;
-                        g.split_fps = fps;
-                        g.split_render_scale = scale;
-                        g.split_no_upscale = !upscale;
-                        g.split_no_vram_budget = !vram_on;
-                        g.split_no_cpu_balance = !cpu_on;
-                    });
-                    let scale_lbl = if scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-                        "Auto".to_string()
-                    } else {
-                        format!("{scale}%")
-                    };
-                    self.cur().send(&HostMsg::Note {
-                        text: format!("session: saved performance settings as game defaults (scale={scale_lbl}, upscale={upscale}, sync={sync_on})"),
-                    });
-                    self.shell_ui.show_toast(crate::t!("perf.toast_saved_defaults"), crate::ui::theme::GOOD);
-                }
+                ShellAction::SwapSeats(_, _)
+                | ShellAction::FreeSeat(_)
+                | ShellAction::HandKbm(_)
+                | ShellAction::ToggleKbmOff
+                | ShellAction::AssignInputDevice { .. }
+                | ShellAction::UnassignInputDevice { .. }
+                | ShellAction::SetLiveProfile { .. }
+                | ShellAction::ApplyLivePreset(_) => self.apply_input_shell_action(act),
+                ShellAction::SetSync(_)
+                | ShellAction::SetFpsCap(_)
+                | ShellAction::SetUpscale(_)
+                | ShellAction::SetRenderScale(_)
+                | ShellAction::SetPaneRenderScale { .. }
+                | ShellAction::SetPaneFpsCap { .. }
+                | ShellAction::SetVramBudget(_)
+                | ShellAction::SetCpuBalance(_)
+                | ShellAction::SetPriorityBoost(_)
+                | ShellAction::SetPerfHudMode(_)
+                | ShellAction::SetPerfHudGraph(_)
+                | ShellAction::ApplyPerfPreset(_)
+                | ShellAction::ApplyPerfFix(_)
+                | ShellAction::SavePerfDefaults => self.apply_perf_shell_action(act),
                 ShellAction::CopyRoomCode(code) => {
                     self.cur().send(&HostMsg::Copy { text: code });
                 }
                 ShellAction::SwitchStageMonitor(m) => {
-                    let host_mon = self.shell_monitor.unwrap_or(0);
+                    let host_mon = self.shell.monitor.unwrap_or(0);
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_stage_monitor_on(host_mon, (m != host_mon).then_some(m), &self.instances);
                     }
@@ -554,6 +186,412 @@ impl SessionHost {
         }
     }
 
+    fn apply_sync_prefs(&mut self, before: Prefs, after: Prefs) {
+        // Diff only the fields edited in the embedded UI so per-game or CLI `--set`
+        // overrides active for this session are never clobbered.
+        macro_rules! sync_field {
+            ($f:ident) => {
+                if after.$f != before.$f {
+                    self.prefs.$f = after.$f.clone();
+                }
+            };
+        }
+        sync_field!(name);
+        sync_field!(other_name);
+        sync_field!(third_name);
+        sync_field!(fourth_name);
+        sync_field!(extra_names);
+        sync_field!(room);
+        sync_field!(public);
+        sync_field!(public_name);
+        sync_field!(public_voice);
+        sync_field!(internet);
+        sync_field!(auto_accept);
+        sync_field!(voice);
+        sync_field!(effects);
+        sync_field!(language);
+        sync_field!(overlay);
+        sync_field!(overlay_scale);
+        sync_field!(glyphs);
+        sync_field!(hotkeys);
+        sync_field!(toasts);
+        sync_field!(perf_hud);
+        sync_field!(perf_hud_graph);
+
+        self.file_seen = crate::ui::store::Settings::modified();
+        self.file_prefs = after.clone();
+
+        if after.effects != before.effects {
+            crate::ui::theme::set_effects(self.prefs.effects);
+        }
+        if after.language != before.language {
+            crate::i18n::set(&self.prefs.language);
+        }
+        if after.room != before.room {
+            let val = self.prefs.room.clone();
+            for inst in self.instances.iter().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "room".into(), value: val.clone() });
+            }
+        }
+        if after.public != before.public {
+            let val = if self.prefs.public { "1" } else { "0" };
+            for inst in self.instances.iter().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "public".into(), value: val.into() });
+            }
+        }
+        if after.internet != before.internet {
+            let val = if self.prefs.internet { "1" } else { "0" };
+            for inst in self.instances.iter().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "internet".into(), value: val.into() });
+            }
+        }
+        if after.auto_accept != before.auto_accept {
+            let val = if self.prefs.auto_accept { "auto" } else { "ask" };
+            for inst in self.instances.iter().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "auto_accept".into(), value: val.into() });
+            }
+        }
+        if after.name != before.name && !self.prefs.name.trim().is_empty() {
+            let val = self.prefs.name.clone();
+            if let Some(inst) = self.instances.first().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "name".into(), value: val });
+            }
+        }
+        if after.voice != before.voice {
+            let val = if self.prefs.voice { "on" } else { "off" };
+            for inst in self.instances.iter().filter(|c| !c.gone) {
+                inst.send(&HostMsg::Set { key: "voice".into(), value: val.into() });
+            }
+        }
+        self.refresh_hints();
+    }
+
+    fn apply_input_shell_action(&mut self, act: shell_ui::ShellAction) {
+        use shell_ui::ShellAction;
+        match act {
+            ShellAction::SwapSeats(a, b) => {
+                self.swap_seat(b, a);
+            }
+            ShellAction::FreeSeat(k) => {
+                self.free_seat(k, self.focus);
+            }
+            ShellAction::HandKbm(target) => {
+                if let Some(t) = target
+                    && t < self.instances.len()
+                {
+                    self.routing.kbm_off = false;
+                    self.set_focus(t);
+                }
+            }
+            ShellAction::ToggleKbmOff => {
+                self.routing.kbm_off = !self.routing.kbm_off;
+                self.routing.direct_sig = 0;
+                self.sync_direct_routing(true);
+                self.cur().send(&HostMsg::Note {
+                    text: format!("input: keyboard and mouse in games turned {}", if self.routing.kbm_off { "off" } else { "on" }),
+                });
+                self.toast_other_monitors(
+                    if self.routing.kbm_off { "Keyboard & mouse off" } else { "Keyboard & mouse on" },
+                    "Updated from Full Menu",
+                );
+            }
+            ShellAction::AssignInputDevice { target, device } => {
+                let total = self.stagger.total_count.max(self.instances.len()).max(target + 1);
+                let mut profiles: Vec<InstanceInputs> = self.routing.inputs.iter().map(SlotInput::to_profile).collect();
+                profiles.resize_with(total, InstanceInputs::auto);
+                crate::ui::input_stage::assign_device_to_instance(&mut profiles, target, &device);
+                self.routing.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
+                if matches!(
+                    device,
+                    crate::ui::input_stage::StageDevice::Keyboard { .. } | crate::ui::input_stage::StageDevice::Mouse { .. }
+                ) {
+                    self.routing.kbm_off = false;
+                }
+                self.rebuild_seat_map();
+                self.sync_direct_routing(true);
+                self.update_capture();
+                let (_, label) = device.name_entry();
+                self.cur().send(&HostMsg::Note {
+                    text: format!("input: assigned {label} to player {}", target + 1),
+                });
+            }
+            ShellAction::UnassignInputDevice { target, device } => {
+                let total = self.stagger.total_count.max(self.instances.len());
+                let mut profiles: Vec<InstanceInputs> = self.routing.inputs.iter().map(SlotInput::to_profile).collect();
+                profiles.resize_with(total, InstanceInputs::auto);
+                crate::ui::input_stage::unassign_device_from_instance(&mut profiles, target, &device);
+                self.routing.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
+                self.rebuild_seat_map();
+                self.sync_direct_routing(true);
+                self.update_capture();
+                let (_, label) = device.name_entry();
+                self.cur().send(&HostMsg::Note {
+                    text: format!("input: unassigned {label} from player {}", target + 1),
+                });
+            }
+            ShellAction::SetLiveProfile { target, profile } => {
+                if matches!(profile.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(profile.mouse, KbmDeviceBinding::Pinned(_)) {
+                    self.routing.kbm_off = false;
+                }
+                self.apply_live_profile(target, profile);
+                self.sync_direct_routing(true);
+                self.update_capture();
+            }
+            ShellAction::ApplyLivePreset(preset) => {
+                let total = self.stagger.total_count.max(self.instances.len());
+                let mut next = preset;
+                next.resize_with(total, InstanceInputs::auto);
+                if next.iter().any(|p| matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(p.mouse, KbmDeviceBinding::Pinned(_))) {
+                    self.routing.kbm_off = false;
+                }
+                self.routing.inputs = next.into_iter().map(InstanceInputs::into_slot_input).collect();
+                self.rebuild_seat_map();
+                self.sync_direct_routing(true);
+                self.update_capture();
+                self.cur().send(&HostMsg::Note {
+                    text: "input: applied live input preset".into(),
+                });
+                self.toast_other_monitors("Input preset applied", "Controller and keyboard assignments updated");
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_perf_shell_action(&mut self, act: shell_ui::ShellAction) {
+        use shell_ui::ShellAction;
+        match act {
+            ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
+            ShellAction::SetFpsCap(cap) => {
+                self.clear_auto_fps_cap("manual FPS cap");
+                self.perf.pane_fps_caps.clear();
+                self.perf.fps_cap = if cap == 0 {
+                    crate::launch::FpsCap::Display
+                } else {
+                    crate::launch::FpsCap::Fixed(cap.clamp(15, 240))
+                };
+                let interval = if self.perf.sync_frames { self.perf.fps_cap.sync_divisor() } else { 0 };
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_sync_interval(interval);
+                }
+                self.sync_all_fps_caps();
+                let label = if cap == 0 { "Auto".to_string() } else { format!("{cap} FPS") };
+                self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {label}") });
+                self.toast_other_monitors("FPS cap updated", label);
+            }
+            ShellAction::SetUpscale(on) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    let rs = c.render_scale();
+                    c.set_quality(rs, on);
+                }
+            }
+            ShellAction::SetRenderScale(pct) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    let up = c.upscale();
+                    c.clear_pane_render_scales();
+                    c.set_quality(pct, up);
+                }
+                self.panes_stale = true;
+                let lbl = if pct == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                    "Auto".to_string()
+                } else {
+                    format!("{pct}%")
+                };
+                self.cur().send(&HostMsg::Note { text: format!("session: resolution scale set to {lbl} for all players") });
+                self.toast_other_monitors("Resolution scale updated", lbl);
+            }
+            ShellAction::SetPaneRenderScale { index, scale } => {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_pane_render_scale(index, scale);
+                }
+                self.panes_stale = true;
+                let lbl = match scale {
+                    Some(p) => format!("{p}%"),
+                    None => format!("Auto ({}%)", self.compositor.as_ref().map_or(100, |c| c.pane_render_scale(index))),
+                };
+                self.cur().send(&HostMsg::Note {
+                    text: format!("session: P{} resolution scale set to {lbl}", index + 1),
+                });
+                self.shell.ui.show_toast(
+                    crate::t!("perf.toast_pane_scale", n = index + 1, scale = lbl),
+                    crate::ui::theme::ACCENT_HI,
+                );
+            }
+            ShellAction::SetPaneFpsCap { index, cap } => {
+                self.clear_auto_fps_cap("per-player FPS cap");
+                if self.perf.pane_fps_caps.len() <= index {
+                    self.perf.pane_fps_caps.resize(index + 1, None);
+                }
+                self.perf.pane_fps_caps[index] = cap.filter(|&c| c > 0).map(|c| c.clamp(15, 240));
+                self.sync_all_fps_caps();
+                let lbl = match self.perf.pane_fps_caps[index] {
+                    Some(fps) => format!("{fps} FPS"),
+                    None => "Auto".to_string(),
+                };
+                self.cur().send(&HostMsg::Note {
+                    text: format!("session: P{} FPS cap set to {lbl}", index + 1),
+                });
+                self.shell.ui.show_toast(
+                    crate::t!("perf.toast_pane_fps", n = index + 1, cap = lbl),
+                    crate::ui::theme::ACCENT_HI,
+                );
+            }
+            ShellAction::SetVramBudget(on) => {
+                self.perf.vram_budget_saved = on;
+                let key = self.key.clone();
+                crate::ui::store::Settings::update(|s| {
+                    s.games.entry(key).or_default().split_no_vram_budget = !on;
+                });
+                self.cur().send(&HostMsg::Note {
+                    text: format!(
+                        "session: Share GPU memory budget saved as {} (takes effect on next session restart)",
+                        if on { "on" } else { "off" }
+                    ),
+                });
+                self.shell.ui.show_toast(
+                    crate::t!("perf.toast_vram_saved"),
+                    crate::ui::theme::WARN,
+                );
+            }
+            ShellAction::SetCpuBalance(on) => {
+                self.perf.cpu_balance_live = on;
+                let key = self.key.clone();
+                crate::ui::store::Settings::update(|s| {
+                    s.games.entry(key).or_default().split_no_cpu_balance = !on;
+                });
+                let count = perf::apply_cpu_balance_live(&self.instances, on);
+                self.cur().send(&HostMsg::Note {
+                    text: format!(
+                        "session: Balance CPU cores {} (applied core affinity live to {count} copies; worker thread cap applies on restart)",
+                        if on { "enabled" } else { "disabled" }
+                    ),
+                });
+                let msg = if on {
+                    crate::t!("perf.toast_cpu_on")
+                } else {
+                    crate::t!("perf.toast_cpu_off")
+                };
+                self.shell.ui.show_toast(msg, crate::ui::theme::GOOD);
+            }
+            ShellAction::SetPriorityBoost(on) => {
+                self.perf.priority_boost = on;
+                let count = perf::apply_priority_boost_live(&self.instances, on);
+                self.cur().send(&HostMsg::Note {
+                    text: format!(
+                        "session: game process priority boost {} ({count} copies updated live)",
+                        if on { "enabled" } else { "restored to normal" }
+                    ),
+                });
+                let msg = if on {
+                    crate::t!("perf.toast_priority_on")
+                } else {
+                    crate::t!("perf.toast_priority_off")
+                };
+                self.shell.ui.show_toast(msg, crate::ui::theme::GOOD);
+            }
+            ShellAction::SetPerfHudMode(mode) => {
+                self.prefs.perf_hud = mode.as_pref().into();
+                self.save_prefs();
+                self.perf.hud_at = None;
+                self.cur().send(&HostMsg::Note {
+                    text: format!("session: in-game performance HUD set to {}", mode.as_pref()),
+                });
+                self.shell.ui.show_toast(
+                    crate::t!("perf.toast_hud_mode", mode = mode.label()),
+                    crate::ui::theme::ACCENT_HI,
+                );
+            }
+            ShellAction::SetPerfHudGraph(on) => {
+                self.prefs.perf_hud_graph = on;
+                self.save_prefs();
+                self.perf.hud_at = None;
+            }
+            ShellAction::ApplyPerfPreset(preset) => {
+                use perf::PerfPreset;
+                let mut follow = Vec::new();
+                match preset {
+                    PerfPreset::Native => {
+                        follow.push(ShellAction::SetSync(StudioSync::Full));
+                        follow.push(ShellAction::SetFpsCap(0));
+                        follow.push(ShellAction::SetRenderScale(100));
+                        follow.push(ShellAction::SetUpscale(true));
+                    }
+                    PerfPreset::Balanced => {
+                        follow.push(ShellAction::SetSync(StudioSync::Full));
+                        follow.push(ShellAction::SetFpsCap(0));
+                        follow.push(ShellAction::SetRenderScale(85));
+                        follow.push(ShellAction::SetUpscale(true));
+                    }
+                    PerfPreset::Performance => {
+                        follow.push(ShellAction::SetSync(StudioSync::Full));
+                        follow.push(ShellAction::SetFpsCap(60));
+                        follow.push(ShellAction::SetRenderScale(75));
+                        follow.push(ShellAction::SetUpscale(true));
+                        if !self.perf.priority_boost {
+                            follow.push(ShellAction::SetPriorityBoost(true));
+                        }
+                    }
+                    PerfPreset::Quiet => {
+                        follow.push(ShellAction::SetSync(StudioSync::Half));
+                        follow.push(ShellAction::SetRenderScale(65));
+                        follow.push(ShellAction::SetUpscale(true));
+                    }
+                }
+                self.perf.pane_fps_caps.clear();
+                self.apply_shell_actions(follow);
+                self.shell.ui.show_toast(
+                    crate::t!("perf.toast_preset", preset = preset.label()),
+                    crate::ui::theme::GOOD,
+                );
+            }
+            ShellAction::ApplyPerfFix(fix) => {
+                use perf::PerfFix;
+                let follow = match fix {
+                    PerfFix::LockSharedFps(fps) => {
+                        self.perf.pane_fps_caps.clear();
+                        vec![ShellAction::SetFpsCap(fps)]
+                    }
+                    PerfFix::SetRenderScale(pct) => vec![ShellAction::SetRenderScale(pct), ShellAction::SetUpscale(true)],
+                    PerfFix::SetHalfRefresh => {
+                        self.perf.pane_fps_caps.clear();
+                        vec![ShellAction::SetSync(StudioSync::Half)]
+                    }
+                    PerfFix::EnableVramBudget => vec![ShellAction::SetVramBudget(true)],
+                    PerfFix::EnableCpuBalance => vec![ShellAction::SetCpuBalance(true)],
+                    PerfFix::EnablePriorityBoost => vec![ShellAction::SetPriorityBoost(true)],
+                };
+                self.apply_shell_actions(follow);
+            }
+            ShellAction::SavePerfDefaults => {
+                let key = self.key.clone();
+                let sync_on = self.perf.sync_frames;
+                let fps = self.perf.fps_cap;
+                let scale = self.compositor.as_ref().map_or(100, CompositorWindow::render_scale);
+                let upscale = self.compositor.as_ref().is_none_or(CompositorWindow::upscale);
+                let vram_on = self.perf.vram_budget_saved;
+                let cpu_on = self.perf.cpu_balance_live;
+                crate::ui::store::Settings::update(|s| {
+                    let g = s.games.entry(key).or_default();
+                    g.split_no_sync = !sync_on;
+                    g.split_fps = fps;
+                    g.split_render_scale = scale;
+                    g.split_no_upscale = !upscale;
+                    g.split_no_vram_budget = !vram_on;
+                    g.split_no_cpu_balance = !cpu_on;
+                });
+                let scale_lbl = if scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                    "Auto".to_string()
+                } else {
+                    format!("{scale}%")
+                };
+                self.cur().send(&HostMsg::Note {
+                    text: format!("session: saved performance settings as game defaults (scale={scale_lbl}, upscale={upscale}, sync={sync_on})"),
+                });
+                self.shell.ui.show_toast(crate::t!("perf.toast_saved_defaults"), crate::ui::theme::GOOD);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn apply_studio_action(&mut self, action: StudioAction) {
         match action {
             StudioAction::Preview(slots) => {
@@ -562,7 +600,7 @@ impl SessionHost {
                 }
             }
             StudioAction::Commit(slots) => {
-                let host_mon = self.shell_monitor.unwrap_or(0);
+                let host_mon = self.shell.monitor.unwrap_or(0);
                 let mut affected = Vec::new();
                 if let Some(c) = self.compositor.as_mut() {
                     let old_slots = c.slots().to_vec();
@@ -632,17 +670,17 @@ impl SessionHost {
             StudioAction::SetSync(mode) => {
                 self.clear_auto_fps_cap("manual VSync change");
                 let on = mode.is_on();
-                self.sync_frames = on;
+                self.perf.sync_frames = on;
                 match mode {
                     StudioSync::Full | StudioSync::Off => {
-                        if self.fps_cap.sync_divisor() > 1 {
-                            self.fps_cap = crate::launch::FpsCap::Display;
+                        if self.perf.fps_cap.sync_divisor() > 1 {
+                            self.perf.fps_cap = crate::launch::FpsCap::Display;
                         }
                     }
-                    StudioSync::Half => self.fps_cap = crate::launch::FpsCap::Divisor(2),
-                    StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
+                    StudioSync::Half => self.perf.fps_cap = crate::launch::FpsCap::Divisor(2),
+                    StudioSync::Third => self.perf.fps_cap = crate::launch::FpsCap::Divisor(3),
                 }
-                let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
+                let interval = if on { self.perf.fps_cap.sync_divisor() } else { 0 };
                 if let Some(c) = self.compositor.as_mut() {
                     c.set_sync_interval(interval);
                 }
@@ -686,7 +724,7 @@ impl SessionHost {
     pub(super) fn sync_audio_monitors(&mut self) {
         #[cfg(unix)]
         if let Some(c) = self.compositor.as_ref() {
-            let n = self.total_count.max(self.instances.len());
+            let n = self.stagger.total_count.max(self.instances.len());
             let mons: Vec<Option<String>> = (0..n).map(|i| c.pane_monitor_name(i).map(str::to_string)).collect();
             self.audio.update_slot_monitors(mons);
         }

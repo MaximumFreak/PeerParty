@@ -115,14 +115,14 @@ impl SessionHost {
                 (m, count)
             }) {
                 // Ignore triggers for panes on the monitor already hosting `ShellUi`.
-                if self.shell_active() && self.shell_monitor == Some(target_mon) {
+                if self.shell_active() && self.shell.monitor == Some(target_mon) {
                     continue;
                 }
                 // Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS /
                 // couch sessions on any monitor open the Full Unified Shell (`ShellUi`) on
                 // `target_mon`; desktop secondary monitors and desktop multi-pane monitors
                 // open the Per-Pane Compact Overlay so sibling monitors and panes stay unblocked.
-                if let Some(shell_mon) = full_shell_monitor_on_trigger(self.shell_ui.is_visible(), target_mon, panes_on_mon, from_global_kbm, is_couch_session()) {
+                if let Some(shell_mon) = full_shell_monitor_on_trigger(self.shell.ui.is_visible(), target_mon, panes_on_mon, from_global_kbm, is_couch_session()) {
                     self.open_shell_on(shell_mon, Some(i), shell_ui::ShellTab::Players, &why, !home, home);
                     break;
                 }
@@ -160,19 +160,19 @@ impl SessionHost {
     /// (also when the same Guide press opened both) and take them back once Game Bar closes.
     pub(super) fn gamebar_changed(&mut self, open: bool) {
         let text = if open { "overlay: Game Bar opened over the game; input goes to it" } else { "overlay: Game Bar closed" };
-        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell_ui.is_visible()));
+        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell.ui.is_visible()));
         self.cur().send(&HostMsg::Note { text: text.into() });
-        if open && self.shell_ui.is_visible() && self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-            self.shell_ui.show_gamebar_tip();
+        if open && self.shell.ui.is_visible() && self.shell.opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            self.shell.ui.show_gamebar_tip();
         }
         if !self.any_open() && !self.shell_active() {
             return;
         }
         self.update_capture();
         if !open {
-            if self.shell_ui.is_visible() {
-                let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
-                self.shell_ui.sync_pad_held(pad_btns);
+            if self.shell.ui.is_visible() {
+                let pad_btns = self.shell_pad(self.shell.monitor.unwrap_or(0)).buttons;
+                self.shell.ui.sync_pad_held(pad_btns);
             }
             for i in 0..self.panes.len() {
                 if self.panes[i].visible {
@@ -195,12 +195,12 @@ impl SessionHost {
         } else {
             "overlay: SteamOS menu closed; resuming PeerParty input"
         };
-        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell_ui.is_visible()));
+        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell.ui.is_visible()));
         self.update_capture();
         if !open {
-            if self.shell_ui.is_visible() {
-                let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
-                self.shell_ui.sync_pad_held(pad_btns);
+            if self.shell.ui.is_visible() {
+                let pad_btns = self.shell_pad(self.shell.monitor.unwrap_or(0)).buttons;
+                self.shell.ui.sync_pad_held(pad_btns);
             }
             if self.layout_studio.active {
                 let pad_btns = self.shell_pad(self.layout_studio.active_monitor).buttons;
@@ -273,7 +273,7 @@ impl SessionHost {
             }
         }
         // The footers name the hotkeys; the size and pictures show at once.
-        self.shell_ui.sync_prefs(&self.prefs);
+        self.shell.ui.sync_prefs(&self.prefs);
         self.refresh_hints();
         self.redraw_all();
     }
@@ -364,7 +364,7 @@ impl SessionHost {
         let clear_mon = self.compositor.as_ref().and_then(|c| {
             let mon = c.pane_monitor(i);
             let other_open_on_mon = (0..self.panes.len()).any(|k| k != i && self.panes[k].visible && c.pane_monitor(k) == mon);
-            let shell_owns_mon = self.shell_monitor == Some(mon)
+            let shell_owns_mon = self.shell.monitor == Some(mon)
                 || (self.layout_studio.active && self.layout_studio.active_monitor == mon);
             if !other_open_on_mon && !shell_owns_mon {
                 c.clear_overlay_ui(mon);
@@ -378,7 +378,7 @@ impl SessionHost {
         } else {
             #[cfg(unix)]
             if let Some(mon) = self.compositor.as_ref().map(|c| c.pane_monitor(i))
-                && self.shell_monitor != Some(mon)
+                && self.shell.monitor != Some(mon)
                 && !(self.layout_studio.active && self.layout_studio.active_monitor == mon)
             {
                 self.set_monitor_overlay_owner(mon, None);
@@ -405,7 +405,7 @@ impl SessionHost {
     pub(super) fn reconcile_pane_overlay_monitors(&mut self) {
         let to_hide: Vec<usize> = {
             let Some(c) = self.compositor.as_ref() else { return };
-            let shell_mon = self.shell_active().then_some(self.shell_monitor).flatten();
+            let shell_mon = self.shell_active().then_some(self.shell.monitor).flatten();
             let studio_mon = self.layout_studio.active.then_some(self.layout_studio.active_monitor);
             let mut by_mon: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
             let mut hide = Vec::new();
@@ -444,7 +444,7 @@ impl SessionHost {
             let Some(c) = self.compositor.as_ref() else { return };
             let mon_count = c.monitors().len();
             let mut out = Vec::new();
-            for (mon, slot) in self.monitor_overlay_owner.iter().enumerate() {
+            for (mon, slot) in self.shell.monitor_overlay_owner.iter().enumerate() {
                 if let Some(OverlayOwner::Pane(pane_idx)) = *slot {
                     let still_here = self.panes.get(pane_idx).is_some_and(|p| p.visible)
                         && mon < mon_count
@@ -459,7 +459,7 @@ impl SessionHost {
                             }
                         }
                         let should_clear = !another_open_here
-                            && !(self.shell_ui.is_visible() && self.shell_monitor == Some(mon))
+                            && !(self.shell.ui.is_visible() && self.shell.monitor == Some(mon))
                             && !(self.layout_studio.active && self.layout_studio.active_monitor == mon);
                         out.push((mon, dirty_panes, should_clear));
                     }
@@ -486,7 +486,7 @@ impl SessionHost {
 
     pub(super) fn save_prefs(&mut self) {
         self.saver.save(&self.key, &self.prefs);
-        self.shell_ui.sync_prefs(&self.prefs);
+        self.shell.ui.sync_prefs(&self.prefs);
     }
 
     /// The overlay's settings the hook in copy `i` acts on.
@@ -709,7 +709,7 @@ impl SessionHost {
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let diag = self.diag_context();
         let (fps, frame_ms) = {
-            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
+            let snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)
@@ -751,7 +751,7 @@ impl SessionHost {
         let started = self.started;
         let gpu_target = self.compositor.as_ref().filter(|c| c.hwnd() != 0).and_then(|c| {
             let mon = c.pane_monitor(i);
-            if c.supports_gpu_overlay(mon) && self.shell_monitor != Some(mon) {
+            if c.supports_gpu_overlay(mon) && self.shell.monitor != Some(mon) {
                 let pane = c.display_panes().get(i).copied()?;
                 let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 Some((mon, pane, [mon_b.width, mon_b.height]))
@@ -804,7 +804,7 @@ impl SessionHost {
             };
             if let Some((layer, delta)) = gpu_frame {
                 let owner = OverlayOwner::Pane(i);
-                let need_snapshot = self.monitor_overlay_owner.get(mon).copied().flatten() != Some(owner);
+                let need_snapshot = self.shell.monitor_overlay_owner.get(mon).copied().flatten() != Some(owner);
                 let mut out_delta = if need_snapshot {
                     self.panes[i].render.gpu_tex_cache.snapshot_delta()
                 } else {
@@ -824,7 +824,7 @@ impl SessionHost {
             let needs_unix_recomposite = self.uses_unix_compositor_overlay(i)
                 && self.compositor.as_ref().is_some_and(|c| {
                     let mon = c.pane_monitor(i);
-                    matches!(self.monitor_overlay_owner.get(mon).copied().flatten(), None | Some(OverlayOwner::Shell))
+                    matches!(self.shell.monitor_overlay_owner.get(mon).copied().flatten(), None | Some(OverlayOwner::Shell))
                 });
             let p = &mut self.panes[i];
             if nav.any() || !events.is_empty() {
@@ -952,7 +952,7 @@ impl SessionHost {
                 Cmd::SwapSeat(k) => self.swap_seat(k, i),
                 Cmd::FreeSeat(k) => self.free_seat(k, i),
                 Cmd::AddPadSlot(k) => {
-                    if let Some(mut prof) = self.profiles.get(k).cloned()
+                    if let Some(mut prof) = self.routing.profiles.get(k).cloned()
                         && prof.pads.len() < peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE
                     {
                         prof.pads.push(PadPortBinding::AnyPad);
@@ -962,8 +962,8 @@ impl SessionHost {
                 Cmd::KeyboardStep(d) => self.keyboard_step(d),
                 Cmd::OpenLayoutStudio => {
                     if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
-                        if self.shell_active() && self.shell_monitor.is_some_and(|m| m != target_mon) {
-                            let other = self.shell_monitor.unwrap_or(0);
+                        if self.shell_active() && self.shell.monitor.is_some_and(|m| m != target_mon) {
+                            let other = self.shell.monitor.unwrap_or(0);
                             let msg = format!("Full Menu is open on Monitor {}", other + 1);
                             self.panes[i].overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
                             self.panes[i].overlay.toast(msg, String::new());
@@ -991,8 +991,8 @@ impl SessionHost {
                 }
                 Cmd::OpenFullMenu => {
                     if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
-                        if self.shell_active() && self.shell_monitor.is_some_and(|m| m != target_mon) {
-                            let other = self.shell_monitor.unwrap_or(0);
+                        if self.shell_active() && self.shell.monitor.is_some_and(|m| m != target_mon) {
+                            let other = self.shell.monitor.unwrap_or(0);
                             let msg = format!("Full Menu is open on Monitor {}", other + 1);
                             self.panes[i].overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
                             self.panes[i].overlay.toast(msg, String::new());
@@ -1013,9 +1013,9 @@ impl SessionHost {
         let f = self.focus;
         match self.firewall.tick(self.panes[f].overlay.state.lan_unreachable.is_some()) {
             Some(FirewallEvent::Fixed { message, ok }) => {
-                if self.shell_ui.is_visible() {
+                if self.shell.ui.is_visible() {
                     let col = if ok { crate::ui::theme::GOOD } else { crate::ui::theme::WARN };
-                    self.shell_ui.show_toast(message.clone(), col);
+                    self.shell.ui.show_toast(message.clone(), col);
                 }
                 let p = &mut self.panes[f];
                 if p.visible {
@@ -1056,7 +1056,7 @@ impl SessionHost {
         self.compositor
             .as_ref()
             .filter(|c| c.hwnd() != 0)
-            .is_some_and(|c| self.shell_monitor != Some(c.pane_monitor(i)))
+            .is_some_and(|c| self.shell.monitor != Some(c.pane_monitor(i)))
     }
 
     /// Whether to draw inside the focused copy's frames (`draws_inside`).
@@ -1158,9 +1158,9 @@ impl SessionHost {
         #[cfg(windows)]
         {
             if mode == perf::PerfHudMode::Off {
-                if self.perf_hud_pushed {
-                    self.perf_hud_pushed = false;
-                    self.perf_hud_at = None;
+                if self.perf.hud_pushed {
+                    self.perf.hud_pushed = false;
+                    self.perf.hud_at = None;
                     if let Some(c) = self.compositor.as_mut() {
                         for i in 0..self.instances.len() {
                             c.set_pane_hud(i, None);
@@ -1172,18 +1172,18 @@ impl SessionHost {
             if self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0) {
                 return;
             }
-            if self.perf_hud_at.is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL) {
+            if self.perf.hud_at.is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL) {
                 return;
             }
-            self.perf_hud_at = Some(Instant::now());
+            self.perf.hud_at = Some(Instant::now());
             let target_hz = self.cached_monitor_refresh_hz(0);
             let diag = self.diag_context();
-            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag).clone();
+            let snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
             let scale = self.prefs.overlay_scale;
             let time = self.started.elapsed().as_secs_f64();
             let show_graph = self.prefs.perf_hud_graph;
             let sync = self.studio_sync();
-            let global_cap = match self.fps_cap {
+            let global_cap = match self.perf.fps_cap {
                 crate::launch::FpsCap::Fixed(n) => n,
                 _ => 0,
             };
@@ -1204,7 +1204,7 @@ impl SessionHost {
                     updates.push((i, None));
                     continue;
                 };
-                let cap = self.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                let cap = self.perf.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
                 let tfps = if cap > 0 {
                     f32::from(cap)
                 } else {
@@ -1215,7 +1215,7 @@ impl SessionHost {
                         _ => hz,
                     }
                 };
-                let hud = self.perf_hud_renderer.render_win_hud(pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale);
+                let hud = self.perf.hud_renderer.render_win_hud(pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale);
                 updates.push((i, hud));
             }
             if let Some(c) = self.compositor.as_mut() {
@@ -1223,12 +1223,12 @@ impl SessionHost {
                     c.set_pane_hud(i, hud);
                 }
             }
-            self.perf_hud_pushed = true;
+            self.perf.hud_pushed = true;
         }
         #[cfg(not(windows))]
         {
             if mode == perf::PerfHudMode::Off {
-                self.perf_hud_at = None;
+                self.perf.hud_at = None;
             }
         }
     }
@@ -1241,11 +1241,11 @@ impl SessionHost {
         let hud_mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
         let hud_active = hud_mode != perf::PerfHudMode::Off;
         let hud_tick = if hud_active {
-            if self.perf_hud_at.is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL) {
-                self.perf_hud_at = Some(Instant::now());
+            if self.perf.hud_at.is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL) {
+                self.perf.hud_at = Some(Instant::now());
                 let target_hz = self.cached_monitor_refresh_hz(0);
                 let diag = self.diag_context();
-                self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
+                self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
             }
             // Bucket into 500ms ticks so toast_key only invalidates at 2 Hz!
             Some((time * 2.0) as u64)
@@ -1263,19 +1263,19 @@ impl SessionHost {
         let mon_count = monitors.len();
         let studio_mon = self.layout_studio.active.then(|| self.layout_studio.active_monitor.min(mon_count.saturating_sub(1)));
         let sync = self.studio_sync();
-        let global_cap = match self.fps_cap {
+        let global_cap = match self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
         };
         let show_graph = self.prefs.perf_hud_graph;
-        let perf_snap = hud_active.then(|| self.perf.snapshot().clone());
+        let perf_snap = hud_active.then(|| self.perf.monitor.snapshot().clone());
         for (mon, mon_b) in monitors.iter().enumerate() {
             if !self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(mon)) {
                 continue;
             }
-            let owner = self.monitor_overlay_owner.get(mon).copied().flatten();
+            let owner = self.shell.monitor_overlay_owner.get(mon).copied().flatten();
             let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
-            let allowed = unix_monitor_allows_toast(mon, self.shell_monitor, studio_mon, owner) && mw > 0 && mh > 0;
+            let allowed = unix_monitor_allows_toast(mon, self.shell.monitor, studio_mon, owner) && mw > 0 && mh > 0;
             let mut active_panes: Vec<(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)> = Vec::new();
             let mut hud_panes: Vec<(usize, peerparty_protocol::session::PaneRect)> = Vec::new();
             if allowed {
@@ -1319,7 +1319,7 @@ impl SessionHost {
             if let Some(snap) = perf_snap.as_ref() {
                 for &(i, pr) in &hud_panes {
                     let Some(copy) = snap.copies.get(i) else { continue };
-                    let cap = self.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                    let cap = self.perf.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
                     let tfps = if cap > 0 {
                         f32::from(cap)
                     } else {
@@ -1330,8 +1330,8 @@ impl SessionHost {
                             _ => hz,
                         }
                     };
-                    if let Some((ox, oy, _, _)) = self.perf_hud_renderer.rasterize_pane(pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale) {
-                        blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, self.perf_hud_renderer.canvas(), pr.x + ox, pr.y + oy);
+                    if let Some((ox, oy, _, _)) = self.perf.hud_renderer.rasterize_pane(pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale) {
+                        blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, self.perf.hud_renderer.canvas(), pr.x + ox, pr.y + oy);
                         any_drawn = true;
                     }
                 }

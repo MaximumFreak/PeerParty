@@ -33,7 +33,7 @@ impl SessionHost {
             if !on_mon {
                 continue;
             }
-            if let Some(ports) = self.seat_map.get(i) {
+            if let Some(ports) = self.routing.seat_map.get(i) {
                 seats.extend_from_slice(ports);
             } else if let InputAssignment::Controller { index } = self.instances[i].spec.input_assignment
                 && let Ok(k) = usize::try_from(index)
@@ -61,13 +61,13 @@ impl SessionHost {
         }
         // Keep `shell_invoker` wired into `ShellUi` even if the player just moved their
         // own pane onto another monitor in Layout Studio.
-        if self.shell_ui.is_visible()
-            && self.shell_monitor == Some(target_mon)
-            && let Some(inv) = self.shell_invoker
+        if self.shell.ui.is_visible()
+            && self.shell.monitor == Some(target_mon)
+            && let Some(inv) = self.shell.invoker
             && self.instances.get(inv).is_some_and(|c| !c.gone)
         {
             buttons |= self.pane_pad(inv);
-            if let Some(ports) = self.seat_map.get(inv) {
+            if let Some(ports) = self.routing.seat_map.get(inv) {
                 for &seat in ports {
                     if !seats.contains(&seat) {
                         seats.push(seat);
@@ -82,8 +82,8 @@ impl SessionHost {
         }
         let seat_info = self.input.pads().seat_info();
         let has_seated = seats.iter().any(|&flat| seat_info.get(flat).is_some_and(Option::is_some));
-        let invoker_unseated = self.shell_invoker.is_none_or(|inv| {
-            self.seat_map
+        let invoker_unseated = self.shell.invoker.is_none_or(|inv| {
+            self.routing.seat_map
                 .get(inv)
                 .is_none_or(|ports| !ports.iter().any(|&flat| seat_info.get(flat).is_some_and(Option::is_some)))
         });
@@ -114,10 +114,10 @@ impl SessionHost {
     }
 
     pub(super) fn studio_sync(&self) -> StudioSync {
-        if !self.sync_frames {
+        if !self.perf.sync_frames {
             StudioSync::Off
         } else {
-            match self.fps_cap.sync_divisor() {
+            match self.perf.fps_cap.sync_divisor() {
                 2 => StudioSync::Half,
                 3 => StudioSync::Third,
                 _ => StudioSync::Full,
@@ -126,7 +126,7 @@ impl SessionHost {
     }
 
     pub(super) fn shell_active(&self) -> bool {
-        self.shell_ui.is_visible() || self.layout_studio.active
+        self.shell.ui.is_visible() || self.layout_studio.active
     }
 
     /// Computes Unix/SteamOS `ShellUi` DPI scale for `mon`.
@@ -199,16 +199,16 @@ impl SessionHost {
         if slots.is_empty() {
             return;
         }
-        self.shell_monitor = Some(0);
+        self.shell.monitor = Some(0);
         if let Some(c) = self.compositor.as_mut() {
             c.set_shell_host_monitor(Some(0));
         }
-        self.shell_invoker = None;
+        self.shell.invoker = None;
         let cursor_rel = current_cursor_rel_to(mon0);
         let init_pad = self.shell_pad(0).buttons;
         let dpi_scale = self.shell_dpi_scale(0, mon0);
         let show_pointer = !is_couch_session();
-        self.shell_ui.open_launching(
+        self.shell.ui.open_launching(
             slots,
             self.studio_sync(),
             self.prefs.effects,
@@ -219,7 +219,7 @@ impl SessionHost {
             init_pad,
             show_pointer,
         );
-        self.shell_unfocused = !desktop::in_front(std::process::id());
+        self.shell.unfocused = !desktop::in_front(std::process::id());
         let handoff_start = Instant::now();
         // 2-pass offscreen warm-up (mirroring `shell_win.rs` on close) so `right_to_left`
         // top-bar controls, `ScrollArea::vertical`, and `widgets::action_row` have settled
@@ -232,7 +232,7 @@ impl SessionHost {
         // underlay -> overlay+stage in a single Present(), flush DWM, and ONLY THEN call
         // `update_capture()` (which hides the OS cursor) so the cursor never blinks out.
         let before = self.compositor.as_ref().map_or(0, |c| c.present_seq(0));
-        self.frame_shell_inner(!self.shell_unfocused, ShellPresentMode::AtomicHandoff);
+        self.frame_shell_inner(!self.shell.unfocused, ShellPresentMode::AtomicHandoff);
         if let Some(c) = self.compositor.as_ref() {
             c.wait_for_present_since(0, before, Duration::from_millis(150));
             #[cfg(windows)]
@@ -256,7 +256,7 @@ impl SessionHost {
             warmup_done.elapsed().as_millis(),
         ));
         self.update_capture();
-        self.shell_ui.sync_modifiers();
+        self.shell.ui.sync_modifiers();
     }
 
     /// Opens the Unified Zoom-Out Top-Tab Shell on `target_mon` directly on `tab` (e.g.,
@@ -272,20 +272,20 @@ impl SessionHost {
         allow_toggle: bool,
         from_guide: bool,
     ) {
-        if self.shell_ui.active {
+        if self.shell.ui.active {
             let mon_count = self.compositor.as_ref().map_or(1, |c| c.monitors().len().max(1));
             let target_mon = target_mon.min(mon_count.saturating_sub(1));
             let retarget_layout = tab == shell_ui::ShellTab::Layout
-                && target_mon != self.shell_ui.studio.active_monitor;
-            if self.shell_ui.tab == tab {
+                && target_mon != self.shell.ui.studio.active_monitor;
+            if self.shell.ui.tab == tab {
                 if retarget_layout {
-                    self.shell_ui.studio.active_monitor = target_mon;
-                    self.shell_ui.studio.sync_selected_to_monitor(mon_count);
-                    let host_mon = self.shell_monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
+                    self.shell.ui.studio.active_monitor = target_mon;
+                    self.shell.ui.studio.sync_selected_to_monitor(mon_count);
+                    let host_mon = self.shell.monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_stage_monitor_on(host_mon, (target_mon != host_mon).then_some(target_mon), &self.instances);
                     }
-                    self.shell_ui.mark_dirty();
+                    self.shell.ui.mark_dirty();
                     crate::launch::shell_note(&format!("shell: retargeted Layout tab to monitor {target_mon} via {why}"));
                 } else if allow_toggle {
                     self.close_shell(why);
@@ -293,17 +293,17 @@ impl SessionHost {
                     crate::launch::shell_note(&format!("shell: {why} pressed while already open on {} tab (kept open; Guide never closes shell)", tab.label()));
                 }
             } else {
-                crate::launch::shell_note(&format!("shell: switched tab {} -> {} via {why}", self.shell_ui.tab.label(), tab.label()));
-                self.shell_ui.tab = tab;
+                crate::launch::shell_note(&format!("shell: switched tab {} -> {} via {why}", self.shell.ui.tab.label(), tab.label()));
+                self.shell.ui.tab = tab;
                 if retarget_layout {
-                    self.shell_ui.studio.active_monitor = target_mon;
-                    self.shell_ui.studio.sync_selected_to_monitor(mon_count);
-                    let host_mon = self.shell_monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
+                    self.shell.ui.studio.active_monitor = target_mon;
+                    self.shell.ui.studio.sync_selected_to_monitor(mon_count);
+                    let host_mon = self.shell.monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_stage_monitor_on(host_mon, (target_mon != host_mon).then_some(target_mon), &self.instances);
                     }
                 }
-                self.shell_ui.mark_dirty();
+                self.shell.ui.mark_dirty();
             }
             return;
         }
@@ -317,17 +317,17 @@ impl SessionHost {
         if slots.is_empty() {
             return;
         }
-        self.shell_monitor = Some(target_mon);
+        self.shell.monitor = Some(target_mon);
         if let Some(c) = self.compositor.as_mut() {
             c.set_shell_host_monitor(Some(target_mon));
         }
-        self.shell_invoker = invoker;
+        self.shell.invoker = invoker;
         let cursor_rel = current_cursor_rel_to(mon_bounds);
         let init_pad = self.shell_pad(target_mon).buttons;
         let animations = self.prefs.effects;
         let dpi_scale = self.shell_dpi_scale(target_mon, mon_bounds);
         let show_pointer = !from_guide && !is_couch_session() && !why.ends_with(" held");
-        self.shell_ui.open(
+        self.shell.ui.open(
             tab,
             slots,
             self.studio_sync(),
@@ -339,12 +339,12 @@ impl SessionHost {
             init_pad,
             show_pointer,
         );
-        self.shell_ui.studio.active_monitor = target_mon;
+        self.shell.ui.studio.active_monitor = target_mon;
         if let Some(inv) = invoker {
-            self.shell_ui.studio.selected = inv.min(self.shell_ui.studio.slots.len().saturating_sub(1));
+            self.shell.ui.studio.selected = inv.min(self.shell.ui.studio.slots.len().saturating_sub(1));
         }
-        self.shell_opened_by_guide_at = from_guide.then(Instant::now);
-        self.shell_unfocused = false;
+        self.shell.opened_by_guide_at = from_guide.then(Instant::now);
+        self.shell.unfocused = false;
         // Close any compact overlay on `target_mon` while leaving other monitors' overlays alone.
         for i in 0..self.panes.len() {
             let on_target = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon);
@@ -353,7 +353,7 @@ impl SessionHost {
             }
         }
         self.update_capture();
-        self.shell_ui.sync_modifiers();
+        self.shell.ui.sync_modifiers();
         let line = format!(
             "session: unified shell opened on {} tab via {why} (mon={target_mon} cursor_rel={cursor_rel:?} {}x{} guide={from_guide})",
             tab.label(),
@@ -366,31 +366,31 @@ impl SessionHost {
 
     /// Begins zooming back into the live game from the Unified Shell.
     pub(super) fn close_shell(&mut self, why: &str) {
-        if !self.shell_ui.is_visible() || self.closing_since.is_some() {
+        if !self.shell.ui.is_visible() || self.close.since.is_some() {
             return;
         }
         crate::launch::shell_note(&format!("session: unified shell begin_close ({why})"));
         let info = self.build_studio_info();
-        let acts = self.shell_ui.begin_close(&info);
+        let acts = self.shell.ui.begin_close(&info);
         self.apply_shell_actions(acts);
-        if !self.shell_ui.is_visible() {
+        if !self.shell.ui.is_visible() {
             self.finish_shell_close(why);
         }
     }
 
     pub(super) fn finish_shell_close(&mut self, why: &str) {
-        let shell_mon_opt = self.shell_monitor;
+        let shell_mon_opt = self.shell.monitor;
         let shell_mon = shell_mon_opt.unwrap_or(0);
         let fallback_all = self.shell_uses_all_pads_fallback(shell_mon);
-        let invoker = self.shell_invoker.take();
-        self.shell_ui.close_now();
-        let eviction = self.shell_ui.drain_eviction_delta();
-        self.shell_opened_by_guide_at = None;
-        self.shell_unfocused = false;
-        self.shell_monitor = None;
-        self.shell_last_gpu_mon = None;
+        let invoker = self.shell.invoker.take();
+        self.shell.ui.close_now();
+        let eviction = self.shell.ui.drain_eviction_delta();
+        self.shell.opened_by_guide_at = None;
+        self.shell.unfocused = false;
+        self.shell.monitor = None;
+        self.shell.last_gpu_mon = None;
         if let Some(delta) = eviction.clone() {
-            self.shell_tex_cache.apply_delta(delta);
+            self.shell.tex_cache.apply_delta(delta);
         }
         if let Some(c) = self.compositor.as_mut() {
             if let Some(sm) = shell_mon_opt {
@@ -428,7 +428,7 @@ impl SessionHost {
         self.nav.keys_down = [true; 4];
         let _ = input::take_hotkey();
         self.update_capture();
-        for (ci, msg) in std::mem::take(&mut self.pending_after_shell_close) {
+        for (ci, msg) in std::mem::take(&mut self.shell.pending_after_close) {
             if self.instances.get(ci).is_some_and(|c| !c.gone) {
                 if matches!(msg, HostMsg::Paste | HostMsg::Accept { .. }) && ci != self.focus {
                     self.set_focus(ci);
@@ -475,7 +475,7 @@ impl SessionHost {
 
     /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
     pub(super) fn open_layout_studio(&mut self) {
-        if self.shell_ui.active || self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+        if self.shell.ui.active || self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
             let target_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(self.focus));
             self.open_shell_on(target_mon, Some(self.focus), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
             return;
@@ -509,7 +509,7 @@ impl SessionHost {
 
     /// Closes Layout Studio / Unified Shell and restores normal session input.
     pub(super) fn close_layout_studio(&mut self) {
-        if self.shell_ui.is_visible() {
+        if self.shell.ui.is_visible() {
             self.finish_shell_close("layout studio closed");
         }
         if !self.layout_studio.active {
@@ -583,7 +583,7 @@ impl SessionHost {
         let total = self.layout_studio.slots.len().max(self.instances.len());
         let players: Vec<PlayerInfo> = (0..total)
             .map(|i| {
-                let input_summary = self.profiles.get(i).map_or_else(String::new, |p| {
+                let input_summary = self.routing.profiles.get(i).map_or_else(String::new, |p| {
                     if p.mode == InstanceInputMode::WatchOnly {
                         "Watch".into()
                     } else if p.is_auto() {
@@ -622,7 +622,7 @@ impl SessionHost {
             players,
             screen: (bounds.width, bounds.height),
             monitor_count,
-            keyboard: (!self.kbm_off).then_some(self.focus),
+            keyboard: (!self.routing.kbm_off).then_some(self.focus),
             zoomed,
             sync: self.studio_sync(),
             pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
@@ -725,17 +725,17 @@ impl SessionHost {
                 StudioAction::SetSync(mode) => {
                     self.clear_auto_fps_cap("manual VSync change");
                     let on = mode.is_on();
-                    self.sync_frames = on;
+                    self.perf.sync_frames = on;
                     match mode {
                         StudioSync::Full | StudioSync::Off => {
-                            if self.fps_cap.sync_divisor() > 1 {
-                                self.fps_cap = crate::launch::FpsCap::Display;
+                            if self.perf.fps_cap.sync_divisor() > 1 {
+                                self.perf.fps_cap = crate::launch::FpsCap::Display;
                             }
                         }
-                        StudioSync::Half => self.fps_cap = crate::launch::FpsCap::Divisor(2),
-                        StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
+                        StudioSync::Half => self.perf.fps_cap = crate::launch::FpsCap::Divisor(2),
+                        StudioSync::Third => self.perf.fps_cap = crate::launch::FpsCap::Divisor(3),
                     }
-                    let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
+                    let interval = if on { self.perf.fps_cap.sync_divisor() } else { 0 };
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_sync_interval(interval);
                     }
@@ -769,13 +769,13 @@ impl SessionHost {
     pub(super) fn build_studio_info(&self) -> StudioInfo {
         let (bounds, monitor_count, zoomed) = self.compositor.as_ref().map_or((MonitorBounds::primary(), 1, None), |c| {
             let mons = c.monitors();
-            let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
+            let active = self.shell.ui.studio.active_monitor.min(mons.len().saturating_sub(1));
             (mons.get(active).copied().unwrap_or_else(|| c.bounds()), mons.len().max(1), c.zoomed().then_some(c.focused()))
         });
-        let total = self.shell_ui.studio.slots.len().max(self.layout_studio.slots.len()).max(self.instances.len());
+        let total = self.shell.ui.studio.slots.len().max(self.layout_studio.slots.len()).max(self.instances.len());
         let players: Vec<PlayerInfo> = (0..total)
             .map(|i| {
-                let input_summary = self.profiles.get(i).map_or_else(String::new, |p| {
+                let input_summary = self.routing.profiles.get(i).map_or_else(String::new, |p| {
                     if p.mode == InstanceInputMode::WatchOnly {
                         "Watch".into()
                     } else if p.is_auto() {
@@ -814,7 +814,7 @@ impl SessionHost {
             players,
             screen: (bounds.width, bounds.height),
             monitor_count,
-            keyboard: (!self.kbm_off).then_some(self.focus),
+            keyboard: (!self.routing.kbm_off).then_some(self.focus),
             zoomed,
             sync: self.studio_sync(),
             pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
@@ -830,11 +830,11 @@ impl SessionHost {
     /// Cached refresh rate (Hz) for compositor monitor `mon`, refreshing OS display metadata
     /// at most once every 5 seconds so `frame_shell_inner` never polls XRandR/GDI every frame.
     pub(super) fn cached_monitor_refresh_hz(&mut self, mon: usize) -> u32 {
-        let stale = self.monitor_refresh_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        let stale = self.perf.monitor_refresh_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
         if stale {
             let infos = MonitorBounds::all_info();
             let comp_mons: Vec<MonitorBounds> = self.compositor.as_ref().map(|c| c.monitors().to_vec()).unwrap_or_default();
-            self.monitor_refresh_hz = if comp_mons.is_empty() {
+            self.perf.monitor_refresh_hz = if comp_mons.is_empty() {
                 infos.iter().map(|m| m.refresh_hz.max(30)).collect()
             } else {
                 comp_mons
@@ -849,17 +849,17 @@ impl SessionHost {
                     })
                     .collect()
             };
-            self.monitor_refresh_at = Some(Instant::now());
+            self.perf.monitor_refresh_at = Some(Instant::now());
         }
-        self.monitor_refresh_hz.get(mon).copied().unwrap_or(60).max(30)
+        self.perf.monitor_refresh_hz.get(mon).copied().unwrap_or(60).max(30)
     }
 
     pub(super) fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_mon = self.shell.monitor.unwrap_or(0);
         let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let clamped = shell_mon.min(mons.len().saturating_sub(1));
-            let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
+            let active = self.shell.ui.studio.active_monitor.min(mons.len().saturating_sub(1));
             (clamped, mons[clamped], mons.len().max(1), mons.get(active).copied().unwrap_or(mons[clamped]))
         }) else {
             self.finish_shell_close("compositor unavailable");
@@ -869,7 +869,7 @@ impl SessionHost {
         let diag = self.diag_context();
         // Sample telemetry when on the Performance tab or every ~500ms while shell is open
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
-        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag).clone();
+        let perf_snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
         let studio_info = self.build_studio_info();
         let seats = self.input.pads().seat_info();
         let mut players = Vec::with_capacity(self.instances.len());
@@ -880,17 +880,17 @@ impl SessionHost {
             } else {
                 inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
-            let has_pad = self.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
+            let has_pad = self.routing.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
             let pad_pressed = (self.pane_pad(i) & !(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) != 0;
             if pad_pressed && i < 32 {
                 pad_active_mask |= 1u32 << i;
             }
             let input_label = if has_pad {
-                self.seat_map
+                self.routing.seat_map
                     .get(i)
                     .and_then(|ports| ports.iter().find_map(|&f| seats.get(f).and_then(|s| s.as_ref())))
                     .map_or_else(|| crate::t!("shell.input_controller").into(), |s| s.name.clone())
-            } else if !self.kbm_off && self.focus == i {
+            } else if !self.routing.kbm_off && self.focus == i {
                 crate::t!("shell.input_kbm").into()
             } else {
                 crate::t!("shell.input_waiting").into()
@@ -919,7 +919,7 @@ impl SessionHost {
         }
         // Keep staggered copies visible as "Starting…" rows in the Local Players card
         // until `stagger_tick()` spawns them.
-        for i in self.instances.len()..self.total_count {
+        for i in self.instances.len()..self.stagger.total_count {
             players.push(shell_ui::ShellPlayerRow {
                 index: i,
                 name: crate::t!("overlay.player_n", n = i + 1),
@@ -950,21 +950,21 @@ impl SessionHost {
         let copies: Vec<ui::GameState> = self.instances.iter().map(|i| i.state.clone()).collect();
         let focus_copy = self.focus.min(copies.len().saturating_sub(1));
         let firewall = self.panes.get(self.focus).and_then(|p| p.overlay.firewall.clone());
-        let fps_cap_u16 = match self.fps_cap {
+        let fps_cap_u16 = match self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
         };
-        let (inputs_ready, profiles, kbm_devices, pad_devices, seated_pads) = if self.shell_ui.tab == shell_ui::ShellTab::Inputs {
+        let (inputs_ready, profiles, kbm_devices, pad_devices, seated_pads) = if self.shell.ui.tab == shell_ui::ShellTab::Inputs {
             input_hub::ensure_kbm_monitor();
-            if self.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
-                self.kbm_devices_cache = input_hub::list_kbm_devices();
-                self.kbm_devices_at = Some(Instant::now());
+            if self.routing.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
+                self.routing.kbm_devices_cache = input_hub::list_kbm_devices();
+                self.routing.kbm_devices_at = Some(Instant::now());
             }
             let pad_devices = self.input.pads().device_list_for_ui(true);
-            let total_slots = self.total_count.max(self.instances.len());
+            let total_slots = self.stagger.total_count.max(self.instances.len());
             let seated = (0..total_slots)
                 .map(|i| {
-                    self.seat_map
+                    self.routing.seat_map
                         .get(i)
                         .map(|ports| {
                             ports
@@ -982,20 +982,20 @@ impl SessionHost {
                         .unwrap_or_default()
                 })
                 .collect();
-            (true, self.profiles.clone(), self.kbm_devices_cache.clone(), pad_devices, seated)
-        } else if self.shell_ui.tab == shell_ui::ShellTab::Library && self.shell_ui.input_stage_open() {
+            (true, self.routing.profiles.clone(), self.routing.kbm_devices_cache.clone(), pad_devices, seated)
+        } else if self.shell.ui.tab == shell_ui::ShellTab::Library && self.shell.ui.input_stage_open() {
             input_hub::ensure_kbm_monitor();
-            if self.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
-                self.kbm_devices_cache = input_hub::list_kbm_devices();
-                self.kbm_devices_at = Some(Instant::now());
+            if self.routing.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
+                self.routing.kbm_devices_cache = input_hub::list_kbm_devices();
+                self.routing.kbm_devices_at = Some(Instant::now());
             }
             let pad_devices = self.input.pads().device_list();
-            (false, Vec::new(), self.kbm_devices_cache.clone(), pad_devices, Vec::new())
+            (false, Vec::new(), self.routing.kbm_devices_cache.clone(), pad_devices, Vec::new())
         } else {
             (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
         let gone_count = self.instances.iter().filter(|i| i.gone).count();
-        let total_players = self.total_count.max(self.instances.len()).max(1);
+        let total_players = self.stagger.total_count.max(self.instances.len()).max(1);
         let pane_render_scales: Vec<u8> = (0..total_players)
             .map(|i| self.compositor.as_ref().map_or(100, |c| c.pane_render_scale(i)))
             .collect();
@@ -1003,7 +1003,7 @@ impl SessionHost {
             .map(|i| self.compositor.as_ref().and_then(|c| c.pane_render_scale_override(i)))
             .collect();
         let pane_fps_caps: Vec<Option<u16>> = (0..total_players)
-            .map(|i| self.pane_fps_caps.get(i).copied().flatten())
+            .map(|i| self.perf.pane_fps_caps.get(i).copied().flatten())
             .collect();
         #[cfg(unix)]
         let (audio_per_display, audio_sinks, player_audio_labels) = (
@@ -1024,8 +1024,8 @@ impl SessionHost {
             focus_copy,
             firewall,
             room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
-            kbm_off: self.kbm_off,
-            kbm_player: (!self.kbm_off).then_some(self.focus),
+            kbm_off: self.routing.kbm_off,
+            kbm_player: (!self.routing.kbm_off).then_some(self.focus),
             sync: self.studio_sync(),
             fps_cap: fps_cap_u16,
             upscale: self.compositor.as_ref().is_none_or(CompositorWindow::upscale),
@@ -1033,17 +1033,17 @@ impl SessionHost {
             pane_render_scales,
             pane_scale_overrides,
             pane_fps_caps,
-            vram_budget_at_launch: self.vram_budget_at_launch,
-            vram_budget_saved: self.vram_budget_saved,
-            cpu_balance_at_launch: self.cpu_balance_at_launch,
-            cpu_balance_live: self.cpu_balance_live,
-            priority_boost: self.priority_boost,
+            vram_budget_at_launch: self.perf.vram_budget_at_launch,
+            vram_budget_saved: self.perf.vram_budget_saved,
+            cpu_balance_at_launch: self.perf.cpu_balance_at_launch,
+            cpu_balance_live: self.perf.cpu_balance_live,
+            priority_boost: self.perf.priority_boost,
             perf_hud: perf::PerfHudMode::from_pref(&self.prefs.perf_hud),
             perf_hud_graph: self.prefs.perf_hud_graph,
             monitor_count: mon_count,
-            active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
+            active_monitor: self.shell.ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
-            closing: self.closing_since.is_some(),
+            closing: self.close.since.is_some(),
             inputs_ready,
             profiles,
             kbm_devices,
@@ -1058,19 +1058,19 @@ impl SessionHost {
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(shell_mon));
         let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd_for_monitor(shell_mon) as usize);
         let dpi_scale = self.shell_dpi_scale(shell_mon, mon_bounds);
-        let need_snapshot = self.monitor_overlay_owner.get(shell_mon).copied().flatten() != Some(OverlayOwner::Shell);
+        let need_snapshot = self.shell.monitor_overlay_owner.get(shell_mon).copied().flatten() != Some(OverlayOwner::Shell);
         if mode != ShellPresentMode::Normal {
-            self.shell_ui.mark_dirty();
+            self.shell.ui.mark_dirty();
         }
         #[cfg(unix)]
         if !use_gpu && need_snapshot {
-            self.shell_ui.mark_dirty();
+            self.shell.ui.mark_dirty();
         }
         let hw_cursor = cfg!(windows) && use_gpu && !self.under_gamebar;
-        self.shell_ui.set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
-        let prev_cursor_vis = self.shell_ui.pointer_visible();
-        let prev_cursor_icon = self.shell_ui.cursor_icon();
-        let (actions, frame, stage_px) = self.shell_ui.tick(
+        self.shell.ui.set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
+        let prev_cursor_vis = self.shell.ui.pointer_visible();
+        let prev_cursor_icon = self.shell.ui.cursor_icon();
+        let (actions, frame, stage_px) = self.shell.ui.tick(
             (mon_bounds.width, mon_bounds.height),
             dpi_scale,
             self.prefs.overlay_scale,
@@ -1084,16 +1084,16 @@ impl SessionHost {
             accept_input,
         );
         if mode == ShellPresentMode::Normal
-            && (self.shell_ui.pointer_visible() != prev_cursor_vis || self.shell_ui.cursor_icon() != prev_cursor_icon)
+            && (self.shell.ui.pointer_visible() != prev_cursor_vis || self.shell.ui.cursor_icon() != prev_cursor_icon)
         {
             self.update_pointer(desktop::in_front(std::process::id()));
         }
         if mode == ShellPresentMode::WarmupOnly {
             if use_gpu && let Some((_layer, mut delta)) = frame {
-                self.shell_tex_cache.apply_delta(delta.clone());
+                self.shell.tex_cache.apply_delta(delta.clone());
                 if let Some(c) = self.compositor.as_mut() {
                     c.queue_overlay_delta(shell_mon, delta);
-                    self.shell_last_gpu_mon = Some(shell_mon);
+                    self.shell.last_gpu_mon = Some(shell_mon);
                     self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
                 } else {
                     delta.clear();
@@ -1101,7 +1101,7 @@ impl SessionHost {
             }
             return;
         }
-        let prev_gpu_mon = self.shell_last_gpu_mon;
+        let prev_gpu_mon = self.shell.last_gpu_mon;
         let clear_old_mon = prev_gpu_mon.filter(|&old| {
             old != shell_mon
                 && !self
@@ -1113,13 +1113,13 @@ impl SessionHost {
         let gpu_frame = if use_gpu {
             frame.map(|(layer, delta)| {
                 let mut out_delta = if need_snapshot {
-                    self.shell_tex_cache.snapshot_delta()
+                    self.shell.tex_cache.snapshot_delta()
                 } else {
                     eframe::egui::TexturesDelta::default()
                 };
-                self.shell_tex_cache.apply_delta(delta.clone());
+                self.shell.tex_cache.apply_delta(delta.clone());
                 out_delta.append(delta);
-                self.shell_last_gpu_mon = Some(shell_mon);
+                self.shell.last_gpu_mon = Some(shell_mon);
                 self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
                 (layer, out_delta)
             })
@@ -1128,7 +1128,7 @@ impl SessionHost {
         };
         if let Some(old_mon) = clear_old_mon {
             self.set_monitor_overlay_owner(old_mon, None);
-            self.shell_ui.mark_dirty();
+            self.shell.ui.mark_dirty();
         }
         #[cfg(unix)]
         let mut uploaded_unix_overlay = false;
@@ -1151,7 +1151,7 @@ impl SessionHost {
                     }
                 } else {
                     #[cfg(unix)]
-                    if let Some(ov) = self.shell_ui.take_overlay_pixels() {
+                    if let Some(ov) = self.shell.ui.take_overlay_pixels() {
                         c.set_overlay_and_stage(shell_mon, Some(ov), stage_arg);
                         uploaded_unix_overlay = true;
                     } else {
@@ -1167,7 +1167,7 @@ impl SessionHost {
             self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
         }
         self.apply_shell_actions(actions);
-        if !self.shell_ui.is_visible() {
+        if !self.shell.ui.is_visible() {
             self.finish_shell_close("zoom-in animation finished");
         }
     }
