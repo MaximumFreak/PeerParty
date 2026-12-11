@@ -62,6 +62,7 @@ impl IdentityKey {
         match std::fs::read_to_string(path) {
             Ok(s) => {
                 if let Some(k) = IdentityKey::from_text(&s) {
+                    tighten_private_permissions(path);
                     return k;
                 }
                 let _ = std::fs::rename(path, path.with_extension("bad"));
@@ -74,7 +75,7 @@ impl IdentityKey {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension(format!("new-{}", std::process::id()));
-        if std::fs::write(&tmp, hex(k.key.as_bytes())).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        if write_private(&tmp, hex(k.key.as_bytes()).as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         k
@@ -189,6 +190,40 @@ pub fn normalize_fingerprint(s: &str) -> Option<String> {
 }
 
 
+#[cfg(unix)]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    f.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
+#[cfg(unix)]
+fn tighten_private_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_private_permissions(_path: &Path) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +239,28 @@ mod tests {
         // Never one of PeerParty's own proofs.
         let nonce = [7u8; 16];
         assert!(!ticket_proves(&k.public(), &k.sign_bytes("", &nonce), "", &nonce));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_or_create_uses_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("pp-idkey-perms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("slot-0.ed25519");
+
+        let created = IdentityKey::load_or_create(&path);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "new key file should be 0600, got {mode:o}");
+
+        // Existing world-readable key files are tightened on load while keeping the key.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loaded = IdentityKey::load_or_create(&path);
+        assert_eq!(created.public(), loaded.public());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "loaded key file should be tightened to 0600, got {mode:o}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
