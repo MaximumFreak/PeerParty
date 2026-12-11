@@ -1,0 +1,21 @@
+[package]
+name = "peerparty_hook_rallyhere"
+description = "RallyHere HTTP, session, matchmaking, and config-harvest layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Exposes internal test helpers and parsers for cross-crate tests in `hook`.
+test-util = []
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

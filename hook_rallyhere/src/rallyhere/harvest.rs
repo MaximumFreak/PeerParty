@@ -119,14 +119,14 @@ fn first_page(query: &str) -> bool {
     query.split('&').filter_map(|p| p.split_once('=')).all(|(k, v)| k != "cursor" || v.is_empty() || v == "0")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     /// For a test on this thread: the one host watched, in official mode, and the folder
     /// harvested into.
-    pub(crate) static TEST: std::cell::RefCell<Option<(String, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    pub static TEST: std::cell::RefCell<Option<(String, PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 fn test_setup() -> Option<(String, PathBuf)> {
     TEST.with(|t| t.borrow().clone())
 }
@@ -135,16 +135,16 @@ fn test_setup() -> Option<(String, PathBuf)> {
 /// `official` (its `auto` has no check, so it is LAN). Cheap, as curl asks it for every
 /// body option it is given.
 pub fn active() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if test_setup().is_some() {
         return true;
     }
-    crate::config::modes::mode("rallyhere") == crate::config::modes::Mode::Official && super::has_hosts()
+    crate::host::config_modes_is_official_mode("rallyhere") && super::has_hosts()
 }
 
 /// Whether the answer of a call to `host`'s `path` is held for the harvest.
 pub fn watches(host: &str, path: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if let Some((h, _)) = test_setup() {
         return h == host && route(path).is_some();
     }
@@ -153,7 +153,7 @@ pub fn watches(host: &str, path: &str) -> bool {
 
 /// The folder harvested into.
 fn folder() -> Option<PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if let Some((_, dir)) = test_setup() {
         return Some(dir);
     }
@@ -161,11 +161,11 @@ fn folder() -> Option<PathBuf> {
 }
 
 fn official() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if test_setup().is_some() {
         return true;
     }
-    crate::config::modes::official("rallyhere")
+    crate::host::config_modes_official("rallyhere")
 }
 
 /// A finished call to one of the title's hosts that `watches` held the answer of.

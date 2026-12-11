@@ -60,20 +60,6 @@ use crate::log;
 use crate::net;
 use crate::util::json::Json;
 
-/// The title's RallyHere API on the local HTTPS server. Its certificate needs no names
-/// (see the module comment).
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "rallyhere",
-    cert_names: Vec::new,
-    is_host,
-    handle,
-    upgrade: None,
-    reads_root_early: || false,
-};
-
-/// Lookups of the title's RallyHere hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "rallyhere", is_host, redirect };
-
 /// What the switch and the known hosts make of the layer.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
@@ -151,7 +137,7 @@ pub fn wanted() -> bool {
     let on = net::enabled()
         && !net::skip("rallyhere")
         && decide(crate::config::HookConfig::global().rallyhere, !hosts().is_empty()) == Decision::On
-        && !crate::config::modes::official("rallyhere");
+        && !crate::host::config_modes_official("rallyhere");
     if on {
         // Only this namespace, and only while the stand-in is on. Other lobbies stay
         // at the usual public-session cap.
@@ -527,7 +513,7 @@ pub fn error_body(auth_success: bool, code: &str, desc: &str) -> String {
 }
 
 /// Builders the layer's tests share.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub mod tests_support {
     use super::*;
 
