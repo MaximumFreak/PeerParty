@@ -47,7 +47,7 @@ impl ShellUi {
                     widgets::action_row(
                         ui,
                         |ui| {
-                            let notices_open = self.perf_notices.is_some();
+                            let notices_open = self.perf_tab.notices.is_some();
                             if has_live || notices_open {
                                 let lbl = if notices_open { t!("perf.tune_hide") } else { t!("perf.notices_view") };
                                 let r = ui.push_id("notices-toggle", |ui| {
@@ -61,12 +61,12 @@ impl ShellUi {
                                             self.arm_panel_focus();
                                         }
                                     } else {
-                                        self.perf_notices = Some(super::PerfNoticesDrawer {
+                                        self.perf_tab.notices = Some(super::PerfNoticesDrawer {
                                             pinned: perf.issues.clone(),
                                             applied: Vec::new(),
                                         });
                                     }
-                                    self.dirty = true;
+                                    self.cache.dirty = true;
                                 }
                             }
                         },
@@ -95,7 +95,7 @@ impl ShellUi {
         ui.add_space(6.0);
 
         ui.push_id("perf-notices-drawer", |ui| {
-            let Some(drawer) = &mut self.perf_notices else {
+            let Some(drawer) = &mut self.perf_tab.notices else {
                 return;
             };
             if drawer.pinned.is_empty() && !perf.issues.is_empty() {
@@ -164,7 +164,7 @@ impl ShellUi {
                         drawer.applied.push(kind);
                     }
                 }
-                self.dirty = true;
+                self.cache.dirty = true;
             }
             let has_unpinned = perf.issues.iter().any(|i| !drawer.pinned.iter().any(|p| p.kind == i.kind));
             let has_resolved = drawer.pinned.iter().any(|p| !perf.issues.iter().any(|i| i.kind == p.kind));
@@ -179,15 +179,15 @@ impl ShellUi {
             }
             if refreshed {
                 if perf.issues.is_empty() {
-                    self.perf_notices = None;
+                    self.perf_tab.notices = None;
                 } else {
-                    self.perf_notices = Some(super::PerfNoticesDrawer {
+                    self.perf_tab.notices = Some(super::PerfNoticesDrawer {
                         pinned: perf.issues.clone(),
                         applied: Vec::new(),
                     });
                 }
                 self.arm_panel_focus();
-                self.dirty = true;
+                self.cache.dirty = true;
             }
             ui.add_space(4.0);
         });
@@ -252,13 +252,13 @@ impl ShellUi {
             // Graph mode switcher: FPS vs Frametime (ms) (RTSS signature!)
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t!("perf.graph_label")).font(theme::font(11.0)).color(TEXT3));
-                let fps_r = shell_chrome::pill_button_resp(ui, "FPS", !self.perf_graph_frametime);
+                let fps_r = shell_chrome::pill_button_resp(ui, "FPS", !self.perf_tab.graph_frametime);
                 take_panel_focus(&fps_r, &mut self.focus_panel, true);
                 if fps_r.clicked() {
-                    self.perf_graph_frametime = false;
+                    self.perf_tab.graph_frametime = false;
                 }
-                if shell_chrome::pill_button(ui, t!("perf.graph_frametime"), self.perf_graph_frametime) {
-                    self.perf_graph_frametime = true;
+                if shell_chrome::pill_button(ui, t!("perf.graph_frametime"), self.perf_tab.graph_frametime) {
+                    self.perf_tab.graph_frametime = true;
                 }
             });
             ui.add_space(6.0);
@@ -269,7 +269,7 @@ impl ShellUi {
                 let eff_cap = pane_cap.unwrap_or(view.fps_cap);
                 let target_fps = copy_target_fps(eff_cap, view.sync, if c.monitor_hz >= 30 { c.monitor_hz } else { sys.target_hz });
                 let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
-                let selected = self.perf_selected_pane == Some(c.index);
+                let selected = self.perf_tab.selected_pane == Some(c.index);
                 let scale_ov = view.pane_scale_overrides.get(c.index).copied().flatten();
                 let has_custom = scale_ov.is_some() || pane_cap.is_some();
 
@@ -292,7 +292,7 @@ impl ShellUi {
                                 if !c.gone {
                                     let tune_lbl = if selected { t!("perf.tune_hide") } else if has_custom { t!("perf.tune_custom") } else { t!("perf.tune") };
                                     if shell_chrome::pill_button(ui, tune_lbl, selected || has_custom) {
-                                        self.perf_selected_pane = if selected { None } else { Some(c.index) };
+                                        self.perf_tab.selected_pane = if selected { None } else { Some(c.index) };
                                     }
                                 }
                             },
@@ -320,13 +320,13 @@ impl ShellUi {
 
                         if !c.gone {
                             ui.add_space(3.0);
-                            if self.perf_graph_frametime {
+                            if self.perf_tab.graph_frametime {
                                 let (gr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::hover());
                                 perf_hud::paint_frametime_graph(ui.painter(), gr, &c.frame_ms_history, target_fps, col, 1.0);
                             } else {
                                 let sr = shell_chrome::sparkline(ui, &c.fps_history, target_fps, SAMPLE_SECS, col, 30.0);
                                 if widgets::is_focused(&sr) {
-                                    self.sparkline_focused = true;
+                                    self.perf_tab.sparkline_focused = true;
                                 }
                             }
                             ui.add_space(3.0);

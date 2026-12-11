@@ -25,16 +25,16 @@ impl ShellUi {
     ) -> Option<(Prefs, Prefs)> {
         // Resolve the active local copy for Command Centre actions (`Act as`).
         let copy_count = view.copies.len().max(view.players.len()).max(1);
-        if !self.active_copy_synced || self.active_copy >= copy_count {
-            self.active_copy = view.focus_copy.min(copy_count - 1);
-            self.active_copy_synced = true;
+        if !self.players_tab.active_copy_synced || self.players_tab.active_copy >= copy_count {
+            self.players_tab.active_copy = view.focus_copy.min(copy_count - 1);
+            self.players_tab.active_copy_synced = true;
         }
-        if view.players.get(self.active_copy).is_some_and(|p| p.gone) {
+        if view.players.get(self.players_tab.active_copy).is_some_and(|p| p.gone) {
             if let Some(live_p) = view.players.iter().find(|p| !p.gone) {
-                self.active_copy = live_p.index;
+                self.players_tab.active_copy = live_p.index;
             }
         }
-        let active_copy = self.active_copy;
+        let active_copy = self.players_tab.active_copy;
         let game = view.copy_state(active_copy);
 
         // 1. Header: title, live lobby / room / game subtitle, and Close Session.
@@ -66,7 +66,7 @@ impl ShellUi {
                     }
                     if let Some(c) = &mut self.confirm_close {
                         c.btn_id = Some(r.id);
-                        if self.last_nav_was_pad && widgets::is_focused(&r) {
+                        if self.input.last_nav_was_pad && widgets::is_focused(&r) {
                             widgets::paint_hold_confirm_overlay(ui, r.rect, 7.0, self.close_hold.progress(Instant::now()), pad_style);
                         }
                     }
@@ -188,7 +188,7 @@ impl ShellUi {
             ui.add_space(8.0);
         }
 
-        if let Some((ci, id, name, at)) = self.blocked_undo.clone() {
+        if let Some((ci, id, name, at)) = self.players_tab.blocked_undo.clone() {
             if at.elapsed() < Duration::from_secs(30) {
                 ui.push_id("players-blocked-undo", |ui| {
                     let mut undo = false;
@@ -199,13 +199,13 @@ impl ShellUi {
                     });
                     if undo {
                         actions.push(ShellAction::UnblockPeer { copy_idx: ci, peer_id: id });
-                        self.blocked_undo = None;
+                        self.players_tab.blocked_undo = None;
                         self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
                     }
                 });
                 ui.add_space(8.0);
             } else {
-                self.blocked_undo = None;
+                self.players_tab.blocked_undo = None;
             }
         }
         });
@@ -395,10 +395,10 @@ impl ShellUi {
                                 let is_active = p.index == active_copy;
                                 let lbl = format!("P{} {}", p.index + 1, p.name);
                                 if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
-                                    self.active_copy = p.index;
-                                    self.expanded_peer = None;
-                                    self.block_armed = None;
-                                    self.dirty = true;
+                                    self.players_tab.active_copy = p.index;
+                                    self.players_tab.expanded_peer = None;
+                                    self.players_tab.block_armed = None;
+                                    self.cache.dirty = true;
                                 }
                             }
                         }

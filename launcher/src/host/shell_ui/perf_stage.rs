@@ -36,7 +36,7 @@ impl ShellUi {
         }
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("shell-perf-stage"));
         let p = ctx.layer_painter(layer);
-        let pointer_free = self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
+        let pointer_free = self.pointer.visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
 
         // Preview the chosen In-Game HUD density live on the stage (defaulting to Compact when
         // In-Game HUD is Off so the Performance tab's Live View always displays rich metrics).
@@ -77,7 +77,7 @@ impl ShellUi {
             let pane_cap = view.pane_fps_caps.get(i).copied().flatten().unwrap_or(view.fps_cap);
             let target_fps = copy_target_fps(pane_cap, view.sync, if copy.monitor_hz >= 30 { copy.monitor_hz } else { perf.system.target_hz });
 
-            let selected = self.perf_selected_pane == Some(i);
+            let selected = self.perf_tab.selected_pane == Some(i);
             let osd_rect = perf_hud::paint_pane_osd(
                 &p,
                 origin,
@@ -101,8 +101,8 @@ impl ShellUi {
                     hovered_any_osd = true;
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     if pressed_now {
-                        self.perf_selected_pane = if selected { None } else { Some(i) };
-                        self.dirty = true;
+                        self.perf_tab.selected_pane = if selected { None } else { Some(i) };
+                        self.cache.dirty = true;
                     }
                 }
                 // Avoid colliding the top-right System Ribbon with an OSD card on single/wide top panes.

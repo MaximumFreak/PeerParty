@@ -30,7 +30,7 @@ impl ShellUi {
         let copy_state = view.copy_state(pl.index);
         let copy_in_real_lobby = copy_state.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
         let copy_photon = copy_state.lobby.as_ref().filter(|l| l.kind == "photon.room");
-        let expanded = matched_peer.is_some_and(|p| self.expanded_peer.as_deref() == Some(p.id.as_str()));
+        let expanded = matched_peer.is_some_and(|p| self.players_tab.expanded_peer.as_deref() == Some(p.id.as_str()));
 
         let fill = if pl.zoomed {
             ACCENT.gamma_multiply(0.14)
@@ -84,7 +84,7 @@ impl ShellUi {
                             if let Some(peer) = matched_peer
                                 && shell_chrome::pill_button(ui, if expanded { "▴" } else { t!("overlay.details") }, expanded)
                             {
-                                self.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
+                                self.players_tab.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
                             }
                         }
                     },
@@ -271,7 +271,7 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
-        let expanded = self.expanded_peer.as_deref() == Some(peer.id.as_str());
+        let expanded = self.players_tab.expanded_peer.as_deref() == Some(peer.id.as_str());
         let connect_ip = peer_connect_ip(game, peer);
         let detail = peer_detail(game, peer, false);
         let icon = if peer.server {
@@ -306,7 +306,7 @@ impl ShellUi {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         if shell_chrome::pill_button(ui, if expanded { "▴" } else { t!("overlay.details") }, expanded) {
-                            self.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
+                            self.players_tab.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
                         }
                         if peer.server {
                             if !game.official_servers && shell_chrome::pill_button(ui, t!("overlay.join"), true) {
@@ -380,17 +380,17 @@ impl ShellUi {
                                 }
                             }
                             if peer.public() {
-                                let armed = self.block_armed.as_ref().is_some_and(|(id, at)| id == &peer.id && at.elapsed() < Duration::from_secs(5));
+                                let armed = self.players_tab.block_armed.as_ref().is_some_and(|(id, at)| id == &peer.id && at.elapsed() < Duration::from_secs(5));
                                 let lbl = if armed { t!("overlay.block_again") } else { t!("overlay.block_button") };
                                 if shell_chrome::danger_button(ui, lbl, armed) {
                                     if armed {
                                         actions.push(ShellAction::BlockPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
-                                        self.block_armed = None;
-                                        self.expanded_peer = None;
-                                        self.blocked_undo = Some((active_copy, peer.id.clone(), peer.name.clone(), Instant::now()));
+                                        self.players_tab.block_armed = None;
+                                        self.players_tab.expanded_peer = None;
+                                        self.players_tab.blocked_undo = Some((active_copy, peer.id.clone(), peer.name.clone(), Instant::now()));
                                         self.show_toast(t!("shell.peer_blocked", name = peer.name), WARN);
                                     } else {
-                                        self.block_armed = Some((peer.id.clone(), Instant::now()));
+                                        self.players_tab.block_armed = Some((peer.id.clone(), Instant::now()));
                                     }
                                 }
                             }

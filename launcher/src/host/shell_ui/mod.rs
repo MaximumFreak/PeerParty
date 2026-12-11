@@ -198,6 +198,96 @@ impl ShellPhase {
 
 /// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
 /// + the full embedded PeerParty `App` (Library, Play Together, Settings).
+/// Pointer cursor, visibility, and hardware-cursor tracking for the shell.
+pub(super) struct PointerState {
+    pub(super) cursor: Pos2,
+    pub(super) visible: bool,
+    pub(super) down: bool,
+    pub(super) hw_cursor: bool,
+    pub(super) mon_origin: (i32, i32),
+    pub(super) last_cursor_icon: egui::CursorIcon,
+    pub(super) mouse_logged: bool,
+    /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
+    /// sub-threshold jitter while `input.last_nav_was_pad` is active.
+    pub(super) pad_pointer_anchor: Option<Pos2>,
+}
+
+/// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
+pub(super) struct InputState {
+    pub(super) shift_down: bool,
+    pub(super) ctrl_down: bool,
+    pub(super) alt_down: bool,
+    /// True when `shift_down` / `ctrl_down` was seeded from OS `GetAsyncKeyState` on open
+    /// (pre-capture, e.g. `Shift+Tab`), so it can self-heal if the release happened before
+    /// the low-level keyboard hook took over.
+    pub(super) shift_from_os: bool,
+    pub(super) ctrl_from_os: bool,
+    pub(super) tab_armed: bool,
+    pub(super) esc_prev: bool,
+    pub(super) pad_prev: u32,
+    pub(super) pad_repeat: crate::ui::shared::RepeatTimer,
+    pub(super) pad_scroll_y: f32,
+    pub(super) osk_last_at: Option<Instant>,
+    pub(super) last_nav_was_pad: bool,
+    pub(super) nav_haptic_armed: bool,
+    pub(super) nav_prev_focus: Option<egui::Id>,
+}
+
+/// Interactive drag-and-drop and controller-assignment state for the Inputs tab.
+pub(super) struct InputsTabState {
+    pub(super) selected_device: Option<StageDevice>,
+    pub(super) pad_target_pane: Option<usize>,
+    pub(super) focused_device: Option<StageDevice>,
+    pub(super) input_drag: Option<InputDrag>,
+    pub(super) drop_ripples: Vec<DropRipple>,
+    pub(super) snap_backs: Vec<SnapBack>,
+    pub(super) pane_rects: Vec<(usize, Rect)>,
+    pub(super) last_tick: Instant,
+    pub(super) any_active: bool,
+}
+
+/// Selection and drawer state for the Performance tab.
+pub(super) struct PerfTabState {
+    pub(super) sparkline_focused: bool,
+    /// Player pane currently selected/expanded on the Performance tab (clicked in Live View or panel).
+    pub(super) selected_pane: Option<usize>,
+    /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
+    pub(super) graph_frametime: bool,
+    /// Open Performance Notices drawer state (frozen notice list + applied fixes).
+    pub(super) notices: Option<PerfNoticesDrawer>,
+}
+
+/// Selection, confirmation, and active-copy tracking for the Players tab.
+pub(super) struct PlayersTabState {
+    pub(super) expanded_peer: Option<String>,
+    pub(super) block_armed: Option<(String, Instant)>,
+    pub(super) blocked_undo: Option<(usize, String, String, Instant)>,
+    pub(super) active_copy: usize,
+    pub(super) active_copy_synced: bool,
+}
+
+/// Frame-level dirty tracking and cached last-rendered snapshots for the shell compositor.
+pub(super) struct RenderCache {
+    pub(super) dirty: bool,
+    /// True while egui requests immediate/short-delay repaints (e.g. smooth wheel scroll or
+    /// hover tweens), keeping host tick pacing at 8ms (~125 Hz) until the motion settles.
+    pub(super) egui_fast_anim: bool,
+    pub(super) has_rendered_frame: bool,
+    pub(super) last_tab: ShellTab,
+    pub(super) last_stage_px: Option<[f32; 4]>,
+    pub(super) last_screen_px: (u32, u32),
+    pub(super) last_ppp_bits: u32,
+    pub(super) last_pad: StudioPad,
+    pub(super) last_view: Option<ShellSessionView>,
+    pub(super) last_studio_info: Option<StudioInfo>,
+    pub(super) last_perf: Option<PerfSnapshot>,
+    pub(super) last_accept_input: bool,
+    #[cfg(unix)]
+    pub(super) overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    #[cfg(unix)]
+    pub(super) overlay_dirty: bool,
+}
+
 pub struct ShellUi {
     pub active: bool,
     pub tab: ShellTab,
@@ -218,82 +308,22 @@ pub struct ShellUi {
     render: render::Renderer,
     fonts: bool,
     ppp: f32,
-    cursor: Pos2,
-    pointer_visible: bool,
-    pointer_down: bool,
-    hw_cursor: bool,
-    mon_origin: (i32, i32),
-    last_cursor_icon: egui::CursorIcon,
-    shift_down: bool,
-    ctrl_down: bool,
-    alt_down: bool,
-    /// True when `shift_down` / `ctrl_down` was seeded from OS `GetAsyncKeyState` on open
-    /// (pre-capture, e.g. `Shift+Tab`), so it can self-heal if the release happened before
-    /// the low-level keyboard hook took over.
-    shift_from_os: bool,
-    ctrl_from_os: bool,
-    tab_armed: bool,
-    esc_prev: bool,
-    pad_prev: u32,
-    pad_repeat: crate::ui::shared::RepeatTimer,
-    pad_scroll_y: f32,
-    osk_last_at: Option<Instant>,
+    pointer: PointerState,
+    input: InputState,
     on_steamos: bool,
     focus_panel: bool,
     tab_anim_at: Option<Instant>,
     tab_slide_dir: f32,
     toast: Option<ShellToast>,
     next_wakeup: Option<Instant>,
-    sparkline_focused: bool,
-    /// Player pane currently selected/expanded on the Performance tab (clicked in Live View or panel).
-    perf_selected_pane: Option<usize>,
-    /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
-    perf_graph_frametime: bool,
-    /// Open Performance Notices drawer state (frozen notice list + applied fixes).
-    perf_notices: Option<PerfNoticesDrawer>,
-    last_nav_was_pad: bool,
-    /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
-    /// sub-threshold jitter while `last_nav_was_pad` is active.
-    pad_pointer_anchor: Option<Pos2>,
-    mouse_logged: bool,
+    perf_tab: PerfTabState,
     gamebar_tip: bool,
-    selected_device: Option<StageDevice>,
-    pad_target_pane: Option<usize>,
-    focused_device: Option<StageDevice>,
-    input_drag: Option<InputDrag>,
-    drop_ripples: Vec<DropRipple>,
-    snap_backs: Vec<SnapBack>,
-    pane_rects: Vec<(usize, Rect)>,
-    inputs_last_tick: Instant,
-    inputs_any_active: bool,
+    inputs_tab: InputsTabState,
     confirm_close: Option<CloseConfirm>,
     close_hold: crate::ui::shared::HoldConfirm,
-    nav_haptic_armed: bool,
-    nav_prev_focus: Option<egui::Id>,
-    expanded_peer: Option<String>,
-    block_armed: Option<(String, Instant)>,
-    blocked_undo: Option<(usize, String, String, Instant)>,
-    active_copy: usize,
-    active_copy_synced: bool,
+    players_tab: PlayersTabState,
     pub last_frame: Instant,
-    dirty: bool,
-    /// True while egui requests immediate/short-delay repaints (e.g. smooth wheel scroll or
-    /// hover tweens), keeping host tick pacing at 8ms (~125 Hz) until the motion settles.
-    egui_fast_anim: bool,
-    has_rendered_frame: bool,
-    last_tab: ShellTab,
-    last_stage_px: Option<[f32; 4]>,
-    last_screen_px: (u32, u32),
-    last_ppp_bits: u32,
-    last_pad: StudioPad,
-    last_view: Option<ShellSessionView>,
-    last_studio_info: Option<StudioInfo>,
-    last_perf: Option<PerfSnapshot>,
-    last_accept_input: bool,
-    #[cfg(unix)]
-    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
-    #[cfg(unix)]
-    overlay_dirty: bool,
+    cache: RenderCache,
 }
 
 impl Default for ShellUi {
@@ -320,72 +350,84 @@ impl ShellUi {
             render: render::Renderer::transparent(),
             fonts: false,
             ppp: 1.0,
-            cursor: pos2(400.0, 300.0),
-            pointer_visible: true,
-            pointer_down: false,
-            hw_cursor: false,
-            mon_origin: (0, 0),
-            last_cursor_icon: egui::CursorIcon::Default,
-            shift_down: false,
-            ctrl_down: false,
-            alt_down: false,
-            shift_from_os: false,
-            ctrl_from_os: false,
-            tab_armed: true,
-            esc_prev: false,
-            pad_prev: 0,
-            pad_repeat: crate::ui::shared::RepeatTimer::default(),
-            pad_scroll_y: 0.0,
-            osk_last_at: None,
+            pointer: PointerState {
+                cursor: pos2(400.0, 300.0),
+                visible: true,
+                down: false,
+                hw_cursor: false,
+                mon_origin: (0, 0),
+                last_cursor_icon: egui::CursorIcon::Default,
+                mouse_logged: false,
+                pad_pointer_anchor: None,
+            },
+            input: InputState {
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                shift_from_os: false,
+                ctrl_from_os: false,
+                tab_armed: true,
+                esc_prev: false,
+                pad_prev: 0,
+                pad_repeat: crate::ui::shared::RepeatTimer::default(),
+                pad_scroll_y: 0.0,
+                osk_last_at: None,
+                last_nav_was_pad: false,
+                nav_haptic_armed: false,
+                nav_prev_focus: None,
+            },
             on_steamos: crate::steamos::is_steamos(),
             focus_panel: false,
             tab_anim_at: None,
             tab_slide_dir: 0.0,
             toast: None,
             next_wakeup: None,
-            sparkline_focused: false,
-            perf_selected_pane: None,
-            perf_graph_frametime: false,
-            perf_notices: None,
-            last_nav_was_pad: false,
-            pad_pointer_anchor: None,
-            mouse_logged: false,
+            perf_tab: PerfTabState {
+                sparkline_focused: false,
+                selected_pane: None,
+                graph_frametime: false,
+                notices: None,
+            },
             gamebar_tip: false,
-            selected_device: None,
-            pad_target_pane: None,
-            focused_device: None,
-            input_drag: None,
-            drop_ripples: Vec::new(),
-            snap_backs: Vec::new(),
-            pane_rects: Vec::new(),
-            inputs_last_tick: now,
-            inputs_any_active: false,
+            inputs_tab: InputsTabState {
+                selected_device: None,
+                pad_target_pane: None,
+                focused_device: None,
+                input_drag: None,
+                drop_ripples: Vec::new(),
+                snap_backs: Vec::new(),
+                pane_rects: Vec::new(),
+                last_tick: now,
+                any_active: false,
+            },
             confirm_close: None,
             close_hold: crate::ui::shared::HoldConfirm::default(),
-            nav_haptic_armed: false,
-            nav_prev_focus: None,
-            expanded_peer: None,
-            block_armed: None,
-            blocked_undo: None,
-            active_copy: 0,
-            active_copy_synced: false,
+            players_tab: PlayersTabState {
+                expanded_peer: None,
+                block_armed: None,
+                blocked_undo: None,
+                active_copy: 0,
+                active_copy_synced: false,
+            },
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
-            dirty: false,
-            egui_fast_anim: false,
-            has_rendered_frame: false,
-            last_tab: ShellTab::Players,
-            last_stage_px: None,
-            last_screen_px: (0, 0),
-            last_ppp_bits: 0,
-            last_pad: StudioPad::default(),
-            last_view: None,
-            last_studio_info: None,
-            last_perf: None,
-            last_accept_input: true,
-            #[cfg(unix)]
-            overlay_rgba: None,
-            #[cfg(unix)]
-            overlay_dirty: false,
+            cache: RenderCache {
+                dirty: false,
+                egui_fast_anim: false,
+                has_rendered_frame: false,
+                last_tab: ShellTab::Players,
+                last_stage_px: None,
+                last_screen_px: (0, 0),
+                last_ppp_bits: 0,
+                last_pad: StudioPad::default(),
+                last_view: None,
+                last_studio_info: None,
+                last_perf: None,
+                last_accept_input: true,
+                #[cfg(unix)]
+                overlay_rgba: None,
+                #[cfg(unix)]
+                overlay_dirty: false,
+            },
         }
     }
 
@@ -394,7 +436,7 @@ impl ShellUi {
         self.ensure_fonts();
         app.attach_embedded(self.ctx.clone(), true);
         self.app = Some(app);
-        self.has_rendered_frame = false;
+        self.cache.has_rendered_frame = false;
     }
 
     /// Takes back the embedded `App` when the session ends so the desktop shell resumes with
@@ -412,7 +454,7 @@ impl ShellUi {
         if let Some(app) = self.app.as_mut() {
             app.sync_prefs_from_host(prefs);
         }
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     pub(super) fn emit_haptic(&self, haptic: crate::host::pad::Haptic, actions: &mut Vec<ShellAction>) {
@@ -447,18 +489,18 @@ impl ShellUi {
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
     /// and the virtual-desktop origin `(x, y)` of monitor 0 for `Input::Pos` conversion.
     pub fn set_hardware_cursor(&mut self, hw_cursor: bool, mon_origin: (i32, i32)) {
-        self.hw_cursor = hw_cursor;
-        self.mon_origin = mon_origin;
+        self.pointer.hw_cursor = hw_cursor;
+        self.pointer.mon_origin = mon_origin;
     }
 
     /// Whether the shell pointer should be shown (hidden while navigating by controller).
     pub fn pointer_visible(&self) -> bool {
-        self.pointer_visible
+        self.pointer.visible
     }
 
     /// Last egui cursor shape requested by the shell UI (mapped to native Win32 cursor).
     pub fn cursor_icon(&self) -> egui::CursorIcon {
-        self.last_cursor_icon
+        self.pointer.last_cursor_icon
     }
 
     /// True while the launch auto-zoom-in is still armed on the `Players` tab.
@@ -500,7 +542,7 @@ impl ShellUi {
         (opening && self.stage_t < 0.999)
             || (!opening && self.stage_t > 0.001)
             || self.phase.is_gliding()
-            || (opening && self.egui_fast_anim)
+            || (opening && self.cache.egui_fast_anim)
             || (self.animations
                 && opening
                 && self.phase.launch_started().is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
@@ -509,13 +551,13 @@ impl ShellUi {
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
             || (opening
                 && self.tab == ShellTab::Inputs
-                && (self.input_drag.as_ref().is_some_and(InputDrag::is_active)
+                && (self.inputs_tab.input_drag.as_ref().is_some_and(InputDrag::is_active)
                     || (self.animations
-                        && (self.pad_target_pane.is_some()
-                            || self.selected_device.is_some()
-                            || self.inputs_any_active
-                            || !self.drop_ripples.is_empty()
-                            || !self.snap_backs.is_empty()))))
+                        && (self.inputs_tab.pad_target_pane.is_some()
+                            || self.inputs_tab.selected_device.is_some()
+                            || self.inputs_tab.any_active
+                            || !self.inputs_tab.drop_ripples.is_empty()
+                            || !self.inputs_tab.snap_backs.is_empty()))))
             || (self.animations
                 && opening
                 && self.toast.as_ref().is_some_and(|t| {
@@ -542,15 +584,15 @@ impl ShellUi {
             fold(self.studio.notice_due());
         }
         if self.phase.is_opening() && self.tab == ShellTab::Players {
-            fold(self.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
-            fold(self.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
+            fold(self.players_tab.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
+            fold(self.players_tab.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
         }
         due
     }
 
     /// True when the shell has pending animations, egui tweens, or held directional repeat.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.cache.dirty
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
@@ -559,7 +601,7 @@ impl ShellUi {
 
     pub fn show_toast_with_icon(&mut self, text: impl Into<String>, color: Color32, icon: crate::ui::icons::Icon) {
         self.toast = Some(ShellToast { text: text.into(), color, icon, at: Instant::now() });
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     /// Invokes Steam's OSK when explicitly pressing `A` on a focused text field inside `ShellUi`.
@@ -569,26 +611,26 @@ impl ShellUi {
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
-        if !crate::steamos::should_open_steam_keyboard(self.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
+        if !crate::steamos::should_open_steam_keyboard(self.input.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
             return false;
         }
         let now = Instant::now();
-        if self.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
-            self.osk_last_at = Some(now);
+        if self.input.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
+            self.input.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }
         true
     }
 
     fn clear_inputs_interaction(&mut self) {
-        self.selected_device = None;
-        self.pad_target_pane = None;
-        self.focused_device = None;
-        self.input_drag = None;
-        self.drop_ripples.clear();
-        self.snap_backs.clear();
-        self.pane_rects.clear();
-        self.inputs_any_active = false;
+        self.inputs_tab.selected_device = None;
+        self.inputs_tab.pad_target_pane = None;
+        self.inputs_tab.focused_device = None;
+        self.inputs_tab.input_drag = None;
+        self.inputs_tab.drop_ripples.clear();
+        self.inputs_tab.snap_backs.clear();
+        self.inputs_tab.pane_rects.clear();
+        self.inputs_tab.any_active = false;
     }
 
     fn spawn_drop_ripple(&mut self, pane: usize, center: Option<Pos2>) {
@@ -596,15 +638,15 @@ impl ShellUi {
             return;
         }
         let c = center
-            .or_else(|| self.pane_rects.iter().find(|(i, _)| *i == pane).map(|(_, r)| r.center()))
-            .unwrap_or(self.cursor);
+            .or_else(|| self.inputs_tab.pane_rects.iter().find(|(i, _)| *i == pane).map(|(_, r)| r.center()))
+            .unwrap_or(self.pointer.cursor);
         let color = PLAYER_COLORS[pane % PLAYER_COLORS.len()];
-        self.drop_ripples.push(DropRipple { pane, center: c, color, started_at: Instant::now() });
-        self.dirty = true;
+        self.inputs_tab.drop_ripples.push(DropRipple { pane, center: c, color, started_at: Instant::now() });
+        self.cache.dirty = true;
     }
 
     fn commit_target_pane_assign(&mut self, target: usize, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
-        if let Some(dev) = self.selected_device.take() {
+        if let Some(dev) = self.inputs_tab.selected_device.take() {
             let (_, label) = dev.name_entry();
             let prev_owner = owner_of_device(&view.profiles, &dev).map(|(p, _)| p);
             actions.push(ShellAction::AssignInputDevice { target, device: dev });
@@ -616,9 +658,9 @@ impl ShellUi {
             };
             self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
         }
-        self.pad_target_pane = None;
+        self.inputs_tab.pad_target_pane = None;
         self.arm_panel_focus();
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     fn handle_esc_dismiss(
@@ -648,39 +690,39 @@ impl ShellUi {
             if let Some(id) = self.ctx.memory(|m| m.focused()) {
                 self.ctx.memory_mut(|m| m.surrender_focus(id));
             }
-        } else if self.input_drag.take().is_some() {
-            self.dirty = true;
-        } else if self.pad_target_pane.is_some() || self.selected_device.is_some() {
-            self.pad_target_pane = None;
-            self.selected_device = None;
+        } else if self.inputs_tab.input_drag.take().is_some() {
+            self.cache.dirty = true;
+        } else if self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some() {
+            self.inputs_tab.pad_target_pane = None;
+            self.inputs_tab.selected_device = None;
             self.arm_panel_focus();
-            self.dirty = true;
+            self.cache.dirty = true;
         } else if self.confirm_close.take().is_some() {
-            self.dirty = true;
-        } else if self.tab == ShellTab::Performance && self.perf_notices.is_some() {
+            self.cache.dirty = true;
+        } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
             self.close_perf_notices();
             self.arm_panel_focus();
-            self.dirty = true;
-        } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
-            self.dirty = true;
+            self.cache.dirty = true;
+        } else if self.players_tab.block_armed.take().is_some() || self.players_tab.expanded_peer.take().is_some() {
+            self.cache.dirty = true;
         } else {
             *close_reason = Some("Esc");
         }
     }
 
     fn close_perf_notices(&mut self) {
-        self.perf_notices = None;
+        self.perf_tab.notices = None;
     }
 
     fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
-        if self.tab != ShellTab::Inputs || self.pad_target_pane.is_none() || self.selected_device.is_none() {
+        if self.tab != ShellTab::Inputs || self.inputs_tab.pad_target_pane.is_none() || self.inputs_tab.selected_device.is_none() {
             return false;
         }
         let total_players = view.total_players.max(view.player_count).max(1);
-        let mut cur_pane = self.pad_target_pane.unwrap_or(0).min(total_players - 1);
-        if !self.pane_rects.is_empty() && !self.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
-            cur_pane = self.pane_rects[0].0;
-            self.pad_target_pane = Some(cur_pane);
+        let mut cur_pane = self.inputs_tab.pad_target_pane.unwrap_or(0).min(total_players - 1);
+        if !self.inputs_tab.pane_rects.is_empty() && !self.inputs_tab.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+            cur_pane = self.inputs_tab.pane_rects[0].0;
+            self.inputs_tab.pad_target_pane = Some(cur_pane);
         }
         let dir = match vk {
             0x25 => Some(super::pad::LEFT),
@@ -691,9 +733,9 @@ impl ShellUi {
         };
         if let Some(d) = dir {
             widgets::set_nav_mode(true);
-            let next = step_target_pane(cur_pane, d, &self.pane_rects, total_players);
-            self.pad_target_pane = Some(next);
-            self.dirty = true;
+            let next = step_target_pane(cur_pane, d, &self.inputs_tab.pane_rects, total_players);
+            self.inputs_tab.pad_target_pane = Some(next);
+            self.cache.dirty = true;
             return true;
         }
         if vk == 0x0D || vk == 0x20 {
@@ -708,16 +750,16 @@ impl ShellUi {
     }
 
     fn commit_target_pane_unassign(&mut self, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
-        if let Some(dev) = self.selected_device.clone()
+        if let Some(dev) = self.inputs_tab.selected_device.clone()
             && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
         {
             let (_, label) = dev.name_entry();
             actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
             self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
-            self.selected_device = None;
-            self.pad_target_pane = None;
+            self.inputs_tab.selected_device = None;
+            self.inputs_tab.pad_target_pane = None;
             self.arm_panel_focus();
-            self.dirty = true;
+            self.cache.dirty = true;
         }
     }
 
@@ -736,8 +778,8 @@ impl ShellUi {
         self.clear_inputs_interaction();
         self.close_perf_notices();
         self.confirm_close = None;
-        self.expanded_peer = None;
-        self.block_armed = None;
+        self.players_tab.expanded_peer = None;
+        self.players_tab.block_armed = None;
         self.ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
@@ -749,7 +791,7 @@ impl ShellUi {
         } else {
             self.focus_panel = false;
         }
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
@@ -795,10 +837,10 @@ impl ShellUi {
     /// Forces the next `tick()` to redraw even if inputs/view state have not changed
     /// (used by offscreen warm-up passes and the final atomic underlay -> overlay swap).
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.cache.dirty = true;
         #[cfg(unix)]
         {
-            self.overlay_dirty = true;
+            self.cache.overlay_dirty = true;
         }
     }
 
@@ -831,56 +873,56 @@ impl ShellUi {
         let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        self.cursor = match cursor_rel_px {
+        self.pointer.cursor = match cursor_rel_px {
             Some((cx, cy)) if cx >= 0 && cy >= 0 && (cx as u32) < w && (cy as u32) < h => {
                 pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)))
             }
             _ => pos2(screen.x * 0.5, screen.y * 0.5),
         };
         let start_pad = !show_pointer || self.on_steamos;
-        self.pointer_visible = !start_pad;
-        self.pointer_down = false;
+        self.pointer.visible = !start_pad;
+        self.pointer.down = false;
         self.sync_modifiers();
-        self.pad_prev = initial_pad;
-        self.pad_repeat.reset();
+        self.input.pad_prev = initial_pad;
+        self.input.pad_repeat.reset();
         self.tab_anim_at = None;
         self.tab_slide_dir = 0.0;
         self.toast = None;
         self.next_wakeup = None;
-        self.sparkline_focused = false;
-        self.last_nav_was_pad = start_pad;
-        self.pad_pointer_anchor = None;
+        self.perf_tab.sparkline_focused = false;
+        self.input.last_nav_was_pad = start_pad;
+        self.pointer.pad_pointer_anchor = None;
         if start_pad {
             widgets::set_nav_mode(true);
             self.arm_panel_focus();
         } else {
             self.focus_panel = false;
         }
-        self.mouse_logged = false;
+        self.pointer.mouse_logged = false;
         self.confirm_close = None;
-        self.active_copy_synced = false;
+        self.players_tab.active_copy_synced = false;
         self.clear_inputs_interaction();
-        self.esc_prev = input::global_esc_down();
+        self.input.esc_prev = input::global_esc_down();
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         let init_pad = StudioPad { connected: start_pad || initial_pad != 0, buttons: initial_pad, ..StudioPad::default() };
         self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
         if start_pad {
             self.studio.set_using_pad(true);
         }
-        self.has_rendered_frame = false;
-        self.last_stage_px = None;
-        self.dirty = true;
+        self.cache.has_rendered_frame = false;
+        self.cache.last_stage_px = None;
+        self.cache.dirty = true;
     }
 
     /// Syncs held controller buttons while Game Bar or a popup temporarily owns input so
     /// buttons pressed there never fire on the shell once focus returns.
     pub fn sync_pad_held(&mut self, buttons: u32) {
-        self.pad_prev = buttons;
-        self.pad_repeat.reset();
-        self.esc_prev = input::global_esc_down();
-        self.pointer_down = false;
+        self.input.pad_prev = buttons;
+        self.input.pad_repeat.reset();
+        self.input.esc_prev = input::global_esc_down();
+        self.pointer.down = false;
         self.sync_modifiers();
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     /// Re-syncs tracked modifier/Tab states from OS key state (when global key polling is
@@ -888,19 +930,19 @@ impl ShellUi {
     /// held on another monitor never leak into the shell).
     pub fn sync_modifiers(&mut self) {
         if input::allow_global_key_poll() {
-            self.shift_down = super::desktop::key_down(0x10);
-            self.ctrl_down = super::desktop::key_down(0x11);
-            self.shift_from_os = self.shift_down;
-            self.ctrl_from_os = self.ctrl_down;
-            self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
-            self.tab_armed = !super::desktop::key_down(0x09);
+            self.input.shift_down = super::desktop::key_down(0x10);
+            self.input.ctrl_down = super::desktop::key_down(0x11);
+            self.input.shift_from_os = self.input.shift_down;
+            self.input.ctrl_from_os = self.input.ctrl_down;
+            self.input.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+            self.input.tab_armed = !super::desktop::key_down(0x09);
         } else {
-            self.shift_down = false;
-            self.ctrl_down = false;
-            self.shift_from_os = false;
-            self.ctrl_from_os = false;
-            self.alt_down = false;
-            self.tab_armed = true;
+            self.input.shift_down = false;
+            self.input.ctrl_down = false;
+            self.input.shift_from_os = false;
+            self.input.ctrl_from_os = false;
+            self.input.alt_down = false;
+            self.input.tab_armed = true;
         }
     }
 
@@ -917,17 +959,17 @@ impl ShellUi {
         }
         let ppp = self.ppp.max(0.75);
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        self.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
-        if self.last_nav_was_pad {
-            self.pad_pointer_anchor = Some(self.cursor);
+        self.pointer.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
+        if self.input.last_nav_was_pad {
+            self.pointer.pad_pointer_anchor = Some(self.pointer.cursor);
         }
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     /// Shows a helpful dismissible tip when Xbox Game Bar popped up on the same Guide press.
     pub fn show_gamebar_tip(&mut self) {
         self.gamebar_tip = true;
-        self.dirty = true;
+        self.cache.dirty = true;
     }
 
     /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
@@ -935,13 +977,13 @@ impl ShellUi {
         let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
         self.phase = ShellPhase::Closing { from: self.visual_stage };
         self.confirm_close = None;
-        self.expanded_peer = None;
-        self.block_armed = None;
+        self.players_tab.expanded_peer = None;
+        self.players_tab.block_armed = None;
         self.clear_inputs_interaction();
         self.close_perf_notices();
         self.focus_panel = false;
-        self.pad_repeat.reset();
-        self.pad_scroll_y = 0.0;
+        self.input.pad_repeat.reset();
+        self.input.pad_scroll_y = 0.0;
         if let Some(app) = self.app.as_mut() {
             app.set_embedded_pad_scroll(0.0);
         }
@@ -953,7 +995,7 @@ impl ShellUi {
             self.active = false;
             self.studio.close();
         }
-        self.dirty = true;
+        self.cache.dirty = true;
         out.push(ShellAction::Resume);
         out
     }
@@ -965,24 +1007,24 @@ impl ShellUi {
         self.stage_t = 0.0;
         self.visual_stage = None;
         self.confirm_close = None;
-        self.expanded_peer = None;
-        self.block_armed = None;
-        self.blocked_undo = None;
+        self.players_tab.expanded_peer = None;
+        self.players_tab.block_armed = None;
+        self.players_tab.blocked_undo = None;
         self.clear_inputs_interaction();
         self.close_perf_notices();
         self.focus_panel = false;
         self.toast = None;
         self.next_wakeup = None;
-        self.sparkline_focused = false;
-        self.last_nav_was_pad = false;
-        self.pad_pointer_anchor = None;
-        self.shift_from_os = false;
-        self.ctrl_from_os = false;
-        self.egui_fast_anim = false;
-        self.has_rendered_frame = false;
-        self.last_stage_px = None;
-        self.pad_repeat.reset();
-        self.pad_scroll_y = 0.0;
+        self.perf_tab.sparkline_focused = false;
+        self.input.last_nav_was_pad = false;
+        self.pointer.pad_pointer_anchor = None;
+        self.input.shift_from_os = false;
+        self.input.ctrl_from_os = false;
+        self.cache.egui_fast_anim = false;
+        self.cache.has_rendered_frame = false;
+        self.cache.last_stage_px = None;
+        self.input.pad_repeat.reset();
+        self.input.pad_scroll_y = 0.0;
         if let Some(app) = self.app.as_mut() {
             app.set_embedded_pad_scroll(0.0);
         }
@@ -1115,11 +1157,11 @@ impl ShellUi {
     /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
     #[cfg(unix)]
     pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
-        if !self.overlay_dirty {
+        if !self.cache.overlay_dirty {
             return None;
         }
-        self.overlay_dirty = false;
-        self.overlay_rgba.clone()
+        self.cache.overlay_dirty = false;
+        self.cache.overlay_rgba.clone()
     }
 
     fn ensure_fonts(&mut self) {
@@ -1134,9 +1176,9 @@ impl ShellUi {
 
     fn current_modifiers(&self) -> Modifiers {
         let global = input::allow_global_key_poll();
-        let ctrl = self.ctrl_down || (global && super::desktop::key_down(0x11));
-        let shift = self.shift_down || (global && super::desktop::key_down(0x10));
-        let alt = self.alt_down || (global && (input::alt_down() || super::desktop::key_down(0x12)));
+        let ctrl = self.input.ctrl_down || (global && super::desktop::key_down(0x11));
+        let shift = self.input.shift_down || (global && super::desktop::key_down(0x10));
+        let alt = self.input.alt_down || (global && (input::alt_down() || super::desktop::key_down(0x12)));
         Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
     }
 
