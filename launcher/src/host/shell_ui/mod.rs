@@ -199,93 +199,93 @@ impl ShellPhase {
 /// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
 /// + the full embedded PeerParty `App` (Library, Play Together, Settings).
 /// Pointer cursor, visibility, and hardware-cursor tracking for the shell.
-pub(super) struct PointerState {
-    pub(super) cursor: Pos2,
-    pub(super) visible: bool,
-    pub(super) down: bool,
-    pub(super) hw_cursor: bool,
-    pub(super) mon_origin: (i32, i32),
-    pub(super) last_cursor_icon: egui::CursorIcon,
-    pub(super) mouse_logged: bool,
+struct PointerState {
+    cursor: Pos2,
+    visible: bool,
+    down: bool,
+    hw_cursor: bool,
+    mon_origin: (i32, i32),
+    last_cursor_icon: egui::CursorIcon,
+    mouse_logged: bool,
     /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
     /// sub-threshold jitter while `input.last_nav_was_pad` is active.
-    pub(super) pad_pointer_anchor: Option<Pos2>,
+    pad_pointer_anchor: Option<Pos2>,
 }
 
 /// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
-pub(super) struct InputState {
-    pub(super) shift_down: bool,
-    pub(super) ctrl_down: bool,
-    pub(super) alt_down: bool,
+struct InputState {
+    shift_down: bool,
+    ctrl_down: bool,
+    alt_down: bool,
     /// True when `shift_down` / `ctrl_down` was seeded from OS `GetAsyncKeyState` on open
     /// (pre-capture, e.g. `Shift+Tab`), so it can self-heal if the release happened before
     /// the low-level keyboard hook took over.
-    pub(super) shift_from_os: bool,
-    pub(super) ctrl_from_os: bool,
-    pub(super) tab_armed: bool,
-    pub(super) esc_prev: bool,
-    pub(super) pad_prev: u32,
-    pub(super) pad_repeat: crate::ui::shared::RepeatTimer,
-    pub(super) pad_scroll_y: f32,
-    pub(super) osk_last_at: Option<Instant>,
-    pub(super) last_nav_was_pad: bool,
-    pub(super) nav_haptic_armed: bool,
-    pub(super) nav_prev_focus: Option<egui::Id>,
+    shift_from_os: bool,
+    ctrl_from_os: bool,
+    tab_armed: bool,
+    esc_prev: bool,
+    pad_prev: u32,
+    pad_repeat: crate::ui::shared::RepeatTimer,
+    pad_scroll_y: f32,
+    osk_last_at: Option<Instant>,
+    last_nav_was_pad: bool,
+    nav_haptic_armed: bool,
+    nav_prev_focus: Option<egui::Id>,
 }
 
 /// Interactive drag-and-drop and controller-assignment state for the Inputs tab.
-pub(super) struct InputsTabState {
-    pub(super) selected_device: Option<StageDevice>,
-    pub(super) pad_target_pane: Option<usize>,
-    pub(super) focused_device: Option<StageDevice>,
-    pub(super) input_drag: Option<InputDrag>,
-    pub(super) drop_ripples: Vec<DropRipple>,
-    pub(super) snap_backs: Vec<SnapBack>,
-    pub(super) pane_rects: Vec<(usize, Rect)>,
-    pub(super) last_tick: Instant,
-    pub(super) any_active: bool,
+struct InputsTabState {
+    selected_device: Option<StageDevice>,
+    pad_target_pane: Option<usize>,
+    focused_device: Option<StageDevice>,
+    input_drag: Option<InputDrag>,
+    drop_ripples: Vec<DropRipple>,
+    snap_backs: Vec<SnapBack>,
+    pane_rects: Vec<(usize, Rect)>,
+    last_tick: Instant,
+    any_active: bool,
 }
 
 /// Selection and drawer state for the Performance tab.
-pub(super) struct PerfTabState {
-    pub(super) sparkline_focused: bool,
+struct PerfTabState {
+    sparkline_focused: bool,
     /// Player pane currently selected/expanded on the Performance tab (clicked in Live View or panel).
-    pub(super) selected_pane: Option<usize>,
+    selected_pane: Option<usize>,
     /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
-    pub(super) graph_frametime: bool,
+    graph_frametime: bool,
     /// Open Performance Notices drawer state (frozen notice list + applied fixes).
-    pub(super) notices: Option<PerfNoticesDrawer>,
+    notices: Option<PerfNoticesDrawer>,
 }
 
 /// Selection, confirmation, and active-copy tracking for the Players tab.
-pub(super) struct PlayersTabState {
-    pub(super) expanded_peer: Option<String>,
-    pub(super) block_armed: Option<(String, Instant)>,
-    pub(super) blocked_undo: Option<(usize, String, String, Instant)>,
-    pub(super) active_copy: usize,
-    pub(super) active_copy_synced: bool,
+struct PlayersTabState {
+    expanded_peer: Option<String>,
+    block_armed: Option<(String, Instant)>,
+    blocked_undo: Option<(usize, String, String, Instant)>,
+    active_copy: usize,
+    active_copy_synced: bool,
 }
 
 /// Frame-level dirty tracking and cached last-rendered snapshots for the shell compositor.
-pub(super) struct RenderCache {
-    pub(super) dirty: bool,
+struct RenderCache {
+    dirty: bool,
     /// True while egui requests immediate/short-delay repaints (e.g. smooth wheel scroll or
     /// hover tweens), keeping host tick pacing at 8ms (~125 Hz) until the motion settles.
-    pub(super) egui_fast_anim: bool,
-    pub(super) has_rendered_frame: bool,
-    pub(super) last_tab: ShellTab,
-    pub(super) last_stage_px: Option<[f32; 4]>,
-    pub(super) last_screen_px: (u32, u32),
-    pub(super) last_ppp_bits: u32,
-    pub(super) last_pad: StudioPad,
-    pub(super) last_view: Option<ShellSessionView>,
-    pub(super) last_studio_info: Option<StudioInfo>,
-    pub(super) last_perf: Option<PerfSnapshot>,
-    pub(super) last_accept_input: bool,
+    egui_fast_anim: bool,
+    has_rendered_frame: bool,
+    last_tab: ShellTab,
+    last_stage_px: Option<[f32; 4]>,
+    last_screen_px: (u32, u32),
+    last_ppp_bits: u32,
+    last_pad: StudioPad,
+    last_view: Option<ShellSessionView>,
+    last_studio_info: Option<StudioInfo>,
+    last_perf: Option<PerfSnapshot>,
+    last_accept_input: bool,
     #[cfg(unix)]
-    pub(super) overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
     #[cfg(unix)]
-    pub(super) overlay_dirty: bool,
+    overlay_dirty: bool,
 }
 
 pub struct ShellUi {
