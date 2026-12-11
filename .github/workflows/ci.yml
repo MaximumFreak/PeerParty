@@ -17,6 +17,7 @@ concurrency:
 permissions:
   contents: read
   pull-requests: read
+  packages: read
 
 jobs:
   changes:
@@ -27,8 +28,9 @@ jobs:
       test_core: ${{ steps.plan.outputs.test_core }}
       test_hook: ${{ steps.plan.outputs.test_hook }}
       test_launcher: ${{ steps.plan.outputs.test_launcher }}
-      win_build: ${{ steps.plan.outputs.win_build }}
-      linux_build: ${{ steps.plan.outputs.linux_build }}
+      linux_ci: ${{ steps.plan.outputs.linux_ci }}
+      win_full_build: ${{ steps.plan.outputs.win_full_build }}
+      linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
 
@@ -131,15 +133,20 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'hook_rt/src/**', 'hook_rt/Cargo.toml', 'hook_input/src/**', 'hook_input/Cargo.toml', 'hook_photon/src/**', 'hook_photon/Cargo.toml', 'hook_rallyhere/src/**', 'hook_rallyhere/Cargo.toml', 'hook_video/src/**', 'hook_video/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
-          import os, re, subprocess
+          import json, os, re, subprocess
 
           event = os.environ["EVENT_NAME"]
           hook_hash = os.environ["HOOK_HASH"]
+          try:
+              labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
+          except Exception:
+              labels = set()
 
           def write_out(k, v):
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -168,59 +175,65 @@ jobs:
           test_core = run_all
           test_hook = run_all
           test_launcher = run_all
-          win_build = run_all
-          linux_build = run_all
+          linux_ci = run_all
+          win_full_build = run_all or ("build-exe" in labels)
+          linux_full_build = run_all or ("build-exe" in labels)
 
           non_code_re = re.compile(
               r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|workflows/(nightly|release|auto-merge|ci-image)\.yml$)|"
               r"[^/]+\.md$|LICENSE$|\.gitignore$)"
           )
+          # Changes that affect packaging, linking, static CRT, DLL search safety, or CI itself
+          # run full `testexe` binary builds on PRs; routine source PRs take the fast test+clippy path.
           full_trigger_re = re.compile(
-              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
+              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|(?:launcher|hook)/build\.rs$|"
+              r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
           )
 
           if not run_all:
               for f in files:
                   if full_trigger_re.match(f):
-                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                      test_core = test_hook = test_launcher = linux_ci = True
+                      win_full_build = linux_full_build = True
                       break
                   elif f.startswith("core/tests/"):
                       test_core = True
+                      linux_ci = True
                   elif f.startswith("core/") or f.startswith("protocol/"):
-                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                      test_core = test_hook = test_launcher = linux_ci = True
                   elif f.startswith("hook/") or f.startswith("hook_rt/") or f.startswith("hook_input/") or f.startswith("hook_photon/") or f.startswith("hook_rallyhere/") or f.startswith("hook_video/"):
                       test_hook = True
-                      win_build = True
                   elif f.startswith("launcher/"):
                       test_launcher = True
-                      win_build = True
-                      linux_build = True
+                      linux_ci = True
                   elif f.startswith("vk_layer/"):
                       test_launcher = True
-                      linux_build = True
+                      linux_ci = True
                   elif non_code_re.match(f):
                       continue
                   else:
                       # Conservatively run the full suite on unrecognized paths.
-                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                      test_core = test_hook = test_launcher = linux_ci = True
+                      win_full_build = linux_full_build = True
                       break
 
           plan = {
               "test_core": test_core,
               "test_hook": test_hook,
               "test_launcher": test_launcher,
-              "win_build": win_build,
-              "linux_build": linux_build,
+              "linux_ci": linux_ci,
+              "win_full_build": win_full_build,
+              "linux_full_build": linux_full_build,
           }
           for k, v in plan.items():
               write_out(k, "true" if v else "false")
           print(f"Changed files ({len(files)}): {files[:20]}")
-          print(f"Plan: {plan}, hook_hash={hook_hash[:12]}")
+          print(f"Plan: {plan}, labels={sorted(labels)}, hook_hash={hook_hash[:12]}")
           EOF
 
       - name: Check hook DLL cache
         id: hook_cache
-        if: steps.plan.outputs.win_build == 'true'
+        if: steps.plan.outputs.win_full_build == 'true'
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
@@ -228,10 +241,10 @@ jobs:
           lookup-only: true
           enableCrossOsArchive: true
 
-  win-test-core:
-    name: Windows Tests (core & protocol)
+  win-core-hook:
+    name: Windows Checks & Tests (core & hook)
     needs: changes
-    if: needs.changes.outputs.test_core == 'true'
+    if: needs.changes.outputs.test_core == 'true' || needs.changes.outputs.test_hook == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -241,34 +254,9 @@ jobs:
 
       - name: Setup Rust (Windows)
         uses: ./.github/actions/setup-rust-win
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-dev-core
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Run core and protocol tests
-        shell: pwsh
-        run: cargo nextest run --profile ci --locked -p peerparty_core -p peerparty_protocol
-
-  win-test-hook:
-    name: Windows Tests (hook)
-    needs: changes
-    if: needs.changes.outputs.test_hook == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Setup Rust (Windows)
-        uses: ./.github/actions/setup-rust-win
+          target: ${{ needs.changes.outputs.test_hook == 'true' && 'i686-pc-windows-msvc' || '' }}
+          component: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -280,12 +268,34 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Run hook tests
+      - name: Run Clippy and tests (core & hook)
         shell: pwsh
-        run: cargo nextest run --profile ci --locked -p peerparty_hook -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video
+        env:
+          TEST_CORE: ${{ needs.changes.outputs.test_core }}
+          TEST_HOOK: ${{ needs.changes.outputs.test_hook }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgs = @()
+          if ($env:TEST_CORE -eq "true") {
+            $pkgs += @("-p", "peerparty_core", "-p", "peerparty_protocol")
+          }
+          if ($env:TEST_HOOK -eq "true") {
+            $pkgs += @("-p", "peerparty_hook_rt", "-p", "peerparty_hook_input", "-p", "peerparty_hook_photon", "-p", "peerparty_hook_rallyhere", "-p", "peerparty_hook_video", "-p", "peerparty_hook")
+          }
 
-  win-test-launcher:
-    name: Windows Tests (launcher)
+          cargo clippy --locked --no-deps @pkgs -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
+
+          if ($env:TEST_HOOK -eq "true") {
+            cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
+            if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
+          }
+
+          cargo nextest run --profile ci --locked @pkgs
+          if ($LASTEXITCODE -ne 0) { throw "core/hook nextest failed" }
+
+  win-launcher:
+    name: Windows Checks & Tests (launcher)
     needs: changes
     if: needs.changes.outputs.test_launcher == 'true'
     runs-on: windows-latest
@@ -295,8 +305,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust (Windows)
+      - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
+        with:
+          component: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -308,52 +320,22 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Run launcher tests
-        shell: pwsh
-        env:
-          PEERPARTY_HOOKS: none
-          PEERPARTY_NO_BUILD_SHA: "1"
-        run: cargo nextest run --profile ci --locked -p peerparty
-
-  win-clippy:
-    name: Windows Clippy
-    needs: changes
-    if: needs.changes.outputs.win_build == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Setup Rust (Windows, clippy + i686)
-        uses: ./.github/actions/setup-rust-win
-        with:
-          target: i686-pc-windows-msvc
-          component: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci-win-clippy
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run Clippy
+      - name: Run launcher Clippy, non-test warning check, and tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook -p peerparty -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "x64 clippy failed" }
-          cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
+          $ErrorActionPreference = "Stop"
+          cargo clippy --locked --no-deps -p peerparty -- -D warnings -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "launcher clippy failed" }
+          cargo nextest run --profile ci --locked -p peerparty
+          if ($LASTEXITCODE -ne 0) { throw "launcher nextest failed" }
 
   win-build-hook-x64:
     name: Windows Hook Build (x64)
     needs: changes
-    if: needs.changes.outputs.win_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
+    if: needs.changes.outputs.win_full_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -413,7 +395,7 @@ jobs:
   win-build-hook-x86:
     name: Windows Hook Build (x86)
     needs: changes
-    if: needs.changes.outputs.win_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
+    if: needs.changes.outputs.win_full_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -478,7 +460,7 @@ jobs:
     if: >-
       always() &&
       needs.changes.result == 'success' &&
-      needs.changes.outputs.win_build == 'true' &&
+      needs.changes.outputs.win_full_build == 'true' &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x64.result) &&
       !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x86.result)
     runs-on: windows-latest
@@ -620,120 +602,78 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  linux-test-core:
-    name: Linux Tests (core & protocol)
+  linux-ci:
+    name: Linux Checks & Tests
     needs: changes
-    if: needs.changes.outputs.test_core == 'true'
-    runs-on: ubuntu-22.04
+    if: needs.changes.outputs.linux_ci == 'true'
+    runs-on: ubuntu-latest
+    # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 15
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust (Linux)
-        uses: ./.github/actions/setup-rust-linux
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-dev-core
+          shared-key: ci-linux-dev-v3
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Run core and protocol tests
-        run: cargo nextest run --profile ci --locked -p peerparty_core -p peerparty_protocol
-
-  linux-test-launcher:
-    name: Linux Tests (launcher)
-    needs: changes
-    if: needs.changes.outputs.test_launcher == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Setup Rust (Linux + GUI deps)
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          install-gui-deps: "true"
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci-linux-dev-launcher
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Run launcher and vk_layer tests
+      - name: Run Linux Clippy and tests
+        shell: bash
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
-        run: cargo nextest run --profile ci --locked -p peerparty -p peerparty_vk_layer
-
-  linux-clippy:
-    name: Linux Clippy
-    needs: changes
-    if: needs.changes.outputs.linux_build == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Setup Rust (Linux + GUI deps + clippy)
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          install-gui-deps: "true"
-          component: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci-linux-clippy
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run Clippy
-        env:
-          PEERPARTY_HOOKS: none
-          PEERPARTY_NO_BUILD_SHA: "1"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          TEST_CORE: ${{ needs.changes.outputs.test_core }}
+          TEST_LAUNCHER: ${{ needs.changes.outputs.test_launcher }}
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer -- -D warnings
+          set -euo pipefail
+          PKGS=()
+          if [ "$TEST_CORE" = "true" ]; then
+            PKGS+=(-p peerparty_core -p peerparty_protocol)
+          fi
+          if [ "$TEST_LAUNCHER" = "true" ]; then
+            PKGS+=(-p peerparty -p peerparty_vk_layer)
+          fi
+          if [ "${#PKGS[@]}" -eq 0 ]; then
+            PKGS=(-p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer)
+          fi
+          cargo clippy --locked --no-deps "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          cargo nextest run --profile ci --locked "${PKGS[@]}"
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
     needs: changes
-    if: needs.changes.outputs.linux_build == 'true'
-    runs-on: ubuntu-22.04
+    if: needs.changes.outputs.linux_full_build == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 15
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Setup Rust (Linux + GUI deps)
-        uses: ./.github/actions/setup-rust-linux
-        with:
-          install-gui-deps: "true"
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-testexe-launcher-v2
+          shared-key: ci-linux-testexe-launcher-v3
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS launcher and Vulkan capture layer (with non-test warning check)
+        shell: bash
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
@@ -742,7 +682,7 @@ jobs:
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
           cargo build --locked --release -p peerparty_vk_layer
 
@@ -788,10 +728,8 @@ jobs:
     name: Build & Test
     needs:
       - changes
-      - win-test-core
-      - win-test-hook
-      - win-test-launcher
-      - win-clippy
+      - win-core-hook
+      - win-launcher
       - win-build-hook-x64
       - win-build-hook-x86
       - win-build-launcher
@@ -825,9 +763,7 @@ jobs:
     name: Build & Test (Linux / SteamOS)
     needs:
       - changes
-      - linux-test-core
-      - linux-test-launcher
-      - linux-clippy
+      - linux-ci
       - linux-build
     if: always()
     runs-on: ubuntu-latest
