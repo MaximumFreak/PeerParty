@@ -170,12 +170,24 @@ mod imp {
 
     /// Receives one length-framed payload and up to `max_fds` `SCM_RIGHTS` file descriptors
     /// from `fd`. Returns `Ok(None)` on clean EOF.
+    ///
+    /// A timeout/would-block before any bytes are read bubbles up as `WouldBlock`/`TimedOut`
+    /// so the listener loop can check shutdown and retry; once a frame has started (`got > 0`),
+    /// a mid-frame timeout returns `BrokenPipe` so the caller never discards partial frame
+    /// bytes and desynchronizes framing.
     pub fn recv_msg_with_fds(fd: RawFd, max_fds: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
+        let map_mid_frame_err = |err: io::Error| match err.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf mid-frame read timeout")
+            }
+            _ => err,
+        };
         let mut fds = Vec::new();
         let mut len_buf = [0u8; 4];
         let mut got = 0usize;
         while got < 4 {
-            match recv_chunk_with_fds(fd, &mut len_buf[got..], &mut fds, max_fds, got == 0)? {
+            let chunk = recv_chunk_with_fds(fd, &mut len_buf[got..], &mut fds, max_fds, got == 0);
+            match if got == 0 { chunk? } else { chunk.map_err(map_mid_frame_err)? } {
                 None => return Ok(None),
                 Some(n) => got += n,
             }
@@ -187,7 +199,9 @@ mod imp {
         let mut payload = vec![0u8; payload_len];
         let mut read = 0usize;
         while read < payload_len {
-            let Some(n) = recv_chunk_with_fds(fd, &mut payload[read..], &mut fds, max_fds, false)? else {
+            let Some(n) = recv_chunk_with_fds(fd, &mut payload[read..], &mut fds, max_fds, false)
+                .map_err(map_mid_frame_err)?
+            else {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "dmabuf payload truncated"));
             };
             read += n;
@@ -213,11 +227,22 @@ mod imp {
         latest_frame: Mutex<Option<(DmabufFrame, Option<OwnedFd>)>>,
         ring: Mutex<Option<Arc<RingBlock>>>,
         peer: Mutex<Option<Arc<UnixStream>>>,
+        send_lock: Mutex<()>,
         host_caps: Mutex<Option<DmabufHostCaps>>,
         wake: Mutex<Option<WakeFn>>,
     }
 
     impl ReceiverInner {
+        fn send_on_peer(&self, peer: &UnixStream, payload: &[u8]) {
+            let _guard = self.send_lock.lock();
+            let _ = send_msg_with_fds_flags(
+                peer.as_raw_fd(),
+                payload,
+                &[],
+                libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+            );
+        }
+
         fn fire_wake(&self) {
             let cb = self.wake.lock().clone();
             if let Some(f) = cb {
@@ -246,34 +271,19 @@ mod imp {
         thread: Option<JoinHandle<()>>,
     }
 
-    fn send_release_on(peer: &UnixStream, generation: u32, slot: u8) {
+    fn send_release_on(inner: &ReceiverInner, peer: &UnixStream, generation: u32, slot: u8) {
         let payload = DmabufMsg::Release(DmabufRelease { generation, slot }).encode();
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &payload,
-            &[],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        inner.send_on_peer(peer, &payload);
     }
 
-    fn send_host_caps_on(peer: &UnixStream, caps: &DmabufHostCaps) {
+    fn send_host_caps_on(inner: &ReceiverInner, peer: &UnixStream, caps: &DmabufHostCaps) {
         let payload = DmabufMsg::HostCaps(caps.clone()).encode();
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &payload,
-            &[],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        inner.send_on_peer(peer, &payload);
     }
 
-    fn send_surface_reject_on(peer: &UnixStream, generation: u32, force_linear: bool) {
+    fn send_surface_reject_on(inner: &ReceiverInner, peer: &UnixStream, generation: u32, force_linear: bool) {
         let payload = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }).encode();
-        let _ = send_msg_with_fds_flags(
-            peer.as_raw_fd(),
-            &payload,
-            &[],
-            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
-        );
+        inner.send_on_peer(peer, &payload);
     }
 
     impl DmabufReceiver {
@@ -304,6 +314,7 @@ mod imp {
                 latest_frame: Mutex::new(None),
                 ring: Mutex::new(None),
                 peer: Mutex::new(None),
+                send_lock: Mutex::new(()),
                 host_caps: Mutex::new(None),
                 wake: Mutex::new(None),
             });
@@ -380,7 +391,7 @@ mod imp {
         /// Best-effort non-blocking write of `DmabufMsg::Release` to the active peer stream.
         pub fn send_release(&self, generation: u32, slot: u8) {
             let Some(peer) = self.inner.peer.lock().clone() else { return };
-            send_release_on(&peer, generation, slot);
+            send_release_on(&self.inner, &peer, generation, slot);
         }
 
         /// Stores the compositor GPU's importable DRM modifier capabilities so they are
@@ -396,7 +407,7 @@ mod imp {
             if let Some(c) = caps
                 && let Some(peer) = self.inner.peer.lock().clone()
             {
-                send_host_caps_on(&peer, &c);
+                send_host_caps_on(&self.inner, &peer, &c);
             }
         }
 
@@ -404,7 +415,7 @@ mod imp {
         /// to recreate a rejected non-linear surface with `DRM_FORMAT_MOD_LINEAR`.
         pub fn send_surface_reject(&self, generation: u32, force_linear: bool) {
             let Some(peer) = self.inner.peer.lock().clone() else { return };
-            send_surface_reject_on(&peer, generation, force_linear);
+            send_surface_reject_on(&self.inner, &peer, generation, force_linear);
         }
     }
 
@@ -495,12 +506,12 @@ mod imp {
                                     eprintln!("peerparty: dmabuf: slot {} connected (pid {}, slot {})", inner.slot, h.pid, h.slot);
                                 }
                                 if let Some(caps) = inner.host_caps.lock().clone() {
-                                    send_host_caps_on(&peer, &caps);
+                                    send_host_caps_on(&inner, &peer, &caps);
                                 }
                             }
                             DmabufMsg::Surface(s) => {
                                 if let Some((old_frame, _)) = inner.latest_frame.lock().take() {
-                                    send_release_on(&peer, old_frame.generation, old_frame.slot);
+                                    send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
                                 }
                                 *inner.surface.lock() = Some(Arc::new(DmabufSurfaceSet { surface: s, fds }));
                                 inner.active.store(true, Ordering::Release);
@@ -511,7 +522,7 @@ mod imp {
                                 if let Some((old_frame, _)) = inner.latest_frame.lock().replace((f, sync_fd))
                                     && (old_frame.generation != f.generation || old_frame.slot != f.slot)
                                 {
-                                    send_release_on(&peer, old_frame.generation, old_frame.slot);
+                                    send_release_on(&inner, &peer, old_frame.generation, old_frame.slot);
                                 }
                                 inner.latest_seq.fetch_add(1, Ordering::AcqRel);
                                 inner.fire_wake();
@@ -748,6 +759,73 @@ mod imp {
                 DmabufMsg::decode(&rej_bytes),
                 Some(DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 5, force_linear: true }))
             );
+
+            drop(client);
+            drop(rx);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn recv_msg_with_fds_fails_closed_on_mid_frame_timeout() {
+            use std::io::Write;
+
+            let (mut writer, reader) = UnixStream::pair().expect("socketpair");
+            reader.set_read_timeout(Some(Duration::from_millis(20))).expect("timeout");
+
+            // Write a 4-byte length prefix claiming 16 bytes, plus only 2 payload bytes.
+            writer.write_all(&16u32.to_le_bytes()).expect("write len");
+            writer.write_all(&[0xaa, 0xbb]).expect("write partial payload");
+
+            let err = recv_msg_with_fds(reader.as_raw_fd(), 1).expect_err("mid-frame timeout must fail");
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        }
+
+        #[test]
+        fn concurrent_host_sends_preserve_message_framing() {
+            let dir = std::env::temp_dir().join(format!("peerparty-dmabuf-conc-test-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let rx = DmabufReceiver::create(&dir, 780, 0).expect("receiver");
+
+            let client = UnixStream::connect(rx.sock_path()).expect("connect");
+            let hello = DmabufMsg::Hello(DmabufHello { pid: 780, slot: 0 });
+            send_msg_with_fds(client.as_raw_fd(), &hello.encode(), &[]).expect("send hello");
+
+            // Wait until the listener has accepted and stored the peer stream.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rx.inner.peer.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(rx.inner.peer.lock().is_some());
+
+            let rx1 = rx.clone();
+            let rx2 = rx.clone();
+            let t1 = std::thread::spawn(move || {
+                for g in 1..=50u32 {
+                    rx1.send_release(g, (g % 3) as u8);
+                }
+            });
+            let t2 = std::thread::spawn(move || {
+                for g in 101..=150u32 {
+                    rx2.send_surface_reject(g, true);
+                }
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+
+            let mut releases = 0usize;
+            let mut rejects = 0usize;
+            for _ in 0..100 {
+                let (bytes, fds) = recv_msg_with_fds(client.as_raw_fd(), 1)
+                    .expect("recv concurrent msg")
+                    .expect("some msg");
+                assert!(fds.is_empty());
+                match DmabufMsg::decode(&bytes) {
+                    Some(DmabufMsg::Release(_)) => releases += 1,
+                    Some(DmabufMsg::SurfaceReject(_)) => rejects += 1,
+                    other => panic!("unexpected or corrupt message: {other:?}"),
+                }
+            }
+            assert_eq!((releases, rejects), (50, 50));
 
             drop(client);
             drop(rx);
