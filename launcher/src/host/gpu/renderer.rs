@@ -7,6 +7,14 @@ use super::display::*;
 use super::render_loop::{client_size, note_external_osd, resolve_target_size};
 use super::*;
 
+/// Independent per-backend failure latches so a broken swap-chain path is not retried
+/// every frame (both may trip if both DirectComposition and HWND flip fail).
+#[derive(Default)]
+pub(super) struct SwapFallbacks {
+    pub(super) dcomp_failed: bool,
+    pub(super) hwnd_flip_failed: bool,
+}
+
 pub(super) struct Renderer {
     pub(super) hwnd: HWND,
     /// The adapter the device is on.
@@ -22,10 +30,7 @@ pub(super) struct Renderer {
     pub(super) composition: bool,
     /// True when DXGI reports `DXGI_FEATURE_PRESENT_ALLOW_TEARING` support on this OS/GPU.
     pub(super) allow_tearing: bool,
-    /// Set if switching to DirectComposition failed so it isn't retried every frame.
-    pub(super) dcomp_failed: bool,
-    /// Set if switching to an HWND flip-model swap chain failed so it isn't retried every frame.
-    pub(super) hwnd_flip_failed: bool,
+    pub(super) fallbacks: SwapFallbacks,
     pub(super) dcomp_dev: usize,
     pub(super) dcomp_target: usize,
     pub(super) dcomp_visual: usize,
@@ -146,8 +151,7 @@ impl Renderer {
             swap: 0,
             composition: false,
             allow_tearing,
-            dcomp_failed: false,
-            hwnd_flip_failed: false,
+            fallbacks: SwapFallbacks::default(),
             dcomp_dev: 0,
             dcomp_target: 0,
             dcomp_visual: 0,
@@ -286,15 +290,15 @@ impl Renderer {
         let (format, space) = self.display.swap_format();
         if use_composition {
             if !self.setup_composition(f2, w, h, format) {
-                self.dcomp_failed = true;
+                self.fallbacks.dcomp_failed = true;
                 if !self.setup_hwnd_flip(f2, w, h, format, true) {
                     return false;
                 }
             }
         } else if !self.setup_hwnd_flip(f2, w, h, format, allow_no_tearing) {
-            self.hwnd_flip_failed = true;
+            self.fallbacks.hwnd_flip_failed = true;
             if !self.setup_composition(f2, w, h, format) {
-                self.dcomp_failed = true;
+                self.fallbacks.dcomp_failed = true;
                 return false;
             }
         }

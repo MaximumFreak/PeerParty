@@ -36,6 +36,8 @@ pub(super) const SLOT_SECS: u64 = 3600;
 /// Wait this long for direct UDP hole punching before initiating a relayed tunnel.
 pub(super) const RELAY_GRACE: Duration = Duration::from_secs(4);
 
+/// Candidate peer address with orthogonal provenance and liveness flags (`from_dht`,
+/// `current`, `answered` are independent ranking attributes, not exclusive states).
 pub(super) struct Cand {
     pub(super) from_dht: bool,
     pub(super) next_try: Instant,

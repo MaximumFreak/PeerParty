@@ -29,8 +29,9 @@ pub enum Op {
     PlaySolo(u32),
 }
 
-/// The card's state: the players' saves as last looked at (looking walks their folders
-/// off the UI thread, so opening the panel never stalls), and the transfer's choice.
+/// The card's state: a stale-while-revalidate view of the players' saves (`seen` stays
+/// populated while `loading` walks their folders off the UI thread so opening the panel
+/// never stalls), plus the transfer's choice.
 #[derive(Default)]
 pub struct SavesView {
     seen: Option<(String, Instant, Vec<PlayerSaves>, bool)>,

@@ -72,6 +72,33 @@ pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 pub(super) const MIN_W: i32 = 900;
 pub(super) const MIN_H: i32 = 560;
 
+/// One-shot cross-thread latch (`raise` / `take` / `clear`) distinguishing edge-triggered
+/// signals from persistent state flags.
+#[derive(Default)]
+pub(super) struct AtomicSignal(AtomicBool);
+
+impl AtomicSignal {
+    pub(super) fn raise(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn set(&self, on: bool) {
+        self.0.store(on, Ordering::Release);
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    pub(super) fn is_raised(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub(super) fn take(&self) -> bool {
+        self.0.swap(false, Ordering::AcqRel)
+    }
+}
+
 pub(super) struct ShellState {
     pub(super) events: Mutex<VecDeque<egui::Event>>,
     pub(super) resized: AtomicBool,
@@ -90,10 +117,15 @@ pub(super) struct ShellState {
     pub(super) saved_wp: Mutex<Option<WINDOWPLACEMENT>>,
     pub(super) saved_screen_rect: Mutex<Option<RECT>>,
     pub(super) couch: AtomicBool,
+    /// Window currently has borderless fullscreen session geometry. Intentionally overlaps
+    /// with `restoring_placement` during deferred post-session geometry glides.
     pub(super) fullscreen_morphed: AtomicBool,
-    pub(super) underlay_evicted: AtomicBool,
+    /// One-shot signal raised on session morph so the UI loop evicts cached cover textures.
+    pub(super) underlay_evicted: AtomicSignal,
+    /// Suppresses `WM_WINDOWPOSCHANGED` placement saves while restoring desktop geometry.
     pub(super) restoring_placement: AtomicBool,
-    pub(super) session_restored: AtomicBool,
+    /// One-shot latch raised when a session restores to windowed launcher mode.
+    pub(super) session_restored: AtomicSignal,
     pub(super) pointer_in_client: AtomicBool,
     pub(super) drag_rect_px: Mutex<Option<RECT>>,
     pub(super) peerparty_icons: Mutex<(usize, usize)>,
@@ -129,9 +161,9 @@ impl Default for ShellState {
             saved_screen_rect: Mutex::new(None),
             couch: AtomicBool::new(false),
             fullscreen_morphed: AtomicBool::new(false),
-            underlay_evicted: AtomicBool::new(false),
+            underlay_evicted: AtomicSignal::default(),
             restoring_placement: AtomicBool::new(false),
-            session_restored: AtomicBool::new(false),
+            session_restored: AtomicSignal::default(),
             pointer_in_client: AtomicBool::new(false),
             drag_rect_px: Mutex::new(None),
             peerparty_icons: Mutex::new((0, 0)),
@@ -336,7 +368,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let target_bounds = target_monitor_from_args(&args);
             let launching_slots = crate::ui::shell_chrome::launching_slots_from_args(&args, usize::from(split_players));
             let staggered = crate::ui::shell_chrome::launching_is_staggered(&args, usize::from(split_players));
-            state.session_restored.store(false, Ordering::Release);
+            state.session_restored.clear();
             crate::launch::shell_note(&format!("in-process split-screen start: t+0ms players={split_players} staggered={staggered}"));
             ctx.forget_all_images();
             if let Some(mut app) = app_slot.take() {
@@ -487,7 +519,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         None,
                     ),
                 };
-                let evicted = state.underlay_evicted.swap(false, Ordering::AcqRel);
+                let evicted = state.underlay_evicted.take();
                 crate::launch::shell_note(&format!(
                     "in-process split-screen ended: result={res:?} evicted={evicted} switch={}",
                     pending_non_split_switch.as_ref().map_or("none", |r| r.name.as_str())
@@ -672,7 +704,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     paint_library(Some(Duration::from_millis(120)), None);
                 }
 
-                state.session_restored.store(false, Ordering::Release);
+                state.session_restored.clear();
                 app_slot = Some(app);
                 state.resized.store(true, Ordering::Release);
                 state.repaint.store(true, Ordering::Release);
@@ -680,7 +712,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 continue;
             }
 
-            if in_session || state.session_restored.load(Ordering::Acquire) || unsafe { IsIconic(hwnd) } != 0 {
+            if in_session || state.session_restored.is_raised() || unsafe { IsIconic(hwnd) } != 0 {
                 // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
                 // the session is draining after `WM_APP_RESTORE_TO_LAUNCHER` (do not flash
                 // `draw_launching_shell`), or the window is minimized.
@@ -693,7 +725,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
             // If returning from a split->split game whose underlay textures were evicted,
             // recreate `ctx` before drawing the Launching `Session` tab for the next game.
-            if state.underlay_evicted.swap(false, Ordering::AcqRel) {
+            if state.underlay_evicted.take() {
                 ctx = make_egui_context(hwnd);
             }
             let (cur_name, cur_players, cur_slots, cur_staggered) = {

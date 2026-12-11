@@ -1246,6 +1246,8 @@ pub(super) enum SteamIdState {
 }
 
 /// Background system checks: Windows Firewall, Steam app ids, invites, and update notices.
+/// The `update_*` fields are orthogonal UI/prompt latches rather than a single state machine
+/// (update lifecycle state lives in `updater::Updater`).
 struct SystemChecks {
     /// Reads Windows Firewall's rules for the warnings.
     firewall: firewall::Checker,

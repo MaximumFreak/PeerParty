@@ -265,8 +265,8 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     st.set_mode(ShellMode::Session);
     st.launching_ppp_bits.store(0, Ordering::Release);
     st.fullscreen_morphed.store(true, Ordering::Release);
-    st.underlay_evicted.store(true, Ordering::Release);
-    st.session_restored.store(false, Ordering::Release);
+    st.underlay_evicted.raise();
+    st.session_restored.clear();
     *st.drag_rect_px.lock() = None;
     params.out_gpu = st.gpu.lock().take();
     params.accepted = true;
@@ -409,7 +409,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
 pub(super) unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool, defer_geometry: bool, returned_gpu: Option<Gpu>) {
     st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
     st.set_mode(ShellMode::Launcher);
-    st.session_restored.store(!keep_fullscreen, Ordering::Release);
+    st.session_restored.set(!keep_fullscreen);
     *st.drag_rect_px.lock() = None;
     if let Some(g) = returned_gpu {
         *st.gpu.lock() = Some(g);
