@@ -14,6 +14,7 @@ pub mod crypto;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod fwd;
+pub mod hash;
 mod hello;
 mod hex;
 mod id;
@@ -68,4 +69,22 @@ pub fn test_beacon(game: &str, id: PeerId, port: u16) -> Vec<u8> {
 /// The address PeerParty's sockets bind to: every interface, or loopback only.
 pub fn bind_ip() -> std::net::Ipv4Addr {
     if loopback_only() { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED }
+}
+
+/// Encodes `s` as a NUL-terminated UTF-16 string for Win32 wide APIs.
+pub fn wide_str(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod wide_tests {
+    use super::wide_str;
+
+    #[test]
+    fn wide_str_nul_terminates_ascii_and_unicode() {
+        assert_eq!(wide_str(""), vec![0]);
+        assert_eq!(wide_str("AB"), vec![b'A' as u16, b'B' as u16, 0]);
+        let w = wide_str("a\u{1F3AE}");
+        assert_eq!(w, vec![b'a' as u16, 0xD83C, 0xDFAE, 0]);
+    }
 }

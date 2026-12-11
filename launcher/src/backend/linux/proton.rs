@@ -478,12 +478,7 @@ fn prefix_slug(exe: &Path) -> String {
 }
 
 fn fnv1a(bytes: &[u8]) -> u32 {
-    let mut h = 0x811c_9dc5u32;
-    for &b in bytes {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    h
+    peerparty_core::hash::fnv1a32(bytes)
 }
 
 fn normalize_tool_name(s: &str) -> String {

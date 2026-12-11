@@ -584,14 +584,12 @@ pub fn build_id() -> String {
         dir.join("GameAssembly.dll"),
         dir.join(format!("{stem}_Data")).join("Managed").join("Assembly-CSharp.dll"),
     ];
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = peerparty_core::hash::Fnv1a64::new();
     for f in files {
         let len = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
-        for b in len.to_le_bytes() {
-            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-        }
+        h.write_bytes(&len.to_le_bytes());
     }
-    format!("{h:016x}")
+    format!("{:016x}", h.finish_u64())
 }
 
 /// Whether a peer runs the same game build (unknown counts as the same: an older

@@ -97,9 +97,7 @@ pub fn clean_up() {
 /// The same hash as build.rs's, which names each hook's folder.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-    })
+    peerparty_core::hash::fnv1a64(bytes)
 }
 
 #[cfg(test)]

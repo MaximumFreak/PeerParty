@@ -370,10 +370,7 @@ impl Reply {
 
 /// A weak ETag that changes with the text.
 pub fn etag_of(text: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = peerparty_core::hash::fnv1a64(text.as_bytes());
     format!("W/\"{h}\"")
 }
 

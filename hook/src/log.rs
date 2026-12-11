@@ -291,35 +291,9 @@ impl Drop for ClearBusy {
     }
 }
 
-struct Fnv1aHasher(u64);
-
-impl Fnv1aHasher {
-    #[inline]
-    const fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Hasher for Fnv1aHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = self.0;
-        for &b in bytes {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        self.0 = h;
-    }
-}
-
 #[inline]
 fn hash_key<K: Hash>(key: &K) -> u64 {
-    let mut h = Fnv1aHasher::new();
+    let mut h = peerparty_core::hash::Fnv1a64::new();
     key.hash(&mut h);
     h.finish()
 }
@@ -330,7 +304,7 @@ fn hash_key<K: Hash>(key: &K) -> u64 {
 /// `throttled_key` for dynamic keys (no `format!()` allocation before checking).
 #[inline]
 pub fn throttled(key: &str, first: u64, body: impl FnOnce(u64)) {
-    let Some((n, _inside)) = due_hash(fnv1a_64(key.as_bytes()), first) else { return };
+    let Some((n, _inside)) = due_hash(peerparty_core::hash::fnv1a64(key.as_bytes()), first) else { return };
     body(n);
 }
 
@@ -400,22 +374,12 @@ pub fn gap(layer: &str, what: &str) {
 const MAX_KEYS: usize = 4096;
 const MAX_SHARD_KEYS: usize = MAX_KEYS / SHARDS;
 
-#[inline]
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 /// Counts occurrences of `key` and says whether this one should be logged: the first
 /// `first` times, then at every power of two, so hot calls show their rate without
 /// flooding the log.
 #[cfg(test)]
 pub fn throttle(map: &Mutex<HashMap<u64, u64>>, key: &str, first: u64) -> Option<u64> {
-    throttle_hash(map, fnv1a_64(key.as_bytes()), first, MAX_KEYS)
+    throttle_hash(map, peerparty_core::hash::fnv1a64(key.as_bytes()), first, MAX_KEYS)
 }
 
 fn throttle_hash(map: &Mutex<HashMap<u64, u64>>, hash: u64, first: u64, max_keys: usize) -> Option<u64> {

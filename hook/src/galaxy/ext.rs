@@ -1127,11 +1127,10 @@ pub fn chat() -> Vec<(&'static str, usize)> {
 /// The same room id on both sides: from the pair of GalaxyIDs, in order.
 pub fn room_of(a: u64, b: u64) -> u64 {
     let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for byte in lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()) {
-        h = (h ^ byte as u64).wrapping_mul(0x100_0000_01b3);
-    }
-    h | 1
+    let mut h = peerparty_core::hash::Fnv1a64::new();
+    h.write_bytes(&lo.to_le_bytes());
+    h.write_bytes(&hi.to_le_bytes());
+    h.finish_u64() | 1
 }
 
 vmethod! {
