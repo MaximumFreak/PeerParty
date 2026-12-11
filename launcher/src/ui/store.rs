@@ -40,6 +40,7 @@ pub struct LastGoodRun {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal persisted per-game option toggles")]
 pub struct GameOptions {
     /// Copies on this PC: 1, or 2–4 for local multiplayer / split screen.
     pub players: u8,
@@ -382,6 +383,7 @@ impl Default for Hotkeys {
 /// overlay. A game started from a shortcut or Steam reads them too.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal persisted user preference toggles")]
 pub struct Prefs {
     /// The name other players see, in every service (Steam's persona name, EOS and GOG
     /// display names, PlayFab, Unity). Empty: the Windows user name.

@@ -542,6 +542,7 @@ struct ShellState {
 }
 
 /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
+#[cfg_attr(windows, expect(clippy::struct_excessive_bools, reason = "orthogonal launch/live performance toggle flags"))]
 struct PerfState {
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
     monitor: perf::PerfMonitor,

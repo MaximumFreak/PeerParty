@@ -61,6 +61,7 @@ impl ShellTab {
 
 /// Snapshot of live session state displayed across the unified shell tabs.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "read-only UI snapshot of orthogonal session toggles")]
 pub struct ShellSessionView {
     pub game_name: String,
     pub player_count: usize,

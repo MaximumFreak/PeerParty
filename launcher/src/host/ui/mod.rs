@@ -44,6 +44,7 @@ const DIM: Color32 = theme::TEXT2;
 
 /// The game's side, from the hook's `state` messages.
 #[derive(Default, Clone, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal hook-reported game/network capability flags")]
 pub struct GameState {
     pub me: String,
     /// This copy's own PeerId hex string (used to match local copies across isolated prefixes).
@@ -373,6 +374,7 @@ fn tab_icon(p: &Page) -> Icon {
 
 /// One frame's navigation, as edges (pressed this frame).
 #[derive(Default, Clone, Copy, Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "per-frame edge-triggered directional and action inputs")]
 pub struct Nav {
     pub up: bool,
     pub down: bool,

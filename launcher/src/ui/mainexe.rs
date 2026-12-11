@@ -238,6 +238,7 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
     Some(Build { machine: rd16(nt + 4)?, stamp: rd32(nt + 8)?, certificate })
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal executable scoring attributes")]
 struct Candidate {
     path: PathBuf,
     size: u64,

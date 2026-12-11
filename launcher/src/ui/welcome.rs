@@ -62,6 +62,7 @@ struct JoinPrompt {
     focus: bool,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "orthogonal onboarding form checkboxes")]
 pub struct Welcome {
     pub(super) step: WelcomeStep,
     name: String,

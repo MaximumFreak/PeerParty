@@ -29,8 +29,8 @@ impl LayoutStudio {
         actions: &mut Vec<StudioAction>,
     ) {
         self.cursor = cursor;
-        self.pointer_down = pointer_down;
-        self.alt_down = alt_down;
+        self.kbm.pointer_down = pointer_down;
+        self.kbm.alt_down = alt_down;
         self.draw_ui_in_canvas(ui, screen, stage_rect, toolbar_y, info, pressed_now, released_now, true, actions);
     }
 
@@ -67,7 +67,7 @@ impl LayoutStudio {
         let mon_count = info.monitor_count.max(1);
         self.active_monitor = self.active_monitor.min(mon_count - 1);
         let active_mon = self.active_monitor;
-        let snap_on = self.snap && !self.alt_down;
+        let snap_on = self.snap && !self.kbm.alt_down;
         let dividers = find_shared_dividers_on(&self.slots, active_mon, mon_count);
         // Where each pane's picture is when it leaves black bars: the box, the handles
         // and the grab are the picture's, and the bars are empty room.
@@ -76,9 +76,9 @@ impl LayoutStudio {
         let shown: Vec<NormRect> = (0..count).map(|i| pictures[i].unwrap_or(self.slots[i].rect)).collect();
         let fitted = fit_pictures_on(&self.slots, &info.pictures, info.screen, active_mon, mon_count).filter(|f| *f != self.slots);
         let fixed_res = fixed_res_panes(&self.slots, info, active_mon, self.drag.is_none() && self.notice_due.is_none());
-        let style = self.pad_style;
-        let pad_browse = self.using_pad && self.pad_mode == PadMode::Browse;
-        let pad_adjust = self.using_pad && self.pad_mode == PadMode::Adjust;
+        let style = self.pad.style;
+        let pad_browse = self.pad.using_pad && self.pad.mode == PadMode::Browse;
+        let pad_adjust = self.pad.using_pad && self.pad.mode == PadMode::Adjust;
         let toolbar_focus = self.focused_toolbar_item(info);
 
         // Track interactive button rects so direct pane drags don't steal button clicks.
@@ -258,7 +258,7 @@ impl LayoutStudio {
                                 self.dirty = true;
                             }
                             crate::ui::shell_chrome::top_bar_divider(ui);
-                            let alt_bypass = self.snap && self.alt_down;
+                            let alt_bypass = self.snap && self.kbm.alt_down;
                             let snap_label = if alt_bypass { t!("studio.snap_alt_off") } else { t!("studio.snap") };
                             let snap_glyph = pad_adjust.then_some(Glyph::North);
                             let snap_focused = toolbar_focus == Some(&ToolbarItem::Snap);
@@ -397,7 +397,7 @@ impl LayoutStudio {
                                     }
                                 }
                                 if show_pad && pill_button(ui, t!("studio.edit_pane"), false, true, Some(Glyph::South), style, None) {
-                                    self.pad_mode = PadMode::Adjust;
+                                    self.pad.mode = PadMode::Adjust;
                                     self.dirty = true;
                                 }
                                 let fit_txt = match self.slots[i].fit {
@@ -501,12 +501,12 @@ impl LayoutStudio {
         let picture = |i: usize| info.pictures.get(i).copied().flatten();
         let over_ui = ui_blocked.iter().any(|r| r.contains(self.cursor));
         let in_canvas = canvas.expand(12.0).contains(self.cursor);
-        let hovered_divider = if !over_ui && in_canvas && !self.using_pad && self.drag.is_none() {
+        let hovered_divider = if !over_ui && in_canvas && !self.pad.using_pad && self.drag.is_none() {
             hit_divider(dividers, local_cursor, canvas_size)
         } else {
             None
         };
-        if !self.using_pad {
+        if !self.pad.using_pad {
             let cursor_icon = match &self.drag {
                 Some(DragMode::Divider { divider, .. }) => Some(match divider.axis {
                     Axis::Vertical => egui::CursorIcon::ResizeHorizontal,
@@ -548,7 +548,7 @@ impl LayoutStudio {
                 bring_to_front(&mut self.slots, pane, mon_count);
                 if edges.any() {
                     let locked = pictures[pane].is_some() || self.slots[pane].keep_picture;
-                    let aspect = (locked && !self.alt_down).then(|| picture(pane)).flatten().map(|(w, h)| w as f32 / h as f32);
+                    let aspect = (locked && !self.kbm.alt_down).then(|| picture(pane)).flatten().map(|(w, h)| w as f32 / h as f32);
                     self.drag = Some(DragMode::Resize { pane, edges, start_rect, anchor: local_cursor, aspect });
                 } else {
                     self.drag = Some(DragMode::Move { pane, start_rect, anchor: local_cursor, swap_target: None, pane_rect: self.slots[pane].rect });
@@ -557,7 +557,7 @@ impl LayoutStudio {
             }
         }
 
-        if self.pointer_down {
+        if self.kbm.pointer_down {
             let mut preview_changed = false;
             match self.drag.clone() {
                 Some(DragMode::Divider { divider, start_slots }) => {
@@ -780,7 +780,7 @@ impl LayoutStudio {
             }).unwrap_or(d.pos);
             let pct_a = (f32::from(pos) / f32::from(NORM_SCALE) * 100.0).round() as u32;
             let pct_b = 100u32.saturating_sub(pct_a);
-            let txt = if self.alt_down && self.snap {
+            let txt = if self.kbm.alt_down && self.snap {
                 format!("{pct_a}%  |  {pct_b}%  ·  {}", t!("studio.free_tag"))
             } else {
                 format!("{pct_a}%  |  {pct_b}%")
@@ -792,7 +792,7 @@ impl LayoutStudio {
             let cx = target.x.clamp(bounds.left() + size.x / 2.0, (bounds.right() - size.x / 2.0).max(bounds.left() + size.x / 2.0));
             let cy = target.y.clamp(bounds.top() + size.y / 2.0, (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0));
             let badge = Rect::from_center_size(pos2(cx, cy), size);
-            let accent = if self.alt_down && self.snap { WARN } else { ACCENT_HI };
+            let accent = if self.kbm.alt_down && self.snap { WARN } else { ACCENT_HI };
             fx::shadow(p, badge, 8.0, 14, 4, 110);
             p.rect_filled(badge, 8.0, BAR_BG);
             p.rect_stroke(badge, 8.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
@@ -824,10 +824,10 @@ impl LayoutStudio {
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(14, 7))
                         .show(ui, |ui| {
-                            if self.using_pad {
+                            if self.pad.using_pad {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
-                                    match self.pad_mode {
+                                    match self.pad.mode {
                                         PadMode::Browse => {
                                             pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_select"), style);
                                             pad_hint_item(ui, Glyph::South, t!("studio.pad_edit"), style);
@@ -861,10 +861,10 @@ impl LayoutStudio {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
                                     ui.label(egui::RichText::new(t!("studio.hints")).font(theme::font(12.0)).color(TEXT2));
-                                    if self.alt_down && self.snap {
+                                    if self.kbm.alt_down && self.snap {
                                         ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
                                     }
-                                    if self.pad_connected {
+                                    if self.pad.connected {
                                         crate::ui::shell_chrome::top_bar_divider_h(ui, 14.0);
                                         pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_available"), style);
                                     }

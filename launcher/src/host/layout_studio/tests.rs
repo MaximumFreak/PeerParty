@@ -215,11 +215,11 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     // Opened from the keyboard or a click (no controller button down): the pointer's
     // hints, though a controller is connected.
     s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, idle);
-    assert!(!s.using_pad);
+    assert!(!s.pad.using_pad);
     s.active = false;
     // Opened with a controller (the press that opened it still down).
     s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, StudioPad { buttons: pad::SOUTH, ..idle });
-    assert!(s.using_pad);
+    assert!(s.pad.using_pad);
     let mut actions = Vec::new();
     s.handle_pad(idle, &test_info(2), &mut actions);
     assert!(actions.is_empty(), "letting go of the press that opened it does nothing: {actions:?}");
@@ -261,13 +261,13 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
     assert!(!s.handle_pad(StudioPad { buttons: pad::DOWN, ..idle }, &info, &mut actions));
-    assert_eq!(s.pad_mode, PadMode::Browse);
+    assert_eq!(s.pad.mode, PadMode::Browse);
     // Release buttons before entering Adjust mode.
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // Press A -> enters Adjust mode.
     assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
-    assert_eq!(s.pad_mode, PadMode::Adjust);
+    assert_eq!(s.pad.mode, PadMode::Adjust);
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // D-Pad Right in Adjust mode slides the shared center divider cleanly with zero gap.
@@ -289,7 +289,7 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
 
     // B in Adjust mode returns to Browse (does NOT close Studio yet).
     assert!(!s.handle_pad(StudioPad { buttons: pad::EAST, ..idle }, &info, &mut actions));
-    assert_eq!(s.pad_mode, PadMode::Browse);
+    assert_eq!(s.pad.mode, PadMode::Browse);
     assert!(!s.handle_pad(idle, &info, &mut actions));
 
     // B in Browse mode closes Studio.
@@ -372,8 +372,8 @@ fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
     ] {
         let pad = StudioPad { connected: using_pad, style, ..Default::default() };
         s.open(LayoutPreset::TopTwo.to_slots(3), 0, StudioSync::Full, bounds, 1.0, pad);
-        s.using_pad = using_pad;
-        s.pad_mode = pad_mode;
+        s.pad.using_pad = using_pad;
+        s.pad.mode = pad_mode;
         s.ensure_fonts();
         let screen = s.screen_points();
         let mut actions = Vec::new();
@@ -541,7 +541,7 @@ fn empty_monitor_blocks_per_pane_controller_and_keyboard_actions() {
         studio.handle_pad(StudioPad { buttons, lt, rt, connected: true, ..StudioPad::default() }, &info, &mut actions);
     }
     assert!(actions.is_empty(), "controller actions on empty monitor must not mutate off-screen panes: {actions:?}");
-    assert_eq!(studio.pad_mode, PadMode::Browse, "South on empty monitor must not enter Adjust mode");
+    assert_eq!(studio.pad.mode, PadMode::Browse, "South on empty monitor must not enter Adjust mode");
     assert_eq!(studio.slots, initial);
 
     // Monitor-level preset cycling (RB) still works on an empty monitor.
@@ -558,7 +558,7 @@ fn adjust_mode_lb_rb_moves_pane_across_monitors() {
     studio.initial = initial;
     studio.selected = 0;
     studio.active_monitor = 0;
-    studio.pad_mode = PadMode::Adjust;
+    studio.pad.mode = PadMode::Adjust;
 
     let mut info = test_info(2);
     info.monitor_count = 2;
@@ -681,14 +681,14 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     let mut info = test_info(2);
     info.monitor_count = 2;
     studio.open(slots, 1, StudioSync::Full, bounds, 1.0, StudioPad::default());
-    assert!(!studio.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::open()");
+    assert!(!studio.kbm.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::open()");
 
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
     let (_, layer) = studio.tick_gpu(bounds, 1.0, 1.0, StudioPad::default(), &info);
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(!studio.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::tick_gpu()");
+    assert!(!studio.kbm.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::tick_gpu()");
 
     // Monitor 1's own Alt key press/release still toggles snapping cleanly.
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
@@ -697,7 +697,7 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(studio.alt_down, "Monitor 1 Alt press must set studio.alt_down");
+    assert!(studio.kbm.alt_down, "Monitor 1 Alt press must set studio.kbm.alt_down");
 
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
     assert!(input::push_key_on(1, 0xA4, false));
@@ -705,7 +705,7 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    assert!(!studio.alt_down, "Monitor 1 Alt release must clear studio.alt_down");
+    assert!(!studio.kbm.alt_down, "Monitor 1 Alt release must clear studio.kbm.alt_down");
 }
 
 #[test]

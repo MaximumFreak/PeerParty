@@ -74,6 +74,7 @@ impl RunDiagnosis {
 }
 
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "independent diagnostic regex match indicators")]
 struct LogSignals {
     sdks: Vec<String>,
     anticheat: bool,

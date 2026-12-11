@@ -37,10 +37,10 @@ impl LayoutStudio {
     }
 
     pub(super) fn focused_toolbar_item(&self, info: &StudioInfo) -> Option<ToolbarItem> {
-        if !self.using_pad {
+        if !self.pad.using_pad {
             return None;
         }
-        let PadMode::Toolbar { index } = self.pad_mode else {
+        let PadMode::Toolbar { index } = self.pad.mode else {
             return None;
         };
         let items = self.toolbar_items(info);
@@ -52,11 +52,11 @@ impl LayoutStudio {
     }
 
     pub(super) fn leave_pad_mode(&mut self, actions: &mut Vec<StudioAction>) {
-        self.using_pad = false;
-        if self.pad_mode != PadMode::Browse {
-            self.pad_mode = PadMode::Browse;
-            if self.pad_moving {
-                self.pad_moving = false;
+        self.pad.using_pad = false;
+        if self.pad.mode != PadMode::Browse {
+            self.pad.mode = PadMode::Browse;
+            if self.pad.moving {
+                self.pad.moving = false;
                 actions.push(StudioAction::Commit(self.slots.clone()));
             }
         }
@@ -116,27 +116,27 @@ impl LayoutStudio {
     /// Returns `true` if the controller asked to save and close Studio.
     pub(crate) fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
         let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
-        self.last_move_tick = now;
+        let dt = now.saturating_duration_since(self.pad.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
+        self.pad.last_move_tick = now;
 
-        if pad.style != self.pad_style || pad.connected != self.pad_connected {
-            self.pad_style = pad.style;
-            self.pad_connected = pad.connected;
+        if pad.style != self.pad.style || pad.connected != self.pad.connected {
+            self.pad.style = pad.style;
+            self.pad.connected = pad.connected;
             self.dirty = true;
         }
 
-        let pressed_pad = pad.buttons & !self.pad_prev;
-        self.pad_prev = pad.buttons;
-        let lt_pressed = pad.lt && !self.lt_prev;
-        self.lt_prev = pad.lt;
-        let rt_pressed = pad.rt && !self.rt_prev;
-        self.rt_prev = pad.rt;
+        let pressed_pad = pad.buttons & !self.pad.prev;
+        self.pad.prev = pad.buttons;
+        let lt_pressed = pad.lt && !self.pad.lt_prev;
+        self.pad.lt_prev = pad.lt;
+        let rt_pressed = pad.rt && !self.pad.rt_prev;
+        self.pad.rt_prev = pad.rt;
 
         let dirs = pad.buttons & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed_pad | self.repeat.step(dirs, now);
         let stick_active = pad.rx != 0.0 || pad.ry != 0.0;
-        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active) && !self.using_pad {
-            self.using_pad = true;
+        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active) && !self.pad.using_pad {
+            self.pad.using_pad = true;
             self.drag = None;
             self.dirty = true;
         }
@@ -145,7 +145,7 @@ impl LayoutStudio {
             return true;
         }
 
-        match self.pad_mode {
+        match self.pad.mode {
             PadMode::Browse => {
                 if pressed_pad & pad::EAST != 0 {
                     return true;
@@ -178,7 +178,7 @@ impl LayoutStudio {
                                     .iter()
                                     .position(|it| matches!(it, ToolbarItem::Preset(p) if p.to_slots_for(count, mon_count) == self.slots))
                                     .unwrap_or(0);
-                                self.pad_mode = PadMode::Toolbar { index: default_idx };
+                                self.pad.mode = PadMode::Toolbar { index: default_idx };
                                 self.dirty = true;
                             }
                         }
@@ -188,8 +188,8 @@ impl LayoutStudio {
                     if pressed_pad & pad::SOUTH != 0
                         && let Some(i) = selected
                     {
-                        self.pad_mode = PadMode::Adjust;
-                        self.pad_moving = false;
+                        self.pad.mode = PadMode::Adjust;
+                        self.pad.moving = false;
                         // Edited by its picture, as a mouse grab is (`picture_rect`).
                         if let Some(pic) = picture_rect(&self.slots[i], info.pictures.get(i).copied().flatten(), info.screen) {
                             self.slots[i].rect = pic;
@@ -257,18 +257,18 @@ impl LayoutStudio {
             PadMode::Toolbar { index } => {
                 let items = self.toolbar_items(info);
                 if items.is_empty() || fire & pad::DOWN != 0 || pressed_pad & pad::EAST != 0 {
-                    self.pad_mode = PadMode::Browse;
+                    self.pad.mode = PadMode::Browse;
                     self.dirty = true;
                     return false;
                 }
                 let mut idx = index.min(items.len() - 1);
                 if fire & pad::LEFT != 0 {
                     idx = idx.saturating_sub(1);
-                    self.pad_mode = PadMode::Toolbar { index: idx };
+                    self.pad.mode = PadMode::Toolbar { index: idx };
                     self.dirty = true;
                 } else if fire & pad::RIGHT != 0 {
                     idx = (idx + 1).min(items.len() - 1);
-                    self.pad_mode = PadMode::Toolbar { index: idx };
+                    self.pad.mode = PadMode::Toolbar { index: idx };
                     self.dirty = true;
                 }
                 if pressed_pad & pad::SOUTH != 0 {
@@ -308,30 +308,30 @@ impl LayoutStudio {
                     }
                     let new_len = self.toolbar_items(info).len();
                     if new_len == 0 {
-                        self.pad_mode = PadMode::Browse;
+                        self.pad.mode = PadMode::Browse;
                     } else {
-                        self.pad_mode = PadMode::Toolbar { index: idx.min(new_len - 1) };
+                        self.pad.mode = PadMode::Toolbar { index: idx.min(new_len - 1) };
                     }
                 }
             }
             PadMode::Adjust => {
                 if pressed_pad & (pad::SOUTH | pad::EAST) != 0 {
-                    if self.pad_moving {
-                        self.pad_moving = false;
+                    if self.pad.moving {
+                        self.pad.moving = false;
                         actions.push(StudioAction::Commit(self.slots.clone()));
                     }
-                    self.pad_mode = PadMode::Browse;
+                    self.pad.mode = PadMode::Browse;
                     self.dirty = true;
                     return false;
                 }
                 if !self.slots.is_empty() {
                     let mon_count = info.monitor_count.max(1);
                     let Some(i) = self.selected_on_active_monitor(mon_count) else {
-                        if self.pad_moving {
-                            self.pad_moving = false;
+                        if self.pad.moving {
+                            self.pad.moving = false;
                             actions.push(StudioAction::Commit(self.slots.clone()));
                         }
-                        self.pad_mode = PadMode::Browse;
+                        self.pad.mode = PadMode::Browse;
                         self.dirty = true;
                         return false;
                     };
@@ -352,13 +352,13 @@ impl LayoutStudio {
                             let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
                             if next != cur {
                                 self.slots[i].rect = next;
-                                self.pad_moving = true;
+                                self.pad.moving = true;
                                 actions.push(StudioAction::Preview(self.slots.clone()));
                                 self.dirty = true;
                             }
                         }
-                    } else if self.pad_moving {
-                        self.pad_moving = false;
+                    } else if self.pad.moving {
+                        self.pad.moving = false;
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
