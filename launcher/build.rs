@@ -140,6 +140,8 @@ fn main() {
         "hook_rallyhere/Cargo.toml",
         "hook_video/src",
         "hook_video/Cargo.toml",
+        "hook_voice/src",
+        "hook_voice/Cargo.toml",
         "core/src",
         "core/Cargo.toml",
         "protocol/src",

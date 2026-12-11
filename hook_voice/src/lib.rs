@@ -1,0 +1,31 @@
+//! Shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher)
+//! and Vivox SDK interception layer for PeerParty.
+
+pub(crate) use peerparty_hook_input as input;
+#[allow(unused_imports)]
+pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys};
+
+mod host;
+#[allow(unused_imports)]
+pub(crate) use host::{ipc, net, ugs, window};
+
+mod voice;
+
+pub use host::{VoiceHost, set_host};
+pub use voice::{
+    Choice, DEVICE_RATE, Endpoint, Frame, RoomEvent, SOCKET_PREFIX, choose_device,
+    devices_allowed, devices_version, in_use, join, joined, leave, members, mic_on, on_event,
+    pan_gains, play_local, player_muted, pump, resample, rooms, send_audio, send_data,
+    send_data_to, set_blocked, set_data_sending, set_devices, set_filters, set_mic, set_no_play,
+    set_pan, set_player_muted, set_receiving, set_sending, set_sending_volume, set_volume,
+    snapshot, take, talking, to_device, to_stereo, watch_devices,
+};
+#[cfg(target_arch = "x86_64")]
+pub use voice::{Side, chosen};
+
+pub mod vivox {
+    pub use crate::voice::vivox::{attach, looked_up};
+}
+
+#[cfg(feature = "test-util")]
+pub use crate::voice::{AUDIO, OPUS, Opus, decode_audio};

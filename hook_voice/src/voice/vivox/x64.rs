@@ -654,7 +654,7 @@ fn active() -> bool {
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     let _ = REAL.set(exports.iter().map(|e| (e.name.clone(), e.addr as usize)).collect());
     SDK_BASE.store(base, Ordering::Relaxed);
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     log!("vivox: {module_name} found; its voice calls come to PeerParty once the game starts Vivox");
     // The SDK's own code is never patched: its exports are taken over by name only.
     exports.iter().map(|e| e.addr as usize).collect()
@@ -675,8 +675,8 @@ pub fn looked_up(module: usize) {
         *last = Some(Instant::now());
     }
     let _ = module;
-    crate::sys::swap::patch_imports();
-    if crate::sys::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
+    crate::host::swap::patch_imports();
+    if crate::host::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
         IMPORTS_DONE.store(true, Ordering::Relaxed);
     }
 }
