@@ -52,7 +52,7 @@ impl Server {
             };
             // The same actor, active again, with what it had plus anything sent now.
             let Some(a) = g.actors.iter_mut().find(|a| a.nr == nr) else {
-                return self.gs_fail(id, code, err::JOIN_FAILED_FOUND_INACTIVE_JOINER, "Actor not found");
+                return self.gs_fail(id, code, err::REJOINER_NOT_FOUND, "Actor not found");
             };
             a.conn = id;
             a.ip = ip;

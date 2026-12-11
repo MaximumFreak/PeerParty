@@ -296,9 +296,10 @@ impl Server {
                 g.expected.insert(u, now + PENDING_GAME_TTL);
             }
         }
-        if let Some(token) = self.conns.get(&id).and_then(|c| c.token.clone())
-            && let Some(p) = self.tokens.get_mut(&token)
-        {
+        let Some(token) = self.conns.get(&id).and_then(|c| c.token.clone()) else {
+            return;
+        };
+        if let Some(p) = self.tokens.get_mut(&token) {
             p.invite = Some(gk);
         }
         let gs = self.address(&self.conns[&id], Role::Game);
