@@ -393,52 +393,56 @@ unsafe fn write_reg_bytes(kind: u32, bytes: &[u8], lp_type: *mut u32, lp_data: *
     ERROR_SUCCESS as i32
 }
 
-unsafe extern "system" fn detour_query_w(key: isize, name: *const u16, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    if !name.is_null()
-        && !BUSY.with(|b| b.get())
-        && let Some(Some(ov)) = OVERRIDE.get()
-        && let Some(s) = read::wstr(name as usize)
-        && let Some(field) = field_of(&s)
-    {
-        BUSY.with(|b| b.set(true));
-        let matched = key_is_active_process(key);
-        BUSY.with(|b| b.set(false));
-        if matched {
-            return match field {
-                Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
-                Field::Dll32 => {
-                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
-                    unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
-                }
-                Field::Dll64 => {
-                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
-                    unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
-                }
-            };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_query_w(key: isize, name: *const u16, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        if !name.is_null()
+            && !BUSY.with(|b| b.get())
+            && let Some(Some(ov)) = OVERRIDE.get()
+            && let Some(s) = read::wstr(name as usize)
+            && let Some(field) = field_of(&s)
+        {
+            BUSY.with(|b| b.set(true));
+            let matched = key_is_active_process(key);
+            BUSY.with(|b| b.set(false));
+            if matched {
+                return match field {
+                    Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
+                    Field::Dll32 => {
+                        let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
+                        unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
+                    }
+                    Field::Dll64 => {
+                        let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
+                        unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
+                    }
+                };
+            }
         }
+        unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) }
     }
-    unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) }
 }
 
-unsafe extern "system" fn detour_query_a(key: isize, name: *const u8, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-    if !name.is_null()
-        && !BUSY.with(|b| b.get())
-        && let Some(Some(ov)) = OVERRIDE.get()
-        && let Some(s) = read::cstr(name as usize)
-        && let Some(field) = field_of(&s)
-    {
-        BUSY.with(|b| b.set(true));
-        let matched = key_is_active_process(key);
-        BUSY.with(|b| b.set(false));
-        if matched {
-            return match field {
-                Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
-                Field::Dll32 => unsafe { write_reg_bytes(REG_SZ, &ov.dll32_a, kind, data, len) },
-                Field::Dll64 => unsafe { write_reg_bytes(REG_SZ, &ov.dll64_a, kind, data, len) },
-            };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_query_a(key: isize, name: *const u8, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
+        if !name.is_null()
+            && !BUSY.with(|b| b.get())
+            && let Some(Some(ov)) = OVERRIDE.get()
+            && let Some(s) = read::cstr(name as usize)
+            && let Some(field) = field_of(&s)
+        {
+            BUSY.with(|b| b.set(true));
+            let matched = key_is_active_process(key);
+            BUSY.with(|b| b.set(false));
+            if matched {
+                return match field {
+                    Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
+                    Field::Dll32 => unsafe { write_reg_bytes(REG_SZ, &ov.dll32_a, kind, data, len) },
+                    Field::Dll64 => unsafe { write_reg_bytes(REG_SZ, &ov.dll64_a, kind, data, len) },
+                };
+            }
         }
+        unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) }
     }
-    unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) }
 }
 
 #[cfg(test)]

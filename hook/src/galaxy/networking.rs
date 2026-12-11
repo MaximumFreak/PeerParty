@@ -432,72 +432,102 @@ pub(super) fn accessor(iface: Iface) -> usize {
     wrap(real, iface)
 }
 
-pub(super) unsafe extern "C" fn detour_registrar() -> usize {
-    accessor(Iface::Registrar)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_registrar() -> usize {
+        accessor(Iface::Registrar)
+    }
 }
-pub(super) unsafe extern "C" fn detour_user() -> usize {
-    accessor(Iface::User)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_user() -> usize {
+        accessor(Iface::User)
+    }
 }
-pub(super) unsafe extern "C" fn detour_friends() -> usize {
-    accessor(Iface::Friends)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_friends() -> usize {
+        accessor(Iface::Friends)
+    }
 }
-pub(super) unsafe extern "C" fn detour_matchmaking() -> usize {
-    accessor(Iface::Matchmaking)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_matchmaking() -> usize {
+        accessor(Iface::Matchmaking)
+    }
 }
-pub(super) unsafe extern "C" fn detour_networking() -> usize {
-    accessor(Iface::Networking)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_networking() -> usize {
+        accessor(Iface::Networking)
+    }
 }
-pub(super) unsafe extern "C" fn detour_stats() -> usize {
-    accessor(Iface::Stats)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_stats() -> usize {
+        accessor(Iface::Stats)
+    }
 }
-pub(super) unsafe extern "C" fn detour_utils() -> usize {
-    accessor(Iface::Utils)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_utils() -> usize {
+        accessor(Iface::Utils)
+    }
 }
-pub(super) unsafe extern "C" fn detour_apps() -> usize {
-    accessor(Iface::Apps)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_apps() -> usize {
+        accessor(Iface::Apps)
+    }
 }
-pub(super) unsafe extern "C" fn detour_storage() -> usize {
-    accessor(Iface::Storage)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_storage() -> usize {
+        accessor(Iface::Storage)
+    }
 }
-pub(super) unsafe extern "C" fn detour_cloud_storage() -> usize {
-    accessor(Iface::CloudStorage)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_cloud_storage() -> usize {
+        accessor(Iface::CloudStorage)
+    }
 }
-pub(super) unsafe extern "C" fn detour_telemetry() -> usize {
-    accessor(Iface::Telemetry)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_telemetry() -> usize {
+        accessor(Iface::Telemetry)
+    }
 }
-pub(super) unsafe extern "C" fn detour_chat() -> usize {
-    accessor(Iface::Chat)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_chat() -> usize {
+        accessor(Iface::Chat)
+    }
 }
-pub(super) unsafe extern "C" fn detour_custom_networking() -> usize {
-    accessor(Iface::CustomNetworking)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_custom_networking() -> usize {
+        accessor(Iface::CustomNetworking)
+    }
 }
 
-pub(super) unsafe extern "C" fn detour_process() {
-    if let Some(h) = PROCESS.get() {
-        unsafe { h.call() };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_process() {
+        if let Some(h) = PROCESS.get() {
+            unsafe { h.call() };
+        }
+        let _ = std::panic::catch_unwind(pump);
     }
-    let _ = std::panic::catch_unwind(pump);
 }
 
-pub(super) unsafe extern "C" fn detour_get_error() -> usize {
-    if OURS_LAST.with(|c| c.replace(false)) {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn detour_get_error() -> usize {
+        if OURS_LAST.with(|c| c.replace(false)) {
+            return 0;
+        }
+        let err = GET_ERROR.get().map_or(0, |h| unsafe { h.call() });
+        if err != 0 && SIGNED_IN.load(Ordering::Relaxed) {
+            // A call PeerParty left to Galaxy failed: IError's GetMsg (slot 2)
+            // names it ("RequestUserData: not logged on").
+            let msg = unsafe {
+                let f = *(*(err as *const *const usize)).add(2);
+                #[cfg(target_arch = "x86")]
+                let f: unsafe extern "thiscall" fn(usize) -> *const c_char = std::mem::transmute(f);
+                #[cfg(not(target_arch = "x86"))]
+                let f: unsafe extern "C" fn(usize) -> *const c_char = std::mem::transmute(f);
+                s(f(err))
+            };
+            crate::log::gap("galaxy", &format!("{msg} (left to Galaxy, which failed)"));
+        }
+        err
     }
-    let err = GET_ERROR.get().map_or(0, |h| unsafe { h.call() });
-    if err != 0 && SIGNED_IN.load(Ordering::Relaxed) {
-        // A call PeerParty left to Galaxy failed: IError's GetMsg (slot 2)
-        // names it ("RequestUserData: not logged on").
-        let msg = unsafe {
-            let f = *(*(err as *const *const usize)).add(2);
-            #[cfg(target_arch = "x86")]
-            let f: unsafe extern "thiscall" fn(usize) -> *const c_char = std::mem::transmute(f);
-            #[cfg(not(target_arch = "x86"))]
-            let f: unsafe extern "C" fn(usize) -> *const c_char = std::mem::transmute(f);
-            s(f(err))
-        };
-        crate::log::gap("galaxy", &format!("{msg} (left to Galaxy, which failed)"));
-    }
-    err
 }
 
 /// Hooks Galaxy's accessors, ProcessData and GetError. Returns the addresses patched.

@@ -75,53 +75,57 @@ where
     crate::sys::detour::arm(slot, target, detour, "xboxlive", label)
 }
 
-unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
-    let h = unsafe { CONNECT.get().unwrap().call(session, server, port, reserved) };
-    if h != 0 {
-        let host = wstr(server).to_ascii_lowercase();
-        if host.ends_with(".xboxlive.com") {
-            let mut s = crate::sys::lock(&H);
-            if s.hosts.len() >= KEEP {
-                s.hosts.clear();
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn connect(session: usize, server: *const u16, port: u16, reserved: u32) -> usize {
+        let h = unsafe { CONNECT.get().unwrap().call(session, server, port, reserved) };
+        if h != 0 {
+            let host = wstr(server).to_ascii_lowercase();
+            if host.ends_with(".xboxlive.com") {
+                let mut s = crate::sys::lock(&H);
+                if s.hosts.len() >= KEEP {
+                    s.hosts.clear();
+                }
+                s.hosts.insert(h, host);
             }
-            s.hosts.insert(h, host);
         }
+        h
     }
-    h
 }
 
-unsafe extern "system" fn open(
-    connection: usize,
-    verb: *const u16,
-    object: *const u16,
-    version: *const u16,
-    referrer: *const u16,
-    accept: usize,
-    flags: u32,
-) -> usize {
-    let h = unsafe { OPEN.get().unwrap().call(connection, verb, object, version, referrer, accept, flags) };
-    let Some(host) = crate::sys::lock(&H).hosts.get(&connection).cloned() else { return h };
-    let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
-    let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
-    if let Some(x) = super::own_xuid_in(&host, &path) {
-        super::learn(x);
-    }
-    if crate::curl::xcurl_traced() {
-        return h;
-    }
-    if crate::curl::trace() {
-        let mut s = crate::sys::lock(&H);
-        if s.requests.len() >= KEEP {
-            s.requests.clear();
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn open(
+        connection: usize,
+        verb: *const u16,
+        object: *const u16,
+        version: *const u16,
+        referrer: *const u16,
+        accept: usize,
+        flags: u32,
+    ) -> usize {
+        let h = unsafe { OPEN.get().unwrap().call(connection, verb, object, version, referrer, accept, flags) };
+        let Some(host) = crate::sys::lock(&H).hosts.get(&connection).cloned() else { return h };
+        let verb = Some(wstr(verb)).filter(|v| !v.is_empty()).unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+        let path = Some(wstr(object)).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
+        if let Some(x) = super::own_xuid_in(&host, &path) {
+            super::learn(x);
         }
-        s.requests.insert(h, format!("{verb} https://{host}{path}"));
-    } else {
-        let shape = super::shape(&path);
-        crate::log::throttled(&format!("xbl-winhttp {verb} {host}{shape}"), 2, |n| {
-            log!("xbl-winhttp {verb} https://{host}{shape} n={n}");
-        });
+        if crate::curl::xcurl_traced() {
+            return h;
+        }
+        if crate::curl::trace() {
+            let mut s = crate::sys::lock(&H);
+            if s.requests.len() >= KEEP {
+                s.requests.clear();
+            }
+            s.requests.insert(h, format!("{verb} https://{host}{path}"));
+        } else {
+            let shape = super::shape(&path);
+            crate::log::throttled(&format!("xbl-winhttp {verb} {host}{shape}"), 2, |n| {
+                log!("xbl-winhttp {verb} https://{host}{shape} n={n}");
+            });
+        }
+        h
     }
-    h
 }
 
 fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
@@ -135,20 +139,24 @@ fn trace_body(request: usize, data: *const u8, len: u32, what: &str) {
     log!("xbl-trace {call} {what} {body}");
 }
 
-unsafe extern "system" fn send(
-    request: usize,
-    headers: *const u16,
-    headers_len: u32,
-    optional: *const u8,
-    optional_len: u32,
-    total: u32,
-    context: usize,
-) -> i32 {
-    trace_body(request, optional, optional_len, "sent");
-    unsafe { SEND.get().unwrap().call(request, headers, headers_len, optional, optional_len, total, context) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send(
+        request: usize,
+        headers: *const u16,
+        headers_len: u32,
+        optional: *const u8,
+        optional_len: u32,
+        total: u32,
+        context: usize,
+    ) -> i32 {
+        trace_body(request, optional, optional_len, "sent");
+        unsafe { SEND.get().unwrap().call(request, headers, headers_len, optional, optional_len, total, context) }
+    }
 }
 
-unsafe extern "system" fn write(request: usize, data: *const u8, len: u32, written: *mut u32) -> i32 {
-    trace_body(request, data, len, "sent more");
-    unsafe { WRITE.get().unwrap().call(request, data, len, written) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn write(request: usize, data: *const u8, len: u32, written: *mut u32) -> i32 {
+        trace_body(request, data, len, "sent more");
+        unsafe { WRITE.get().unwrap().call(request, data, len, written) }
+    }
 }

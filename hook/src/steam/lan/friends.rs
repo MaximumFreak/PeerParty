@@ -67,162 +67,178 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
 
 // ---- ISteamFriends ----
 
-pub(super) unsafe extern "C" fn get_friend_count(this: usize, flags: i32) -> i32 {
-    let real = real_call!(
-        "SteamAPI_ISteamFriends_GetFriendCount",
-        fn(usize, i32) -> i32,
-        0,
-        this,
-        flags
-    );
-    if flags & FRIEND_FLAG_IMMEDIATE != 0 {
-        real.max(0) + extra_friends(this).len() as i32
-    } else {
-        real
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_count(this: usize, flags: i32) -> i32 {
+        let real = real_call!(
+            "SteamAPI_ISteamFriends_GetFriendCount",
+            fn(usize, i32) -> i32,
+            0,
+            this,
+            flags
+        );
+        if flags & FRIEND_FLAG_IMMEDIATE != 0 {
+            real.max(0) + extra_friends(this).len() as i32
+        } else {
+            real
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn get_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
-    let n_real = real_call!(
-        "SteamAPI_ISteamFriends_GetFriendCount",
-        fn(usize, i32) -> i32,
-        0,
-        this,
-        flags
-    )
-    .max(0);
-    if index < n_real {
-        return real_friend_by_index(this, index, flags);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
+        let n_real = real_call!(
+            "SteamAPI_ISteamFriends_GetFriendCount",
+            fn(usize, i32) -> i32,
+            0,
+            this,
+            flags
+        )
+        .max(0);
+        if index < n_real {
+            return real_friend_by_index(this, index, flags);
+        }
+        if flags & FRIEND_FLAG_IMMEDIATE == 0 {
+            return 0;
+        }
+        extra_friends(this)
+            .get((index - n_real) as usize)
+            .map_or(0, |(p, _)| steam_id(*p))
     }
-    if flags & FRIEND_FLAG_IMMEDIATE == 0 {
-        return 0;
-    }
-    extra_friends(this)
-        .get((index - n_real) as usize)
-        .map_or(0, |(p, _)| steam_id(*p))
 }
 
-/// Our name is PeerParty's in every copy, the first included: LAN players see the same
-/// name in every service (the launcher's Settings).
-pub(super) unsafe extern "C" fn get_persona_name(this: usize) -> *const c_char {
-    if let Some(l) = net::lan() {
-        return c_str(l.name());
-    }
-    real_call!(
-        "SteamAPI_ISteamFriends_GetPersonaName",
-        fn(usize) -> *const c_char,
-        c_str(""),
-        this
-    )
-}
-
-pub(super) unsafe extern "C" fn get_friend_persona_name(this: usize, id: u64) -> *const c_char {
-    if id != 0 && id == my_steam_id() {
+crate::sys::ffi::ffi_fn! {
+    /// Our name is PeerParty's in every copy, the first included: LAN players see the same
+    /// name in every service (the launcher's Settings).
+    pub(super) unsafe extern "C" fn get_persona_name(this: usize) -> *const c_char {
         if let Some(l) = net::lan() {
             return c_str(l.name());
         }
-    }
-    match lan_peer(id) {
-        Some(p) => c_str(
-            &net::lan()
-                .and_then(|l| l.peer_name(p))
-                .unwrap_or_else(|| "LAN player".into()),
-        ),
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendPersonaName",
-            fn(usize, u64) -> *const c_char,
+        real_call!(
+            "SteamAPI_ISteamFriends_GetPersonaName",
+            fn(usize) -> *const c_char,
             c_str(""),
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+            this
+        )
     }
 }
 
-pub(super) unsafe extern "C" fn get_friend_persona_state(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => PERSONA_ONLINE,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendPersonaState",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_persona_name(this: usize, id: u64) -> *const c_char {
+        if id != 0 && id == my_steam_id() {
+            if let Some(l) = net::lan() {
+                return c_str(l.name());
+            }
+        }
+        match lan_peer(id) {
+            Some(p) => c_str(
+                &net::lan()
+                    .and_then(|l| l.peer_name(p))
+                    .unwrap_or_else(|| "LAN player".into()),
+            ),
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendPersonaName",
+                fn(usize, u64) -> *const c_char,
+                c_str(""),
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn get_friend_relationship(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => RELATIONSHIP_FRIEND,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendRelationship",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_persona_state(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => PERSONA_ONLINE,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendPersonaState",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn has_friend(this: usize, id: u64, flags: i32) -> bool {
-    match lan_peer(id) {
-        Some(_) => true,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_HasFriend",
-            fn(usize, u64, i32) -> bool,
-            false,
-            this,
-            crate::steam::own::to_steam(id),
-            flags
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_relationship(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => RELATIONSHIP_FRIEND,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendRelationship",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn get_friend_game_played(
-    this: usize,
-    id: u64,
-    out: *mut FriendGameInfo,
-) -> bool {
-    if lan_peer(id).is_none() {
-        return real_call!(
-            "SteamAPI_ISteamFriends_GetFriendGamePlayed",
-            fn(usize, u64, *mut FriendGameInfo) -> bool,
-            false,
-            this,
-            crate::steam::own::to_steam(id),
-            out
-        );
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn has_friend(this: usize, id: u64, flags: i32) -> bool {
+        match lan_peer(id) {
+            Some(_) => true,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_HasFriend",
+                fn(usize, u64, i32) -> bool,
+                false,
+                this,
+                crate::steam::own::to_steam(id),
+                flags
+            ),
+        }
     }
-    if !out.is_null() {
-        let peer_lobby = |lan: &peerparty_core::Lan, p: PeerId| {
-            lan.presence(p)
-                .into_iter()
-                .find(|(k, _)| k == KEY_STEAM_LOBBY)?
-                .1
-                .parse::<u64>()
-                .ok()
-        };
-        let lobby = lan_peer(id)
-            .and_then(|p| {
-                let lan = net::lan()?;
-                peer_lobby(lan, p).or_else(|| {
-                    net::companions_of(p)
-                        .into_iter()
-                        .find_map(|c| peer_lobby(lan, c))
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_game_played(
+        this: usize,
+        id: u64,
+        out: *mut FriendGameInfo,
+    ) -> bool {
+        if lan_peer(id).is_none() {
+            return real_call!(
+                "SteamAPI_ISteamFriends_GetFriendGamePlayed",
+                fn(usize, u64, *mut FriendGameInfo) -> bool,
+                false,
+                this,
+                crate::steam::own::to_steam(id),
+                out
+            );
+        }
+        if !out.is_null() {
+            let peer_lobby = |lan: &peerparty_core::Lan, p: PeerId| {
+                lan.presence(p)
+                    .into_iter()
+                    .find(|(k, _)| k == KEY_STEAM_LOBBY)?
+                    .1
+                    .parse::<u64>()
+                    .ok()
+            };
+            let lobby = lan_peer(id)
+                .and_then(|p| {
+                    let lan = net::lan()?;
+                    peer_lobby(lan, p).or_else(|| {
+                        net::companions_of(p)
+                            .into_iter()
+                            .find_map(|c| peer_lobby(lan, c))
+                    })
                 })
-            })
-            .unwrap_or(0);
-        unsafe {
-            out.write(FriendGameInfo {
-                game_id: app_id() as u64,
-                game_ip: 0,
-                game_port: 0,
-                query_port: 0,
-                lobby,
-            })
-        };
+                .unwrap_or(0);
+            unsafe {
+                out.write(FriendGameInfo {
+                    game_id: app_id() as u64,
+                    game_ip: 0,
+                    game_port: 0,
+                    query_port: 0,
+                    lobby,
+                })
+            };
+        }
+        true
     }
-    true
 }
 
 /// A LAN friend's rich presence, without PeerParty's own keys.
@@ -233,59 +249,65 @@ pub(super) fn presence_of(id: u64) -> Option<Vec<(String, String)>> {
     Some(kv.into_iter().map(|(k, v)| (k, ids_in_text(peer, v))).collect())
 }
 
-pub(super) unsafe extern "C" fn get_friend_rich_presence(
-    this: usize,
-    id: u64,
-    key: *const c_char,
-) -> *const c_char {
-    match presence_of(id) {
-        Some(kv) => {
-            let k = crate::sys::read::cstr(key as usize).unwrap_or_default();
-            let v = kv
-                .iter()
-                .find(|(x, _)| x.eq_ignore_ascii_case(&k))
-                .map(|(_, v)| v.as_str())
-                .unwrap_or("");
-            c_str(v)
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_rich_presence(
+        this: usize,
+        id: u64,
+        key: *const c_char,
+    ) -> *const c_char {
+        match presence_of(id) {
+            Some(kv) => {
+                let k = crate::sys::read::cstr(key as usize).unwrap_or_default();
+                let v = kv
+                    .iter()
+                    .find(|(x, _)| x.eq_ignore_ascii_case(&k))
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                c_str(v)
+            }
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendRichPresence",
+                fn(usize, u64, *const c_char) -> *const c_char,
+                c_str(""),
+                this,
+                crate::steam::own::to_steam(id),
+                key
+            ),
         }
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendRichPresence",
-            fn(usize, u64, *const c_char) -> *const c_char,
-            c_str(""),
-            this,
-            crate::steam::own::to_steam(id),
-            key
-        ),
     }
 }
 
-pub(super) unsafe extern "C" fn rich_presence_key_count(this: usize, id: u64) -> i32 {
-    match presence_of(id) {
-        Some(kv) => kv.len() as i32,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyCount",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn rich_presence_key_count(this: usize, id: u64) -> i32 {
+        match presence_of(id) {
+            Some(kv) => kv.len() as i32,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyCount",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn rich_presence_key_by_index(this: usize, id: u64, index: i32) -> *const c_char {
-    match presence_of(id) {
-        Some(kv) => c_str(
-            kv.get(index.max(0) as usize)
-                .map_or("", |(k, _)| k.as_str()),
-        ),
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyByIndex",
-            fn(usize, u64, i32) -> *const c_char,
-            c_str(""),
-            this,
-            crate::steam::own::to_steam(id),
-            index
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn rich_presence_key_by_index(this: usize, id: u64, index: i32) -> *const c_char {
+        match presence_of(id) {
+            Some(kv) => c_str(
+                kv.get(index.max(0) as usize)
+                    .map_or("", |(k, _)| k.as_str()),
+            ),
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendRichPresenceKeyByIndex",
+                fn(usize, u64, i32) -> *const c_char,
+                c_str(""),
+                this,
+                crate::steam::own::to_steam(id),
+                index
+            ),
+        }
     }
 }
 
@@ -310,102 +332,114 @@ pub fn publish_presence() {
     net::set_presence("steam", kv);
 }
 
-pub(super) unsafe extern "C" fn set_rich_presence(
-    this: usize,
-    key: *const c_char,
-    value: *const c_char,
-) -> bool {
-    if let Some(k) = crate::sys::read::cstr(key as usize) {
-        let v = crate::sys::read::cstr(value as usize).unwrap_or_default();
-        log!("steam-lan rich presence {k} = {v}");
-        {
-            let mut p = crate::sys::lock(&MY_PRESENCE);
-            if v.is_empty() {
-                p.remove(&k);
-            } else {
-                p.insert(k, v);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn set_rich_presence(
+        this: usize,
+        key: *const c_char,
+        value: *const c_char,
+    ) -> bool {
+        if let Some(k) = crate::sys::read::cstr(key as usize) {
+            let v = crate::sys::read::cstr(value as usize).unwrap_or_default();
+            log!("steam-lan rich presence {k} = {v}");
+            {
+                let mut p = crate::sys::lock(&MY_PRESENCE);
+                if v.is_empty() {
+                    p.remove(&k);
+                } else {
+                    p.insert(k, v);
+                }
             }
+            publish_presence();
         }
+        real_call!(
+            "SteamAPI_ISteamFriends_SetRichPresence",
+            fn(usize, *const c_char, *const c_char) -> bool,
+            true,
+            this,
+            key,
+            value
+        )
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn clear_rich_presence(this: usize) {
+        crate::sys::lock(&MY_PRESENCE).clear();
         publish_presence();
-    }
-    real_call!(
-        "SteamAPI_ISteamFriends_SetRichPresence",
-        fn(usize, *const c_char, *const c_char) -> bool,
-        true,
-        this,
-        key,
-        value
-    )
-}
-
-pub(super) unsafe extern "C" fn clear_rich_presence(this: usize) {
-    crate::sys::lock(&MY_PRESENCE).clear();
-    publish_presence();
-    real_call!(
-        "SteamAPI_ISteamFriends_ClearRichPresence",
-        fn(usize) -> (),
-        (),
-        this
-    );
-}
-
-/// The overlay's "invite friends" dialog: PeerParty's overlay opens on its invite page
-/// (inviting to this connect string); without an overlay every LAN friend is invited.
-pub(super) unsafe extern "C" fn invite_dialog(_this: usize, connect: *const c_char) {
-    let connect = crate::sys::read::cstr(connect as usize).unwrap_or_default();
-    if crate::overlay::invite_dialog(&connect, None) {
-        log!("steam-lan the game's invite dialog (connect {connect:?}): PeerParty's overlay opens on its invite page");
-        return;
-    }
-    log!("steam-lan the game's invite dialog (connect {connect:?}): no overlay, so every LAN friend is invited");
-    crate::invite::send(None, &connect);
-}
-
-/// The overlay's "invite friends to this lobby" dialog: PeerParty's overlay opens on its
-/// invite page; without an overlay every LAN friend is invited.
-pub(super) unsafe extern "C" fn invite_dialog_lobby(_this: usize, lobby: u64) {
-    match crate::steam::mm::lobby_for(lobby) {
-        Some(l) => {
-            if crate::overlay::invite_dialog(&my_connect(), Some(l.clone())) {
-                log!("steam-lan the game's invite dialog for lobby {lobby}: PeerParty's overlay opens on its invite page");
-                return;
-            }
-            log!("steam-lan the game's invite dialog for lobby {lobby}: no overlay, so every LAN friend is invited");
-            crate::invite::send_lobby(None, l);
-        }
-        None => log!("steam-lan invite dialog for lobby {lobby}, which isn't a LAN lobby"),
+        real_call!(
+            "SteamAPI_ISteamFriends_ClearRichPresence",
+            fn(usize) -> (),
+            (),
+            this
+        );
     }
 }
 
-/// `ActivateGameOverlay("Friends" / "Players" / "Settings" / ...)`: PeerParty's overlay
-/// opens on that page; without one, Steam's (if there is one) gets the call.
-pub(super) unsafe extern "C" fn activate_overlay(this: usize, dialog: *const c_char) {
-    let d = crate::sys::read::cstr(dialog as usize).unwrap_or_default();
-    if crate::overlay::steam_dialog(&d, None) {
-        log!("steam-lan ActivateGameOverlay({d:?}): PeerParty's overlay opens");
-        return;
-    }
-    log!("steam-lan ActivateGameOverlay({d:?}): no PeerParty overlay, so Steam's gets it");
-    real_call!("SteamAPI_ISteamFriends_ActivateGameOverlay", fn(usize, *const c_char) -> (), (), this, dialog);
-}
-
-/// `ActivateGameOverlayToUser("steamid" / "chat" / ..., player)`: a LAN player's page
-/// in PeerParty's overlay; anyone else goes to Steam's.
-pub(super) unsafe extern "C" fn activate_overlay_to_user(this: usize, dialog: *const c_char, id: u64) {
-    let d = crate::sys::read::cstr(dialog as usize).unwrap_or_default();
-    if let Some(p) = lan_peer(id) {
-        if crate::overlay::steam_dialog(&d, Some(p)) {
+crate::sys::ffi::ffi_fn! {
+    /// The overlay's "invite friends" dialog: PeerParty's overlay opens on its invite page
+    /// (inviting to this connect string); without an overlay every LAN friend is invited.
+    pub(super) unsafe extern "C" fn invite_dialog(_this: usize, connect: *const c_char) {
+        let connect = crate::sys::read::cstr(connect as usize).unwrap_or_default();
+        if crate::overlay::invite_dialog(&connect, None) {
+            log!("steam-lan the game's invite dialog (connect {connect:?}): PeerParty's overlay opens on its invite page");
             return;
         }
+        log!("steam-lan the game's invite dialog (connect {connect:?}): no overlay, so every LAN friend is invited");
+        crate::invite::send(None, &connect);
     }
-    real_call!(
-        "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",
-        fn(usize, *const c_char, u64) -> (),
-        (),
-        this,
-        dialog,
-        crate::steam::own::to_steam(id)
-    );
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// The overlay's "invite friends to this lobby" dialog: PeerParty's overlay opens on its
+    /// invite page; without an overlay every LAN friend is invited.
+    pub(super) unsafe extern "C" fn invite_dialog_lobby(_this: usize, lobby: u64) {
+        match crate::steam::mm::lobby_for(lobby) {
+            Some(l) => {
+                if crate::overlay::invite_dialog(&my_connect(), Some(l.clone())) {
+                    log!("steam-lan the game's invite dialog for lobby {lobby}: PeerParty's overlay opens on its invite page");
+                    return;
+                }
+                log!("steam-lan the game's invite dialog for lobby {lobby}: no overlay, so every LAN friend is invited");
+                crate::invite::send_lobby(None, l);
+            }
+            None => log!("steam-lan invite dialog for lobby {lobby}, which isn't a LAN lobby"),
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `ActivateGameOverlay("Friends" / "Players" / "Settings" / ...)`: PeerParty's overlay
+    /// opens on that page; without one, Steam's (if there is one) gets the call.
+    pub(super) unsafe extern "C" fn activate_overlay(this: usize, dialog: *const c_char) {
+        let d = crate::sys::read::cstr(dialog as usize).unwrap_or_default();
+        if crate::overlay::steam_dialog(&d, None) {
+            log!("steam-lan ActivateGameOverlay({d:?}): PeerParty's overlay opens");
+            return;
+        }
+        log!("steam-lan ActivateGameOverlay({d:?}): no PeerParty overlay, so Steam's gets it");
+        real_call!("SteamAPI_ISteamFriends_ActivateGameOverlay", fn(usize, *const c_char) -> (), (), this, dialog);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `ActivateGameOverlayToUser("steamid" / "chat" / ..., player)`: a LAN player's page
+    /// in PeerParty's overlay; anyone else goes to Steam's.
+    pub(super) unsafe extern "C" fn activate_overlay_to_user(this: usize, dialog: *const c_char, id: u64) {
+        let d = crate::sys::read::cstr(dialog as usize).unwrap_or_default();
+        if let Some(p) = lan_peer(id) {
+            if crate::overlay::steam_dialog(&d, Some(p)) {
+                return;
+            }
+        }
+        real_call!(
+            "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",
+            fn(usize, *const c_char, u64) -> (),
+            (),
+            this,
+            dialog,
+            crate::steam::own::to_steam(id)
+        );
+    }
 }
 
 /// The game hears PeerParty's overlay open and close as Steam's (`GameOverlayActivated_t`),
@@ -432,100 +466,114 @@ pub fn overlay_activated(active: bool) {
     );
 }
 
-pub(super) unsafe extern "C" fn invite_user_to_game(this: usize, id: u64, connect: *const c_char) -> bool {
-    match lan_peer(id) {
-        Some(p) => {
-            let c = crate::sys::read::cstr(connect as usize).unwrap_or_default();
-            crate::invite::send(Some(p), &c) > 0
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn invite_user_to_game(this: usize, id: u64, connect: *const c_char) -> bool {
+        match lan_peer(id) {
+            Some(p) => {
+                let c = crate::sys::read::cstr(connect as usize).unwrap_or_default();
+                crate::invite::send(Some(p), &c) > 0
+            }
+            None => real_call!(
+                "SteamAPI_ISteamFriends_InviteUserToGame",
+                fn(usize, u64, *const c_char) -> bool,
+                false,
+                this,
+                crate::steam::own::to_steam(id),
+                connect
+            ),
         }
-        None => real_call!(
-            "SteamAPI_ISteamFriends_InviteUserToGame",
-            fn(usize, u64, *const c_char) -> bool,
-            false,
-            this,
-            crate::steam::own::to_steam(id),
-            connect
-        ),
     }
 }
 
-/// LAN friends' details are already here: no download to wait for.
-pub(super) unsafe extern "C" fn request_user_information(this: usize, id: u64, name_only: bool) -> bool {
-    match lan_peer(id) {
-        Some(_) => false,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_RequestUserInformation",
-            fn(usize, u64, bool) -> bool,
-            false,
-            this,
-            crate::steam::own::to_steam(id),
-            name_only
-        ),
+crate::sys::ffi::ffi_fn! {
+    /// LAN friends' details are already here: no download to wait for.
+    pub(super) unsafe extern "C" fn request_user_information(this: usize, id: u64, name_only: bool) -> bool {
+        match lan_peer(id) {
+            Some(_) => false,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_RequestUserInformation",
+                fn(usize, u64, bool) -> bool,
+                false,
+                this,
+                crate::steam::own::to_steam(id),
+                name_only
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn avatar_small(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => 0,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetSmallFriendAvatar",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn avatar_small(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => 0,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetSmallFriendAvatar",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn avatar_medium(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => 0,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetMediumFriendAvatar",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn avatar_medium(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => 0,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetMediumFriendAvatar",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn avatar_large(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => 0,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetLargeFriendAvatar",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn avatar_large(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => 0,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetLargeFriendAvatar",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn get_player_nickname(this: usize, id: u64) -> *const c_char {
-    match lan_peer(id) {
-        Some(_) => std::ptr::null(),
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetPlayerNickname",
-            fn(usize, u64) -> *const c_char,
-            std::ptr::null(),
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_player_nickname(this: usize, id: u64) -> *const c_char {
+        match lan_peer(id) {
+            Some(_) => std::ptr::null(),
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetPlayerNickname",
+                fn(usize, u64) -> *const c_char,
+                std::ptr::null(),
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 
-pub(super) unsafe extern "C" fn get_friend_steam_level(this: usize, id: u64) -> i32 {
-    match lan_peer(id) {
-        Some(_) => 0,
-        None => real_call!(
-            "SteamAPI_ISteamFriends_GetFriendSteamLevel",
-            fn(usize, u64) -> i32,
-            0,
-            this,
-            crate::steam::own::to_steam(id)
-        ),
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_friend_steam_level(this: usize, id: u64) -> i32 {
+        match lan_peer(id) {
+            Some(_) => 0,
+            None => real_call!(
+                "SteamAPI_ISteamFriends_GetFriendSteamLevel",
+                fn(usize, u64) -> i32,
+                0,
+                this,
+                crate::steam::own::to_steam(id)
+            ),
+        }
     }
 }
 

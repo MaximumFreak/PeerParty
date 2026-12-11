@@ -726,147 +726,169 @@ unsafe fn call2(name: &str, a: usize, b: usize) -> i32 {
     }
 }
 
-unsafe extern "C" fn vx_initialize3(config: usize, size: usize) -> i32 {
-    if !active() {
-        return unsafe { call2("vx_initialize3", config, size) };
-    }
-    let mut s = crate::sys::lock(&STATE);
-    if s.initialized {
-        return E_ALREADY_INITIALIZED;
-    }
-    s.initialized = true;
-    net::subscribe(Front::Vivox);
-    // Vivox starts on the system's default devices (Unity's package assumes so).
-    voice::choose_device(false, voice::Choice::System);
-    voice::choose_device(true, voice::Choice::System);
-    voice::watch_devices();
-    log!("vivox: initialized (PeerParty's)");
-    E_SUCCESS
-}
-
-unsafe extern "C" fn vx_uninitialize() -> i32 {
-    if !active() {
-        return unsafe { call0("vx_uninitialize") };
-    }
-    let mut s = crate::sys::lock(&STATE);
-    if !s.initialized {
-        return E_NOT_INITIALIZED;
-    }
-    if let Some(lan) = net::lan() {
-        for sess in s.sessions.values() {
-            voice::leave(lan, &sess.room);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_initialize3(config: usize, size: usize) -> i32 {
+        if !active() {
+            return unsafe { call2("vx_initialize3", config, size) };
         }
+        let mut s = crate::sys::lock(&STATE);
+        if s.initialized {
+            return E_ALREADY_INITIALIZED;
+        }
+        s.initialized = true;
+        net::subscribe(Front::Vivox);
+        // Vivox starts on the system's default devices (Unity's package assumes so).
+        voice::choose_device(false, voice::Choice::System);
+        voice::choose_device(true, voice::Choice::System);
+        voice::watch_devices();
+        log!("vivox: initialized (PeerParty's)");
+        E_SUCCESS
     }
-    let queued: Vec<Out> = s.queue.drain(..).collect();
-    let taken: Vec<Out> = s.taken.drain(..).map(|(_, o)| o).collect();
-    *s = State::default();
-    drop(s);
-    for o in queued.into_iter().chain(taken) {
-        o.free();
-    }
-    log!("vivox: uninitialized");
-    E_SUCCESS
 }
 
-unsafe extern "C" fn vx_is_initialized() -> i32 {
-    if !active() {
-        return unsafe { call0("vx_is_initialized") };
-    }
-    crate::sys::lock(&STATE).initialized as i32
-}
-
-unsafe extern "C" fn vx_issue_request(req: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("vx_issue_request", req) };
-    }
-    issue(req)
-}
-
-unsafe extern "C" fn vx_issue_request2(req: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("vx_issue_request2", req) };
-    }
-    issue(req)
-}
-
-unsafe extern "C" fn vx_issue_request3(req: usize, count: *mut i32) -> i32 {
-    if !active() {
-        return unsafe { call2("vx_issue_request3", req, count as usize) };
-    }
-    let r = issue(req);
-    if !count.is_null() {
-        unsafe { count.write(crate::sys::lock(&STATE).queue.len() as i32) };
-    }
-    r
-}
-
-unsafe extern "C" fn vx_get_message(out: *mut usize) -> i32 {
-    if !active() {
-        return unsafe { call1("vx_get_message", out as usize) };
-    }
-    if out.is_null() {
-        return E_INVALID_ARGUMENT;
-    }
-    let mut s = crate::sys::lock(&STATE);
-    if !s.initialized {
-        return E_NOT_INITIALIZED;
-    }
-    if s.queue.is_empty() {
-        pump(&mut s);
-    }
-    let now = Instant::now();
-    while s.taken.front().is_some_and(|(t, _)| now.duration_since(*t) > FREE_AFTER) {
-        if let Some((_, o)) = s.taken.pop_front() {
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_uninitialize() -> i32 {
+        if !active() {
+            return unsafe { call0("vx_uninitialize") };
+        }
+        let mut s = crate::sys::lock(&STATE);
+        if !s.initialized {
+            return E_NOT_INITIALIZED;
+        }
+        if let Some(lan) = net::lan() {
+            for sess in s.sessions.values() {
+                voice::leave(lan, &sess.room);
+            }
+        }
+        let queued: Vec<Out> = s.queue.drain(..).collect();
+        let taken: Vec<Out> = s.taken.drain(..).map(|(_, o)| o).collect();
+        *s = State::default();
+        drop(s);
+        for o in queued.into_iter().chain(taken) {
             o.free();
         }
+        log!("vivox: uninitialized");
+        E_SUCCESS
     }
-    match s.queue.pop_front() {
-        Some(o) => {
-            unsafe { out.write(o.p) };
-            s.taken.push_back((now, o));
-            GET_MESSAGE_AVAILABLE
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_is_initialized() -> i32 {
+        if !active() {
+            return unsafe { call0("vx_is_initialized") };
         }
-        None => {
-            unsafe { out.write(0) };
-            GET_MESSAGE_NO_MESSAGE
+        crate::sys::lock(&STATE).initialized as i32
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_issue_request(req: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("vx_issue_request", req) };
+        }
+        issue(req)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_issue_request2(req: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("vx_issue_request2", req) };
+        }
+        issue(req)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_issue_request3(req: usize, count: *mut i32) -> i32 {
+        if !active() {
+            return unsafe { call2("vx_issue_request3", req, count as usize) };
+        }
+        let r = issue(req);
+        if !count.is_null() {
+            unsafe { count.write(crate::sys::lock(&STATE).queue.len() as i32) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn vx_get_message(out: *mut usize) -> i32 {
+        if !active() {
+            return unsafe { call1("vx_get_message", out as usize) };
+        }
+        if out.is_null() {
+            return E_INVALID_ARGUMENT;
+        }
+        let mut s = crate::sys::lock(&STATE);
+        if !s.initialized {
+            return E_NOT_INITIALIZED;
+        }
+        if s.queue.is_empty() {
+            pump(&mut s);
+        }
+        let now = Instant::now();
+        while s.taken.front().is_some_and(|(t, _)| now.duration_since(*t) > FREE_AFTER) {
+            if let Some((_, o)) = s.taken.pop_front() {
+                o.free();
+            }
+        }
+        match s.queue.pop_front() {
+            Some(o) => {
+                unsafe { out.write(o.p) };
+                s.taken.push_back((now, o));
+                GET_MESSAGE_AVAILABLE
+            }
+            None => {
+                unsafe { out.write(0) };
+                GET_MESSAGE_NO_MESSAGE
+            }
         }
     }
 }
 
-/// Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks; an
-/// unissued request PeerParty allocated is freed here so it doesn't leak.
-unsafe extern "C" fn vx_destroy_message(msg: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("vx_destroy_message", msg) };
+crate::sys::ffi::ffi_fn! {
+    /// Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks; an
+    /// unissued request PeerParty allocated is freed here so it doesn't leak.
+    unsafe extern "C" fn vx_destroy_message(msg: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("vx_destroy_message", msg) };
+        }
+        if take_owned_req(msg) {
+            heap_free(msg);
+        }
+        E_SUCCESS
     }
-    if take_owned_req(msg) {
-        heap_free(msg);
-    }
-    E_SUCCESS
 }
 
-unsafe extern "C" fn destroy_req(req: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("destroy_req", req) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn destroy_req(req: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("destroy_req", req) };
+        }
+        if take_owned_req(req) {
+            heap_free(req);
+        }
+        E_SUCCESS
     }
-    if take_owned_req(req) {
-        heap_free(req);
-    }
-    E_SUCCESS
 }
 
-unsafe extern "C" fn destroy_resp(resp: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("destroy_resp", resp) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn destroy_resp(resp: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("destroy_resp", resp) };
+        }
+        E_SUCCESS
     }
-    E_SUCCESS
 }
 
-unsafe extern "C" fn destroy_evt(evt: usize) -> i32 {
-    if !active() {
-        return unsafe { call1("destroy_evt", evt) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn destroy_evt(evt: usize) -> i32 {
+        if !active() {
+            return unsafe { call1("destroy_evt", evt) };
+        }
+        E_SUCCESS
     }
-    E_SUCCESS
 }
 
 /// `vx_req_<name>_create(vx_req_<name>_t **req)` for every request Unity issues.

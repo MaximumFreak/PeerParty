@@ -133,30 +133,36 @@ pub fn clamp_processor_count(group: u16, count: u32, cap: u32) -> u32 {
     count.min(cap)
 }
 
-unsafe extern "system" fn get_system_info_hook(info: *mut SystemInfo) {
-    unsafe { GET_SYSTEM_INFO.get().unwrap().call(info) };
-    let cap = CAP.load(Ordering::Acquire);
-    if !info.is_null() && cap > 0 {
-        let before = unsafe { (*info).number_of_processors };
-        clamp_system_info(unsafe { &mut *info }, cap);
-        if before > cap && !LOGGED.swap(true, Ordering::Relaxed) {
-            log!("cpu: clamped reported processor count {before} -> {cap}");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_system_info_hook(info: *mut SystemInfo) {
+        unsafe { GET_SYSTEM_INFO.get().unwrap().call(info) };
+        let cap = CAP.load(Ordering::Acquire);
+        if !info.is_null() && cap > 0 {
+            let before = unsafe { (*info).number_of_processors };
+            clamp_system_info(unsafe { &mut *info }, cap);
+            if before > cap && !LOGGED.swap(true, Ordering::Relaxed) {
+                log!("cpu: clamped reported processor count {before} -> {cap}");
+            }
         }
     }
 }
 
-unsafe extern "system" fn get_native_system_info_hook(info: *mut SystemInfo) {
-    unsafe { GET_NATIVE_SYSTEM_INFO.get().unwrap().call(info) };
-    let cap = CAP.load(Ordering::Acquire);
-    if !info.is_null() && cap > 0 {
-        clamp_system_info(unsafe { &mut *info }, cap);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_native_system_info_hook(info: *mut SystemInfo) {
+        unsafe { GET_NATIVE_SYSTEM_INFO.get().unwrap().call(info) };
+        let cap = CAP.load(Ordering::Acquire);
+        if !info.is_null() && cap > 0 {
+            clamp_system_info(unsafe { &mut *info }, cap);
+        }
     }
 }
 
-unsafe extern "system" fn get_active_processor_count_hook(group: u16) -> u32 {
-    let real = unsafe { GET_ACTIVE_PROCESSOR_COUNT.get().unwrap().call(group) };
-    let cap = CAP.load(Ordering::Acquire);
-    clamp_processor_count(group, real, cap)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_active_processor_count_hook(group: u16) -> u32 {
+        let real = unsafe { GET_ACTIVE_PROCESSOR_COUNT.get().unwrap().call(group) };
+        let cap = CAP.load(Ordering::Acquire);
+        clamp_processor_count(group, real, cap)
+    }
 }
 
 #[cfg(test)]

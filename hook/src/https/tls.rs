@@ -477,27 +477,29 @@ fn is_ours(context: *const CERT_CONTEXT) -> Option<isize> {
     (bytes == cert.encoded.as_slice()).then_some(cert.engine)
 }
 
-unsafe extern "system" fn detour_get_chain(
-    engine: isize,
-    context: *const CERT_CONTEXT,
-    time: *const core::ffi::c_void,
-    store: *mut core::ffi::c_void,
-    para: *const core::ffi::c_void,
-    flags: u32,
-    reserved: *const core::ffi::c_void,
-    out: *mut *mut core::ffi::c_void,
-) -> i32 {
-    let Some(hook) = GET_CHAIN.get() else { return 0 };
-    let engine = match is_ours(context) {
-        Some(ours) => {
-            crate::log::throttled("https chain", 2, |n| {
-                log!("https tls: game checked PeerParty's certificate n={n}, trusted")
-            });
-            ours
-        }
-        None => engine,
-    };
-    unsafe { hook.call(engine, context, time, store, para, flags, reserved, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_get_chain(
+        engine: isize,
+        context: *const CERT_CONTEXT,
+        time: *const core::ffi::c_void,
+        store: *mut core::ffi::c_void,
+        para: *const core::ffi::c_void,
+        flags: u32,
+        reserved: *const core::ffi::c_void,
+        out: *mut *mut core::ffi::c_void,
+    ) -> i32 {
+        let Some(hook) = GET_CHAIN.get() else { return 0 };
+        let engine = match is_ours(context) {
+            Some(ours) => {
+                crate::log::throttled("https chain", 2, |n| {
+                    log!("https tls: game checked PeerParty's certificate n={n}, trusted")
+                });
+                ours
+            }
+            None => engine,
+        };
+        unsafe { hook.call(engine, context, time, store, para, flags, reserved, out) }
+    }
 }
 
 // ---- trust for Unity's own TLS: the game's view of the ROOT store ----
@@ -634,30 +636,32 @@ fn with_our_root(real: *mut core::ffi::c_void, ours: *const CERT_CONTEXT) -> *mu
     }
 }
 
-unsafe extern "system" fn detour_open_store(
-    provider: *const u8,
-    encoding: u32,
-    prov: usize,
-    flags: u32,
-    para: *const core::ffi::c_void,
-) -> *mut core::ffi::c_void {
-    let Some(hook) = OPEN_STORE.get() else { return ptr::null_mut() };
-    // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
-    // so on) through CertOpenStore again: only the outermost call is the game's.
-    let nested = MAKING.with(|m| m.replace(true));
-    let store = unsafe { hook.call(provider, encoding, prov, flags, para) };
-    MAKING.with(|m| m.set(nested));
-    if store.is_null() || nested || !opens_root(provider, flags, para) {
-        return store;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_open_store(
+        provider: *const u8,
+        encoding: u32,
+        prov: usize,
+        flags: u32,
+        para: *const core::ffi::c_void,
+    ) -> *mut core::ffi::c_void {
+        let Some(hook) = OPEN_STORE.get() else { return ptr::null_mut() };
+        // A system store opens its physical stores (.Default, .LocalMachine, .GroupPolicy and
+        // so on) through CertOpenStore again: only the outermost call is the game's.
+        let nested = MAKING.with(|m| m.replace(true));
+        let store = unsafe { hook.call(provider, encoding, prov, flags, para) };
+        MAKING.with(|m| m.set(nested));
+        if store.is_null() || nested || !opens_root(provider, flags, para) {
+            return store;
+        }
+        MAKING.with(|m| m.set(true));
+        let ours = cert().map(|c| c.context as *const CERT_CONTEXT);
+        MAKING.with(|m| m.set(false));
+        let Some(ours) = ours else { return store };
+        crate::log::throttled("tls root store", 2, |n| {
+            log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
+        });
+        with_our_root(store, ours)
     }
-    MAKING.with(|m| m.set(true));
-    let ours = cert().map(|c| c.context as *const CERT_CONTEXT);
-    MAKING.with(|m| m.set(false));
-    let Some(ours) = ours else { return store };
-    crate::log::throttled("tls root store", 2, |n| {
-        log!("tls: the game read the ROOT certificate store n={n}; PeerParty's certificate listed in this process only")
-    });
-    with_our_root(store, ours)
 }
 
 // ---- a server-side TLS stream ----

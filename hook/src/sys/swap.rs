@@ -296,8 +296,10 @@ pub fn registered(base: usize) -> bool {
     crate::sys::lock(&MODULES).iter().any(|m| m.base == base)
 }
 
-unsafe extern "system" fn detour_get_proc(module: usize, name: *const u8) -> usize {
-    unsafe { get_proc(module, name, 0) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_get_proc(module: usize, name: *const u8) -> usize {
+        unsafe { get_proc(module, name, 0) }
+    }
 }
 
 unsafe extern "system" fn chained_get_proc<const N: usize>(module: usize, name: *const u8) -> usize {
@@ -349,23 +351,25 @@ fn not_found() -> usize {
     0
 }
 
-unsafe extern "system" fn detour_get_proc_for_caller(
-    module: usize,
-    name: *const u8,
-    caller: usize,
-) -> usize {
-    crate::watch::looked_up(module);
-    crate::voice::vivox::looked_up(module);
-    if crate::vr::refused(name) {
-        return not_found();
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_get_proc_for_caller(
+        module: usize,
+        name: *const u8,
+        caller: usize,
+    ) -> usize {
+        crate::watch::looked_up(module);
+        crate::voice::vivox::looked_up(module);
+        if crate::vr::refused(name) {
+            return not_found();
+        }
+        if let Some(f) = substitute(module, name) {
+            return f;
+        }
+        let Some(hook) = GET_PROC_FOR_CALLER.get() else {
+            return 0;
+        };
+        crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
     }
-    if let Some(f) = substitute(module, name) {
-        return f;
-    }
-    let Some(hook) = GET_PROC_FOR_CALLER.get() else {
-        return 0;
-    };
-    crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
 }
 
 /// How many modules have had their imports of the SDK at `base` pointed here. (Vivox

@@ -242,22 +242,24 @@ fn noted(family: &str, server: bool) -> bool {
         )
 }
 
-/// A noting stub's first call into slot `slot` of stand-in `this`: logged once, then the
-/// slot forwards straight to steam_api like any other (`vtable::forwarded`).
-unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
-    let _ = std::panic::catch_unwind(|| {
-        if !REALS.read().contains_key(&this) {
-            return;
-        }
-        let proxy = unsafe { &*(this as *const Proxy) };
-        let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
-        log!(
-            "steam-lan {}{}: the game calls {name} (slot {slot}), which PeerParty leaves to steam_api (its first call; later ones aren't logged)",
-            proxy.version,
-            if proxy.server { " (game server)" } else { "" }
-        );
-        unsafe { vtable::forwarded(proxy.vtable, slot) };
-    });
+crate::sys::ffi::ffi_fn! {
+    /// A noting stub's first call into slot `slot` of stand-in `this`: logged once, then the
+    /// slot forwards straight to steam_api like any other (`vtable::forwarded`).
+    unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
+        let _ = std::panic::catch_unwind(|| {
+            if !REALS.read().contains_key(&this) {
+                return;
+            }
+            let proxy = unsafe { &*(this as *const Proxy) };
+            let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
+            log!(
+                "steam-lan {}{}: the game calls {name} (slot {slot}), which PeerParty leaves to steam_api (its first call; later ones aren't logged)",
+                proxy.version,
+                if proxy.server { " (game server)" } else { "" }
+            );
+            unsafe { vtable::forwarded(proxy.vtable, slot) };
+        });
+    }
 }
 
 /// A method PeerParty answers that passed this call on to steam_api (`why`): logged the
@@ -440,37 +442,43 @@ fn internal(name: &str) -> Option<usize> {
     INTERNAL.get()?.get(name).copied()
 }
 
-unsafe extern "C" fn detour_create(version: *const c_char) -> usize {
-    let real = match CREATE.get() {
-        Some(h) => unsafe { h.call(version) },
-        None => match internal("SteamInternal_CreateInterface") {
-            Some(f) => unsafe { std::mem::transmute::<usize, CreateFn>(f)(version) },
-            None => return 0,
-        },
-    };
-    wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_create(version: *const c_char) -> usize {
+        let real = match CREATE.get() {
+            Some(h) => unsafe { h.call(version) },
+            None => match internal("SteamInternal_CreateInterface") {
+                Some(f) => unsafe { std::mem::transmute::<usize, CreateFn>(f)(version) },
+                None => return 0,
+            },
+        };
+        wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+    }
 }
 
-unsafe extern "C" fn detour_find_user(user: i32, version: *const c_char) -> usize {
-    let real = match FIND_USER.get() {
-        Some(h) => unsafe { h.call(user, version) },
-        None => match internal("SteamInternal_FindOrCreateUserInterface") {
-            Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
-            None => return 0,
-        },
-    };
-    wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_find_user(user: i32, version: *const c_char) -> usize {
+        let real = match FIND_USER.get() {
+            Some(h) => unsafe { h.call(user, version) },
+            None => match internal("SteamInternal_FindOrCreateUserInterface") {
+                Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
+                None => return 0,
+            },
+        };
+        wrap(real, &crate::sys::read::cstr(version as usize).unwrap_or_default())
+    }
 }
 
-unsafe extern "C" fn detour_find_server(user: i32, version: *const c_char) -> usize {
-    let real = match FIND_SERVER.get() {
-        Some(h) => unsafe { h.call(user, version) },
-        None => match internal("SteamInternal_FindOrCreateGameServerInterface") {
-            Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
-            None => return 0,
-        },
-    };
-    wrap_as(real, &crate::sys::read::cstr(version as usize).unwrap_or_default(), true)
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "C" fn detour_find_server(user: i32, version: *const c_char) -> usize {
+        let real = match FIND_SERVER.get() {
+            Some(h) => unsafe { h.call(user, version) },
+            None => match internal("SteamInternal_FindOrCreateGameServerInterface") {
+                Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
+                None => return 0,
+            },
+        };
+        wrap_as(real, &crate::sys::read::cstr(version as usize).unwrap_or_default(), true)
+    }
 }
 
 macro_rules! legacy {

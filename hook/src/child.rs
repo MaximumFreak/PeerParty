@@ -1313,124 +1313,126 @@ fn inject(pi: &ProcessInformation, image: &str) -> Result<(), String> {
     Ok(())
 }
 
-unsafe extern "system" fn create_hook(
-    token: usize,
-    app: *const u16,
-    cmd: *mut u16,
-    pa: usize,
-    ta: usize,
-    inherit: i32,
-    flags: u32,
-    env: usize,
-    dir: *const u16,
-    si: usize,
-    pi: *mut ProcessInformation,
-    new_token: usize,
-) -> i32 {
-    let real = CREATE.get().unwrap();
-    // A process started while one is being followed (`attach_from_outside` starts
-    // `peerparty.exe --attach`) is just started.
-    thread_local!(static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-    if INSIDE.with(|i| i.replace(true)) {
-        return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
-    }
-    struct Leave;
-    impl Drop for Leave {
-        fn drop(&mut self) {
-            INSIDE.with(|i| i.set(false));
-        }
-    }
-    let _leave = Leave;
-    let image = image_of(app, cmd, dir);
-    let cmdline = long_wstr(cmd);
-    let (flags, console) = match hidden_console(flags, crate::window::wants_hooks(), has_console()) {
-        Some(f) => (f, console_note(&image)),
-        None => (flags, ""),
-    };
-    let mode = match follow_verdict(&image, &cmdline) {
-        Ok(mode) => mode,
-        Err(why) => {
-            log!("child: {image} is left alone ({why}){console}");
-            // A program left alone gets no PeerParty variables: they mean nothing to it, and
-            // the room code and pipe name shouldn't travel on in a crash report's copy of its
-            // environment. PeerParty's own program keeps them (its `--attach` needs them).
-            let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref());
-            if !ours && let Some(block) = scrubbed_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0) {
-                let (env, flags) = match &block {
-                    Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
-                    Block::Ansi(b) => (b.as_ptr() as usize, flags),
-                };
-                return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
-            }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_hook(
+        token: usize,
+        app: *const u16,
+        cmd: *mut u16,
+        pa: usize,
+        ta: usize,
+        inherit: i32,
+        flags: u32,
+        env: usize,
+        dir: *const u16,
+        si: usize,
+        pi: *mut ProcessInformation,
+        new_token: usize,
+    ) -> i32 {
+        let real = CREATE.get().unwrap();
+        // A process started while one is being followed (`attach_from_outside` starts
+        // `peerparty.exe --attach`) is just started.
+        thread_local!(static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if INSIDE.with(|i| i.replace(true)) {
             return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
         }
-    };
-    let asked_suspended = flags & CREATE_SUSPENDED != 0;
-    let companion_block = if mode == Follow::CompanionServer {
-        let key = crate::net::game_key();
-        let game = key.strip_prefix("exe:").unwrap_or(&key).to_string();
-        let mut extras = vec![
-            (peerparty_protocol::env::DEDICATED, "1".to_string()),
-            (peerparty_protocol::env::GAME, game),
-        ];
-        let host = crate::config::HookConfig::global()
-            .companion_of
-            .clone()
-            .or_else(|| crate::net::lan().map(|l| l.me().hex()));
-        if let Some(host) = host {
-            extras.push((peerparty_protocol::env::COMPANION_OF, host));
-        }
-        companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
-    } else {
-        None
-    };
-    let (child_env, child_flags) = match &companion_block {
-        Some(Block::Wide(b)) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
-        Some(Block::Ansi(b)) => (b.as_ptr() as usize, flags),
-        None => (env, flags),
-    };
-    let ok = unsafe { real.call(token, app, cmd, pa, ta, inherit, child_flags | CREATE_SUSPENDED, child_env, dir, si, pi, new_token) };
-    if ok == 0 || pi.is_null() {
-        return ok;
-    }
-    let info = unsafe { &*pi };
-    // Made before the child can run (`--attach` may resume it). The helper has no pipe
-    // to give (its game connects at once), and a companion server leaves the parent's
-    // overlay and LAN session untouched.
-    let event = (mode == Follow::HandOver && !is_helper() && crate::ipc::enabled())
-        .then(|| make_follow_event(info.pid))
-        .flatten();
-    match inject(info, &image) {
-        Ok(()) => {
-            if mode == Follow::CompanionServer {
-                log!("child: peerparty goes into companion server {image} (pid {}){console}", info.pid);
-            } else {
-                log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
-            }
-            if let Some(event) = event {
-                hand_over_when_claimed(event, info.process, info.pid, &image);
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                INSIDE.with(|i| i.set(false));
             }
         }
-        Err(e) => {
-            if let Some(event) = event {
-                unsafe { windows_sys::Win32::Foundation::CloseHandle(event as _) };
-                // Nothing will claim its grant: left listed, this starter would look
-                // pending (`starter_pending`) for the whole run.
-                let grant = {
-                    let mut g = crate::sys::lock(&GRANTS);
-                    g.iter().position(|(p, _)| *p == info.pid).map(|i| g.remove(i).1)
-                };
-                if let Some(g) = grant {
-                    unsafe { windows_sys::Win32::Foundation::CloseHandle(g as _) };
+        let _leave = Leave;
+        let image = image_of(app, cmd, dir);
+        let cmdline = long_wstr(cmd);
+        let (flags, console) = match hidden_console(flags, crate::window::wants_hooks(), has_console()) {
+            Some(f) => (f, console_note(&image)),
+            None => (flags, ""),
+        };
+        let mode = match follow_verdict(&image, &cmdline) {
+            Ok(mode) => mode,
+            Err(why) => {
+                log!("child: {image} is left alone ({why}){console}");
+                // A program left alone gets no PeerParty variables: they mean nothing to it, and
+                // the room code and pipe name shouldn't travel on in a crash report's copy of its
+                // environment. PeerParty's own program keeps them (its `--attach` needs them).
+                let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref());
+                if !ours && let Some(block) = scrubbed_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0) {
+                    let (env, flags) = match &block {
+                        Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
+                        Block::Ansi(b) => (b.as_ptr() as usize, flags),
+                    };
+                    return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
+                }
+                return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
+            }
+        };
+        let asked_suspended = flags & CREATE_SUSPENDED != 0;
+        let companion_block = if mode == Follow::CompanionServer {
+            let key = crate::net::game_key();
+            let game = key.strip_prefix("exe:").unwrap_or(&key).to_string();
+            let mut extras = vec![
+                (peerparty_protocol::env::DEDICATED, "1".to_string()),
+                (peerparty_protocol::env::GAME, game),
+            ];
+            let host = crate::config::HookConfig::global()
+                .companion_of
+                .clone()
+                .or_else(|| crate::net::lan().map(|l| l.me().hex()));
+            if let Some(host) = host {
+                extras.push((peerparty_protocol::env::COMPANION_OF, host));
+            }
+            companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
+        } else {
+            None
+        };
+        let (child_env, child_flags) = match &companion_block {
+            Some(Block::Wide(b)) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
+            Some(Block::Ansi(b)) => (b.as_ptr() as usize, flags),
+            None => (env, flags),
+        };
+        let ok = unsafe { real.call(token, app, cmd, pa, ta, inherit, child_flags | CREATE_SUSPENDED, child_env, dir, si, pi, new_token) };
+        if ok == 0 || pi.is_null() {
+            return ok;
+        }
+        let info = unsafe { &*pi };
+        // Made before the child can run (`--attach` may resume it). The helper has no pipe
+        // to give (its game connects at once), and a companion server leaves the parent's
+        // overlay and LAN session untouched.
+        let event = (mode == Follow::HandOver && !is_helper() && crate::ipc::enabled())
+            .then(|| make_follow_event(info.pid))
+            .flatten();
+        match inject(info, &image) {
+            Ok(()) => {
+                if mode == Follow::CompanionServer {
+                    log!("child: peerparty goes into companion server {image} (pid {}){console}", info.pid);
+                } else {
+                    log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
+                }
+                if let Some(event) = event {
+                    hand_over_when_claimed(event, info.process, info.pid, &image);
                 }
             }
-            log!("child: {image} (pid {}) started without peerparty: {e} (flags {flags:#x}, token {token:#x}){console}", info.pid)
+            Err(e) => {
+                if let Some(event) = event {
+                    unsafe { windows_sys::Win32::Foundation::CloseHandle(event as _) };
+                    // Nothing will claim its grant: left listed, this starter would look
+                    // pending (`starter_pending`) for the whole run.
+                    let grant = {
+                        let mut g = crate::sys::lock(&GRANTS);
+                        g.iter().position(|(p, _)| *p == info.pid).map(|i| g.remove(i).1)
+                    };
+                    if let Some(g) = grant {
+                        unsafe { windows_sys::Win32::Foundation::CloseHandle(g as _) };
+                    }
+                }
+                log!("child: {image} (pid {}) started without peerparty: {e} (flags {flags:#x}, token {token:#x}){console}", info.pid)
+            }
         }
+        if !asked_suspended {
+            unsafe { windows_sys::Win32::System::Threading::ResumeThread(info.thread as _) };
+        }
+        ok
     }
-    if !asked_suspended {
-        unsafe { windows_sys::Win32::System::Threading::ResumeThread(info.thread as _) };
-    }
-    ok
 }
 
 #[cfg(test)]

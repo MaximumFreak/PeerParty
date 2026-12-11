@@ -114,57 +114,65 @@ pub fn web_ticket_issued(ticket: u32) -> u32 {
     ticket
 }
 
-/// Reports signed in to Steam: on a LAN, Steam's servers being out of reach (Steam's
-/// offline mode) mustn't hide multiplayer.
-pub(super) unsafe extern "C" fn logged_on(_this: usize) -> bool {
-    true
-}
-
-pub(super) unsafe extern "C" fn get_auth_ticket_for_web_api(this: usize, identity: *const c_char) -> u32 {
-    let h = real_call!(
-        "SteamAPI_ISteamUser_GetAuthTicketForWebApi",
-        fn(usize, *const c_char) -> u32,
-        0,
-        this,
-        identity
-    );
-    web_ticket_issued(h)
-}
-
-pub(super) unsafe extern "C" fn get_auth_session_ticket(
-    this: usize,
-    ticket: *mut u8,
-    max: i32,
-    len: *mut u32,
-    identity: *const core::ffi::c_void,
-) -> u32 {
-    let h = real_call!(
-        "SteamAPI_ISteamUser_GetAuthSessionTicket",
-        fn(usize, *mut u8, i32, *mut u32, *const core::ffi::c_void) -> u32,
-        0,
-        this,
-        ticket,
-        max,
-        len,
-        identity
-    );
-    if h != 0 {
-        unsafe { add_ticket_proof(ticket, max, len) };
+crate::sys::ffi::ffi_fn! {
+    /// Reports signed in to Steam: on a LAN, Steam's servers being out of reach (Steam's
+    /// offline mode) mustn't hide multiplayer.
+    pub(super) unsafe extern "C" fn logged_on(_this: usize) -> bool {
+        true
     }
-    auth_ticket_issued(h)
 }
 
-pub(super) unsafe extern "C" fn cancel_auth_ticket(this: usize, ticket: u32) {
-    if is_synthetic_auth_ticket(ticket) {
-        return;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_auth_ticket_for_web_api(this: usize, identity: *const c_char) -> u32 {
+        let h = real_call!(
+            "SteamAPI_ISteamUser_GetAuthTicketForWebApi",
+            fn(usize, *const c_char) -> u32,
+            0,
+            this,
+            identity
+        );
+        web_ticket_issued(h)
     }
-    real_call!(
-        "SteamAPI_ISteamUser_CancelAuthTicket",
-        fn(usize, u32) -> (),
-        (),
-        this,
-        ticket
-    );
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_auth_session_ticket(
+        this: usize,
+        ticket: *mut u8,
+        max: i32,
+        len: *mut u32,
+        identity: *const core::ffi::c_void,
+    ) -> u32 {
+        let h = real_call!(
+            "SteamAPI_ISteamUser_GetAuthSessionTicket",
+            fn(usize, *mut u8, i32, *mut u32, *const core::ffi::c_void) -> u32,
+            0,
+            this,
+            ticket,
+            max,
+            len,
+            identity
+        );
+        if h != 0 {
+            unsafe { add_ticket_proof(ticket, max, len) };
+        }
+        auth_ticket_issued(h)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn cancel_auth_ticket(this: usize, ticket: u32) {
+        if is_synthetic_auth_ticket(ticket) {
+            return;
+        }
+        real_call!(
+            "SteamAPI_ISteamUser_CancelAuthTicket",
+            fn(usize, u32) -> (),
+            (),
+            this,
+            ticket
+        );
+    }
 }
 
 /// `EncryptedAppTicketResponse_t` (k_iSteamUserCallbacks + 54): its EResult.
@@ -220,31 +228,35 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
     Some(true)
 }
 
-pub(super) unsafe extern "C" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
-    if let Some(call) = encrypted_ticket_requested(data, len) {
-        return call;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
+        if let Some(call) = encrypted_ticket_requested(data, len) {
+            return call;
+        }
+        real_call!(
+            "SteamAPI_ISteamUser_RequestEncryptedAppTicket",
+            fn(usize, *const u8, i32) -> u64,
+            0,
+            this,
+            data,
+            len
+        )
     }
-    real_call!(
-        "SteamAPI_ISteamUser_RequestEncryptedAppTicket",
-        fn(usize, *const u8, i32) -> u64,
-        0,
-        this,
-        data,
-        len
-    )
 }
 
-pub(super) unsafe extern "C" fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
-    if let Some(ok) = unsafe { encrypted_ticket(ticket, max, len) } {
-        return ok;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "C" fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
+        if let Some(ok) = unsafe { encrypted_ticket(ticket, max, len) } {
+            return ok;
+        }
+        real_call!(
+            "SteamAPI_ISteamUser_GetEncryptedAppTicket",
+            fn(usize, *mut u8, i32, *mut u32) -> bool,
+            false,
+            this,
+            ticket,
+            max,
+            len
+        )
     }
-    real_call!(
-        "SteamAPI_ISteamUser_GetEncryptedAppTicket",
-        fn(usize, *mut u8, i32, *mut u32) -> bool,
-        false,
-        this,
-        ticket,
-        max,
-        len
-    )
 }

@@ -75,14 +75,18 @@ fn dispatch(h: usize, ol: *mut Overlapped, n: *mut u32, ok: bool) {
     unsafe { SetLastError(error) };
 }
 
-unsafe extern "system" fn get_result(h: usize, ol: *mut Overlapped, n: *mut u32, wait: i32) -> i32 {
-    let ok = unsafe { RESULT.get().unwrap().call(h, ol, n, wait) };
-    dispatch(h, ol, n, ok != 0);
-    ok
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_result(h: usize, ol: *mut Overlapped, n: *mut u32, wait: i32) -> i32 {
+        let ok = unsafe { RESULT.get().unwrap().call(h, ol, n, wait) };
+        dispatch(h, ol, n, ok != 0);
+        ok
+    }
 }
 
-unsafe extern "system" fn get_result_ex(h: usize, ol: *mut Overlapped, n: *mut u32, ms: u32, alertable: i32) -> i32 {
-    let ok = unsafe { RESULT_EX.get().unwrap().call(h, ol, n, ms, alertable) };
-    dispatch(h, ol, n, ok != 0);
-    ok
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_result_ex(h: usize, ol: *mut Overlapped, n: *mut u32, ms: u32, alertable: i32) -> i32 {
+        let ok = unsafe { RESULT_EX.get().unwrap().call(h, ol, n, ms, alertable) };
+        dispatch(h, ol, n, ok != 0);
+        ok
+    }
 }
