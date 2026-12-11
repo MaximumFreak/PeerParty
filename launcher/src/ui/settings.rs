@@ -225,8 +225,8 @@ impl App {
 
     fn steamos_settings_card(&mut self, ui: &mut egui::Ui) {
         let mut install = false;
-        let registered = self.steamos.registered;
-        let busy = self.steamos.installing.is_some();
+        let registered = self.steamos.install.is_registered();
+        let busy = self.steamos.install.is_installing();
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Gamepad, theme::ACCENT, t!("steamos.settings_title"), t!("steamos.settings_sub"));

@@ -69,7 +69,7 @@ impl App {
         let mut accept = false;
         let mut not_now = false;
         let mut dont_ask = false;
-        let busy = self.steamos.installing.is_some();
+        let busy = self.steamos.install.is_installing();
         let out = egui::Frame::new()
             .fill(theme::CARD)
             .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
@@ -121,7 +121,7 @@ impl App {
         if accept {
             self.start_steamos_install();
         } else if not_now {
-            self.steamos.deferred = true;
+            self.steamos.install = super::SteamOsInstall::Deferred;
         } else if dont_ask {
             self.settings.steamos_prompt_dismissed = true;
             self.settings.steamos_prompt_dismissed_version = Some(crate::steamos::current_build_id());

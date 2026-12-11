@@ -1306,16 +1306,40 @@ pub(crate) struct SwitchGameRequest {
     pub split_players: u8,
 }
 
+/// Lifecycle of SteamOS Gaming Mode self-installation.
+pub(super) enum SteamOsInstall {
+    Unregistered,
+    /// Hidden for the current session ("Not now").
+    Deferred,
+    /// Background installation worker is running; `was_registered` preserves prior state on error.
+    Installing {
+        rx: Receiver<Result<crate::steamos::InstallReport, String>>,
+        was_registered: bool,
+    },
+    /// Already registered in Steam's `shortcuts.vdf`.
+    Registered,
+}
+
+impl SteamOsInstall {
+    pub(super) fn is_registered(&self) -> bool {
+        matches!(self, SteamOsInstall::Registered | SteamOsInstall::Installing { was_registered: true, .. })
+    }
+
+    pub(super) fn is_installing(&self) -> bool {
+        matches!(self, SteamOsInstall::Installing { .. })
+    }
+
+    pub(super) fn is_deferred(&self) -> bool {
+        matches!(self, SteamOsInstall::Deferred)
+    }
+}
+
 /// SteamOS / Linux Gaming Mode self-installation state in the launcher UI.
 pub(super) struct SteamOsState {
     /// True when running on SteamOS (or enabled in UI preview/unit tests).
     pub(super) on_steamos: bool,
-    /// True when PeerParty is already registered in Steam's `shortcuts.vdf`.
-    pub(super) registered: bool,
-    /// Hidden for the current session ("Not now").
-    pub(super) deferred: bool,
-    /// Background installation worker, if currently running.
-    pub(super) installing: Option<Receiver<Result<crate::steamos::InstallReport, String>>>,
+    /// Self-installation lifecycle (`Unregistered`, `Deferred`, `Installing`, `Registered`).
+    pub(super) install: SteamOsInstall,
     /// Background startup sync worker that refreshes an outdated `~/.local/share/peerparty`
     /// copy when a newer AppImage/binary is launched from outside the install directory.
     pub(super) syncing: Option<Receiver<Option<Result<String, String>>>>,
@@ -1328,9 +1352,7 @@ impl SteamOsState {
         if !live {
             return SteamOsState {
                 on_steamos: false,
-                registered: false,
-                deferred: false,
-                installing: None,
+                install: SteamOsInstall::Unregistered,
                 syncing: None,
                 show_settings_card: false,
             };
@@ -1351,9 +1373,7 @@ impl SteamOsState {
         };
         SteamOsState {
             on_steamos,
-            registered,
-            deferred: false,
-            installing: None,
+            install: if registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered },
             syncing,
             show_settings_card: cfg!(unix),
         }
@@ -1674,10 +1694,10 @@ impl App {
     }
 
     pub(super) fn show_steamos_prompt(&self) -> bool {
-        if self.embedded_live_session || self.welcome.is_some() || self.steamos.deferred {
+        if self.embedded_live_session || self.welcome.is_some() || self.steamos.install.is_deferred() {
             return false;
         }
-        if self.steamos.installing.is_some() {
+        if self.steamos.install.is_installing() {
             return true;
         }
         let dismissed = crate::steamos::is_prompt_dismissed(
@@ -1685,17 +1705,18 @@ impl App {
             self.settings.steamos_prompt_dismissed_version.as_deref(),
             &crate::steamos::current_build_id(),
         );
-        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.registered, dismissed)
+        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.install.is_registered(), dismissed)
             == crate::steamos::PromptDecision::Show
     }
 
     pub(super) fn start_steamos_install(&mut self) {
-        if self.steamos.installing.is_some() {
+        if self.steamos.install.is_installing() {
             return;
         }
+        let was_registered = self.steamos.install.is_registered();
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
-        self.steamos.installing = Some(rx);
+        self.steamos.install = SteamOsInstall::Installing { rx, was_registered };
         std::thread::spawn(move || {
             let res = crate::steamos::install_self();
             let _ = tx.send(res);
@@ -1720,12 +1741,11 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        let Some(rx) = &self.steamos.installing else { return };
+        let SteamOsInstall::Installing { rx, was_registered } = &self.steamos.install else { return };
+        let was_registered = *was_registered;
         match rx.try_recv() {
             Ok(Ok(report)) => {
-                self.steamos.installing = None;
-                self.steamos.registered = true;
-                self.steamos.deferred = false;
+                self.steamos.install = SteamOsInstall::Registered;
                 if self.settings.steamos_prompt_dismissed || self.settings.steamos_prompt_dismissed_version.is_some() {
                     self.settings.steamos_prompt_dismissed = false;
                     self.settings.steamos_prompt_dismissed_version = None;
@@ -1738,11 +1758,11 @@ impl App {
                 }
             }
             Ok(Err(err)) => {
-                self.steamos.installing = None;
+                self.steamos.install = if was_registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered };
                 self.say(t!("steamos.install_failed", error = err), false);
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.steamos.installing = None;
+                self.steamos.install = if was_registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered };
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }

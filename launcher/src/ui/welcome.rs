@@ -20,13 +20,50 @@ use crate::t;
 /// Room right of a step for its scroll bar.
 const STEP_GUTTER: i8 = 14;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub(super) enum WelcomeStep {
+    Hello = 0,
+    Who = 1,
+    Done = 2,
+}
+
+impl WelcomeStep {
+    pub(super) const ALL: [WelcomeStep; 3] = [WelcomeStep::Hello, WelcomeStep::Who, WelcomeStep::Done];
+
+    pub(super) fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(super) fn next(self) -> Option<WelcomeStep> {
+        match self {
+            WelcomeStep::Hello => Some(WelcomeStep::Who),
+            WelcomeStep::Who => Some(WelcomeStep::Done),
+            WelcomeStep::Done => None,
+        }
+    }
+
+    pub(super) fn prev(self) -> Option<WelcomeStep> {
+        match self {
+            WelcomeStep::Hello => None,
+            WelcomeStep::Who => Some(WelcomeStep::Hello),
+            WelcomeStep::Done => Some(WelcomeStep::Who),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ModalPhase {
+    Open { opened_at: Instant },
+    Closing { at: Instant, apply: bool },
+}
+
 struct JoinPrompt {
     code: String,
     focus: bool,
 }
 
 pub struct Welcome {
-    pub(super) step: usize,
+    pub(super) step: WelcomeStep,
     name: String,
     language: String,
     /// Split screen on this PC: not a setting (that's each game's), but it asks for
@@ -48,8 +85,7 @@ pub struct Welcome {
     /// Run again from Settings: it starts from the settings as they are, and changes
     /// only what is answered differently.
     again: bool,
-    opened_at: Instant,
-    closing_at: Option<(Instant, bool)>,
+    phase: ModalPhase,
     step_anim_at: Option<Instant>,
     step_slide_dir: f32,
 }
@@ -58,7 +94,7 @@ impl Welcome {
     /// The first run: the recommended answers.
     pub fn new(p: &Prefs) -> Welcome {
         Welcome {
-            step: 0,
+            step: WelcomeStep::Hello,
             name: p.name.clone(),
             language: p.language.clone(),
             split: !p.other_name.trim().is_empty(),
@@ -75,8 +111,7 @@ impl Welcome {
             // hook's invite.rs never takes one by itself).
             auto_accept: true,
             again: false,
-            opened_at: Instant::now(),
-            closing_at: None,
+            phase: ModalPhase::Open { opened_at: Instant::now() },
             step_anim_at: None,
             step_slide_dir: 0.0,
         }
@@ -100,16 +135,16 @@ impl Welcome {
     }
 
     pub(super) fn is_closing(&self) -> bool {
-        self.closing_at.is_some()
+        matches!(self.phase, ModalPhase::Closing { .. })
     }
 
     pub(super) fn begin_close(&mut self, apply: bool) {
-        if self.closing_at.is_none() {
-            self.closing_at = Some((Instant::now(), apply));
+        if matches!(self.phase, ModalPhase::Open { .. }) {
+            self.phase = ModalPhase::Closing { at: Instant::now(), apply };
         }
     }
 
-    fn set_step(&mut self, next: usize) {
+    fn set_step(&mut self, next: WelcomeStep) {
         if next != self.step {
             self.step_slide_dir = if next > self.step { 1.0 } else { -1.0 };
             self.step_anim_at = Some(Instant::now());
@@ -118,7 +153,9 @@ impl Welcome {
     }
 
     pub fn back(&mut self) {
-        self.set_step(self.step.saturating_sub(1));
+        if let Some(prev) = self.step.prev() {
+            self.set_step(prev);
+        }
     }
 
     pub(super) fn dismiss_join(&mut self) -> bool {
@@ -253,30 +290,35 @@ impl App {
         let mut done: Option<bool> = None;
         let screen = ctx.content_rect();
         let closing = w.is_closing();
-        let modal_ease = if let Some((at, apply)) = w.closing_at {
-            if theme::effects() {
-                let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
-                if t >= 1.0 {
+        let modal_ease = match w.phase {
+            ModalPhase::Closing { at, apply } => {
+                if theme::effects() {
+                    let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
+                    if t >= 1.0 {
+                        done = Some(apply);
+                        ctx.request_repaint();
+                        0.0
+                    } else {
+                        ctx.request_repaint();
+                        (1.0 - t).powi(3)
+                    }
+                } else {
                     done = Some(apply);
                     ctx.request_repaint();
                     0.0
-                } else {
-                    ctx.request_repaint();
-                    (1.0 - t).powi(3)
                 }
-            } else {
-                done = Some(apply);
-                ctx.request_repaint();
-                0.0
             }
-        } else if theme::effects() {
-            let t = (w.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
-            if t < 1.0 {
-                ctx.request_repaint();
+            ModalPhase::Open { opened_at } => {
+                if theme::effects() {
+                    let t = (opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+                    if t < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    1.0 - (1.0 - t).powi(3)
+                } else {
+                    1.0
+                }
             }
-            1.0 - (1.0 - t).powi(3)
-        } else {
-            1.0
         };
         if let Some(apply) = done {
             if apply {
@@ -339,18 +381,19 @@ impl App {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         let dt = theme::anim_time();
-                        for i in 0..3 {
-                            let target_w = if i == w.step { 26.0 } else { 8.0 };
+                        for s in WelcomeStep::ALL {
+                            let i = s.index();
+                            let target_w = if s == w.step { 26.0 } else { 8.0 };
                             let cur_w = ui.ctx().animate_value_with_time(egui::Id::unique(("welcome-dot", i)), target_w, dt);
                             let (r, _) = ui.allocate_exact_size(vec2(cur_w, 8.0), Sense::hover());
-                            let c = if i <= w.step { ACCENT_HI } else { Color32::from_white_alpha(40) };
-                            if i == w.step {
+                            let c = if s <= w.step { ACCENT_HI } else { Color32::from_white_alpha(40) };
+                            if s == w.step {
                                 fx::glow(ui.painter(), r, 4.0, ACCENT.gamma_multiply(0.6), 8.0);
                             }
                             ui.painter().rect_filled(r, 4.0, c);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} / 3", w.step + 1)).font(theme::strong(11.5)).color(TEXT3));
+                            ui.label(RichText::new(format!("{} / 3", w.step.index() + 1)).font(theme::strong(11.5)).color(TEXT3));
                         });
                     });
                 });
@@ -380,9 +423,9 @@ impl App {
                                 ui.multiply_opacity(step_ease);
                             }
                             match w.step {
-                                0 => self.welcome_hello(ui, &mut w, &mut request_close),
-                                1 => self.welcome_who(ui, &mut w),
-                                _ => self.welcome_done(ui, &mut w),
+                                WelcomeStep::Hello => self.welcome_hello(ui, &mut w, &mut request_close),
+                                WelcomeStep::Who => self.welcome_who(ui, &mut w),
+                                WelcomeStep::Done => self.welcome_done(ui, &mut w),
                             }
                         });
                     });
@@ -390,7 +433,7 @@ impl App {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(slide_pad, 0)).show(ui, |ui| {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
-                        if w.step == 0 {
+                        if w.step == WelcomeStep::Hello {
                             // Skipped on the first run: the recommended answers, as Start
                             // with nothing changed would save (and the name and language
                             // given here). Run again from Settings, Skip changes nothing.
@@ -401,18 +444,18 @@ impl App {
                             w.back();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let last = w.step >= 2;
+                            let last = w.step == WelcomeStep::Done;
                             let label = if last { t!("welcome.start") } else { t!("common.next") };
                             let r = widgets::button(ui, Some(if last { Icon::Play } else { Icon::ChevronRight }), label, Kind::Primary);
-                            if w.step > 0 {
+                            if w.step != WelcomeStep::Hello {
                                 first_focus(&r, &mut self.nav.focus_first);
                             }
                             if r.clicked() {
-                                if last {
-                                    request_close = Some(true);
-                                } else {
-                                    w.set_step(w.step + 1);
+                                if let Some(next) = w.step.next() {
+                                    w.set_step(next);
                                     self.nav.focus_first = true;
+                                } else {
+                                    request_close = Some(true);
                                 }
                             }
                         });
@@ -652,7 +695,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let (width, height) = (900.0, 560.0);
         let mut t = 0.0;
-        for step in 0..3 {
+        for step in WelcomeStep::ALL {
             app.welcome.as_mut().expect("the setup closed itself").step = step;
             for _ in 0..3 {
                 t += 0.4;
@@ -666,7 +709,7 @@ mod tests {
             let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
             assert!(
                 card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
-                "step {step}: the card is {card:?} in a {width}x{height} window"
+                "step {step:?}: the card is {card:?} in a {width}x{height} window"
             );
         }
     }
@@ -687,7 +730,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let mut t = 0.0;
         for (width, height) in [(500.0, 720.0), (380.0, 600.0)] {
-            for step in 0..3 {
+            for step in WelcomeStep::ALL {
                 app.welcome.as_mut().expect("the setup closed itself").step = step;
                 for _ in 0..3 {
                     t += 0.4;
@@ -701,7 +744,7 @@ mod tests {
                 let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
                 assert!(
                     card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
-                    "step {step} at {width}x{height}: the card {card:?} clipped outside the viewport"
+                    "step {step:?} at {width}x{height}: the card {card:?} clipped outside the viewport"
                 );
             }
         }
