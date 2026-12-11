@@ -16,6 +16,9 @@ pub struct VoiceHost {
     pub net_lan: fn() -> Option<&'static Lan>,
     pub net_subscribe_vivox: fn(),
     pub net_take_vivox: fn() -> Vec<Event>,
+    pub swap_register: fn(usize, &str, fn(&str) -> Option<usize>),
+    pub swap_patch_imports: fn(),
+    pub swap_importers_patched: fn(usize) -> usize,
     pub ugs_wanted: fn() -> bool,
     pub window_session_slot: fn() -> Option<u32>,
 }
@@ -69,6 +72,25 @@ pub(crate) mod net {
 
     pub(crate) fn take(_front: Front) -> Vec<Event> {
         super::host().map_or_else(Vec::new, |h| (h.net_take_vivox)())
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) mod swap {
+    pub(crate) fn register(base: usize, name: &str, resolve: fn(&str) -> Option<usize>) {
+        if let Some(h) = super::host() {
+            (h.swap_register)(base, name, resolve);
+        }
+    }
+
+    pub(crate) fn patch_imports() {
+        if let Some(h) = super::host() {
+            (h.swap_patch_imports)();
+        }
+    }
+
+    pub(crate) fn importers_patched(base: usize) -> usize {
+        super::host().map_or(0, |h| (h.swap_importers_patched)(base))
     }
 }
 

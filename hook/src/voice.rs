@@ -9,6 +9,9 @@ pub(crate) fn register_host() {
         net_lan: crate::net::lan,
         net_subscribe_vivox: || crate::net::subscribe(crate::net::Front::Vivox),
         net_take_vivox: || crate::net::take(crate::net::Front::Vivox),
+        swap_register: crate::sys::swap::register,
+        swap_patch_imports: crate::sys::swap::patch_imports,
+        swap_importers_patched: crate::sys::swap::importers_patched,
         ugs_wanted: crate::ugs::wanted,
         window_session_slot: crate::window::session_slot,
     });
