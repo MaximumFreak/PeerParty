@@ -19,7 +19,7 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 #[path = "d3d9capture.rs"]
 mod d3d9capture;
@@ -68,7 +68,7 @@ struct Tex {
 
 unsafe impl Send for Tex {}
 
-static TEX: Mutex<Option<Tex>> = Mutex::new(None);
+static TEX: Mutex<Option<Tex>> = Mutex::new("video.d3d9.tex", None);
 /// Lock-free mirror of `TEX.is_some()` so steady-state frames when no overlay/toast is
 /// showing don't take `TEX`'s mutex.
 static HAS_TEX: AtomicBool = AtomicBool::new(false);

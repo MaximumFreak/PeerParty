@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -170,7 +170,7 @@ struct World {
     swaps: HashMap<u64, Swap>,
 }
 
-static WORLD: LazyLock<Mutex<World>> = LazyLock::new(Mutex::default);
+static WORLD: LazyLock<Mutex<World>> = LazyLock::new(|| Mutex::new("video.vk.world", World::default()));
 
 pub fn install() -> bool {
     // The real work happened at load (`loaded`); this only says whether it did.
@@ -192,7 +192,7 @@ pub(super) fn module() -> windows_sys::Win32::Foundation::HMODULE {
 
 /// Hooks going in (`loaded` from a load notification and from the session's thread at
 /// once go in one after the other).
-static LOADING: Mutex<()> = Mutex::new(());
+static LOADING: Mutex<()> = Mutex::new("video.vk.loading", ());
 static EXPORTS_PATCHED: AtomicBool = AtomicBool::new(false);
 
 /// The present hooks are wanted with vulkan-1.dll (or winevulkan.dll under Wine) loaded.

@@ -27,7 +27,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -199,7 +199,7 @@ type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
 
 /// The colour space each swap chain's game set last (newest last; a few kept: a game has
 /// one or two).
-static COLOR_SPACES: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+static COLOR_SPACES: Mutex<Vec<(usize, u32)>> = Mutex::new("video.dxgi.color_spaces", Vec::new());
 
 /// Swap chain `swap` was made: one released before at its address set nothing for it.
 pub(super) fn forget(swap: usize) {
@@ -274,7 +274,7 @@ struct State {
 
 /// The swap chains a game presents (most recently used last; a game has one or two, a
 /// few kept so two presenting in turn don't rebuild each other's every frame).
-static STATES: Mutex<Vec<State>> = Mutex::new(Vec::new());
+static STATES: Mutex<Vec<State>> = Mutex::new("video.dxgi.states", Vec::new());
 const MAX_STATES: usize = 4;
 
 /// Releases all swap chain states, capture rings, overlay drawers and D3D12 queue refs

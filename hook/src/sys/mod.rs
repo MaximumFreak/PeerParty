@@ -25,14 +25,73 @@ pub(crate) mod vtable;
 pub(crate) mod win;
 pub(crate) mod wine;
 
-use peerparty_core::sync::{Mutex, MutexGuard};
+use peerparty_core::sync::{Mutex, MutexGuard, traced};
+
+/// Non-poisoning mutexes accepted by [`lock`].
+pub(crate) trait Lockable {
+    type Guard<'a>
+    where
+        Self: 'a;
+
+    #[track_caller]
+    fn lock_nonpoison(&self) -> Self::Guard<'_>;
+}
+
+impl<T: ?Sized> Lockable for Mutex<T> {
+    type Guard<'a>
+        = MutexGuard<'a, T>
+    where
+        T: 'a;
+
+    #[track_caller]
+    fn lock_nonpoison(&self) -> Self::Guard<'_> {
+        self.lock()
+    }
+}
+
+impl<T> Lockable for traced::Mutex<T> {
+    type Guard<'a>
+        = traced::MutexGuard<'a, T>
+    where
+        T: 'a;
+
+    #[track_caller]
+    fn lock_nonpoison(&self) -> Self::Guard<'_> {
+        self.lock()
+    }
+}
+
+impl<L: Lockable> Lockable for std::sync::LazyLock<L> {
+    type Guard<'a>
+        = L::Guard<'a>
+    where
+        L: 'a;
+
+    #[track_caller]
+    fn lock_nonpoison(&self) -> Self::Guard<'_> {
+        (**self).lock_nonpoison()
+    }
+}
+
+impl<L: Lockable + ?Sized> Lockable for std::sync::Arc<L> {
+    type Guard<'a>
+        = L::Guard<'a>
+    where
+        L: 'a;
+
+    #[track_caller]
+    fn lock_nonpoison(&self) -> Self::Guard<'_> {
+        (**self).lock_nonpoison()
+    }
+}
 
 /// Locks `m`, whatever happened to the last holder. Detours and SDK callbacks run on
 /// the game's threads, where a panic can't unwind (it would end the game): a lock some
 /// other thread poisoned by panicking mid-update is taken as it is, rather than turning
 /// every later call through that hook into another panic.
-pub(crate) fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock()
+#[track_caller]
+pub(crate) fn lock<L: Lockable + ?Sized>(m: &L) -> L::Guard<'_> {
+    m.lock_nonpoison()
 }
 
 #[cfg(test)]

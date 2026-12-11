@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::fwd::{self, Forwarder};
 use peerparty_core::Event;
@@ -522,7 +522,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// Receives in flight, by their OVERLAPPED. ANY_PENDING spares the completion hooks a
 /// lock when there are none.
-static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> = LazyLock::new(Mutex::default);
+static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> = LazyLock::new(|| Mutex::new("net.ipfwd.pending", HashMap::new()));
 static ANY_PENDING: AtomicBool = AtomicBool::new(false);
 /// How many of those name an event (`Pending::event`): only then can a wait finish one.
 static EVENT_PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -1497,7 +1497,7 @@ crate::sys::ffi::ffi_fn! {
 /// WSAGetOverlappedResult while its routine is still to run), and the routine must
 /// still be found when ours runs. Only the shim (or a receive that failed at once)
 /// takes one out.
-static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> = LazyLock::new(Mutex::default);
+static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> = LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new()));
 
 fn note_pending(ov: usize, p: Pending) {
     let mut m = crate::sys::lock(&PENDING);

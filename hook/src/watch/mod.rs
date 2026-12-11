@@ -18,7 +18,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::{collections::HashMap, collections::HashSet, mem, ptr};
 
 use windows_sys::Win32::System::LibraryLoader::{
@@ -36,15 +36,15 @@ struct Mod {
     name: String,
 }
 
-static SEEN: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static SEEN: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("watch.seen", HashSet::new()));
 /// SDK kinds already hooked in this process, with the first module's base and path.
 /// A wrapper DLL that loads the real SDK DLL behind it must find the second copy
 /// untouched, or its lookups into it bounce back into the first copy's detours and
 /// overflow the stack.
 static ATTACHED_SDKS: LazyLock<Mutex<HashMap<sdk::Sdk, (usize, String)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(|| Mutex::new("watch.attached_sdks", HashMap::new()));
 /// Packed modules waiting to unpack: (base, full path, name, seen unpacked by the poller).
-static PACKED: Mutex<Vec<(usize, String, String, bool)>> = Mutex::new(Vec::new());
+static PACKED: Mutex<Vec<(usize, String, String, bool)>> = Mutex::new("watch.packed", Vec::new());
 static ANY_PACKED: AtomicBool = AtomicBool::new(false);
 static COOKIE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
 
@@ -650,7 +650,7 @@ fn unpacked(base: usize) -> bool {
 }
 
 /// Packed modules whose entry point (DllMain) PeerParty stands in for: base -> theirs.
-static WRAPPED: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Mutex::default);
+static WRAPPED: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(|| Mutex::new("watch.wrapped", HashMap::new()));
 
 type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
 
