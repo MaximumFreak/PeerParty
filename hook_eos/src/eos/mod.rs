@@ -56,7 +56,7 @@ static LATER: Mutex<Vec<Later>> = Mutex::new("eos.later", Vec::new());
 
 /// The ProductUserId string `peer` has in this process, as `EOS_ProductUserId_ToString` writes
 /// it: what a game gets for its player and hands back to `EOS_RTC_JoinRoom` and the like.
-pub(crate) fn product_user_id(peer: PeerId) -> String {
+pub fn product_user_id(peer: PeerId) -> String {
     ids::id_text(peer)
 }
 
@@ -247,7 +247,7 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 
 fn pump() {
     if TICKS.fetch_add(1, Ordering::Relaxed) % 256 == 0 {
-        crate::sys::swap::patch_imports();
+        crate::host::swap::patch_imports();
     }
     run_later();
     if let Some(lan) = lan() {
@@ -328,44 +328,22 @@ pub fn reject_request_to_join(from: PeerId) {
     custominvites::decline_request(from);
 }
 
+/// Lobby and session invite namespaces carried by EOS.
+pub const LOBBY_NS: &str = lobby::NS;
+pub const SESSIONS_NS: &str = sessions::NS;
+
+/// Whether a LAN invite is a reply to an EOS request to join.
+pub fn is_request_response(connect: &str) -> bool {
+    custominvites::is_response(connect)
+}
+
 /// PeerParty's overlay opened or closed: games listening for EOS's display settings
 /// hear it as Epic's overlay.
-pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
-    on_overlay_visible: |on| {
-        if enabled() {
-            ui::overlay_visible(on);
-        }
-    },
-};
-
-/// EOS lobbies, sessions and presence carry invites; its custom invites and requests to
-/// join are EOS's alone (custominvites.rs).
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: Front::Eos,
-    namespaces: &[lobby::NS, sessions::NS],
-    current_lobby,
-    my_connect: || Some(join_info()).filter(|c| !c.is_empty()),
-    in_our_session: |_| false,
-    accept_invite: |connect, ns| {
-        use crate::invite::Claim;
-        if is_custom_invite(connect) {
-            Claim::Sole
-        } else if match ns {
-            Some(n) => n == lobby::NS || n == sessions::NS,
-            None => !connect.is_empty() && takes_presence_joins(),
-        } {
-            Claim::Fallback
-        } else {
-            Claim::No
-        }
-    },
-    join_requests: Some(crate::invite::JoinRequests {
-        is_request: is_request_to_join,
-        is_reply: custominvites::is_response,
-        decline: reject_request_to_join,
-    }),
-    diagnosis: || None,
-};
+pub fn on_overlay_visible(on: bool) {
+    if enabled() {
+        ui::overlay_visible(on);
+    }
+}
 
 /// Whether the game takes a "join game" through EOS presence.
 pub fn takes_presence_joins() -> bool {
@@ -532,7 +510,7 @@ where
 /// The game's EOS SDK just loaded. Returns the exports hooked here, which the generic
 /// logging pass must leave alone.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
-    crate::sys::swap::register(base, module_name, resolve);
+    crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Eos);
     let mut skip = HashSet::new();
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
@@ -573,7 +551,7 @@ crate::sys::ffi::ffi_fn! {
             let _ = PRODUCT.set(p.clone());
         }
         lan();
-        crate::sys::swap::patch_imports();
+        crate::host::swap::patch_imports();
         let Some(hook) = CREATE.get() else { return 0 };
         let platform = unsafe { hook.call(options) };
         log!(

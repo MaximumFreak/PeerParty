@@ -67,12 +67,12 @@ jobs:
           if bad:
               sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
 
-          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "hook_rt/Cargo.toml", "hook_input/Cargo.toml", "hook_photon/Cargo.toml", "hook_rallyhere/Cargo.toml", "hook_video/Cargo.toml", "hook_voice/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
+          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "hook_rt/Cargo.toml", "hook_input/Cargo.toml", "hook_photon/Cargo.toml", "hook_rallyhere/Cargo.toml", "hook_video/Cargo.toml", "hook_voice/Cargo.toml", "hook_eos/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
               text = pathlib.Path(manifest).read_text(encoding="utf-8")
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
 
-          # Every top-level extern FFI entry point in hook/src/, hook_rt/src/, hook_input/src/, hook_photon/src/, hook_rallyhere/src/, hook_video/src/, and hook_voice/src/ must be wrapped in ffi_fn!
+          # Every top-level extern FFI entry point in hook/src/, hook_rt/src/, hook_input/src/, hook_photon/src/, hook_rallyhere/src/, hook_video/src/, hook_voice/src/, and hook_eos/src/ must be wrapped in ffi_fn!
           # (or explicitly allowlisted below with direct catch_unwind/catch_ffi) so Rust 2024's
           # nounwind extern ABI never aborts the game process on a panic.
           ffi_allowlist = {
@@ -82,7 +82,7 @@ jobs:
           }
           bare_ffi = []
           hook_rs = [
-              p for root in ("hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src")
+              p for root in ("hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src", "hook_eos/src")
               for p in pathlib.Path(root).rglob("*.rs")
               if "test" not in p.name
           ]
@@ -110,7 +110,7 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ("core/src", "hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src"):
+          for root in ("core/src", "hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src", "hook_eos/src"):
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
@@ -136,7 +136,7 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'hook_rt/src/**', 'hook_rt/Cargo.toml', 'hook_input/src/**', 'hook_input/Cargo.toml', 'hook_photon/src/**', 'hook_photon/Cargo.toml', 'hook_rallyhere/src/**', 'hook_rallyhere/Cargo.toml', 'hook_video/src/**', 'hook_video/Cargo.toml', 'hook_voice/src/**', 'hook_voice/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'hook_rt/src/**', 'hook_rt/Cargo.toml', 'hook_input/src/**', 'hook_input/Cargo.toml', 'hook_photon/src/**', 'hook_photon/Cargo.toml', 'hook_rallyhere/src/**', 'hook_rallyhere/Cargo.toml', 'hook_video/src/**', 'hook_video/Cargo.toml', 'hook_voice/src/**', 'hook_voice/Cargo.toml', 'hook_eos/src/**', 'hook_eos/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
           import json, os, re, subprocess
@@ -201,7 +201,7 @@ jobs:
                       linux_ci = True
                   elif f.startswith("core/") or f.startswith("protocol/"):
                       test_core = test_hook = test_launcher = linux_ci = True
-                  elif f.startswith("hook/") or f.startswith("hook_rt/") or f.startswith("hook_input/") or f.startswith("hook_photon/") or f.startswith("hook_rallyhere/") or f.startswith("hook_video/") or f.startswith("hook_voice/"):
+                  elif f.startswith("hook/") or f.startswith("hook_rt/") or f.startswith("hook_input/") or f.startswith("hook_photon/") or f.startswith("hook_rallyhere/") or f.startswith("hook_video/") or f.startswith("hook_voice/") or f.startswith("hook_eos/"):
                       test_hook = True
                   elif f.startswith("launcher/"):
                       test_launcher = True
@@ -280,14 +280,14 @@ jobs:
             $pkgs += @("-p", "peerparty_core", "-p", "peerparty_protocol")
           }
           if ($env:TEST_HOOK -eq "true") {
-            $pkgs += @("-p", "peerparty_hook_rt", "-p", "peerparty_hook_input", "-p", "peerparty_hook_photon", "-p", "peerparty_hook_rallyhere", "-p", "peerparty_hook_video", "-p", "peerparty_hook_voice", "-p", "peerparty_hook")
+            $pkgs += @("-p", "peerparty_hook_rt", "-p", "peerparty_hook_input", "-p", "peerparty_hook_photon", "-p", "peerparty_hook_rallyhere", "-p", "peerparty_hook_video", "-p", "peerparty_hook_voice", "-p", "peerparty_hook_eos", "-p", "peerparty_hook")
           }
 
           cargo clippy --locked --no-deps @pkgs -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
 
           if ($env:TEST_HOOK -eq "true") {
-            cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook_voice -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
+            cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook_voice -p peerparty_hook_eos -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           }
 

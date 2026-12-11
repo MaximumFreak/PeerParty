@@ -19,6 +19,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `hook_rallyhere`: RallyHere HTTP, session, matchmaking, and config-harvest layer extracted from `hook`.
 - `hook_video`: graphics interception layer (`DXGI`, `D3D9`/`11`/`12`, `OpenGL`, `Vulkan`, overlay blitting, split-screen frame capture, fullscreen containment) extracted from `hook`.
 - `hook_voice`: shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher) and Vivox interception layer extracted from `hook`.
+- `hook_eos`: Epic Online Services (EOS) SDK interception layer (auth/connect, lobbies, sessions, P2P, presence, custom invites, storage, UI, RTC voice bridge) extracted from `hook`.
 - `hook`: the DLL injected into the game. `watch/` sees SDK modules load and hooks them;
   one module or folder per SDK (`steam/`, `eos/`, `playfab/`, `galaxy/`, `photon/`, `ugs/`,
   `demonware/`, `xboxlive/`, `rallyhere/`); `curl/` the game's own libcurl (exported, or found by the
