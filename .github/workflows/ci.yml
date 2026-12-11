@@ -7,9 +7,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -169,7 +172,7 @@ jobs:
           linux_build = run_all
 
           non_code_re = re.compile(
-              r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(nightly|release|auto-merge)\.yml$)|"
+              r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|workflows/(nightly|release|auto-merge|ci-image)\.yml$)|"
               r"[^/]+\.md$|LICENSE$|\.gitignore$)"
           )
           full_trigger_re = re.compile(
@@ -181,6 +184,8 @@ jobs:
                   if full_trigger_re.match(f):
                       test_core = test_hook = test_launcher = win_build = linux_build = True
                       break
+                  elif f.startswith("core/tests/"):
+                      test_core = True
                   elif f.startswith("core/") or f.startswith("protocol/"):
                       test_core = test_hook = test_launcher = win_build = linux_build = True
                   elif f.startswith("hook/") or f.startswith("hook_rt/") or f.startswith("hook_input/") or f.startswith("hook_photon/") or f.startswith("hook_video/"):
@@ -242,10 +247,14 @@ jobs:
         with:
           shared-key: ci-win-dev-core
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Run core and protocol tests
         shell: pwsh
-        run: cargo test --locked -p peerparty_core -p peerparty_protocol
+        run: cargo nextest run --profile ci --locked -p peerparty_core -p peerparty_protocol
 
   win-test-hook:
     name: Windows Tests (hook)
@@ -266,10 +275,14 @@ jobs:
         with:
           shared-key: ci-win-dev-hook
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Run hook tests
         shell: pwsh
-        run: cargo test --locked -p peerparty_hook -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_video
+        run: cargo nextest run --profile ci --locked -p peerparty_hook -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_video
 
   win-test-launcher:
     name: Windows Tests (launcher)
@@ -290,12 +303,17 @@ jobs:
         with:
           shared-key: ci-win-dev-launcher
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Run launcher tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty
+          PEERPARTY_NO_BUILD_SHA: "1"
+        run: cargo nextest run --profile ci --locked -p peerparty
 
   win-clippy:
     name: Windows Clippy
@@ -319,11 +337,13 @@ jobs:
         with:
           shared-key: ci-win-clippy
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Clippy
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_NO_BUILD_SHA: "1"
         run: |
           cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_video -p peerparty_hook -p peerparty -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 clippy failed" }
@@ -349,6 +369,7 @@ jobs:
         with:
           shared-key: ci-win-testexe-hook-x64-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and verify x64 hook DLL
         shell: pwsh
@@ -410,6 +431,7 @@ jobs:
         with:
           shared-key: ci-win-testexe-hook-x86-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build and verify x86 hook DLL
         shell: pwsh
@@ -532,11 +554,13 @@ jobs:
         with:
           shared-key: ci-win-testexe-launcher-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build launcher (with non-test warning check)
         shell: pwsh
         env:
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+          PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
         run: |
           $ErrorActionPreference = "Stop"
           $workspace = (Get-Location).Path
@@ -615,9 +639,13 @@ jobs:
         with:
           shared-key: ci-linux-dev-core
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Run core and protocol tests
-        run: cargo test --locked -p peerparty_core -p peerparty_protocol
+        run: cargo nextest run --profile ci --locked -p peerparty_core -p peerparty_protocol
 
   linux-test-launcher:
     name: Linux Tests (launcher)
@@ -640,13 +668,16 @@ jobs:
         with:
           shared-key: ci-linux-dev-launcher
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Run launcher and vk_layer tests
         env:
           PEERPARTY_HOOKS: none
-        run: |
-          cargo test --locked -p peerparty
-          cargo test --locked -p peerparty_vk_layer
+          PEERPARTY_NO_BUILD_SHA: "1"
+        run: cargo nextest run --profile ci --locked -p peerparty -p peerparty_vk_layer
 
   linux-clippy:
     name: Linux Clippy
@@ -670,10 +701,12 @@ jobs:
         with:
           shared-key: ci-linux-clippy
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Clippy
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_NO_BUILD_SHA: "1"
         run: |
           cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer -- -D warnings
 
@@ -698,11 +731,13 @@ jobs:
         with:
           shared-key: ci-linux-testexe-launcher-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS launcher and Vulkan capture layer (with non-test warning check)
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+          PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -916,6 +951,24 @@ jobs:
           LINUX_SHA: ${{ steps.package.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          retry() {
+            local attempt=1 delay=2
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge 5 ]; then
+                echo "Command failed after $attempt attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
           SHORT_SHA="${TARGET_SHA:0:7}"
           STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
           TITLE="PeerParty Nightly (${SHORT_SHA})"
@@ -924,15 +977,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f nightly "$TARGET_SHA"
-          git push -f origin refs/tags/nightly
+          retry git push -f origin refs/tags/nightly
+          # Brief settle pause after force-updating the tag before mutating the linked release.
+          sleep 2
 
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly \
+            retry gh release edit nightly \
               --title "$TITLE" \
               --notes "$NOTES" \
               --target "$TARGET_SHA" \
               --prerelease
-            gh release upload nightly \
+            retry gh release upload nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
               release-assets/PeerParty-Linux-SteamOS.AppImage \
@@ -944,7 +999,7 @@ jobs:
             gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
             gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
           else
-            gh release create nightly \
+            retry gh release create nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
               release-assets/PeerParty-Linux-SteamOS.AppImage \

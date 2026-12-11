@@ -6,6 +6,14 @@ on:
     # Normal pushes to main publish directly from CI; this exits in ~5s when `nightly` already matches `main`.
     - cron: "23 * * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Force rebuild even if nightly already matches main or CI is building main"
+        type: boolean
+        default: false
+
+env:
+  CARGO_INCREMENTAL: "0"
 
 concurrency:
   group: nightly-release
@@ -28,12 +36,14 @@ jobs:
         id: check
         env:
           EVENT_NAME: ${{ github.event_name }}
+          FORCE: ${{ inputs.force || 'false' }}
           TARGET_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE" = "true" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch: forcing nightly build."
+            echo "Forced manual dispatch: building nightly."
             exit 0
           fi
           NIGHTLY_SHA="$(git ls-remote "https://github.com/${REPO}.git" refs/tags/nightly | awk '{print $1}')"
@@ -42,6 +52,13 @@ jobs:
           if [ "$NIGHTLY_SHA" = "$TARGET_SHA" ]; then
             echo "should_build=false" >> "$GITHUB_OUTPUT"
             echo "Nightly is already up to date; skipping build."
+            exit 0
+          fi
+          ACTIVE_CI="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"${TARGET_SHA}\" and (.status == \"in_progress\" or .status == \"queued\" or .status == \"waiting\" or .status == \"pending\"))] | length" 2>/dev/null || echo 0)"
+          if [ "${ACTIVE_CI:-0}" != "0" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "CI push run for ${TARGET_SHA:0:7} is already active ($ACTIVE_CI); skipping duplicate nightly build."
           else
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             echo "New commit on main; building nightly."
@@ -87,6 +104,7 @@ jobs:
         with:
           shared-key: ci-win-testexe-hook-x64-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build x64 hook DLL (testexe profile)
         shell: pwsh
@@ -149,6 +167,7 @@ jobs:
         with:
           shared-key: ci-win-testexe-hook-x86-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build x86 hook DLL (testexe profile)
         shell: pwsh
@@ -273,6 +292,7 @@ jobs:
         with:
           shared-key: ci-win-testexe-launcher-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Windows peerparty.exe (testexe profile)
         shell: pwsh
@@ -369,6 +389,7 @@ jobs:
         with:
           shared-key: ci-linux-testexe-launcher-v2
           cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux / SteamOS binary and Vulkan capture layer
         env:
@@ -442,6 +463,24 @@ jobs:
           LINUX_SHA: ${{ steps.package.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          retry() {
+            local attempt=1 delay=2
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge 5 ]; then
+                echo "Command failed after $attempt attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
           SHORT_SHA="${TARGET_SHA:0:7}"
           STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
           TITLE="PeerParty Nightly (${SHORT_SHA})"
@@ -450,15 +489,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f nightly "$TARGET_SHA"
-          git push -f origin refs/tags/nightly
+          retry git push -f origin refs/tags/nightly
+          # Brief settle pause after force-updating the tag before mutating the linked release.
+          sleep 2
 
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly \
+            retry gh release edit nightly \
               --title "$TITLE" \
               --notes "$NOTES" \
               --target "$TARGET_SHA" \
               --prerelease
-            gh release upload nightly \
+            retry gh release upload nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
               release-assets/PeerParty-Linux-SteamOS.AppImage \
@@ -470,7 +511,7 @@ jobs:
             gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
             gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
           else
-            gh release create nightly \
+            retry gh release create nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
               release-assets/PeerParty-Linux-SteamOS.AppImage \

@@ -20,6 +20,13 @@ permissions:
   id-token: write
   attestations: write
 
+env:
+  CARGO_INCREMENTAL: "0"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     name: Validate Release Tag

@@ -315,7 +315,20 @@ fn profile_dir_of(out: &Path) -> Option<String> {
 
 /// Embeds the current commit SHA (`PEERPARTY_BUILD_SHA`) on every target so the
 /// Nightly update channel can tell whether this binary already matches `nightly`.
+/// When `PEERPARTY_NO_BUILD_SHA=1` (CI test/clippy/check runs), emit an empty SHA
+/// without watching `GITHUB_SHA` so changing commits does not invalidate the launcher crate.
 fn emit_build_sha(root: &Path) {
+    println!("cargo:rerun-if-env-changed=PEERPARTY_NO_BUILD_SHA");
+    println!("cargo:rerun-if-env-changed=PEERPARTY_BUILD_CHANNEL");
+    let channel = env::var("PEERPARTY_BUILD_CHANNEL")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=PEERPARTY_BUILD_CHANNEL={channel}");
+    if env::var("PEERPARTY_NO_BUILD_SHA").ok().as_deref() == Some("1") {
+        println!("cargo:rustc-env=PEERPARTY_BUILD_SHA=");
+        return;
+    }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     let from_env = env::var("GITHUB_SHA").ok().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()));
     let sha = from_env.unwrap_or_else(|| {
@@ -331,12 +344,6 @@ fn emit_build_sha(root: &Path) {
             .unwrap_or_default()
     });
     println!("cargo:rustc-env=PEERPARTY_BUILD_SHA={sha}");
-    println!("cargo:rerun-if-env-changed=PEERPARTY_BUILD_CHANNEL");
-    let channel = env::var("PEERPARTY_BUILD_CHANNEL")
-        .ok()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    println!("cargo:rustc-env=PEERPARTY_BUILD_CHANNEL={channel}");
 }
 
 /// Optional build-time 256x256 PNG icon export (used by Linux AppImage packaging in CI).
@@ -359,6 +366,9 @@ fn emit_icon_png() {
 /// Commits since the package version's `v<version>` tag (0 without git or the tag),
 /// and git's whole description of the build ("" without).
 fn build_number(root: &Path, version: &str) -> (u32, String) {
+    if env::var("PEERPARTY_NO_BUILD_SHA").ok().as_deref() == Some("1") {
+        return (0, String::new());
+    }
     // Rerun when HEAD moves or a tag appears (a missing path would rerun every build).
     // Not for every change to the working tree, though `--dirty` would see it: watching
     // the launcher's sources ran this script, and the nested hook build, on every edit
