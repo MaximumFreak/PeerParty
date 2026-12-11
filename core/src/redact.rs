@@ -94,13 +94,27 @@ pub fn has_address(s: &str) -> bool {
         }
         i += 1;
     }
-    let is_v6 = |p: &str| p.matches(':').count() >= 2 && p.parse::<std::net::Ipv6Addr>().is_ok();
+    let is_v6 = |p: &str| {
+        let p = trim_v6_tail(p);
+        p.matches(':').count() >= 2 && p.parse::<std::net::Ipv6Addr>().is_ok()
+    };
     s.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')).any(|p| {
         is_v6(p)
             || p.strip_prefix(':')
                 .filter(|r| !r.starts_with(':'))
                 .is_some_and(is_v6)
     })
+}
+
+/// Strips trailing sentence punctuation (`.` or a single `:`, keeping `::`) from an IPv6
+/// candidate run so `"2001:db8::1."` and `"2001:db8::1:"` still parse as addresses.
+fn trim_v6_tail(s: &str) -> &str {
+    let s = s.trim_end_matches('.');
+    if s.ends_with(':') && !s.ends_with("::") {
+        &s[..s.len() - 1]
+    } else {
+        s
+    }
 }
 
 /// A dotted quad starting at `i` (not part of a longer run of digits and dots): the
@@ -326,14 +340,15 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
             while end < b.len() && (b[end].is_ascii_hexdigit() || matches!(b[end], b':' | b'.')) {
                 end += 1;
             }
-            let mut stop = end;
-            if b.get(end) == Some(&b'%') {
+            let word = trim_v6_tail(&s[i..end]);
+            let v6_end = i + word.len();
+            let mut stop = v6_end;
+            if v6_end == end && b.get(end) == Some(&b'%') {
                 stop = end + 1;
-                while stop < b.len() && b[stop].is_ascii_alphanumeric() {
+                while stop < b.len() && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_')) {
                     stop += 1;
                 }
             }
-            let word = &s[i..end];
             if word.matches(':').count() >= 2
                 && let Ok(v6) = word.parse::<std::net::Ipv6Addr>()
             {
@@ -1368,5 +1383,26 @@ mod tests {
             redact_log_line_with(r"admin on localhost at C:\Users\al\saves", &custom).as_ref(),
             r"admin on localhost at C:\Users\<user>\saves"
         );
+    }
+
+    #[test]
+    fn ipv6_trailing_punctuation_and_hyphenated_zones() {
+        let w = Ipv4Addr::new(198, 18, 4, 9);
+        for v in ["2001:db8::1.", "2001:db8::1:", "2001:db8::.", "ip:2001:db8::1.", "fe80::1%eth-0"] {
+            assert!(has_address(v), "{v}");
+        }
+        for (v, want) in [
+            ("Host is 2001:db8::1.", Some("Host is 198.18.4.9.")),
+            ("2001:db8::1: ready", Some("198.18.4.9: ready")),
+            ("2001:db8::.", Some("198.18.4.9.")),
+            ("2001:db8::", Some("198.18.4.9")),
+            ("fe80::1%eth-0", Some("198.18.4.9")),
+            ("fe80::1%enp3s0_1.", Some("198.18.4.9.")),
+            ("[fe80::1%eth-0]:80", Some("198.18.4.9:80")),
+            ("::1.", None),
+            ("12:30:45.", None),
+        ] {
+            assert_eq!(scrub("x", v, w).as_deref(), want, "{v}");
+        }
     }
 }
