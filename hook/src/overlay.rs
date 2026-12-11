@@ -134,6 +134,7 @@ pub fn test_turn() -> std::sync::MutexGuard<'static, ()> {
 /// Tests: the overlay "shows" without anything else happening.
 #[cfg(test)]
 pub fn set_visible_for_test(on: bool) {
+    crate::input::register_host();
     VISIBLE.store(on, Ordering::Relaxed);
 }
 

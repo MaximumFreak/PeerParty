@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 peerparty_core = { path = "../core" }
+peerparty_hook_input = { path = "../hook_input" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_video = { path = "../hook_video" }
 peerparty_protocol = { path = "../protocol" }

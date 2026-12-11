@@ -14,6 +14,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `protocol`: the IPC messages, shared-memory input and frame rings, and SDK catalog shared
   between `launcher` and `hook`.
 - `hook_rt`: shared hook runtime infrastructure (`config`, `log`, `sys`, `util`) extracted from `hook` so hook subsystems can compile as separate workspace crates.
+- `hook_input`: input interception and per-copy routing layer (XInput, DirectInput, HID, Raw Input, keyboard/mouse, cursor containment, audio filtering) extracted from `hook`.
 - `hook_video`: graphics interception layer (`DXGI`, `D3D9`/`11`/`12`, `OpenGL`, `Vulkan`, overlay blitting, split-screen frame capture, fullscreen containment) extracted from `hook`.
 - `hook`: the DLL injected into the game. `watch/` sees SDK modules load and hooks them;
   one module or folder per SDK (`steam/`, `eos/`, `playfab/`, `galaxy/`, `photon/`, `ugs/`,

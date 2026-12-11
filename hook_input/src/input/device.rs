@@ -911,14 +911,16 @@ fn wide_path(name: *const u16) -> Vec<u16> {
 }
 
 /// The game's CreateFileW (or CreateFile2) of `name` returned `h`.
-pub(crate) fn opened_w(name: *const u16, h: isize) {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn opened_w(name: *const u16, h: isize) {
     if !name.is_null() && super::shm::attached() && h != -1 && h != 0 && hid_prefix(name.cast(), true) {
         opened(&wide_path(name), h);
     }
 }
 
 /// The game's CreateFileA of `name` returned `h`.
-pub(crate) fn opened_a(name: *const u8, h: isize) {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn opened_a(name: *const u8, h: isize) {
     if name.is_null() || !super::shm::attached() || h == -1 || h == 0 || !hid_prefix(name, false) {
         return;
     }
@@ -934,7 +936,8 @@ pub(crate) fn opened_a(name: *const u8, h: isize) {
 }
 
 /// `refuse_open` for a wide path pointer (CreateFileW, CreateFile2).
-pub(crate) fn refuse_open_w(name: *const u16) -> bool {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn refuse_open_w(name: *const u16) -> bool {
     if name.is_null() || !super::shm::attached() || !hid_prefix(name.cast(), true) {
         return false;
     }
@@ -954,7 +957,8 @@ pub(crate) fn refuse_open_w(name: *const u16) -> bool {
 }
 
 /// `refuse_open` for an ANSI path pointer (CreateFileA).
-pub(crate) fn refuse_open_a(name: *const u8) -> bool {
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn refuse_open_a(name: *const u8) -> bool {
     if name.is_null() || !super::shm::attached() || !hid_prefix(name, false) {
         return false;
     }

@@ -60,9 +60,9 @@ mod dinput;
 mod gameinput;
 mod joy;
 
-pub(crate) use device::{opened_a, opened_w, refuse_open_a, refuse_open_w};
-pub(crate) use audio::unfiltered as audio_unfiltered;
-pub(crate) use cursor::{begin_synth_setcursor, cursor_suppressed, end_synth_setcursor, observe_thread_cursor, on_forwarded_mouse_move};
+pub use device::{opened_a, opened_w, refuse_open_a, refuse_open_w};
+pub use audio::unfiltered as audio_unfiltered;
+pub use cursor::{begin_synth_setcursor, cursor_suppressed, end_synth_setcursor, observe_thread_cursor, on_forwarded_mouse_move};
 pub(crate) mod hid;
 mod shm;
 mod wgi;
@@ -74,8 +74,9 @@ mod xinput;
 mod tests;
 
 pub use seat::{steam_input_held, steam_input_visible};
+pub use kbm::{FocusGainGuard, suppress_focus_click_buttons};
 #[allow(unused_imports)]
-pub(crate) use kbm::{FocusGainGuard, suppress_focus_click_buttons, virtual_async_key_state};
+pub(crate) use kbm::virtual_async_key_state;
 #[allow(unused_imports)]
 pub(crate) use raw::spoof_raw_foreground;
 #[allow(unused_imports)]
@@ -415,7 +416,7 @@ pub fn init_from_env() {
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
 /// The split-screen session's window, from the input block (0: none).
-pub(crate) fn compositor_hwnd() -> u64 {
+pub fn compositor_hwnd() -> u64 {
     shm::compositor_hwnd()
 }
 
