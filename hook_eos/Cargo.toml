@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_hook_eos"
+description = "Epic Online Services (EOS) SDK interception layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_hook_voice = { path = "../hook_voice" }
+retour = "0.3.1"
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true
