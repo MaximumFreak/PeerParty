@@ -24,8 +24,24 @@ fn err(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
+fn format_headers(headers: &[(&str, &str)]) -> Result<String, String> {
+    let mut hdr_text = String::new();
+    for (k, v) in headers {
+        if k.contains(['\0', '\r', '\n']) || v.contains(['\0', '\r', '\n']) {
+            return Err("invalid header".into());
+        }
+        hdr_text.push_str(k);
+        hdr_text.push_str(": ");
+        hdr_text.push_str(v);
+        hdr_text.push_str("\r\n");
+    }
+    hdr_text.push_str("Cache-Control: no-cache\r\n");
+    Ok(hdr_text)
+}
+
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("https://").ok_or("only https")?;
+    let hdr_text = format_headers(&[("Accept", accept)])?;
     let (host, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
@@ -45,7 +61,11 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
         if req.0.is_null() {
             return Err(err("WinHttpOpenRequest"));
         }
-        let headers = w(&format!("Accept: {accept}\r\nCache-Control: no-cache\r\n"));
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
+            return Err(err("WinHttpSetOption"));
+        }
+        let headers = w(&hdr_text);
         if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
             return Err(err("the request failed"));
         }
@@ -165,17 +185,7 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    let mut hdr_text = String::new();
-    for (k, v) in headers {
-        if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
-            return Err("invalid header".into());
-        }
-        hdr_text.push_str(k);
-        hdr_text.push_str(": ");
-        hdr_text.push_str(v);
-        hdr_text.push_str("\r\n");
-    }
-    hdr_text.push_str("Cache-Control: no-cache\r\n");
+    let hdr_text = format_headers(headers)?;
     let body_len = u32::try_from(body.len()).map_err(|_| "request body too large".to_string())?;
     unsafe {
         let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
@@ -191,6 +201,10 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
         let req = H(WinHttpOpenRequest(conn.0, w("POST").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
         if req.0.is_null() {
             return Err(err("WinHttpOpenRequest"));
+        }
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
+            return Err(err("WinHttpSetOption"));
         }
         let hdrs = w(&hdr_text);
         let body_ptr = if body.is_empty() { std::ptr::null() } else { body.as_ptr().cast() };
@@ -219,5 +233,19 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_headers_rejects_control_and_nul_bytes() {
+        let ok = format_headers(&[("Accept", "application/json")]).unwrap();
+        assert_eq!(ok, "Accept: application/json\r\nCache-Control: no-cache\r\n");
+        assert!(format_headers(&[("Accept", "application/json\r\nX-Inject: 1")]).is_err());
+        assert!(format_headers(&[("Accept", "application/json\0")]).is_err());
+        assert!(format_headers(&[("Bad\0Key", "val")]).is_err());
     }
 }
