@@ -1,7 +1,7 @@
 //! Virtual and blocked input layer for the game process (XInput, DirectInput, Raw Input,
 //! Win32 KBM, Windows.Gaming.Input, GameInput, direct HID, cursor, and audio filtering).
 
-pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, util};
+pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
 
 mod host;
 pub(crate) use host::{ipc, net, overlapped, overlay, saves, watch, window};
