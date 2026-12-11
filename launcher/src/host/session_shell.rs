@@ -871,30 +871,14 @@ impl SessionHost {
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
         let perf_snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
         let studio_info = self.build_studio_info();
-        let seats = self.input.pads().seat_info();
         let mut players = Vec::with_capacity(self.instances.len());
-        let mut pad_active_mask = 0u32;
         for (i, inst) in self.instances.iter().enumerate() {
             let name = if !inst.state.me.is_empty() {
                 inst.state.me.clone()
             } else {
                 inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
-            let has_pad = self.routing.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
             let pad_pressed = (self.pane_pad(i) & !(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) != 0;
-            if pad_pressed && i < 32 {
-                pad_active_mask |= 1u32 << i;
-            }
-            let input_label = if has_pad {
-                self.routing.seat_map
-                    .get(i)
-                    .and_then(|ports| ports.iter().find_map(|&f| seats.get(f).and_then(|s| s.as_ref())))
-                    .map_or_else(|| crate::t!("shell.input_controller").into(), |s| s.name.clone())
-            } else if !self.routing.kbm_off && self.focus == i {
-                crate::t!("shell.input_kbm").into()
-            } else {
-                crate::t!("shell.input_waiting").into()
-            };
             let visual_state = if inst.gone {
                 shell_ui::PaneVisualState::Closed
             } else if self.compositor.as_ref().is_some_and(|c| c.is_gpu_live(i)) {
@@ -911,9 +895,6 @@ impl SessionHost {
                 visual_state,
                 muted: self.audio.is_slot_muted(i, inst.pid),
                 zoomed: self.compositor.as_ref().is_some_and(|c| c.zoomed() && c.focused() == i),
-                monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
-                input_label,
-                has_pad,
                 pad_pressed,
             });
         }
@@ -927,9 +908,6 @@ impl SessionHost {
                 visual_state: shell_ui::PaneVisualState::Waiting,
                 muted: false,
                 zoomed: false,
-                monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
-                input_label: crate::t!("shell.input_queued").into(),
-                has_pad: false,
                 pad_pressed: false,
             });
         }
@@ -960,6 +938,7 @@ impl SessionHost {
                 self.routing.kbm_devices_cache = input_hub::list_kbm_devices();
                 self.routing.kbm_devices_at = Some(Instant::now());
             }
+            let seats = self.input.pads().seat_info();
             let pad_devices = self.input.pads().device_list_for_ui(true);
             let total_slots = self.stagger.total_count.max(self.instances.len());
             let seated = (0..total_slots)
@@ -1041,8 +1020,6 @@ impl SessionHost {
             perf_hud: perf::PerfHudMode::from_pref(&self.prefs.perf_hud),
             perf_hud_graph: self.prefs.perf_hud_graph,
             monitor_count: mon_count,
-            active_monitor: self.shell.ui.studio.active_monitor.min(mon_count - 1),
-            pad_active_mask,
             closing: self.close.is_closing(),
             inputs_ready,
             profiles,

@@ -117,9 +117,6 @@
                     visual_state: PaneVisualState::GpuLive,
                     muted: false,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: "Keyboard + Mouse".into(),
-                    has_pad: false,
                     pad_pressed: false,
                 },
                 ShellPlayerRow {
@@ -129,9 +126,6 @@
                     visual_state: PaneVisualState::Starting,
                     muted: true,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: "Controller".into(),
-                    has_pad: true,
                     pad_pressed: false,
                 },
             ],
@@ -225,9 +219,6 @@
                     visual_state: PaneVisualState::GpuLive,
                     muted: false,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: String::new(),
-                    has_pad: false,
                     pad_pressed: false,
                 },
                 ShellPlayerRow {
@@ -237,9 +228,6 @@
                     visual_state: PaneVisualState::GpuLive,
                     muted: false,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: String::new(),
-                    has_pad: false,
                     pad_pressed: false,
                 },
             ],
@@ -425,9 +413,6 @@
                     visual_state: PaneVisualState::GpuLive,
                     muted: false,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: "Keyboard + Mouse".into(),
-                    has_pad: false,
                     pad_pressed: false,
                 },
                 ShellPlayerRow {
@@ -437,9 +422,6 @@
                     visual_state: PaneVisualState::GpuLive,
                     muted: false,
                     zoomed: false,
-                    monitor: 0,
-                    input_label: "Xbox Controller".into(),
-                    has_pad: true,
                     pad_pressed: false,
                 },
             ],
@@ -1435,8 +1417,8 @@
             ]
         }));
         let players = vec![
-            ShellPlayerRow { index: 0, name: "PlayerOne".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
-            ShellPlayerRow { index: 1, name: "PlayerOne (2)".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+            ShellPlayerRow { index: 0, name: "PlayerOne".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, pad_pressed: false },
+            ShellPlayerRow { index: 1, name: "PlayerOne (2)".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, pad_pressed: false },
         ];
         let copies = vec![copy0, copy1.clone()];
         let (matched, extra) = super::players::partition_local_peers(&copy1, &players, &copies, 1);
@@ -1468,8 +1450,8 @@
             total_players: 2,
             monitor_count: 1,
             players: vec![
-                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
-                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, pad_pressed: false },
+                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, pad_pressed: false },
             ],
             ..Default::default()
         };
@@ -1553,8 +1535,8 @@
             total_players: 2,
             monitor_count: 1,
             players: vec![
-                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::Starting, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
-                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::Waiting, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::Starting, muted: false, zoomed: false, pad_pressed: false },
+                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::Waiting, muted: false, zoomed: false, pad_pressed: false },
             ],
             ..Default::default()
         };
