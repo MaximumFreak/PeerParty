@@ -15,6 +15,9 @@ fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
+/// Maximum total bytes accepted across chunked trailer lines.
+const MAX_TRAILERS: usize = 64 * 1024;
+
 /// A chunked body (RFC 9112 section 7.1) decoded as its bytes arrive; trailers are
 /// skipped. No more than `max` bytes of body are taken, and a chunk size is checked
 /// against that before it's added to anything, so a size near the largest number can't
@@ -24,11 +27,13 @@ pub struct Dechunk {
     max: usize,
     /// Past the last chunk, in the trailers.
     trailers: bool,
+    /// Total bytes consumed in trailer lines so endless trailers cannot loop forever.
+    trailer_bytes: usize,
 }
 
 impl Dechunk {
     pub fn new(max: usize) -> Dechunk {
-        Dechunk { body: Vec::new(), max, trailers: false }
+        Dechunk { body: Vec::new(), max, trailers: false, trailer_bytes: 0 }
     }
 
     /// Takes what it can from the front of `buf` (what it took is gone from it).
@@ -38,14 +43,23 @@ impl Dechunk {
         loop {
             let Some(line) = find(buf, b"\r\n") else { return Ok(false) };
             if self.trailers {
-                buf.drain(..line + 2);
+                let line_bytes = line + 2;
+                buf.drain(..line_bytes);
                 if line == 0 {
                     return Ok(true);
+                }
+                self.trailer_bytes = self.trailer_bytes.saturating_add(line_bytes);
+                if self.trailer_bytes > MAX_TRAILERS {
+                    return Err(bad("trailers too big"));
                 }
                 continue;
             }
             let text = std::str::from_utf8(&buf[..line]).map_err(|_| bad("bad chunk size"))?;
-            let size = usize::from_str_radix(text.split(';').next().unwrap_or("").trim(), 16).map_err(|_| bad("bad chunk size"))?;
+            let size_hex = text.split(';').next().unwrap_or("").trim();
+            if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(bad("bad chunk size"));
+            }
+            let size = usize::from_str_radix(size_hex, 16).map_err(|_| bad("bad chunk size"))?;
             if size > self.max - self.body.len().min(self.max) {
                 return Err(bad("body too big"));
             }
@@ -60,6 +74,9 @@ impl Dechunk {
             };
             if buf.len() < end + 2 {
                 return Ok(false);
+            }
+            if &buf[end..end + 2] != b"\r\n" {
+                return Err(bad("missing chunk CRLF"));
             }
             self.body.extend_from_slice(&buf[line + 2..end]);
             buf.drain(..end + 2);
@@ -136,6 +153,23 @@ mod tests {
         assert!(whole(b"5\r\nab", 100).unwrap().is_none(), "waits for the rest");
         // Many small chunks still can't pass the limit together.
         assert!(whole(&b"1\r\na\r\n".repeat(11), 10).is_err());
+        // Missing chunk-data CRLF and signed hex sizes are rejected.
+        assert!(whole(b"3\r\nabcXX0\r\n\r\n", 100).is_err());
+        assert!(whole(b"+3\r\nabc\r\n0\r\n\r\n", 100).is_err());
+        // Endless trailers hit the trailer byte cap even when drained line by line.
+        let mut d = Dechunk::new(100);
+        let mut buf = b"0\r\n".to_vec();
+        assert!(!d.feed(&mut buf).unwrap());
+        let line = b"X-Trailer: 0123456789abcdef\r\n";
+        let mut failed = false;
+        for _ in 0..(MAX_TRAILERS / line.len() + 2) {
+            buf.extend_from_slice(line);
+            if d.feed(&mut buf).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        assert!(failed, "excessive trailers must be rejected");
     }
 
     #[test]
