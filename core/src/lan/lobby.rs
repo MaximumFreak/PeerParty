@@ -982,6 +982,7 @@ impl State {
                 // The front end's say (a password, an invitation), on this PC alone.
                 let checked = self.join_checks.get(&held.lobby.namespace).and_then(|check| check(&held.lobby, from, &secret));
                 self.waiting.retain(|(p, l, _)| !(*p == from && *l == id));
+                self.waiting_secrets.remove(&(from, id.clone()));
                 let held = self.lobbies.get_mut(&id).unwrap();
                 let result = if !allowed {
                     JoinResult::NotAllowed
