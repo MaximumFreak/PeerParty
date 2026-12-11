@@ -28,9 +28,95 @@ pub(super) static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
 pub(super) const IDLE_HIDE_MS: u64 = 1500;
 /// Moves left out as not moving, since the pointer last showed or hid.
 pub(super) static STILL_MOVES: AtomicU64 = AtomicU64::new(0);
-/// The pointer hid (1) or showed (2) for the mouse sitting idle or moving, since the
-/// last look (0: no change).
-pub(super) static POINTER_CHANGED: AtomicU8 = AtomicU8::new(0);
+/// Idle/movement pointer visibility transition recorded since the last poll.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PointerChange {
+    None = 0,
+    Hid = 1,
+    Showed = 2,
+}
+
+impl PointerChange {
+    fn from_u8(v: u8) -> PointerChange {
+        match v {
+            1 => PointerChange::Hid,
+            2 => PointerChange::Showed,
+            _ => PointerChange::None,
+        }
+    }
+}
+
+/// The pointer hid or showed for the mouse sitting idle or moving, since the last look.
+static POINTER_CHANGED: AtomicU8 = AtomicU8::new(PointerChange::None as u8);
+
+pub(super) fn set_pointer_change(change: PointerChange) {
+    POINTER_CHANGED.store(change as u8, Ordering::Relaxed);
+}
+
+/// Native Win32 hardware cursor shape shown while the Unified Shell overlay is active.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellCursor {
+    None = 0,
+    Arrow = 1,
+    Hand = 2,
+    Move = 3,
+    Text = 4,
+    ResizeEw = 5,
+    ResizeNs = 6,
+    ResizeNwSe = 7,
+    ResizeNeSw = 8,
+    Crosshair = 9,
+}
+
+impl ShellCursor {
+    fn from_icon(icon: Option<eframe::egui::CursorIcon>) -> ShellCursor {
+        use eframe::egui::CursorIcon;
+        match icon {
+            None => ShellCursor::None,
+            Some(CursorIcon::PointingHand | CursorIcon::Grab) => ShellCursor::Hand,
+            Some(CursorIcon::Grabbing | CursorIcon::Move) => ShellCursor::Move,
+            Some(CursorIcon::Text) => ShellCursor::Text,
+            Some(CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest | CursorIcon::ResizeColumn) => ShellCursor::ResizeEw,
+            Some(CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth | CursorIcon::ResizeRow) => ShellCursor::ResizeNs,
+            Some(CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast) => ShellCursor::ResizeNwSe,
+            Some(CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest) => ShellCursor::ResizeNeSw,
+            Some(CursorIcon::Crosshair) => ShellCursor::Crosshair,
+            Some(_) => ShellCursor::Arrow,
+        }
+    }
+
+    fn from_u8(v: u8) -> ShellCursor {
+        match v {
+            1 => ShellCursor::Arrow,
+            2 => ShellCursor::Hand,
+            3 => ShellCursor::Move,
+            4 => ShellCursor::Text,
+            5 => ShellCursor::ResizeEw,
+            6 => ShellCursor::ResizeNs,
+            7 => ShellCursor::ResizeNwSe,
+            8 => ShellCursor::ResizeNeSw,
+            9 => ShellCursor::Crosshair,
+            _ => ShellCursor::None,
+        }
+    }
+
+    fn handle(self) -> HCURSOR {
+        let id = match self {
+            ShellCursor::Hand => IDC_HAND,
+            ShellCursor::Move => IDC_SIZEALL,
+            ShellCursor::Text => IDC_IBEAM,
+            ShellCursor::ResizeEw => IDC_SIZEWE,
+            ShellCursor::ResizeNs => IDC_SIZENS,
+            ShellCursor::ResizeNwSe => IDC_SIZENWSE,
+            ShellCursor::ResizeNeSw => IDC_SIZENESW,
+            ShellCursor::Crosshair => IDC_CROSS,
+            ShellCursor::None | ShellCursor::Arrow => IDC_ARROW,
+        };
+        unsafe { LoadCursorW(std::ptr::null_mut(), id) }
+    }
+}
 /// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
 /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
 pub(super) static GAME_CURSOR: AtomicUsize = AtomicUsize::new(0);
@@ -61,37 +147,6 @@ pub(super) fn post_borrowed_cursor_update() {
     if bh != 0 {
         unsafe { PostMessageW(bh as HWND, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0) };
     }
-}
-
-fn shell_cursor_code(icon: Option<eframe::egui::CursorIcon>) -> u8 {
-    use eframe::egui::CursorIcon;
-    match icon {
-        None => 0,
-        Some(CursorIcon::PointingHand | CursorIcon::Grab) => 2,
-        Some(CursorIcon::Grabbing | CursorIcon::Move) => 3,
-        Some(CursorIcon::Text) => 4,
-        Some(CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest | CursorIcon::ResizeColumn) => 5,
-        Some(CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth | CursorIcon::ResizeRow) => 6,
-        Some(CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast) => 7,
-        Some(CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest) => 8,
-        Some(CursorIcon::Crosshair) => 9,
-        Some(_) => 1,
-    }
-}
-
-fn shell_cursor_handle(code: u8) -> HCURSOR {
-    let id = match code {
-        2 => IDC_HAND,
-        3 => IDC_SIZEALL,
-        4 => IDC_IBEAM,
-        5 => IDC_SIZEWE,
-        6 => IDC_SIZENS,
-        7 => IDC_SIZENWSE,
-        8 => IDC_SIZENESW,
-        9 => IDC_CROSS,
-        _ => IDC_ARROW,
-    };
-    unsafe { LoadCursorW(std::ptr::null_mut(), id) }
 }
 
 /// The pointer over the focused pane when visible: the game's cursor, else the arrow.
@@ -136,9 +191,9 @@ pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR 
     if wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed)) {
         return std::ptr::null_mut();
     }
-    let sc = wd.map_or(0, |d| d.shell_cursor.load(Ordering::Relaxed));
-    if sc != 0 {
-        return shell_cursor_handle(sc);
+    let sc = ShellCursor::from_u8(wd.map_or(0, |d| d.shell_cursor.load(Ordering::Relaxed)));
+    if sc != ShellCursor::None {
+        return sc.handle();
     }
     if wd.is_some_and(|d| d.idle_hide_pointer.load(Ordering::Relaxed)) {
         return std::ptr::null_mut();
@@ -336,7 +391,7 @@ pub(super) fn reset_session_pointer_statics_with(
     }
     LAST_MOUSE_MS.store(0, Ordering::Relaxed);
     STILL_MOVES.store(0, Ordering::Relaxed);
-    POINTER_CHANGED.store(0, Ordering::Relaxed);
+    set_pointer_change(PointerChange::None);
     input_queue().lock().clear();
 }
 
@@ -473,7 +528,7 @@ impl HostWindow {
         let want_idle = !force_hide && idle_hide && mouse_idle();
         let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
         if prev_idle != want_idle && !force_hide {
-            POINTER_CHANGED.store(if want_idle { 1 } else { 2 }, Ordering::Relaxed);
+            set_pointer_change(if want_idle { PointerChange::Hid } else { PointerChange::Showed });
         }
         let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
         if self.borrowed {
@@ -541,7 +596,7 @@ impl HostWindow {
     /// Sets (or clears) the native Win32 hardware cursor shape used while the Unified
     /// Shell overlay is active on this monitor.
     pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
-        let code = shell_cursor_code(icon);
+        let code = ShellCursor::from_icon(icon) as u8;
         if self.data().shell_cursor.swap(code, Ordering::Relaxed) != code {
             self.refresh_cursor();
         }
@@ -550,8 +605,11 @@ impl HostWindow {
     /// Whether the pointer hid (true) or showed (false) for the mouse sitting idle or
     /// moving since the last look, and the moves left out as not moving meanwhile.
     pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
-        let c = POINTER_CHANGED.swap(0, Ordering::Relaxed);
-        (c != 0).then(|| (c == 1, STILL_MOVES.swap(0, Ordering::Relaxed)))
+        match PointerChange::from_u8(POINTER_CHANGED.swap(PointerChange::None as u8, Ordering::Relaxed)) {
+            PointerChange::None => None,
+            PointerChange::Hid => Some((true, STILL_MOVES.swap(0, Ordering::Relaxed))),
+            PointerChange::Showed => Some((false, STILL_MOVES.swap(0, Ordering::Relaxed))),
+        }
     }
 
 }

@@ -121,17 +121,27 @@ pub struct InstanceConn {
     pub ingame: bool,
     /// Whether the open overlay is drawn in the frames it was handed to (`UNSEEN_FOR`).
     pub unseen: Unseen,
-    /// Who has had the front since it lost it: (since when, that process), for its log.
-    /// None while it's in front, or before it ever was.
-    pub focus_away: Option<(Instant, u32)>,
-    /// It has been the window in front at least once.
-    pub focus_seen: bool,
+    /// Focus history for this copy's window, used to log focus loss and return.
+    pub focus: FocusHistory,
     /// How its window came to the front: as it opened, or since.
     pub front: Front,
     /// What closes it, every program of it (a session's copies).
     pub stop: Option<Box<dyn super::StopCopy>>,
     /// Last compositor frame-wake event name sent via `HostMsg::Capture`.
     capture_event: Option<String>,
+}
+
+/// Focus history of a copy's window for logging when another window steals focus and
+/// when the game regains it.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum FocusHistory {
+    /// Never seen as the foreground window yet.
+    #[default]
+    Never,
+    /// Currently (or last seen) in front.
+    InFront,
+    /// Lost the front to `owner` PID at `since`.
+    Away { since: Instant, owner: u32 },
 }
 
 /// How a copy's window has come to the front. Windows puts a window in front as it
@@ -202,8 +212,7 @@ impl InstanceConn {
             prefer_ingame: false,
             ingame: false,
             unseen: Unseen::default(),
-            focus_away: None,
-            focus_seen: false,
+            focus: FocusHistory::Never,
             front: Front::Never,
             stop: None,
             capture_event: None,
