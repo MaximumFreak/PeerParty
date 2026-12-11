@@ -303,7 +303,7 @@ crate::sys::ffi::ffi_fn! {
 }
 
 unsafe extern "system" fn chained_get_proc<const N: usize>(module: usize, name: *const u8) -> usize {
-    unsafe { get_proc(module, name, CHAIN_NEXT[N].load(Ordering::Acquire)) }
+    crate::sys::ffi::catch_ffi(0, || unsafe { get_proc(module, name, CHAIN_NEXT[N].load(Ordering::Acquire)) })
 }
 
 /// GetProcAddress as the game sees it: PeerParty's swaps, else `next` (another
