@@ -470,20 +470,56 @@ struct Peer {
     player: Option<usize>,
 }
 
+/// Room topology for a Fusion session: unassigned until the first peer joins, then
+/// either Client-Server (with an active or departed host) or Shared mode.
+#[derive(Default)]
+enum RoomTopology {
+    #[default]
+    Unassigned,
+    /// Client-server room with an active host actor.
+    Host(i32),
+    /// The host's actor once it left: the session ended with it (Fusion without host
+    /// migration), so no other peer may claim to be its host; the same actor coming
+    /// back (a rejoin within PlayerTTL) may.
+    HostLeft(i32),
+    /// Shared mode: PeerParty's Fusion server, spawned lazily from the first relayed packet on.
+    Shared { server: Option<Box<SharedServer>> },
+}
+
+impl RoomTopology {
+    fn host(&self) -> Option<i32> {
+        match *self {
+            RoomTopology::Host(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    fn is_shared(&self) -> bool {
+        matches!(self, RoomTopology::Shared { .. })
+    }
+
+    fn shared_server(&self) -> Option<&SharedServer> {
+        match self {
+            RoomTopology::Shared { server } => server.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn shared_server_mut(&mut self) -> Option<&mut SharedServer> {
+        match self {
+            RoomTopology::Shared { server } => server.as_deref_mut(),
+            _ => None,
+        }
+    }
+}
+
 /// The plugin of one room.
 #[derive(Default)]
 pub struct Plugin {
     peers: HashMap<i32, Peer>,
-    host: Option<i32>,
+    topology: RoomTopology,
     /// The host's network config, as it sent it (Shared mode: the first peer's).
     config: Option<String>,
-    /// Shared mode: PeerParty's Fusion server, from the first relayed packet on.
-    shared: Option<SharedServer>,
-    shared_mode: bool,
-    /// The host's actor once it left: the session ended with it (Fusion without host
-    /// migration), so no other peer may claim to be its host; the same actor coming
-    /// back (a rejoin within PlayerTTL) may.
-    host_left: Option<i32>,
     /// Fusion 2 Shared: the session's relayed packets, whole (capture.rs below).
     capture: Option<Capture>,
     /// The plugin name the room asked for (None = `PLUGIN_NAME`).
@@ -662,8 +698,10 @@ impl Plugin {
         let v = Version { protocol: m.version.protocol.min(HOST_PROTOCOL), ..m.version };
         match m.body {
             Body::Join { kind: 1, game_mode, peer_mode, requests, .. } => {
-                if game_mode == SHARED && self.host.is_none() {
-                    self.shared_mode = true;
+                if game_mode == SHARED && matches!(self.topology, RoomTopology::Unassigned | RoomTopology::Shared { .. }) {
+                    if matches!(self.topology, RoomTopology::Unassigned) {
+                        self.topology = RoomTopology::Shared { server: None };
+                    }
                     let id = unique();
                     // The first peer's config gives the session's tick rate.
                     let was_server = self.peers.get(&sender).is_some_and(|p| p.server);
@@ -684,7 +722,7 @@ impl Plugin {
                             player: Some(player),
                         },
                     );
-                    if let Some(s) = self.shared.as_mut() {
+                    if let Some(s) = self.topology.shared_server_mut() {
                         s.reserve(sender, player);
                     }
                     let (a, b, c) = shared_v.fusion;
@@ -707,21 +745,23 @@ impl Plugin {
                     out.push((sender, encode(&Message::new(shared_v, start))));
                     return;
                 }
-                if game_mode != CLIENT_SERVER || self.shared_mode {
+                if game_mode != CLIENT_SERVER || self.topology.is_shared() {
                     log.push(format!("photon: Fusion room mixes Host and Shared modes; refusing actor {sender}"));
                     out.push((sender, encode(&Message::new(v, Body::Disconnect { reason: INCOMPATIBLE_CONFIGURATION }))));
                     return;
                 }
                 let server = peer_mode == PEER_SERVER;
-                if server && self.host.is_none()
-                    && let Some(prev) = self.host_left.filter(|&h| h != sender)
+                if server
+                    && let RoomTopology::HostLeft(prev) = self.topology
+                    && prev != sender
                 {
                     log.push(format!("photon: Fusion room's host (actor {prev}) left; refusing actor {sender} as a new host"));
                     out.push((sender, encode(&Message::new(v, Body::Disconnect { reason: SERVER_ALREADY_IN_ROOM }))));
                     return;
                 }
                 if server
-                    && let Some(host) = self.host.filter(|&h| h != sender)
+                    && let RoomTopology::Host(host) = self.topology
+                    && host != sender
                 {
                     log.push(format!("photon: Fusion room already has a host (actor {host}); refusing actor {sender}"));
                     out.push((sender, encode(&Message::new(v, Body::Disconnect { reason: SERVER_ALREADY_IN_ROOM }))));
@@ -731,8 +771,7 @@ impl Plugin {
                 let mut asks = join_requests::REFLEXIVE_INFO;
                 if server {
                     asks |= join_requests::NETWORK_CONFIG;
-                    self.host = Some(sender);
-                    self.host_left = None;
+                    self.topology = RoomTopology::Host(sender);
                 }
                 // Fusion protocol 8+ (late 2.0.x and 2.1+) takes every peer's own PlayerRef
                 // from its Join confirmation (the host's too), and its host places each
@@ -773,7 +812,7 @@ impl Plugin {
                     for info in self.peers.values().filter(|p| !p.server).filter_map(|p| p.reflexive.clone()) {
                         out.push((sender, encode(&Message::new(v, info))));
                     }
-                } else if self.host.is_some() {
+                } else if self.topology.host().is_some() {
                     self.send_mapping(sender, out);
                     self.start(sender, out);
                 }
@@ -791,8 +830,8 @@ impl Plugin {
                         if cfg.chars().count() > 4096 { " ..." } else { "" }
                     ));
                 }
-                let shared_first = self.shared_mode && self.peers.get(&sender).is_some_and(|p| p.server);
-                if self.host == Some(sender) || (shared_first && self.config.is_none()) {
+                let shared_first = self.topology.is_shared() && self.peers.get(&sender).is_some_and(|p| p.server);
+                if self.topology.host() == Some(sender) || (shared_first && self.config.is_none()) {
                     self.config = config;
                 }
             }
@@ -808,18 +847,18 @@ impl Plugin {
                     }
                 } else {
                     p.wants_host_info = true;
-                    if let Some(h) = self.host {
+                    if let Some(h) = self.topology.host() {
                         let hv = self.peers[&h].version;
                         out.push((h, encode(&Message::new(hv, info))));
                     }
                     self.send_host_info(sender, out);
                 }
             }
-            Body::Snapshot { tick, network_id, kind: 1, .. } if self.host == Some(sender) => {
+            Body::Snapshot { tick, network_id, kind: 1, .. } if self.topology.host() == Some(sender) => {
                 let confirm = Body::Snapshot { tick, network_id, kind: 2, size: 0, crc: 0, data: None };
                 out.push((sender, encode(&Message::new(v, confirm))));
             }
-            Body::ChangeMasterClient { candidate } if self.shared_mode => {
+            Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
                 log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
                 self.master_request = Some(candidate);
             }
@@ -851,8 +890,8 @@ impl Plugin {
     /// Fusion 2.1 Host mode: tells the host which player a client is (by its actor and
     /// unique id), before the client's connection reaches it.
     fn send_mapping(&self, client: i32, out: &mut Out) {
-        let Some(h) = self.host.and_then(|h| self.peers.get(&h)) else { return };
-        let Some(host) = self.host else { return };
+        let Some(host) = self.topology.host() else { return };
+        let Some(h) = self.peers.get(&host) else { return };
         let Some(c) = self.peers.get(&client) else { return };
         let Some(player) = c.player else { return };
         let m = Body::PlayerRefMapping { actor: client, player_ref: player as i32, unique_id: Some(c.unique_id.to_vec()) };
@@ -865,7 +904,7 @@ impl Plugin {
     }
 
     fn start(&mut self, actor: i32, out: &mut Out) {
-        let Some(host) = self.host else { return };
+        let Some(host) = self.topology.host() else { return };
         let Some(p) = self.peers.get_mut(&actor) else { return };
         p.started = true;
         let requests = if p.server { 0 } else { start_requests::WAIT_FOR_REFLEXIVE_INFO };
@@ -874,7 +913,7 @@ impl Plugin {
 
     /// The host's addresses to a client that sent its own.
     fn send_host_info(&mut self, client: i32, out: &mut Out) {
-        let Some(info) = self.host.and_then(|h| self.peers.get(&h)).and_then(|h| h.reflexive.clone()) else { return };
+        let Some(info) = self.topology.host().and_then(|h| self.peers.get(&h)).and_then(|h| h.reflexive.clone()) else { return };
         let Some(c) = self.peers.get_mut(&client) else { return };
         c.wants_host_info = false;
         out.push((client, encode(&Message::new(c.version, info))));
@@ -883,10 +922,10 @@ impl Plugin {
     /// Shared mode: a relayed Fusion packet from `actor` to the plugin. `players` is the
     /// room's player limit (0 = none), `master` its master client.
     pub fn relay(&mut self, actor: i32, data: &[u8], now: i64, players: usize, master: i32, log: &mut Vec<String>) -> Out {
-        if !self.shared_mode {
+        if !self.topology.is_shared() {
             return Out::new();
         }
-        if self.shared.is_none() {
+        if self.topology.shared_server().is_none() {
             // Fusion 1 and 2 lay out the simulation layer differently: the version the
             // first Shared peer (the one whose config the session runs on) gave decides.
             let version = self.peers.values().find(|p| p.server).or_else(|| self.peers.get(&actor)).map(|p| p.version);
@@ -920,7 +959,7 @@ impl Plugin {
                 for (a, p) in self.peers.iter().filter_map(|(a, p)| p.player.map(|i| (*a, i))) {
                     server.reserve(a, p);
                 }
-                self.shared = Some(server);
+                self.topology = RoomTopology::Shared { server: Some(Box::new(server)) };
                 self.capture = Capture::open(now, log);
             } else {
                 log.push(format!(
@@ -931,10 +970,10 @@ impl Plugin {
                 for (a, p) in self.peers.iter().filter_map(|(a, p)| p.player.map(|i| (*a, i))) {
                     server.reserve(a, p);
                 }
-                self.shared = Some(server);
+                self.topology = RoomTopology::Shared { server: Some(Box::new(server)) };
             }
         }
-        let Some(s) = self.shared.as_mut() else { return Vec::new() };
+        let Some(s) = self.topology.shared_server_mut() else { return Vec::new() };
         let out = s.packet(actor, data, now, master);
         log.append(s.log());
         if let Some(c) = self.capture.as_mut() {
@@ -948,7 +987,7 @@ impl Plugin {
 
     /// Shared mode timers: the server tick.
     pub fn tick(&mut self, now: i64, log: &mut Vec<String>) -> Out {
-        let Some(s) = self.shared.as_mut() else { return Out::new() };
+        let Some(s) = self.topology.shared_server_mut() else { return Out::new() };
         let out = s.tick(now);
         log.append(s.log());
         if let Some(c) = self.capture.as_mut()
@@ -960,19 +999,18 @@ impl Plugin {
     }
 
     pub fn next_tick(&self, now: i64) -> Option<i64> {
-        self.shared.as_ref().filter(|s| s.players() > 0).map(|s| s.next_tick(now))
+        self.topology.shared_server().filter(|s| s.players() > 0).map(|s| s.next_tick(now))
     }
 
     /// An actor left the room.
     pub fn left(&mut self, actor: i32) {
-        if let Some(s) = self.shared.as_mut() {
+        if let Some(s) = self.topology.shared_server_mut() {
             s.left(actor);
         }
         self.peers.remove(&actor);
-        if self.host == Some(actor) {
-            self.host = None;
+        if self.topology.host() == Some(actor) {
             self.config = None;
-            self.host_left = Some(actor);
+            self.topology = RoomTopology::HostLeft(actor);
         }
     }
 }
