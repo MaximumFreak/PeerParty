@@ -126,6 +126,7 @@ impl ShellUi {
 
         let has_active_drag = self.inputs_tab.input_drag.as_ref().is_some_and(InputDrag::is_active);
         let drag_dev_clone: Option<StageDevice> = self
+            .inputs_tab
             .input_drag
             .as_ref()
             .filter(|d| d.is_active())
@@ -162,6 +163,7 @@ impl ShellUi {
                 || self.inputs_tab.pad_target_pane == Some(i)
                 || hovered_select_pane == Some(i);
             let ripple_boost = self
+                .inputs_tab
                 .drop_ripples
                 .iter()
                 .filter(|r| r.pane == i)

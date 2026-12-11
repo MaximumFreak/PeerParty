@@ -55,7 +55,6 @@ impl ShellUi {
             cursor,
             pressed_now,
             released_now,
-            studio_actions,
             ask_close_shell,
         );
 
@@ -128,7 +127,6 @@ impl ShellUi {
         cursor: Pos2,
         pressed_now: bool,
         released_now: bool,
-        studio_actions: &mut Vec<StudioAction>,
         ask_close_shell: &mut bool,
     ) -> bool {
         let mut clicked_mon_pill = false;
