@@ -36,14 +36,19 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let opt_size = u16_at(base, coff + 16)? as usize;
         let opt = coff + 20;
         // The data directories start at 96 in PE32 (x86) and 112 in PE32+ (x64).
-        let dirs = match u16_at(base, opt)? {
-            0x20b => opt + 112,
-            0x10b => opt + 96,
+        let (dirs, num_dirs_off) = match u16_at(base, opt)? {
+            0x20b => (opt + 112, opt + 108),
+            0x10b => (opt + 96, opt + 92),
             _ => return Err("unknown optional header"),
         };
         let image_size = u32_at(base, opt + 56)? as usize;
-        let export_rva = u32_at(base, dirs)?;
-        let export_size = u32_at(base, dirs + 4)?;
+        let inside = |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
+        let num_dirs = u32_at(base, num_dirs_off)?;
+        let (export_rva, export_size) = if num_dirs == 0 || !inside(dirs, 8) {
+            (0, 0)
+        } else {
+            (u32_at(base, dirs)?, u32_at(base, dirs + 4)?)
+        };
         if sections_n > 96 {
             return Err("too many sections");
         }
@@ -70,7 +75,6 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         }
         // Every table inside the image (one still being laid out by the loader, or a
         // .NET assembly's, can say otherwise).
-        let inside = |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         if !inside(export_rva as usize, 40) {
             return Err("export directory outside the image");
         }
@@ -112,9 +116,10 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
                 forwarders += 1;
                 continue;
             }
-            let exec = sections
-                .iter()
-                .any(|s| func_rva >= s.va && func_rva < s.va.saturating_add(s.size) && s.exec);
+            let exec = (func_rva as usize) < image_size
+                && sections
+                    .iter()
+                    .any(|s| func_rva >= s.va && func_rva < s.va.saturating_add(s.size) && s.exec);
             if !exec {
                 skipped += 1;
                 continue;
@@ -182,28 +187,33 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
             return None;
         }
         let opt = lfanew + 24;
-        let dirs = match u16_at(base, opt).ok()? {
-            0x20b => opt + 112,
-            0x10b => opt + 96,
+        let (dirs, num_dirs_off) = match u16_at(base, opt).ok()? {
+            0x20b => (opt + 112, opt + 108),
+            0x10b => (opt + 96, opt + 92),
             _ => return None,
         };
         let image_size = u32_at(base, opt + 56).ok()? as usize;
+        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size);
+        let num_dirs = u32_at(base, num_dirs_off).ok()?;
+        if num_dirs <= 2 || !inside(dirs + 16, 8) {
+            return None;
+        }
         // The resource directory is the third data directory.
         let root = u32_at(base, dirs + 16).ok()? as usize;
-        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size);
         if !inside(root, 16) {
             return None;
         }
         // One level of the resource tree: the entry with `id` (any for None), as its
         // offset from the root and whether it's another directory.
         let entry = |dir: usize, id: Option<u32>| -> Option<(usize, bool)> {
-            if !inside(root + dir, 16) {
+            let dir_rva = root.checked_add(dir)?;
+            if !inside(dir_rva, 16) {
                 return None;
             }
-            let named = u16_at(base, root + dir + 12).ok()? as usize;
-            let ids = u16_at(base, root + dir + 14).ok()? as usize;
+            let named = u16_at(base, dir_rva + 12).ok()? as usize;
+            let ids = u16_at(base, dir_rva + 14).ok()? as usize;
             for i in 0..(named + ids).min(4096) {
-                let e = root + dir + 16 + i * 8;
+                let e = dir_rva.checked_add(16 + i * 8)?;
                 if !inside(e, 8) {
                     return None;
                 }
@@ -218,10 +228,11 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
         let (types, true) = entry(0, Some(RT_VERSION))? else { return None };
         let (names, true) = entry(types, None)? else { return None };
         let (data, false) = entry(names, None)? else { return None };
-        if !inside(root + data, 8) {
+        let data_rva = root.checked_add(data)?;
+        if !inside(data_rva, 8) {
             return None;
         }
-        let (rva, size) = (u32_at(base, root + data).ok()? as usize, u32_at(base, root + data + 4).ok()? as usize);
+        let (rva, size) = (u32_at(base, data_rva).ok()? as usize, u32_at(base, data_rva + 4).ok()? as usize);
         if !inside(rva, size) {
             return None;
         }
@@ -352,6 +363,9 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
 /// image's SizeOfImage.
 pub unsafe fn imports(base: *const u8) -> Vec<Import> {
     let mut out = Vec::new();
+    if base.is_null() {
+        return out;
+    }
     unsafe {
         let Ok(lfanew) = u32_at(base, 0x3c) else {
             return out;
@@ -364,9 +378,9 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
             return out;
         }
         let opt = lfanew + 24;
-        let (dirs, wide) = match u16_at(base, opt) {
-            Ok(0x20b) => (opt + 112, true),
-            Ok(0x10b) => (opt + 96, false),
+        let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
+            Ok(0x20b) => (opt + 112, opt + 108, true),
+            Ok(0x10b) => (opt + 96, opt + 92, false),
             _ => return out,
         };
         // The process's own kind of image only (an AnyCPU assembly's PE32 headers in a
@@ -377,17 +391,23 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
             return out;
         };
+        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size);
+        let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
+            return out;
+        };
+        if num_dirs <= 1 || !inside(dirs, (num_dirs as usize).min(16) * 8) {
+            return out;
+        }
         // IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR (14): a .NET image.
-        if u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
+        if num_dirs > 14 && u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
             return out;
         }
         let Ok(rva) = u32_at(base, dirs + 8) else {
             return out;
         };
-        if rva == 0 || rva as usize + 20 > size {
+        if !inside(rva as usize, 20) {
             return out;
         }
-        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size);
         let entry = if wide { 8 } else { 4 };
         let mut desc_rva = rva as usize;
         for _ in 0..4096 {
@@ -409,10 +429,12 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
             }
             let dll = read_name(base, name_rva as usize, size);
             for i in 0..65536usize {
-                if !inside(oft as usize + i * entry, entry) || !inside(ft as usize + i * entry, entry) {
+                let Some(off) = i.checked_mul(entry) else { break };
+                let (Some(o_rva), Some(f_rva)) = ((oft as usize).checked_add(off), (ft as usize).checked_add(off)) else { break };
+                if !inside(o_rva, entry) || !inside(f_rva, entry) {
                     break;
                 }
-                let thunk = base.add(oft as usize + i * entry);
+                let thunk = base.add(o_rva);
                 let v = if wide {
                     thunk.cast::<u64>().read_unaligned()
                 } else {
@@ -422,13 +444,19 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                     break;
                 }
                 let by_ordinal = if wide { v >> 63 != 0 } else { v >> 31 != 0 };
-                if by_ordinal || !inside((v as u32) as usize + 2, 1) {
+                if by_ordinal {
+                    continue;
+                }
+                let Some(hint_name_rva) = usize::try_from(v).ok().and_then(|r| r.checked_add(2)) else {
+                    continue;
+                };
+                if !inside(hint_name_rva, 1) {
                     continue;
                 }
                 out.push(Import {
                     dll: dll.clone(),
-                    name: read_name(base, (v as u32) as usize + 2, size),
-                    slot: base.add(ft as usize + i * entry) as *mut usize,
+                    name: read_name(base, hint_name_rva, size),
+                    slot: base.add(f_rva) as *mut usize,
                     unbound: v as usize,
                 });
             }
@@ -526,5 +554,51 @@ mod tests {
         assert_ne!(was, 0);
         assert!(unsafe { write_slot(imp.slot, was) });
         assert_eq!(unsafe { imp.slot.read() }, was);
+    }
+
+    #[test]
+    fn imports_and_exports_handle_null_and_short_data_directories() {
+        assert!(unsafe { imports(std::ptr::null()) }.is_empty());
+
+        let mut img = vec![0u8; 0x300];
+        let lfanew = 0x80usize;
+        img[0..2].copy_from_slice(&0x5a4du16.to_le_bytes());
+        img[0x3c..0x40].copy_from_slice(&(lfanew as u32).to_le_bytes());
+        img[lfanew..lfanew + 4].copy_from_slice(&0x4550u32.to_le_bytes());
+        let opt = lfanew + 24;
+        let (magic, num_dirs_off) = if cfg!(target_pointer_width = "64") {
+            (0x20bu16, opt + 108)
+        } else {
+            (0x10bu16, opt + 92)
+        };
+        let dirs = num_dirs_off + 4;
+        let img_len = img.len() as u32;
+        img[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&img_len.to_le_bytes());
+        // NumberOfRvaAndSizes = 2 (Export + Import only). Put non-zero data at directory 14
+        // (where a section header sits in minimal PEs) so COM descriptor probing would misfire.
+        img[num_dirs_off..num_dirs_off + 4].copy_from_slice(&2u32.to_le_bytes());
+        img[dirs + 14 * 8..dirs + 14 * 8 + 4].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        // Import directory at RVA 0x200.
+        img[dirs + 8..dirs + 12].copy_from_slice(&0x200u32.to_le_bytes());
+        img[dirs + 12..dirs + 16].copy_from_slice(&20u32.to_le_bytes());
+        img[0x200..0x204].copy_from_slice(&0x240u32.to_le_bytes()); // OriginalFirstThunk
+        img[0x20c..0x210].copy_from_slice(&0x260u32.to_le_bytes()); // Name
+        img[0x210..0x214].copy_from_slice(&0x250u32.to_le_bytes()); // FirstThunk
+        img[0x240..0x244].copy_from_slice(&0x270u32.to_le_bytes());
+        img[0x260..0x269].copy_from_slice(b"test.dll\0");
+        img[0x272..0x276].copy_from_slice(b"Foo\0");
+
+        let got = unsafe { imports(img.as_ptr()) };
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].dll, "test.dll");
+        assert_eq!(got[0].name, "Foo");
+
+        // With NumberOfRvaAndSizes = 0, non-zero bytes at dirs must not be read as an export directory.
+        img[num_dirs_off..num_dirs_off + 4].copy_from_slice(&0u32.to_le_bytes());
+        img[dirs..dirs + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        let exp = unsafe { exports(img.as_ptr()) }.expect("zero data directories");
+        assert!(exp.code.is_empty());
+        assert_eq!(unsafe { file_version(img.as_ptr()) }, None);
     }
 }

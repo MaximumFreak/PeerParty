@@ -50,7 +50,7 @@ pub fn wstr(p: usize) -> Option<String> {
     let mut units = Vec::new();
     let mut cur = p;
     while cur + 1 < end && units.len() < 512 {
-        let u = unsafe { (cur as *const u16).read() };
+        let u = unsafe { (cur as *const u16).read_unaligned() };
         if u == 0 {
             return Some(String::from_utf16_lossy(&units));
         }
@@ -117,8 +117,8 @@ pub fn addrinfos(head: *const u8, next_offset: usize) -> String {
         if (cur as usize) + next_offset + PTR > end {
             break;
         }
-        let addr = unsafe { cur.add(AI_ADDR).cast::<*const u8>().read() };
-        let next = unsafe { cur.add(next_offset).cast::<*const u8>().read() };
+        let addr = unsafe { cur.add(AI_ADDR).cast::<*const u8>().read_unaligned() };
+        let next = unsafe { cur.add(next_offset).cast::<*const u8>().read_unaligned() };
         if let Some(s) = sockaddr(addr) {
             out.push(s);
         }
@@ -138,7 +138,7 @@ fn sockaddr(p: *const u8) -> Option<String> {
     if (p as usize) + 8 > end {
         return None;
     }
-    match unsafe { p.cast::<u16>().read() } {
+    match unsafe { p.cast::<u16>().read_unaligned() } {
         2 => {
             let b = unsafe { std::slice::from_raw_parts(p.add(4), 4) };
             Some(ipv4(b))
@@ -210,5 +210,20 @@ mod tests {
             ipv6(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
             "2001:db8:0:0:0:0:0:1"
         );
+    }
+
+    #[test]
+    fn reads_unaligned_wstr_and_sockaddr() {
+        let mut buf = vec![0u8; 1 + 10];
+        for (i, ch) in "test\0".encode_utf16().enumerate() {
+            buf[1 + i * 2..1 + i * 2 + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        let unaligned_ptr = unsafe { buf.as_ptr().add(1) } as usize;
+        assert_eq!(wstr(unaligned_ptr).as_deref(), Some("test"));
+
+        let mut sa_buf = [0u8; 1 + 8];
+        sa_buf[1..3].copy_from_slice(&2u16.to_ne_bytes());
+        sa_buf[5..9].copy_from_slice(&[10, 0, 0, 5]);
+        assert_eq!(sockaddr(unsafe { sa_buf.as_ptr().add(1) }).as_deref(), Some("10.0.0.5"));
     }
 }
