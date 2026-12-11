@@ -2,6 +2,7 @@
 //! extracted hook DLLs carry PeerParty's product name, version, and licence metadata.
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let n = |k: &str| std::env::var(k).unwrap();

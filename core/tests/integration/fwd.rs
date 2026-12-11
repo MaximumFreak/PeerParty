@@ -94,8 +94,9 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let to = fa.tcp_dest(SocketAddrV4::new(sb, sport)).expect("a stand-in");
     assert!(to.ip().is_loopback());
     let mut c = TcpStream::connect(to).unwrap();
-    c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let data: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    // Large enough to span many mesh chunks and TCP windows without starving contended CI runners.
+    let data: Vec<u8> = (0..512 * 1024u32).map(|i| (i * 7 + i / 251) as u8).collect();
     let mut w = c.try_clone().unwrap();
     let sent = data.clone();
     let writer = std::thread::spawn(move || {

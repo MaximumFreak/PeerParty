@@ -608,13 +608,26 @@ mod tests {
         let gl = com::load("opengl32.dll");
         type Create = unsafe extern "system" fn(usize) -> usize;
         type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;
+        type Delete = unsafe extern "system" fn(usize) -> i32;
         let create: Create = unsafe { std::mem::transmute(com::proc(gl, c"wglCreateContext").unwrap()) };
         let make_current: MakeCurrent = unsafe { std::mem::transmute(com::proc(gl, c"wglMakeCurrent").unwrap()) };
+        let delete_ctx: Delete = unsafe { std::mem::transmute(com::proc(gl, c"wglDeleteContext").unwrap()) };
         let game = unsafe { create(dc) };
-        assert!(game != 0 && unsafe { make_current(dc, game) } != 0);
+        if game == 0 || unsafe { make_current(dc, game) } == 0 {
+            eprintln!("no usable WGL context: skipped");
+            if game != 0 {
+                unsafe { delete_ctx(game) };
+            }
+            unsafe { windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _) };
+            return;
+        }
         if super::fns().is_none() {
             eprintln!("no WGL_NV_DX_interop2: skipped");
-            unsafe { make_current(0, 0) };
+            unsafe {
+                make_current(0, 0);
+                delete_ctx(game);
+                windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _);
+            }
             return;
         }
         type ClearColor = unsafe extern "system" fn(f32, f32, f32, f32);
@@ -679,7 +692,11 @@ mod tests {
         for o in [tex, dev1, octx, other] {
             com::release(o);
         }
-        unsafe { make_current(0, 0) };
+        unsafe {
+            make_current(0, 0);
+            delete_ctx(game);
+            windows_sys::Win32::Graphics::Gdi::ReleaseDC(win.0, dc as _);
+        }
     }
 
     /// A swap's copy for the session, without the overlay (another test in this process

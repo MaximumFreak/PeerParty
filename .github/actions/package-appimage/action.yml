@@ -59,12 +59,17 @@ runs:
         EOF
         chmod 755 PeerParty.AppDir/AppRun
 
-        APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
-        APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-        curl -fsSL -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
-        printf "%s  appimagetool-x86_64.AppImage\n" "$APPIMAGETOOL_SHA256" | sha256sum -c -
-        chmod +x appimagetool-x86_64.AppImage
-        ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
+        if [ -x /usr/local/bin/appimagetool ]; then
+          APPIMAGETOOL="/usr/local/bin/appimagetool"
+        else
+          APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
+          printf "%s  appimagetool-x86_64.AppImage\n" "$APPIMAGETOOL_SHA256" | sha256sum -c -
+          chmod +x appimagetool-x86_64.AppImage
+          APPIMAGETOOL="./appimagetool-x86_64.AppImage"
+        fi
+        ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
           PeerParty.AppDir "$OUT_PATH"
         chmod 755 "$OUT_PATH"
 

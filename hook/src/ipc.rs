@@ -877,6 +877,7 @@ mod tests {
         let addr = server.local_addr().unwrap();
         let launcher = std::thread::spawn(move || {
             let IpcStreams { read, .. } = server.accept().unwrap();
+            read.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut r = BufReader::new(read);
             let mut line = String::new();
             r.read_line(&mut line).unwrap();

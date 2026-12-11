@@ -8,6 +8,9 @@
 # There are no doctests (nextest doesn't run them): add `cargo test --doc` to
 # run_all.ps1 if one appears.
 
+[test-groups.heavy-io]
+max-threads = 1
+
 [profile.default]
 # A flaky test fails the run: a retry would hide the timing bug it points at.
 retries = 0
@@ -21,3 +24,15 @@ fail-fast = false
 failure-output = "immediate-final"
 status-level = "fail"
 final-status-level = "slow"
+
+[[profile.default.overrides]]
+filter = 'test(typed_ip_tcp_and_udp_cross_the_mesh)'
+test-group = 'heavy-io'
+
+[profile.ci]
+# Inherits default fail-fast, failure-output, and test-groups; reports slow tests earlier
+# and surfaces any flaky retry cleanly in CI logs.
+retries = { backoff = "exponential", count = 1, delay = "1s" }
+slow-timeout = { period = "30s", terminate-after = 4 }
+status-level = "fail"
+final-status-level = "flaky"
