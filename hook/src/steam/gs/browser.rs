@@ -316,7 +316,7 @@ pub fn on_event(ev: &Event) {
                         return false;
                     }
                     if let Some(why) = rejecting_filter(l, &list.filters) {
-                        crate::log::throttled(&format!("steam-lan server filter {why}"), 4, |n| {
+                        crate::log::throttled_key(("steam-lan server filter", &why), 4, |n| {
                             log!(
                                 "steam-lan server list {:?} filtered out \"{}\" (gamedir={} map={} tags=\"{}\" players={}/{}): failed {why} (n={n})",
                                 list.kind,

@@ -177,7 +177,7 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
         return real;
     }
     let Some((version, names)) = layout(version) else {
-        log::throttled(&format!("steam-lan unknown {version}"), 1, |_| {
+        log::throttled_key(("steam-lan unknown", &version), 1, |_| {
             log!("steam-lan {version}: no layout known, left as is")
         });
         return real;
@@ -736,7 +736,7 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
     }
     // Neither: the function returned without calling or writing anything. Not
     // recorded, so the next call tries again; fall back to the export-name guess.
-    log::throttled("steam-lan flat id probe undecided", 3, |_| {
+    crate::log_throttled!(3, |_| {
         log!("steam-lan flat API: a CSteamID function neither wrote into the decoy nor called it; tried again on the next call")
     });
     None

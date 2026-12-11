@@ -227,14 +227,14 @@ fn store_call(path: &str) -> bool {
 pub fn handle(req: &Request) -> (u16, String) {
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     if store_call(&path) {
-        crate::log::throttled(&format!("playfab store {path}"), 3, |n| log!("playfab {path} n={n}: a store call, answered as unavailable"));
+        crate::log::throttled_key(("playfab store", &path), 3, |n| log!("playfab {path} n={n}: a store call, answered as unavailable"));
         return error(503, "ServiceUnavailable", 1123, "The store isn't reachable");
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
     if net::lan().is_none() {
         return error(503, "ServiceUnavailable", 1123, "PeerParty's LAN isn't running");
     }
-    crate::log::throttled(&format!("playfab {path}"), 3, |n| log!("playfab {path} n={n}"));
+    crate::log::throttled_key(("playfab", &path), 3, |n| log!("playfab {path} n={n}"));
     let now = iso(SystemTime::now());
     match path.as_str() {
         p if p.starts_with("/Client/LoginWith") => ok(Json::obj(vec![

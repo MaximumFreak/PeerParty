@@ -304,7 +304,7 @@ impl GlCapture {
         let (wi, hi) = (w as i32, h as i32);
         unsafe {
             if (f.lock)(self.interop, 1, &obj) == 0 {
-                crate::log::throttled("video: gl interop lock", 2, |n| log!("video: the shared texture couldn't be locked for OpenGL (call {n}); the frame isn't copied"));
+                crate::log_throttled!(2, |n| log!("video: the shared texture couldn't be locked for OpenGL (call {n}); the frame isn't copied"));
                 return true;
             }
             (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
@@ -482,7 +482,7 @@ impl GlReadback {
                 // Its read will never be known finished: the buffer is free again.
                 unsafe { (f.delete_sync)(sync) };
                 self.buffers[i].1 = 0;
-                crate::log::throttled("video: gl wait failed", 2, |n| log!("video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"));
+                crate::log_throttled!(2, |n| log!("video: an OpenGL fence for a frame read back failed (call {n}); that frame is dropped"));
                 continue;
             }
             if r != ALREADY_SIGNALED && r != CONDITION_SATISFIED {

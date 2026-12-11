@@ -325,7 +325,7 @@ impl Server {
         } else if self.tls.contains_key(&from) {
             // An address that talks DTLS sends everything sealed: a plain packet from it
             // is someone else's, using its address.
-            crate::log::throttled("ugs relay plain from dtls", 3, |n| log!("ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"));
+            crate::log_throttled!(3, |n| log!("ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"));
             return out;
         } else {
             vec![pkt.to_vec()]
@@ -358,11 +358,11 @@ impl Server {
                 // Not an allocation this relay made, or not signed with its key: the
                 // sender doesn't have the key, so nothing is said back.
                 let Some((key, _)) = self.keys.get(&id) else {
-                    crate::log::throttled("ugs relay unknown bind", 3, |n| log!("ugs relay: Bind from {from} for an allocation this relay didn't make, dropped n={n}"));
+                    crate::log_throttled!(3, |n| log!("ugs relay: Bind from {from} for an allocation this relay didn't make, dropped n={n}"));
                     return vec![];
                 };
                 if !bind_hmac(key, pkt).is_some_and(|h| same(&h, mac)) {
-                    crate::log::throttled("ugs relay bad hmac", 3, |n| log!("ugs relay: Bind from {from} for {} without its key's HMAC, dropped n={n}", hex(&id)));
+                    crate::log_throttled!(3, |n| log!("ugs relay: Bind from {from} for {} without its key's HMAC, dropped n={n}", hex(&id)));
                     return vec![];
                 }
                 match self.bound.get(&id) {

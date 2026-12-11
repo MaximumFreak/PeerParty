@@ -639,7 +639,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     let flags = d.family_flags(family);
     if flags != 0 && flags & 0x1 == 0 {
         // A queue that only presents: no drawing can be recorded for it.
-        crate::log::throttled("video: vk present-only queue", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("video: the game presents on a Vulkan queue without graphics (family {family}, flags {flags:#x}); the overlay isn't drawn into its frames")
         });
         return None;
@@ -745,7 +745,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
                 destroy_ring(fx, dev, pool, ring);
             }
         }
-        crate::log::throttled("video: vk overlay submit", 3, |n| log!("video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"));
+        crate::log_throttled!(3, |n| log!("video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"));
         return None;
     }
     Some(sem)

@@ -871,7 +871,7 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     if rc < 0 {
         if matches!(policy(), Policy::Virtual(_)) {
             let d = dev(this);
-            crate::log::throttled("input: dinput state err", 3, |n| {
+            crate::log_throttled!(3, |n| {
                 log!("input: DirectInput {:?} GetDeviceState failed n={n} (rc={rc:#x}, size={size})", d.kind);
             });
         }
@@ -906,7 +906,7 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
                 );
             }
             if snap.keyboard.active && (real_down > 0 || snap_down > 0) {
-                crate::log::throttled("input: dinput kb active", 4, |n| {
+                crate::log_throttled!(4, |n| {
                     log!(
                         "input: DirectInput keyboard key read n={n} (size={size}, real_down={real_down}, snap_down={snap_down}, out_down={out_down})"
                     );
@@ -995,7 +995,7 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
     if rc < 0 {
         if matches!(p, Policy::Virtual(_)) {
             let d = dev(this);
-            crate::log::throttled("input: dinput data err", 3, |n| {
+            crate::log_throttled!(3, |n| {
                 log!("input: DirectInput {:?} GetDeviceData failed n={n} (rc={rc:#x}, size={size})", d.kind);
             });
         }
@@ -1342,7 +1342,7 @@ fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 
         if want != flags {
             let rc = unsafe { h.call(this, hwnd, want) };
             if rc >= 0 {
-                crate::log::throttled("input: dinput coop bg", 4, |_| {
+                crate::log_throttled!(4, |_| {
                     log!("input: DirectInput {:?} asked for access {flags:#x}; given {want:#x} (background, so its pane keeps its input while another has the focus; a joystick not this copy's own is shared)", d.kind);
                 });
                 return rc;
@@ -1354,13 +1354,13 @@ fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 
             if shared != want {
                 let rc2 = unsafe { h.call(this, hwnd, shared) };
                 if rc2 >= 0 {
-                    crate::log::throttled("input: dinput coop shared fallback", 2, |_| {
+                    crate::log_throttled!(2, |_| {
                         log!("input: DirectInput {kind:?} refused background exclusive ({want:#x}, rc={rc:#x}); given shared background {shared:#x}", kind = d.kind);
                     });
                     return rc2;
                 }
             }
-            crate::log::throttled("input: dinput coop fallback", 2, |_| {
+            crate::log_throttled!(2, |_| {
                 log!("input: DirectInput {kind:?} refused background access ({want:#x}, rc={rc:#x}); keeping {flags:#x}", kind = d.kind);
             });
         }
@@ -1378,7 +1378,7 @@ fn feedback_refused(this: usize, what: &str) -> bool {
     if is_own(&d) {
         return false;
     }
-    crate::log::throttled(&format!("input: dinput ff {what}"), 1, |_| {
+    crate::log::throttled_key(("input: dinput ff", &what), 1, |_| {
         log!("input: DirectInput {what} on a joystick that isn't this copy's own controller: refused");
     });
     true

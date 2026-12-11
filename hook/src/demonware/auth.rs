@@ -180,7 +180,7 @@ fn outline(v: &Json, depth: usize) -> String {
 pub fn handle(req: &Request) -> (u16, String) {
     let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled(&format!("demonware https {} {host}{path}", req.method), 3, |n| {
+    crate::log::throttled_key(("demonware https", &req.method, &host, &path), 3, |n| {
         log!("demonware {} https://{host}{path} n={n}", req.method)
     });
     if req.method == "POST" && path.trim_end_matches('/') == "/v1.0/tokens/lsg" {
@@ -189,7 +189,7 @@ pub fn handle(req: &Request) -> (u16, String) {
     if !(req.method == "POST" && path.trim_end_matches('/') == "/auth") {
         log!("demonware: no answer for {} {host}{path} (body {} bytes)", req.method, req.body.len());
         // What it asked, once per path: what an answer would have to look like.
-        crate::log::throttled(&format!("demonware unanswered {host}{path}"), 1, |_| {
+        crate::log::throttled_key(("demonware unanswered", &host, &path), 1, |_| {
             let headers: Vec<String> = req.headers.iter().map(|(k, v)| format!("{k}: {}", v.chars().take(80).collect::<String>())).collect();
             log!("demonware: that request's headers: {}", headers.join(" | "));
             log!("demonware: that request's body: {}", String::from_utf8_lossy(&req.body[..req.body.len().min(600)]).replace(['\r', '\n'], " "));
@@ -201,7 +201,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         return (400, "{}".to_string());
     };
     let task = num(body.get("auth_task")).unwrap_or(0);
-    crate::log::throttled(&format!("demonware auth shape {task}"), 1, |_| {
+    crate::log::throttled_key(("demonware auth shape", &task), 1, |_| {
         let headers: Vec<&str> = req.headers.iter().map(|(k, _)| k.as_str()).collect();
         log!("demonware auth: task {task} asks with {} (headers {})", outline(&body, 0), headers.join(", "));
     });

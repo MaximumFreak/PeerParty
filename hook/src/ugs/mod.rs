@@ -135,7 +135,7 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let ip = crate::https::server()?;
     start_pump();
-    crate::log::throttled(&format!("ugs redirect {h}"), 2, |n| {
+    crate::log::throttled_key(("ugs redirect", &h), 2, |n| {
         log!("ugs {h} -> {ip} (PeerParty's Unity Gaming Services) n={n}")
     });
     Some(ip.to_string())
@@ -145,7 +145,7 @@ pub fn redirect(host: &str) -> Option<String> {
 pub fn handle(req: &Request) -> (u16, String) {
     let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
-    crate::log::throttled(&format!("ugs {} {host}{path}", req.method), 3, |n| {
+    crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
         log!("ugs {} {host}{path} n={n}", req.method)
     });
     if net::lan().is_none() {

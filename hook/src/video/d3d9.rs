@@ -770,7 +770,7 @@ fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
     let mut fixed = if want_fs { windowed_values(game) } else { game };
     if uncap && fixed.interval != D3DPRESENT_INTERVAL_IMMEDIATE {
         fixed.interval = D3DPRESENT_INTERVAL_IMMEDIATE;
-        crate::log::throttled("present: d3d9 immediate", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("video: Direct3D 9 hidden window uses D3DPRESENT_INTERVAL_IMMEDIATE (was {:#x}) so it doesn't double-VSync behind the compositor", game.interval);
         });
     }

@@ -134,7 +134,7 @@ fn lobby_has_room(lobby: &peerparty_core::Lobby) -> bool {
 }
 
 fn log_once(what: &str) {
-    crate::log::throttled(&format!("eos-rtc {what}"), 1, |_| crate::log!("eos-rtc {what}"));
+    crate::log::throttled_key(("eos-rtc", &what), 1, |_| crate::log!("eos-rtc {what}"));
 }
 
 

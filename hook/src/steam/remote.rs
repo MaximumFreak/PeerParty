@@ -139,7 +139,7 @@ fn list(dir: &Path) -> Vec<(String, u64)> {
 fn write_file(dir: &Path, name: &str, data: &[u8]) -> bool {
     let Some(p) = file_in(dir, name) else { return false };
     let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::saves::write_whole(&p, data).is_ok();
-    crate::log::throttled("steam-remote write", 6, |_| log!("steam-remote: {name} ({} bytes) {}", data.len(), if ok { "written" } else { "couldn't be written" }));
+    crate::log_throttled!(6, |_| log!("steam-remote: {name} ({} bytes) {}", data.len(), if ok { "written" } else { "couldn't be written" }));
     ok
 }
 
@@ -156,11 +156,11 @@ vmethod! {
             let ok = call_real!(this, "FileWrite", fn(*const c_char, *const u8, i32) -> bool, false, file, data, len);
             let name = name_of(file).unwrap_or_default();
             if !ok {
-                crate::log::throttled("steam-remote p1 write fail", 6, |n| {
+                crate::log_throttled!(6, |n| {
                     log!("steam-remote: player 1 FileWrite({name}, {len} bytes) failed (n={n})")
                 });
             } else {
-                crate::log::throttled("steam-remote p1 write", 6, |_| {
+                crate::log_throttled!(6, |_| {
                     log!("steam-remote: player 1 FileWrite({name}, {len} bytes) ok")
                 });
             }
@@ -182,7 +182,7 @@ vmethod! {
             let got = call_real!(this, "FileRead", fn(*const c_char, *mut u8, i32) -> i32, 0, file, out, len);
             if got == 0 && len > 0 {
                 let name = name_of(file).unwrap_or_default();
-                crate::log::throttled("steam-remote p1 read 0", 6, |n| {
+                crate::log_throttled!(6, |n| {
                     log!("steam-remote: player 1 FileRead({name}, {len} bytes) returned 0 (n={n})")
                 });
             }
@@ -194,7 +194,7 @@ vmethod! {
         }
         let Some(data) = read_file(&d, &name) else {
             if n > 0 {
-                crate::log::throttled("steam-remote read 0", 6, |c| {
+                crate::log_throttled!(6, |c| {
                     log!("steam-remote: FileRead({name}, {n} bytes) not found (n={c})")
                 });
             }
@@ -215,7 +215,7 @@ vmethod! {
             let call = call_real!(this, "FileWriteAsync", fn(*const c_char, *const u8, u32) -> u64, 0, file, data, len);
             if call == 0 {
                 let name = name_of(file).unwrap_or_default();
-                crate::log::throttled("steam-remote p1 write_async fail", 6, |n| {
+                crate::log_throttled!(6, |n| {
                     log!("steam-remote: player 1 FileWriteAsync({name}, {len} bytes) returned 0 (n={n})")
                 });
             }
@@ -318,7 +318,7 @@ vmethod! {
         if dir().is_none() {
             return call_real!(this, "FileShare", fn(*const c_char) -> u64, 0, file);
         }
-        crate::log::throttled("steam-remote share", 2, |_| log!("gap: steam-remote: FileShare from a later player isn't offered (no call)"));
+        crate::log_throttled!(2, |_| log!("gap: steam-remote: FileShare from a later player isn't offered (no call)"));
         0
     }
 }
@@ -455,7 +455,7 @@ vmethod! {
                 call_real!(this, "GetFileCount", fn() -> i32, 0)
             }
         };
-        crate::log::throttled(&format!("steam-remote count {n}"), 2, |_| {
+        crate::log::throttled_key(("steam-remote count", &n), 2, |_| {
             log!("steam-remote: GetFileCount -> {n}")
         });
         n

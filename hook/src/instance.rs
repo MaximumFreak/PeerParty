@@ -502,7 +502,7 @@ fn note_found(api: &str, name: *const u16, open: bool) {
             return;
         }
     }
-    crate::log::throttled("instance found", u64::MAX, |_| {
+    crate::log_throttled!(u64::MAX, |_| {
         log!(
             "instance {api} {text}: {}, and shared (not renamed: not named like a single-instance check)",
             if open { "opened one another program made" } else { "already there" }

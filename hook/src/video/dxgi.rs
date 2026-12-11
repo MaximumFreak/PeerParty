@@ -644,7 +644,7 @@ fn on_present(swap: usize, lower: bool) {
             if cap && capture::pixels() {
                 // Under Wine a Direct3D 12 game draws through VKD3D, whose Vulkan frames are
                 // read back; Direct3D 12's own aren't (yet).
-                crate::log::throttled("video: d3d12 pixels", 1, |_| log!("video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"));
+                crate::log_throttled!(1, |_| log!("video: this Direct3D 12 game's frames can't be read back as pixels; the session doesn't show them"));
             } else if cap {
                 // The copy goes on the queue the swap chain presents on, after the frame:
                 // the one it was made on, else the first direct queue the game used (its
@@ -653,7 +653,7 @@ fn on_present(swap: usize, lower: bool) {
                     Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
                     None => {
                         d3d12::install();
-                        crate::log::throttled("video: d3d12 queue", 1, |_| log!("video: waiting to see the Direct3D 12 game's command queue before copying its frames"));
+                        crate::log_throttled!(1, |_| log!("video: waiting to see the Direct3D 12 game's command queue before copying its frames"));
                     }
                 }
             }
@@ -669,7 +669,7 @@ fn on_present(swap: usize, lower: bool) {
 /// colour space changes (a game may call this every frame without changing anything, and
 /// a new set each time would leave the session's pane between sets).
 fn before_resize(swap: usize, w: u32, h: u32) {
-    crate::log::throttled("video: resize buffers", 3, |n| log!("video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"));
+    crate::log_throttled!(3, |n| log!("video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"));
     let mut st = crate::sys::lock(&STATES);
     if let Some(s) = st.iter_mut().find(|s| s.swap == swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer

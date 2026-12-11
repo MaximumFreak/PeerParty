@@ -69,7 +69,7 @@ fn signed_in(provider: &str, external: Option<&str>) -> (u16, String) {
         ("expiresIn", Json::Num(TOKEN_SECONDS as f64)),
         ("user", user(&player, external)),
     ]);
-    crate::log::throttled(&format!("ugs signed in {provider}"), 2, |n| {
+    crate::log::throttled_key(("ugs signed in", &provider), 2, |n| {
         log!("ugs signed in ({provider}) as player {player} n={n}")
     });
     (200, body.to_string())

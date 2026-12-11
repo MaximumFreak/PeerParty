@@ -34,7 +34,7 @@ pub(super) fn take_packets() {
         let st = &mut *st;
         let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, p.data);
         if dropped > 0 {
-            crate::log::throttled("galaxy p2p held full", 2, |n| {
+            crate::log_throttled!(2, |n| {
                 log!("galaxy: {P2P_HELD_PACKETS} packets / {} MiB unread; channel {channel}'s oldest dropped (n={n})", P2P_HELD_BYTES >> 20)
             });
         }
@@ -70,14 +70,14 @@ vmethod! {
         ours();
         let id = gid(to);
         let (Some(lan), Some(peer)) = (lan(), peer_of(id)) else {
-            crate::log::throttled(&format!("galaxy p2p to unknown {id}"), 2, |_| log!("galaxy SendP2PPacket to {id}, who isn't on the LAN"));
+            crate::log::throttled_key(("galaxy p2p unknown", &id), 2, |_| log!("galaxy SendP2PPacket to {id}, who isn't on the LAN"));
             return false;
         };
         let body = if data.is_null() || size == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, size as usize) } };
         // P2P_SEND_UNRELIABLE 0, RELIABLE 1, UNRELIABLE_IMMEDIATE 2, RELIABLE_IMMEDIATE 3.
         let reliable = kind == 1 || kind == 3;
         let r = lan.send(peer, P2P, channel, body, reliable, true, true);
-        crate::log::throttled("galaxy SendP2PPacket", 4, |n| log!("galaxy SendP2PPacket n={n} to {id} {size} bytes ch={channel} -> {r:?}"));
+        crate::log_throttled!(4, |n| log!("galaxy SendP2PPacket n={n} to {id} {size} bytes ch={channel} -> {r:?}"));
         !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
     }
 }

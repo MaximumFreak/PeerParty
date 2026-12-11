@@ -60,7 +60,7 @@ pub fn ask(req: &Request) -> Option<(u16, String)> {
         }
         Err(why) => {
             *crate::sys::lock(&FAILED_AT) = Some(Instant::now());
-            crate::log::throttled("xboxlive real privacy", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("xboxlive: the real privacy service didn't answer ({why}): the LAN's answers stand alone for now (real block lists and account limits unknown)")
             });
             None

@@ -140,7 +140,7 @@ pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
     let n = crate::steam::ids::swapped_in(&book(), from, data, accounts);
     if n.any() {
         let (ids, accounts) = (n.ids, n.accounts);
-        crate::log::throttled("steam-lan ids in", 3, |k| {
+        crate::log_throttled!(3, |k| {
             log!("steam-lan SteamID clash: swapped {ids} SteamID(s) and {accounts} account ID(s) in what a LAN player sent (n={k})")
         });
     }

@@ -941,7 +941,7 @@ crate::sys::ffi::ffi_fn! {
                 for (i, c) in w.iter().enumerate() {
                     buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
                 }
-                crate::log::throttled("saves rename", 8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
+                crate::log_throttled!(8, |_| log!("saves: a handle's rename onto {target} goes to {new}"));
                 unsafe { SET_INFO.get().unwrap().call(handle, class, buf.as_mut_ptr(), buf.len() as u32) }
             }
             _ => real(),

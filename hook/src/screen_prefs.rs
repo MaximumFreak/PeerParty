@@ -439,7 +439,7 @@ crate::sys::ffi::ffi_fn! {
         let (rw, rh) = pane_resolution(w, h, crate::window::virtual_size().filter(|_| crate::config::screen_on("unity_setres")));
         if (rw, rh) != (w, h) {
             let m = mode as u32;
-            crate::log::throttled("window: set resolution", 3, |n| {
+            crate::log_throttled!(3, |n| {
                 log!("window: the game asks for {w}x{h} (mode {m}): its pane's {rw}x{rh} instead (call {n})");
             });
         }

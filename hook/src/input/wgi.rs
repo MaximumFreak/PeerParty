@@ -1240,7 +1240,7 @@ crate::sys::ffi::ffi_fn! {
                     && (meta.wgi_id != 0 || meta.hid_inst != 0)
                 {
                     if snap.port_for_wgi(meta.wgi_id).is_some() || snap.port_for_hid(meta.hid_inst).is_some() {
-                        crate::log::throttled("input: wgi raw id match", 1, |_| {
+                        crate::log_throttled!(1, |_| {
                             log!("input: Windows.Gaming.Input raw controller {this:#x} ({:04x}:{:04x}) matched this copy deterministically via NonRoamableId", meta.vid, meta.pid);
                         });
                         return hr;
@@ -1359,7 +1359,7 @@ crate::sys::ffi::ffi_fn! {
         if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected && super::policy() != Policy::BlockAll) {
             super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
         }
-        crate::log::throttled("input: wgi vibration", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("input: Windows.Gaming.Input vibration on a gamepad not learnt as this copy's: sent to its own XInput controller instead, if it has one");
         });
         0

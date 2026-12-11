@@ -274,7 +274,7 @@ fn others_containers() -> Vec<[u8; 16]> {
         .filter(|c| {
             let keep = separable(c);
             if !keep {
-                crate::log::throttled("input: audio built-in", 1, |_| {
+                crate::log_throttled!(1, |_| {
                     log!("input: sound devices: a controller is built into the PC (or names no container): the PC's own sound devices are never left out");
                 });
             }
@@ -343,7 +343,7 @@ fn hidden(dev: usize, containers: &[[u8; 16]]) -> bool {
 
 fn left_out(dev: usize) {
     let name = endpoint_prop(dev, &FRIENDLY_NAME).1.unwrap_or_else(|| "a sound device".into());
-    crate::log::throttled(&format!("input: audio left out {name}"), 1, |_| {
+    crate::log::throttled_key(("input: audio left out", &name), 1, |_| {
         log!("input: sound devices: \"{name}\" is another player's controller's (or a controller while this copy has none): left out for this copy's game");
     });
 }
@@ -425,7 +425,7 @@ crate::sys::ffi::ffi_fn! {
             return E_NOTFOUND;
         }
         let name = endpoint_prop(first, &FRIENDLY_NAME).1.unwrap_or_else(|| "another".into());
-        crate::log::throttled(&format!("input: audio default {name}"), 1, |_| {
+        crate::log::throttled_key(("input: audio default", &name), 1, |_| {
             log!("input: sound devices: the default one is another player's controller's: \"{name}\" instead");
         });
         unsafe { *out = first };

@@ -97,13 +97,13 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     if let Err(why) = wanted() {
-        crate::log::throttled("steam-web not answered", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("steam-web: the game looks up {HOST}, which goes to Steam as it is: {why}. A game that checks Steam is up this way may drop out of its match when Steam is slow to answer or the PC is offline")
         });
         return None;
     }
     let ip = crate::https::server()?;
-    crate::log::throttled("steam-web redirect", 2, |n| {
+    crate::log_throttled!(2, |n| {
         log!("steam-web {HOST} -> {ip} (PeerParty answers whether Steam is up; other Web API requests go on to Steam) n={n}")
     });
     Some(ip.to_string())
@@ -136,7 +136,7 @@ fn server_info(now: i64) -> String {
 fn handle(req: &Request) -> (u16, String) {
     let path = path_of(req);
     if is_server_info(path) {
-        crate::log::throttled("steam-web server info", 2, |n| {
+        crate::log_throttled!(2, |n| {
             log!("steam-web {} {path}: answered here, Steam is up (as BLoggedOn says) n={n}", req.method)
         });
         return (200, server_info(crate::util::time::unix_now()));
@@ -150,7 +150,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
     if let Some((at, why)) = crate::sys::lock(&FAILED_AT).clone()
         && at.elapsed() < RETRY_AFTER
     {
-        crate::log::throttled(&format!("steam-web not passed {path}"), 1, |n| {
+        crate::log::throttled_key(("steam-web not passed", &path), 1, |n| {
             log!("steam-web {} {path}: 503 at once, Steam didn't answer {} s ago ({why}) n={n}", req.method, at.elapsed().as_secs())
         });
         return unavailable(&why);
@@ -159,7 +159,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
     match pass_on(HOST, req, WAITS) {
         Ok((status, body)) => {
             *crate::sys::lock(&FAILED_AT) = None;
-            crate::log::throttled(&format!("steam-web passed {path}"), 2, |n| {
+            crate::log::throttled_key(("steam-web passed", &path), 2, |n| {
                 log!("steam-web {} {path}: passed on to Steam: {status}, {} bytes in {} ms n={n}", req.method, body.len(), started.elapsed().as_millis())
             });
             (status, body)

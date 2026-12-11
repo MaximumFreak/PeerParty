@@ -437,7 +437,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     to()
                 }
                 Ok(m) if m.len() > COPY_UP_MAX => {
-                    crate::log::throttled("saves big game file", 8, |_| {
+                    crate::log_throttled!(8, |_| {
                         log!("gap: saves: {real} is {} MB, too big to copy for player {}: it writes the game's own", m.len() >> 20, st.slot + 1)
                     });
                     Route::Same
@@ -607,7 +607,7 @@ fn watch(st: &State, path: &str) {
         // Logs and caches aren't saves: noted, the save manager would list a mod
         // loader's log as player 1's saves and open its folder.
         if layout::noise_in_game_dir(&rel) {
-            crate::log::throttled("saves noise", 4, |_| log!("saves: player 1 wrote {norm} in the game's folder: a log or cache, not noted as saves"));
+            crate::log_throttled!(4, |_| log!("saves: player 1 wrote {norm} in the game's folder: a log or cache, not noted as saves"));
             return;
         }
         // A file the game wrote in its folder, as it is (a whole folder there could be

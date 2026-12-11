@@ -31,7 +31,7 @@ pub(super) fn keep_focus(hwnd: usize) {
         }
         if w.len() >= MAX_WRAPPED {
             drop(w);
-            crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            crate::log_throttled!(1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
             return;
         }
     }
@@ -48,7 +48,7 @@ pub(super) fn keep_focus(hwnd: usize) {
         }
         if w.len() >= MAX_WRAPPED {
             drop(w);
-            crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            crate::log_throttled!(1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
             return;
         }
         w.push(Wrapped { hwnd, old: old as usize, unicode, owed_active: false });
@@ -186,7 +186,7 @@ pub(super) fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
         // conversion handle to `focus_proc` rather than unwrapping the window: system
         // libraries (such as DirectInput) read GWLP_WNDPROC through the Unicode API on
         // ANSI game windows without intending to disable focus suppression.
-        crate::log::throttled("window: cross-charset proc read", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!(
                 "window: window 0x{:x}'s procedure was read through the {} calls: PeerParty's focus wrapper stays in place",
                 x.hwnd,
@@ -209,7 +209,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
         // Let Windows install the other-charset subclass in front of `focus_proc` and
         // return its conversion handle to `focus_proc`; `focus_proc` stays in the chain
         // and still suppresses focus losses before `x.old` sees them.
-        crate::log::throttled("window: cross-charset proc set", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!(
                 "window: window 0x{:x}'s procedure was set through the {} calls: set in front while PeerParty's focus wrapper stays in the chain",
                 x.hwnd,
@@ -220,7 +220,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     }
     // Something set its procedure past these hooks: the wrapper isn't in front to stay.
     if unsafe { real_proc(h as HWND, unicode) } != wrapper() {
-        crate::log::throttled("window: wrapper not in front", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("window: the game sets window 0x{h:x}'s procedure while PeerParty's focus wrapper isn't the one in front: set as asked");
         });
         return None;
@@ -235,7 +235,7 @@ pub(super) fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isiz
     let e = w.iter_mut().find(|e| e.hwnd == h as usize)?;
     let prev = std::mem::replace(&mut e.old, v as usize);
     drop(w);
-    crate::log::throttled("window: game set proc", 3, |_| {
+    crate::log_throttled!(3, |_| {
         log!("window: the game set window 0x{h:x}'s procedure (0x{prev:x} -> 0x{v:x}); PeerParty's focus wrapper stays in front and calls it");
     });
     Some(prev as isize)
