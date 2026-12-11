@@ -243,6 +243,39 @@ fn redirect(host: &str) -> Option<String> {
     })
 }
 
+/// Extracts non-loopback, non-unspecified IPv4 addresses from a `DNS_RECORD` chain.
+fn extract_dns_record_v4s(head: *const DnsRecord) -> Vec<std::net::Ipv4Addr> {
+    let mut ips = Vec::new();
+    let mut cur = head;
+    for _ in 0..16 {
+        if cur.is_null() || !read::readable(cur as usize, std::mem::size_of::<DnsRecord>()) {
+            break;
+        }
+        let rec = unsafe { cur.read_unaligned() };
+        if rec.ty == DNS_TYPE_A && rec.data_len == 4 {
+            let ip = std::net::Ipv4Addr::from(rec.ip.to_ne_bytes());
+            if !ip.is_loopback() && !ip.is_unspecified() {
+                ips.push(ip);
+            }
+        }
+        if rec.next == cur.cast_mut() {
+            break;
+        }
+        cur = rec.next;
+    }
+    ips
+}
+
+/// Records real IPv4 A records returned by `DnsQuery_A`/`DnsQuery_W`/`DnsQueryEx` for the
+/// virtual LAN Public Sessions SSRF guard.
+fn note_dns_records(head: *const DnsRecord) {
+    if head.is_null() || !crate::net::vlan::active() {
+        return;
+    }
+    let ips = extract_dns_record_v4s(head);
+    crate::net::vlan::note_dns_ips(&ips);
+}
+
 /// Records real IPv4 addresses parsed from `read::addrinfos` output for the virtual LAN
 /// Public Sessions SSRF guard.
 fn note_resolved_v4(addrs: &str) {
@@ -435,6 +468,9 @@ crate::sys::ffi::ffi_fn! {
             };
         }
         let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
+        if rc == 0 && !results.is_null() {
+            note_dns_records(unsafe { *results }.cast());
+        }
         log::throttled_key(("dns DnsQuery_A", &host, &ty), 4, |n| {
             log!("dns DnsQuery_A n={n} host={host} type={ty} -> {rc}");
         });
@@ -469,6 +505,9 @@ crate::sys::ffi::ffi_fn! {
             };
         }
         let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
+        if rc == 0 && !results.is_null() {
+            note_dns_records(unsafe { *results }.cast());
+        }
         log::throttled_key(("dns DnsQuery_W", &host, &ty), 4, |n| {
             log!("dns DnsQuery_W n={n} host={host} type={ty} -> {rc}");
         });
@@ -495,8 +534,14 @@ crate::sys::ffi::ffi_fn! {
         let host = host_a(name);
         let name = redirect_a(&host).unwrap_or(name);
         let rc = unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) };
+        let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
+            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
+        } else {
+            String::new()
+        };
+        note_resolved_v4(&addrs);
         log::throttled_key(("dns GetAddrInfoExA", &host), 4, |n| {
-            log!("dns GetAddrInfoExA n={n} host={host} -> {rc}");
+            log!("dns GetAddrInfoExA n={n} host={host} -> {rc} {addrs}");
         });
         rc
     }
@@ -538,7 +583,11 @@ crate::sys::ffi::ffi_fn! {
                 return status;
             }
         }
-        unsafe { hook.call(req, res, cancel) }
+        let rc = unsafe { hook.call(req, res, cancel) };
+        if rc == 0 && !res.is_null() {
+            note_dns_records(unsafe { (*res).records });
+        }
+        rc
     }
 }
 
@@ -565,5 +614,45 @@ mod tests {
         assert_eq!(read::wstr(rec.name as usize).as_deref(), Some("titleid.playfabapi.com"));
         // DnsFreeRecordList.
         unsafe { free(r.cast(), 1) };
+    }
+
+    #[test]
+    fn extract_dns_record_v4s_collects_routable_a_records_and_stops_on_loops() {
+        let mut r3 = DnsRecord {
+            next: std::ptr::null_mut(),
+            name: std::ptr::null(),
+            ty: DNS_TYPE_A,
+            data_len: 4,
+            flags: 0,
+            ttl: 60,
+            reserved: 0,
+            ip: u32::from_ne_bytes([198, 51, 100, 7]),
+        };
+        let mut r2 = DnsRecord {
+            next: &mut r3,
+            name: std::ptr::null(),
+            ty: DNS_TYPE_AAAA,
+            data_len: 16,
+            flags: 0,
+            ttl: 60,
+            reserved: 0,
+            ip: u32::from_ne_bytes([1, 2, 3, 4]),
+        };
+        let r1 = DnsRecord {
+            next: &mut r2,
+            name: std::ptr::null(),
+            ty: DNS_TYPE_A,
+            data_len: 4,
+            flags: 0,
+            ttl: 60,
+            reserved: 0,
+            ip: u32::from_ne_bytes([127, 0, 0, 1]),
+        };
+        assert_eq!(extract_dns_record_v4s(&r1), vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]);
+        assert!(extract_dns_record_v4s(std::ptr::null()).is_empty());
+
+        // Self-referential list terminates cleanly.
+        r3.next = &mut r3;
+        assert_eq!(extract_dns_record_v4s(&r3), vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]);
     }
 }
