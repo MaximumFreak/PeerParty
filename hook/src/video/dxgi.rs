@@ -152,13 +152,22 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn has_early_redirect() -> bool {
+    CREATE_FACTORY.get().is_some()
+        || CREATE_FACTORY1.get().is_some()
+        || CREATE_FACTORY2.get().is_some()
+        || D3D11_CREATE_DEV.get().is_some()
+        || D3D11_CREATE_DEV_SWAP.get().is_some()
+}
+
 /// Called from `video::module_loaded` under the loader lock when `dxgi.dll` or `d3d11.dll`
 /// loads in a split-screen copy: arms lightweight entry-point detours so the full DXGI
 /// hooks (`install`) go in synchronously before the game's first factory/device call
-/// instead of racing an async background thread.
-pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) {
+/// instead of racing an async background thread. Returns true when entry-point detours
+/// are armed so `module_loaded` skips spawning the background `peerparty-video` thread.
+pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) -> bool {
     if !(crate::window::in_pane() || crate::window::compositor_capture()) || EARLY_DONE.load(Ordering::Acquire) {
-        return;
+        return false;
     }
     let lower = name.to_ascii_lowercase();
     let mut n = 0usize;
@@ -198,11 +207,12 @@ pub fn redirect(name: &str, module: windows_sys::Win32::Foundation::HMODULE) {
             });
             2
         }
-        _ => return,
+        _ => return has_early_redirect(),
     };
     if n > 0 {
         log!("video: {name} loaded in a split-screen copy: {n} of {total} entry point(s) hooked; DXGI hooks go in before the game's first factory/device call");
     }
+    has_early_redirect()
 }
 
 type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;

@@ -331,28 +331,36 @@ impl Api {
     }
 }
 
+fn should_spawn_install_thread(deferred_to_entry: bool, wanted: bool, vram_dxgi: bool, state: u8) -> bool {
+    !deferred_to_entry && (wanted || vram_dxgi) && state == NOT_TRIED
+}
+
 /// The game loaded a module (watch.rs, under the loader lock). A graphics API's present
 /// hooks go in when they're wanted and not in yet, from a thread once the load is through:
 /// the throwaway device they're found with means calling into the module, which can't be
 /// done under the loader lock or before its start-up ran. Vulkan's lookups go in at once,
 /// before the game makes its device, when the overlay draws inside games or capture is
 /// wanted. Direct3D 9 and DXGI arm lightweight entry-point detours here in split screen so
-/// their full COM hooks go in synchronously before the game's first factory/device call.
+/// their full COM hooks go in synchronously before the game's first factory/device call
+/// without spawning a racing background install thread.
 pub fn module_loaded(name: &str, module: windows_sys::Win32::Foundation::HMODULE) {
     let Some(api) = Api::of_module(name) else { return };
     if skipped() {
         return;
     }
-    match api {
-        Api::Vulkan if crate::ipc::enabled() && prefer_ingame() || capture::wanted() || vram::share().is_some() => vulkan::loaded_in_loader(),
+    let deferred_to_entry = match api {
+        Api::Vulkan if crate::ipc::enabled() && prefer_ingame() || capture::wanted() || vram::share().is_some() => {
+            vulkan::loaded_in_loader();
+            false
+        }
         Api::D3d9 => d3d9::redirect(module),
         Api::Dxgi => dxgi::redirect(name, module),
-        _ => {}
-    }
-    if !WANTED.load(Ordering::Acquire) && !(api == Api::Dxgi && vram::share().is_some()) {
-        return;
-    }
-    if api.state().load(Ordering::Acquire) != NOT_TRIED {
+        _ => false,
+    };
+    let wanted = WANTED.load(Ordering::Acquire);
+    let vram_dxgi = api == Api::Dxgi && vram::share().is_some();
+    let state = api.state().load(Ordering::Acquire);
+    if !should_spawn_install_thread(deferred_to_entry, wanted, vram_dxgi, state) {
         return;
     }
     let module = name.to_string();
@@ -484,7 +492,19 @@ fn ensure_hooks() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, TryInstallGuard};
+    use super::{Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, should_spawn_install_thread};
+
+    #[test]
+    fn early_redirect_suppresses_background_install_thread() {
+        assert!(!should_spawn_install_thread(true, true, false, NOT_TRIED));
+        assert!(!should_spawn_install_thread(true, true, true, NOT_TRIED));
+        assert!(should_spawn_install_thread(false, true, false, NOT_TRIED));
+        assert!(should_spawn_install_thread(false, false, true, NOT_TRIED));
+        assert!(!should_spawn_install_thread(false, false, false, NOT_TRIED));
+        assert!(!should_spawn_install_thread(false, true, false, INSTALLING));
+        assert!(!should_spawn_install_thread(false, true, false, HOOKED));
+        assert!(!should_spawn_install_thread(false, true, false, FAILED));
+    }
 
     #[test]
     fn graphics_modules_are_known_by_name() {

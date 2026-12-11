@@ -648,9 +648,15 @@ static DXVK_PATH: OnceLock<(std::path::PathBuf, usize)> = OnceLock::new();
 ///
 /// This runs in the load notification, under the loader lock: only the two entry points
 /// are hooked here. DXVK itself is loaded at the game's first call (`dxvk`).
-pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) {
-    if !crate::window::compositor_capture() || EARLY_DONE.load(Ordering::Acquire) || CREATE9.get().is_some() || CREATE9EX.get().is_some() {
-        return;
+/// Returns true when entry-point detours are armed so full hook installation runs
+/// synchronously on the game's first `Direct3DCreate9(Ex)` call instead of racing a
+/// background `peerparty-video` thread.
+pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) -> bool {
+    if !crate::window::compositor_capture() || EARLY_DONE.load(Ordering::Acquire) {
+        return false;
+    }
+    if CREATE9.get().is_some() || CREATE9EX.get().is_some() {
+        return true;
     }
     SYSTEM_D3D9.store(system as usize, Ordering::Release);
     if !crate::sys::wine::is_wine()
@@ -685,6 +691,7 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) {
         }
     });
     log!("video: d3d9.dll loaded in a split-screen copy: {n} of 2 entry points hooked; the Direct3D 9 hooks go in at the game's first Direct3DCreate9");
+    n > 0
 }
 
 static EARLY_DONE: AtomicBool = AtomicBool::new(false);
