@@ -426,6 +426,10 @@ fn body_option(slot: &'static Slot, write: bool, func: bool, value: usize) -> (u
 }
 
 unsafe extern "C" fn setopt<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
+    crate::sys::ffi::catch_ffi(BAD_ARGUMENT, || unsafe { setopt_inner::<I>(h, option, value, high) })
+}
+
+unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
     let copy = &COPIES[I];
     let Some(hook) = copy.setopt.get() else { return BAD_ARGUMENT };
     let kind = copy.kind().unwrap_or(Kind::XCurl);
