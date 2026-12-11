@@ -33,22 +33,43 @@ fn curl_error(stderr: &str) -> String {
         .to_string()
 }
 
-pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
+fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, String> {
     if !url.starts_with("https://") {
         return Err("only https".into());
     }
+    if accept.contains(['\0', '\r', '\n']) {
+        return Err("invalid header".into());
+    }
+    Ok(vec![
+        "--silent".into(),
+        "--show-error".into(),
+        "--fail".into(),
+        "--location".into(),
+        "--max-redirs".into(),
+        "5".into(),
+        "--proto".into(),
+        "=https".into(),
+        "--proto-redir".into(),
+        "=https".into(),
+        "--max-time".into(),
+        "30".into(),
+        "--max-filesize".into(),
+        max.to_string(),
+        "--user-agent".into(),
+        format!("PeerParty/{}", env!("CARGO_PKG_VERSION")),
+        "--header".into(),
+        format!("Accept: {accept}"),
+        "--header".into(),
+        "Cache-Control: no-cache".into(),
+        "--".into(),
+        url.into(),
+    ])
+}
+
+pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
+    let args = get_args(url, accept, max)?;
     let out = curl_cmd()
-        .args(["--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--max-time", "30"])
-        .arg("--max-filesize")
-        .arg(max.to_string())
-        .arg("--user-agent")
-        .arg(format!("PeerParty/{}", env!("CARGO_PKG_VERSION")))
-        .arg("--header")
-        .arg(format!("Accept: {accept}"))
-        .arg("--header")
-        .arg("Cache-Control: no-cache")
-        .arg("--")
-        .arg(url)
+        .args(&args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("curl: {e}"))?;
@@ -238,5 +259,17 @@ curl: (22) The requested URL returned error: 401
 ";
         assert_eq!(curl_error(stderr), "curl: (22) The requested URL returned error: 401");
         assert_eq!(curl_error(""), "curl failed");
+    }
+
+    #[test]
+    fn get_args_enforces_https_only_redirects_and_validates_headers() {
+        let args = get_args("https://example.com/release.json", "application/json", 1024).unwrap();
+        let has_pair = |flag: &str, val: &str| args.windows(2).any(|w| w[0] == flag && w[1] == val);
+        assert!(has_pair("--proto", "=https"));
+        assert!(has_pair("--proto-redir", "=https"));
+        assert!(has_pair("--max-redirs", "5"));
+        assert!(get_args("http://example.com/", "application/json", 1024).is_err());
+        assert!(get_args("https://example.com/", "application/json\r\nX-Evil: 1", 1024).is_err());
+        assert!(get_args("https://example.com/", "application/json\0", 1024).is_err());
     }
 }
