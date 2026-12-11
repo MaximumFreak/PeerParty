@@ -7,20 +7,22 @@ use super::exports::{begin_join, insert_joining, member_attrs, new_lobby, with_v
 
 // ---- lobby operations ----
 
-pub(super) unsafe extern "system" fn lobby_leave(lobby: usize, user: *const EntityKey, ctx: usize) -> i32 {
-    let who = unsafe { entity_in(user) };
-    let mut s = crate::sys::lock(&STATE);
-    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
-    if matches!(l.phase, Phase::Gone) {
-        return S_OK;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn lobby_leave(lobby: usize, user: *const EntityKey, ctx: usize) -> i32 {
+        let who = unsafe { entity_in(user) };
+        let mut s = crate::sys::lock(&STATE);
+        let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        if matches!(l.phase, Phase::Gone) {
+            return S_OK;
+        }
+        if let Some(lan) = net::lan() {
+            let _ = lan.leave(&l.id);
+        }
+        let user_ptr = who.map_or(0, |(e, t)| key_ref(&e, &t) as *const EntityKey as usize);
+        log!("pfmp-lan leave lobby {}", l.id);
+        s.gone(lobby, Some(LOCAL_LEFT), Some((user_ptr, ctx)));
+        S_OK
     }
-    if let Some(lan) = net::lan() {
-        let _ = lan.leave(&l.id);
-    }
-    let user_ptr = who.map_or(0, |(e, t)| key_ref(&e, &t) as *const EntityKey as usize);
-    log!("pfmp-lan leave lobby {}", l.id);
-    s.gone(lobby, Some(LOCAL_LEFT), Some((user_ptr, ctx)));
-    S_OK
 }
 
 /// What the REST API's `UpdateLobby` asks (playfab/api.rs). A None value deletes the key.
@@ -310,162 +312,168 @@ pub(super) fn apply(attrs: &mut Vec<Attr>, prefix: &str, public: bool, changes: 
     }
 }
 
-pub(super) unsafe extern "system" fn lobby_post_update(
-    lobby: usize,
-    user: *const EntityKey,
-    update: *const DataUpdate,
-    member_update: *const MemberDataUpdate,
-    ctx: usize,
-) -> i32 {
-    let Some(lan) = net::lan() else { return E_FAIL };
-    let who = unsafe { entity_in(user) };
-    let mut s = crate::sys::lock(&STATE);
-    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
-    let id = l.id.clone();
-    let me = who.clone().unwrap_or((l.entity.clone(), l.ty.clone()));
-    let member_changes = if member_update.is_null() {
-        Vec::new()
-    } else {
-        let m = unsafe { &*member_update };
-        unsafe { pairs(m.count, m.keys, m.values) }
-    };
-    let mut result = S_OK;
-    let mut edited = None;
-    let mut promote = None;
-    if !update.is_null() {
-        let u = unsafe { &*update };
-        if !lan.is_owner(&id) {
-            result = E_ACCESSDENIED;
-        } else if let Some(mut lobby_now) = lan.lobby(&id) {
-            if u.max_members != 0 {
-                lobby_now.max_members = unsafe { *(u.max_members as *const u32) }.clamp(2, 128);
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn lobby_post_update(
+        lobby: usize,
+        user: *const EntityKey,
+        update: *const DataUpdate,
+        member_update: *const MemberDataUpdate,
+        ctx: usize,
+    ) -> i32 {
+        let Some(lan) = net::lan() else { return E_FAIL };
+        let who = unsafe { entity_in(user) };
+        let mut s = crate::sys::lock(&STATE);
+        let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        let id = l.id.clone();
+        let me = who.clone().unwrap_or((l.entity.clone(), l.ty.clone()));
+        let member_changes = if member_update.is_null() {
+            Vec::new()
+        } else {
+            let m = unsafe { &*member_update };
+            unsafe { pairs(m.count, m.keys, m.values) }
+        };
+        let mut result = S_OK;
+        let mut edited = None;
+        let mut promote = None;
+        if !update.is_null() {
+            let u = unsafe { &*update };
+            if !lan.is_owner(&id) {
+                result = E_ACCESSDENIED;
+            } else if let Some(mut lobby_now) = lan.lobby(&id) {
+                if u.max_members != 0 {
+                    lobby_now.max_members = unsafe { *(u.max_members as *const u32) }.clamp(2, 128);
+                }
+                if u.access != 0 {
+                    let access = unsafe { *(u.access as *const u32) };
+                    lobby_now.permission = permission_of(access);
+                    peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("acc".into(), &access.to_string(), true));
+                }
+                if u.lock != 0 {
+                    let lock = unsafe { *(u.lock as *const u32) };
+                    peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("lock".into(), &lock.to_string(), true));
+                }
+                let search = unsafe { pairs(u.search_count, u.search_keys, u.search_values) };
+                let props = unsafe { pairs(u.lobby_count, u.lobby_keys, u.lobby_values) };
+                apply(&mut lobby_now.attrs, "s:", true, &search);
+                apply(&mut lobby_now.attrs, "l:", false, &props);
+                if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
+                    promote = l.view.members.iter().find(|m| m.entity == owner).map(|m| m.peer);
+                }
+                trace("PFLobbyPostUpdate lobby", || format!("{id} search={search:?} props={props:?}"));
+                edited = Some(lobby_now);
             }
-            if u.access != 0 {
-                let access = unsafe { *(u.access as *const u32) };
-                lobby_now.permission = permission_of(access);
-                peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("acc".into(), &access.to_string(), true));
-            }
-            if u.lock != 0 {
-                let lock = unsafe { *(u.lock as *const u32) };
-                peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("lock".into(), &lock.to_string(), true));
-            }
-            let search = unsafe { pairs(u.search_count, u.search_keys, u.search_values) };
-            let props = unsafe { pairs(u.lobby_count, u.lobby_keys, u.lobby_values) };
-            apply(&mut lobby_now.attrs, "s:", true, &search);
-            apply(&mut lobby_now.attrs, "l:", false, &props);
-            if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
-                promote = l.view.members.iter().find(|m| m.entity == owner).map(|m| m.peer);
-            }
-            trace("PFLobbyPostUpdate lobby", || format!("{id} search={search:?} props={props:?}"));
-            edited = Some(lobby_now);
         }
-    }
-    if result == S_OK {
-        let set: Vec<Attr> = member_changes
-            .iter()
-            .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
-            .collect();
-        let remove: Vec<String> = member_changes
-            .iter()
-            .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| format!("m:{k}"))
-            .collect();
-        if !member_changes.is_empty() {
-            trace("PFLobbyPostUpdate member", || format!("{id} {member_changes:?}"));
+        if result == S_OK {
+            let set: Vec<Attr> = member_changes
+                .iter()
+                .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
+                .collect();
+            let remove: Vec<String> = member_changes
+                .iter()
+                .filter(|(_, v)| v.is_none())
+                .map(|(k, _)| format!("m:{k}"))
+                .collect();
+            if !member_changes.is_empty() {
+                trace("PFLobbyPostUpdate member", || format!("{id} {member_changes:?}"));
+            }
+            if let Some(obj) = s.lobbies.get_mut(&lobby) {
+                for a in &set {
+                    peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+                }
+                for k in &remove {
+                    peerparty_core::remove_attr(&mut obj.member_attrs, k);
+                }
+            }
+            if lan.update(&id, edited.as_ref(), &set, &remove).is_err() {
+                result = E_LOBBY_NOT_FOUND;
+            }
+            if let Some(peer) = promote {
+                let _ = lan.promote(&id, peer);
+            }
         }
+        s.lobby_changes.push(
+            MemberOpCompleted {
+                ty: POST_UPDATE_COMPLETED,
+                result,
+                lobby,
+                member: key(&me.0, &me.1),
+                ctx,
+            },
+            Vec::new(),
+        );
+        // The owner's own edit raises no LAN event; members' do, but checking is cheap.
         if let Some(obj) = s.lobbies.get_mut(&lobby) {
-            for a in &set {
-                peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
-            }
-            for k in &remove {
-                peerparty_core::remove_attr(&mut obj.member_attrs, k);
-            }
+            obj.dirty = true;
         }
-        if lan.update(&id, edited.as_ref(), &set, &remove).is_err() {
-            result = E_LOBBY_NOT_FOUND;
-        }
-        if let Some(peer) = promote {
-            let _ = lan.promote(&id, peer);
-        }
+        S_OK
     }
-    s.lobby_changes.push(
-        MemberOpCompleted {
-            ty: POST_UPDATE_COMPLETED,
-            result,
-            lobby,
-            member: key(&me.0, &me.1),
-            ctx,
-        },
-        Vec::new(),
-    );
-    // The owner's own edit raises no LAN event; members' do, but checking is cheap.
-    if let Some(obj) = s.lobbies.get_mut(&lobby) {
-        obj.dirty = true;
-    }
-    S_OK
 }
 
-pub(super) unsafe extern "system" fn lobby_force_remove(lobby: usize, target: *const EntityKey, _prevent_rejoin: u8, ctx: usize) -> i32 {
-    let Some(lan) = net::lan() else { return E_FAIL };
-    let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
-    let mut s = crate::sys::lock(&STATE);
-    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
-    let peer = l.view.member(&target.0).map(|m| m.peer);
-    let result = match peer {
-        Some(p) if lan.kick(&l.id, p).is_ok() => S_OK,
-        Some(_) => E_ACCESSDENIED,
-        None => E_INVALIDARG,
-    };
-    log!("pfmp-lan remove {} from lobby {}: {result:#x}", target.0, l.id);
-    s.lobby_changes.push(
-        MemberOpCompleted {
-            ty: FORCE_REMOVE_COMPLETED,
-            result,
-            lobby,
-            member: key(&target.0, &target.1),
-            ctx,
-        },
-        Vec::new(),
-    );
-    if let Some(obj) = s.lobbies.get_mut(&lobby) {
-        obj.dirty = true;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn lobby_force_remove(lobby: usize, target: *const EntityKey, _prevent_rejoin: u8, ctx: usize) -> i32 {
+        let Some(lan) = net::lan() else { return E_FAIL };
+        let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
+        let mut s = crate::sys::lock(&STATE);
+        let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        let peer = l.view.member(&target.0).map(|m| m.peer);
+        let result = match peer {
+            Some(p) if lan.kick(&l.id, p).is_ok() => S_OK,
+            Some(_) => E_ACCESSDENIED,
+            None => E_INVALIDARG,
+        };
+        log!("pfmp-lan remove {} from lobby {}: {result:#x}", target.0, l.id);
+        s.lobby_changes.push(
+            MemberOpCompleted {
+                ty: FORCE_REMOVE_COMPLETED,
+                result,
+                lobby,
+                member: key(&target.0, &target.1),
+                ctx,
+            },
+            Vec::new(),
+        );
+        if let Some(obj) = s.lobbies.get_mut(&lobby) {
+            obj.dirty = true;
+        }
+        S_OK
     }
-    S_OK
 }
 
-pub(super) unsafe extern "system" fn lobby_send_invite(
-    lobby: usize,
-    sender: *const EntityKey,
-    invitee: *const EntityKey,
-    ctx: usize,
-) -> i32 {
-    let Some(lan) = net::lan() else { return E_FAIL };
-    let (Some(from), Some(to)) = (unsafe { entity_in(sender) }, unsafe { entity_in(invitee) }) else {
-        return E_INVALIDARG;
-    };
-    let mut s = crate::sys::lock(&STATE);
-    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
-    let connect = format!("{CONNECT_PREFIX}{}", l.id);
-    let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == to.0);
-    let result = match peer {
-        Some(p) => {
-            lan.invite(Some(p), &connect, None);
-            S_OK
-        }
-        None => E_INVALIDARG,
-    };
-    log!("pfmp-lan invite {} to {connect}: {result:#x}", to.0);
-    s.lobby_changes.push(
-        SendInviteCompleted {
-            ty: SEND_INVITE_COMPLETED,
-            result,
-            lobby,
-            sender: key(&from.0, &from.1),
-            invitee: key(&to.0, &to.1),
-            ctx,
-        },
-        Vec::new(),
-    );
-    S_OK
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn lobby_send_invite(
+        lobby: usize,
+        sender: *const EntityKey,
+        invitee: *const EntityKey,
+        ctx: usize,
+    ) -> i32 {
+        let Some(lan) = net::lan() else { return E_FAIL };
+        let (Some(from), Some(to)) = (unsafe { entity_in(sender) }, unsafe { entity_in(invitee) }) else {
+            return E_INVALIDARG;
+        };
+        let mut s = crate::sys::lock(&STATE);
+        let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        let connect = format!("{CONNECT_PREFIX}{}", l.id);
+        let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == to.0);
+        let result = match peer {
+            Some(p) => {
+                lan.invite(Some(p), &connect, None);
+                S_OK
+            }
+            None => E_INVALIDARG,
+        };
+        log!("pfmp-lan invite {} to {connect}: {result:#x}", to.0);
+        s.lobby_changes.push(
+            SendInviteCompleted {
+                ty: SEND_INVITE_COMPLETED,
+                result,
+                lobby,
+                sender: key(&from.0, &from.1),
+                invitee: key(&to.0, &to.1),
+                ctx,
+            },
+            Vec::new(),
+        );
+        S_OK
+    }
 }
 

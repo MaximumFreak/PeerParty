@@ -982,252 +982,274 @@ unsafe fn give_list(s: &mut State, kind: &'static str, items: Vec<usize>, count:
     OK
 }
 
-unsafe extern "system" fn get_chat_controls(_: usize, count: *mut u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let all: Vec<usize> = s.chat_order.iter().copied().filter(|h| s.chats.contains_key(h) && !s.forgotten(*h)).collect();
-    unsafe { give_list(&mut s, "chat controls", all, count, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_chat_controls(_0: usize, count: *mut u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let all: Vec<usize> = s.chat_order.iter().copied().filter(|h| s.chats.contains_key(h) && !s.forgotten(*h)).collect();
+        unsafe { give_list(&mut s, "chat controls", all, count, out) }
+    }
 }
 
-unsafe extern "system" fn device_get_chat_controls(device: usize, count: *mut u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    if !s.devices.contains_key(&device) {
-        return E_BAD_HANDLE;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn device_get_chat_controls(device: usize, count: *mut u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        if !s.devices.contains_key(&device) {
+            return E_BAD_HANDLE;
+        }
+        let local = device == s.local_device;
+        let mine: Vec<usize> = s
+            .chat_order
+            .iter()
+            .copied()
+            .filter(|h| {
+                s.chats.get(h).is_some_and(|c| if local { c.peer.is_none() } else { c.device == device }) && !s.forgotten(*h)
+            })
+            .collect();
+        unsafe { give_list(&mut s, "device chat controls", mine, count, out) }
     }
-    let local = device == s.local_device;
-    let mine: Vec<usize> = s
-        .chat_order
-        .iter()
-        .copied()
-        .filter(|h| {
-            s.chats.get(h).is_some_and(|c| if local { c.peer.is_none() } else { c.device == device }) && !s.forgotten(*h)
-        })
-        .collect();
-    unsafe { give_list(&mut s, "device chat controls", mine, count, out) }
 }
 
-unsafe extern "system" fn network_get_chat_controls(net: usize, count: *mut u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let Some(n) = s.networks.get(&net) else {
-        return E_BAD_HANDLE;
-    };
-    let mut all = n.local_chats.clone();
-    all.extend(n.chats.iter().copied());
-    unsafe { give_list(&mut s, "network chat controls", all, count, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn network_get_chat_controls(net: usize, count: *mut u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let Some(n) = s.networks.get(&net) else {
+            return E_BAD_HANDLE;
+        };
+        let mut all = n.local_chats.clone();
+        all.extend(n.chats.iter().copied());
+        unsafe { give_list(&mut s, "network chat controls", all, count, out) }
+    }
 }
 
-unsafe extern "system" fn create_chat_control(
-    device: usize,
-    user: usize,
-    language: *const c_char,
-    async_id: usize,
-    out: *mut usize,
-) -> u32 {
-    let language = unsafe { text(language) };
-    let mut s = crate::sys::lock(&STATE);
-    if device != s.local_device || device == 0 {
-        return E_BAD_HANDLE;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn create_chat_control(
+        device: usize,
+        user: usize,
+        language: *const c_char,
+        async_id: usize,
+        out: *mut usize,
+    ) -> u32 {
+        let language = unsafe { text(language) };
+        let mut s = crate::sys::lock(&STATE);
+        if device != s.local_device || device == 0 {
+            return E_BAD_HANDLE;
+        }
+        let Some(u) = s.users.get(&user) else {
+            return E_BAD_HANDLE;
+        };
+        if language.len() > MAX_LANGUAGE {
+            return E_BAD_ARG;
+        }
+        if s.chats.iter().any(|(h, c)| c.peer.is_none() && c.user == user && !s.forgotten(*h)) {
+            return E_BAD_ARG;
+        }
+        let entity = u.entity.to_string_lossy().into_owned();
+        let language = if language.is_empty() { default_language() } else { language };
+        let h = handle();
+        s.chats.insert(h, Chat::new(device, None, user, &entity, &language));
+        s.chat_order.push(h);
+        s.chat_used = true;
+        unsafe { put(out, h) };
+        s.push_with(
+            CreateChatCompleted {
+                ty: CREATE_CHAT_CONTROL_COMPLETED,
+                result: SUCCEEDED,
+                detail: 0,
+                device,
+                user,
+                language: 0,
+                async_id,
+                chat: h,
+            },
+            Vec::new(),
+            Vec::new(),
+            Some(cstring(&language)),
+            |c, _, _, t| c.language = t,
+        );
+        s.push(ChatCreated {
+            ty: CHAT_CONTROL_CREATED,
+            chat: h,
+        });
+        log!("party-lan chat control for {entity} ({language})");
+        OK
     }
-    let Some(u) = s.users.get(&user) else {
-        return E_BAD_HANDLE;
-    };
-    if language.len() > MAX_LANGUAGE {
-        return E_BAD_ARG;
-    }
-    if s.chats.iter().any(|(h, c)| c.peer.is_none() && c.user == user && !s.forgotten(*h)) {
-        return E_BAD_ARG;
-    }
-    let entity = u.entity.to_string_lossy().into_owned();
-    let language = if language.is_empty() { default_language() } else { language };
-    let h = handle();
-    s.chats.insert(h, Chat::new(device, None, user, &entity, &language));
-    s.chat_order.push(h);
-    s.chat_used = true;
-    unsafe { put(out, h) };
-    s.push_with(
-        CreateChatCompleted {
-            ty: CREATE_CHAT_CONTROL_COMPLETED,
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn destroy_chat_control(device: usize, chat: usize, async_id: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        if device != s.local_device || s.forgotten(chat) {
+            return E_BAD_HANDLE;
+        }
+        let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
+        if let Some(lan) = net::lan() {
+            for net in networks {
+                s.disconnect_chat(lan, net, chat, REASON_REQUESTED);
+            }
+        }
+        for n in s.networks.values_mut() {
+            n.pending_chats.retain(|(c, _)| *c != chat);
+        }
+        s.push(DestroyChatCompleted {
+            ty: DESTROY_CHAT_CONTROL_COMPLETED,
             result: SUCCEEDED,
             detail: 0,
             device,
-            user,
-            language: 0,
+            chat,
             async_id,
-            chat: h,
-        },
-        Vec::new(),
-        Vec::new(),
-        Some(cstring(&language)),
-        |c, _, _, t| c.language = t,
-    );
-    s.push(ChatCreated {
-        ty: CHAT_CONTROL_CREATED,
-        chat: h,
-    });
-    log!("party-lan chat control for {entity} ({language})");
-    OK
+        });
+        s.push(ChatDestroyed {
+            ty: CHAT_CONTROL_DESTROYED,
+            chat,
+            reason: REASON_REQUESTED,
+            detail: 0,
+        });
+        s.forget.push(chat);
+        let streams: Vec<usize> = s.streams.iter().filter(|(_, st)| st.chat == chat).map(|(h, _)| *h).collect();
+        s.forget.extend(streams);
+        log!("party-lan chat control destroyed");
+        OK
+    }
 }
 
-extern "system" fn destroy_chat_control(device: usize, chat: usize, async_id: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    if device != s.local_device || s.forgotten(chat) {
-        return E_BAD_HANDLE;
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn connect_chat_control(net: usize, chat: usize, async_id: usize) -> u32 {
+        let Some(lan) = net::lan() else {
+            return E_UNSUPPORTED;
+        };
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat));
+        if s.forgotten(chat) || s.forgotten(net) {
+            return E_BAD_HANDLE;
+        }
+        let Some(n) = s.networks.get_mut(&net) else {
+            return E_BAD_HANDLE;
+        };
+        if n.local_chats.contains(&chat) || n.pending_chats.iter().any(|(c, _)| *c == chat) {
+            return E_BAD_ARG;
+        }
+        if n.connected {
+            s.connect_chat(lan, net, chat, async_id);
+        } else {
+            n.pending_chats.push((chat, async_id));
+        }
+        OK
     }
-    let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
-    if let Some(lan) = net::lan() {
-        for net in networks {
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn disconnect_chat_control(net: usize, chat: usize, async_id: usize) -> u32 {
+        let Some(lan) = net::lan() else {
+            return E_UNSUPPORTED;
+        };
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat));
+        let Some(n) = s.networks.get_mut(&net) else {
+            return E_BAD_HANDLE;
+        };
+        if n.pending_chats.iter().any(|(c, _)| *c == chat) {
+            n.pending_chats.retain(|(c, _)| *c != chat);
+        } else if n.local_chats.contains(&chat) {
             s.disconnect_chat(lan, net, chat, REASON_REQUESTED);
+        } else {
+            return E_BAD_ARG;
         }
+        s.push(ConnectChatCompleted {
+            ty: DISCONNECT_CHAT_CONTROL_COMPLETED,
+            result: SUCCEEDED,
+            detail: 0,
+            network: net,
+            chat,
+            async_id,
+        });
+        OK
     }
-    for n in s.networks.values_mut() {
-        n.pending_chats.retain(|(c, _)| *c != chat);
-    }
-    s.push(DestroyChatCompleted {
-        ty: DESTROY_CHAT_CONTROL_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        device,
-        chat,
-        async_id,
-    });
-    s.push(ChatDestroyed {
-        ty: CHAT_CONTROL_DESTROYED,
-        chat,
-        reason: REASON_REQUESTED,
-        detail: 0,
-    });
-    s.forget.push(chat);
-    let streams: Vec<usize> = s.streams.iter().filter(|(_, st)| st.chat == chat).map(|(h, _)| *h).collect();
-    s.forget.extend(streams);
-    log!("party-lan chat control destroyed");
-    OK
 }
 
-extern "system" fn connect_chat_control(net: usize, chat: usize, async_id: usize) -> u32 {
-    let Some(lan) = net::lan() else {
-        return E_UNSUPPORTED;
-    };
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat));
-    if s.forgotten(chat) || s.forgotten(net) {
-        return E_BAD_HANDLE;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_local_user(chat: usize, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.user) };
+        OK
     }
-    let Some(n) = s.networks.get_mut(&net) else {
-        return E_BAD_HANDLE;
-    };
-    if n.local_chats.contains(&chat) || n.pending_chats.iter().any(|(c, _)| *c == chat) {
-        return E_BAD_ARG;
-    }
-    if n.connected {
-        s.connect_chat(lan, net, chat, async_id);
-    } else {
-        n.pending_chats.push((chat, async_id));
-    }
-    OK
 }
 
-extern "system" fn disconnect_chat_control(net: usize, chat: usize, async_id: usize) -> u32 {
-    let Some(lan) = net::lan() else {
-        return E_UNSUPPORTED;
-    };
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat));
-    let Some(n) = s.networks.get_mut(&net) else {
-        return E_BAD_HANDLE;
-    };
-    if n.pending_chats.iter().any(|(c, _)| *c == chat) {
-        n.pending_chats.retain(|(c, _)| *c != chat);
-    } else if n.local_chats.contains(&chat) {
-        s.disconnect_chat(lan, net, chat, REASON_REQUESTED);
-    } else {
-        return E_BAD_ARG;
-    }
-    s.push(ConnectChatCompleted {
-        ty: DISCONNECT_CHAT_CONTROL_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        network: net,
-        chat,
-        async_id,
-    });
-    OK
-}
-
-unsafe extern "system" fn get_local_user(chat: usize, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.user) };
-    OK
-}
-
-extern "system" fn set_permissions(chat: usize, target: usize, permissions: u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(check_remote(&s, target));
-    if permissions & !ALL_PERMISSIONS != 0 {
-        return E_BAD_ARG;
-    }
-    try_party!(local_mut(&mut s, chat)).permissions.insert(target, permissions);
-    trace("PartyChatControlSetPermissions", || format!("{permissions:#x}"));
-    s.apply_all();
-    OK
-}
-
-unsafe extern "system" fn get_permissions(chat: usize, target: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(check_remote(&s, target));
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.permissions.get(&target).copied().unwrap_or(0)) };
-    OK
-}
-
-unsafe extern "system" fn send_text(
-    chat: usize,
-    target_count: u32,
-    targets: *const usize,
-    chat_text: *const c_char,
-    buffer_count: u32,
-    buffers: *const DataBuffer,
-) -> u32 {
-    let Some(lan) = net::lan() else {
-        return E_UNSUPPORTED;
-    };
-    if chat_text.is_null() || (target_count > 0 && targets.is_null()) || (buffer_count > 0 && buffers.is_null()) {
-        return E_BAD_ARG;
-    }
-    // Chat text is UTF-8 of any length up to Party's limit (text() is for ASCII ids).
-    let message = unsafe { std::ffi::CStr::from_ptr(chat_text) }.to_string_lossy().into_owned();
-    if message.chars().count() > MAX_TEXT {
-        return E_BAD_ARG;
-    }
-    let mut data = Vec::new();
-    for i in 0..buffer_count as usize {
-        let b = unsafe { buffers.add(i).read_unaligned() };
-        if b.buffer != 0 && b.len > 0 {
-            data.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) });
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_permissions(chat: usize, target: usize, permissions: u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(check_remote(&s, target));
+        if permissions & !ALL_PERMISSIONS != 0 {
+            return E_BAD_ARG;
         }
+        try_party!(local_mut(&mut s, chat)).permissions.insert(target, permissions);
+        trace("PartyChatControlSetPermissions", || format!("{permissions:#x}"));
+        s.apply_all();
+        OK
     }
-    let targets: Vec<usize> = (0..target_count as usize).map(|i| unsafe { targets.add(i).read_unaligned() }).collect();
-    let mut s = crate::sys::lock(&STATE);
-    let my_networks = try_party!(local_mut(&mut s, chat)).networks.clone();
-    // Every target has to be a remote chat control (Party fails the call otherwise).
-    for t in &targets {
-        try_party!(check_remote(&s, *t));
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_permissions(chat: usize, target: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(check_remote(&s, target));
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.permissions.get(&target).copied().unwrap_or(0)) };
+        OK
     }
-    let msg = encode_text(&message, &data);
-    let mut sent = 0;
-    for t in &targets {
-        let c = &s.chats[t];
-        let Some(peer) = c.peer else { continue };
-        // Through the first network both are in; none in common means not delivered.
-        let Some(net) = my_networks.iter().find(|n| c.networks.contains(n)) else { continue };
-        let room = room_of(&s.networks[net].guid);
-        if voice::send_data_to(lan, &room, &[peer], &msg) {
-            sent += 1;
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn send_text(
+        chat: usize,
+        target_count: u32,
+        targets: *const usize,
+        chat_text: *const c_char,
+        buffer_count: u32,
+        buffers: *const DataBuffer,
+    ) -> u32 {
+        let Some(lan) = net::lan() else {
+            return E_UNSUPPORTED;
+        };
+        if chat_text.is_null() || (target_count > 0 && targets.is_null()) || (buffer_count > 0 && buffers.is_null()) {
+            return E_BAD_ARG;
         }
+        // Chat text is UTF-8 of any length up to Party's limit (text() is for ASCII ids).
+        let message = unsafe { std::ffi::CStr::from_ptr(chat_text) }.to_string_lossy().into_owned();
+        if message.chars().count() > MAX_TEXT {
+            return E_BAD_ARG;
+        }
+        let mut data = Vec::new();
+        for i in 0..buffer_count as usize {
+            let b = unsafe { buffers.add(i).read_unaligned() };
+            if b.buffer != 0 && b.len > 0 {
+                data.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) });
+            }
+        }
+        let targets: Vec<usize> = (0..target_count as usize).map(|i| unsafe { targets.add(i).read_unaligned() }).collect();
+        let mut s = crate::sys::lock(&STATE);
+        let my_networks = try_party!(local_mut(&mut s, chat)).networks.clone();
+        // Every target has to be a remote chat control (Party fails the call otherwise).
+        for t in &targets {
+            try_party!(check_remote(&s, *t));
+        }
+        let msg = encode_text(&message, &data);
+        let mut sent = 0;
+        for t in &targets {
+            let c = &s.chats[t];
+            let Some(peer) = c.peer else { continue };
+            // Through the first network both are in; none in common means not delivered.
+            let Some(net) = my_networks.iter().find(|n| c.networks.contains(n)) else { continue };
+            let room = room_of(&s.networks[net].guid);
+            if voice::send_data_to(lan, &room, &[peer], &msg) {
+                sent += 1;
+            }
+        }
+        trace("PartyChatControlSendText", || {
+            format!("{} chars, {} data bytes, to {sent} of {}", message.chars().count(), data.len(), targets.len())
+        });
+        OK
     }
-    trace("PartyChatControlSendText", || {
-        format!("{} chars, {} data bytes, to {sent} of {}", message.chars().count(), data.len(), targets.len())
-    });
-    OK
 }
 
 /// Input and output selections share their rules.
@@ -1300,12 +1322,16 @@ unsafe fn set_device(chat: usize, ty: u32, context: *const c_char, async_id: usi
     OK
 }
 
-unsafe extern "system" fn set_audio_input(chat: usize, ty: u32, context: *const c_char, async_id: usize) -> u32 {
-    unsafe { set_device(chat, ty, context, async_id, true) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_audio_input(chat: usize, ty: u32, context: *const c_char, async_id: usize) -> u32 {
+        unsafe { set_device(chat, ty, context, async_id, true) }
+    }
 }
 
-unsafe extern "system" fn set_audio_output(chat: usize, ty: u32, context: *const c_char, async_id: usize) -> u32 {
-    unsafe { set_device(chat, ty, context, async_id, false) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_audio_output(chat: usize, ty: u32, context: *const c_char, async_id: usize) -> u32 {
+        unsafe { set_device(chat, ty, context, async_id, false) }
+    }
 }
 
 unsafe fn get_selection(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize, input: bool) -> u32 {
@@ -1320,164 +1346,194 @@ unsafe fn get_selection(chat: usize, ty: *mut u32, context: *mut usize, device_i
     OK
 }
 
-unsafe extern "system" fn get_audio_input(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize) -> u32 {
-    unsafe { get_selection(chat, ty, context, device_id, true) }
-}
-
-unsafe extern "system" fn get_audio_output(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize) -> u32 {
-    unsafe { get_selection(chat, ty, context, device_id, false) }
-}
-
-extern "system" fn populate_tts_profiles(chat: usize, async_id: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat));
-    // No text-to-speech on the LAN: it completes with no profiles.
-    s.push(ChatAsyncCompleted {
-        ty: POPULATE_AVAILABLE_TEXT_TO_SPEECH_PROFILES_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        chat,
-        async_id,
-    });
-    OK
-}
-
-unsafe extern "system" fn get_tts_profiles(chat: usize, count: *mut u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat));
-    unsafe {
-        put(count, 0);
-        put(out, 0);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_audio_input(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize) -> u32 {
+        unsafe { get_selection(chat, ty, context, device_id, true) }
     }
-    OK
 }
 
-unsafe extern "system" fn get_tts_profile(chat: usize, _ty: u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, 0) };
-    OK
-}
-
-unsafe extern "system" fn set_language(chat: usize, language: *const c_char, async_id: usize) -> u32 {
-    let language = unsafe { text(language) };
-    if language.len() > MAX_LANGUAGE {
-        return E_BAD_ARG;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_audio_output(chat: usize, ty: *mut u32, context: *mut usize, device_id: *mut usize) -> u32 {
+        unsafe { get_selection(chat, ty, context, device_id, false) }
     }
-    let language = if language.is_empty() { default_language() } else { language };
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    let old = std::mem::replace(&mut c.language, cstring(&language));
-    c.retired.push(old);
-    let networks = c.networks.clone();
-    s.push_with(
-        SetLanguageCompleted {
-            ty: SET_LANGUAGE_COMPLETED,
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn populate_tts_profiles(chat: usize, async_id: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat));
+        // No text-to-speech on the LAN: it completes with no profiles.
+        s.push(ChatAsyncCompleted {
+            ty: POPULATE_AVAILABLE_TEXT_TO_SPEECH_PROFILES_COMPLETED,
             result: SUCCEEDED,
             detail: 0,
             chat,
-            language: 0,
             async_id,
-        },
-        Vec::new(),
-        Vec::new(),
-        Some(cstring(&language)),
-        |c, _, _, t| c.language = t,
-    );
-    if let Some(lan) = net::lan() {
-        for net in networks {
-            s.advertise(lan, net);
+        });
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_tts_profiles(chat: usize, count: *mut u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat));
+        unsafe {
+            put(count, 0);
+            put(out, 0);
         }
+        OK
     }
-    OK
 }
 
-unsafe extern "system" fn get_language(chat: usize, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.language.as_ptr() as usize) };
-    OK
-}
-
-extern "system" fn set_transcription_options(chat: usize, options: u32, async_id: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    if options & TRANSCRIBE != 0 {
-        super::note("PartyChatControlSetTranscriptionOptions with transcription on");
-        return E_UNSUPPORTED;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_tts_profile(chat: usize, _ty: u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, 0) };
+        OK
     }
-    c.transcription = options;
-    s.push(SetOptionsCompleted {
-        ty: SET_TRANSCRIPTION_OPTIONS_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        chat,
-        options,
-        async_id,
-    });
-    OK
 }
 
-unsafe extern "system" fn get_transcription_options(chat: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.transcription) };
-    OK
-}
-
-extern "system" fn set_text_chat_options(chat: usize, options: u32, async_id: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    // Kept, but text arrives as sent (no translation or filtering on the LAN).
-    try_party!(local_mut(&mut s, chat)).text_options = options;
-    s.push(SetOptionsCompleted {
-        ty: SET_TEXT_CHAT_OPTIONS_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        chat,
-        options,
-        async_id,
-    });
-    OK
-}
-
-unsafe extern "system" fn get_text_chat_options(chat: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.text_options) };
-    OK
-}
-
-extern "system" fn set_render_volume(chat: usize, target: usize, volume: f32) -> u32 {
-    if !(0.0..=1.0).contains(&volume) {
-        return E_BAD_ARG;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_language(chat: usize, language: *const c_char, async_id: usize) -> u32 {
+        let language = unsafe { text(language) };
+        if language.len() > MAX_LANGUAGE {
+            return E_BAD_ARG;
+        }
+        let language = if language.is_empty() { default_language() } else { language };
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        let old = std::mem::replace(&mut c.language, cstring(&language));
+        c.retired.push(old);
+        let networks = c.networks.clone();
+        s.push_with(
+            SetLanguageCompleted {
+                ty: SET_LANGUAGE_COMPLETED,
+                result: SUCCEEDED,
+                detail: 0,
+                chat,
+                language: 0,
+                async_id,
+            },
+            Vec::new(),
+            Vec::new(),
+            Some(cstring(&language)),
+            |c, _, _, t| c.language = t,
+        );
+        if let Some(lan) = net::lan() {
+            for net in networks {
+                s.advertise(lan, net);
+            }
+        }
+        OK
     }
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(check_remote(&s, target));
-    try_party!(local_mut(&mut s, chat)).volumes.insert(target, volume);
-    s.apply_all();
-    OK
 }
 
-unsafe extern "system" fn get_render_volume(chat: usize, target: usize, out: *mut f32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(check_remote(&s, target));
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.volumes.get(&target).copied().unwrap_or(1.0)) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_language(chat: usize, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.language.as_ptr() as usize) };
+        OK
+    }
 }
 
-extern "system" fn set_input_muted(chat: usize, muted: u8) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(local_mut(&mut s, chat)).input_muted = muted != 0;
-    s.apply_all();
-    OK
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_transcription_options(chat: usize, options: u32, async_id: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        if options & TRANSCRIBE != 0 {
+            super::note("PartyChatControlSetTranscriptionOptions with transcription on");
+            return E_UNSUPPORTED;
+        }
+        c.transcription = options;
+        s.push(SetOptionsCompleted {
+            ty: SET_TRANSCRIPTION_OPTIONS_COMPLETED,
+            result: SUCCEEDED,
+            detail: 0,
+            chat,
+            options,
+            async_id,
+        });
+        OK
+    }
 }
 
-unsafe extern "system" fn get_input_muted(chat: usize, out: *mut u8) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, u8::from(c.input_muted)) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_transcription_options(chat: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.transcription) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_text_chat_options(chat: usize, options: u32, async_id: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        // Kept, but text arrives as sent (no translation or filtering on the LAN).
+        try_party!(local_mut(&mut s, chat)).text_options = options;
+        s.push(SetOptionsCompleted {
+            ty: SET_TEXT_CHAT_OPTIONS_COMPLETED,
+            result: SUCCEEDED,
+            detail: 0,
+            chat,
+            options,
+            async_id,
+        });
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_text_chat_options(chat: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.text_options) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_render_volume(chat: usize, target: usize, volume: f32) -> u32 {
+        if !(0.0..=1.0).contains(&volume) {
+            return E_BAD_ARG;
+        }
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(check_remote(&s, target));
+        try_party!(local_mut(&mut s, chat)).volumes.insert(target, volume);
+        s.apply_all();
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_render_volume(chat: usize, target: usize, out: *mut f32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(check_remote(&s, target));
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.volumes.get(&target).copied().unwrap_or(1.0)) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_input_muted(chat: usize, muted: u8) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(local_mut(&mut s, chat)).input_muted = muted != 0;
+        s.apply_all();
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_input_muted(chat: usize, out: *mut u8) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, u8::from(c.input_muted)) };
+        OK
+    }
 }
 
 fn set_incoming_muted(chat: usize, target: usize, muted: u8, audio: bool) -> u32 {
@@ -1503,93 +1559,113 @@ unsafe fn get_incoming_muted(chat: usize, target: usize, out: *mut u8, audio: bo
     OK
 }
 
-extern "system" fn set_incoming_audio_muted(chat: usize, target: usize, muted: u8) -> u32 {
-    set_incoming_muted(chat, target, muted, true)
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_incoming_audio_muted(chat: usize, target: usize, muted: u8) -> u32 {
+        set_incoming_muted(chat, target, muted, true)
+    }
 }
 
-unsafe extern "system" fn get_incoming_audio_muted(chat: usize, target: usize, out: *mut u8) -> u32 {
-    unsafe { get_incoming_muted(chat, target, out, true) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_incoming_audio_muted(chat: usize, target: usize, out: *mut u8) -> u32 {
+        unsafe { get_incoming_muted(chat, target, out, true) }
+    }
 }
 
-extern "system" fn set_incoming_text_muted(chat: usize, target: usize, muted: u8) -> u32 {
-    set_incoming_muted(chat, target, muted, false)
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_incoming_text_muted(chat: usize, target: usize, muted: u8) -> u32 {
+        set_incoming_muted(chat, target, muted, false)
+    }
 }
 
-unsafe extern "system" fn get_incoming_text_muted(chat: usize, target: usize, out: *mut u8) -> u32 {
-    unsafe { get_incoming_muted(chat, target, out, false) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_incoming_text_muted(chat: usize, target: usize, out: *mut u8) -> u32 {
+        unsafe { get_incoming_muted(chat, target, out, false) }
+    }
 }
 
-extern "system" fn set_voice_audio_options(chat: usize, options: u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    // Noise suppression is kept as a setting; the LAN's level gate is all there is.
-    try_party!(local_mut(&mut s, chat)).voice_options = options;
-    OK
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_voice_audio_options(chat: usize, options: u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        // Noise suppression is kept as a setting; the LAN's level gate is all there is.
+        try_party!(local_mut(&mut s, chat)).voice_options = options;
+        OK
+    }
 }
 
-unsafe extern "system" fn get_voice_audio_options(chat: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.voice_options) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_voice_audio_options(chat: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.voice_options) };
+        OK
+    }
 }
 
-unsafe extern "system" fn get_local_chat_indicator(chat: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
-    let talking = networks.iter().filter_map(|n| s.networks.get(n)).any(|n| voice::talking(&room_of(&n.guid)));
-    let c = &s.chats[&chat];
-    let has_input = c.capture.is_some() || c.input.state == DEVICE_INITIALIZED;
-    let v = if !has_input {
-        LOCAL_NO_INPUT
-    } else if c.input_muted {
-        LOCAL_INPUT_MUTED
-    } else if talking {
-        LOCAL_TALKING
-    } else {
-        LOCAL_SILENT
-    };
-    unsafe { put(out, v) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_local_chat_indicator(chat: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let networks = try_party!(local_mut(&mut s, chat)).networks.clone();
+        let talking = networks.iter().filter_map(|n| s.networks.get(n)).any(|n| voice::talking(&room_of(&n.guid)));
+        let c = &s.chats[&chat];
+        let has_input = c.capture.is_some() || c.input.state == DEVICE_INITIALIZED;
+        let v = if !has_input {
+            LOCAL_NO_INPUT
+        } else if c.input_muted {
+            LOCAL_INPUT_MUTED
+        } else if talking {
+            LOCAL_TALKING
+        } else {
+            LOCAL_SILENT
+        };
+        unsafe { put(out, v) };
+        OK
+    }
 }
 
-unsafe extern "system" fn get_chat_indicator(chat: usize, target: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    try_party!(check_remote(&s, target));
-    let talking = s.chats[&target].talking;
-    let c = try_party!(local_mut(&mut s, chat));
-    let v = if c.audio_muted.contains(&target) {
-        REMOTE_MUTED
-    } else if c.permissions.get(&target).copied().unwrap_or(0) & RECEIVE_MICROPHONE_AUDIO == 0 {
-        REMOTE_VOICE_DISABLED
-    } else if talking {
-        REMOTE_TALKING
-    } else {
-        REMOTE_SILENT
-    };
-    unsafe { put(out, v) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_chat_indicator(chat: usize, target: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        try_party!(check_remote(&s, target));
+        let talking = s.chats[&target].talking;
+        let c = try_party!(local_mut(&mut s, chat));
+        let v = if c.audio_muted.contains(&target) {
+            REMOTE_MUTED
+        } else if c.permissions.get(&target).copied().unwrap_or(0) & RECEIVE_MICROPHONE_AUDIO == 0 {
+            REMOTE_VOICE_DISABLED
+        } else if talking {
+            REMOTE_TALKING
+        } else {
+            REMOTE_SILENT
+        };
+        unsafe { put(out, v) };
+        OK
+    }
 }
 
-extern "system" fn set_bitrate(chat: usize, bitrate: u32, async_id: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    // Kept for the game; LAN voice is uncompressed PCM.
-    try_party!(local_mut(&mut s, chat)).bitrate = bitrate;
-    s.push(SetBitrateCompleted {
-        ty: SET_CHAT_AUDIO_ENCODER_BITRATE_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        chat,
-        bitrate,
-        async_id,
-    });
-    OK
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn set_bitrate(chat: usize, bitrate: u32, async_id: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        // Kept for the game; LAN voice is uncompressed PCM.
+        try_party!(local_mut(&mut s, chat)).bitrate = bitrate;
+        s.push(SetBitrateCompleted {
+            ty: SET_CHAT_AUDIO_ENCODER_BITRATE_COMPLETED,
+            result: SUCCEEDED,
+            detail: 0,
+            chat,
+            bitrate,
+            async_id,
+        });
+        OK
+    }
 }
 
-unsafe extern "system" fn get_bitrate(chat: usize, out: *mut u32) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let c = try_party!(local_mut(&mut s, chat));
-    unsafe { put(out, c.bitrate) };
-    OK
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_bitrate(chat: usize, out: *mut u32) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let c = try_party!(local_mut(&mut s, chat));
+        unsafe { put(out, c.bitrate) };
+        OK
+    }
 }
 
 /// A getter that works for local and remote chat controls alike.
@@ -1602,29 +1678,39 @@ unsafe fn chat_get<T>(chat: usize, out: *mut T, f: impl FnOnce(&Chat) -> T) -> u
     OK
 }
 
-unsafe extern "system" fn is_local(chat: usize, out: *mut u8) -> u32 {
-    unsafe { chat_get(chat, out, |c| u8::from(c.peer.is_none())) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn is_local(chat: usize, out: *mut u8) -> u32 {
+        unsafe { chat_get(chat, out, |c| u8::from(c.peer.is_none())) }
+    }
 }
 
-unsafe extern "system" fn get_device(chat: usize, out: *mut usize) -> u32 {
-    unsafe { chat_get(chat, out, |c| c.device) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_device(chat: usize, out: *mut usize) -> u32 {
+        unsafe { chat_get(chat, out, |c| c.device) }
+    }
 }
 
-unsafe extern "system" fn get_entity_id(chat: usize, out: *mut usize) -> u32 {
-    unsafe { chat_get(chat, out, |c| c.entity.as_ptr() as usize) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_entity_id(chat: usize, out: *mut usize) -> u32 {
+        unsafe { chat_get(chat, out, |c| c.entity.as_ptr() as usize) }
+    }
 }
 
-unsafe extern "system" fn get_entity_type(chat: usize, out: *mut usize) -> u32 {
-    unsafe { chat_get(chat, out, |c| c.entity_type.as_ptr() as usize) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_entity_type(chat: usize, out: *mut usize) -> u32 {
+        unsafe { chat_get(chat, out, |c| c.entity_type.as_ptr() as usize) }
+    }
 }
 
-unsafe extern "system" fn get_networks(chat: usize, count: *mut u32, out: *mut usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let Some(c) = s.chats.get(&chat) else {
-        return E_BAD_HANDLE;
-    };
-    let nets = c.networks.clone();
-    unsafe { give_list(&mut s, "chat networks", nets, count, out) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_networks(chat: usize, count: *mut u32, out: *mut usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let Some(c) = s.chats.get(&chat) else {
+            return E_BAD_HANDLE;
+        };
+        let nets = c.networks.clone();
+        unsafe { give_list(&mut s, "chat networks", nets, count, out) }
+    }
 }
 
 // ---- audio manipulation streams ----
@@ -1712,16 +1798,22 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
     OK
 }
 
-unsafe extern "system" fn configure_voice_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
-    unsafe { configure_stream(chat, config, async_id, StreamKind::Voice) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn configure_voice_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
+        unsafe { configure_stream(chat, config, async_id, StreamKind::Voice) }
+    }
 }
 
-unsafe extern "system" fn configure_capture_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
-    unsafe { configure_stream(chat, config, async_id, StreamKind::Capture) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn configure_capture_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
+        unsafe { configure_stream(chat, config, async_id, StreamKind::Capture) }
+    }
 }
 
-unsafe extern "system" fn configure_render_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
-    unsafe { configure_stream(chat, config, async_id, StreamKind::Render) }
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn configure_render_stream(chat: usize, config: *const StreamConfig, async_id: usize) -> u32 {
+        unsafe { configure_stream(chat, config, async_id, StreamKind::Render) }
+    }
 }
 
 unsafe fn get_stream(chat: usize, out: *mut usize, kind: StreamKind) -> u32 {
@@ -1734,117 +1826,135 @@ unsafe fn get_stream(chat: usize, out: *mut usize, kind: StreamKind) -> u32 {
     if h.is_some() { OK } else { E_BAD_ARG }
 }
 
-unsafe extern "system" fn get_voice_stream(chat: usize, out: *mut usize) -> u32 {
-    unsafe { get_stream(chat, out, StreamKind::Voice) }
-}
-
-unsafe extern "system" fn get_capture_stream(chat: usize, out: *mut usize) -> u32 {
-    unsafe { get_stream(chat, out, StreamKind::Capture) }
-}
-
-unsafe extern "system" fn get_render_stream(chat: usize, out: *mut usize) -> u32 {
-    unsafe { get_stream(chat, out, StreamKind::Render) }
-}
-
-unsafe extern "system" fn stream_get_configuration(stream: usize, out: *mut StreamConfig) -> u32 {
-    let s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get(&stream) else {
-        return E_BAD_HANDLE;
-    };
-    let config = StreamConfig {
-        format: st.config.format,
-        max_total_ms: st.config.max_total_ms,
-    };
-    unsafe { put(out, config) };
-    OK
-}
-
-unsafe extern "system" fn stream_get_format(stream: usize, out: *mut AudioFormat) -> u32 {
-    let s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get(&stream) else {
-        return E_BAD_HANDLE;
-    };
-    unsafe { put(out, *st.format) };
-    OK
-}
-
-unsafe extern "system" fn source_buffer_count(stream: usize, out: *mut u32) -> u32 {
-    let s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get(&stream).filter(|st| st.kind == StreamKind::Voice) else {
-        return E_BAD_HANDLE;
-    };
-    unsafe { put(out, st.queue.len() as u32) };
-    OK
-}
-
-unsafe extern "system" fn source_next_buffer(stream: usize, out: *mut DataBuffer) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
-        return E_BAD_HANDLE;
-    };
-    let Some(buf) = st.queue.pop_front() else {
-        unsafe { put(out, DataBuffer { buffer: 0, len: 0 }) };
-        return E_NO_BUFFER;
-    };
-    let ptr = buf.as_ptr() as usize;
-    let len = (buf.len() * 2) as u32;
-    st.lent.insert(ptr, buf);
-    unsafe { put(out, DataBuffer { buffer: ptr, len }) };
-    OK
-}
-
-extern "system" fn source_return_buffer(stream: usize, buffer: usize) -> u32 {
-    let mut s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
-        return E_BAD_HANDLE;
-    };
-    if st.lent.remove(&buffer).is_some() { OK } else { E_BAD_ARG }
-}
-
-unsafe extern "system" fn sink_submit_buffer(stream: usize, buffer: *const DataBuffer) -> u32 {
-    if buffer.is_null() {
-        return E_BAD_ARG;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_voice_stream(chat: usize, out: *mut usize) -> u32 {
+        unsafe { get_stream(chat, out, StreamKind::Voice) }
     }
-    let b = unsafe { buffer.read_unaligned() };
-    let bytes = if b.buffer == 0 || b.len == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) }.to_vec()
-    };
-    let s = crate::sys::lock(&STATE);
-    let Some(st) = s.streams.get(&stream) else {
-        return E_BAD_HANDLE;
-    };
-    let (kind, chat) = (st.kind, st.chat);
-    let frame = to_frame(&st.format, &bytes);
-    let Some(c) = s.chats.get(&chat) else {
-        return E_BAD_HANDLE;
-    };
-    if frame.samples.is_empty() {
-        return OK;
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_capture_stream(chat: usize, out: *mut usize) -> u32 {
+        unsafe { get_stream(chat, out, StreamKind::Capture) }
     }
-    match kind {
-        StreamKind::Capture => {
-            // Treated as microphone audio: sent to the rooms of the networks it's in,
-            // under the same permissions and mute.
-            if c.input_muted {
-                return OK;
-            }
-            let Some(lan) = net::lan() else { return OK };
-            let rooms: Vec<String> = c.networks.iter().filter_map(|n| s.networks.get(n)).map(|n| room_of(&n.guid)).collect();
-            for room in rooms {
-                voice::send_audio(lan, &room, &frame);
-            }
-            trace("capture stream", || format!("{} samples at {} Hz", frame.samples.len(), frame.rate));
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_render_stream(chat: usize, out: *mut usize) -> u32 {
+        unsafe { get_stream(chat, out, StreamKind::Render) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn stream_get_configuration(stream: usize, out: *mut StreamConfig) -> u32 {
+        let s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get(&stream) else {
+            return E_BAD_HANDLE;
+        };
+        let config = StreamConfig {
+            format: st.config.format,
+            max_total_ms: st.config.max_total_ms,
+        };
+        unsafe { put(out, config) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn stream_get_format(stream: usize, out: *mut AudioFormat) -> u32 {
+        let s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get(&stream) else {
+            return E_BAD_HANDLE;
+        };
+        unsafe { put(out, *st.format) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn source_buffer_count(stream: usize, out: *mut u32) -> u32 {
+        let s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get(&stream).filter(|st| st.kind == StreamKind::Voice) else {
+            return E_BAD_HANDLE;
+        };
+        unsafe { put(out, st.queue.len() as u32) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn source_next_buffer(stream: usize, out: *mut DataBuffer) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
+            return E_BAD_HANDLE;
+        };
+        let Some(buf) = st.queue.pop_front() else {
+            unsafe { put(out, DataBuffer { buffer: 0, len: 0 }) };
+            return E_NO_BUFFER;
+        };
+        let ptr = buf.as_ptr() as usize;
+        let len = (buf.len() * 2) as u32;
+        st.lent.insert(ptr, buf);
+        unsafe { put(out, DataBuffer { buffer: ptr, len }) };
+        OK
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    extern "system" fn source_return_buffer(stream: usize, buffer: usize) -> u32 {
+        let mut s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get_mut(&stream).filter(|st| st.kind == StreamKind::Voice) else {
+            return E_BAD_HANDLE;
+        };
+        if st.lent.remove(&buffer).is_some() { OK } else { E_BAD_ARG }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn sink_submit_buffer(stream: usize, buffer: *const DataBuffer) -> u32 {
+        if buffer.is_null() {
+            return E_BAD_ARG;
         }
-        StreamKind::Render => {
-            if c.output.state == DEVICE_INITIALIZED {
-                voice::play_local(&frame, 1.0);
-            }
+        let b = unsafe { buffer.read_unaligned() };
+        let bytes = if b.buffer == 0 || b.len == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize) }.to_vec()
+        };
+        let s = crate::sys::lock(&STATE);
+        let Some(st) = s.streams.get(&stream) else {
+            return E_BAD_HANDLE;
+        };
+        let (kind, chat) = (st.kind, st.chat);
+        let frame = to_frame(&st.format, &bytes);
+        let Some(c) = s.chats.get(&chat) else {
+            return E_BAD_HANDLE;
+        };
+        if frame.samples.is_empty() {
+            return OK;
         }
-        StreamKind::Voice => return E_BAD_HANDLE,
+        match kind {
+            StreamKind::Capture => {
+                // Treated as microphone audio: sent to the rooms of the networks it's in,
+                // under the same permissions and mute.
+                if c.input_muted {
+                    return OK;
+                }
+                let Some(lan) = net::lan() else { return OK };
+                let rooms: Vec<String> = c.networks.iter().filter_map(|n| s.networks.get(n)).map(|n| room_of(&n.guid)).collect();
+                for room in rooms {
+                    voice::send_audio(lan, &room, &frame);
+                }
+                trace("capture stream", || format!("{} samples at {} Hz", frame.samples.len(), frame.rate));
+            }
+            StreamKind::Render => {
+                if c.output.state == DEVICE_INITIALIZED {
+                    voice::play_local(&frame, 1.0);
+                }
+            }
+            StreamKind::Voice => return E_BAD_HANDLE,
+        }
+        OK
     }
-    OK
 }
 
 #[cfg(test)]
