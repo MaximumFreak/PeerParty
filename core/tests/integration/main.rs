@@ -8,6 +8,8 @@
 //! (`take_turn`, core/src/test_ports.rs), so two runs side by side, or cargo test beside
 //! nextest, don't crowd each other into missed deadlines.
 
+use std::time::{Duration, Instant};
+
 mod fwd;
 mod internet;
 mod internet_switch;
@@ -15,6 +17,9 @@ mod link_drop;
 mod migrate;
 mod public;
 mod two_peers;
+
+/// Default polling interval for [`wait_until`] and [`wait_for`].
+const POLL_STEP: Duration = Duration::from_millis(10);
 
 thread_local! {
     static TURN: std::cell::OnceCell<peerparty_core::test_ports::Turn> = const { std::cell::OnceCell::new() };
@@ -26,4 +31,32 @@ pub fn take_turn() {
     TURN.with(|t| {
         t.get_or_init(peerparty_core::test_ports::turn);
     });
+}
+
+/// Polls `check` every [`POLL_STEP`] until it returns `true` or `timeout` elapses.
+pub fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL_STEP);
+    }
+}
+
+/// Polls `check` every [`POLL_STEP`] until it returns `Some(v)` or `timeout` elapses.
+pub fn wait_for<T>(timeout: Duration, mut check: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(v) = check() {
+            return Some(v);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL_STEP);
+    }
 }

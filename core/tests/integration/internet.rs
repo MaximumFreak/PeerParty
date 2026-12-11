@@ -53,16 +53,15 @@ fn start(game: &str, name: &str, disc: u16, net: inet::Config) -> Lan {
 }
 
 fn wait(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    loop {
+    super::wait_for(Duration::from_secs(secs), || {
         if let Some(i) = seen.iter().position(&want) {
-            return seen.remove(i);
+            return Some(seen.remove(i));
         }
         lan.tick();
         seen.extend(lan.poll());
-        assert!(Instant::now() < deadline, "timed out; events so far: {seen:#?}; status {:#?}", lan.internet_status());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        None
+    })
+    .unwrap_or_else(|| panic!("timed out; events so far: {seen:#?}; status {:#?}", lan.internet_status()))
 }
 
 fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
@@ -137,13 +136,17 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     assert_eq!(got, big);
 
     // Unreliable data rides the tunnel's datagrams once the mesh's UDP probe answers.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !(a.udp_ready(b.me()) && b.udp_ready(a.me())) {
-        assert!(Instant::now() < deadline, "the mesh's udp probe never answered through the tunnel");
-        a.tick();
-        b.tick();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(15), || {
+            if a.udp_ready(b.me()) && b.udp_ready(a.me()) {
+                return true;
+            }
+            a.tick();
+            b.tick();
+            false
+        }),
+        "the mesh's udp probe never answered through the tunnel"
+    );
     for i in 0..5u8 {
         assert_eq!(a.send(b.me(), "game", 0, &[b'u', i], false, false, true), SendResult::Sent);
     }
@@ -190,13 +193,19 @@ fn a_direct_ipv6_path_is_preferred() {
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
     wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !(on_ipv6(&a, b.me()) && on_ipv6(&b, a.me())) {
-        assert!(Instant::now() < deadline, "never moved to IPv6: {:#?} {:#?}", a.internet_status(), b.internet_status());
-        a.tick();
-        b.tick();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(15), || {
+            if on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()) {
+                return true;
+            }
+            a.tick();
+            b.tick();
+            false
+        }),
+        "never moved to IPv6: {:#?} {:#?}",
+        a.internet_status(),
+        b.internet_status()
+    );
     open_channel(&a, &mut ea, &b, &mut eb);
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
     for chunk in big.chunks(50_000) {

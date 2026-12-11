@@ -52,15 +52,19 @@ fn start(game: &str, name: &str, disc: u16, room: Option<inet::Config>, lan: boo
 }
 
 fn pump_until(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>, secs: u64, what: &str, done: impl Fn(&Lan, &Lan, &[Event], &[Event]) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(secs);
-    while !done(a, b, ea, eb) {
-        a.tick();
-        b.tick();
-        ea.extend(a.poll());
-        eb.extend(b.poll());
-        assert!(Instant::now() < deadline, "timed out waiting for {what}; a {ea:#?}; b {eb:#?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(secs), || {
+            if done(a, b, ea, eb) {
+                return true;
+            }
+            a.tick();
+            b.tick();
+            ea.extend(a.poll());
+            eb.extend(b.poll());
+            false
+        }),
+        "timed out waiting for {what}; a {ea:#?}; b {eb:#?}"
+    );
 }
 
 fn has(e: &[Event], want: Event) -> bool {

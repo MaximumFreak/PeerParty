@@ -33,19 +33,15 @@ fn start(game: &str, port: u16, name: &str) -> Lan {
 
 /// Ticks and polls `lan` until `want` matches an event, keeping the rest in `seen`.
 fn wait(lan: &Lan, seen: &mut Vec<Event>, want: impl Fn(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    super::wait_for(Duration::from_secs(10), || {
         if let Some(i) = seen.iter().position(&want) {
-            return seen.remove(i);
+            return Some(seen.remove(i));
         }
         lan.tick();
         seen.extend(lan.poll());
-        assert!(
-            Instant::now() < deadline,
-            "timed out; events so far: {seen:#?}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        None
+    })
+    .unwrap_or_else(|| panic!("timed out; events so far: {seen:#?}"))
 }
 
 #[test]
@@ -183,14 +179,8 @@ fn two_copies_meet_lobby_and_talk() {
     a.accept(b.me(), "game");
     wait(&a, &mut ea, |e| matches!(e, Event::ChanOpen { .. }));
     wait(&b, &mut eb, |e| matches!(e, Event::ChanOpen { .. }));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let packet = loop {
-        if let Some(p) = a.receive(Some(1)) {
-            break p;
-        }
-        assert!(Instant::now() < deadline, "no packet");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let packet = super::wait_for(Duration::from_secs(5), || a.receive(Some(1)))
+        .expect("no packet");
     assert_eq!(packet.data, b"hello");
     assert_eq!(packet.peer, b.me());
     assert!(packet.ordered, "reliable data comes off the TCP stream");
@@ -242,16 +232,16 @@ fn two_copies_meet_lobby_and_talk() {
     let a_port = a.tcp_port();
     a.shutdown();
     // Shutting down closes the listener too (accept no longer blocks it open).
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], a_port)),
-        Duration::from_millis(500),
-    )
-    .is_ok()
-    {
-        assert!(Instant::now() < deadline, "listener still open after shutdown");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(3), || {
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], a_port)),
+                Duration::from_millis(500),
+            )
+            .is_err()
+        }),
+        "listener still open after shutdown"
+    );
     wait(&b, &mut eb, |e| {
         matches!(
             e,
@@ -445,13 +435,17 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
 
     // B leaves; C asks to join by id and changes its mind at once. A must not keep C.
     b.leave(&lobby.id).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
-    while a.lobby(&lobby.id).unwrap().members.len() != 1 {
-        pump_all();
-        a.poll();
-        assert!(Instant::now() < until, "B never left");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        super::wait_until(Duration::from_secs(5), || {
+            if a.lobby(&lobby.id).unwrap().members.len() == 1 {
+                return true;
+            }
+            pump_all();
+            a.poll();
+            false
+        }),
+        "B never left"
+    );
     c.join_by_id("test.lobby", &lobby.id).unwrap();
     c.leave(&lobby.id).unwrap();
     let until = Instant::now() + Duration::from_secs(2);
@@ -521,17 +515,13 @@ fn a_join_sent_to_an_owner_that_handed_the_lobby_on_reaches_the_new_one() {
         l.tick();
         l.poll()
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let done = loop {
+    let done = super::wait_for(Duration::from_secs(10), || {
         ea.extend(pump(&a));
         eb.extend(pump(&b));
         ec.extend(pump(&c));
-        if let Some(i) = ec.iter().position(|e| matches!(e, Event::JoinDone { .. })) {
-            break ec.remove(i);
-        }
-        assert!(Instant::now() < deadline, "no answer: {ec:#?}");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+        ec.iter().position(|e| matches!(e, Event::JoinDone { .. })).map(|i| ec.remove(i))
+    })
+    .unwrap_or_else(|| panic!("no answer: {ec:#?}"));
     assert_eq!(done, Event::JoinDone { lobby: hosted.id.clone(), result: JoinResult::Ok });
     assert!(asked.elapsed() < Duration::from_secs(3), "answered by the new owner, not timed out ({:?})", asked.elapsed());
     let l = c.lobby(&hosted.id).unwrap();
