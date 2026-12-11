@@ -116,7 +116,7 @@ use crate::ui::store::Prefs;
 use audio::AudioMixer;
 use firewall_watch::{FirewallEvent, FirewallWatcher};
 use input_hub::InputHub;
-use instance::{InstanceConn, Surface, Viewport};
+use instance::{FocusHistory, InstanceConn, Surface, Viewport};
 use layout_studio::{LayoutStudio, PlayerInfo, StudioAction, StudioInfo, StudioPad, StudioSync};
 use overlay_render::{FRAME_GAP, OverlayRenderer, scale_for};
 use prefs_sync::PrefsSync;

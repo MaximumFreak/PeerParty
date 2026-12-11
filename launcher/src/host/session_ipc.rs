@@ -284,22 +284,20 @@ impl SessionHost {
     pub(super) fn track_focus(&mut self, front: bool) {
         let inst = &mut self.instances[self.focus];
         if front {
-            if let Some((since, _)) = inst.focus_away.take() {
+            if let FocusHistory::Away { since, .. } = inst.focus {
                 inst.send(&HostMsg::Note { text: format!("focus: the game is the window in front again, after {:.1} s", since.elapsed().as_secs_f32()) });
             }
-            inst.focus_seen = true;
-            return;
-        }
-        if !inst.focus_seen {
+            inst.focus = FocusHistory::InFront;
             return;
         }
         let fg = desktop::foreground();
         let pid = fg.pid;
-        if inst.focus_away.is_some_and(|(_, p)| p == pid) {
-            return;
+        match inst.focus {
+            FocusHistory::Never => return,
+            FocusHistory::Away { owner, .. } if owner == pid => return,
+            FocusHistory::Away { since, .. } => inst.focus = FocusHistory::Away { since, owner: pid },
+            FocusHistory::InFront => inst.focus = FocusHistory::Away { since: Instant::now(), owner: pid },
         }
-        let since = inst.focus_away.map_or_else(Instant::now, |(t, _)| t);
-        inst.focus_away = Some((since, pid));
         let who = if fg.none {
             "no window (a Windows prompt, such as the administrator one, has the screen)".to_string()
         } else if pid == std::process::id() {
