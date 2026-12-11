@@ -157,10 +157,27 @@ pub(super) struct Relays {
     pub(super) inbox: Vec<(PeerId, Msg)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum TryPhase {
+    /// Ready to pick the next untried hop.
+    Idle,
+    /// Active relay probe through `hop` on `stream`, started at `since`.
+    Probing { hop: PeerId, stream: u64, since: Instant },
+    /// All candidate hops were tried (or listener failed); waiting before retrying.
+    Cooldown { since: Instant },
+}
+
+impl TryPhase {
+    fn active_probe(self) -> Option<(PeerId, u64)> {
+        match self {
+            TryPhase::Probing { hop, stream, .. } => Some((hop, stream)),
+            TryPhase::Idle | TryPhase::Cooldown { .. } => None,
+        }
+    }
+}
+
 struct Try {
-    /// The player in between now, and the stream (None: nobody is left to try).
-    now: Option<(PeerId, u64)>,
-    since: Instant,
+    phase: TryPhase,
     tried: Vec<PeerId>,
 }
 
@@ -202,7 +219,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         .relay
         .tries
         .keys()
-        .filter(|far| !s.peers.get(far).is_some_and(|p| p.gone.is_some() && !p.bye))
+        .filter(|far| !s.peers.get(far).is_some_and(|p| !p.phase.is_live() && !p.bye))
         .copied()
         .collect();
     for far in done {
@@ -213,19 +230,19 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         .iter()
         .filter(|(id, p)| {
             let after = if me < **id { RELAY_AFTER } else { RELAY_AFTER_HIGHER };
-            !p.bye && !p.waiting && p.gone.is_some_and(|until| now + inner.grace >= until + after)
+            !p.bye && p.phase.is_grace() && p.phase.grace_until().is_some_and(|until| now + inner.grace >= until + after)
         })
         .map(|(id, _)| *id)
         .filter(|far| s.lobbies.values().any(|h| h.role != Role::Joining && (h.lobby.owner == *far || h.lobby.member(*far).is_some())))
         .collect();
     let mut starts = Vec::new();
     for far in down {
-        let t = s.relay.tries.entry(far).or_insert(Try { now: None, since: now, tried: Vec::new() });
-        match t.now {
+        let t = s.relay.tries.entry(far).or_insert(Try { phase: TryPhase::Idle, tried: Vec::new() });
+        match t.phase {
             // Still coming up, or refused (its end is gone) or too slow: the next one.
-            Some((hop, stream)) => {
+            TryPhase::Probing { hop, stream, since } => {
                 let alive = s.relay.ends.contains_key(&(hop, far, stream));
-                if alive && now.duration_since(t.since) < RELAY_TRY {
+                if alive && now.duration_since(since) < RELAY_TRY {
                     continue;
                 }
                 if alive {
@@ -235,20 +252,21 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             }
             // Everyone tried: again after a while (the far end may not have seen its
             // connection drop yet, and refused).
-            None if !t.tried.is_empty() => {
-                if now.duration_since(t.since) < RELAY_TRY {
+            TryPhase::Cooldown { since } => {
+                if now.duration_since(since) < RELAY_TRY {
                     continue;
                 }
                 t.tried.clear();
+                t.phase = TryPhase::Idle;
             }
-            None => {}
+            TryPhase::Idle => {}
         }
         let t = s.relay.tries.get_mut(&far).unwrap();
         let tried = t.tried.clone();
         let mut hops: Vec<PeerId> = s
             .peers
             .iter()
-            .filter(|(id, p)| **id != far && p.gone.is_none() && !p.stranger && !tried.contains(id))
+            .filter(|(id, p)| **id != far && p.phase.is_live() && !p.stranger && !tried.contains(id))
             .map(|(id, _)| *id)
             .filter(|h| share_a_lobby(s, *h, far))
             .collect();
@@ -259,23 +277,20 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             if t.tried.is_empty() {
                 (inner.log)(&format!("lan peer {far}: no player to reach it through"));
             }
-            t.now = None;
-            t.since = now;
-            t.tried.push(far);
+            t.phase = TryPhase::Cooldown { since: now };
             continue;
         };
         t.tried.push(hop);
-        t.since = now;
         let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
             Ok(l) => l,
             Err(e) => {
                 (inner.log)(&format!("lan relay to {far}: no listener: {e}"));
-                t.now = None;
+                t.phase = TryPhase::Cooldown { since: now };
                 continue;
             }
         };
         let stream = u64::from_le_bytes(PeerId::random().0[..8].try_into().unwrap_or_default());
-        t.now = Some((hop, stream));
+        t.phase = TryPhase::Probing { hop, stream, since: now };
         let key = (hop, far, stream);
         let (tx, rx) = mpsc::channel();
         // Our half of the key exchange, and the connection we lost (both handshake
@@ -427,7 +442,7 @@ fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
     let Crypt::Keyed { keys, sent, .. } = &mut end.crypt else { return Out::Wait };
     let (hop, far, stream) = key;
     let Some(p) = s.peers.get_mut(&hop) else { return Out::Closed };
-    if p.gone.is_some() || p.conn.queued_bytes() > BACKLOG {
+    if !p.phase.is_live() || p.conn.queued_bytes() > BACKLOG {
         return Out::Wait;
     }
     let mut sealed = Vec::with_capacity(1 + data.len() + 16);
@@ -534,11 +549,11 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         return;
     };
     let signed = public::relay_proves(&p.conn.key, &sig, &offer_transcript(&inner.game, far, me, stream, &blob, (&from_nonce, &to_nonce)));
-    let far_down = p.gone.is_some() && !p.waiting && !p.bye;
-    let ours_lost = p.gone.is_none() && !p.bye && (to_nonce, from_nonce) == p.conn.nonces;
+    let far_down = p.phase.is_grace() && !p.bye;
+    let ours_lost = p.phase.is_live() && !p.bye && (to_nonce, from_nonce) == p.conn.nonces;
     let conn = p.conn.clone();
-    let hop_ok = s.peers.get(&hop).is_some_and(|p| p.gone.is_none() && !p.stranger);
-    let ours = s.relay.tries.get(&far).and_then(|t| t.now).filter(|(h, st)| s.relay.ends.contains_key(&(*h, far, *st)));
+    let hop_ok = s.peers.get(&hop).is_some_and(|p| p.phase.is_live() && !p.stranger);
+    let ours = s.relay.tries.get(&far).and_then(|t| t.phase.active_probe()).filter(|(h, st)| s.relay.ends.contains_key(&(*h, far, *st)));
     if !signed || !(far_down || ours_lost) || !hop_ok || (ours.is_some() && me < far) || s.relay.ends.len() >= ENDS_MAX {
         refuse(s);
         return;
@@ -570,7 +585,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     let (tx, rx) = mpsc::channel();
     s.relay.ends.insert(key, End { tx, crypt: Crypt::Keyed { keys, sent: 0, got: 0 } });
     // This one is our try now: no offer of ours while it comes up.
-    s.relay.tries.insert(far, Try { now: Some((hop, stream)), since: Instant::now(), tried: vec![hop] });
+    s.relay.tries.insert(far, Try { phase: TryPhase::Probing { hop, stream, since: Instant::now() }, tried: vec![hop] });
     let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
     let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
     (inner.log)(&format!("lan peer {far}: reached us through {hop}"));
@@ -584,7 +599,7 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
     let key = hop_key(from, to, stream);
     let refuse = |s: &mut State| s.send_to(from, &Msg::RelayEnd { stream, from: to, to: from });
     if !s.relay.hops.contains(&key) {
-        let up = |p: PeerId| s.peers.get(&p).is_some_and(|p| p.gone.is_none());
+        let up = |p: PeerId| s.peers.get(&p).is_some_and(|p| p.phase.is_live());
         if !inner.relaying || to == from || !up(to) || !up(from) || !share_a_lobby(s, from, to) || s.relay.hops.len() >= HOPS_MAX {
             refuse(s);
             return;
@@ -599,9 +614,9 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
     };
     // Away for a moment (LINK_GRACE), it's kept for replay: carried data may take half
     // of that, not all of it (past KEEP_MAX the peer's session is dropped).
-    let backed_up = match p.gone {
-        None => p.conn.queued_bytes() > HOP_QUEUE_MAX,
-        Some(_) => p.link.kept_bytes() > crate::link::KEEP_MAX / 2,
+    let backed_up = match p.phase {
+        super::PeerPhase::Live => p.conn.queued_bytes() > HOP_QUEUE_MAX,
+        super::PeerPhase::Grace { .. } | super::PeerPhase::Resuming { .. } => p.link.kept_bytes() > crate::link::KEEP_MAX / 2,
     };
     if backed_up {
         (inner.log)(&format!("lan stopped carrying a connection between {from} and {to}: {to} isn't keeping up"));

@@ -191,6 +191,38 @@ pub struct ChanInfo {
     pub held_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PeerPhase {
+    /// Normal live connection.
+    Live,
+    /// The connection dropped and the peer may come back until `until` (LINK_GRACE).
+    Grace { until: Instant },
+    /// A new connection arrived during grace (or replaced a stale one) and waits for
+    /// the peer's `Msg::Session` before `until`.
+    Resuming { until: Instant },
+}
+
+impl PeerPhase {
+    pub(super) fn is_live(self) -> bool {
+        matches!(self, PeerPhase::Live)
+    }
+
+    pub(super) fn is_grace(self) -> bool {
+        matches!(self, PeerPhase::Grace { .. })
+    }
+
+    pub(super) fn is_resuming(self) -> bool {
+        matches!(self, PeerPhase::Resuming { .. })
+    }
+
+    pub(super) fn grace_until(self) -> Option<Instant> {
+        match self {
+            PeerPhase::Live => None,
+            PeerPhase::Grace { until } | PeerPhase::Resuming { until } => Some(until),
+        }
+    }
+}
+
 struct Peer {
     conn: Arc<Conn>,
     name: String,
@@ -228,10 +260,8 @@ struct Peer {
     relayed: bool,
     /// Its session: what we sent and received, for picking up after a dropped connection.
     link: Link,
-    /// The connection dropped and the peer may come back until then (LINK_GRACE). Still
-    /// set while a new connection waits for the peer's `Msg::Session` (`waiting`).
-    gone: Option<Instant>,
-    waiting: bool,
+    /// Connection lifecycle phase (`Live`, `Grace`, or `Resuming`).
+    phase: PeerPhase,
     /// Where our side stood in our last `Msg::Session` to it.
     said: Option<Standing>,
     /// What came from it before its `Msg::Session`, for after the decision (and the
@@ -291,8 +321,7 @@ impl Peer {
             trust,
             relayed,
             link: Link::new(0),
-            gone: None,
-            waiting: false,
+            phase: PeerPhase::Live,
             said: None,
             early: VecDeque::new(),
             draining: false,
@@ -310,12 +339,12 @@ impl Peer {
     /// the peer's `Msg::Session`.
     fn post(&mut self, msg: &Msg) {
         if !msg.is_counted() {
-            if self.gone.is_none() {
+            if self.phase.is_live() {
                 self.conn.send(msg);
             }
             return;
         }
-        if self.gone.is_some() {
+        if !self.phase.is_live() {
             self.link.sent(msg, true);
             return;
         }
@@ -328,7 +357,7 @@ impl Peer {
     /// Whether it has a live connection (a peer whose connection dropped has none, and
     /// the mesh may dial it again).
     fn connected(&self) -> bool {
-        self.gone.is_none() || self.waiting
+        !self.phase.is_grace()
     }
 
     fn held_count(&self) -> usize {
@@ -570,11 +599,11 @@ impl Inner {
             return;
         }
         // Already counted lost (and not since back on a new connection).
-        if p.gone.is_some() && !p.waiting {
+        if p.phase.is_grace() {
             return;
         }
-        let until = *p.gone.get_or_insert(Instant::now() + self.grace);
-        p.waiting = false;
+        let until = p.phase.grace_until().unwrap_or_else(|| Instant::now() + self.grace);
+        p.phase = PeerPhase::Grace { until };
         p.said = None;
         p.early.clear();
         p.early_bytes = 0;
@@ -627,8 +656,8 @@ impl Inner {
         p.stranger = trust == Trust::Public;
         p.name = name;
         p.moved_off = None;
-        p.gone.get_or_insert(Instant::now() + self.grace);
-        p.waiting = true;
+        let until = p.phase.grace_until().unwrap_or_else(|| Instant::now() + self.grace);
+        p.phase = PeerPhase::Resuming { until };
         self.tell_session(p);
     }
 
@@ -640,7 +669,7 @@ impl Inner {
     fn session_from(&self, mut s: crate::sync::traced::MutexGuard<'_, State>, conn: &Arc<Conn>, mine: u64, yours: u64, theirs: Standing) {
         let peer = conn.peer;
         let Some(p) = s.peers.get_mut(&peer) else { return };
-        if !p.waiting {
+        if !p.phase.is_resuming() {
             let known = p.link.session;
             if should_keep_live_session(known, mine, yours) {
                 p.link.session = mine;
@@ -657,8 +686,7 @@ impl Inner {
         let said = p.said.unwrap_or_else(|| p.link.standing());
         let same = p.link.session == mine && yours == self.session;
         let resume = same && crate::link::can_resume(said, theirs);
-        p.waiting = false;
-        p.gone = None;
+        p.phase = PeerPhase::Live;
         p.said = None;
         // What came early is delivered after the lock is let go, and before anything
         // newer: the peer's other connections' readers queue behind it meanwhile.
@@ -700,7 +728,7 @@ impl Inner {
                 let mut s = self.state.lock();
                 let Some(p) = s.peers.get_mut(&peer) else { return };
                 // Lost and back again meanwhile: the next decision delivers what's left.
-                if p.waiting || !p.draining {
+                if p.phase.is_resuming() || !p.draining {
                     return;
                 }
                 let Some((c, m)) = p.early.pop_front() else {
@@ -1588,7 +1616,7 @@ impl Lan {
         let expired: Vec<PeerId> = s
             .peers
             .iter()
-            .filter(|(_, p)| p.gone.is_some_and(|t| t <= now || p.link.overfull()))
+            .filter(|(_, p)| p.phase.grace_until().is_some_and(|t| t <= now || p.link.overfull()))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -1607,7 +1635,7 @@ impl Lan {
             s.peer_lost(self.inner.me, id);
         }
         for (id, p) in &mut s.peers {
-            if p.gone.is_some() {
+            if !p.phase.is_live() {
                 continue;
             }
             if let Some(n) = p.link.ack_due(now) {
@@ -1874,7 +1902,7 @@ impl Inner {
                         return;
                     }
                     &Msg::Ack { recv } => {
-                        if p.gone.is_none() {
+                        if p.phase.is_live() {
                             p.link.acked(recv);
                         }
                         return;
@@ -1884,7 +1912,7 @@ impl Inner {
                         return;
                     }
                     &Msg::Resend { from } => {
-                        if p.gone.is_none() {
+                        if p.phase.is_live() {
                             let again = p.link.resend(from, Instant::now());
                             if !again.is_empty() {
                                 (self.log)(&format!("lan peer {} ({}) missed messages: {} sent again", conn.peer, p.name, again.len()));
@@ -1897,7 +1925,7 @@ impl Inner {
                     }
                     _ => {}
                 }
-                if p.waiting || (p.draining && !draining) {
+                if p.phase.is_resuming() || (p.draining && !draining) {
                     if p.early.len() >= MOVE_HOLD_MAX || p.early_bytes > MOVE_HOLD_BYTES {
                         // Never seen: its Session is the first thing it sends.
                         p.conn.close();
@@ -1912,7 +1940,7 @@ impl Inner {
                     if !p.link.received(n, now) {
                         return;
                     }
-                    if p.gone.is_none()
+                    if p.phase.is_live()
                         && let Some(n) = p.link.ack_due(now)
                     {
                         p.conn.send(&Msg::Ack { recv: n });
@@ -2073,8 +2101,7 @@ impl Sink for Inner {
         let mut s = self.state.lock();
         let preferred = self.me.min(conn.peer);
         if let Some(existing) = s.peers.get_mut(&conn.peer)
-            && existing.gone.is_some()
-            && !existing.waiting
+            && existing.phase.is_grace()
         {
             // Back after its connection dropped (LINK_GRACE), by whatever path: whether
             // it picks up where it left is decided when its `Msg::Session` comes.
@@ -2150,7 +2177,7 @@ impl Sink for Inner {
                     p.moved_off = None;
                 }
                 // Coming back, it hears from us once the decision is made.
-                if !p.waiting {
+                if !p.phase.is_resuming() {
                     s.greet(conn);
                 }
                 return true;

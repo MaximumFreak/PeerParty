@@ -405,7 +405,7 @@ impl Lan {
         } else {
             // A datagram has no number to take under the lock, and its send_to (or
             // the TCP queue it falls back to) needn't hold every other thread up.
-            let conn = s.peers.get(&peer).filter(|p| p.gone.is_none()).map(|p| p.conn.clone());
+            let conn = s.peers.get(&peer).filter(|p| p.phase.is_live()).map(|p| p.conn.clone());
             drop(s);
             if let Some(conn) = conn {
                 conn.send_unreliable_chan(socket, channel, reliable, data);
@@ -417,13 +417,13 @@ impl Lan {
     /// Whether unreliable data to `peer` travels over UDP yet.
     pub fn udp_ready(&self, peer: PeerId) -> bool {
         let s = self.inner.state.lock();
-        s.peers.get(&peer).is_some_and(|p| p.gone.is_none() && p.conn.udp_ready())
+        s.peers.get(&peer).is_some_and(|p| p.phase.is_live() && p.conn.udp_ready())
     }
 
     /// Whether our datagrams to `peer` carry sequence numbers (it runs this version too).
     pub fn udp_sequenced(&self, peer: PeerId) -> bool {
         let s = self.inner.state.lock();
-        s.peers.get(&peer).is_some_and(|p| p.gone.is_none() && p.conn.udp_sequenced())
+        s.peers.get(&peer).is_some_and(|p| p.phase.is_live() && p.conn.udp_sequenced())
     }
 
     pub fn accept(&self, peer: PeerId, socket: &str) {
@@ -626,7 +626,7 @@ impl State {
         }
         let (unread, unread_bytes) = self.inbox.per_peer.get(&peer).copied().unwrap_or_default();
         let link = match self.peers.get(&peer) {
-            Some(p) if p.gone.is_some() => format!("{}: its connection dropped, waiting for it to come back", p.name),
+            Some(p) if !p.phase.is_live() => format!("{}: its connection dropped, waiting for it to come back", p.name),
             Some(p) => format!(
                 "{}: connected {} ago, {}, {} queued to send, {} stale datagrams dropped",
                 p.name,
