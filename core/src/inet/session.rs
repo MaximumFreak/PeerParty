@@ -828,13 +828,19 @@ pub(super) fn on_packet_relayed(
                 };
                 (plain, Some(k))
             };
+            let ban_session = |ss: &mut HashMap<SocketAddr, Session>, acts: &mut Vec<Act>| {
+                ss.remove(&key_addr);
+                acts.push(Act::Ban(from));
+                if key_addr != from {
+                    acts.push(Act::Ban(key_addr));
+                }
+            };
             // The body is signed with the player's own key, over both sides' fresh
             // keys, so it can't be replayed or moved to another session.
             let Some((body, signed_by)) = public::open_advert(&plain, &cx.room_id, &sender, &s.eph.blob) else {
                 if sh.mode() == Mode::Room {
                     // In a room only an older PeerParty sends these: the code is right.
-                    ss.remove(&from);
-                    acts.push(Act::Ban(from));
+                    ban_session(ss, &mut acts);
                     acts.push(Act::Log(format!(
                         "{} has the room code but sent an unsigned handshake: an older peerparty? Everyone in the room needs this version",
                         tag()
@@ -845,8 +851,7 @@ pub(super) fn on_packet_relayed(
             let Some(mut info) = PeerInfo::decode(body) else { return acts };
             info.name = public::sanitize_name(&info.name);
             if info.id == cx.me.id || cx.signer.is_some_and(|k| k.public() == signed_by) {
-                ss.remove(&from);
-                acts.push(Act::Ban(from));
+                ban_session(ss, &mut acts);
                 acts.push(Act::Log(format!("{} is ourselves (our own announcement)", tag())));
                 return acts;
             }
@@ -854,8 +859,7 @@ pub(super) fn on_packet_relayed(
             // signature just checked is that key's, so nobody passes as another, and
             // nobody can be first to an id that isn't theirs.
             if info.id != PeerId::of_key(&signed_by) {
-                ss.remove(&from);
-                acts.push(Act::Ban(from));
+                ban_session(ss, &mut acts);
                 acts.push(Act::Log(format!(
                     "{} ({}) claims to be {}, which isn't its key's id ({}): refused",
                     tag(),
@@ -869,29 +873,28 @@ pub(super) fn on_packet_relayed(
             let key = sh.pubs.as_ref().map(|_| signed_by);
             let fp = key.as_ref().map(public::fingerprint);
             if info.game != cx.me.game {
-                ss.remove(&from);
-                acts.push(Act::Ban(from));
+                ban_session(ss, &mut acts);
                 acts.push(Act::Log(format!("{} ({}) is in this room but plays {}, not {}", tag(), info.name, info.game, cx.me.game)));
                 return acts;
             }
             if let (Some(p), Some(k), Some(fp)) = (&sh.pubs, &key, &fp) {
                 if p.blocked.is_blocked(fp) {
-                    ss.remove(&from);
                     sh.block_addr(from, Some(fp.as_str()), now);
-                    acts.push(Act::Ban(from));
+                    if key_addr != from {
+                        sh.block_addr(key_addr, Some(fp.as_str()), now);
+                    }
+                    ban_session(ss, &mut acts);
                     acts.push(Act::Log(format!("{} is {fp}, on the block list: ignored", tag())));
                     return acts;
                 }
                 let friend = p.friends.is_blocked(fp);
                 if p.friends_only && !friend {
-                    ss.remove(&from);
-                    acts.push(Act::Ban(from));
+                    ban_session(ss, &mut acts);
                     acts.push(Act::Log(format!("{} is {fp}, not on the friends list (friends-only): refused", tag())));
                     return acts;
                 }
                 if !friend && !p.pins.knows_key(k) && sh.new_keys_cooling(from.ip(), now) {
-                    ss.remove(&from);
-                    acts.push(Act::Ban(from));
+                    ban_session(ss, &mut acts);
                     acts.push(Act::Log(format!(
                         "{} is a new key ({fp}) from the address of a player blocked lately: refused for now",
                         tag()
@@ -901,9 +904,9 @@ pub(super) fn on_packet_relayed(
                 // Written to the file once the sessions' lock is let go.
                 acts.push(Act::RememberPin(info.id, *k));
                 if ss.values().filter(|o| o.handshake.is_confirmed() && o.fp.as_deref() == Some(fp.as_str())).count() >= PUBLIC_PER_KEY {
-                    ss.remove(&from);
+                    ss.remove(&key_addr);
                     acts.push(Act::Log(format!("{} is {fp} again: {PUBLIC_PER_KEY} sessions with that key already, refused", tag())));
-                    acts.push(Act::Ended(from, false));
+                    acts.push(Act::Ended(key_addr, false));
                     return acts;
                 }
             }
@@ -915,9 +918,9 @@ pub(super) fn on_packet_relayed(
                     // Already up at another of its addresses, and that one is alive: keep it.
                     // This address counts as one that didn't answer, so discovery backs off
                     // it (and lets a found one go) instead of a handshake every 2 s.
-                    ss.remove(&from);
+                    ss.remove(&key_addr);
                     acts.push(Act::Log(format!("{} is {} again (already connected at {at})", tag(), info.name)));
-                    acts.push(Act::Ended(from, false));
+                    acts.push(Act::Ended(key_addr, false));
                     return acts;
                 }
                 // The old session went quiet: the peer started over (a restarted game).
@@ -1341,5 +1344,36 @@ mod tests {
         assert!(acts.is_empty());
         assert_eq!(ss[&from].handshake.peer(), Some(&real.blob), "forged CONFIRM must not overwrite handshake peer");
         assert!(!ss[&from].handshake.is_confirmed());
+    }
+
+    #[test]
+    fn predicted_port_confirm_rejection_removes_original_session_and_bans_both() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let orig: SocketAddr = "127.0.0.1:45678".parse().unwrap();
+        let predicted: SocketAddr = "127.0.0.1:45679".parse().unwrap();
+        let mut ss = HashMap::new();
+        let mut sess = Session::new(orig, 1, now, false, Mode::Room);
+        sess.punch_alts.push(predicted);
+        let our_blob = sess.eph.blob;
+        ss.insert(orig, sess);
+
+        let peer_eph = Ephemeral::new();
+        let peer_key = public::IdentityKey::generate();
+        let peer_info = PeerInfo { id: PeerId::of_key(&peer_key.public()), game: "test:other".into(), name: "p".into() };
+        let body = public::advert(&peer_key, &sh.room_id, &peer_eph.blob, &our_blob, &peer_info.encode());
+        let confirm = crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
+
+        let acts = on_packet(&sh, &mut ss, predicted, &confirm, now);
+        assert!(ss.is_empty(), "rejected predicted-port CONFIRM must remove the session stored under orig");
+        let banned: Vec<SocketAddr> = acts
+            .iter()
+            .filter_map(|a| match a {
+                Act::Ban(addr) => Some(*addr),
+                _ => None,
+            })
+            .collect();
+        assert!(banned.contains(&predicted), "must ban predicted address");
+        assert!(banned.contains(&orig), "must also ban original candidate address");
     }
 }
