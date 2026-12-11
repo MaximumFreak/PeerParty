@@ -732,7 +732,7 @@ pub(super) fn on_packet_relayed(
                 sess.relay_token = relay_token;
                 ss.insert(from, sess);
             }
-            let s = ss.get_mut(&from).unwrap();
+            let Some(s) = ss.get_mut(&from) else { return acts };
             if s.relay_token.is_none() && relay_token.is_some() {
                 s.relay_token = relay_token;
             }
@@ -747,19 +747,20 @@ pub(super) fn on_packet_relayed(
                         return acts;
                     }
                     // The peer started over (it lost our session): so do we.
-                    let old = ss.remove(&from).unwrap();
-                    acts.push(Act::Log(format!("{} reconnected", tag())));
-                    acts.push(Act::Gone(old.bridge.into_bridge(), false));
+                    if let Some(old) = ss.remove(&from) {
+                        acts.push(Act::Log(format!("{} reconnected", tag())));
+                        acts.push(Act::Gone(old.bridge.into_bridge(), false));
+                    }
                     let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
                     sess.relay_token = relay_token;
                     ss.insert(from, sess);
                 }
-                let s = ss.get_mut(&from).unwrap();
+                let Some(s) = ss.get_mut(&from) else { return acts };
                 if !s.set_peer(&cx, blob) {
                     return acts;
                 }
             }
-            let s = ss.get_mut(&from).unwrap();
+            let Some(s) = ss.get_mut(&from) else { return acts };
             if s.last_confirm.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
                 s.send_confirm(&cx, now);
             }
@@ -924,24 +925,25 @@ pub(super) fn on_packet_relayed(
                     return acts;
                 }
                 // The old session went quiet: the peer started over (a restarted game).
-                let gone = ss.remove(&old).unwrap();
-                acts.push(Act::Log(format!(
-                    "{} is {} again; its old session at {at} has been quiet for {}s: replaced",
-                    tag(),
-                    info.name,
-                    quiet.as_secs()
-                )));
-                acts.push(Act::Gone(gone.bridge.into_bridge(), false));
-                acts.push(Act::Ended(old, true));
+                if let Some(gone) = ss.remove(&old) {
+                    acts.push(Act::Log(format!(
+                        "{} is {} again; its old session at {at} has been quiet for {}s: replaced",
+                        tag(),
+                        info.name,
+                        quiet.as_secs()
+                    )));
+                    acts.push(Act::Gone(gone.bridge.into_bridge(), false));
+                    acts.push(Act::Ended(old, true));
+                }
             }
             if key_addr != from {
-                let mut migrated = ss.remove(&key_addr).unwrap();
+                let Some(mut migrated) = ss.remove(&key_addr) else { return acts };
                 migrated.addr = from;
                 migrated.path = from;
                 migrated.punch_alts.clear();
                 ss.insert(from, migrated);
             }
-            let s = ss.get_mut(&from).unwrap();
+            let Some(s) = ss.get_mut(&from) else { return acts };
             s.handshake.confirm(derived.map(|k| (sender, k)));
             s.last_rx = now;
             // Only now, with the handshake finished: an init alone proves nothing (a
@@ -987,7 +989,7 @@ pub(super) fn on_packet_relayed(
             } else {
                 return acts;
             };
-            let s = ss.get_mut(&key).unwrap();
+            let Some(s) = ss.get_mut(&key) else { return acts };
             s.replay.commit(c);
             s.last_rx = now;
             if from == s.path {
@@ -1006,8 +1008,9 @@ pub(super) fn on_packet_relayed(
             if r.is_ok() && s.stream.wants_send() {
                 s.flush(&cx, now);
             }
-            if let Err(e) = r {
-                let old = ss.remove(&key).unwrap();
+            if let Err(e) = r
+                && let Some(old) = ss.remove(&key)
+            {
                 let leaving = e == LEAVING;
                 if !e.is_empty() && !leaving {
                     acts.push(Act::Log(format!("{}: {e}", redact::addr(key))));
@@ -1174,8 +1177,9 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
         if s.bridge.bridge().is_some_and(|b| b.eof.load(Ordering::Relaxed)) {
             // Our mesh is done with this connection: close once the peer has had all of
             // it (a goodbye straight away could drop the tail still in flight).
-            let since = s.bridge.mark_finishing(now).unwrap();
-            if s.stream.idle() || now.duration_since(since) >= FINISH_FOR {
+            if let Some(since) = s.bridge.mark_finishing(now)
+                && (s.stream.idle() || now.duration_since(since) >= FINISH_FOR)
+            {
                 s.send_close(&cx, now, false);
                 remove.push((s.addr, true, format!("{}: the mesh connection finished", redact::addr(s.addr))));
                 continue;
@@ -1221,7 +1225,7 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
         }
     }
     for (addr, was_up, why) in remove {
-        let s = ss.remove(&addr).unwrap();
+        let Some(s) = ss.remove(&addr) else { continue };
         if !why.is_empty() {
             acts.push(Act::Log(why));
         }

@@ -518,7 +518,11 @@ impl Server {
             self.log_unknown(actor, "before Connect", data);
             return out;
         }
-        self.conns.get_mut(&actor).unwrap().last_recv_ms = now;
+        if let Some(c) = self.conns.get_mut(&actor) {
+            c.last_recv_ms = now;
+        } else {
+            return out;
+        }
         match kind {
             packet::NOTIFY_DATA | packet::NOTIFY_RELIABLE => self.notify(actor, data, now, master, &mut out),
             packet::NOTIFY_ACKS => {
@@ -641,7 +645,7 @@ impl Server {
         // The newcomer hears of everyone already here, then everyone of the newcomer.
         let others: Vec<i32> = self.conns.iter().filter(|(a, _)| **a != actor).map(|(_, c)| c.raw_player()).collect();
         let t = self.tick;
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         for o in others {
             c.queue(Message::internal(msg::PLAYER_JOINED_LEFT, &[o, 1], t, Some(raw)));
         }
@@ -723,7 +727,7 @@ impl Server {
         if data.len() <= packet::HEADER {
             return;
         }
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         let d = distance(h.seq, c.recv_seq);
         if d <= 0 || d > 1024 {
             return;
@@ -772,7 +776,7 @@ impl Server {
             if d > 0 {
                 break;
             }
-            let e = c.window.pop_front().unwrap();
+            let Some(e) = c.window.pop_front() else { break };
             if d <= -64 || h.mask >> (-d) & 1 == 0 {
                 lost.push(e);
             } else {
@@ -913,7 +917,7 @@ impl Server {
                 o.set(word::STATE_AUTHORITY, raw, tick);
                 self.objects.insert(id, o);
             }
-            let o = self.objects.get_mut(&id).unwrap();
+            let Some(o) = self.objects.get_mut(&id) else { continue };
             if o.authority() != raw {
                 continue;
             }
@@ -932,7 +936,7 @@ impl Server {
         // Timing feedback.
         let started = self.started_ms.unwrap_or(now);
         let tick_ms = self.tick_ms();
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return None };
         for t in ticks {
             if t > c.input_tick {
                 c.input_tick = t;
@@ -952,7 +956,7 @@ impl Server {
     }
 
     fn incoming(&mut self, actor: i32, mut m: Message, master: i32, out: &mut Out) {
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         m.source = c.raw_player();
         if m.flags & msg::UNRELIABLE != 0 {
             self.route(actor, m, master, out);
@@ -1124,7 +1128,7 @@ impl Server {
     /// acknowledged or lost.
     /// `carried` gets its sequence here.
     fn send_notify(&mut self, actor: i32, body: &[u8], mut carried: Envelope, out: &mut Out) {
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         carried.messages.retain(|m| m.flags & msg::UNRELIABLE == 0);
         c.send_seq = c.send_seq.wrapping_add(1);
         let h = Notify { kind: packet::NOTIFY_DATA, fragment: 0, seq: c.send_seq, ack: c.recv_seq, mask: c.recv_mask };
@@ -1147,7 +1151,7 @@ impl Server {
     fn send_state(&mut self, actor: i32, out: &mut Out) {
         let tick = self.tick;
         let globals = self.globals;
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         let mut w = BitWriter::default();
         w.bool(true);
         w.f64(c.input_offset.val);
@@ -1238,7 +1242,7 @@ impl Server {
             if !messages.is_empty() && w.bit_len() + probe.bit_len() > count_at + MESSAGE_BITS {
                 break;
             }
-            let m = c.out.pop_front().unwrap();
+            let Some(m) = c.out.pop_front() else { break };
             m.write(&mut w);
             messages.push(m);
         }

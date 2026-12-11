@@ -51,7 +51,9 @@ impl Server {
                 Err((ret, why)) => return self.gs_fail(id, code, ret, why),
             };
             // The same actor, active again, with what it had plus anything sent now.
-            let a = g.actors.iter_mut().find(|a| a.nr == nr).unwrap();
+            let Some(a) = g.actors.iter_mut().find(|a| a.nr == nr) else {
+                return self.gs_fail(id, code, err::JOIN_FAILED_FOUND_INACTIVE_JOINER, "Actor not found");
+            };
             a.conn = id;
             a.ip = ip;
             a.inactive_until = None;
@@ -123,7 +125,7 @@ impl Server {
         let suppress = g.flags & flag::SUPPRESS_ROOM_EVENTS != 0;
         let cache = g.cache.clone();
         let (count, max) = (g.actors.len(), g.max_players);
-        let c = self.conns.get_mut(&id).unwrap();
+        let Some(c) = self.conns.get_mut(&id) else { return };
         c.game = Some(gk.clone());
         c.actor = nr;
         c.left = false;
@@ -162,7 +164,7 @@ impl Server {
     }
 
     pub(super) fn on_leave(&mut self, id: u64, req: &Request, now: i64) {
-        let c = self.conns.get_mut(&id).unwrap();
+        let Some(c) = self.conns.get_mut(&id) else { return };
         let (gk, nr) = (c.game.clone(), c.actor);
         if nr == 0 || c.left {
             return self.gs_fail(id, op::LEAVE, err::OPERATION_INVALID, "Not in a game");
@@ -200,7 +202,7 @@ impl Server {
             if ttl < 0 { "kept until it rejoins".to_string() } else { format!("may rejoin for {} s", ttl / 1000) }
         ));
         self.publish_room(gk);
-        let g = self.games.get_mut(gk).unwrap();
+        let Some(g) = self.games.get_mut(gk) else { return };
         let mut p = vec![(key::ACTOR_NR, Value::Int(nr)), (key::ACTOR_LIST, Value::Ints(g.actor_ids())), (key::IS_INACTIVE, Value::Bool(true))];
         let master_changed = g.master == nr;
         if master_changed {
@@ -231,7 +233,7 @@ impl Server {
         super::super::left(&gk.1, nr);
         (self.cfg.log)(&format!("photon: actor {nr} left room '{}' ({left} left)", gk.1));
         self.publish_room(gk);
-        let g = self.games.get_mut(gk).unwrap();
+        let Some(g) = self.games.get_mut(gk) else { return };
         if !g.has_active_actors() {
             if was_active {
                 g.keep_until = now + g.empty_ttl.max(0) as i64;
@@ -265,7 +267,7 @@ impl Server {
         };
         let expected = param(&req.params, key::EXPECTED_VALUES).and_then(Value::as_table).cloned();
         let target = param(&req.params, key::ACTOR_NR).and_then(Value::as_i32).unwrap_or(0);
-        let g = self.games.get_mut(&gk).unwrap();
+        let Some(g) = self.games.get_mut(&gk) else { return };
         let mut list = false;
         if target != 0 {
             let delete_null = g.flags & flag::DELETE_NULL_PROPS != 0;
@@ -418,7 +420,7 @@ impl Server {
         // PeerParty's Shared server.
         let mut targets = targets;
         if code == super::super::fusion::RELAY_EVENT && targets.as_ref().is_some_and(|t| t.contains(&0)) {
-            let g = self.games.get_mut(&gk).unwrap();
+            let Some(g) = self.games.get_mut(&gk) else { return };
             let (players, master) = (g.max_players as usize, g.master);
             if let (Some(plugin), Some(Value::Bytes(bytes))) = (g.fusion.as_mut(), data.as_ref()) {
                 let mut lines = Vec::new();
@@ -446,7 +448,7 @@ impl Server {
         }
         // Fusion's protocol messages to its plugin (actor 0) are answered here.
         if code == super::super::fusion::PROTOCOL_EVENT && targets.as_ref().is_some_and(|t| t.contains(&0)) {
-            let g = self.games.get_mut(&gk).unwrap();
+            let Some(g) = self.games.get_mut(&gk) else { return };
             if let (Some(plugin), Some(Value::Bytes(bytes))) = (g.fusion.as_mut(), data.as_ref()) {
                 let mut lines = Vec::new();
                 let unique = || {
@@ -487,7 +489,7 @@ impl Server {
                 ));
             }
         }
-        let g = self.games.get_mut(&gk).unwrap();
+        let Some(g) = self.games.get_mut(&gk) else { return };
         match cache_op {
             6 => {
                 // RemoveFromRoomCache: by code (0 = any), sender list and data subset.

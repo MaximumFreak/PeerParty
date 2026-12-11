@@ -405,8 +405,8 @@ impl Dht {
             let replied: Vec<&Cand> = l.cands.iter().filter(|c| c.ask == Ask::Replied).collect();
             let mut announced = 0;
             if let Some(port) = l.announce {
-                for c in replied.iter().filter(|c| c.token.is_some()).take(K) {
-                    announces.push((c.addr, l.target, port, c.token.clone().unwrap(), l.id));
+                for (c, tok) in replied.iter().filter_map(|c| c.token.as_ref().map(|t| (c, t))).take(K) {
+                    announces.push((c.addr, l.target, port, tok.clone(), l.id));
                     announced += 1;
                 }
             }
@@ -452,11 +452,10 @@ impl Dht {
         let Some(t) = msg.get("t").and_then(B::bytes).and_then(|t| <[u8; 2]>::try_from(t).ok()) else {
             return false;
         };
-        let Some(p) = self.pending.get(&t) else { return false };
-        if p.to != from {
+        if self.pending.get(&t).is_none_or(|p| p.to != from) {
             return false;
         }
-        let p = self.pending.remove(&t).unwrap();
+        let Some(p) = self.pending.remove(&t) else { return false };
         let y = msg.get("y").and_then(B::bytes);
         if y == Some(b"r")
             && let Some(ip) = msg.get("ip").and_then(B::bytes).and_then(compact)

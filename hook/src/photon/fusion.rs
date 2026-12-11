@@ -713,13 +713,17 @@ impl Plugin {
                     return;
                 }
                 let server = peer_mode == PEER_SERVER;
-                if server && self.host.is_none() && self.host_left.is_some_and(|h| h != sender) {
-                    log.push(format!("photon: Fusion room's host (actor {}) left; refusing actor {sender} as a new host", self.host_left.unwrap()));
+                if server && self.host.is_none()
+                    && let Some(prev) = self.host_left.filter(|&h| h != sender)
+                {
+                    log.push(format!("photon: Fusion room's host (actor {prev}) left; refusing actor {sender} as a new host"));
                     out.push((sender, encode(&Message::new(v, Body::Disconnect { reason: SERVER_ALREADY_IN_ROOM }))));
                     return;
                 }
-                if server && self.host.is_some_and(|h| h != sender) {
-                    log.push(format!("photon: Fusion room already has a host (actor {}); refusing actor {sender}", self.host.unwrap()));
+                if server
+                    && let Some(host) = self.host.filter(|&h| h != sender)
+                {
+                    log.push(format!("photon: Fusion room already has a host (actor {host}); refusing actor {sender}"));
                     out.push((sender, encode(&Message::new(v, Body::Disconnect { reason: SERVER_ALREADY_IN_ROOM }))));
                     return;
                 }
@@ -848,10 +852,11 @@ impl Plugin {
     /// unique id), before the client's connection reaches it.
     fn send_mapping(&self, client: i32, out: &mut Out) {
         let Some(h) = self.host.and_then(|h| self.peers.get(&h)) else { return };
+        let Some(host) = self.host else { return };
         let Some(c) = self.peers.get(&client) else { return };
         let Some(player) = c.player else { return };
         let m = Body::PlayerRefMapping { actor: client, player_ref: player as i32, unique_id: Some(c.unique_id.to_vec()) };
-        out.push((self.host.unwrap(), encode(&Message::new(h.version, m))));
+        out.push((host, encode(&Message::new(h.version, m))));
     }
 
     /// The master client a Shared mode peer asked for (once).
@@ -929,7 +934,7 @@ impl Plugin {
                 self.shared = Some(server);
             }
         }
-        let s = self.shared.as_mut().unwrap();
+        let Some(s) = self.shared.as_mut() else { return Vec::new() };
         let out = s.packet(actor, data, now, master);
         log.append(s.log());
         if let Some(c) = self.capture.as_mut() {

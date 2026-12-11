@@ -268,9 +268,9 @@ impl Server {
     }
 
     pub(super) fn joined_v2(&mut self, actor: i32) {
+        let Some(rates) = self.v2.as_ref().map(|v| v.rates) else { return };
         let tick = self.tick + 1;
         if !self.objects.contains_key(&RUNTIME_CONFIG) {
-            let rates = self.v2.as_ref().unwrap().rates;
             let mut c = Object::struct_v2(RUNTIME_CONFIG, rc::WORDS, (0, 0), 0);
             for (i, r) in rates.iter().enumerate() {
                 c.set(rc::TICK_RATES + i, *r as i32, tick);
@@ -287,12 +287,14 @@ impl Server {
                 rates[0], rates[1], rates[2], rates[3], self.players
             ));
         }
-        let mut id = self.v2.as_ref().unwrap().next_id;
+        let Some(mut id) = self.v2.as_ref().map(|v| v.next_id) else { return };
         while id <= MAX_RESERVED_ID || self.objects.contains_key(&id) {
             id = id.wrapping_add(1);
         }
-        self.v2.as_mut().unwrap().next_id = id.wrapping_add(1);
-        let c = self.conns.get_mut(&actor).unwrap();
+        if let Some(v2) = self.v2.as_mut() {
+            v2.next_id = id.wrapping_add(1);
+        }
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         c.player_data = id;
         let raw = c.raw_player();
         let mut o = Object::struct_v2(id, PLAYER_DATA_WORDS, PLAYER_DATA_TYPE, 0);
@@ -379,7 +381,7 @@ impl Server {
     }
 
     fn parse_failed(&mut self, actor: i32, part: &str, at: usize, len: usize, object: Option<u32>) {
-        let s = self.v2.as_mut().unwrap();
+        let Some(s) = self.v2.as_mut() else { return };
         s.parse_failures += 1;
         let n = s.parse_failures;
         // The first few, then every power of two: a client this server misreads sends
@@ -397,7 +399,7 @@ impl Server {
     fn timing_v2(&mut self, actor: i32, tick: i32, now: i64) {
         let started = self.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         if tick > c.input_tick {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
@@ -484,8 +486,10 @@ impl Server {
                 && (h[w::COUNTS] != o.words[w::COUNTS] || h[w::FLAGS] != o.words[w::FLAGS])
             {
                 let (was, now) = ((o.words[w::COUNTS], o.words[w::FLAGS]), (h[w::COUNTS], h[w::FLAGS]));
-                let s = self.v2.as_mut().unwrap();
-                if s.refused.len() < 512 && s.refused.insert((-raw, oid)) {
+                if let Some(s) = self.v2.as_mut()
+                    && s.refused.len() < 512
+                    && s.refused.insert((-raw, oid))
+                {
                     self.log.push(format!(
                         "photon: Fusion 2 Shared: player {} sent object {oid}'s header again with words/flags {now:?}, kept {was:?} (logged once per object)",
                         raw - 1
@@ -506,13 +510,17 @@ impl Server {
                 ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw { MASTER_CLIENT } else { raw };
                 self.objects.insert(oid, Object::new_v2(ws));
             }
-            let o = self.objects.get_mut(&oid).unwrap();
+            let Some(o) = self.objects.get_mut(&oid) else { continue };
             if !may_write(o.authority()) {
                 // The server's own structs come back from every client unchanged (Fusion
                 // writes them all); only a player writing another's object is news.
                 let authority = o.authority();
-                let s = self.v2.as_mut().unwrap();
-                if authority != 0 && !words.is_empty() && s.refused.len() < 512 && s.refused.insert((raw, oid)) {
+                if let Some(s) = self.v2.as_mut()
+                    && authority != 0
+                    && !words.is_empty()
+                    && s.refused.len() < 512
+                    && s.refused.insert((raw, oid))
+                {
                     self.log.push(format!(
                         "photon: Fusion 2 Shared: player {} wrote object {oid}, whose state authority is {authority}; not taken (logged once per object)",
                         raw - 1
@@ -530,8 +538,9 @@ impl Server {
             }
             if scene {
                 let now = o.words[w::HEADER..].to_vec();
-                let s = self.v2.as_mut().unwrap();
-                if s.scene != now {
+                if let Some(s) = self.v2.as_mut()
+                    && s.scene != now
+                {
                     s.scene = now.clone();
                     self.log.push(format!("photon: Fusion 2 Shared: scene info from player {} is {now:?}", raw - 1));
                 }
@@ -608,7 +617,7 @@ impl Server {
 
     pub(super) fn send_state_v2(&mut self, actor: i32, out: &mut Out) {
         let tick = self.tick;
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         let mut head = Head { tick, ..Head::default() };
         let mut wr = BitWriter::default();
         wr.u64(0);
@@ -623,7 +632,7 @@ impl Server {
             if !messages.is_empty() && wr.bit_len() + probe.bit_len() > MESSAGE_BITS {
                 break;
             }
-            let m = c.out.pop_front().unwrap();
+            let Some(m) = c.out.pop_front() else { break };
             m.write(&mut wr);
             messages.push(m);
         }
@@ -731,7 +740,7 @@ impl Server {
         }
         let slice = ReliableSlice { id, data: body[RELIABLE_ID_SIZE..RELIABLE_ID_SIZE + slice_len].to_vec() };
         let seq = id.sequence as u32;
-        let c = self.conns.get_mut(&actor).unwrap();
+        let Some(c) = self.conns.get_mut(&actor) else { return };
         let d = seq.wrapping_sub(c.reliable_in_seq) as i32;
         if d <= 0 || d > AHEAD_MAX as i32 {
             return;
@@ -794,7 +803,7 @@ impl Server {
             slice.id.target = to_player;
         }
         let chunks = slice.data.len().div_ceil(RELIABLE_SLICE_MAX);
-        let to_conn = self.conns.get_mut(&to_actor).unwrap();
+        let Some(to_conn) = self.conns.get_mut(&to_actor) else { return };
         let queued_bytes: usize = to_conn.reliable_out.iter().map(|s| s.data.len()).sum();
         if to_conn.reliable_out.len() + chunks > OUT_MAX || queued_bytes.saturating_add(slice.data.len()) > RELIABLE_OUT_BYTES_MAX {
             self.log.push(format!(
@@ -826,7 +835,7 @@ impl Server {
     /// `fragment == 0`, so slices are kept at or under `RELIABLE_SLICE_MAX`.
     pub(super) fn send_reliable_v2(&mut self, actor: i32, out: &mut Out) {
         for _ in 0..RELIABLE_PER_TICK {
-            let c = self.conns.get_mut(&actor).unwrap();
+            let Some(c) = self.conns.get_mut(&actor) else { break };
             let Some(slice) = c.reliable_out.pop_front() else {
                 break;
             };

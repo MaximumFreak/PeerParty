@@ -453,7 +453,7 @@ impl Peer {
                 } else {
                     None
                 };
-                let ch = self.channel(channel).unwrap();
+                let Some(ch) = self.channel(channel) else { return false };
                 match unseq_group {
                     Some(g) => c.group = g,
                     None => {
@@ -466,7 +466,7 @@ impl Peer {
             }
             return true;
         }
-        let ch = self.channel(channel).unwrap();
+        let Some(ch) = self.channel(channel) else { return false };
         let start = if unsequenced { ch.out_unseq_rel_seq } else { ch.out_rel_seq } + 1;
         let count = payload.len().div_ceil(frag_len) as u32;
         for i in 0..count {
@@ -686,7 +686,9 @@ impl Peer {
         let mut full = vec![0u8; total as usize];
         let mut head = Cmd::default();
         for s in start..end {
-            let f = if sequenced { ch.in_reliable.remove(&s) } else { ch.unseq_frags.remove(&s) }.unwrap();
+            let Some(f) = (if sequenced { ch.in_reliable.remove(&s) } else { ch.unseq_frags.remove(&s) }) else {
+                return;
+            };
             let off = f.frag_off as usize;
             full[off..off + f.payload.len()].copy_from_slice(&f.payload);
             if s == start {
@@ -714,7 +716,7 @@ impl Peer {
         let mut keys: Vec<u8> = self.channels.keys().copied().collect();
         keys.sort();
         for k in keys {
-            let ch = self.channels.get_mut(&k).unwrap();
+            let Some(ch) = self.channels.get_mut(&k) else { continue };
             if let Some(c) = ch.in_unsequenced.pop_front() {
                 return Some(Delivery { channel: k, reliable: c.reliable(), payload: c.payload });
             }
@@ -724,8 +726,9 @@ impl Peer {
                     ch.in_unreliable.remove(&u);
                     continue;
                 }
-                if c.seq <= ch.in_rel_seq {
-                    let c = ch.in_unreliable.remove(&u).unwrap();
+                if c.seq <= ch.in_rel_seq
+                    && let Some(c) = ch.in_unreliable.remove(&u)
+                {
                     ch.in_unrel_seq = c.unrel_seq;
                     return Some(Delivery { channel: k, reliable: false, payload: c.payload });
                 }
@@ -736,10 +739,11 @@ impl Peer {
                 if c.ty == ct::FRAGMENT {
                     continue;
                 }
-                let c = ch.in_reliable.remove(&next).unwrap();
-                ch.in_rel_seq = c.seq;
-                if c.ty == ct::RELIABLE {
-                    return Some(Delivery { channel: k, reliable: true, payload: c.payload });
+                if let Some(c) = ch.in_reliable.remove(&next) {
+                    ch.in_rel_seq = c.seq;
+                    if c.ty == ct::RELIABLE {
+                        return Some(Delivery { channel: k, reliable: true, payload: c.payload });
+                    }
                 }
             }
         }
@@ -788,7 +792,7 @@ impl Peer {
         // Control channel first, then data channels in order.
         keys.sort_by_key(|k| if *k == CONTROL { -1 } else { *k as i32 });
         for k in keys {
-            let ch = self.channels.get_mut(&k).unwrap();
+            let Some(ch) = self.channels.get_mut(&k) else { continue };
             for c in ch.out_reliable.drain(..) {
                 queue.push((c, Some(Sent { cmd: Cmd::default(), sent_at: 0, count: 0, rto: 0, deadline: 0 })));
             }
