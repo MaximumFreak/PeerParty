@@ -19,7 +19,7 @@
 //! hasn't passed yet is not written (`RingHeader::pick`), and that frame isn't copied.
 
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader, SLOTS};
@@ -78,7 +78,7 @@ impl Drop for Link {
     }
 }
 
-static LINK: Mutex<Option<Arc<Link>>> = Mutex::new(None);
+static LINK: Mutex<Option<Arc<Link>>> = Mutex::new("video.capture.link", None);
 /// The compositor's `RingHeader::presents` counter as last seen by `pace()`.
 static LAST_PACED_PRESENT: AtomicU64 = AtomicU64::new(0);
 /// Drift-free frame deadline (microseconds since process start) for FPS caps and
@@ -531,7 +531,7 @@ pub fn has_free_slot(generation: u32, release_completed: u64, content_completed:
 static CURRENT: AtomicU32 = AtomicU32::new(0);
 static CURRENT_AT: AtomicU64 = AtomicU64::new(0);
 /// The sets reported lately, to report one again (`take_over`).
-static REPORTED: Mutex<Vec<SurfaceMsg>> = Mutex::new(Vec::new());
+static REPORTED: Mutex<Vec<SurfaceMsg>> = Mutex::new("video.capture.reported", Vec::new());
 const KEEP_REPORTED: usize = 8;
 /// How long the set the session draws may go without a frame before another set the game
 /// presents is drawn instead.
@@ -660,7 +660,7 @@ impl FrameTimeWindow {
     }
 }
 
-static FRAME_WINDOW: Mutex<FrameTimeWindow> = Mutex::new(FrameTimeWindow::new());
+static FRAME_WINDOW: Mutex<FrameTimeWindow> = Mutex::new("video.capture.frame_window", FrameTimeWindow::new());
 
 /// The copy into `slot` is submitted, finished at content-fence value `ready`: the
 /// session is told. The event is set while the link is held: a `HostMsg::Capture` closing
@@ -692,7 +692,7 @@ pub fn next_generation() -> u32 {
 
 /// The handle sets of the two generations before the current one, kept open so the
 /// session can still duplicate them if its `surface` came late.
-static RETIRED: Mutex<Vec<Vec<usize>>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<Vec<Vec<usize>>> = Mutex::new("video.capture.retired", Vec::new());
 
 /// Lets go of a generation's handles, two generations later.
 fn retire(handles: Vec<HANDLE>) {
@@ -1538,7 +1538,7 @@ pub(crate) mod tests {
     }
 
     /// The tests that link to a ring block take turns (the link is one per process).
-    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new("video.capture.serial", ());
 
     /// A ring block of this process's own, as the session makes one.
     pub(crate) fn session_ring() -> (HANDLE, String) {

@@ -26,7 +26,7 @@ use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Once};
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
@@ -38,7 +38,7 @@ use crate::util::json::Json;
 use crate::log;
 
 static START: Once = Once::new();
-static OUT: Mutex<Option<Sender<String>>> = Mutex::new(None);
+static OUT: Mutex<Option<Sender<String>>> = Mutex::new("ipc.out", None);
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 
 /// How often the state is checked for changes.
@@ -94,7 +94,7 @@ pub fn hand_over() {
 static HANDED_OVER: AtomicBool = AtomicBool::new(false);
 
 /// Players blocked from the overlay in this run, with their fingerprints (for Undo).
-static BLOCKED: Mutex<Vec<(PeerId, String)>> = Mutex::new(Vec::new());
+static BLOCKED: Mutex<Vec<(PeerId, String)>> = Mutex::new("ipc.blocked", Vec::new());
 
 /// Whether this process has let the launcher go to a program it started.
 pub fn handed_over() -> bool {
@@ -121,7 +121,7 @@ pub fn note_notice(notice: Notice) {
 /// and as a notice in the overlay (in the player's language), that it stays on this PC
 /// in `path`, out of reach of the real service and of other PCs.
 pub fn local_store(service: &'static str, path: &std::path::Path) {
-    static SAID: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    static SAID: Mutex<Vec<&'static str>> = Mutex::new("ipc.said", Vec::new());
     {
         let mut said = crate::sys::lock(&SAID);
         if said.contains(&service) {

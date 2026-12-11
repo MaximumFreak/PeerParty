@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -23,7 +23,7 @@ type Execute = unsafe extern "system" fn(usize, u32, *const usize);
 static EXECUTE: OnceLock<GenericDetour<Execute>> = OnceLock::new();
 
 /// Direct command queues the game submitted on, with their device (AddRef'd, kept).
-static QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+static QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new("video.d3d12.queues", Vec::new());
 
 /// Hooks ExecuteCommandLists, once d3d12.dll is loaded (again later if it wasn't yet).
 pub fn install() {
@@ -155,7 +155,7 @@ impl Drop for QueueRef {
 }
 
 /// Swap chains and the queue each was made on (AddRef'd, kept).
-static SWAP_QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+static SWAP_QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new("video.d3d12.swap_queues", Vec::new());
 
 /// A swap chain was made on `device` (fullscreen.rs's CreateSwapChain hooks): for
 /// Direct3D 12 that's the queue it presents on, which it doesn't hand back later.

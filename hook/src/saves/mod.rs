@@ -71,7 +71,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::{Mutex, RwLock};
+use peerparty_core::sync::RwLock;
+use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::sys::read;
@@ -122,20 +123,20 @@ struct Pair {
 
 /// A SteamID of its own for this PC (`adopt_steam`): the id, and the SteamIDs whose saves
 /// are never taken for an earlier one of its own (steam_api's, this PC's slots' now).
-static GUESS: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
+static GUESS: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new("saves.guess", None);
 /// A synthetic GFWL XUID for this PC (`adopt_earlier_ids`): the XUID, and other slots'
 /// XUIDs that are never taken as player 1's existing save.
-static GUESS_GFWL: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
+static GUESS_GFWL: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new("saves.guess_gfwl", None);
 
 static PAIRS: RwLock<Vec<Pair>> = RwLock::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static UNMATCHED_SHOWN: AtomicUsize = AtomicUsize::new(0);
 /// Roots already handled this run (the side the game uses now).
-static DONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static DONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("saves.done", HashSet::new()));
 /// Held while a save is looked at and copied: a second thread touching the same save
 /// meanwhile (a loader thread opening the file the main thread's touch is copying)
 /// waits for the copy to finish rather than opening it half written.
-static COPYING: Mutex<()> = Mutex::new(());
+static COPYING: Mutex<()> = Mutex::new("saves.copying", ());
 
 thread_local! {
     /// Set while PeerParty itself is copying, so its own file calls pass straight through.

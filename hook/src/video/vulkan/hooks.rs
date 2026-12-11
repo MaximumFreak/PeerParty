@@ -35,7 +35,7 @@ pub(super) struct Real {
 /// The last ones the game was given by either lookup. `vkGetInstanceProcAddr`'s are the
 /// loader's, which work for every device; `vkGetDeviceProcAddr`'s are one device's driver
 /// functions, which must only be called for that device (`DEV_REAL`).
-pub(super) static REAL: Mutex<Real> = Mutex::new(Real {
+pub(super) static REAL: Mutex<Real> = Mutex::new("video.vk.real", Real {
     create_device: 0,
     get_queue: 0,
     get_queue2: 0,
@@ -49,7 +49,7 @@ pub(super) static REAL: Mutex<Real> = Mutex::new(Real {
 });
 
 /// Per device: the real functions `vkGetDeviceProcAddr` gave for it.
-pub(super) static DEV_REAL: LazyLock<Mutex<HashMap<usize, Real>>> = LazyLock::new(Mutex::default);
+pub(super) static DEV_REAL: LazyLock<Mutex<HashMap<usize, Real>>> = LazyLock::new(|| Mutex::new("video.vk.dev_real", HashMap::new()));
 
 /// The real `which` for `dev`: its own driver's when the game looked it up on that device,
 /// else the last one handed out.
@@ -64,10 +64,10 @@ pub(super) fn real_for(dev: Option<usize>, which: fn(&Real) -> Pfn) -> Pfn {
 }
 
 /// The surfaces made, and their windows (the most recent last, a few kept).
-pub(super) static SURFACES: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+pub(super) static SURFACES: Mutex<Vec<(u64, usize)>> = Mutex::new("video.vk.surfaces", Vec::new());
 pub(super) const MAX_SURFACES: usize = 32;
 /// The swap chains alive and their windows (0 when not known), and how many have one.
-pub(super) static WINDOWS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+pub(super) static WINDOWS: Mutex<Vec<(u64, usize)>> = Mutex::new("video.vk.windows", Vec::new());
 pub(super) static WINDOWED: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) type ExportDetour<T> = OnceLock<GenericDetour<T>>;
@@ -82,7 +82,7 @@ pub(super) static X_CREATE_SURFACE: ExportDetour<CreateSurface> = OnceLock::new(
 pub(super) static X_GET_MEM_PROPS2: ExportDetour<GetMemProps2> = OnceLock::new();
 /// The loader exports patched (`patch_exports`): a lookup that hands one out isn't
 /// wrapped again.
-pub(super) static PATCHED: Mutex<Vec<Pfn>> = Mutex::new(Vec::new());
+pub(super) static PATCHED: Mutex<Vec<Pfn>> = Mutex::new("video.vk.patched", Vec::new());
 
 pub(super) fn patch<T>(slot: &OnceLock<GenericDetour<T>>, addr: Option<usize>, detour: T) -> usize
 where
