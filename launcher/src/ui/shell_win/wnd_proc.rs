@@ -36,7 +36,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             return 0;
         }
         WM_APP_UPDATE_CURSOR => {
-            if st.mode.load(Ordering::Acquire) == MODE_SESSION {
+            if st.mode() == ShellMode::Session {
                 let wd_ptr = st.session_wdata.load(Ordering::Acquire);
                 let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
                 let overlay_owns = wp != 0 || wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed));
@@ -75,7 +75,7 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
         _ => {}
     }
 
-    if st.mode.load(Ordering::Acquire) == MODE_SESSION {
+    if st.mode() == ShellMode::Session {
         let wd_ptr = st.session_wdata.load(Ordering::Acquire);
         let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
         if msg == WM_DPICHANGED {

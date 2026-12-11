@@ -70,7 +70,7 @@ fn add_friend_says_everyone_is_a_friend_already() {
     let mut o = Overlay::new("Game".into());
     o.state = invites_state(&[(3, "Alex")], 0);
     o.open(Page::Players, false);
-    o.friend_add = true;
+    o.players_mode = PlayersMode::FriendAdd;
     press(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
     let rows = o.rows();
     assert_eq!(rows[0].title, t!("overlay.friend_add"));

@@ -366,7 +366,7 @@ impl SessionHost {
 
     /// Begins zooming back into the live game from the Unified Shell.
     pub(super) fn close_shell(&mut self, why: &str) {
-        if !self.shell.ui.is_visible() || self.close.since.is_some() {
+        if !self.shell.ui.is_visible() || self.close.is_closing() {
             return;
         }
         crate::launch::shell_note(&format!("session: unified shell begin_close ({why})"));
@@ -1043,7 +1043,7 @@ impl SessionHost {
             monitor_count: mon_count,
             active_monitor: self.shell.ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
-            closing: self.close.since.is_some(),
+            closing: self.close.is_closing(),
             inputs_ready,
             profiles,
             kbm_devices,

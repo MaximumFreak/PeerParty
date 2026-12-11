@@ -262,7 +262,7 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     }
 
     st.session_wdata.store(params.wdata, Ordering::Release);
-    st.mode.store(MODE_SESSION, Ordering::Release);
+    st.set_mode(ShellMode::Session);
     st.launching_ppp_bits.store(0, Ordering::Release);
     st.fullscreen_morphed.store(true, Ordering::Release);
     st.underlay_evicted.store(true, Ordering::Release);
@@ -408,7 +408,7 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
 /// `defer_geometry` is false, also restores desktop style and `WINDOWPLACEMENT` immediately.
 pub(super) unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool, defer_geometry: bool, returned_gpu: Option<Gpu>) {
     st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
-    st.mode.store(MODE_LAUNCHER, Ordering::Release);
+    st.set_mode(ShellMode::Launcher);
     st.session_restored.store(!keep_fullscreen, Ordering::Release);
     *st.drag_rect_px.lock() = None;
     if let Some(g) = returned_gpu {

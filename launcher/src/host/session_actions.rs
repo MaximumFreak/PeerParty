@@ -36,16 +36,19 @@ impl SessionHost {
                     self.input.stop_rumble();
                     self.shell.ui.cancel_auto_zoom();
                     if let Some(c) = self.compositor.as_ref() {
-                        if self.close.since.is_none() {
-                            c.close_instances(&self.instances, "Close Session in Unified Shell");
-                            self.close.since = Some(Instant::now());
-                        } else if !self.close.ended_all {
-                            self.close.ended_all = true;
-                            self.close.ended_all_at = Some(Instant::now());
-                            c.terminate_instances(&self.instances, "Force Close in Unified Shell");
+                        match self.close {
+                            ClosePhase::Idle => {
+                                c.close_instances(&self.instances, "Close Session in Unified Shell");
+                                self.close = ClosePhase::Waiting { since: Instant::now() };
+                            }
+                            ClosePhase::Waiting { .. } => {
+                                self.close = ClosePhase::Escalated { at: Instant::now() };
+                                c.terminate_instances(&self.instances, "Force Close in Unified Shell");
+                            }
+                            ClosePhase::Escalated { .. } => {}
                         }
-                    } else if self.close.since.is_none() {
-                        self.close.since = Some(Instant::now());
+                    } else if !self.close.is_closing() {
+                        self.close = ClosePhase::Waiting { since: Instant::now() };
                     }
                 }
                 ShellAction::SwitchGame(req) => {
@@ -59,8 +62,8 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_ref() {
                         c.close_instances(&self.instances, "Switch Game from Unified Shell Library");
                     }
-                    if self.close.since.is_none() {
-                        self.close.since = Some(Instant::now());
+                    if !self.close.is_closing() {
+                        self.close = ClosePhase::Waiting { since: Instant::now() };
                     }
                 }
                 ShellAction::SyncPrefs(before, after) => self.apply_sync_prefs(before, after),

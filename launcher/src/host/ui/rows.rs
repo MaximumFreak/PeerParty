@@ -79,11 +79,11 @@ impl Overlay {
         let st = &self.state;
         if st.can_invite {
             let anyone = st.peers.iter().any(|p| !p.server && !p.with_me && (p.via.is_empty() || p.via == "lan"));
-            if !anyone && !self.invite_mode {
+            if !anyone && !self.invite_mode() {
                 return None;
             }
             let room = st.lobby.as_ref().is_some_and(|l| l.kind == "photon.room");
-            let detail = if self.invite_mode {
+            let detail = if self.invite_mode() {
                 t!("overlay.invite_asked")
             } else if room {
                 t!("overlay.invite_code_detail")
@@ -97,7 +97,7 @@ impl Overlay {
             Some(_) => true,
             None => !st.invite_note.is_empty(),
         };
-        (worth || self.invite_mode).then(|| Row::info(t!("overlay.invite_all"), st.why_no_invite()).icon(Icon::People, Tone::Plain))
+        (worth || self.invite_mode()).then(|| Row::info(t!("overlay.invite_all"), st.why_no_invite()).icon(Icon::People, Tone::Plain))
     }
 
     /// Types the room code on the clipboard into the game: closes the overlay first.
@@ -190,7 +190,7 @@ impl Overlay {
             if p.public() { r.third(details.0, details.1) } else { r }
         } else if st.official_servers && self.peer_connect_ip(p).is_some() {
             Row::action(name, detail, Action::CopyPeerIp(i), t!("overlay.copy_ip")).third(details.0, details.1)
-        } else if self.invite_mode {
+        } else if self.invite_mode() {
             Row::action(name, detail, Action::Invite(i), t!("overlay.invite")).third(details.0, details.1)
         } else if p.with_me && st.voice_in_use {
             Row::action(name, detail, Action::ToggleMute(i), if p.muted { t!("overlay.unmute") } else { t!("overlay.mute") }).third(details.0, details.1)
@@ -225,14 +225,16 @@ impl Overlay {
             }
             rows.push(self.audio_row());
         }
-        if self.friend_add {
+        if self.players_mode == PlayersMode::FriendAdd {
             rows.push(Row::info(t!("overlay.friend_add"), t!("overlay.friend_add_detail")).icon(Icon::People, Tone::Good));
         }
         if let Some(l) = st.lobby.as_ref().filter(|l| l.kind == "photon.room") {
             rows.push(self.room_row(l));
         }
         rows.extend(self.invite_all());
-        if let Some((_, name, _)) = self.blocked.as_ref().filter(|b| b.2.elapsed() < BLOCK_UNDO) {
+        if let BlockState::Blocked { name, at, .. } = &self.block_state
+            && at.elapsed() < BLOCK_UNDO
+        {
             rows.push(Row::action(t!("overlay.blocked_now", name = name), t!("overlay.blocked_now_detail"), Action::Unblock, t!("overlay.undo")).icon(Icon::Shield, Tone::Warn));
         }
         if st.voice_in_use {
@@ -267,7 +269,7 @@ impl Overlay {
         // Typing a copied room code isn't relevant while inviting friends or while
         // already in a real SDK lobby, and sits below waiting invites so accepting an
         // invite or received code comes first.
-        if st.codes && !self.invite_mode && !in_real_lobby {
+        if st.codes && !self.invite_mode() && !in_real_lobby {
             rows.push(self.paste_row());
         }
         let groups: [(&str, fn(&Peer) -> bool); 4] = [
@@ -278,7 +280,7 @@ impl Overlay {
         ];
         for (title, belongs) in groups {
             // A server can't be invited anywhere.
-            let members: Vec<usize> = (0..st.peers.len()).filter(|&i| belongs(&st.peers[i]) && !listed.contains(&i) && !(st.peers[i].server && self.invite_mode)).collect();
+            let members: Vec<usize> = (0..st.peers.len()).filter(|&i| belongs(&st.peers[i]) && !listed.contains(&i) && !(st.peers[i].server && self.invite_mode())).collect();
             if members.is_empty() {
                 continue;
             }
@@ -492,7 +494,7 @@ impl Overlay {
             );
         }
         if p.public() {
-            let armed = self.block_armed.as_ref().is_some_and(|(a, at)| a == &p.id && at.elapsed() < BLOCK_ARMED);
+            let armed = matches!(&self.block_state, BlockState::Armed { id, at } if id == &p.id && at.elapsed() < BLOCK_ARMED);
             let row = if armed {
                 Row::action(t!("overlay.block_sure", name = p.name), t!("overlay.block_detail"), Action::Block(i), t!("overlay.block_again"))
             } else {
@@ -567,13 +569,13 @@ impl Overlay {
             // Two presses: the first asks, the second (within BLOCK_ARMED) blocks.
             Action::Block(i) => {
                 if let Some(p) = st.peers.get(i).filter(|p| p.public()) {
-                    let armed = self.block_armed.take().is_some_and(|(a, at)| a == p.id && at.elapsed() < BLOCK_ARMED);
+                    let armed = matches!(&self.block_state, BlockState::Armed { id, at } if id == &p.id && at.elapsed() < BLOCK_ARMED);
                     if armed {
                         out.push(msg(HostMsg::Block { peer: p.id.clone() }));
-                        self.blocked = Some((p.id.clone(), p.name.clone(), Instant::now()));
+                        self.block_state = BlockState::Blocked { id: p.id.clone(), name: p.name.clone(), at: Instant::now() };
                         self.open(Page::Players, false);
                     } else {
-                        self.block_armed = Some((p.id.clone(), Instant::now()));
+                        self.block_state = BlockState::Armed { id: p.id.clone(), at: Instant::now() };
                     }
                 }
             }
@@ -589,7 +591,9 @@ impl Overlay {
                 }
             }
             Action::Unblock => {
-                if let Some((id, ..)) = self.blocked.take().filter(|b| b.2.elapsed() < BLOCK_UNDO) {
+                if let BlockState::Blocked { id, at, .. } = std::mem::replace(&mut self.block_state, BlockState::Idle)
+                    && at.elapsed() < BLOCK_UNDO
+                {
                     out.push(msg(HostMsg::Unblock { peer: id }));
                 }
             }
