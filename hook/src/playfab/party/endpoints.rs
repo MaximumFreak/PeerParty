@@ -122,12 +122,14 @@ crate::sys::ffi::ffi_fn! {
                 user,
             },
         );
-        s.networks.get_mut(&net).unwrap().local_endpoint = Some(ep);
+        if let Some(n) = s.networks.get_mut(&net) {
+            n.local_endpoint = Some(ep);
+        }
         unsafe { put(out, ep) };
         if signed_in(&s.networks[&net]) {
             s.endpoint_done(Some(lan), net, ep, user, async_id, SUCCEEDED);
-        } else {
-            s.networks.get_mut(&net).unwrap().held_endpoint = Some((user, async_id));
+        } else if let Some(n) = s.networks.get_mut(&net) {
+            n.held_endpoint = Some((user, async_id));
         }
         // A game may create its endpoint right after asking to connect, before the join is
         // through: the others are told of it once it is (`JoinDone`).

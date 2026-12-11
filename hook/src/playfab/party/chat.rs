@@ -1769,7 +1769,9 @@ unsafe fn configure_stream(chat: usize, config: *const StreamConfig, async_id: u
         s.streams.insert(h, Stream::new(chat, kind, format, max_ms.max(40)));
         h
     });
-    let c = s.chats.get_mut(&chat).unwrap();
+    let Some(c) = s.chats.get_mut(&chat) else {
+        return E_BAD_HANDLE;
+    };
     let old = std::mem::replace(slot(c, kind), new);
     // The old stream stays valid until the game has seen this batch.
     s.forget.extend(old);

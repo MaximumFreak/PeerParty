@@ -221,10 +221,12 @@ impl Game {
             match (k, v) {
                 // A byte from older clients; Photon Realtime 4.1.6+ (`RoomOptions.MaxPlayers`
                 // is an int there; Fusion 1.1's) sends an int.
-                (Value::Byte(prop::MAX_PLAYERS), v) if v.as_i64().is_some() => {
-                    let n = v.as_i64().unwrap().clamp(0, 255) as u8;
-                    list |= self.max_players != n;
-                    self.max_players = n;
+                (Value::Byte(prop::MAX_PLAYERS), v) => {
+                    if let Some(n) = v.as_i64() {
+                        let n = n.clamp(0, 255) as u8;
+                        list |= self.max_players != n;
+                        self.max_players = n;
+                    }
                 }
                 (Value::Byte(prop::IS_VISIBLE), Value::Bool(b)) => {
                     hidden |= self.visible && !*b;

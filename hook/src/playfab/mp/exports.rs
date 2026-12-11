@@ -364,7 +364,9 @@ crate::sys::ffi::ffi_fn! {
         );
         match lan.create_lobby(lobby) {
             Ok(l) => {
-                s.lobbies.get_mut(&h).unwrap().phase = Phase::Joined;
+                if let Some(entry) = s.lobbies.get_mut(&h) {
+                    entry.phase = Phase::Joined;
+                }
                 s.set_view(h, View::of(&l));
                 let me = key(&entity.0, &entity.1);
                 s.lobby_changes.push(
@@ -387,7 +389,9 @@ crate::sys::ffi::ffi_fn! {
             }
             Err(e) => {
                 log!("pfmp-lan could not create lobby: {e:?}");
-                s.lobbies.get_mut(&h).unwrap().phase = Phase::Gone;
+                if let Some(entry) = s.lobbies.get_mut(&h) {
+                    entry.phase = Phase::Gone;
+                }
                 s.lobby_changes.push(
                     LobbyCompleted {
                         ty: CREATE_AND_JOIN_COMPLETED,

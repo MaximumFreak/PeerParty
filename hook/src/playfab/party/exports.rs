@@ -572,7 +572,9 @@ crate::sys::ffi::ffi_fn! {
             s.add_invitation(h, &invitation, &me, &entities, revocability);
         }
         if lan.is_owner(&guid) || lan.lobby(&guid).is_some() {
-            s.networks.get_mut(&h).unwrap().connected = true;
+            if let Some(n) = s.networks.get_mut(&h) {
+                n.connected = true;
+            }
             log!("party-lan connected to our network {guid}");
             connected(&mut s, h, descriptor, async_id);
         } else {

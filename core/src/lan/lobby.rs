@@ -983,7 +983,7 @@ impl State {
                 let checked = self.join_checks.get(&held.lobby.namespace).and_then(|check| check(&held.lobby, from, &secret));
                 self.waiting.retain(|(p, l, _)| !(*p == from && *l == id));
                 self.waiting_secrets.remove(&(from, id.clone()));
-                let held = self.lobbies.get_mut(&id).unwrap();
+                let Some(held) = self.lobbies.get_mut(&id) else { return };
                 let result = if !allowed {
                     JoinResult::NotAllowed
                 } else if let Some(r) = checked {

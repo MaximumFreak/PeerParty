@@ -276,8 +276,9 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
         }
         // Not on this device context (a window made where a gone one was, with another
         // pixel format): a new one, once.
-        let c = all.pop().unwrap();
-        retire(g, c);
+        if let Some(c) = all.pop() {
+            retire(g, c);
+        }
         if attempt == 1 {
             crate::log_throttled!(2, |n| log!("video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"));
         }
@@ -285,13 +286,14 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
     if !current {
         return;
     }
-    let c = all.last_mut().unwrap();
-    if let Some(f) = f {
-        let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
-        draw(g, c, &f, w, h);
-    }
-    if cap && let Some((w, h, _)) = size {
-        copy(c, w, h);
+    if let Some(c) = all.last_mut() {
+        if let Some(f) = f {
+            let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
+            draw(g, c, &f, w, h);
+        }
+        if cap && let Some((w, h, _)) = size {
+            copy(c, w, h);
+        }
     }
     unsafe { (g.make_current)(old_dc, old_ctx) };
 }

@@ -244,13 +244,15 @@ pub(super) fn pump(s: &mut State) {
                     if matches!(s.lobbies[&h].phase, Phase::Joined) {
                         s.gone(h, removed, None);
                     }
-                } else {
-                    s.lobbies.get_mut(&h).unwrap().dirty = true;
+                } else if let Some(l) = s.lobbies.get_mut(&h) {
+                    l.dirty = true;
                 }
             }
             Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => {
-                if let Some(h) = s.lobby_of(&lobby) {
-                    s.lobbies.get_mut(&h).unwrap().dirty = true;
+                if let Some(h) = s.lobby_of(&lobby)
+                    && let Some(l) = s.lobbies.get_mut(&h)
+                {
+                    l.dirty = true;
                 }
             }
             Event::PeerLeft(_) => {
@@ -288,7 +290,10 @@ pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinRe
     else {
         return;
     };
-    let Phase::Joining { kind, ctx, until, create, .. } = &mut s.lobbies.get_mut(&h).unwrap().phase else {
+    let Some(l) = s.lobbies.get_mut(&h) else {
+        return;
+    };
+    let Phase::Joining { kind, ctx, until, create, .. } = &mut l.phase else {
         return;
     };
     let (kind, ctx, until) = (*kind, *ctx, *until);

@@ -242,7 +242,9 @@ impl State {
                         device,
                         network: net,
                     });
-                    self.networks.get_mut(&net).unwrap().devices.push((device, peer));
+                    if let Some(n) = self.networks.get_mut(&net) {
+                        n.devices.push((device, peer));
+                    }
                     device
                 }
             };
@@ -263,7 +265,9 @@ impl State {
                         user: 0,
                     },
                 );
-                self.networks.get_mut(&net).unwrap().remote.push(ep);
+                if let Some(n) = self.networks.get_mut(&net) {
+                    n.remote.push(ep);
+                }
                 self.push(EndpointCreated {
                     ty: ENDPOINT_CREATED,
                     network: net,
@@ -276,7 +280,9 @@ impl State {
                 if fresh {
                     self.remote_chat_created(c);
                 }
-                self.networks.get_mut(&net).unwrap().chats.push(c);
+                if let Some(n) = self.networks.get_mut(&net) {
+                    n.chats.push(c);
+                }
                 self.chat_joined(net, c);
                 log!("party-lan chat control {entity} ({language}) joined network {}", self.networks[&net].guid);
                 self.apply_audio(net);
@@ -483,7 +489,9 @@ pub(super) fn pump(s: &mut State) {
                 }
                 let descriptor = s.networks[&h].descriptor;
                 if result == JoinResult::Ok {
-                    s.networks.get_mut(&h).unwrap().connected = true;
+                    if let Some(n) = s.networks.get_mut(&h) {
+                        n.connected = true;
+                    }
                     log!("party-lan connected to network {lobby}");
                     let async_id = s.networks[&h].connect_async;
                     connected(s, h, descriptor, async_id);

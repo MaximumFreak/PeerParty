@@ -547,7 +547,9 @@ fn connect(peer: Option<PeerId>, socket: String, cb: usize, addr: IpAddr, server
             // A join right as the game starts (a "join IP", or an invite's SteamID,
             // before the host's presence arrived): tick() looks again until IP_WAIT
             // is up.
-            s.conns.get_mut(&h).unwrap().waiting = Some((wait, Instant::now() + IP_WAIT));
+            if let Some(c) = s.conns.get_mut(&h) {
+                c.waiting = Some((wait, Instant::now() + IP_WAIT));
+            }
             log!("steam-lan gns connect {h:#x} on {socket}: nobody there yet ({wait:?}), waiting up to {}s", IP_WAIT.as_secs());
         }
         _ => {
@@ -1562,17 +1564,21 @@ vmethod! {
                 SCOPE_GLOBAL => {
                     s.global.insert(value, f);
                 }
-                SCOPE_LISTEN if s.listens.contains_key(&h) => {
-                    if value == CB_STATUS {
-                        s.listens.get_mut(&h).unwrap().status_cb = f;
+                SCOPE_LISTEN => {
+                    if let Some(l) = s.listens.get_mut(&h) {
+                        if value == CB_STATUS {
+                            l.status_cb = f;
+                        }
+                        return true;
                     }
-                    return true;
                 }
-                SCOPE_CONNECTION if s.conns.contains_key(&h) => {
-                    if value == CB_STATUS {
-                        s.conns.get_mut(&h).unwrap().status_cb = f;
+                SCOPE_CONNECTION => {
+                    if let Some(c) = s.conns.get_mut(&h) {
+                        if value == CB_STATUS {
+                            c.status_cb = f;
+                        }
+                        return true;
                     }
-                    return true;
                 }
                 _ => {}
             }
@@ -1650,8 +1656,10 @@ pub fn tick() {
         while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
             let mut s = crate::sys::lock(&S);
             let h = s.conns.iter().find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket).map(|(h, _)| *h);
-            if let (Some(h), true) = (h, p.data.len() >= 4) {
-                let c = s.conns.get_mut(&h).unwrap();
+            if let Some(h) = h
+                && p.data.len() >= 4
+                && let Some(c) = s.conns.get_mut(&h)
+            {
                 c.end_reason = i32::from_le_bytes(p.data[..4].try_into().unwrap());
                 c.end_debug = String::from_utf8_lossy(&p.data[4..]).into_owned();
             }
@@ -1673,7 +1681,7 @@ pub fn on_event(ev: &Event) {
         Event::ChanClosed { peer, socket, reason } if socket.starts_with(PREFIX) => {
             let mut s = crate::sys::lock(&S);
             let Some(h) = find(&s, *peer, socket) else { return };
-            let c = s.conns.get_mut(&h).unwrap();
+            let Some(c) = s.conns.get_mut(&h) else { return };
             let (state, end) = match reason {
                 CloseReason::Lost => (PROBLEM, END_REMOTE_TIMEOUT),
                 _ if c.state == CONNECTING && c.listen == 0 => (CLOSED_BY_PEER, END_NO_CONNECTION),

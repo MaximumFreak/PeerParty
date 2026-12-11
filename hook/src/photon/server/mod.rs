@@ -377,7 +377,7 @@ impl Server {
             }
         }
         for k in gone {
-            let g = self.games.remove(&k).unwrap();
+            let Some(g) = self.games.remove(&k) else { continue };
             if g.created {
                 self.log(&format!("photon: room '{}' closed", k.1));
             }
