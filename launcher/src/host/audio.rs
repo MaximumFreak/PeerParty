@@ -174,7 +174,7 @@ impl AudioMixer {
             #[cfg(windows)]
             win::apply_pid_mute(new, true);
             #[cfg(unix)]
-            self.router.wake();
+            self.router.follow_pid(old, new);
         }
     }
 
@@ -327,6 +327,9 @@ mod unix_audio {
         monitor_name: Option<String>,
         target: SlotAudioTarget,
         muted: bool,
+        /// Set when transitioning `muted: true -> false` so `sync_streams_once` does not
+        /// return early when no other slot is muted or routed.
+        pending_unmute: bool,
         resolved_label: String,
         pinned_missing_notified: bool,
         /// Set when switching back to `SystemDefault` mid-session so streams previously
@@ -344,6 +347,7 @@ mod unix_audio {
         per_display: bool,
         slots: Vec<SlotState>,
         legacy_muted_pids: HashSet<u32>,
+        legacy_unmute_pids: HashSet<u32>,
         snapshot: LiveAudioSnapshot,
         last_logged_sig: String,
         /// Remembered `(stream_id -> (slot, sink_index))` so we log transitions once.
@@ -367,6 +371,7 @@ mod unix_audio {
                 per_display: false,
                 slots: Vec::new(),
                 legacy_muted_pids: HashSet::new(),
+                legacy_unmute_pids: HashSet::new(),
                 snapshot: LiveAudioSnapshot::default(),
                 last_logged_sig: String::new(),
                 last_stream_routes: HashMap::new(),
@@ -556,7 +561,13 @@ mod unix_audio {
                 if g.slots.len() <= slot {
                     g.slots.resize_with(slot + 1, SlotState::default);
                 }
-                g.slots[slot].muted = mute;
+                let st = &mut g.slots[slot];
+                if st.muted && !mute {
+                    st.pending_unmute = true;
+                } else if mute {
+                    st.pending_unmute = false;
+                }
+                st.muted = mute;
                 g.dirty_streams = true;
             }
             self.ensure_started();
@@ -573,13 +584,33 @@ mod unix_audio {
                 let mut g = self.state.0.lock();
                 if mute {
                     g.legacy_muted_pids.insert(pid);
-                } else {
-                    g.legacy_muted_pids.remove(&pid);
+                    g.legacy_unmute_pids.remove(&pid);
+                } else if g.legacy_muted_pids.remove(&pid) {
+                    g.legacy_unmute_pids.insert(pid);
                 }
                 g.dirty_streams = true;
             }
             self.ensure_started();
             self.state.1.notify_all();
+        }
+
+        pub(super) fn follow_pid(&mut self, old: u32, new: u32) {
+            let mut updated = false;
+            {
+                let mut g = self.state.0.lock();
+                if g.legacy_muted_pids.remove(&old) {
+                    g.legacy_muted_pids.insert(new);
+                    g.legacy_unmute_pids.remove(&new);
+                    g.dirty_streams = true;
+                    updated = true;
+                }
+            }
+            if updated {
+                self.ensure_started();
+                self.state.1.notify_all();
+            } else {
+                self.wake();
+            }
         }
 
         pub(super) fn per_display_enabled(&self) -> bool {
@@ -652,24 +683,24 @@ mod unix_audio {
                 return;
             }
             // Signal stop & kill `pactl subscribe` child so the reader thread unblocks immediately.
-            let muted_roots: Vec<(usize, u32)> = {
+            let (muted_roots, legacy_muted): (Vec<(usize, u32)>, Vec<u32>) = {
                 let mut g = self.state.0.lock();
                 g.stop = true;
-                g.slots
+                let roots = g
+                    .slots
                     .iter()
                     .enumerate()
-                    .filter(|(_, s)| s.muted)
+                    .filter(|(_, s)| s.muted || s.pending_unmute)
                     .map(|(i, s)| (i, s.launch_pid))
-                    .collect()
+                    .collect();
+                let legacy = g
+                    .legacy_muted_pids
+                    .iter()
+                    .chain(g.legacy_unmute_pids.iter())
+                    .copied()
+                    .collect();
+                (roots, legacy)
             };
-            let legacy_muted: Vec<u32> = self
-                .state
-                .0
-                .lock()
-                .legacy_muted_pids
-                .iter()
-                .copied()
-                .collect();
             self.state.1.notify_all();
 
             if let Some(mut child) = self.subscribe_child.lock().take() {
@@ -853,13 +884,33 @@ mod unix_audio {
         }
     }
 
+    fn needs_mute_sync(
+        slots: &[SlotState],
+        legacy_muted: &HashSet<u32>,
+        legacy_unmute: &HashSet<u32>,
+    ) -> bool {
+        slots.iter().any(|s| s.muted || s.pending_unmute)
+            || !legacy_muted.is_empty()
+            || !legacy_unmute.is_empty()
+    }
+
     fn sync_streams_once(lock: &Mutex<SharedState>) {
-        let (host_pid, slots_cfg, snap, legacy_muted) = {
+        let (host_pid, slots_cfg, snap, legacy_muted, legacy_unmute) = {
             let g = lock.lock();
-            if g.stop || (g.slots.is_empty() && g.legacy_muted_pids.is_empty()) {
+            if g.stop
+                || (g.slots.is_empty()
+                    && g.legacy_muted_pids.is_empty()
+                    && g.legacy_unmute_pids.is_empty())
+            {
                 return;
             }
-            (g.host_pid, g.slots.clone(), g.snapshot.clone(), g.legacy_muted_pids.clone())
+            (
+                g.host_pid,
+                g.slots.clone(),
+                g.snapshot.clone(),
+                g.legacy_muted_pids.clone(),
+                g.legacy_unmute_pids.clone(),
+            )
         };
 
         // Compute desired sink (index, name, short label) for each slot.
@@ -867,7 +918,7 @@ mod unix_audio {
         let any_routing_active = slots_cfg
             .iter()
             .any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault) || s.restore_default);
-        let any_mute_active = slots_cfg.iter().any(|s| s.muted) || !legacy_muted.is_empty();
+        let any_mute_active = needs_mute_sync(&slots_cfg, &legacy_muted, &legacy_unmute);
         let default_sink_pair: Option<(u32, String)> = snap
             .default_sink
             .as_deref()
@@ -981,8 +1032,15 @@ mod unix_audio {
             .iter()
             .flat_map(|&p| process_tree_and_pgid(p))
             .collect();
+        let legacy_unmute_set: HashSet<u32> = legacy_unmute
+            .iter()
+            .flat_map(|&p| process_tree_and_pgid(p))
+            .collect();
 
         let mut matched_slots: HashSet<usize> = HashSet::new();
+        let mut slot_mute_failed: HashSet<usize> = HashSet::new();
+        let mut slot_move_failed: HashSet<usize> = HashSet::new();
+        let mut legacy_unmute_failed = false;
         for si in &streams {
             let mut matched: Option<(usize, &'static str)> = None;
             if si.peerparty_session == Some(host_pid)
@@ -1015,6 +1073,9 @@ mod unix_audio {
                         .stderr(Stdio::null())
                         .status()
                         .is_ok_and(|s| s.success());
+                    if !ok {
+                        slot_mute_failed.insert(sl);
+                    }
                     crate::launch::shell_note(&format!(
                         "[audio-route] mute P{} stream=#{} app={:?} match={how} mute={want_mute} ok={ok}",
                         sl + 1,
@@ -1047,22 +1108,12 @@ mod unix_audio {
                     if ok {
                         let mut g = lock.lock();
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
-                        if let Some(s) = g.slots.get_mut(sl) {
-                            s.ever_matched = true;
-                            if matches!(s.target, SlotAudioTarget::SystemDefault) {
-                                s.restore_default = false;
-                            }
-                        }
+                    } else {
+                        slot_move_failed.insert(sl);
                     }
                 } else if let Some((target_idx, target_name)) = &desired[sl].0 {
                     // Log once when a stream is already on its target sink (e.g. via PULSE_SINK).
                     let mut g = lock.lock();
-                    if let Some(s) = g.slots.get_mut(sl) {
-                        s.ever_matched = true;
-                        if matches!(s.target, SlotAudioTarget::SystemDefault) {
-                            s.restore_default = false;
-                        }
-                    }
                     if g.last_stream_routes.get(&si.index) != Some(&(sl, *target_idx)) {
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
                         crate::launch::shell_note(&format!(
@@ -1073,11 +1124,6 @@ mod unix_audio {
                             si.process_id,
                             target_idx
                         ));
-                    }
-                } else {
-                    let mut g = lock.lock();
-                    if let Some(s) = g.slots.get_mut(sl) {
-                        s.ever_matched = true;
                     }
                 }
             } else if !legacy_pid_set.is_empty()
@@ -1090,6 +1136,47 @@ mod unix_audio {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
+            } else if !legacy_unmute_set.is_empty()
+                && si.process_id.is_some_and(|p| legacy_unmute_set.contains(&p))
+                && si.muted
+            {
+                let ok = Command::new("pactl")
+                    .args(["set-sink-input-mute", &si.index.to_string(), "0"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    legacy_unmute_failed = true;
+                }
+            }
+        }
+
+        // Clear one-shot unmute / restore-default flags only after all streams for a slot
+        // have been processed without error (and without clobbering concurrent mutations).
+        {
+            let mut g = lock.lock();
+            for (sl, cfg) in slots_cfg.iter().enumerate() {
+                if let Some(s) = g.slots.get_mut(sl) {
+                    if matched_slots.contains(&sl) {
+                        s.ever_matched = true;
+                        if cfg.restore_default
+                            && matches!(s.target, SlotAudioTarget::SystemDefault)
+                            && !slot_move_failed.contains(&sl)
+                        {
+                            s.restore_default = false;
+                        }
+                    }
+                    if cfg.pending_unmute && !s.muted && !slot_mute_failed.contains(&sl) {
+                        s.pending_unmute = false;
+                    }
+                }
+            }
+            if !legacy_unmute_failed {
+                for pid in &legacy_unmute {
+                    g.legacy_unmute_pids.remove(pid);
+                }
             }
         }
 
@@ -1181,6 +1268,47 @@ mod unix_audio {
             }
         }
         seen
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::host::audio::AudioMixer;
+
+        #[test]
+        fn unix_unmute_and_follow_pid_keep_stream_sync_active() {
+            let mut m = AudioMixer::new();
+            // Mute and then unmute the sole slot with SystemDefault target:
+            // pending_unmute must stay set so sync_streams_once does not skip unmuting.
+            assert!(m.toggle_slot(0, 0));
+            assert!(m.is_slot_muted(0, 0));
+            assert!(!m.toggle_slot(0, 0));
+            assert!(!m.is_slot_muted(0, 0));
+            {
+                let g = m.router.state.0.lock();
+                assert!(g.slots[0].pending_unmute);
+                assert!(needs_mute_sync(&g.slots, &g.legacy_muted_pids, &g.legacy_unmute_pids));
+            }
+
+            // Legacy PID handoff via follow_pid must migrate legacy_muted_pids,
+            // and unmuting must record legacy_unmute_pids so sync_streams_once unmutes it.
+            let old_pid = 0x7FFF_FFFD;
+            let new_pid = 0x7FFF_FFFC;
+            m.set_muted(old_pid, true);
+            m.follow_pid(old_pid, new_pid);
+            {
+                let g = m.router.state.0.lock();
+                assert!(!g.legacy_muted_pids.contains(&old_pid));
+                assert!(g.legacy_muted_pids.contains(&new_pid));
+            }
+            m.set_muted(new_pid, false);
+            {
+                let g = m.router.state.0.lock();
+                assert!(!g.legacy_muted_pids.contains(&new_pid));
+                assert!(g.legacy_unmute_pids.contains(&new_pid));
+                assert!(needs_mute_sync(&g.slots, &g.legacy_muted_pids, &g.legacy_unmute_pids));
+            }
+        }
     }
 }
 
