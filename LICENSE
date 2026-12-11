@@ -24,7 +24,7 @@ Third-party code in this repository keeps its own licence:
 
 - vendor/retour: retour, BSD-2-Clause; see vendor/retour/LICENSE.
 - hook/src/photon: the protocol layer is ported from Luxon and Luxon Server,
-  BSD-3-Clause; see hook/src/photon/LICENSE-Luxon.
+  BSD-3-Clause; see hook_photon/src/photon/LICENSE-Luxon.
 - THIRD-PARTY-NOTICES.md lists the licence and notices of every other dependency that
   peerparty.exe contains.
 - hook/src/present/vkshaders.rs: Dear ImGui's Vulkan backend shaders,

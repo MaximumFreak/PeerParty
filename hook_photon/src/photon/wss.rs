@@ -14,7 +14,6 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::Duration;
 
-use crate::https::{HttpsService, Request};
 use crate::log;
 
 use super::server::WS_PORTS;
@@ -23,17 +22,20 @@ use super::server::WS_PORTS;
 /// 19093, 19090 and 19091 (name, master and game server before v5).
 pub const PORTS: [u16; 4] = [443, 19093, 19090, 19091];
 
-/// Photon's hosts on the local HTTPS server.
-pub static HTTPS: HttpsService = HttpsService {
-    name: "photon",
-    cert_names: || vec!["*.photonengine.io", "*.exitgames.com", "*.exitgamescloud.com", "*.photonengine.cn"],
-    is_host: |h| super::is_photon_host(host_name(h)),
-    // Only WebSockets are served; Photon's servers answer no plain requests.
-    handle: |_| (404, "{}".to_string()),
-    upgrade: Some(serve),
-    // UnityTls may read the ROOT store before the first connection comes here.
-    reads_root_early: || super::wanted() && ships_realtime_v5(),
-};
+/// Certificate SANs for Photon's hosts on the local HTTPS server.
+pub fn cert_names() -> Vec<&'static str> {
+    vec!["*.photonengine.io", "*.exitgames.com", "*.exitgamescloud.com", "*.photonengine.cn"]
+}
+
+/// Whether a `Host` header (with optional port) belongs to Photon.
+pub fn is_wss_host(h: &str) -> bool {
+    super::is_photon_host(host_name(h))
+}
+
+/// UnityTls may read the ROOT store before the first connection comes here.
+pub fn reads_root_early() -> bool {
+    super::wanted() && ships_realtime_v5()
+}
 
 /// A `Host` header without its port.
 fn host_name(h: &str) -> &str {
@@ -91,43 +93,50 @@ pub fn ws_port(host: Option<&str>) -> u16 {
 }
 
 /// The upgrade request again, as the client sent it.
-pub fn request_bytes(req: &Request) -> Vec<u8> {
-    let mut s = format!("{} {} HTTP/1.1\r\n", req.method, req.path);
-    for (k, v) in &req.headers {
+pub fn request_bytes(method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
+    let mut s = format!("{method} {path} HTTP/1.1\r\n");
+    for (k, v) in headers {
         s += &format!("{k}: {v}\r\n");
     }
     s += "\r\n";
     let mut out = s.into_bytes();
-    out.extend_from_slice(&req.body);
+    out.extend_from_slice(body);
     out
 }
 
-/// Takes over an upgraded connection: on to the Photon host's WebSocket port.
-fn serve(mut tls: crate::https::tls::TlsStream, req: &Request, pending: Vec<u8>) {
+/// Connects to the Photon host's plain WebSocket port and forwards the upgrade request +
+/// any already-buffered bytes, returning the upstream socket ready for `splice`.
+pub fn connect_upstream(
+    host: Option<&str>,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    pending: &[u8],
+) -> Option<TcpStream> {
     let Some((ip, _)) = super::target() else {
         log!("photon: no Photon server for a wss:// connection");
-        return;
+        return None;
     };
     if let IpAddr::V4(v4) = ip {
         super::note_given(v4);
     }
-    let to = SocketAddr::new(ip, ws_port(req.header("Host")));
+    let to = SocketAddr::new(ip, ws_port(host));
     // A stand-in's port goes over PeerParty (ipfwd's connect hook).
     let up = match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
         Ok(s) => s,
         Err(e) => {
             log!("photon: a wss:// connection couldn't reach {} port {}: {e}", redact(ip), to.port());
-            return;
+            return None;
         }
     };
     let _ = up.set_nodelay(true);
-    let mut first = request_bytes(req);
-    first.extend_from_slice(&pending);
+    let mut first = request_bytes(method, path, headers, body);
+    first.extend_from_slice(pending);
     if (&up).write_all(&first).is_err() {
-        return;
+        return None;
     }
-    let _ = tls.set_read_timeout(Some(POLL));
-    splice(&mut tls, up);
+    Some(up)
 }
 
 /// A LAN, loopback or stand-in address as it is; a public one isn't logged.
@@ -139,7 +148,7 @@ fn redact(ip: IpAddr) -> String {
 }
 
 /// How long a read of the client's side waits before the host's side is looked at.
-const POLL: Duration = Duration::from_millis(4);
+pub const POLL: Duration = Duration::from_millis(4);
 
 /// Copies both ways until either side closes. `client` has a read timeout (POLL); the
 /// host's side is read on a thread of its own.
@@ -198,10 +207,10 @@ mod tests {
     #[test]
     fn wss_hosts_are_photons() {
         for h in ["ns.photonengine.io", "ns.photonengine.io:443", "NS.EXITGAMES.COM:19093", "ns.photonengine.cn"] {
-            assert!((HTTPS.is_host)(h), "{h}");
+            assert!(is_wss_host(h), "{h}");
         }
-        assert!(!(HTTPS.is_host)("lobby.services.api.unity.com"));
-        let names = (HTTPS.cert_names)();
+        assert!(!is_wss_host("lobby.services.api.unity.com"));
+        let names = cert_names();
         assert!(names.contains(&"*.photonengine.io") && names.contains(&"*.exitgames.com"));
     }
 
@@ -230,17 +239,18 @@ mod tests {
 
     #[test]
     fn the_upgrade_request_goes_on_unchanged() {
-        let req = Request {
-            method: "GET".into(),
-            path: "/?libversion=5.1.16.0&sid=30&peerId=1_0&app=12345678".into(),
-            headers: vec![
-                ("Host".into(), "ns.photonengine.io".into()),
-                ("Upgrade".into(), "websocket".into()),
-                ("Sec-WebSocket-Protocol".into(), "GpBinaryV18".into()),
-            ],
-            body: vec![],
-        };
-        let text = String::from_utf8(request_bytes(&req)).unwrap();
+        let headers = vec![
+            ("Host".into(), "ns.photonengine.io".into()),
+            ("Upgrade".into(), "websocket".into()),
+            ("Sec-WebSocket-Protocol".into(), "GpBinaryV18".into()),
+        ];
+        let text = String::from_utf8(request_bytes(
+            "GET",
+            "/?libversion=5.1.16.0&sid=30&peerId=1_0&app=12345678",
+            &headers,
+            &[],
+        ))
+        .unwrap();
         assert_eq!(
             text,
             "GET /?libversion=5.1.16.0&sid=30&peerId=1_0&app=12345678 HTTP/1.1\r\nHost: ns.photonengine.io\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: GpBinaryV18\r\n\r\n"
@@ -267,20 +277,22 @@ mod tests {
         let bridge = std::thread::spawn(move || {
             let (mut c, _) = front.accept().unwrap();
             let up = TcpStream::connect(host_addr).unwrap();
-            let req = Request {
-                method: "GET".into(),
-                path: "/?libversion=5.1.16.0&sid=30&peerId=1_0&app=12345678".into(),
-                headers: vec![
-                    ("Host".into(), "ns.photonengine.io".into()),
-                    ("Upgrade".into(), "websocket".into()),
-                    ("Connection".into(), "Upgrade".into()),
-                    ("Sec-WebSocket-Key".into(), "dGhlIHNhbXBsZSBub25jZQ==".into()),
-                    ("Sec-WebSocket-Version".into(), "13".into()),
-                    ("Sec-WebSocket-Protocol".into(), "GpBinaryV18".into()),
-                ],
-                body: vec![],
-            };
-            (&up).write_all(&request_bytes(&req)).unwrap();
+            let headers = vec![
+                ("Host".into(), "ns.photonengine.io".into()),
+                ("Upgrade".into(), "websocket".into()),
+                ("Connection".into(), "Upgrade".into()),
+                ("Sec-WebSocket-Key".into(), "dGhlIHNhbXBsZSBub25jZQ==".into()),
+                ("Sec-WebSocket-Version".into(), "13".into()),
+                ("Sec-WebSocket-Protocol".into(), "GpBinaryV18".into()),
+            ];
+            (&up)
+                .write_all(&request_bytes(
+                    "GET",
+                    "/?libversion=5.1.16.0&sid=30&peerId=1_0&app=12345678",
+                    &headers,
+                    &[],
+                ))
+                .unwrap();
             c.set_read_timeout(Some(POLL)).unwrap();
             splice(&mut c, up);
         });

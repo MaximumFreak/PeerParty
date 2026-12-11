@@ -392,7 +392,7 @@ use SDK DLLs copied from games you have installed ([docs/testing.md](docs/testin
 
 MIT, see [LICENSE](LICENSE). retour in `vendor\retour` is BSD-2-Clause (the published
 crate, with local fixes). The Photon servers in `hook\src\photon` are ported from Luxon and
-Luxon Server, BSD-3-Clause (`hook\src\photon\LICENSE-Luxon`).
+Luxon Server, BSD-3-Clause (`hook_photon\src\photon\LICENSE-Luxon`).
 
 PeerParty is an independent project. It is not affiliated with, endorsed by or sponsored
 by Valve, Epic Games, Microsoft, GOG, Exit Games, Unity Technologies or any game

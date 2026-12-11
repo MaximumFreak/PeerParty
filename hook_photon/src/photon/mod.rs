@@ -92,14 +92,11 @@ pub fn is_photon_host(host: &str) -> bool {
         .any(|d| h == *d || h.ends_with(&format!(".{d}")))
 }
 
-/// Lookups of Photon Cloud's hosts go to the LAN's Photon servers.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "photon", is_host: is_photon_host, redirect };
-
-fn wanted() -> bool {
+pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("photon")
         && crate::config::HookConfig::global().photon != Some(false)
-        && !crate::config::modes::official("photon")
+        && !crate::host::config_modes_official("photon")
 }
 
 /// Whether this game has looked up Photon (it joins rooms by code).
