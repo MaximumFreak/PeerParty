@@ -44,17 +44,25 @@ type CreateSemaphoreExW = unsafe extern "system" fn(*const core::ffi::c_void, i3
 /// CreateFileMappingW: (file, attributes, protection, size high, size low, name).
 type CreateFileMappingW = unsafe extern "system" fn(isize, *const core::ffi::c_void, u32, u32, u32, *const u16) -> isize;
 
-static CREATE: OnceLock<GenericDetour<CreateMutexW>> = OnceLock::new();
-static CREATE_EX: OnceLock<GenericDetour<CreateMutexExW>> = OnceLock::new();
-static OPEN: OnceLock<GenericDetour<OpenMutexW>> = OnceLock::new();
-static EVENT: OnceLock<GenericDetour<CreateEventW>> = OnceLock::new();
-static EVENT_EX: OnceLock<GenericDetour<CreateMutexExW>> = OnceLock::new();
-static OPEN_EVENT: OnceLock<GenericDetour<OpenMutexW>> = OnceLock::new();
-static SEMAPHORE: OnceLock<GenericDetour<CreateSemaphoreW>> = OnceLock::new();
-static SEMAPHORE_EX: OnceLock<GenericDetour<CreateSemaphoreExW>> = OnceLock::new();
-static OPEN_SEMAPHORE: OnceLock<GenericDetour<OpenMutexW>> = OnceLock::new();
-static MAPPING: OnceLock<GenericDetour<CreateFileMappingW>> = OnceLock::new();
-static OPEN_MAPPING: OnceLock<GenericDetour<OpenMutexW>> = OnceLock::new();
+macro_rules! detours {
+    ($($name:ident : $ty:ty;)*) => {
+        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+    };
+}
+
+detours! {
+    CREATE: CreateMutexW;
+    CREATE_EX: CreateMutexExW;
+    OPEN: OpenMutexW;
+    EVENT: CreateEventW;
+    EVENT_EX: CreateMutexExW;
+    OPEN_EVENT: OpenMutexW;
+    SEMAPHORE: CreateSemaphoreW;
+    SEMAPHORE_EX: CreateSemaphoreExW;
+    OPEN_SEMAPHORE: OpenMutexW;
+    MAPPING: CreateFileMappingW;
+    OPEN_MAPPING: OpenMutexW;
+}
 
 const MARKER: &str = "SingleInstanceMutex";
 

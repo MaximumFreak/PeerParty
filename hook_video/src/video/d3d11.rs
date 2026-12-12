@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use super::Frame;
-use super::com::{compile, release, vcall};
+use super::com::{Mapped, Texture2dDesc, compile, release, vcall};
 
 const HLSL: &str = r#"
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -80,28 +80,6 @@ const FORMAT_B8G8R8A8_UNORM: u32 = 87;
 
 /// D3D11_1_UAV_SLOT_COUNT.
 const UAV_SLOTS_11_1: usize = 64;
-
-#[repr(C)]
-struct Texture2dDesc {
-    width: u32,
-    height: u32,
-    mip_levels: u32,
-    array_size: u32,
-    format: u32,
-    sample_count: u32,
-    sample_quality: u32,
-    usage: u32,
-    bind_flags: u32,
-    cpu_access: u32,
-    misc: u32,
-}
-
-#[repr(C)]
-struct Mapped {
-    data: *mut u8,
-    row_pitch: u32,
-    depth_pitch: u32,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

@@ -805,20 +805,7 @@ fn typed(format: u32) -> u32 {
     }
 }
 
-#[repr(C)]
-pub(super) struct Texture2dDesc {
-    pub width: u32,
-    pub height: u32,
-    pub mip_levels: u32,
-    pub array_size: u32,
-    pub format: u32,
-    pub sample_count: u32,
-    pub sample_quality: u32,
-    pub usage: u32,
-    pub bind_flags: u32,
-    pub cpu_access: u32,
-    pub misc: u32,
-}
+pub(super) use super::com::{Mapped, Texture2dDesc};
 
 /// D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.
 const MISC_SHARED_NT: u32 = 0x2 | 0x800;
@@ -1102,13 +1089,7 @@ impl D3d11Readback {
         let order = if self.staging[1].1 < self.staging[0].1 { [1, 0] } else { [0, 1] };
         let busy = order.map(|i| self.staging[i].1 != 0);
         for i in order.into_iter().zip(busy).filter_map(|(i, b)| b.then_some(i)) {
-            #[repr(C)]
-            struct Mapped {
-                data: *const u8,
-                row_pitch: u32,
-                depth_pitch: u32,
-            }
-            let mut m = Mapped { data: std::ptr::null(), row_pitch: 0, depth_pitch: 0 };
+            let mut m = Mapped { data: std::ptr::null_mut(), row_pitch: 0, depth_pitch: 0 };
             // ID3D11DeviceContext::Map (14), Unmap (15).
             if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut Mapped) -> i32, self.staging[i].0, 0, 1, 0x10_0000, &mut m) < 0 {
                 break;

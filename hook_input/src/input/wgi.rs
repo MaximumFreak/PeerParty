@@ -22,9 +22,8 @@ use peerparty_core::sync::{Mutex, traced};
 use peerparty_protocol::input_shm::VirtualPad;
 use retour::GenericDetour;
 
-use super::{Policy, module, policy, proc_addr};
+use super::{Policy, arm_once as arm, module, policy, proc_addr, release, slot};
 use crate::log;
-use crate::sys::hook::with_lock;
 
 type GamepadReading = unsafe extern "system" fn(usize, *mut u8) -> i32;
 type RawReading = unsafe extern "system" fn(usize, u32, *mut u8, u32, *mut i32, u32, *mut f64, *mut u64) -> i32;
@@ -188,7 +187,7 @@ crate::sys::ffi::ffi_fn! {
             || (want == IID_IAGILEOBJECT && {
                 let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
                 if probe != 0 {
-                    unsafe { release(probe) };
+                    release(probe);
                     true
                 } else {
                     false
@@ -221,7 +220,7 @@ crate::sys::ffi::ffi_fn! {
         let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
         if prev == 1 {
             let boxed = unsafe { Box::from_raw(this) };
-            unsafe { release(boxed.inner) };
+            release(boxed.inner);
             0
         } else {
             prev - 1
@@ -369,7 +368,7 @@ unsafe fn get_weak_ref(obj: usize) -> usize {
     let get_weak: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(src, 3)) };
     let mut weak = 0usize;
     let ok = unsafe { get_weak(src, &mut weak) } >= 0;
-    unsafe { release(src) };
+    release(src);
     if ok { weak } else { 0 }
 }
 
@@ -382,7 +381,7 @@ unsafe fn weak_ref_alive(weak: usize) -> bool {
     let mut resolved = 0usize;
     let hr = unsafe { resolve(weak, &IID_IINSPECTABLE, &mut resolved) };
     if hr >= 0 && resolved != 0 {
-        unsafe { release(resolved) };
+        release(resolved);
         true
     } else {
         false
@@ -423,7 +422,7 @@ fn raw_meta_of(raw: usize) -> Option<RawMeta> {
         raw,
         |wr| unsafe { add_ref_raw(wr) },
         |wr| unsafe { weak_ref_alive(wr) },
-        |wr| unsafe { release(wr) },
+        release,
         |obj| unsafe { get_weak_ref(obj) },
         |obj| unsafe { query_raw_meta(obj) },
     )
@@ -460,7 +459,7 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
                 }
             }
         }
-        unsafe { release(raw2) };
+        release(raw2);
     }
     let wgi_id = if nrid.trim().is_empty() { 0 } else { peerparty_protocol::input_shm::wgi_stable_id(&nrid, vid, pid, 0) };
     let hid_inst = hid_key_from_non_roamable(vid, pid, &nrid);
@@ -501,52 +500,52 @@ crate::sys::ffi::ffi_fn! {
         }
         let got = unsafe { *iid };
         if got == IID_GAMEPAD_STATICS {
-            arm(&GET_GAMEPADS, unsafe { slot(obj, 10) }, get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
-            arm(&ADD_GAMEPAD_ADDED, unsafe { slot(obj, 6) }, add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
+            arm(&GET_GAMEPADS, slot(obj, 10), get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
+            arm(&ADD_GAMEPAD_ADDED, slot(obj, 6), add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
             if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_gamepad_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         } else if got == IID_RAW_STATICS {
-            arm(&GET_RAWS, unsafe { slot(obj, 10) }, get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
-            arm(&ADD_RAW_ADDED, unsafe { slot(obj, 6) }, add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
+            arm(&GET_RAWS, slot(obj, 10), get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
+            arm(&ADD_RAW_ADDED, slot(obj, 6), add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
             if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_raw_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         } else if got == IID_NAV_STATICS {
-            arm(&GET_NAVS, unsafe { slot(obj, 10) }, get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
-            arm(&ADD_NAV_ADDED, unsafe { slot(obj, 6) }, add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
+            arm(&GET_NAVS, slot(obj, 10), get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
+            arm(&ADD_NAV_ADDED, slot(obj, 6), add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
             if ENABLED.load(Ordering::Relaxed) & 4 == 0
                 && let Some(c) = unsafe { first_of(obj, 10) }
             {
                 hook_nav_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         } else if got == IID_ARCADE_STATICS && ENABLED.load(Ordering::Relaxed) & 8 == 0 {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&ARCADE, unsafe { slot(c, 7) }, arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
+                if arm(&ARCADE, slot(c, 7), arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
                     ENABLED.fetch_or(8, Ordering::Relaxed);
                 }
-                unsafe { release(c) };
+                release(c);
             }
         } else if got == IID_FLIGHT_STATICS && ENABLED.load(Ordering::Relaxed) & 16 == 0 {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&FLIGHT, unsafe { slot(c, 8) }, flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
+                if arm(&FLIGHT, slot(c, 8), flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
                     ENABLED.fetch_or(16, Ordering::Relaxed);
                 }
-                unsafe { release(c) };
+                release(c);
             }
         } else if got == IID_WHEEL_STATICS && ENABLED.load(Ordering::Relaxed) & 32 == 0 {
             if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&WHEEL, unsafe { slot(c, 13) }, wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
+                if arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
                     ENABLED.fetch_or(32, Ordering::Relaxed);
                 }
-                unsafe { release(c) };
+                release(c);
             }
         }
         hr
@@ -566,8 +565,8 @@ unsafe fn first_in_view(view: usize) -> Option<usize> {
 }
 
 fn hook_gamepad_item(pad: usize) -> usize {
-    let k = arm(&GAMEPAD, unsafe { slot(pad, 8) }, gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading")
-        + arm(&VIBRATION, unsafe { slot(pad, 7) }, put_vibration as PutVibration, "Gamepad.Vibration (put)");
+    let k = arm(&GAMEPAD, slot(pad, 8), gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading")
+        + arm(&VIBRATION, slot(pad, 7), put_vibration as PutVibration, "Gamepad.Vibration (put)");
     if k > 0 {
         ENABLED.fetch_or(GAMEPAD_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input Gamepad hooked synchronously ({k} methods)");
@@ -576,7 +575,7 @@ fn hook_gamepad_item(pad: usize) -> usize {
 }
 
 fn hook_raw_item(c: usize) -> usize {
-    let k = arm(&RAW, unsafe { slot(c, 13) }, raw_reading as RawReading, "RawGameController.GetCurrentReading");
+    let k = arm(&RAW, slot(c, 13), raw_reading as RawReading, "RawGameController.GetCurrentReading");
     if k > 0 {
         ENABLED.fetch_or(RAW_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input RawGameController hooked synchronously ({k} methods)");
@@ -585,7 +584,7 @@ fn hook_raw_item(c: usize) -> usize {
 }
 
 fn hook_nav_item(c: usize) -> usize {
-    let k = arm(&NAV, unsafe { slot(c, 6) }, nav_reading as GamepadReading, "UINavigationController.GetCurrentReading");
+    let k = arm(&NAV, slot(c, 6), nav_reading as GamepadReading, "UINavigationController.GetCurrentReading");
     if k > 0 {
         ENABLED.fetch_or(4, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input UINavigationController hooked synchronously ({k} methods)");
@@ -601,7 +600,7 @@ crate::sys::ffi::ffi_fn! {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_gamepad_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         }
         hr
@@ -616,7 +615,7 @@ crate::sys::ffi::ffi_fn! {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_raw_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         }
         hr
@@ -631,67 +630,53 @@ crate::sys::ffi::ffi_fn! {
             let view = unsafe { *out };
             if let Some(c) = unsafe { first_in_view(view) } {
                 hook_nav_item(c);
-                unsafe { release(c) };
+                release(c);
             }
         }
         hr
     }
 }
 
+unsafe fn add_added_event(
+    detour: &OnceLock<GenericDetour<AddEventHandler>>,
+    bit: u32,
+    iid: [u8; 16],
+    hook_item: fn(usize) -> usize,
+    this: usize,
+    handler: usize,
+    token: *mut i64,
+) -> i32 {
+    let Some(h) = detour.get() else { return -1 };
+    if ENABLED.load(Ordering::Relaxed) & bit == 0
+        && let Some(c) = unsafe { first_of(this, 10) }
+    {
+        hook_item(c);
+        release(c);
+    }
+    let proxy = wrap_event_handler(handler, iid, hook_item);
+    if proxy == 0 {
+        return unsafe { h.call(this, handler, token) };
+    }
+    let hr = unsafe { h.call(this, proxy, token) };
+    release(proxy);
+    hr
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        let Some(h) = ADD_GAMEPAD_ADDED.get() else { return -1 };
-        if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
-            && let Some(c) = unsafe { first_of(this, 10) }
-        {
-            hook_gamepad_item(c);
-            unsafe { release(c) };
-        }
-        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item);
-        if proxy == 0 {
-            return unsafe { h.call(this, handler, token) };
-        }
-        let hr = unsafe { h.call(this, proxy, token) };
-        unsafe { release(proxy) };
-        hr
+        unsafe { add_added_event(&ADD_GAMEPAD_ADDED, GAMEPAD_BIT, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item, this, handler, token) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        let Some(h) = ADD_RAW_ADDED.get() else { return -1 };
-        if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
-            && let Some(c) = unsafe { first_of(this, 10) }
-        {
-            hook_raw_item(c);
-            unsafe { release(c) };
-        }
-        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_RAW, hook_raw_item);
-        if proxy == 0 {
-            return unsafe { h.call(this, handler, token) };
-        }
-        let hr = unsafe { h.call(this, proxy, token) };
-        unsafe { release(proxy) };
-        hr
+        unsafe { add_added_event(&ADD_RAW_ADDED, RAW_BIT, IID_EVENT_HANDLER_RAW, hook_raw_item, this, handler, token) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut i64) -> i32 {
-        let Some(h) = ADD_NAV_ADDED.get() else { return -1 };
-        if ENABLED.load(Ordering::Relaxed) & 4 == 0
-            && let Some(c) = unsafe { first_of(this, 10) }
-        {
-            hook_nav_item(c);
-            unsafe { release(c) };
-        }
-        let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_NAV, hook_nav_item);
-        if proxy == 0 {
-            return unsafe { h.call(this, handler, token) };
-        }
-        let hr = unsafe { h.call(this, proxy, token) };
-        unsafe { release(proxy) };
-        hr
+        unsafe { add_added_event(&ADD_NAV_ADDED, 4, IID_EVENT_HANDLER_NAV, hook_nav_item, this, handler, token) }
     }
 }
 
@@ -739,7 +724,7 @@ pub(super) fn devices_changed() {
     STAMPS.lock().clear();
     AXES.lock().clear();
     REST.lock().clear();
-    RAW_META.clear(|wr| unsafe { release(wr) });
+    RAW_META.clear(release);
     TRIED.store(0, Ordering::Relaxed);
 }
 
@@ -796,14 +781,14 @@ unsafe fn hook_classes(create_string: CreateString, delete_string: DeleteString,
         let s = statics(class, iid);
         if s != 0 {
             if bit == GAMEPAD_BIT {
-                arm(&GET_GAMEPADS, unsafe { slot(s, 10) }, get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
-                arm(&ADD_GAMEPAD_ADDED, unsafe { slot(s, 6) }, add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
+                arm(&GET_GAMEPADS, slot(s, 10), get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
+                arm(&ADD_GAMEPAD_ADDED, slot(s, 6), add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
             } else if bit == RAW_BIT {
-                arm(&GET_RAWS, unsafe { slot(s, 10) }, get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
-                arm(&ADD_RAW_ADDED, unsafe { slot(s, 6) }, add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
+                arm(&GET_RAWS, slot(s, 10), get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
+                arm(&ADD_RAW_ADDED, slot(s, 6), add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
             } else if bit == 4 {
-                arm(&GET_NAVS, unsafe { slot(s, 10) }, get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
-                arm(&ADD_NAV_ADDED, unsafe { slot(s, 6) }, add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
+                arm(&GET_NAVS, slot(s, 10), get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
+                arm(&ADD_NAV_ADDED, slot(s, 6), add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
             }
         }
         if let Some(c) = unsafe { first_of(s, 10) } {
@@ -812,33 +797,22 @@ unsafe fn hook_classes(create_string: CreateString, delete_string: DeleteString,
                 ENABLED.fetch_or(bit, Ordering::Relaxed);
             }
             n += k;
-            unsafe { release(c) };
+            release(c);
         } else if TRIED.fetch_or(bit, Ordering::Relaxed) & bit == 0 && bit & (GAMEPAD_BIT | RAW_BIT) != 0 {
             log!("input: Windows.Gaming.Input has no {class} connected yet; retried next time");
         }
-        unsafe { release(s) };
+        release(s);
     };
     each("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS, GAMEPAD_BIT, &mut |pad| {
-        let k = arm(&GAMEPAD, unsafe { slot(pad, 8) }, gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading");
-        k + arm(&VIBRATION, unsafe { slot(pad, 7) }, put_vibration as PutVibration, "Gamepad.Vibration (put)")
+        let k = arm(&GAMEPAD, slot(pad, 8), gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading");
+        k + arm(&VIBRATION, slot(pad, 7), put_vibration as PutVibration, "Gamepad.Vibration (put)")
     });
-    each("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS, RAW_BIT, &mut |c| arm(&RAW, unsafe { slot(c, 13) }, raw_reading as RawReading, "RawGameController.GetCurrentReading"));
-    each("Windows.Gaming.Input.UINavigationController", &IID_NAV_STATICS, 4, &mut |c| arm(&NAV, unsafe { slot(c, 6) }, nav_reading as GamepadReading, "UINavigationController.GetCurrentReading"));
-    each("Windows.Gaming.Input.ArcadeStick", &IID_ARCADE_STATICS, 8, &mut |c| arm(&ARCADE, unsafe { slot(c, 7) }, arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading"));
-    each("Windows.Gaming.Input.FlightStick", &IID_FLIGHT_STATICS, 16, &mut |c| arm(&FLIGHT, unsafe { slot(c, 8) }, flight_reading as GamepadReading, "FlightStick.GetCurrentReading"));
-    each("Windows.Gaming.Input.RacingWheel", &IID_WHEEL_STATICS, 32, &mut |c| arm(&WHEEL, unsafe { slot(c, 13) }, wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading"));
+    each("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS, RAW_BIT, &mut |c| arm(&RAW, slot(c, 13), raw_reading as RawReading, "RawGameController.GetCurrentReading"));
+    each("Windows.Gaming.Input.UINavigationController", &IID_NAV_STATICS, 4, &mut |c| arm(&NAV, slot(c, 6), nav_reading as GamepadReading, "UINavigationController.GetCurrentReading"));
+    each("Windows.Gaming.Input.ArcadeStick", &IID_ARCADE_STATICS, 8, &mut |c| arm(&ARCADE, slot(c, 7), arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading"));
+    each("Windows.Gaming.Input.FlightStick", &IID_FLIGHT_STATICS, 16, &mut |c| arm(&FLIGHT, slot(c, 8), flight_reading as GamepadReading, "FlightStick.GetCurrentReading"));
+    each("Windows.Gaming.Input.RacingWheel", &IID_WHEEL_STATICS, 32, &mut |c| arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading"));
     n
-}
-
-unsafe fn slot(obj: usize, i: usize) -> usize {
-    unsafe { *(*(obj as *const *const usize)).add(i) }
-}
-
-unsafe fn release(obj: usize) {
-    if obj != 0 {
-        let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 2)) };
-        unsafe { f(obj) };
-    }
 }
 
 unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
@@ -855,33 +829,8 @@ unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
     let mut n = 0u32;
     let mut item = 0usize;
     let found = unsafe { size(view, &mut n) } >= 0 && n > 0 && unsafe { at(view, 0, &mut item) } >= 0 && item != 0;
-    unsafe { release(view) };
+    release(view);
     found.then_some(item)
-}
-
-fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
-    with_lock(|| {
-        if cell.get().is_some() {
-            return 0;
-        }
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = cell.set(h);
-                match crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() }) {
-                    Ok(()) => 1,
-                    Err(e) => {
-                        log!("input {label}: {e}");
-                        0
-                    }
-                }
-            }
-            Err(e) => {
-                log!("input {label} not hooked: {e}");
-                0
-            }
-        }
-    })
 }
 
 pub fn hooked() -> usize {
@@ -951,14 +900,9 @@ pub(super) fn pack_wgi_gamepad(pad: &VirtualPad, out: &mut [u8; 64]) {
 /// process (not the session's copy of it, a tick or two behind), else the session's; a
 /// HID pad the game reads natively isn't echoed here too.
 fn own_pad_at(snap: &peerparty_protocol::input_shm::InputSnapshot, port: usize) -> VirtualPad {
-    let Some(vp) = snap.pad_at(port).filter(|p| p.connected) else {
-        return VirtualPad::default();
-    };
-    match vp.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))) {
-        Some(p) => p,
-        None if vp.xinput_slot.is_none() && super::own_hid_read(vp.hid_key) => VirtualPad::default(),
-        None => *vp,
-    }
+    super::own_pad_at(snap, port)
+        .filter(|p| p.xinput_slot.is_some() || !super::own_hid_read(p.hid_key))
+        .unwrap_or_default()
 }
 
 fn own_pad(snap: &peerparty_protocol::input_shm::InputSnapshot) -> VirtualPad {
@@ -1527,7 +1471,7 @@ mod tests {
             return None;
         }
         let c = unsafe { first_of(s, 10) };
-        unsafe { release(s) };
+        release(s);
         c
     }
 
@@ -1561,13 +1505,13 @@ mod tests {
         let mut v = Vibration { left: 9.0, ..Default::default() };
         assert!(unsafe { get(pad, &mut v) } >= 0);
         assert_eq!(v.left, 0.0);
-        unsafe { release(pad) };
+        release(pad);
         if let Some(nav) = first("Windows.Gaming.Input.UINavigationController", &IID_NAV_STATICS) {
             assert!(NAV.get().is_some(), "UI navigation hooked");
             let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
             let mut r = [0u8; 16];
             assert!(unsafe { read(nav, r.as_mut_ptr()) } >= 0);
-            unsafe { release(nav) };
+            release(nav);
         }
     }
 

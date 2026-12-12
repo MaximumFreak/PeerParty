@@ -33,7 +33,7 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualKeyboard, VirtualPad};
 use retour::GenericDetour;
 
-use super::{Policy, Slots, arm, arm_once, device, guid, module, policy, proc_addr};
+use super::{Policy, Slots, arm, arm_once, device, guid, module, own_pad_at, policy, proc_addr, release, slot};
 use crate::log;
 
 type Create = unsafe extern "system" fn(isize, u32, *const [u8; 16], *mut usize, usize) -> i32;
@@ -86,14 +86,6 @@ pub(crate) const DISCL_NONEXCLUSIVE: u32 = 0x2;
 pub(crate) const DISCL_FOREGROUND: u32 = 0x4;
 pub(crate) const DISCL_BACKGROUND: u32 = 0x8;
 pub(crate) const DISCL_NOWINKEY: u32 = 0x10;
-
-fn vt(obj: usize) -> *const usize {
-    unsafe { *(obj as *const *const usize) }
-}
-
-fn slot(obj: usize, i: usize) -> usize {
-    unsafe { *vt(obj).add(i) }
-}
 
 /// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
 /// exports are hooked without calling into it (safe under the loader lock). Off the
@@ -169,12 +161,6 @@ pub(super) fn hook_existing() -> usize {
     n
 }
 
-/// IUnknown::Release (slot 2).
-fn release(obj: usize) -> u32 {
-    let f: DevRelease = unsafe { std::mem::transmute(slot(obj, 2)) };
-    unsafe { f(obj) }
-}
-
 /// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
 fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
     let at = slot(di, 3);
@@ -203,18 +189,25 @@ fn hook_device_object(dev: usize) -> usize {
         + arm(&DEV_COMMAND, slot(dev, 22), per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32), "IDirectInputDevice::SendForceFeedbackCommand")
 }
 
+fn finish_create_di(hr: i32, out: *mut usize, label: &str, suffix: &str) -> i32 {
+    if hr >= 0 && !out.is_null() {
+        let di = unsafe { *out };
+        if di != 0 {
+            let n = hook_input_object(di);
+            if n > 0 {
+                log!("input: {label}: {n} {suffix}");
+            }
+        }
+    }
+    hr
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
         let Some(h) = CREATE.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, iid, out, outer) };
-        if hr >= 0 && !out.is_null() && !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
-            let di = unsafe { *out };
-            if di != 0 {
-                let n = hook_input_object(di);
-                if n > 0 {
-                    log!("input: DirectInput8Create: {n} IDirectInput8 methods hooked (its devices' once the first is made)");
-                }
-            }
+        if !iid.is_null() && matches!(unsafe { *iid }, IID_W | IID_A) {
+            return finish_create_di(hr, out, "DirectInput8Create", "IDirectInput8 methods hooked (its devices' once the first is made)");
         }
         hr
     }
@@ -224,16 +217,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
         let Some(h) = CREATE_EX.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, iid, out, outer) };
-        if hr >= 0 && !out.is_null() {
-            let di = unsafe { *out };
-            if di != 0 {
-                let n = hook_input_object(di);
-                if n > 0 {
-                    log!("input: DirectInputCreateEx: {n} IDirectInput methods hooked");
-                }
-            }
-        }
-        hr
+        finish_create_di(hr, out, "DirectInputCreateEx", "IDirectInput methods hooked")
     }
 }
 
@@ -241,16 +225,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
         let Some(h) = CREATE_A.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, out, outer) };
-        if hr >= 0 && !out.is_null() {
-            let di = unsafe { *out };
-            if di != 0 {
-                let n = hook_input_object(di);
-                if n > 0 {
-                    log!("input: DirectInputCreateA: {n} IDirectInput methods hooked");
-                }
-            }
-        }
-        hr
+        finish_create_di(hr, out, "DirectInputCreateA", "IDirectInput methods hooked")
     }
 }
 
@@ -258,16 +233,7 @@ crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
         let Some(h) = CREATE_W.get() else { return E_FAIL };
         let hr = unsafe { h.call(instance, version, out, outer) };
-        if hr >= 0 && !out.is_null() {
-            let di = unsafe { *out };
-            if di != 0 {
-                let n = hook_input_object(di);
-                if n > 0 {
-                    log!("input: DirectInputCreateW: {n} IDirectInput methods hooked");
-                }
-            }
-        }
-        hr
+        finish_create_di(hr, out, "DirectInputCreateW", "IDirectInput methods hooked")
     }
 }
 
@@ -729,13 +695,6 @@ fn bound_port(this: usize, ports: &[(usize, VirtualPad, u32)], real_down: u32) -
         return Some(pad);
     }
     None
-}
-
-/// Port `port`'s controller as the virtual pad reads now: an XInput pad read in this
-/// process (fresher than the session's copy of it), else the session's.
-fn own_pad_at(snap: &InputSnapshot, port: usize) -> Option<VirtualPad> {
-    let vp = snap.pad_at(port).filter(|p| p.connected)?;
-    Some(vp.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))).unwrap_or(*vp))
 }
 
 /// What joystick `d` reads in split screen: its own state (the copy's own HID

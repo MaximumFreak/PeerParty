@@ -861,26 +861,35 @@ where
     usize::from(arm_slot(slots, addr, detours, label, |_| {}).is_some())
 }
 
-fn arm_once<T>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
+pub(super) fn arm_once<T>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    with_lock(|| {
-        if cell.get().is_some() {
-            return 0;
-        }
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = cell.set(h);
-                usize::from(crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() }).is_ok())
-            }
-            Err(e) => {
-                log!("input {label} not hooked: {e}");
-                0
-            }
-        }
-    })
+    if addr == 0 {
+        return 0;
+    }
+    let target: T = unsafe { T::from_ptr(addr as *const ()) };
+    usize::from(
+        crate::sys::detour::try_arm(cell, target, detour, "input", label, true)
+            == crate::sys::detour::Armed::Hooked,
+    )
+}
+
+/// The function at `i` of `obj`'s COM vtable.
+pub(super) fn slot(obj: usize, i: usize) -> usize {
+    unsafe { *(*(obj as *const *const usize)).add(i) }
+}
+
+pub(super) use crate::sys::com::release;
+
+/// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this
+/// process (fresher than the session's copy of it), else the session's.
+pub(super) fn own_pad_at(
+    snap: &peerparty_protocol::input_shm::InputSnapshot,
+    port: usize,
+) -> Option<peerparty_protocol::input_shm::VirtualPad> {
+    let vp = snap.pad_at(port).filter(|p| p.connected)?;
+    Some(vp.xinput_slot.and_then(|k| real_xinput(k.into()).map(|s| pad_of_xinput(k, &s))).unwrap_or(*vp))
 }
 
 

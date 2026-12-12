@@ -871,49 +871,44 @@ pub fn install_dxgi(swap: usize) -> usize {
 /// layout, or a low mode it once fell back to) finds a near one among them and keeps it,
 /// scaled into the pane at the wrong size and aspect. Leaves an empty list empty
 /// (unsupported formats stay unsupported).
-pub fn pane_display_modes(raw: &[ModeDesc], vw: u32, vh: u32) -> Vec<ModeDesc> {
-    if raw.is_empty() || vw == 0 || vh == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut rates: Vec<((u32, u32), ModeDesc)> = Vec::new();
-    for &m in raw {
-        let key = (m.refresh_num, m.refresh_den);
-        if let Some((_, best)) = rates.iter_mut().find(|(k, _)| *k == key) {
-            // Prefer progressive scanline and larger source mode as template.
-            let m_score = (u64::from(m.scanline == 1) << 63) | (u64::from(m.width) * u64::from(m.height));
-            let b_score = (u64::from(best.scanline == 1) << 63) | (u64::from(best.width) * u64::from(best.height));
-            if m_score > b_score {
-                *best = m;
-            }
-        } else if rates.len() < 8 {
-            rates.push((key, m));
-        }
-    }
-    rates.sort_by(|((n1, d1), _), ((n2, d2), _)| {
-        let r1 = u64::from(*n1) * u64::from((*d2).max(1));
-        let r2 = u64::from(*n2) * u64::from((*d1).max(1));
-        r1.cmp(&r2)
-    });
-    for (_, tmpl) in rates {
-        out.push(ModeDesc { width: vw, height: vh, ..tmpl });
-    }
-    out
+trait DxgiMode: Copy + Default {
+    fn dims(&self) -> (u32, u32);
+    fn set_dims(&mut self, w: u32, h: u32);
+    fn scanline(&self) -> u32;
+    fn refresh(&self) -> (u32, u32);
+    fn stereo(&self) -> i32 { 0 }
 }
 
-/// Same as `pane_display_modes` for `DXGI_MODE_DESC1`.
-pub fn pane_display_modes1(raw: &[ModeDesc1], vw: u32, vh: u32) -> Vec<ModeDesc1> {
+impl DxgiMode for ModeDesc {
+    fn dims(&self) -> (u32, u32) { (self.width, self.height) }
+    fn set_dims(&mut self, w: u32, h: u32) { self.width = w; self.height = h; }
+    fn scanline(&self) -> u32 { self.scanline }
+    fn refresh(&self) -> (u32, u32) { (self.refresh_num, self.refresh_den) }
+}
+
+impl DxgiMode for ModeDesc1 {
+    fn dims(&self) -> (u32, u32) { (self.width, self.height) }
+    fn set_dims(&mut self, w: u32, h: u32) { self.width = w; self.height = h; }
+    fn scanline(&self) -> u32 { self.scanline }
+    fn refresh(&self) -> (u32, u32) { (self.refresh_num, self.refresh_den) }
+    fn stereo(&self) -> i32 { self.stereo }
+}
+
+fn pane_modes<M: DxgiMode>(raw: &[M], vw: u32, vh: u32) -> Vec<M> {
     if raw.is_empty() || vw == 0 || vh == 0 {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut rates: Vec<((u32, u32, i32), ModeDesc1)> = Vec::new();
+    let mut rates: Vec<((u32, u32, i32), M)> = Vec::new();
     for &m in raw {
-        let key = (m.refresh_num, m.refresh_den, m.stereo);
+        let (num, den) = m.refresh();
+        let key = (num, den, m.stereo());
         if let Some((_, best)) = rates.iter_mut().find(|(k, _)| *k == key) {
-            let m_score = (u64::from(m.scanline == 1) << 63) | (u64::from(m.width) * u64::from(m.height));
-            let b_score = (u64::from(best.scanline == 1) << 63) | (u64::from(best.width) * u64::from(best.height));
-            if m_score > b_score {
+            // Prefer progressive scanline and larger source mode as template.
+            let score = |x: &M| {
+                let (w, h) = x.dims();
+                (u64::from(x.scanline() == 1) << 63) | (u64::from(w) * u64::from(h))
+            };
+            if score(&m) > score(best) {
                 *best = m;
             }
         } else if rates.len() < 8 {
@@ -925,10 +920,24 @@ pub fn pane_display_modes1(raw: &[ModeDesc1], vw: u32, vh: u32) -> Vec<ModeDesc1
         let r2 = u64::from(*n2) * u64::from((*d1).max(1));
         s1.cmp(s2).then_with(|| r1.cmp(&r2))
     });
-    for (_, tmpl) in rates {
-        out.push(ModeDesc1 { width: vw, height: vh, ..tmpl });
-    }
-    out
+    rates
+        .into_iter()
+        .map(|(_, mut tmpl)| {
+            tmpl.set_dims(vw, vh);
+            tmpl
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub fn pane_display_modes(raw: &[ModeDesc], vw: u32, vh: u32) -> Vec<ModeDesc> {
+    pane_modes(raw, vw, vh)
+}
+
+/// Same as `pane_display_modes` for `DXGI_MODE_DESC1`.
+#[cfg(test)]
+pub fn pane_display_modes1(raw: &[ModeDesc1], vw: u32, vh: u32) -> Vec<ModeDesc1> {
+    pane_modes(raw, vw, vh)
 }
 
 /// `FindClosestMatchingMode` in a pane: the pane's size, whatever was asked for (the
@@ -977,143 +986,102 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+unsafe fn get_modes_impl<M: DxgiMode>(
+    label: &str,
+    format: u32,
+    num_modes: *mut u32,
+    desc: *mut M,
+    call: impl Fn(*mut u32, *mut M) -> i32,
+) -> i32 {
+    let Some(_guard) = enter_output_hook() else {
+        return call(num_modes, desc);
+    };
+    let Some((vw, vh)) = crate::window::modes_for_caller() else {
+        return call(num_modes, desc);
+    };
+    if num_modes.is_null() {
+        return call(num_modes, desc);
+    }
+    let mut real_count = 0u32;
+    let hr = call(&mut real_count, std::ptr::null_mut());
+    if hr < 0 || real_count == 0 {
+        unsafe { *num_modes = 0 };
+        return hr;
+    }
+    let mut raw = vec![M::default(); real_count as usize];
+    let mut got = real_count;
+    let hr2 = call(&mut got, raw.as_mut_ptr());
+    if hr2 < 0 {
+        return call(num_modes, desc);
+    }
+    raw.truncate(got as usize);
+    let modes = pane_modes(&raw, vw, vh);
+    crate::log_throttled!(2, |_| {
+        log!("video: DXGI {label} modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
+    });
+    if desc.is_null() {
+        unsafe { *num_modes = modes.len() as u32 };
+        return S_OK;
+    }
+    let cap = unsafe { *num_modes } as usize;
+    if cap < modes.len() {
+        unsafe { *num_modes = modes.len() as u32 };
+        return DXGI_ERROR_MORE_DATA;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(modes.as_ptr(), desc, modes.len());
+        *num_modes = modes.len() as u32;
+    }
+    S_OK
+}
+
+unsafe fn find_closest_impl<M: DxgiMode>(
+    want: *const M,
+    closest: *mut M,
+    call: impl FnOnce() -> i32,
+) -> i32 {
+    let Some(_guard) = enter_output_hook() else {
+        return call();
+    };
+    let hr = call();
+    if hr >= 0
+        && !want.is_null()
+        && !closest.is_null()
+        && let Some((vw, vh)) = crate::window::modes_for_caller()
+    {
+        let w = unsafe { (*want).dims() };
+        let mut c = unsafe { (*closest).dims() };
+        closest_in_pane(w, &mut c, vw, vh);
+        unsafe { (*closest).set_dims(c.0, c.1) };
+    }
+    hr
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc) -> i32 {
         let real = OUTPUT_MODES.get().unwrap();
-        let Some(_guard) = enter_output_hook() else {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        };
-        let Some((vw, vh)) = crate::window::modes_for_caller() else {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        };
-        if num_modes.is_null() {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        }
-        let mut real_count = 0u32;
-        let hr = unsafe { real.call(output, format, flags, &mut real_count, std::ptr::null_mut()) };
-        if hr < 0 || real_count == 0 {
-            unsafe { *num_modes = 0 };
-            return hr;
-        }
-        let mut raw = vec![ModeDesc::default(); real_count as usize];
-        let mut got = real_count;
-        let hr2 = unsafe { real.call(output, format, flags, &mut got, raw.as_mut_ptr()) };
-        if hr2 < 0 {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        }
-        raw.truncate(got as usize);
-        let modes = pane_display_modes(&raw, vw, vh);
-        crate::log_throttled!(2, |_| {
-            log!("video: DXGI output modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
-        });
-        if desc.is_null() {
-            unsafe { *num_modes = modes.len() as u32 };
-            return S_OK;
-        }
-        let cap = unsafe { *num_modes } as usize;
-        if cap < modes.len() {
-            unsafe { *num_modes = modes.len() as u32 };
-            return DXGI_ERROR_MORE_DATA;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(modes.as_ptr(), desc, modes.len());
-            *num_modes = modes.len() as u32;
-        }
-        S_OK
+        unsafe { get_modes_impl("output", format, num_modes, desc, |n, d| real.call(output, format, flags, n, d)) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_get_modes1(output: usize, format: u32, flags: u32, num_modes: *mut u32, desc: *mut ModeDesc1) -> i32 {
         let real = OUTPUT_MODES1.get().unwrap();
-        let Some(_guard) = enter_output_hook() else {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        };
-        let Some((vw, vh)) = crate::window::modes_for_caller() else {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        };
-        if num_modes.is_null() {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        }
-        let mut real_count = 0u32;
-        let hr = unsafe { real.call(output, format, flags, &mut real_count, std::ptr::null_mut()) };
-        if hr < 0 || real_count == 0 {
-            unsafe { *num_modes = 0 };
-            return hr;
-        }
-        let mut raw = vec![ModeDesc1::default(); real_count as usize];
-        let mut got = real_count;
-        let hr2 = unsafe { real.call(output, format, flags, &mut got, raw.as_mut_ptr()) };
-        if hr2 < 0 {
-            return unsafe { real.call(output, format, flags, num_modes, desc) };
-        }
-        raw.truncate(got as usize);
-        let modes = pane_display_modes1(&raw, vw, vh);
-        crate::log_throttled!(2, |_| {
-            log!("video: DXGI output1 modes for pane {vw}x{vh}: {got} monitor mode(s) -> {} pane mode(s) (format {format})", modes.len());
-        });
-        if desc.is_null() {
-            unsafe { *num_modes = modes.len() as u32 };
-            return S_OK;
-        }
-        let cap = unsafe { *num_modes } as usize;
-        if cap < modes.len() {
-            unsafe { *num_modes = modes.len() as u32 };
-            return DXGI_ERROR_MORE_DATA;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(modes.as_ptr(), desc, modes.len());
-            *num_modes = modes.len() as u32;
-        }
-        S_OK
+        unsafe { get_modes_impl("output1", format, num_modes, desc, |n, d| real.call(output, format, flags, n, d)) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest(output: usize, want: *const ModeDesc, closest: *mut ModeDesc, dev: usize) -> i32 {
         let real = OUTPUT_CLOSEST.get().unwrap();
-        let Some(_guard) = enter_output_hook() else {
-            return unsafe { real.call(output, want, closest, dev) };
-        };
-        let hr = unsafe { real.call(output, want, closest, dev) };
-        if hr >= 0
-            && !want.is_null()
-            && !closest.is_null()
-            && let Some((vw, vh)) = crate::window::modes_for_caller()
-        {
-            let w = unsafe { ((*want).width, (*want).height) };
-            let mut c = unsafe { ((*closest).width, (*closest).height) };
-            closest_in_pane(w, &mut c, vw, vh);
-            unsafe {
-                (*closest).width = c.0;
-                (*closest).height = c.1;
-            }
-        }
-        hr
+        unsafe { find_closest_impl(want, closest, || real.call(output, want, closest, dev)) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn output_find_closest1(output: usize, want: *const ModeDesc1, closest: *mut ModeDesc1, dev: usize) -> i32 {
         let real = OUTPUT_CLOSEST1.get().unwrap();
-        let Some(_guard) = enter_output_hook() else {
-            return unsafe { real.call(output, want, closest, dev) };
-        };
-        let hr = unsafe { real.call(output, want, closest, dev) };
-        if hr >= 0
-            && !want.is_null()
-            && !closest.is_null()
-            && let Some((vw, vh)) = crate::window::modes_for_caller()
-        {
-            let w = unsafe { ((*want).width, (*want).height) };
-            let mut c = unsafe { ((*closest).width, (*closest).height) };
-            closest_in_pane(w, &mut c, vw, vh);
-            unsafe {
-                (*closest).width = c.0;
-                (*closest).height = c.1;
-            }
-        }
-        hr
+        unsafe { find_closest_impl(want, closest, || real.call(output, want, closest, dev)) }
     }
 }
 
@@ -1271,11 +1239,27 @@ fn made_swap(swap: usize, device: usize) {
 
 /// Records a newly created swap chain, clearing stale state for its address before
 /// recording whether the game asked for fullscreen so `made_swap` never wipes `want_fs`.
-fn finish_create(swap: usize, device: usize, want_fs: bool) {
+fn finish_create(swap: usize, device: usize, want_fs: bool, dims: Option<(u32, u32, usize)>) {
     made_swap(swap, device);
     if want_fs {
         wanted(swap, true);
     }
+    if let Some((w, h, hwnd)) = dims {
+        if want_fs {
+            note_backbuffer_size(swap, w, h);
+        } else {
+            note_requested(swap, w, h, hwnd, "DXGI");
+        }
+    }
+}
+
+unsafe fn finish_virtual_create(out: *mut usize, swap: usize, device: usize, w: u32, h: u32, hwnd: usize, want_fs: bool) -> i32 {
+    if want_fs {
+        told("a fullscreen swap chain");
+    }
+    unsafe { out.write(swap) };
+    finish_create(swap, device, want_fs, Some((w, h, hwnd)));
+    S_OK
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -1289,28 +1273,15 @@ crate::sys::ffi::ffi_fn! {
             let keep_win = keep_windowed();
             let want_fs = keep_win && unsafe { (*desc).windowed } == 0;
             if let Some((swap, w, h)) = unsafe { super::virtual_swapchain::try_create_swap_chain(factory, device, &*desc, keep_win) } {
-                if want_fs {
-                    told("a fullscreen swap chain");
-                }
-                unsafe { out.write(swap) };
-                finish_create(swap, device, want_fs);
-                if want_fs {
-                    note_backbuffer_size(swap, w, h);
-                } else {
-                    note_requested(swap, w, h, unsafe { (*desc).window }, "DXGI");
-                }
-                return S_OK;
+                return unsafe { finish_virtual_create(out, swap, device, w, h, (*desc).window, want_fs) };
             }
         }
         if !keep_windowed() || desc.is_null() {
             let hr = unsafe { real.call(factory, device, desc, out) };
             if hr >= 0 && !out.is_null() {
-                let swap = unsafe { out.read() };
-                finish_create(swap, device, false);
-                if !desc.is_null() && unsafe { (*desc).windowed } != 0 {
-                    let (w, h, wnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
-                    note_requested(swap, w, h, wnd, "DXGI");
-                }
+                let dims = (!desc.is_null() && unsafe { (*desc).windowed } != 0)
+                    .then(|| unsafe { ((*desc).width, (*desc).height, (*desc).window) });
+                finish_create(unsafe { out.read() }, device, false, dims);
             }
             return hr;
         }
@@ -1340,14 +1311,8 @@ crate::sys::ffi::ffi_fn! {
             unsafe { flags_ptr.write(orig_flags) };
         }
         if hr >= 0 && !out.is_null() {
-            let swap = unsafe { out.read() };
-            finish_create(swap, device, want_fs);
             let (w, h) = unsafe { ((*desc).width, (*desc).height) };
-            if want_fs {
-                note_backbuffer_size(swap, w, h);
-            } else {
-                note_requested(swap, w, h, req_hwnd, "DXGI");
-            }
+            finish_create(unsafe { out.read() }, device, want_fs, Some((w, h, req_hwnd)));
         }
         hr
     }
@@ -1375,28 +1340,17 @@ crate::sys::ffi::ffi_fn! {
             let want_fs = keep_win && fs_val.is_some_and(|f| f.windowed == 0);
             let desc_ref = unsafe { &*(desc as *const super::virtual_swapchain::SwapChainDesc1) };
             if let Some((swap, w, h)) = unsafe { super::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, desc_ref, fs_val, keep_win) } {
-                if want_fs {
-                    told("a fullscreen swap chain");
-                }
-                unsafe { out.write(swap) };
-                finish_create(swap, device, want_fs);
-                if want_fs {
-                    note_backbuffer_size(swap, w, h);
-                } else {
-                    note_requested(swap, w, h, hwnd, "DXGI");
-                }
-                return S_OK;
+                return unsafe { finish_virtual_create(out, swap, device, w, h, hwnd, want_fs) };
             }
         }
         if !keep_windowed() {
             let hr = unsafe { real.call(factory, device, hwnd, desc, fs, output, out) };
             if hr >= 0 && !out.is_null() {
-                let swap = unsafe { out.read() };
-                finish_create(swap, device, false);
-                if desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0) {
+                let dims = (desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0)).then(|| {
                     let d = unsafe { *(desc as *const [u32; 2]) };
-                    note_requested(swap, d[0], d[1], hwnd, "DXGI");
-                }
+                    (d[0], d[1], hwnd)
+                });
+                finish_create(unsafe { out.read() }, device, false, dims);
             }
             return hr;
         }
@@ -1426,15 +1380,7 @@ crate::sys::ffi::ffi_fn! {
         let fs_arg = if want_fs { &raw const windowed } else { fs };
         let hr = unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) };
         if hr >= 0 && !out.is_null() {
-            let swap = unsafe { out.read() };
-            finish_create(swap, device, want_fs);
-            if let Some(d) = desc1 {
-                if want_fs {
-                    note_backbuffer_size(swap, d[0], d[1]);
-                } else {
-                    note_requested(swap, d[0], d[1], hwnd, "DXGI");
-                }
-            }
+            finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
         }
         hr
     }
@@ -1453,13 +1399,13 @@ mod tests {
         let swap = 0x5555_1230usize;
         // Creating a fullscreen swap chain must record it as wanted after clearing stale
         // state for that address (not wipe the wish immediately after setting it).
-        finish_create(swap, 0, true);
+        finish_create(swap, 0, true, None);
         assert!(crate::sys::lock(&WANTED).contains(&swap), "fullscreen wish stays recorded");
         // A later windowed swap chain at the same address clears the old wish.
-        finish_create(swap, 0, false);
+        finish_create(swap, 0, false, None);
         assert!(!crate::sys::lock(&WANTED).contains(&swap), "windowed swap chain clears stale wish");
         // Explicit cleanup on window destroy also removes the entry.
-        finish_create(swap, 0, true);
+        finish_create(swap, 0, true, None);
         forget_swap(swap);
         assert!(!crate::sys::lock(&WANTED).contains(&swap));
     }

@@ -98,12 +98,39 @@ fn is_software(key: isize, sub: &str) -> bool {
     key == HKCU && sub.trim_matches('\\').eq_ignore_ascii_case("software")
 }
 
-fn read_w(p: *const u16) -> Option<String> {
-    if p.is_null() { None } else { crate::sys::read::wstr(p as usize) }
+trait RegChar: Copy + std::panic::RefUnwindSafe {
+    fn read(p: *const Self) -> Option<String>;
+    fn encode(s: &str) -> Option<Vec<Self>>;
 }
 
-/// The routed subkey for a wide call: (key, NUL-terminated subkey), or None.
-fn own_w(key: isize, sub: *const u16, write: bool) -> Option<(isize, Vec<u16>)> {
+impl RegChar for u16 {
+    fn read(p: *const Self) -> Option<String> {
+        if p.is_null() { None } else { crate::sys::read::wstr(p as usize) }
+    }
+    fn encode(s: &str) -> Option<Vec<Self>> {
+        Some(s.encode_utf16().chain(Some(0)).collect())
+    }
+}
+
+impl RegChar for u8 {
+    fn read(p: *const Self) -> Option<String> {
+        if p.is_null() { None } else { super::ansi(p) }
+    }
+    fn encode(s: &str) -> Option<Vec<Self>> {
+        use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let n = unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut()) };
+        if n <= 0 {
+            return None;
+        }
+        let mut out = vec![0u8; n as usize + 1];
+        unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut()) };
+        Some(out)
+    }
+}
+
+/// The routed subkey for a wide or ANSI call: (key, NUL-terminated subkey), or None.
+fn own_reg<C: RegChar>(key: isize, sub: *const C, write: bool) -> Option<(isize, Vec<C>)> {
     if BUSY.with(|b| b.get()) || (key != HKCU && !followed(key)) {
         return None;
     }
@@ -112,38 +139,16 @@ fn own_w(key: isize, sub: *const u16, write: bool) -> Option<(isize, Vec<u16>)> 
         return None;
     }
     BUSY.with(|b| b.set(true));
-    let r = std::panic::catch_unwind(|| route(key, &read_w(sub).unwrap_or_default(), write)).ok().flatten();
-    BUSY.with(|b| b.set(false));
-    r.map(|(k, s)| (k, s.encode_utf16().chain(Some(0)).collect()))
-}
-
-fn own_a(key: isize, sub: *const u8, write: bool) -> Option<(isize, Vec<u8>)> {
-    use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
-    if BUSY.with(|b| b.get()) || (key != HKCU && !followed(key)) {
-        return None;
-    }
-    let st = vfs::state()?;
-    if st.slot == 0 && !write {
-        return None;
-    }
-    BUSY.with(|b| b.set(true));
-    let r = std::panic::catch_unwind(|| route(key, &(if sub.is_null() { None } else { super::ansi(sub) }).unwrap_or_default(), write)).ok().flatten();
+    let r = std::panic::catch_unwind(|| route(key, &C::read(sub).unwrap_or_default(), write)).ok().flatten();
     BUSY.with(|b| b.set(false));
     let (k, s) = r?;
-    let w: Vec<u16> = s.encode_utf16().collect();
-    let n = unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut()) };
-    if n <= 0 {
-        return None;
-    }
-    let mut out = vec![0u8; n as usize + 1];
-    unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut()) };
-    Some((k, out))
+    Some((k, C::encode(&s)?))
 }
 
 /// Rebinds `$key` and `$sub` to the player's own (kept alive in `$keep`).
 macro_rules! own {
-    ($f:ident, $key:ident, $sub:ident, $write:expr, $keep:ident) => {
-        let $keep = $f($key, $sub, $write);
+    ($key:ident, $sub:ident, $write:expr, $keep:ident) => {
+        let $keep = own_reg($key, $sub, $write);
         let ($key, $sub) = match &$keep {
             Some((k, v)) => (*k, v.as_ptr()),
             None => ($key, $sub),
@@ -152,16 +157,16 @@ macro_rules! own {
 }
 
 /// After a successful open: a handle to `HKCU\Software` itself is followed.
-fn opened_w(key: isize, sub: *const u16, out: *mut isize, rc: i32) {
-    if rc == 0 && key == HKCU && !out.is_null() && read_w(sub).is_some_and(|s| is_software(key, &s)) {
+fn opened_reg<C: RegChar>(key: isize, sub: *const C, out: *mut isize, rc: i32) {
+    if rc == 0 && key == HKCU && !out.is_null() && C::read(sub).is_some_and(|s| is_software(key, &s)) {
         follow(unsafe { *out });
     }
 }
 
-fn opened_a(key: isize, sub: *const u8, out: *mut isize, rc: i32) {
-    if rc == 0 && key == HKCU && !out.is_null() && !sub.is_null() && super::ansi(sub).is_some_and(|s| is_software(key, &s)) {
-        follow(unsafe { *out });
-    }
+macro_rules! detours {
+    ($($name:ident : $ty:ty;)*) => {
+        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+    };
 }
 
 type OpenExW = unsafe extern "system" fn(isize, *const u16, u32, u32, *mut isize) -> i32;
@@ -182,27 +187,29 @@ type DeleteKeyValueW = unsafe extern "system" fn(isize, *const u16, *const u16) 
 type DeleteKeyValueA = unsafe extern "system" fn(isize, *const u8, *const u8) -> i32;
 type Close = unsafe extern "system" fn(isize) -> i32;
 
-static OPEN_EX_W: OnceLock<GenericDetour<OpenExW>> = OnceLock::new();
-static OPEN_EX_A: OnceLock<GenericDetour<OpenExA>> = OnceLock::new();
-static CREATE_EX_W: OnceLock<GenericDetour<CreateExW>> = OnceLock::new();
-static CREATE_EX_A: OnceLock<GenericDetour<CreateExA>> = OnceLock::new();
-static OPEN_W: OnceLock<GenericDetour<OpenW>> = OnceLock::new();
-static OPEN_A: OnceLock<GenericDetour<OpenA>> = OnceLock::new();
-static CREATE_W: OnceLock<GenericDetour<OpenW>> = OnceLock::new();
-static CREATE_A: OnceLock<GenericDetour<OpenA>> = OnceLock::new();
-static DELETE_EX_W: OnceLock<GenericDetour<DeleteExW>> = OnceLock::new();
-static DELETE_EX_A: OnceLock<GenericDetour<DeleteExA>> = OnceLock::new();
-static DELETE_W: OnceLock<GenericDetour<DeleteW>> = OnceLock::new();
-static DELETE_A: OnceLock<GenericDetour<DeleteA>> = OnceLock::new();
-static DELETE_TREE_W: OnceLock<GenericDetour<DeleteW>> = OnceLock::new();
-static DELETE_TREE_A: OnceLock<GenericDetour<DeleteA>> = OnceLock::new();
-static GET_VALUE_W: OnceLock<GenericDetour<GetValueW>> = OnceLock::new();
-static GET_VALUE_A: OnceLock<GenericDetour<GetValueA>> = OnceLock::new();
-static SET_KEY_VALUE_W: OnceLock<GenericDetour<SetKeyValueW>> = OnceLock::new();
-static SET_KEY_VALUE_A: OnceLock<GenericDetour<SetKeyValueA>> = OnceLock::new();
-static DELETE_KEY_VALUE_W: OnceLock<GenericDetour<DeleteKeyValueW>> = OnceLock::new();
-static DELETE_KEY_VALUE_A: OnceLock<GenericDetour<DeleteKeyValueA>> = OnceLock::new();
-static CLOSE: OnceLock<GenericDetour<Close>> = OnceLock::new();
+detours! {
+    OPEN_EX_W: OpenExW;
+    OPEN_EX_A: OpenExA;
+    CREATE_EX_W: CreateExW;
+    CREATE_EX_A: CreateExA;
+    OPEN_W: OpenW;
+    OPEN_A: OpenA;
+    CREATE_W: OpenW;
+    CREATE_A: OpenA;
+    DELETE_EX_W: DeleteExW;
+    DELETE_EX_A: DeleteExA;
+    DELETE_W: DeleteW;
+    DELETE_A: DeleteA;
+    DELETE_TREE_W: DeleteW;
+    DELETE_TREE_A: DeleteA;
+    GET_VALUE_W: GetValueW;
+    GET_VALUE_A: GetValueA;
+    SET_KEY_VALUE_W: SetKeyValueW;
+    SET_KEY_VALUE_A: SetKeyValueA;
+    DELETE_KEY_VALUE_W: DeleteKeyValueW;
+    DELETE_KEY_VALUE_A: DeleteKeyValueA;
+    CLOSE: Close;
+}
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -276,7 +283,7 @@ pub fn arm_now() {
 
 /// For RegGetValueW's other detour (screen_prefs.rs): the routed key and subkey.
 pub fn subkey_w(key: isize, sub: *const u16) -> Option<(isize, Vec<u16>)> {
-    if sub.is_null() { None } else { own_w(key, sub, false) }
+    if sub.is_null() { None } else { own_reg(key, sub, false) }
 }
 
 /// A later player's game keys start with the engine's record of the build's screen
@@ -384,210 +391,185 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
     true
 }
 
+fn open_ex_impl<C: RegChar>(
+    key: isize,
+    sub: *const C,
+    sam: u32,
+    out: *mut isize,
+    call: impl Fn(isize, *const C) -> i32,
+) -> i32 {
+    let (k0, s0) = (key, sub);
+    let write = sam & WRITE_ACCESS != 0;
+    own!(key, sub, write, keep);
+    let mut rc = call(key, sub);
+    if keep.is_some() && !write && !s0.is_null() && read_through(k0, &C::read(s0).unwrap_or_default(), rc) {
+        rc = call(k0, s0);
+    }
+    opened_reg(k0, s0, out, rc);
+    rc
+}
+
+fn open_write_impl<C: RegChar>(
+    key: isize,
+    sub: *const C,
+    out: *mut isize,
+    call: impl FnOnce(isize, *const C) -> i32,
+) -> i32 {
+    let (k0, s0) = (key, sub);
+    own!(key, sub, true, keep);
+    let rc = call(key, sub);
+    opened_reg(k0, s0, out, rc);
+    rc
+}
+
+fn subkey_write_impl<C: RegChar>(
+    key: isize,
+    sub: *const C,
+    skip_null: bool,
+    call: impl FnOnce(isize, *const C) -> i32,
+) -> i32 {
+    if skip_null && sub.is_null() {
+        return call(key, sub);
+    }
+    own!(key, sub, true, keep);
+    call(key, sub)
+}
+
+fn get_value_impl<C: RegChar>(
+    key: isize,
+    sub: *const C,
+    call: impl Fn(isize, *const C) -> i32,
+) -> i32 {
+    if sub.is_null() {
+        return call(key, sub);
+    }
+    let (k0, s0) = (key, sub);
+    own!(key, sub, false, keep);
+    let rc = call(key, sub);
+    if keep.is_some() && read_through(k0, &C::read(s0).unwrap_or_default(), rc) {
+        return call(k0, s0);
+    }
+    rc
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_ex_w(key: isize, sub: *const u16, options: u32, sam: u32, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        let write = sam & WRITE_ACCESS != 0;
-        own!(own_w, key, sub, write, keep);
-        let mut rc = unsafe { OPEN_EX_W.get().unwrap().call(key, sub, options, sam, out) };
-        if keep.is_some() && !write && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
-            rc = unsafe { OPEN_EX_W.get().unwrap().call(k0, s0, options, sam, out) };
-        }
-        opened_w(k0, s0, out, rc);
-        rc
+        open_ex_impl(key, sub, sam, out, |k, s| unsafe { OPEN_EX_W.get().unwrap().call(k, s, options, sam, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_ex_a(key: isize, sub: *const u8, options: u32, sam: u32, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        let write = sam & WRITE_ACCESS != 0;
-        own!(own_a, key, sub, write, keep);
-        let mut rc = unsafe { OPEN_EX_A.get().unwrap().call(key, sub, options, sam, out) };
-        if keep.is_some() && !write && !s0.is_null() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
-            rc = unsafe { OPEN_EX_A.get().unwrap().call(k0, s0, options, sam, out) };
-        }
-        opened_a(k0, s0, out, rc);
-        rc
+        open_ex_impl(key, sub, sam, out, |k, s| unsafe { OPEN_EX_A.get().unwrap().call(k, s, options, sam, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex_w(key: isize, sub: *const u16, reserved: u32, class: *mut u16, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_w, key, sub, true, keep);
-        let rc = unsafe { CREATE_EX_W.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
-        opened_w(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_EX_W.get().unwrap().call(k, s, reserved, class, options, sam, sa, out, disposition) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_ex_a(key: isize, sub: *const u8, reserved: u32, class: *mut u8, options: u32, sam: u32, sa: usize, out: *mut isize, disposition: *mut u32) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_a, key, sub, true, keep);
-        let rc = unsafe { CREATE_EX_A.get().unwrap().call(key, sub, reserved, class, options, sam, sa, out, disposition) };
-        opened_a(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_EX_A.get().unwrap().call(k, s, reserved, class, options, sam, sa, out, disposition) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_w, key, sub, true, keep);
-        let rc = unsafe { OPEN_W.get().unwrap().call(key, sub, out) };
-        opened_w(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { OPEN_W.get().unwrap().call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn open_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_a, key, sub, true, keep);
-        let rc = unsafe { OPEN_A.get().unwrap().call(key, sub, out) };
-        opened_a(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { OPEN_A.get().unwrap().call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_w(key: isize, sub: *const u16, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_w, key, sub, true, keep);
-        let rc = unsafe { CREATE_W.get().unwrap().call(key, sub, out) };
-        opened_w(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_W.get().unwrap().call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_a(key: isize, sub: *const u8, out: *mut isize) -> i32 {
-        let (k0, s0) = (key, sub);
-        own!(own_a, key, sub, true, keep);
-        let rc = unsafe { CREATE_A.get().unwrap().call(key, sub, out) };
-        opened_a(k0, s0, out, rc);
-        rc
+        open_write_impl(key, sub, out, |k, s| unsafe { CREATE_A.get().unwrap().call(k, s, out) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_ex_w(key: isize, sub: *const u16, sam: u32, reserved: u32) -> i32 {
-        own!(own_w, key, sub, true, keep);
-        unsafe { DELETE_EX_W.get().unwrap().call(key, sub, sam, reserved) }
+        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_EX_W.get().unwrap().call(k, s, sam, reserved) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_ex_a(key: isize, sub: *const u8, sam: u32, reserved: u32) -> i32 {
-        own!(own_a, key, sub, true, keep);
-        unsafe { DELETE_EX_A.get().unwrap().call(key, sub, sam, reserved) }
+        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_EX_A.get().unwrap().call(k, s, sam, reserved) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_w(key: isize, sub: *const u16) -> i32 {
-        own!(own_w, key, sub, true, keep);
-        unsafe { DELETE_W.get().unwrap().call(key, sub) }
+        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_W.get().unwrap().call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_a(key: isize, sub: *const u8) -> i32 {
-        own!(own_a, key, sub, true, keep);
-        unsafe { DELETE_A.get().unwrap().call(key, sub) }
+        subkey_write_impl(key, sub, false, |k, s| unsafe { DELETE_A.get().unwrap().call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_tree_w(key: isize, sub: *const u16) -> i32 {
         // No subkey: the key itself, which a routed open made the player's already.
-        if sub.is_null() {
-            return unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) };
-        }
-        own!(own_w, key, sub, true, keep);
-        unsafe { DELETE_TREE_W.get().unwrap().call(key, sub) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_TREE_W.get().unwrap().call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_tree_a(key: isize, sub: *const u8) -> i32 {
-        if sub.is_null() {
-            return unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) };
-        }
-        own!(own_a, key, sub, true, keep);
-        unsafe { DELETE_TREE_A.get().unwrap().call(key, sub) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_TREE_A.get().unwrap().call(k, s) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_value_w(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        if sub.is_null() {
-            return unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-        }
-        let (k0, s0) = (key, sub);
-        own!(own_w, key, sub, false, keep);
-        let rc = unsafe { GET_VALUE_W.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-        if keep.is_some() && read_through(k0, &read_w(s0).unwrap_or_default(), rc) {
-            return unsafe { GET_VALUE_W.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
-        }
-        rc
+        get_value_impl(key, sub, |k, s| unsafe { GET_VALUE_W.get().unwrap().call(k, s, value, flags, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_value_a(key: isize, sub: *const u8, value: *const u8, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
-        if sub.is_null() {
-            return unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-        }
-        let (k0, s0) = (key, sub);
-        own!(own_a, key, sub, false, keep);
-        let rc = unsafe { GET_VALUE_A.get().unwrap().call(key, sub, value, flags, kind, data, len) };
-        if keep.is_some() && read_through(k0, &super::ansi(s0).unwrap_or_default(), rc) {
-            return unsafe { GET_VALUE_A.get().unwrap().call(k0, s0, value, flags, kind, data, len) };
-        }
-        rc
+        get_value_impl(key, sub, |k, s| unsafe { GET_VALUE_A.get().unwrap().call(k, s, value, flags, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_key_value_w(key: isize, sub: *const u16, value: *const u16, kind: u32, data: *const u8, len: u32) -> i32 {
-        if sub.is_null() {
-            return unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) };
-        }
-        own!(own_w, key, sub, true, keep);
-        unsafe { SET_KEY_VALUE_W.get().unwrap().call(key, sub, value, kind, data, len) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { SET_KEY_VALUE_W.get().unwrap().call(k, s, value, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_key_value_a(key: isize, sub: *const u8, value: *const u8, kind: u32, data: *const u8, len: u32) -> i32 {
-        if sub.is_null() {
-            return unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) };
-        }
-        own!(own_a, key, sub, true, keep);
-        unsafe { SET_KEY_VALUE_A.get().unwrap().call(key, sub, value, kind, data, len) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { SET_KEY_VALUE_A.get().unwrap().call(k, s, value, kind, data, len) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_key_value_w(key: isize, sub: *const u16, value: *const u16) -> i32 {
-        if sub.is_null() {
-            return unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) };
-        }
-        own!(own_w, key, sub, true, keep);
-        unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(key, sub, value) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_KEY_VALUE_W.get().unwrap().call(k, s, value) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn delete_key_value_a(key: isize, sub: *const u8, value: *const u8) -> i32 {
-        if sub.is_null() {
-            return unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) };
-        }
-        own!(own_a, key, sub, true, keep);
-        unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(key, sub, value) }
+        subkey_write_impl(key, sub, true, |k, s| unsafe { DELETE_KEY_VALUE_A.get().unwrap().call(k, s, value) })
     }
 }
 

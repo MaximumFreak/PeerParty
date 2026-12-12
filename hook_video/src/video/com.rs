@@ -4,31 +4,43 @@
 
 use std::ffi::c_void;
 
-/// Calls method `slot` of COM object `obj` (stdcall, `this` first, on x86 and x64).
-macro_rules! vcall {
-    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
-        let obj = $obj as usize;
-        let vt = unsafe { *(obj as *const *const usize) };
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
-        unsafe { f(obj $(, $arg)*) }
-    }};
-}
-pub(crate) use vcall;
+pub use crate::sys::com::{Guid, release, vcall};
 
 /// The function at `slot` of `obj`'s vtable.
 pub fn slot(obj: usize, slot: usize) -> usize {
     unsafe { *(*(obj as *const *const usize)).add(slot) }
 }
 
-pub fn release(obj: usize) {
-    if obj != 0 {
-        vcall!(obj, 2, fn() -> u32);
-    }
+/// D3D11_TEXTURE2D_DESC, shared across capture and overlay rendering.
+#[repr(C)]
+pub(crate) struct Texture2dDesc {
+    pub width: u32,
+    pub height: u32,
+    pub mip_levels: u32,
+    pub array_size: u32,
+    pub format: u32,
+    pub sample_count: u32,
+    pub sample_quality: u32,
+    pub usage: u32,
+    pub bind_flags: u32,
+    pub cpu_access: u32,
+    pub misc: u32,
 }
 
+/// D3D11_MAPPED_SUBRESOURCE, shared across staging readback and overlay uploads.
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+pub(crate) struct Mapped {
+    pub data: *mut u8,
+    pub row_pitch: u32,
+    pub depth_pitch: u32,
+}
+
+/// D3DLOCKED_RECT, shared across Direct3D 9 overlay uploads and CPU readback.
+#[repr(C)]
+pub(crate) struct LockedRect {
+    pub pitch: i32,
+    pub bits: *mut u8,
+}
 
 pub const IID_ID3D11DEVICE: Guid = Guid(0xdb6f6ddb, 0xac77, 0x4e88, [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40]);
 pub const IID_ID3D11TEXTURE2D: Guid = Guid(0x6f15aaf2, 0xd208, 0x4e89, [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c]);
