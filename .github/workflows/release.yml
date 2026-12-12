@@ -255,6 +255,16 @@ jobs:
             Start-Sleep -Seconds ($i * 5)
           }
           "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            Write-Host "Enabling lld-link ($($lld.Source ?? $lld.FullName)) for Windows MSVC targets"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "CARGO_TARGET_I686_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
