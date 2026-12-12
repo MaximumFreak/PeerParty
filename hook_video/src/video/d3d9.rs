@@ -29,7 +29,7 @@ pub use d3d9capture::redirect;
 
 use retour::GenericDetour;
 
-use super::com::{self, HiddenWindow, release, vcall};
+use super::com::{self, HiddenWindow, LockedRect, release, vcall};
 use super::frame;
 use crate::sys::hook::with_lock;
 use crate::log;
@@ -108,12 +108,6 @@ struct PresentParameters {
     interval: u32,
 }
 
-#[repr(C)]
-struct LockedRect {
-    pitch: i32,
-    bits: *mut u8,
-}
-
 /// D3DCREATE_FPU_PRESERVE | D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES:
 /// the throwaway device may run on the game's thread (before its first Direct3DCreate9 in
 /// split screen) or mid-session behind an active exclusive-fullscreen D3D9 device, so it
@@ -153,7 +147,7 @@ pub fn install() -> bool {
     if m.is_null() {
         return false;
     }
-    let _early = d3d9capture::EarlyGuard::enter();
+    let _early = d3d9capture::enter_early();
     #[cfg(target_arch = "x86")]
     let _fpu = FpuGuard::enter();
     let Some(win) = HiddenWindow::new() else { return false };
@@ -274,7 +268,7 @@ pub(super) fn install_split_hooks() {
     if m.is_null() {
         return;
     }
-    let _early = d3d9capture::EarlyGuard::enter();
+    let _early = d3d9capture::enter_early();
     let mut addrs: Vec<(usize, &str)> = Vec::new();
     let mut modes = 0;
     if let Some(f) = com::proc(m, c"Direct3DCreate9") {
@@ -534,21 +528,9 @@ pub(super) fn in_present() -> bool {
     IN_PRESENT.with(|p| p.get())
 }
 
-struct PresentGuard(bool);
-impl PresentGuard {
-    fn enter() -> (Self, bool) {
-        let prev = IN_PRESENT.with(|p| p.replace(true));
-        (Self(prev), !prev)
-    }
-}
-impl Drop for PresentGuard {
-    fn drop(&mut self) {
-        IN_PRESENT.with(|p| p.set(self.0));
-    }
-}
-
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
-    let (_guard, outer) = PresentGuard::enter();
+    let guard = super::FlagGuard::enter(&IN_PRESENT);
+    let outer = guard.is_outer();
     let lost = DEVICE_LOST.load(Ordering::Acquire);
     let split = wants_split_hooks();
     if outer && !lost && (split || super::fullscreen::has_pending_resize()) {
@@ -572,7 +554,7 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
         }
     }
     let hr = real();
-    drop(_guard);
+    drop(guard);
     if outer {
         if is_device_lost(hr) {
             DEVICE_LOST.store(true, Ordering::Release);

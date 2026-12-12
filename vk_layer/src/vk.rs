@@ -39,7 +39,6 @@ pub const VK_SUBOPTIMAL_KHR: VkResult = 1000001003;
 pub const VK_ERROR_OUT_OF_DATE_KHR: VkResult = -1000001004;
 pub const VK_ERROR_INITIALIZATION_FAILED: VkResult = -3;
 
-pub const VK_FALSE: VkBool32 = 0;
 pub const VK_TRUE: VkBool32 = 1;
 
 // --- Structure types (VkStructureType) ---------------------------------------------------
@@ -222,7 +221,6 @@ pub type PfnVkCreateFence = unsafe extern "C" fn(VkDevice, *const VkFenceCreateI
 pub type PfnVkDestroyFence = unsafe extern "C" fn(VkDevice, VkFence, *const c_void);
 pub type PfnVkResetFences = unsafe extern "C" fn(VkDevice, u32, *const VkFence) -> VkResult;
 pub type PfnVkGetFenceStatus = unsafe extern "C" fn(VkDevice, VkFence) -> VkResult;
-pub type PfnVkWaitForFences = unsafe extern "C" fn(VkDevice, u32, *const VkFence, VkBool32, u64) -> VkResult;
 pub type PfnVkGetFenceFdKHR = unsafe extern "C" fn(VkDevice, *const VkFenceGetFdInfoKHR, *mut c_int) -> VkResult;
 
 pub type PfnVkCreateSemaphore = unsafe extern "C" fn(VkDevice, *const VkSemaphoreCreateInfo, *const c_void, *mut VkSemaphore) -> VkResult;

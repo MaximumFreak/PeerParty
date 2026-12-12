@@ -330,73 +330,31 @@ pub(super) fn place_other_window_now(h: isize) {
     told_other_placed(h, from, to, is_dlg);
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn detour_create_dialog_param_w(
-        instance: isize,
-        template: *const u16,
-        parent: isize,
-        dlg_proc: isize,
-        init_param: isize,
-    ) -> isize {
-        let Some(hook) = CREATE_DIALOG_PARAM_W.get() else { return 0 };
-        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-        if hwnd != 0 {
-            place_other_window_now(hwnd);
+macro_rules! dialog_detour {
+    ($fn_name:ident, $cell:ident, $tpl_ty:ty) => {
+        crate::sys::ffi::ffi_fn! {
+            pub(super) unsafe extern "system" fn $fn_name(
+                instance: isize,
+                template: $tpl_ty,
+                parent: isize,
+                dlg_proc: isize,
+                init_param: isize,
+            ) -> isize {
+                let Some(hook) = $cell.get() else { return 0 };
+                let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+                if hwnd != 0 {
+                    place_other_window_now(hwnd);
+                }
+                hwnd
+            }
         }
-        hwnd
-    }
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn detour_create_dialog_param_a(
-        instance: isize,
-        template: *const u8,
-        parent: isize,
-        dlg_proc: isize,
-        init_param: isize,
-    ) -> isize {
-        let Some(hook) = CREATE_DIALOG_PARAM_A.get() else { return 0 };
-        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-        if hwnd != 0 {
-            place_other_window_now(hwnd);
-        }
-        hwnd
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_w(
-        instance: isize,
-        template: *const u8,
-        parent: isize,
-        dlg_proc: isize,
-        init_param: isize,
-    ) -> isize {
-        let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_W.get() else { return 0 };
-        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-        if hwnd != 0 {
-            place_other_window_now(hwnd);
-        }
-        hwnd
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn detour_create_dialog_indirect_param_a(
-        instance: isize,
-        template: *const u8,
-        parent: isize,
-        dlg_proc: isize,
-        init_param: isize,
-    ) -> isize {
-        let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_A.get() else { return 0 };
-        let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
-        if hwnd != 0 {
-            place_other_window_now(hwnd);
-        }
-        hwnd
-    }
-}
+dialog_detour!(detour_create_dialog_param_w, CREATE_DIALOG_PARAM_W, *const u16);
+dialog_detour!(detour_create_dialog_param_a, CREATE_DIALOG_PARAM_A, *const u8);
+dialog_detour!(detour_create_dialog_indirect_param_w, CREATE_DIALOG_INDIRECT_PARAM_W, *const u8);
+dialog_detour!(detour_create_dialog_indirect_param_a, CREATE_DIALOG_INDIRECT_PARAM_A, *const u8);
 
 /// A top-level window the game makes that isn't put in the pane (a splash screen, which
 /// is a tool window or dialog): placed by the screen it's told of, it's put over its own

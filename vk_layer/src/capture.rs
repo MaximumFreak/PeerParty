@@ -516,12 +516,54 @@ impl SwapchainCapture {
             }
         }
 
+        struct SlotCleanup<'a> {
+            device: vk::VkDevice,
+            funcs: &'a CaptureFuncs,
+            image: vk::VkImage,
+            memory: vk::VkDeviceMemory,
+            done_semaphore: vk::VkSemaphore,
+            export_fence: vk::VkFence,
+            dmabuf_fd: c_int,
+        }
+        impl Drop for SlotCleanup<'_> {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.dmabuf_fd >= 0 {
+                        libc::close(self.dmabuf_fd);
+                    }
+                    if self.export_fence != 0 {
+                        (self.funcs.destroy_fence)(self.device, self.export_fence, ptr::null());
+                    }
+                    if self.done_semaphore != 0 {
+                        (self.funcs.destroy_semaphore)(
+                            self.device,
+                            self.done_semaphore,
+                            ptr::null(),
+                        );
+                    }
+                    if self.image != 0 {
+                        (self.funcs.destroy_image)(self.device, self.image, ptr::null());
+                    }
+                    if self.memory != 0 {
+                        (self.funcs.free_memory)(self.device, self.memory, ptr::null());
+                    }
+                }
+            }
+        }
+
+        let mut cleanup = SlotCleanup {
+            device,
+            funcs,
+            image,
+            memory: 0,
+            done_semaphore: 0,
+            export_fence: 0,
+            dmabuf_fd: -1,
+        };
+
         let mut mem_reqs = vk::VkMemoryRequirements::default();
         unsafe { (funcs.get_image_memory_requirements)(device, image, &mut mem_reqs) };
-        let Some(mem_type_index) = find_memory_type(mem_props, mem_reqs.memory_type_bits) else {
-            unsafe { (funcs.destroy_image)(device, image, ptr::null()) };
-            return None;
-        };
+        let mem_type_index = find_memory_type(mem_props, mem_reqs.memory_type_bits)?;
 
         let dedicated = vk::VkMemoryDedicatedAllocateInfo {
             s_type: vk::VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
@@ -546,49 +588,29 @@ impl SwapchainCapture {
             != vk::VK_SUCCESS
             || memory == 0
         {
-            unsafe { (funcs.destroy_image)(device, image, ptr::null()) };
             return None;
         }
+        cleanup.memory = memory;
 
         if unsafe { (funcs.bind_image_memory)(device, image, memory, 0) } != vk::VK_SUCCESS {
-            unsafe {
-                (funcs.free_memory)(device, memory, ptr::null());
-                (funcs.destroy_image)(device, image, ptr::null());
-            }
             return None;
         }
 
         let mut drm_mod = DRM_FORMAT_MOD_LINEAR;
         let mut plane_count = 1usize;
         if used_drm_mod {
-            let Some(get_mod) = funcs.get_image_drm_format_modifier_properties else {
-                unsafe {
-                    (funcs.free_memory)(device, memory, ptr::null());
-                    (funcs.destroy_image)(device, image, ptr::null());
-                }
-                return None;
-            };
+            let get_mod = funcs.get_image_drm_format_modifier_properties?;
             let mut props = vk::VkImageDrmFormatModifierPropertiesEXT {
                 s_type: vk::VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
                 p_next: ptr::null_mut(),
                 drm_format_modifier: DRM_FORMAT_MOD_LINEAR,
             };
             if unsafe { get_mod(device, image, &mut props) } != vk::VK_SUCCESS {
-                unsafe {
-                    (funcs.free_memory)(device, memory, ptr::null());
-                    (funcs.destroy_image)(device, image, ptr::null());
-                }
                 return None;
             }
             drm_mod = props.drm_format_modifier;
             if !mod_candidates.is_empty() {
-                let Some(&(_, pc)) = negotiated.iter().find(|&&(m, _)| m == drm_mod) else {
-                    unsafe {
-                        (funcs.free_memory)(device, memory, ptr::null());
-                        (funcs.destroy_image)(device, image, ptr::null());
-                    }
-                    return None;
-                };
+                let &(_, pc) = negotiated.iter().find(|&&(m, _)| m == drm_mod)?;
                 plane_count = (pc as usize).clamp(1, MAX_PLANES);
             }
         }
@@ -603,15 +625,8 @@ impl SwapchainCapture {
             let subres = vk::VkImageSubresource { aspect_mask, mip_level: 0, array_layer: 0 };
             let mut layout = vk::VkSubresourceLayout::default();
             unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
-            let offset = u32::try_from(layout.offset).ok();
-            let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0);
-            let (Some(offset), Some(stride)) = (offset, stride) else {
-                unsafe {
-                    (funcs.free_memory)(device, memory, ptr::null());
-                    (funcs.destroy_image)(device, image, ptr::null());
-                }
-                return None;
-            };
+            let offset = u32::try_from(layout.offset).ok()?;
+            let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0)?;
             planes[p] = DmabufPlane { offset, stride };
         }
 
@@ -625,12 +640,9 @@ impl SwapchainCapture {
         if unsafe { (funcs.get_memory_fd)(device, &fd_info, &mut dmabuf_fd) } != vk::VK_SUCCESS
             || dmabuf_fd < 0
         {
-            unsafe {
-                (funcs.free_memory)(device, memory, ptr::null());
-                (funcs.destroy_image)(device, image, ptr::null());
-            }
             return None;
         }
+        cleanup.dmabuf_fd = dmabuf_fd;
 
         let sem_info = vk::VkSemaphoreCreateInfo {
             s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
@@ -642,13 +654,9 @@ impl SwapchainCapture {
             != vk::VK_SUCCESS
             || done_semaphore == 0
         {
-            unsafe {
-                libc::close(dmabuf_fd);
-                (funcs.free_memory)(device, memory, ptr::null());
-                (funcs.destroy_image)(device, image, ptr::null());
-            }
             return None;
         }
+        cleanup.done_semaphore = done_semaphore;
 
         let export_fence_ext = vk::VkExportFenceCreateInfo {
             s_type: vk::VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
@@ -669,15 +677,11 @@ impl SwapchainCapture {
             != vk::VK_SUCCESS
             || export_fence == 0
         {
-            unsafe {
-                libc::close(dmabuf_fd);
-                (funcs.destroy_semaphore)(device, done_semaphore, ptr::null());
-                (funcs.free_memory)(device, memory, ptr::null());
-                (funcs.destroy_image)(device, image, ptr::null());
-            }
             return None;
         }
+        cleanup.export_fence = export_fence;
 
+        std::mem::forget(cleanup);
         let slot = CaptureSlot {
             image,
             memory,

@@ -54,6 +54,120 @@ mod ffi;
 mod gfx;
 mod hooks;
 #[cfg(test)]
+pub(super) mod test_vk {
+    use std::ffi::CStr;
+
+    use super::{Funcs, GetProc, GetQueue, com, funcs_with};
+
+    #[repr(C)]
+    pub(super) struct AppInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub name: usize,
+        pub version: u32,
+        pub engine: usize,
+        pub engine_version: u32,
+        pub api: u32,
+    }
+
+    #[repr(C)]
+    pub(super) struct InstanceInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub app: *const AppInfo,
+        pub layer_count: u32,
+        pub layers: usize,
+        pub ext_count: u32,
+        pub exts: usize,
+    }
+
+    #[repr(C)]
+    pub(super) struct QueueInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub family: u32,
+        pub count: u32,
+        pub priorities: *const f32,
+    }
+
+    #[repr(C)]
+    pub(super) struct DeviceInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub queue_count: u32,
+        pub queues: *const QueueInfo,
+        pub layer_count: u32,
+        pub layers: usize,
+        pub ext_count: u32,
+        pub exts: usize,
+        pub features: usize,
+    }
+
+    pub(super) struct TestInstance {
+        pub module: windows_sys::Win32::Foundation::HMODULE,
+        pub gipa: GetProc,
+        pub inst: usize,
+        pub phys: usize,
+        pub family: u32,
+    }
+
+    impl TestInstance {
+        pub(super) fn open(api: u32) -> Option<Self> {
+            let module = com::load("vulkan-1.dll");
+            let gipa: GetProc = unsafe { std::mem::transmute(com::proc(module, c"vkGetInstanceProcAddr")?) };
+            let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
+            type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+            let create_instance: CreateInstance = unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
+            let app = AppInfo { s_type: 0, next: 0, name: 0, version: 0, engine: 0, engine_version: 0, api };
+            let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: 0, exts: 0 };
+            let mut inst = 0usize;
+            if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {
+                eprintln!("no Vulkan instance: skipped");
+                return None;
+            }
+            type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+            let enumerate: Enumerate = unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
+            let mut n = 1u32;
+            let mut phys = 0usize;
+            unsafe { enumerate(inst, &mut n, &mut phys) };
+            if phys == 0 {
+                eprintln!("no Vulkan device: skipped");
+                return None;
+            }
+            type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+            let families: Families = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties")) };
+            let mut fc = 0u32;
+            unsafe { families(phys, &mut fc, std::ptr::null_mut()) };
+            let mut props = vec![[0u32; 6]; fc as usize];
+            unsafe { families(phys, &mut fc, props.as_mut_ptr()) };
+            let family = props.iter().position(|p| p[0] & 1 != 0).expect("a graphics queue") as u32;
+            Some(Self { module, gipa, inst, phys, family })
+        }
+
+        pub(super) fn ip(&self, n: &CStr) -> usize {
+            unsafe { (self.gipa)(self.inst, n.as_ptr()) }
+        }
+
+        pub(super) fn create_device<T>(&self, info: &T) -> (usize, usize, GetProc, Funcs) {
+            type CreateDev = unsafe extern "system" fn(usize, *const std::ffi::c_void, usize, *mut usize) -> i32;
+            let create_dev: CreateDev = unsafe { std::mem::transmute(self.ip(c"vkCreateDevice")) };
+            let mut dev = 0usize;
+            assert_eq!(unsafe { create_dev(self.phys, (info as *const T).cast(), 0, &mut dev) }, 0);
+            let gdpa: GetProc = unsafe { std::mem::transmute(self.ip(c"vkGetDeviceProcAddr")) };
+            let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
+            let fx = funcs_with(dp, self.module).expect("device functions");
+            let get_queue: GetQueue = unsafe { std::mem::transmute(dp(c"vkGetDeviceQueue")) };
+            let mut queue = 0usize;
+            unsafe { get_queue(dev, self.family, 0, &mut queue) };
+            (dev, queue, gdpa, fx)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests;
 
 use ffi::*;

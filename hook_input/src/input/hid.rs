@@ -24,10 +24,9 @@ use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
-use super::{Policy, device, module, policy, proc_addr};
+use super::{Policy, arm_once as arm, device, module, policy, proc_addr};
 use crate::log;
 use crate::overlapped::Overlapped;
-use crate::sys::hook::with_lock;
 
 type ReadFile = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut Overlapped) -> i32;
 
@@ -299,25 +298,6 @@ crate::sys::ffi::ffi_fn! {
         }
         unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
     }
-}
-
-fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
-    with_lock(|| {
-        if cell.get().is_some() {
-            return 0;
-        }
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = cell.set(h);
-                usize::from(crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() }).is_ok())
-            }
-            Err(e) => {
-                log!("input {label} not hooked: {e}");
-                0
-            }
-        }
-    })
 }
 
 /// The overlay closed: the reports held for this opening go. In-flight cloaked standby

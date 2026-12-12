@@ -24,10 +24,9 @@ use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
-use super::{device, module, proc_addr};
+use super::{arm_once as arm, device, module, proc_addr, slot};
 use crate::log;
 use crate::sys::com::{Guid, release, vcall};
-use crate::sys::hook::with_lock;
 
 type EnumEndpoints = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
 type GetDefault = unsafe extern "system" fn(usize, u32, u32, *mut usize) -> i32;
@@ -145,7 +144,6 @@ unsafe fn install_on_own_thread() -> usize {
 /// Hooks the methods of enumerator `e` (EnumAudioEndpoints 3, GetDefaultAudioEndpoint 4,
 /// GetDevice 5) and of its collections (GetCount 3, Item 4).
 fn hook_enumerator(e: usize) -> usize {
-    let slot = |obj: usize, i: usize| unsafe { *(*(obj as *const *const usize)).add(i) };
     let mut n = 0;
     n += arm(&ENUM, slot(e, 3), enum_endpoints as EnumEndpoints, "EnumAudioEndpoints");
     n += arm(&DEFAULT, slot(e, 4), default_endpoint as GetDefault, "GetDefaultAudioEndpoint");
@@ -209,25 +207,6 @@ crate::sys::ffi::ffi_fn! {
 /// Controllers changed: which devices are other players' is looked at again.
 pub(super) fn devices_changed() {
     *CACHE.lock() = None;
-}
-
-fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
-    with_lock(|| {
-        if cell.get().is_some() || addr == 0 {
-            return 0;
-        }
-        let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        match unsafe { GenericDetour::new(target, detour) } {
-            Ok(h) => {
-                let _ = cell.set(h);
-                usize::from(crate::sys::hook::frozen(addr, || unsafe { cell.get().unwrap().enable() }).is_ok())
-            }
-            Err(e) => {
-                log!("input: {label} not hooked: {e}");
-                0
-            }
-        }
-    })
 }
 
 /// The device containers looked up last, for a moment for the same seat (looking means

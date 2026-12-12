@@ -353,6 +353,105 @@ fn host_w(p: *const u16) -> String {
     }
 }
 
+trait DnsChar: Copy {
+    const CHARSET: u32;
+    fn read_host(p: *const Self) -> String;
+    fn redirect_ptr(host: &str) -> Option<*const Self>;
+}
+
+impl DnsChar for i8 {
+    const CHARSET: u32 = CHARSET_ANSI;
+    fn read_host(p: *const Self) -> String { host_a(p) }
+    fn redirect_ptr(host: &str) -> Option<*const Self> { redirect_a(host) }
+}
+
+impl DnsChar for u16 {
+    const CHARSET: u32 = CHARSET_UNICODE;
+    fn read_host(p: *const Self) -> String { host_w(p) }
+    fn redirect_ptr(host: &str) -> Option<*const Self> { redirect_w(host) }
+}
+
+unsafe fn gai_impl<C: DnsChar>(
+    label: &'static str,
+    node: *const C,
+    service: *const C,
+    result: *mut *mut u8,
+    call: impl FnOnce(*const C) -> i32,
+) -> i32 {
+    let host = C::read_host(node);
+    let service_name = C::read_host(service);
+    let node = C::redirect_ptr(&host).unwrap_or(node);
+    let rc = call(node);
+    let addrs = if rc == 0 && !result.is_null() {
+        read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
+    } else {
+        String::new()
+    };
+    note_resolved_v4(&addrs);
+    log::throttled_key((label, &host), 4, |n| {
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+    });
+    rc
+}
+
+unsafe fn gaiex_impl<C: DnsChar>(
+    label: &'static str,
+    name: *const C,
+    service: *const C,
+    result: *mut *mut u8,
+    overlapped: *mut core::ffi::c_void,
+    call: impl FnOnce(*const C) -> i32,
+) -> i32 {
+    let host = C::read_host(name);
+    let service_name = C::read_host(service);
+    let name = C::redirect_ptr(&host).unwrap_or(name);
+    let rc = call(name);
+    // Overlapped lookups complete later; the addresses aren't filled in yet.
+    let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
+        read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
+    } else {
+        String::new()
+    };
+    note_resolved_v4(&addrs);
+    log::throttled_key((label, &host), 4, |n| {
+        log!("{label} n={n} host={host} service={service_name} -> {rc} {addrs}");
+    });
+    rc
+}
+
+unsafe fn dns_query_impl<C: DnsChar>(
+    label: &'static str,
+    name: *const C,
+    ty: u16,
+    results: *mut *mut core::ffi::c_void,
+    call: impl FnOnce() -> i32,
+) -> i32 {
+    let host = C::read_host(name);
+    if !results.is_null()
+        && let Some(answer) = dns_answer(&host, ty, name.cast(), C::CHARSET)
+    {
+        log!("{label} host={host} type={ty} -> answered here");
+        return match answer {
+            Ok(r) => {
+                unsafe { *results = r.cast() };
+                0
+            }
+            Err(code) => {
+                unsafe { *results = std::ptr::null_mut() };
+                code
+            }
+        };
+    }
+    let rc = call();
+    if rc == 0 && !results.is_null() {
+        note_dns_records(unsafe { *results }.cast());
+    }
+    log::throttled_key((label, &host, &ty), 4, |n| {
+        log!("{label} n={n} host={host} type={ty} -> {rc}");
+    });
+    rc
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_gai(
         node: *const i8,
@@ -361,20 +460,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = GAI.get() else { return 11001 };
-        let host = host_a(node);
-        let service_name = host_a(service);
-        let node = redirect_a(&host).unwrap_or(node);
-        let rc = unsafe { hook.call(node, service, hints, result) };
-        let addrs = if rc == 0 && !result.is_null() {
-            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
-        } else {
-            String::new()
-        };
-        note_resolved_v4(&addrs);
-        log::throttled_key(("dns getaddrinfo", &host), 4, |n| {
-            log!("dns getaddrinfo n={n} host={host} service={service_name} -> {rc} {addrs}");
-        });
-        rc
+        unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
 
@@ -386,20 +472,7 @@ crate::sys::ffi::ffi_fn! {
         result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = GAIW.get() else { return 11001 };
-        let host = host_w(node);
-        let service_name = host_w(service);
-        let node = redirect_w(&host).unwrap_or(node);
-        let rc = unsafe { hook.call(node, service, hints, result) };
-        let addrs = if rc == 0 && !result.is_null() {
-            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFO_NEXT)
-        } else {
-            String::new()
-        };
-        note_resolved_v4(&addrs);
-        log::throttled_key(("dns GetAddrInfoW", &host), 4, |n| {
-            log!("dns GetAddrInfoW n={n} host={host} service={service_name} -> {rc} {addrs}");
-        });
-        rc
+        unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) }
     }
 }
 
@@ -416,28 +489,12 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void,
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = GAIEXW.get() else {
-            return 11001;
-        };
-        let host = host_w(name);
-        let service_name = host_w(service);
-        let name = redirect_w(&host).unwrap_or(name);
-        let rc = unsafe {
-            hook.call(
-                name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle,
-            )
-        };
-        // Overlapped lookups complete later; the addresses aren't filled in yet.
-        let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
-            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
-        } else {
-            String::new()
-        };
-        note_resolved_v4(&addrs);
-        log::throttled_key(("dns GetAddrInfoExW", &host), 4, |n| {
-            log!("dns GetAddrInfoExW n={n} host={host} service={service_name} -> {rc} {addrs}");
-        });
-        rc
+        let Some(hook) = GAIEXW.get() else { return 11001 };
+        unsafe {
+            gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
+                hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+            })
+        }
     }
 }
 
@@ -451,30 +508,7 @@ crate::sys::ffi::ffi_fn! {
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = DNSA.get() else { return 9003 };
-        let host = host_a(name);
-        if !results.is_null()
-            && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_ANSI)
-        {
-            log!("dns DnsQuery_A host={host} type={ty} -> answered here");
-            return match answer {
-                Ok(r) => {
-                    unsafe { *results = r.cast() };
-                    0
-                }
-                Err(code) => {
-                    unsafe { *results = std::ptr::null_mut() };
-                    code
-                }
-            };
-        }
-        let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-        if rc == 0 && !results.is_null() {
-            note_dns_records(unsafe { *results }.cast());
-        }
-        log::throttled_key(("dns DnsQuery_A", &host, &ty), 4, |n| {
-            log!("dns DnsQuery_A n={n} host={host} type={ty} -> {rc}");
-        });
-        rc
+        unsafe { dns_query_impl("dns DnsQuery_A", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
 
@@ -488,30 +522,7 @@ crate::sys::ffi::ffi_fn! {
         reserved: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = DNSW.get() else { return 9003 };
-        let host = host_w(name);
-        if !results.is_null()
-            && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE)
-        {
-            log!("dns DnsQuery_W host={host} type={ty} -> answered here");
-            return match answer {
-                Ok(r) => {
-                    unsafe { *results = r.cast() };
-                    0
-                }
-                Err(code) => {
-                    unsafe { *results = std::ptr::null_mut() };
-                    code
-                }
-            };
-        }
-        let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
-        if rc == 0 && !results.is_null() {
-            note_dns_records(unsafe { *results }.cast());
-        }
-        log::throttled_key(("dns DnsQuery_W", &host, &ty), 4, |n| {
-            log!("dns DnsQuery_W n={n} host={host} type={ty} -> {rc}");
-        });
-        rc
+        unsafe { dns_query_impl("dns DnsQuery_W", name, ty, results, || hook.call(name, ty, options, extra, results, reserved)) }
     }
 }
 
@@ -528,22 +539,12 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void,
         handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
-        let Some(hook) = GAIEXA.get() else {
-            return 11001;
-        };
-        let host = host_a(name);
-        let name = redirect_a(&host).unwrap_or(name);
-        let rc = unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) };
-        let addrs = if rc == 0 && overlapped.is_null() && !result.is_null() {
-            read::addrinfos(unsafe { *result } as *const u8, read::ADDRINFOEX_NEXT)
-        } else {
-            String::new()
-        };
-        note_resolved_v4(&addrs);
-        log::throttled_key(("dns GetAddrInfoExA", &host), 4, |n| {
-            log!("dns GetAddrInfoExA n={n} host={host} -> {rc} {addrs}");
-        });
-        rc
+        let Some(hook) = GAIEXA.get() else { return 11001 };
+        unsafe {
+            gaiex_impl("dns GetAddrInfoExA", name, service, result, overlapped, |n| {
+                hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+            })
+        }
     }
 }
 

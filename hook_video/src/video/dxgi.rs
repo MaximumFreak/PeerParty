@@ -64,18 +64,6 @@ thread_local! {
     static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-struct EarlyGuard(bool);
-impl EarlyGuard {
-    fn enter() -> Self {
-        Self(EARLY.with(|e| e.replace(true)))
-    }
-}
-impl Drop for EarlyGuard {
-    fn drop(&mut self) {
-        EARLY.with(|e| e.set(self.0));
-    }
-}
-
 /// Ensures all DXGI hooks (output mode enumeration, swap-chain creation, fullscreen
 /// interception, present/resize, VRAM budget) are installed before the game's first
 /// DXGI factory or D3D11 device call returns.
@@ -83,7 +71,7 @@ fn early_hooks() {
     if EARLY_DONE.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
         return;
     }
-    let _guard = EarlyGuard::enter();
+    let _guard = super::FlagGuard::enter(&EARLY);
     super::ensure_dxgi_hooks();
     EARLY_DONE.store(true, Ordering::Release);
 }
@@ -373,7 +361,7 @@ pub fn install() -> bool {
     if com::module("dxgi.dll").is_null() {
         return false;
     }
-    let _early = EarlyGuard::enter();
+    let _early = super::FlagGuard::enter(&EARLY);
     let Some(win) = HiddenWindow::new() else { return false };
     type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *const SwapChainDesc, *mut usize, *mut usize, *mut u32, *mut usize) -> i32;
     let Some(f) = com::proc(com::load("d3d11.dll"), c"D3D11CreateDeviceAndSwapChain") else { return false };
@@ -707,26 +695,14 @@ thread_local! {
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-struct PresentGuard(bool);
-impl PresentGuard {
-    fn enter() -> (Self, bool) {
-        let prev = IN_PRESENT.with(|p| p.replace(true));
-        (Self(prev), !prev)
-    }
-}
-impl Drop for PresentGuard {
-    fn drop(&mut self) {
-        IN_PRESENT.with(|p| p.set(self.0));
-    }
-}
-
 fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
     // Nested DXGI present inside a Direct3D 9 present (e.g. D3D9On12 presenting its
     // internal swap chain): d3d9.rs already drew the overlay, captured, and paced.
     if super::d3d9::in_present() {
         return not_occluded(real(capture::wanted()));
     }
-    let (_guard, outer) = PresentGuard::enter();
+    let guard = super::FlagGuard::enter(&IN_PRESENT);
+    let outer = guard.is_outer();
     let mut pace_active = false;
     let mut suppress_sync = false;
     if outer && flags & 1 == 0 {
@@ -745,7 +721,7 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
         let _ = std::panic::catch_unwind(|| on_present(swap, lower));
     }
     let hr = real(suppress_sync);
-    drop(_guard);
+    drop(guard);
     if outer && pace_active {
         capture::pace();
     }
@@ -823,10 +799,10 @@ mod tests {
     fn early_guard_restores_nested_reentrancy_flag() {
         assert!(!EARLY.with(|e| e.get()));
         {
-            let _outer = EarlyGuard::enter();
+            let _outer = super::super::FlagGuard::enter(&EARLY);
             assert!(EARLY.with(|e| e.get()));
             {
-                let _inner = EarlyGuard::enter();
+                let _inner = super::super::FlagGuard::enter(&EARLY);
                 assert!(EARLY.with(|e| e.get()));
             }
             assert!(EARLY.with(|e| e.get()), "outer guard still active after inner drop");

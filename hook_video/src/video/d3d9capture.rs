@@ -28,7 +28,7 @@ use retour::GenericDetour;
 
 use super::super::capture::{D3d11Ring, D3d12Capture, Kind, ResourceDesc, private_device, typeless};
 use super::super::pixels::CpuFrames;
-use super::com::{self, Guid, IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_ID3D12RESOURCE, query, release, vcall};
+use super::com::{self, Guid, IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_ID3D12RESOURCE, LockedRect, query, release, vcall};
 use crate::log;
 
 const IID_IDIRECT3DDEVICE9EX: Guid = Guid(0xb18b10ce, 0x2649, 0x405a, [0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a]);
@@ -52,12 +52,6 @@ struct SurfaceDesc {
     quality: u32,
     width: u32,
     height: u32,
-}
-
-#[repr(C)]
-struct LockedRect {
-    pitch: i32,
-    bits: *mut u8,
 }
 
 /// One copy in flight: the surface the back buffer went into (and, read back, the
@@ -702,18 +696,8 @@ thread_local! {
     static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(super) struct EarlyGuard(bool);
-
-impl EarlyGuard {
-    pub(super) fn enter() -> Self {
-        Self(EARLY.with(|e| e.replace(true)))
-    }
-}
-
-impl Drop for EarlyGuard {
-    fn drop(&mut self) {
-        EARLY.with(|e| e.set(self.0));
-    }
+pub(super) fn enter_early() -> super::super::FlagGuard {
+    super::super::FlagGuard::enter(&EARLY)
 }
 
 pub(super) fn mark_early_done() {
@@ -727,7 +711,7 @@ fn early_hooks() {
     if EARLY_DONE.load(Ordering::Acquire) || EARLY.with(|e| e.get()) {
         return;
     }
-    let _guard = EarlyGuard::enter();
+    let _guard = enter_early();
     super::super::ensure_d3d9_hooks();
     EARLY_DONE.store(true, Ordering::Release);
 }
@@ -1036,10 +1020,10 @@ mod tests {
     fn early_guard_restores_nested_reentrancy_flag() {
         assert!(!EARLY.with(|e| e.get()));
         {
-            let _outer = EarlyGuard::enter();
+            let _outer = enter_early();
             assert!(EARLY.with(|e| e.get()));
             {
-                let _inner = EarlyGuard::enter();
+                let _inner = enter_early();
                 assert!(EARLY.with(|e| e.get()));
             }
             assert!(EARLY.with(|e| e.get()), "outer guard still active after inner drop");

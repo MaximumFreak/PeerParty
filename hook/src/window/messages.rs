@@ -102,23 +102,23 @@ pub(super) fn count_dispatched(msg: *const Msg) {
     }
 }
 
+fn dispatch_impl(cell: &OnceLock<GenericDetour<DispatchMessageFn>>, msg: *const Msg) -> isize {
+    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+        return 0;
+    }
+    count_dispatched(msg);
+    cell.get().map_or(0, |h| unsafe { h.call(msg) })
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
-        if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
-            return 0;
-        }
-        count_dispatched(msg);
-        DISPATCH_W.get().map_or(0, |h| unsafe { h.call(msg) })
+        dispatch_impl(&DISPATCH_W, msg)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
-        if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
-            return 0;
-        }
-        count_dispatched(msg);
-        DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
+        dispatch_impl(&DISPATCH_A, msg)
     }
 }
 
@@ -138,43 +138,43 @@ pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     }
 }
 
+fn peek_message_impl(cell: &OnceLock<GenericDetour<PeekMessageFn>>, msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
+    let rc = cell.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+    if rc != 0 && (remove & PM_REMOVE) != 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
+fn get_message_impl(cell: &OnceLock<GenericDetour<GetMessageFn>>, msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
+    let rc = cell.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+    if rc > 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_peek_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
-        let rc = PEEK_MSG_W.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
-        if rc != 0 && (remove & PM_REMOVE) != 0 {
-            unsafe { refresh_dequeued_mouse_move(msg) };
-        }
-        rc
+        peek_message_impl(&PEEK_MSG_W, msg, hwnd, min, max, remove)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_peek_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
-        let rc = PEEK_MSG_A.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
-        if rc != 0 && (remove & PM_REMOVE) != 0 {
-            unsafe { refresh_dequeued_mouse_move(msg) };
-        }
-        rc
+        peek_message_impl(&PEEK_MSG_A, msg, hwnd, min, max, remove)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
-        let rc = GET_MSG_W.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
-        if rc > 0 {
-            unsafe { refresh_dequeued_mouse_move(msg) };
-        }
-        rc
+        get_message_impl(&GET_MSG_W, msg, hwnd, min, max)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
-        let rc = GET_MSG_A.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
-        if rc > 0 {
-            unsafe { refresh_dequeued_mouse_move(msg) };
-        }
-        rc
+        get_message_impl(&GET_MSG_A, msg, hwnd, min, max)
     }
 }
 

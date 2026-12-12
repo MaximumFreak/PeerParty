@@ -1,51 +1,5 @@
 use super::*;
-
-#[repr(C)]
-struct AppInfo {
-    s_type: u32,
-    next: usize,
-    name: usize,
-    version: u32,
-    engine: usize,
-    engine_version: u32,
-    api: u32,
-}
-
-#[repr(C)]
-struct InstanceInfo {
-    s_type: u32,
-    next: usize,
-    flags: u32,
-    app: *const AppInfo,
-    layer_count: u32,
-    layers: usize,
-    ext_count: u32,
-    exts: usize,
-}
-
-#[repr(C)]
-struct QueueInfo {
-    s_type: u32,
-    next: usize,
-    flags: u32,
-    family: u32,
-    count: u32,
-    priorities: *const f32,
-}
-
-#[repr(C)]
-struct DeviceInfo {
-    s_type: u32,
-    next: usize,
-    flags: u32,
-    queue_count: u32,
-    queues: *const QueueInfo,
-    layer_count: u32,
-    layers: usize,
-    ext_count: u32,
-    exts: usize,
-    features: usize,
-}
+use super::test_vk::{DeviceInfo, QueueInfo, TestInstance};
 
 fn swapchain_info(surface: u64, old: u64) -> SwapchainInfo {
     SwapchainInfo {
@@ -136,58 +90,24 @@ fn a_vulkan_swap_chain_latches_its_window() {
 /// `enc`, on a device of the PC's own; the image's bytes after. None (skipped) without
 /// a Vulkan driver, or one that can't blend into `format`.
 fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: impl Fn(usize, usize) -> u32) -> Option<Vec<u8>> {
-    let m = com::load("vulkan-1.dll");
-    let gipa: GetProc = unsafe { std::mem::transmute(com::proc(m, c"vkGetInstanceProcAddr")?) };
-    let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
-    type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
-    let create_instance: CreateInstance = unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
-    let app = AppInfo { s_type: 0, next: 0, name: 0, version: 0, engine: 0, engine_version: 0, api: 1 << 22 };
-    let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: 0, exts: 0 };
-    let mut inst = 0usize;
-    if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {
-        eprintln!("no Vulkan instance: skipped");
-        return None;
-    }
-    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-    let enumerate: Enumerate = unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
-    let mut n = 1u32;
-    let mut phys = 0usize;
-    unsafe { enumerate(inst, &mut n, &mut phys) };
-    if phys == 0 {
-        eprintln!("no Vulkan device: skipped");
-        return None;
-    }
+    let vk = TestInstance::open(1 << 22)?;
+    let (phys, family) = (vk.phys, vk.family);
     // optimalTilingFeatures: COLOR_ATTACHMENT_BLEND and TRANSFER_SRC.
     type FormatProps = unsafe extern "system" fn(usize, u32, *mut [u32; 3]);
-    let format_props: FormatProps = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceFormatProperties")) };
+    let format_props: FormatProps = unsafe { std::mem::transmute(vk.ip(c"vkGetPhysicalDeviceFormatProperties")) };
     let mut fp = [0u32; 3];
     unsafe { format_props(phys, format, &mut fp) };
     if fp[1] & 0x100 == 0 {
         eprintln!("this Vulkan device can't blend into format {format}: skipped");
         return None;
     }
-    type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
-    let families: Families = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties")) };
-    let mut fc = 0u32;
-    unsafe { families(phys, &mut fc, std::ptr::null_mut()) };
-    let mut props = vec![[0u32; 6]; fc as usize];
-    unsafe { families(phys, &mut fc, props.as_mut_ptr()) };
-    let family = props.iter().position(|p| p[0] & 1 != 0).expect("a graphics queue") as u32;
     let priority = 1.0f32;
     let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
     // The swap chain extension: PeerParty's drawing looks its functions up with the rest.
     let exts = [c"VK_KHR_swapchain".as_ptr()];
     let di = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: 1, exts: exts.as_ptr() as usize, features: 0 };
-    type CreateDev = unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
-    let create_dev: CreateDev = unsafe { std::mem::transmute(ip(inst, c"vkCreateDevice")) };
-    let mut dev = 0usize;
-    assert_eq!(unsafe { create_dev(phys, &di, 0, &mut dev) }, 0);
-    let gdpa: GetProc = unsafe { std::mem::transmute(ip(inst, c"vkGetDeviceProcAddr")) };
+    let (dev, queue, gdpa, fx) = vk.create_device(&di);
     let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
-    let fx = funcs_with(dp, m).expect("device functions");
-    let get_queue: GetQueue = unsafe { std::mem::transmute(dp(c"vkGetDeviceQueue")) };
-    let mut queue = 0usize;
-    unsafe { get_queue(dev, family, 0, &mut queue) };
 
     // The target, standing in for a swap chain image.
     let (w, h) = (64u32, 32u32);

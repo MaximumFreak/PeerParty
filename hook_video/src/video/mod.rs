@@ -418,6 +418,30 @@ pub fn attach(name: &str) {
     ensure_hooks();
 }
 
+/// RAII guard for a thread-local `Cell<bool>` re-entrancy flag: sets it to `true` on
+/// entry and restores the previous value on drop.
+pub(super) struct FlagGuard {
+    flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    prev: bool,
+}
+
+impl FlagGuard {
+    pub(super) fn enter(flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Self {
+        let prev = flag.with(|f| f.replace(true));
+        Self { flag, prev }
+    }
+
+    pub(super) fn is_outer(&self) -> bool {
+        !self.prev
+    }
+}
+
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.flag.with(|f| f.set(self.prev));
+    }
+}
+
 /// The session's window draws this copy's frames, or stops (`HostMsg::Capture`).
 pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace: Option<&str>, pixels: bool) {
     if skipped() {

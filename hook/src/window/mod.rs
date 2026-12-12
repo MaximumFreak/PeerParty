@@ -77,8 +77,7 @@ type GetSystemMetricsFn = unsafe extern "system" fn(i32) -> i32;
 type ChangeDisplayExFn = unsafe extern "system" fn(usize, usize, isize, u32, usize) -> i32;
 /// `ChangeDisplaySettingsW/A(mode, flags)`.
 type ChangeDisplayFn = unsafe extern "system" fn(usize, u32) -> i32;
-type GetMonitorInfoWFn = unsafe extern "system" fn(isize, *mut MonitorInfo) -> i32;
-type GetMonitorInfoAFn = unsafe extern "system" fn(isize, *mut MonitorInfo) -> i32;
+type GetMonitorInfoFn = unsafe extern "system" fn(isize, *mut MonitorInfo) -> i32;
 type EnumDisplaySettingsWFn = unsafe extern "system" fn(*const u16, u32, *mut u8) -> i32;
 type EnumDisplaySettingsAFn = unsafe extern "system" fn(*const u8, u32, *mut u8) -> i32;
 type GetForegroundWindowFn = unsafe extern "system" fn() -> isize;
@@ -88,12 +87,11 @@ type GetActiveWindowFn = unsafe extern "system" fn() -> isize;
 type GetFocusFn = unsafe extern "system" fn() -> isize;
 type CreateDialogParamWFn = unsafe extern "system" fn(isize, *const u16, isize, isize, isize) -> isize;
 type CreateDialogParamAFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
-type CreateDialogIndirectParamWFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
-type CreateDialogIndirectParamAFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
+type CreateDialogIndirectParamFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
 type RegisterRawInputDevicesFn = unsafe extern "system" fn(*const RawInputDevice, u32, u32) -> i32;
 type TranslateMessageFn = unsafe extern "system" fn(*const Msg) -> i32;
 type TrackMouseEventFn = unsafe extern "system" fn(*mut TrackMouse) -> i32;
-type DispatchMessageWFn = unsafe extern "system" fn(*const Msg) -> isize;
+type DispatchMessageFn = unsafe extern "system" fn(*const Msg) -> isize;
 type PeekMessageFn = unsafe extern "system" fn(*mut Msg, isize, u32, u32, u32) -> i32;
 type GetMessageFn = unsafe extern "system" fn(*mut Msg, isize, u32, u32) -> i32;
 type WindowFromPointFn = unsafe extern "system" fn(POINT) -> isize;
@@ -151,60 +149,68 @@ const RIDEV_INPUTSINK: u32 = 0x0000_0100;
 const RIDEV_CAPTUREMOUSE: u32 = 0x0000_0200;
 const RIDEV_EXINPUTSINK: u32 = 0x0000_1000;
 
-static GET_METRICS: OnceLock<GenericDetour<GetSystemMetricsFn>> = OnceLock::new();
-static CHANGE_DISPLAY_EX_W: OnceLock<GenericDetour<ChangeDisplayExFn>> = OnceLock::new();
-static CHANGE_DISPLAY_EX_A: OnceLock<GenericDetour<ChangeDisplayExFn>> = OnceLock::new();
-static CHANGE_DISPLAY_W: OnceLock<GenericDetour<ChangeDisplayFn>> = OnceLock::new();
-static CHANGE_DISPLAY_A: OnceLock<GenericDetour<ChangeDisplayFn>> = OnceLock::new();
+macro_rules! detours {
+    ($($name:ident : $ty:ty;)*) => {
+        $(static $name: OnceLock<GenericDetour<$ty>> = OnceLock::new();)*
+    };
+}
+
+detours! {
+    GET_METRICS: GetSystemMetricsFn;
+    CHANGE_DISPLAY_EX_W: ChangeDisplayExFn;
+    CHANGE_DISPLAY_EX_A: ChangeDisplayExFn;
+    CHANGE_DISPLAY_W: ChangeDisplayFn;
+    CHANGE_DISPLAY_A: ChangeDisplayFn;
+    MONITOR_INFO_W: GetMonitorInfoFn;
+    MONITOR_INFO_A: GetMonitorInfoFn;
+    ENUM_DISP_W: EnumDisplaySettingsWFn;
+    ENUM_DISP_A: EnumDisplaySettingsAFn;
+    GET_FOREGROUND: GetForegroundWindowFn;
+    SET_FOREGROUND: SetForegroundWindowFn;
+    BRING_TO_TOP: BringWindowToTopFn;
+    GET_ACTIVE: GetActiveWindowFn;
+    GET_FOCUS: GetFocusFn;
+    CREATE_DIALOG_PARAM_W: CreateDialogParamWFn;
+    CREATE_DIALOG_PARAM_A: CreateDialogParamAFn;
+    CREATE_DIALOG_INDIRECT_PARAM_W: CreateDialogIndirectParamFn;
+    CREATE_DIALOG_INDIRECT_PARAM_A: CreateDialogIndirectParamFn;
+    REGISTER_RAW_INPUT: RegisterRawInputDevicesFn;
+    CREATE_WINDOW_EX_W: CreateWindowExWFn;
+    CREATE_WINDOW_EX_A: CreateWindowExAFn;
+    TRANSLATE: TranslateMessageFn;
+    TRACK_MOUSE: TrackMouseEventFn;
+    DISPATCH_W: DispatchMessageFn;
+    DISPATCH_A: DispatchMessageFn;
+    PEEK_MSG_W: PeekMessageFn;
+    PEEK_MSG_A: PeekMessageFn;
+    GET_MSG_W: GetMessageFn;
+    GET_MSG_A: GetMessageFn;
+    WINDOW_FROM_POINT: WindowFromPointFn;
+    CHILD_WINDOW_FROM_POINT: ChildWindowFromPointFn;
+    CHILD_WINDOW_FROM_POINT_EX: ChildWindowFromPointExFn;
+    REAL_CHILD_WINDOW_FROM_POINT: ChildWindowFromPointFn;
+    SET_CAPTURE: SetCaptureFn;
+    GET_CAPTURE: GetCaptureFn;
+    RELEASE_CAPTURE: ReleaseCaptureFn;
+    SET_WINDOW_POS: SetWindowPosFn;
+    MOVE_WINDOW: MoveWindowFn;
+    SET_LONG_W: SetWindowLongFn;
+    SET_LONG_A: SetWindowLongFn;
+    SET_LONG_PTR_W: SetWindowLongPtrFn;
+    SET_LONG_PTR_A: SetWindowLongPtrFn;
+    GET_LONG_PTR_W: GetWindowLongPtrFn;
+    GET_LONG_PTR_A: GetWindowLongPtrFn;
+    SHOW_WINDOW: ShowWindowFn;
+    DESTROY_WINDOW: DestroyWindowFn;
+    ENUM_DISP_EX_W: EnumDisplaySettingsExWFn;
+    ENUM_DISP_EX_A: EnumDisplaySettingsExAFn;
+    GET_METRICS_DPI: GetSystemMetricsForDpiFn;
+    ENUM_MONITORS: EnumDisplayMonitorsFn;
+}
 static TOLD_DISPLAY_MODE: AtomicBool = AtomicBool::new(false);
-static MONITOR_INFO_W: OnceLock<GenericDetour<GetMonitorInfoWFn>> = OnceLock::new();
-static MONITOR_INFO_A: OnceLock<GenericDetour<GetMonitorInfoAFn>> = OnceLock::new();
-static ENUM_DISP_W: OnceLock<GenericDetour<EnumDisplaySettingsWFn>> = OnceLock::new();
-static ENUM_DISP_A: OnceLock<GenericDetour<EnumDisplaySettingsAFn>> = OnceLock::new();
-static GET_FOREGROUND: OnceLock<GenericDetour<GetForegroundWindowFn>> = OnceLock::new();
-static SET_FOREGROUND: OnceLock<GenericDetour<SetForegroundWindowFn>> = OnceLock::new();
-static BRING_TO_TOP: OnceLock<GenericDetour<BringWindowToTopFn>> = OnceLock::new();
-static GET_ACTIVE: OnceLock<GenericDetour<GetActiveWindowFn>> = OnceLock::new();
-static GET_FOCUS: OnceLock<GenericDetour<GetFocusFn>> = OnceLock::new();
-static CREATE_DIALOG_PARAM_W: OnceLock<GenericDetour<CreateDialogParamWFn>> = OnceLock::new();
-static CREATE_DIALOG_PARAM_A: OnceLock<GenericDetour<CreateDialogParamAFn>> = OnceLock::new();
-static CREATE_DIALOG_INDIRECT_PARAM_W: OnceLock<GenericDetour<CreateDialogIndirectParamWFn>> = OnceLock::new();
-static CREATE_DIALOG_INDIRECT_PARAM_A: OnceLock<GenericDetour<CreateDialogIndirectParamAFn>> = OnceLock::new();
-static REGISTER_RAW_INPUT: OnceLock<GenericDetour<RegisterRawInputDevicesFn>> = OnceLock::new();
-static CREATE_WINDOW_EX_W: OnceLock<GenericDetour<CreateWindowExWFn>> = OnceLock::new();
-static TRANSLATE: OnceLock<GenericDetour<TranslateMessageFn>> = OnceLock::new();
-static TRACK_MOUSE: OnceLock<GenericDetour<TrackMouseEventFn>> = OnceLock::new();
-static DISPATCH_W: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
-static DISPATCH_A: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
-static PEEK_MSG_W: OnceLock<GenericDetour<PeekMessageFn>> = OnceLock::new();
-static PEEK_MSG_A: OnceLock<GenericDetour<PeekMessageFn>> = OnceLock::new();
-static GET_MSG_W: OnceLock<GenericDetour<GetMessageFn>> = OnceLock::new();
-static GET_MSG_A: OnceLock<GenericDetour<GetMessageFn>> = OnceLock::new();
-static WINDOW_FROM_POINT: OnceLock<GenericDetour<WindowFromPointFn>> = OnceLock::new();
-static CHILD_WINDOW_FROM_POINT: OnceLock<GenericDetour<ChildWindowFromPointFn>> = OnceLock::new();
-static CHILD_WINDOW_FROM_POINT_EX: OnceLock<GenericDetour<ChildWindowFromPointExFn>> = OnceLock::new();
-static REAL_CHILD_WINDOW_FROM_POINT: OnceLock<GenericDetour<ChildWindowFromPointFn>> = OnceLock::new();
-static SET_CAPTURE: OnceLock<GenericDetour<SetCaptureFn>> = OnceLock::new();
-static GET_CAPTURE: OnceLock<GenericDetour<GetCaptureFn>> = OnceLock::new();
-static RELEASE_CAPTURE: OnceLock<GenericDetour<ReleaseCaptureFn>> = OnceLock::new();
 thread_local! {
     static VIRTUAL_CAPTURE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
-static CREATE_WINDOW_EX_A: OnceLock<GenericDetour<CreateWindowExAFn>> = OnceLock::new();
-static SET_WINDOW_POS: OnceLock<GenericDetour<SetWindowPosFn>> = OnceLock::new();
-static MOVE_WINDOW: OnceLock<GenericDetour<MoveWindowFn>> = OnceLock::new();
-static SET_LONG_W: OnceLock<GenericDetour<SetWindowLongFn>> = OnceLock::new();
-static SET_LONG_A: OnceLock<GenericDetour<SetWindowLongFn>> = OnceLock::new();
-static SET_LONG_PTR_W: OnceLock<GenericDetour<SetWindowLongPtrFn>> = OnceLock::new();
-static SET_LONG_PTR_A: OnceLock<GenericDetour<SetWindowLongPtrFn>> = OnceLock::new();
-static GET_LONG_PTR_W: OnceLock<GenericDetour<GetWindowLongPtrFn>> = OnceLock::new();
-static GET_LONG_PTR_A: OnceLock<GenericDetour<GetWindowLongPtrFn>> = OnceLock::new();
-static SHOW_WINDOW: OnceLock<GenericDetour<ShowWindowFn>> = OnceLock::new();
-static DESTROY_WINDOW: OnceLock<GenericDetour<DestroyWindowFn>> = OnceLock::new();
-static ENUM_DISP_EX_W: OnceLock<GenericDetour<EnumDisplaySettingsExWFn>> = OnceLock::new();
-static ENUM_DISP_EX_A: OnceLock<GenericDetour<EnumDisplaySettingsExAFn>> = OnceLock::new();
-static GET_METRICS_DPI: OnceLock<GenericDetour<GetSystemMetricsForDpiFn>> = OnceLock::new();
-static ENUM_MONITORS: OnceLock<GenericDetour<EnumDisplayMonitorsFn>> = OnceLock::new();
 
 /// Win32 `TRACKMOUSEEVENT`.
 #[repr(C)]
@@ -528,8 +534,8 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
         };
     }
     one!(GET_METRICS, c"GetSystemMetrics", GetSystemMetricsFn, detour_get_system_metrics);
-    one!(MONITOR_INFO_W, c"GetMonitorInfoW", GetMonitorInfoWFn, detour_get_monitor_info_w);
-    one!(MONITOR_INFO_A, c"GetMonitorInfoA", GetMonitorInfoAFn, detour_get_monitor_info_a);
+    one!(MONITOR_INFO_W, c"GetMonitorInfoW", GetMonitorInfoFn, detour_get_monitor_info_w);
+    one!(MONITOR_INFO_A, c"GetMonitorInfoA", GetMonitorInfoFn, detour_get_monitor_info_a);
     one!(ENUM_DISP_W, c"EnumDisplaySettingsW", EnumDisplaySettingsWFn, detour_enum_display_w);
     one!(ENUM_DISP_A, c"EnumDisplaySettingsA", EnumDisplaySettingsAFn, detour_enum_display_a);
     one!(GET_FOREGROUND, c"GetForegroundWindow", GetForegroundWindowFn, detour_get_foreground);
@@ -542,8 +548,8 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(CREATE_WINDOW_EX_A, c"CreateWindowExA", CreateWindowExAFn, detour_create_window_ex_a);
     one!(CREATE_DIALOG_PARAM_W, c"CreateDialogParamW", CreateDialogParamWFn, detour_create_dialog_param_w);
     one!(CREATE_DIALOG_PARAM_A, c"CreateDialogParamA", CreateDialogParamAFn, detour_create_dialog_param_a);
-    one!(CREATE_DIALOG_INDIRECT_PARAM_W, c"CreateDialogIndirectParamW", CreateDialogIndirectParamWFn, detour_create_dialog_indirect_param_w);
-    one!(CREATE_DIALOG_INDIRECT_PARAM_A, c"CreateDialogIndirectParamA", CreateDialogIndirectParamAFn, detour_create_dialog_indirect_param_a);
+    one!(CREATE_DIALOG_INDIRECT_PARAM_W, c"CreateDialogIndirectParamW", CreateDialogIndirectParamFn, detour_create_dialog_indirect_param_w);
+    one!(CREATE_DIALOG_INDIRECT_PARAM_A, c"CreateDialogIndirectParamA", CreateDialogIndirectParamFn, detour_create_dialog_indirect_param_a);
     one!(SET_WINDOW_POS, c"SetWindowPos", SetWindowPosFn, detour_set_window_pos);
     one!(MOVE_WINDOW, c"MoveWindow", MoveWindowFn, detour_move_window);
     one!(SET_LONG_W, c"SetWindowLongW", SetWindowLongFn, detour_set_window_long_w);
@@ -568,8 +574,8 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(ENUM_MONITORS, c"EnumDisplayMonitors", EnumDisplayMonitorsFn, detour_enum_display_monitors);
     one!(TRANSLATE, c"TranslateMessage", TranslateMessageFn, detour_translate_message);
     one!(TRACK_MOUSE, c"TrackMouseEvent", TrackMouseEventFn, detour_track_mouse);
-    one!(DISPATCH_W, c"DispatchMessageW", DispatchMessageWFn, detour_dispatch_w);
-    one!(DISPATCH_A, c"DispatchMessageA", DispatchMessageWFn, detour_dispatch_a);
+    one!(DISPATCH_W, c"DispatchMessageW", DispatchMessageFn, detour_dispatch_w);
+    one!(DISPATCH_A, c"DispatchMessageA", DispatchMessageFn, detour_dispatch_a);
     one!(PEEK_MSG_W, c"PeekMessageW", PeekMessageFn, detour_peek_message_w);
     one!(PEEK_MSG_A, c"PeekMessageA", PeekMessageFn, detour_peek_message_a);
     one!(GET_MSG_W, c"GetMessageW", GetMessageFn, detour_get_message_w);

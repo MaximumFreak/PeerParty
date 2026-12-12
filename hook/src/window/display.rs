@@ -208,25 +208,24 @@ pub(super) fn spoofed_metric(index: i32) -> bool {
     matches!(index, SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN | SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN)
 }
 
+fn get_monitor_info_impl(cell: &OnceLock<GenericDetour<GetMonitorInfoFn>>, mon: isize, mi: *mut MonitorInfo) -> i32 {
+    let Some(h) = cell.get() else { return 0 };
+    let ok = unsafe { h.call(mon, mi) };
+    if ok != 0 {
+        patch_monitor_info(mon, mi);
+    }
+    ok
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_monitor_info_w(mon: isize, mi: *mut MonitorInfo) -> i32 {
-        let Some(h) = MONITOR_INFO_W.get() else { return 0 };
-        let ok = unsafe { h.call(mon, mi) };
-        if ok != 0 {
-            patch_monitor_info(mon, mi);
-        }
-        ok
+        get_monitor_info_impl(&MONITOR_INFO_W, mon, mi)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_get_monitor_info_a(mon: isize, mi: *mut MonitorInfo) -> i32 {
-        let Some(h) = MONITOR_INFO_A.get() else { return 0 };
-        let ok = unsafe { h.call(mon, mi) };
-        if ok != 0 {
-            patch_monitor_info(mon, mi);
-        }
-        ok
+        get_monitor_info_impl(&MONITOR_INFO_A, mon, mi)
     }
 }
 
@@ -322,83 +321,84 @@ pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut
     Some(ok)
 }
 
-pub(super) fn display_key_w(dev: *const u16) -> String {
-    if dev.is_null() {
-        return String::new();
-    }
-    let mut n = 0;
-    while n < 64 && unsafe { *dev.add(n) } != 0 {
-        n += 1;
-    }
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+trait DisplayChar: Copy {
+    const WIDE: bool;
+    const DEVMODE_SIZE: usize;
+    const DEVMODE_PELS_WIDTH: usize;
+    const DEVMODE_PELS_HEIGHT: usize;
+    fn display_key(dev: *const Self) -> String;
 }
 
-pub(super) fn display_key_a(dev: *const u8) -> String {
-    if dev.is_null() {
-        return String::new();
+impl DisplayChar for u16 {
+    const WIDE: bool = true;
+    const DEVMODE_SIZE: usize = DEVMODEW_SIZE;
+    const DEVMODE_PELS_WIDTH: usize = DEVMODEW_PELS_WIDTH;
+    const DEVMODE_PELS_HEIGHT: usize = DEVMODEW_PELS_HEIGHT;
+    fn display_key(dev: *const Self) -> String {
+        if dev.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        while n < 64 && unsafe { *dev.add(n) } != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
     }
-    let mut n = 0;
-    while n < 64 && unsafe { *dev.add(n) } != 0 {
-        n += 1;
+}
+
+impl DisplayChar for u8 {
+    const WIDE: bool = false;
+    const DEVMODE_SIZE: usize = DEVMODEA_SIZE;
+    const DEVMODE_PELS_WIDTH: usize = DEVMODEA_PELS_WIDTH;
+    const DEVMODE_PELS_HEIGHT: usize = DEVMODEA_PELS_HEIGHT;
+    fn display_key(dev: *const Self) -> String {
+        if dev.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        while n < 64 && unsafe { *dev.add(n) } != 0 {
+            n += 1;
+        }
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
     }
-    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+}
+
+fn enum_display_impl<C: DisplayChar>(dev: *const C, mode: u32, dm: *mut u8, flags: u32, call: impl Fn(u32, *mut u8) -> i32) -> i32 {
+    if let Some(r) = pane_mode(C::display_key(dev), C::WIDE, flags, mode, dm, &call) {
+        return r;
+    }
+    let ok = call(mode, dm);
+    if ok != 0 {
+        patch_devmode(mode, dm, C::DEVMODE_SIZE, C::DEVMODE_PELS_WIDTH, C::DEVMODE_PELS_HEIGHT);
+    }
+    ok
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_W.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_w(dev), true, 0, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
-            return r;
-        }
-        let ok = unsafe { h.call(dev, mode, dm) };
-        if ok != 0 {
-            patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
-        }
-        ok
+        enum_display_impl(dev, mode, dm, 0, |i, b| unsafe { h.call(dev, i, b) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_A.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_a(dev), false, 0, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
-            return r;
-        }
-        let ok = unsafe { h.call(dev, mode, dm) };
-        if ok != 0 {
-            patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
-        }
-        ok
+        enum_display_impl(dev, mode, dm, 0, |i, b| unsafe { h.call(dev, i, b) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
-    /// Whether the window really in front (not as the game is told) is one of this
-    /// process's.
     pub(super) unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_w(dev), true, flags, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
-            return r;
-        }
-        let ok = unsafe { h.call(dev, mode, dm, flags) };
-        if ok != 0 {
-            patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
-        }
-        ok
+        enum_display_impl(dev, mode, dm, flags, |i, b| unsafe { h.call(dev, i, b, flags) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_a(dev), false, flags, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
-            return r;
-        }
-        let ok = unsafe { h.call(dev, mode, dm, flags) };
-        if ok != 0 {
-            patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
-        }
-        ok
+        enum_display_impl(dev, mode, dm, flags, |i, b| unsafe { h.call(dev, i, b, flags) })
     }
 }
 
