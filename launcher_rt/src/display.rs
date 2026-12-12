@@ -45,7 +45,7 @@ impl MonitorBounds {
     /// The primary monitor (from `PEERPARTY_SCREEN`, XRandR, X11 root, DRM, or 1280x800).
     #[cfg(unix)]
     pub fn primary() -> MonitorBounds {
-        crate::backend::linux::display::enumerate_monitors()
+        crate::linux_display::enumerate_monitors()
             .into_iter()
             .next()
             .map_or(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }, |m| m.bounds)
@@ -143,7 +143,7 @@ impl MonitorBounds {
 
     #[cfg(unix)]
     pub fn all_info() -> Vec<MonitorInfo> {
-        let found = crate::backend::linux::display::enumerate_monitors();
+        let found = crate::linux_display::enumerate_monitors();
         if found.is_empty() {
             let b = MonitorBounds::primary();
             vec![MonitorInfo { bounds: b, name: "Display 1".into(), refresh_hz: 60, primary: true }]
@@ -168,7 +168,7 @@ impl MonitorBounds {
 
 /// Monitors (each with whether it's the main one) in `MonitorBounds::all`'s order.
 #[allow(dead_code)]
-pub(super) fn in_order(mut found: Vec<(bool, MonitorBounds)>) -> Vec<MonitorBounds> {
+pub fn in_order(mut found: Vec<(bool, MonitorBounds)>) -> Vec<MonitorBounds> {
     found.sort_by_key(|(main, b)| (!*main, b.x, b.y));
     found.into_iter().map(|(_, b)| b).collect()
 }

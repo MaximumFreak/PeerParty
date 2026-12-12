@@ -1,6 +1,6 @@
     use super::*;
     use super::geometry::dwm_thumbnail_visible;
-    use super::monitors::in_order;
+    use peerparty_launcher_rt::display::in_order;
     use peerparty_protocol::ipc::HostMsg;
     use peerparty_protocol::session::{InstanceId, InstanceSpec};
 

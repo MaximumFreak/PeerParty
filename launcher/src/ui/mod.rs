@@ -38,7 +38,7 @@ pub(crate) mod shell_chrome;
 #[cfg(windows)]
 pub(crate) mod shell_win;
 mod saves;
-pub mod store;
+pub use peerparty_launcher_rt::store;
 pub mod theme;
 mod together;
 mod updates;
@@ -154,25 +154,7 @@ pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Opti
 
 #[cfg(not(windows))]
 pub(crate) fn want_couch_fullscreen() -> bool {
-    if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
-        let t = v.trim();
-        if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") {
-            return true;
-        }
-        if t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("no") || t.eq_ignore_ascii_case("off") {
-            return false;
-        }
-    }
-    if std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
-        || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-    {
-        return true;
-    }
-    #[cfg(unix)]
-    if crate::backend::linux::display::in_gamescope() {
-        return true;
-    }
-    false
+    peerparty_launcher_rt::shell_state::want_couch_fullscreen()
 }
 
 /// Minimum logical-point pointer travel required to leave controller mode, ignoring

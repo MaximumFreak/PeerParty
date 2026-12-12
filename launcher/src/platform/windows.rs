@@ -19,19 +19,11 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW};
 
 pub use crate::backend::windows::invite::close_game;
-pub use crate::backend::windows::process_exe;
+pub use peerparty_launcher_rt::os::windows::{
+    local_time, logs_dir, process_exe, quiet, user_name,
+};
 pub use crate::backend::windows::scan::{scan_installed_games, steam_dir};
 use crate::backend::windows::wide;
-
-/// PeerParty's usual folder: `%LOCALAPPDATA%\peerparty`.
-pub fn usual_data_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("peerparty")
-}
-
-/// The game folder the window starts with.
-pub fn default_games_dir() -> PathBuf {
-    PathBuf::from(r"C:\Games")
-}
 
 pub enum Hive {
     User,
@@ -201,15 +193,6 @@ pub fn open_url(url: &str) {
     unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
 }
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
-
-/// Starts a helper (peerparty.exe itself) without a console window, and at normal
-/// priority whatever this process runs at (see `background`).
-pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
-}
 
 /// This thread's window is the foreground window: Windows gives the keyboard (and so
 /// the player's attention) to it, not to a game started from it or anything else.
@@ -307,27 +290,6 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     (!f.found.is_null()).then_some(f.found)
 }
 
-/// The user's display languages, most preferred first ("de-DE", "en-US").
-pub fn languages() -> Vec<String> {
-    use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-    let mut out = Vec::new();
-    let (mut n, mut len) = (0u32, 0u32);
-    unsafe {
-        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, ptr::null_mut(), &mut len) != 0 && len > 0 {
-            let mut buf = vec![0u16; len as usize];
-            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) != 0 {
-                out.extend(buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy));
-            }
-        }
-        let mut buf = [0u16; 85];
-        let n = GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32);
-        if n > 1 {
-            out.push(String::from_utf16_lossy(&buf[..n as usize - 1]));
-        }
-    }
-    out
-}
-
 fn fonts_dir() -> PathBuf {
     let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
     win.join("Fonts")
@@ -408,16 +370,6 @@ pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     physical_on_screen((x * scale).round() as i32, (y * scale).round() as i32)
 }
 
-/// The name the user signs in to this PC with.
-pub fn user_name() -> String {
-    std::env::var("USERNAME").unwrap_or_default()
-}
-
-/// Where PeerParty's logs go.
-pub fn logs_dir() -> PathBuf {
-    std::env::temp_dir().join("peerparty").join("logs")
-}
-
 /// How many other processes run the program `exe` (by its full path, case ignored).
 pub fn copies_running(exe: &Path) -> usize {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -447,13 +399,6 @@ pub fn copies_running(exe: &Path) -> usize {
         CloseHandle(snap);
     }
     n
-}
-
-/// The local time now: year, month, day, hour, minute, second.
-pub fn local_time() -> [u16; 6] {
-    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { mem::zeroed() };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
-    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
 }
 
 #[cfg(test)]

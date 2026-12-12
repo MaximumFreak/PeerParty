@@ -28,7 +28,7 @@ fn no_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-#[path = "src/icon_art.rs"]
+#[path = "../launcher_rt/src/icon_art.rs"]
 mod icon_art;
 
 const HOOKS: [(&str, &str); 2] = [
@@ -81,35 +81,6 @@ fn embed(out: &Path, key: &str, dll: &Path) {
 /// The same hash as `hooks::fnv1a` in the launcher.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
-}
-
-/// Each language file stripped of comments and blank lines: `OUT_DIR/locales/<code>.txt`,
-/// embedded directly as plain UTF-8 text.
-fn locales(out: &Path) {
-    let src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("locales");
-    println!("cargo:rerun-if-changed={}", src.display());
-    let dir = out.join("locales");
-    std::fs::create_dir_all(&dir).expect("creating the locales folder");
-    for e in std::fs::read_dir(&src).expect("reading launcher/locales").flatten() {
-        let p = e.path();
-        if p.extension().is_none_or(|x| x != "txt") {
-            continue;
-        }
-        println!("cargo:rerun-if-changed={}", p.display());
-        let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        let mut kept = String::with_capacity(text.len());
-        for line in text.lines() {
-            let line = line.trim_start_matches('\u{feff}');
-            let t = line.trim_start();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            kept.push_str(line);
-            kept.push('\n');
-        }
-        let name = p.file_stem().unwrap().to_string_lossy();
-        std::fs::write(dir.join(format!("{name}.txt")), kept.as_bytes()).expect("writing a language file");
-    }
 }
 
 fn main() {
@@ -203,7 +174,6 @@ fn main() {
         build_hooks(&root, &out);
     }
 
-    locales(&out);
     emit_build_sha(&root);
     emit_icon_png();
     version_resource(&root, &out);
@@ -373,7 +343,7 @@ fn emit_icon_png() {
     if path.is_empty() {
         return;
     }
-    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     let p = PathBuf::from(path);
     if let Some(parent) = p.parent()
         && !parent.as_os_str().is_empty()
@@ -442,7 +412,7 @@ fn version_resource(root: &Path, out: &Path) {
     let nums = format!("{major},{minor},{patch},{build}");
     // The strings name the commit too (the numbers can't).
     let v = if describe.is_empty() { format!("{major}.{minor}.{patch}.{build}") } else { format!("{major}.{minor}.{patch}.{build} ({describe})") };
-    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     let ico = out.join("peerparty.ico");
     std::fs::write(&ico, ico_file(&[16, 20, 24, 32, 40, 48, 64, 256])).expect("writing peerparty.ico");
     let manifest = out.join("peerparty.manifest");
@@ -491,7 +461,7 @@ fn linux_icon(out: &Path) {
     if env::var_os("CARGO_CFG_UNIX").is_none() {
         return;
     }
-    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=../launcher_rt/src/icon_art.rs");
     std::fs::write(out.join("peerparty.png"), png_image(256)).expect("writing peerparty.png");
 }
 

@@ -40,7 +40,6 @@ use std::sync::{Arc, OnceLock};
 use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 
 use crate::{release, t};
 
@@ -115,15 +114,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 /// Whether this platform's release asset can be downloaded and installed in-app.
 const INSTALLS_HERE: bool = cfg!(any(windows, target_os = "linux"));
 
-/// Which GitHub release track to follow.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    #[default]
-    Stable,
-    Beta,
-    Nightly,
-}
+pub use peerparty_launcher_rt::UpdateChannel as Channel;
 
 /// The releases page, with each release's notes.
 pub fn releases_page() -> String {

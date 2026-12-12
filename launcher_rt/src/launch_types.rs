@@ -1,6 +1,14 @@
 //! Launch configuration types, error definitions, child environment builder, and input bindings.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment, LayoutPreset};
+
+use crate::store::Prefs;
 
 /// Why a game didn't start.
 #[derive(Debug)]
@@ -391,7 +399,7 @@ pub enum PadPortBinding {
     /// Explicit controller seat (pre-seated at boot whenever unambiguous).
     AnyPad,
     /// Pinned to a specific physical controller (`xinput:N`, `wgi:HEX`, `hid:HEX`).
-    Pinned(crate::host::pad::DevicePin),
+    Pinned(crate::DevicePin),
 }
 
 /// Top-level input mode for one split-screen instance.
@@ -457,7 +465,7 @@ impl InstanceInputs {
         }
     }
 
-    pub fn device(pin: crate::host::pad::DevicePin) -> Self {
+    pub fn device(pin: crate::DevicePin) -> Self {
         InstanceInputs {
             mode: InstanceInputMode::Custom,
             keyboard: KbmDeviceBinding::Shared,
@@ -568,7 +576,7 @@ impl InstanceInputs {
                 }
                 _ => {}
             }
-            if let Some(pin) = crate::host::pad::DevicePin::parse(trimmed) {
+            if let Some(pin) = crate::DevicePin::parse(trimmed) {
                 return Some(InstanceInputs::device(pin));
             }
         }
@@ -635,7 +643,7 @@ impl InstanceInputs {
                     saw_kbm_part = true;
                 }
                 _ => {
-                    let pin = crate::host::pad::DevicePin::parse(p)?;
+                    let pin = crate::DevicePin::parse(p)?;
                     if pads.len() >= peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE {
                         return None;
                     }
@@ -701,7 +709,7 @@ pub enum SlotInput {
     /// while their pane has the focus.
     Controller,
     /// A specific pinned physical controller, wheel, or flight stick (`xinput:N`, `wgi:ID`, `hid:ID`).
-    Device(crate::host::pad::DevicePin),
+    Device(crate::DevicePin),
     /// Composable multi-device profile: independent keyboard/mouse bindings (including
     /// split KB & mouse), 0..=8 controller ports per instance, or watch-only (`none`).
     Custom(Box<InstanceInputs>),
