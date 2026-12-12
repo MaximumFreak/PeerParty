@@ -30,8 +30,9 @@ use super::swapchain::{
     vsync_divisor_interval_for,
 };
 use super::{
-    Shared, apply_pending_bounds_update, effective_overlay, lock, pending_bounds_moves_window,
-    set_shared_toast_pixels, should_detach_old_ring, sync_swap_extent, update_bounds_origin,
+    Shared, apply_pending_bounds_update, effective_egui_layer, effective_overlay, lock,
+    pending_bounds_moves_window, set_shared_toast_pixels, set_shared_toast_ui,
+    should_detach_old_ring, sync_swap_extent, update_bounds_origin,
 };
 
 #[test]
@@ -165,6 +166,7 @@ fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
         live: Mutex::new(Vec::new()),
         overlay: Mutex::new((0, None)),
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
+        egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
@@ -200,6 +202,7 @@ fn update_bounds_origin_updates_position_and_flags_resize_only_on_change() {
         live: Mutex::new(Vec::new()),
         overlay: Mutex::new((0, None)),
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
+        egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
@@ -262,6 +265,7 @@ fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
         live: Mutex::new(Vec::new()),
         overlay: Mutex::new((0, None)),
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
+        egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),
@@ -293,6 +297,97 @@ fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
     assert!(lock(&shared.toast).1.is_none());
     assert!(!set_shared_toast_pixels(&shared, None));
     assert_eq!(lock(&shared.toast).0, 2);
+}
+
+#[test]
+fn set_shared_toast_ui_and_pixels_switch_cleanly_without_touching_main_overlay() {
+    use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
+
+    let shared = Shared {
+        want: Mutex::new((0, Vec::new())),
+        live: Mutex::new(Vec::new()),
+        overlay: Mutex::new((0, None)),
+        egui_overlay: Mutex::new(super::EguiOverlayState::default()),
+        egui_toast: Mutex::new(super::EguiOverlayState::default()),
+        supports_gpu_egui: AtomicBool::new(true),
+        toast: Mutex::new((0, None)),
+        stage: Mutex::new((0, None)),
+        bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
+        pending_bounds: Mutex::new(None),
+        pending_warp: Mutex::new(None),
+        xid: AtomicU64::new(0),
+        live_scale_120: AtomicU32::new(0),
+        click: Mutex::new(None),
+        session_any_visible: AtomicBool::new(false),
+        hide_cursor: AtomicBool::new(false),
+        idle_hide_cursor: AtomicBool::new(false),
+        sync_interval: AtomicU8::new(1),
+        upscale: AtomicBool::new(true),
+        refresh_hz: AtomicU32::new(60),
+        resized: AtomicBool::new(false),
+        close: AtomicBool::new(false),
+        quit: AtomicBool::new(false),
+        wake: None,
+    };
+
+    // Seed a main overlay so we verify toast transitions never disturb it.
+    let main_layer = EguiLayer { shapes: Vec::new(), pixels_per_point: 1.5 };
+    {
+        let mut eg = lock(&shared.egui_overlay);
+        eg.rev = 7;
+        eg.layer = Some(main_layer.clone());
+    }
+
+    // Redundant clear when both toast layers are empty is a no-op.
+    assert!(!set_shared_toast_ui(&shared, None, TexturesDelta::default()));
+    assert_eq!(lock(&shared.egui_toast).rev, 0);
+
+    // Pushing CPU toast pixels then switching to GPU egui toast clears CPU pixels.
+    let cpu_toast = Arc::new(OverlayPixels { width: 2, height: 2, rgba: vec![255; 16] });
+    assert!(set_shared_toast_pixels(&shared, Some(cpu_toast.clone())));
+    assert!(lock(&shared.toast).1.is_some());
+
+    let gpu_toast = EguiLayer { shapes: Vec::new(), pixels_per_point: 1.0 };
+    assert!(set_shared_toast_ui(&shared, Some(gpu_toast.clone()), TexturesDelta::default()));
+    assert!(lock(&shared.toast).1.is_none(), "GPU egui toast clears stale CPU toast fallback");
+    assert!(lock(&shared.egui_toast).layer.is_some());
+    assert_eq!(lock(&shared.egui_toast).rev, 1);
+
+    // Falling back to CPU toast pixels clears stale GPU egui toast layer.
+    assert!(set_shared_toast_pixels(&shared, Some(cpu_toast)));
+    assert!(lock(&shared.egui_toast).layer.is_none(), "CPU fallback clears stale GPU egui toast");
+    assert!(lock(&shared.toast).1.is_some());
+    assert_eq!(lock(&shared.egui_toast).rev, 2);
+
+    // Main overlay state is completely untouched.
+    assert_eq!(lock(&shared.egui_overlay).rev, 7);
+    assert!(lock(&shared.egui_overlay).layer.is_some());
+
+    // Precedence: main GPU overlay > main CPU overlay > GPU toast.
+    let ov_cache = EguiTextureCache::default();
+    let toast_cache = EguiTextureCache::default();
+    assert_ne!(ov_cache.id(), toast_cache.id());
+
+    let chosen_main = effective_egui_layer(
+        Some((&main_layer, 7, &ov_cache)),
+        false,
+        Some((&gpu_toast, 1, &toast_cache)),
+    );
+    assert_eq!(chosen_main.map(|(_, rev, c)| (rev, c.id())), Some((7, ov_cache.id())));
+
+    let suppressed_by_cpu_ov = effective_egui_layer(
+        None,
+        true,
+        Some((&gpu_toast, 1, &toast_cache)),
+    );
+    assert!(suppressed_by_cpu_ov.is_none(), "full CPU overlay suppresses GPU toast");
+
+    let chosen_toast = effective_egui_layer(
+        None,
+        false,
+        Some((&gpu_toast, 1, &toast_cache)),
+    );
+    assert_eq!(chosen_toast.map(|(_, rev, c)| (rev, c.id())), Some((1, toast_cache.id())));
 }
 
 #[test]
@@ -399,6 +494,7 @@ fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure()
         live: Mutex::new(Vec::new()),
         overlay: Mutex::new((0, None)),
         egui_overlay: Mutex::new(super::EguiOverlayState::default()),
+        egui_toast: Mutex::new(super::EguiOverlayState::default()),
         supports_gpu_egui: AtomicBool::new(false),
         toast: Mutex::new((0, None)),
         stage: Mutex::new((0, None)),

@@ -27,7 +27,7 @@ use peerparty_protocol::session::PaneRect;
 
 use peerparty_launcher_rt::display::MonitorBounds;
 use peerparty_launcher_gfx::dmabuf::DmabufReceiver;
-use peerparty_launcher_gfx::gpu_egui::{EguiLayer, TexturesDelta};
+use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
 use peerparty_launcher_gfx::ring::{PixelFrames, RingBlock};
 use peerparty_launcher_gfx::vkblit::OverlayPixels;
 
@@ -111,6 +111,7 @@ pub(super) struct Shared {
     pub(super) live: Mutex<Vec<bool>>,
     pub(super) overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     pub(super) egui_overlay: Mutex<EguiOverlayState>,
+    pub(super) egui_toast: Mutex<EguiOverlayState>,
     pub(super) supports_gpu_egui: AtomicBool,
     pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     pub(super) stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
@@ -161,6 +162,7 @@ impl LinuxWindow {
                 live: Mutex::new(Vec::new()),
                 overlay: Mutex::new((0, None)),
                 egui_overlay: Mutex::new(EguiOverlayState::default()),
+                egui_toast: Mutex::new(EguiOverlayState::default()),
                 supports_gpu_egui: AtomicBool::new(false),
                 toast: Mutex::new((0, None)),
                 stage: Mutex::new((0, None)),
@@ -393,6 +395,12 @@ impl LinuxWindow {
         self.shared.wake();
     }
 
+    /// Sets or clears the lightweight native GPU `egui` Performance HUD / corner-toast
+    /// layer drawn when no full `ShellUi`, `LayoutStudio`, or Compact Overlay is active.
+    pub fn set_toast_ui(&self, layer: Option<EguiLayer>, delta: TexturesDelta) {
+        set_shared_toast_ui(&self.shared, layer, delta);
+    }
+
     /// Sets or clears the lightweight corner-toast fallback layer drawn when no full
     /// `ShellUi`, `LayoutStudio`, or Compact Overlay (`overlay`) is active on this window.
     pub fn set_toast_pixels(&self, toast: Option<Arc<OverlayPixels>>) {
@@ -612,10 +620,52 @@ impl Drop for LinuxWindow {
     }
 }
 
+fn set_shared_toast_ui(shared: &Shared, layer: Option<EguiLayer>, delta: TexturesDelta) -> bool {
+    let mut cleared_pixels = false;
+    {
+        let mut t = lock(&shared.toast);
+        if t.1.is_some() {
+            t.0 = t.0.wrapping_add(1);
+            t.1 = None;
+            cleared_pixels = true;
+        }
+    }
+    let mut changed = cleared_pixels;
+    {
+        let mut et = lock(&shared.egui_toast);
+        if !delta.is_empty() {
+            et.deltas.push(delta);
+            changed = true;
+        }
+        if et.layer.is_some() || layer.is_some() {
+            et.rev = et.rev.wrapping_add(1);
+            et.layer = layer;
+            changed = true;
+        }
+    }
+    if changed {
+        shared.wake();
+    }
+    changed
+}
+
 fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -> bool {
+    let mut cleared_egui = false;
+    {
+        let mut et = lock(&shared.egui_toast);
+        if et.layer.is_some() {
+            et.rev = et.rev.wrapping_add(1);
+            et.layer = None;
+            cleared_egui = true;
+        }
+    }
     let mut t = lock(&shared.toast);
     if t.1.is_none() && toast.is_none() {
-        return false;
+        drop(t);
+        if cleared_egui {
+            shared.wake();
+        }
+        return cleared_egui;
     }
     t.0 = t.0.wrapping_add(1);
     t.1 = toast;
@@ -629,6 +679,23 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
 /// lightweight corner-toast fallback.
 pub(super) fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
     overlay.or(toast)
+}
+
+/// Resolves the active native GPU `egui` layer for Vulkan compositing: a full UI overlay
+/// (`ShellUi`, `LayoutStudio`, or Compact Overlay — GPU or CPU fallback) always takes
+/// precedence over the lightweight GPU Performance HUD / corner-toast layer.
+pub(super) fn effective_egui_layer<'a>(
+    overlay: Option<(&'a EguiLayer, u64, &'a EguiTextureCache)>,
+    overlay_pixels_active: bool,
+    toast: Option<(&'a EguiLayer, u64, &'a EguiTextureCache)>,
+) -> Option<(&'a EguiLayer, u64, &'a EguiTextureCache)> {
+    if overlay.is_some() {
+        overlay
+    } else if overlay_pixels_active {
+        None
+    } else {
+        toast
+    }
 }
 
 /// Whether a `pending_bounds` update changes window geometry (`x`, `y`, `width`, `height`)

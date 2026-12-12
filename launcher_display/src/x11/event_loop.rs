@@ -36,7 +36,7 @@ use super::gamescope::{
 use super::input::{ForwardedInput, keysym_to_vk, push_forwarded};
 use super::swapchain::{OUT_OF_DATE, PresentInfo, SUBOPTIMAL, SwapFns, drop_swap, make_swap};
 use super::{
-    Shared, Want, apply_pending_bounds_update, effective_overlay, lock,
+    Shared, Want, apply_pending_bounds_update, effective_egui_layer, effective_overlay, lock,
     pending_bounds_moves_window, sync_swap_extent, update_bounds_origin,
 };
 
@@ -689,11 +689,14 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut seen = u64::MAX;
     let mut ov_seen = 0u64;
     let mut egui_seen = 0u64;
+    let mut egui_toast_seen = 0u64;
     let mut toast_seen = 0u64;
     let mut stage_seen = 0u64;
     let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
     let mut cur_egui: Option<EguiLayer> = None;
     let mut egui_tex_cache = EguiTextureCache::default();
+    let mut cur_egui_toast: Option<EguiLayer> = None;
+    let mut egui_toast_tex_cache = EguiTextureCache::default();
     let mut cur_toast: Option<Arc<OverlayPixels>> = None;
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
@@ -800,6 +803,22 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 }
                 dirty = true;
             } else if had_deltas && cur_egui.is_some() {
+                dirty = true;
+            }
+        }
+        {
+            let mut et = lock(&shared.egui_toast);
+            let had_deltas = !et.deltas.is_empty();
+            for d in et.deltas.drain(..) {
+                egui_toast_tex_cache.apply_delta(d);
+            }
+            if et.rev != egui_toast_seen {
+                egui_toast_seen = et.rev;
+                cur_egui_toast = et.layer.clone();
+                if cur_overlay.is_none() && cur_egui.is_none() {
+                    dirty = true;
+                }
+            } else if had_deltas && cur_egui_toast.is_some() && cur_overlay.is_none() && cur_egui.is_none() {
                 dirty = true;
             }
         }
@@ -930,13 +949,17 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }) else {
             continue;
         };
-        let active_overlay = if cur_egui.is_some() {
+        let active_egui = effective_egui_layer(
+            cur_egui.as_ref().map(|layer| (layer, egui_seen, &egui_tex_cache)),
+            cur_overlay.is_some(),
+            cur_egui_toast.as_ref().map(|layer| (layer, egui_toast_seen, &egui_toast_tex_cache)),
+        );
+        let active_overlay = if active_egui.is_some() {
             None
         } else {
             effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref())
         };
         let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
-        let active_egui = cur_egui.as_ref().map(|layer| (layer, egui_seen, &egui_tex_cache));
         let drawn = b.record_with_egui_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev, active_egui);
         if !b.submit(acq_sem, rendered) {
             continue;

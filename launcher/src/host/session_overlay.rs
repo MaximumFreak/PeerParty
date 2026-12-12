@@ -1267,9 +1267,14 @@ impl SessionHost {
         let show_graph = self.prefs.perf_hud_graph;
         let perf_snap = hud_active.then(|| self.perf.monitor.snapshot().clone());
         for (mon, mon_b) in monitors.iter().enumerate() {
-            if !self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(mon)) {
+            let Some(use_gpu_egui) = self
+                .compositor
+                .as_ref()
+                .filter(|c| c.has_unix_toast_output(mon))
+                .map(|c| c.supports_gpu_overlay(mon))
+            else {
                 continue;
-            }
+            };
             let owner = self.shell.monitor_overlay_owner.get(mon).copied().flatten();
             let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
             let allowed = unix_monitor_allows_toast(mon, self.shell.monitor, studio_mon, owner) && mw > 0 && mh > 0;
@@ -1300,6 +1305,7 @@ impl SessionHost {
                 scale,
                 &active_panes,
                 if hud_panes.is_empty() { None } else { hud_tick.map(|t| (t, hud_mode as u8, u8::from(show_graph))) },
+                use_gpu_egui,
             );
             let changed = self.compositor.as_mut().is_some_and(|c| c.update_unix_toast_key(mon, key));
             if !changed {
@@ -1310,6 +1316,43 @@ impl SessionHost {
                     c.set_toast_pixels(mon, None);
                 }
                 continue;
+            }
+            if use_gpu_egui {
+                let need_snapshot = self.compositor.as_ref().is_none_or(|c| c.needs_unix_toast_gpu_snapshot(mon));
+                let toast_rects: Vec<(usize, peerparty_protocol::session::PaneRect)> =
+                    active_panes.iter().map(|&(i, pr, _)| (i, pr)).collect();
+                let panes = &mut self.panes;
+                let (layer, mut out_delta, raw_delta_non_empty) = self.perf.unix_toast_gpu.render_monitor(
+                    mon_b.width,
+                    mon_b.height,
+                    scale,
+                    time,
+                    &hud_panes,
+                    perf_snap.as_ref(),
+                    &self.perf.pane_fps_caps,
+                    global_cap,
+                    sync,
+                    hud_mode,
+                    show_graph,
+                    upscale,
+                    &toast_rects,
+                    |i, ui| panes[i].overlay.toasts_frame(ui),
+                    need_snapshot,
+                );
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_toast_ui(mon, layer, out_delta);
+                    c.mark_unix_toast_gpu_seeded(mon, true);
+                    if raw_delta_non_empty {
+                        c.invalidate_other_unix_toast_gpu_seeds(mon);
+                    }
+                } else {
+                    out_delta.clear();
+                }
+                continue;
+            }
+            // CPU OverlayPixels fallback strictly when the Vulkan swap chain lacks native GPU egui.
+            if let Some(c) = self.compositor.as_mut() {
+                c.mark_unix_toast_gpu_seeded(mon, false);
             }
             let mut rgba = vec![0u8; mw * mh * 4];
             let mut any_drawn = false;
@@ -1431,6 +1474,139 @@ fn unix_monitor_allows_toast(
     shell_monitor != Some(mon) && studio_monitor != Some(mon) && overlay_owner.is_none()
 }
 
+/// Native GPU `egui` renderer for Linux/SteamOS Performance HUDs and corner toasts.
+/// Tessellates all active panes' HUDs and toasts for a monitor into a single lightweight
+/// `EguiLayer` + incremental `TexturesDelta`, avoiding full-monitor CPU RGBA8 allocations.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+pub(super) struct UnixToastHudRenderer {
+    ctx: egui::Context,
+    fonts_ready: bool,
+    tex_cache: gpu_egui::EguiTextureCache,
+}
+
+#[cfg(any(unix, test))]
+impl UnixToastHudRenderer {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_monitor(
+        &mut self,
+        mon_w: u32,
+        mon_h: u32,
+        scale: f32,
+        time: f64,
+        hud_panes: &[(usize, peerparty_protocol::session::PaneRect)],
+        perf_snap: Option<&perf::PerfSnapshot>,
+        pane_fps_caps: &[Option<u16>],
+        global_cap: u16,
+        sync: StudioSync,
+        hud_mode: perf::PerfHudMode,
+        show_graph: bool,
+        upscale: bool,
+        toast_panes: &[(usize, peerparty_protocol::session::PaneRect)],
+        mut paint_toast: impl FnMut(usize, &mut egui::Ui) -> Option<egui::Rect>,
+        need_snapshot: bool,
+    ) -> (Option<gpu_egui::EguiLayer>, egui::TexturesDelta, bool) {
+        if mon_w == 0 || mon_h == 0 || (hud_panes.is_empty() && toast_panes.is_empty()) {
+            return (None, egui::TexturesDelta::default(), false);
+        }
+        if !self.fonts_ready {
+            crate::ui::theme::apply(&self.ctx);
+            self.fonts_ready = true;
+        }
+        let ppp = ((mon_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
+        let mon_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(mon_w as f32 / ppp, mon_h as f32 / ppp),
+        );
+        let mut raw = egui::RawInput {
+            screen_rect: Some(mon_rect),
+            time: Some(time),
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        self.ctx.set_pixels_per_point(ppp);
+
+        let mut any_drawn = false;
+        let out = self.ctx.run_ui(raw, |ui| {
+            if let Some(snap) = perf_snap {
+                for &(i, pr) in hud_panes {
+                    let Some(copy) = snap.copies.get(i) else { continue };
+                    let pane_pt = egui::Rect::from_min_size(
+                        egui::pos2(pr.x as f32 / ppp, pr.y as f32 / ppp),
+                        egui::vec2(pr.width as f32 / ppp, pr.height as f32 / ppp),
+                    )
+                    .intersect(mon_rect);
+                    if !pane_pt.is_positive() {
+                        continue;
+                    }
+                    let cap = pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                    let tfps = if cap > 0 {
+                        f32::from(cap)
+                    } else {
+                        let hz = copy.monitor_hz.max(30) as f32;
+                        match sync {
+                            StudioSync::Half => hz * 0.5,
+                            StudioSync::Third => hz / 3.0,
+                            _ => hz,
+                        }
+                    };
+                    let max_w = (pane_pt.width() - 16.0).clamp(96.0, 340.0);
+                    let max_h = (pane_pt.height() - 16.0).clamp(32.0, 200.0);
+                    let painter = ui.painter().with_clip_rect(pane_pt);
+                    let drawn = perf_hud::paint_pane_osd(
+                        &painter,
+                        pane_pt.min + egui::vec2(10.0, 10.0),
+                        max_w,
+                        max_h,
+                        copy,
+                        tfps,
+                        hud_mode,
+                        show_graph,
+                        upscale,
+                        1.0,
+                        false,
+                    );
+                    if drawn != egui::Rect::NOTHING && drawn.width() >= 4.0 && drawn.height() >= 4.0 {
+                        any_drawn = true;
+                    }
+                }
+            }
+            for &(i, pr) in toast_panes {
+                let pane_pt = egui::Rect::from_min_size(
+                    egui::pos2(pr.x as f32 / ppp, pr.y as f32 / ppp),
+                    egui::vec2(pr.width as f32 / ppp, pr.height as f32 / ppp),
+                )
+                .intersect(mon_rect);
+                if !pane_pt.is_positive() {
+                    continue;
+                }
+                let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(pane_pt));
+                pane_ui.set_clip_rect(pane_pt);
+                if paint_toast(i, &mut pane_ui).is_some() {
+                    any_drawn = true;
+                }
+            }
+        });
+
+        let raw_delta_non_empty = !out.textures_delta.is_empty();
+        let mut out_delta = if need_snapshot {
+            self.tex_cache.snapshot_delta()
+        } else {
+            egui::TexturesDelta::default()
+        };
+        self.tex_cache.apply_delta(out.textures_delta.clone());
+        out_delta.append(out.textures_delta);
+
+        let layer = if any_drawn {
+            let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+            (!shapes.is_empty()).then_some(gpu_egui::EguiLayer { shapes, pixels_per_point: out.pixels_per_point })
+        } else {
+            None
+        };
+        (layer, out_delta, raw_delta_non_empty)
+    }
+}
+
 /// Computes a stable cache key for a monitor's active Unix corner toasts, or `None` when
 /// no pane on that monitor has visible corner toasts to composite.
 #[cfg(any(unix, test))]
@@ -1441,11 +1617,12 @@ fn unix_monitor_toast_key(
     overlay_scale: f32,
     panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
 ) -> Option<u64> {
-    unix_monitor_toast_key_with_hud(mon_w, mon_h, overlay_scale, panes, None)
+    unix_monitor_toast_key_with_hud(mon_w, mon_h, overlay_scale, panes, None, true)
 }
 
-/// Computes a stable cache key for a monitor's active Unix corner toasts and optional
-/// 2 Hz performance HUD tick `(tick_bucket, hud_mode, show_graph)`.
+/// Computes a stable cache key for a monitor's active Unix corner toasts, optional
+/// 2 Hz performance HUD tick `(tick_bucket, hud_mode, show_graph)`, and rendering path
+/// (`use_gpu_egui` vs CPU `OverlayPixels` fallback).
 #[cfg(any(unix, test))]
 fn unix_monitor_toast_key_with_hud(
     mon_w: u32,
@@ -1453,6 +1630,7 @@ fn unix_monitor_toast_key_with_hud(
     overlay_scale: f32,
     panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
     hud_tag: Option<(u64, u8, u8)>,
+    use_gpu_egui: bool,
 ) -> Option<u64> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -1464,6 +1642,7 @@ fn unix_monitor_toast_key_with_hud(
     mon_h.hash(&mut h);
     ((overlay_scale * 1000.0) as u32).hash(&mut h);
     hud_tag.hash(&mut h);
+    use_gpu_egui.hash(&mut h);
     for (idx, pr, list) in panes {
         idx.hash(&mut h);
         pr.x.hash(&mut h);
@@ -1584,6 +1763,157 @@ mod overlay_unit_tests {
         assert!(k1.is_some());
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
+        let k_gpu = unix_monitor_toast_key_with_hud(1920, 1080, 1.0, &[], Some((1, 2, 1)), true);
+        let k_cpu = unix_monitor_toast_key_with_hud(1920, 1080, 1.0, &[], Some((1, 2, 1)), false);
+        assert!(k_gpu.is_some() && k_cpu.is_some());
+        assert_ne!(k_gpu, k_cpu, "switching between GPU egui and CPU fallback must invalidate toast key");
+    }
+
+    #[test]
+    fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
+        let mut renderer = UnixToastHudRenderer::default();
+        let pane0 = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 960, height: 1080 };
+        let pane1 = peerparty_protocol::session::PaneRect { x: 960, y: 0, width: 960, height: 1080 };
+        let snap = perf::PerfSnapshot {
+            copies: vec![perf::CopyPerf {
+                index: 0,
+                name: "Player 1".into(),
+                pid: 1001,
+                gone: false,
+                fps: 60.0,
+                frame_ms: 16.6,
+                fps_1pct_low: 57.5,
+                frame_ms_p99: 17.4,
+                pacing_jitter_ms: 0.3,
+                cpu_pct: 22.0,
+                gpu_pct: Some(55.0),
+                vram_mib: Some(2048),
+                ram_mib: 3072,
+                threads: 16,
+                capture: perf::CaptureKind::GpuShared,
+                api: "vulkan".into(),
+                viewport: (960, 1080),
+                render_scale: 100,
+                monitor: 0,
+                monitor_hz: 60,
+                fps_history: vec![60.0, 59.8, 60.0],
+                frame_ms_history: vec![16.6, 16.7, 16.6],
+            }],
+            ..Default::default()
+        };
+        let mut ov = ui::Overlay::new("Test".into());
+        ov.toast("Controller connected", "Assigned to Player 2");
+
+        // First render emits tessellated HUD + toast shapes and uploads the initial font atlas.
+        let (layer1, mut delta1, raw_non_empty1) = renderer.render_monitor(
+            1920,
+            1080,
+            1.0,
+            1.0,
+            &[(0, pane0)],
+            Some(&snap),
+            &[None],
+            0,
+            StudioSync::Full,
+            perf::PerfHudMode::Full,
+            true,
+            true,
+            &[(1, pane1)],
+            |_, ui| ov.toasts_frame(ui),
+            true,
+        );
+        let d1_non_empty = !delta1.is_empty();
+        delta1.clear();
+        assert!(layer1.as_ref().is_some_and(|l| !l.shapes.is_empty()), "initial GPU HUD+toast layer has shapes");
+        assert!(d1_non_empty && raw_non_empty1, "initial render uploads font atlas");
+
+        // Second pass lets egui's deferred `set_fonts` atlas settle; subsequent steady-state
+        // ticks on an already-seeded monitor must emit zero texture uploads.
+        let (_, mut settle_delta, _) = renderer.render_monitor(
+            1920,
+            1080,
+            1.0,
+            1.25,
+            &[(0, pane0)],
+            Some(&snap),
+            &[None],
+            0,
+            StudioSync::Full,
+            perf::PerfHudMode::Full,
+            true,
+            true,
+            &[(1, pane1)],
+            |_, ui| ov.toasts_frame(ui),
+            false,
+        );
+        settle_delta.clear();
+
+        let (layer2, mut delta2, raw_non_empty2) = renderer.render_monitor(
+            1920,
+            1080,
+            1.0,
+            1.5,
+            &[(0, pane0)],
+            Some(&snap),
+            &[None],
+            0,
+            StudioSync::Full,
+            perf::PerfHudMode::Full,
+            true,
+            true,
+            &[(1, pane1)],
+            |_, ui| ov.toasts_frame(ui),
+            false,
+        );
+        let d2_empty = delta2.is_empty();
+        delta2.clear();
+        assert!(layer2.as_ref().is_some_and(|l| !l.shapes.is_empty()));
+        assert!(d2_empty && !raw_non_empty2, "steady-state tick emits zero texture uploads");
+
+        // Requesting a snapshot (new/recreated monitor) re-emits the cached font atlas cleanly.
+        let (layer3, mut delta3, _) = renderer.render_monitor(
+            1920,
+            1080,
+            1.0,
+            2.0,
+            &[(0, pane0)],
+            Some(&snap),
+            &[None],
+            0,
+            StudioSync::Full,
+            perf::PerfHudMode::Compact,
+            false,
+            true,
+            &[],
+            |_, _| None,
+            true,
+        );
+        let d3_non_empty = !delta3.is_empty();
+        delta3.clear();
+        assert!(layer3.as_ref().is_some_and(|l| !l.shapes.is_empty()));
+        assert!(d3_non_empty, "snapshot request re-emits canonical font atlas");
+
+        // Empty HUD + no active toasts produces None cleanly.
+        let (empty_layer, mut empty_delta, _) = renderer.render_monitor(
+            1920,
+            1080,
+            1.0,
+            2.5,
+            &[],
+            None,
+            &[],
+            0,
+            StudioSync::Full,
+            perf::PerfHudMode::Off,
+            false,
+            true,
+            &[],
+            |_, _| None,
+            false,
+        );
+        assert!(empty_layer.is_none());
+        assert!(empty_delta.is_empty());
+        empty_delta.clear();
     }
 
     #[test]

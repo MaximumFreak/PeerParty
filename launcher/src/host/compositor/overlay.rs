@@ -550,12 +550,52 @@ impl CompositorWindow {
         self.outputs.get(m).and_then(Option::as_ref).is_some()
     }
 
+    /// Sets or clears the lightweight native GPU `egui` Performance HUD / corner-toast
+    /// layer on monitor `m` only (Linux Vulkan compositor; automatically hidden underneath
+    /// any active full overlay).
+    #[cfg(unix)]
+    pub fn set_toast_ui(&self, m: usize, layer: Option<crate::host::gpu_egui::EguiLayer>, mut delta: eframe::egui::TexturesDelta) {
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            let d = std::mem::take(&mut delta);
+            w.set_toast_ui(layer, d);
+        } else {
+            delta.clear();
+        }
+    }
+
     /// Sets or clears premultiplied RGBA8 corner-toast fallback pixels on monitor `m` only
     /// (Linux Vulkan compositor; automatically hidden underneath any active full overlay).
     #[cfg(unix)]
     pub fn set_toast_pixels(&self, m: usize, toast: Option<Arc<crate::host::vkblit::OverlayPixels>>) {
         if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
             w.set_toast_pixels(toast);
+        }
+    }
+
+    /// True when monitor `m`'s GPU toast texture cache has not yet received the current
+    /// host-side toast/HUD font-atlas snapshot (new/recreated output or cross-monitor glyph delta).
+    #[cfg(unix)]
+    pub fn needs_unix_toast_gpu_snapshot(&self, m: usize) -> bool {
+        !self.unix_toast_gpu_seeded.get(m).copied().unwrap_or(false)
+    }
+
+    /// Records whether monitor `m`'s GPU toast texture cache is synced with the host cache.
+    #[cfg(unix)]
+    pub fn mark_unix_toast_gpu_seeded(&mut self, m: usize, seeded: bool) {
+        if self.unix_toast_gpu_seeded.len() <= m {
+            self.unix_toast_gpu_seeded.resize(m + 1, false);
+        }
+        self.unix_toast_gpu_seeded[m] = seeded;
+    }
+
+    /// Marks every other monitor's GPU toast texture cache as needing a fresh snapshot
+    /// after monitor `except_mon` emitted a non-empty `TexturesDelta` from the shared context.
+    #[cfg(unix)]
+    pub fn invalidate_other_unix_toast_gpu_seeds(&mut self, except_mon: usize) {
+        for (idx, seeded) in self.unix_toast_gpu_seeded.iter_mut().enumerate() {
+            if idx != except_mon {
+                *seeded = false;
+            }
         }
     }
 
@@ -598,5 +638,26 @@ mod unix_toast_tests {
         assert!(c.update_unix_toast_key(1, Some(0x5678)));
         assert!(c.update_unix_toast_key(1, None));
         assert!(!c.update_unix_toast_key(1, None));
+    }
+
+    #[test]
+    fn unix_toast_gpu_seed_tracking_invalidates_other_monitors_only() {
+        let mut c = CompositorWindow::new_multi(
+            LayoutPreset::Horizontal,
+            vec![
+                MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 },
+                MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 },
+            ],
+            2,
+        );
+        assert!(c.needs_unix_toast_gpu_snapshot(0));
+        assert!(c.needs_unix_toast_gpu_snapshot(1));
+        c.mark_unix_toast_gpu_seeded(0, true);
+        c.mark_unix_toast_gpu_seeded(1, true);
+        assert!(!c.needs_unix_toast_gpu_snapshot(0));
+        assert!(!c.needs_unix_toast_gpu_snapshot(1));
+        c.invalidate_other_unix_toast_gpu_seeds(1);
+        assert!(c.needs_unix_toast_gpu_snapshot(0));
+        assert!(!c.needs_unix_toast_gpu_snapshot(1));
     }
 }
