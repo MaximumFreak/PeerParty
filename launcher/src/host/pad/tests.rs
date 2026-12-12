@@ -976,3 +976,16 @@ fn sync_device_list_skips_idle_and_detects_hotplug_and_activity() {
     assert!(pads.sync_device_list(&mut sig, &mut cached));
     assert!(cached.is_empty());
 }
+
+#[test]
+fn should_keep_ig_prunes_unplugged_metadata_only_entries() {
+    let present = vec!["\\\\?\\hid#vid_045e&pid_028e&ig_00#1".to_string()];
+    // Live readable entry stays even if temporarily omitted from a snapshot.
+    assert!(hid::should_keep_ig(true, true, "\\\\?\\hid#vid_045e&pid_028e&ig_01#2", &present));
+    // Dead readable entry is pruned.
+    assert!(!hid::should_keep_ig(false, true, "\\\\?\\hid#vid_045e&pid_028e&ig_00#1", &present));
+    // Metadata-only (!readable) entry stays while still present in hid_paths().
+    assert!(hid::should_keep_ig(true, false, "\\\\?\\hid#vid_045e&pid_028e&ig_00#1", &present));
+    // Metadata-only (!readable) entry is pruned once unplugged (absent from hid_paths()).
+    assert!(!hid::should_keep_ig(true, false, "\\\\?\\hid#vid_045e&pid_028e&ig_01#2", &present));
+}
