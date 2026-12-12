@@ -44,7 +44,7 @@ const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
 const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3;
 const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4;
 const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
-const DXGI_USAGE_UNORDERED_ACCESS: u32 = 0x80;
+const DXGI_USAGE_UNORDERED_ACCESS: u32 = 0x400;
 const DXGI_PRESENT_TEST: u32 = 0x1;
 const DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT: u32 = 0x1;
 const DXGI_MODE_ROTATION_IDENTITY: u32 = 1;
@@ -188,6 +188,26 @@ pub(crate) fn pick_next_slot_excluding(
     candidates.find(|&slot| !is_busy(slot))
 }
 
+/// Picks a copy target slot in `0..SLOTS` distinct from `exclude` for a D3D11 cached-RTV
+/// frame, preferring `preferred` when valid and idle, otherwise another idle slot.
+pub(crate) fn pick_cached_copy_slot(
+    preferred: usize,
+    exclude: usize,
+    compositor_live: bool,
+    is_busy: impl Fn(usize) -> bool,
+) -> usize {
+    if preferred < SLOTS && preferred != exclude && (!compositor_live || !is_busy(preferred)) {
+        return preferred;
+    }
+    pick_next_slot_excluding(exclude, SLOTS, Some(exclude), compositor_live, is_busy).unwrap_or_else(|| {
+        if preferred < SLOTS && preferred != exclude {
+            preferred
+        } else {
+            (exclude + 1) % SLOTS
+        }
+    })
+}
+
 /// Picks the next backbuffer index in `0..buffer_count` after publishing `current`.
 /// Returns `None` only when the compositor is live and every other slot is currently busy.
 #[cfg(test)]
@@ -244,11 +264,10 @@ fn wait_fence_idle(fence: usize, target: u64) -> bool {
     }
     let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
     if !ev.is_null() {
-        vcall!(fence, 9, fn(u64, HANDLE) -> i32, target, ev);
-        unsafe {
-            WaitForSingleObject(ev, 1000);
-            CloseHandle(ev);
+        if vcall!(fence, 9, fn(u64, HANDLE) -> i32, target, ev) >= 0 {
+            unsafe { WaitForSingleObject(ev, 1000) };
         }
+        unsafe { CloseHandle(ev) };
     }
     fence_completed(fence) >= target
 }
@@ -574,6 +593,8 @@ enum Backend {
         overlay: Option<Option<d3d11::Renderer>>,
         last_returned_slot: usize,
         get_buffer_called_since_present: bool,
+        /// Ping-pong copy target in `0..SLOTS` (excluding `last_returned_slot`) for cached-RTV frames.
+        copy_slot: usize,
     },
 }
 
@@ -672,11 +693,12 @@ impl VirtualSwapChainInner {
                 *overlay = None;
                 *ring = None;
             }
-            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present } => {
+            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present, copy_slot } => {
                 *overlay = None;
                 *ring = None;
                 *last_returned_slot = 0;
                 *get_buffer_called_since_present = false;
+                *copy_slot = 1 % SLOTS;
             }
         }
         self.reported_epoch = 0;
@@ -867,6 +889,7 @@ pub(super) unsafe fn try_create_for_hwnd(
                     overlay: None,
                     last_returned_slot: 0,
                     get_buffer_called_since_present: false,
+                    copy_slot: 1 % SLOTS,
                 },
             )
         }
@@ -1298,6 +1321,7 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         let mut pub_slot = cur;
         let mut slot_pool = buf_count;
         let mut exclude_slot = None;
+        let mut update_copy_slot = false;
 
         match &mut inner.backend {
             Backend::D3d12 { queue, ring, overlay } => {
@@ -1340,14 +1364,22 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                     ring_info = Some((ring.generation, ring.release_fence, ring.release_completed()));
                 }
             }
-            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present } => {
+            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present, copy_slot } => {
                 let cached_rtv = !*get_buffer_called_since_present;
                 if cached_rtv {
                     slot_pool = SLOTS;
                     exclude_slot = Some(*last_returned_slot);
-                    if cur == *last_returned_slot {
-                        pub_slot = (*last_returned_slot + 1) % SLOTS;
-                    }
+                    update_copy_slot = true;
+                    pub_slot = if let Some(r) = ring.as_ref() {
+                        let live = capture::compositor_live();
+                        let ring_gen = r.generation;
+                        let rel_done = r.release_completed();
+                        pick_cached_copy_slot(*copy_slot, *last_returned_slot, live, |s| {
+                            capture::is_slot_busy_for(ring_gen, s, rel_done)
+                        })
+                    } else {
+                        pick_cached_copy_slot(*copy_slot, *last_returned_slot, false, |_| false)
+                    };
                 }
                 if let Some(ring) = ring.as_mut()
                     && pub_slot < SLOTS
@@ -1404,24 +1436,42 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         }
 
         inner.present_count = inner.present_count.wrapping_add(1);
+        if update_copy_slot {
+            // Keep GetCurrentBackBufferIndex() strictly within 0..buf_count even when cached-RTV
+            // copies ping-pong across the full 3-slot shared ring.
+            inner.current_slot = (cur + 1) % buf_count;
+        }
         let mut pending_wait = None;
         if let Some((generation, rel_fence, rel_done)) = ring_info {
             let live = capture::compositor_live();
             if let Some(next) = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
                 capture::is_slot_busy_for(generation, s, rel_done)
             }) {
-                inner.current_slot = next;
+                if update_copy_slot {
+                    if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
+                        *copy_slot = next;
+                    }
+                } else {
+                    inner.current_slot = next;
+                }
             } else {
                 // Compositor is live and holding all other candidate slots (typically 2-buffer swapchain):
                 // wait briefly outside the lock so we never deadlock or tear.
                 if rel_fence != 0 {
                     vcall!(rel_fence, 1, fn() -> u32);
                 }
-                pending_wait = Some((pub_slot, slot_pool, exclude_slot, generation, rel_fence));
+                pending_wait = Some((pub_slot, slot_pool, exclude_slot, update_copy_slot, generation, rel_fence));
             }
         } else {
-            inner.current_slot = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
+            let next = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
                 .unwrap_or((pub_slot + 1) % slot_pool);
+            if update_copy_slot {
+                if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
+                    *copy_slot = next;
+                }
+            } else {
+                inner.current_slot = next;
+            }
         }
 
         let should_pace = capture::pacing_wanted();
@@ -1444,7 +1494,7 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         (should_pace, fallback_sleep, inner.waitable_sem, pending_wait)
     };
 
-    if let Some((pub_slot, slot_pool, exclude_slot, generation, rel_fence)) = pending_wait {
+    if let Some((pub_slot, slot_pool, exclude_slot, update_copy_slot, generation, rel_fence)) = pending_wait {
         let deadline = Instant::now() + Duration::from_millis(SLOT_WAIT_CAP_MS);
         let mut chosen = None;
         while Instant::now() < deadline {
@@ -1465,7 +1515,13 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         });
         let mut inner = crate::sys::lock(&com.inner);
         if inner.backend.current_generation() == Some(generation) {
-            inner.current_slot = next;
+            if update_copy_slot {
+                if let Backend::D3d11 { copy_slot, .. } = &mut inner.backend {
+                    *copy_slot = next;
+                }
+            } else {
+                inner.current_slot = next;
+            }
         }
     }
 
@@ -1680,7 +1736,7 @@ fn resize_impl(
                 // Drop old ring (waits briefly for GPU idle and retires old NT handles).
                 *ring = Some(new_ring);
             }
-            Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, .. } => {
+            Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, copy_slot, .. } => {
                 let Some(new_ring) = SharedD3d11Ring::new(device, rw, rh, fmt, usage) else {
                     return E_FAIL;
                 };
@@ -1688,6 +1744,7 @@ fn resize_impl(
                 *ring = Some(new_ring);
                 *last_returned_slot = 0;
                 *get_buffer_called_since_present = false;
+                *copy_slot = 1 % SLOTS;
             }
         }
 
@@ -2519,6 +2576,16 @@ mod tests {
         assert_eq!(pick_next_slot_excluding(2, SLOTS, Some(0), false, |_| false), Some(1));
         assert_eq!(pick_next_slot_excluding(1, SLOTS, Some(0), true, |s| s == 2), None);
         assert_eq!(pick_next_slot_excluding(1, SLOTS, Some(0), true, |s| s == 0), Some(2));
+
+        // DXGI_USAGE_UNORDERED_ACCESS is 1 << (6 + 4) = 0x400 (0x80 is DXGI_USAGE_SHARED).
+        assert_eq!(DXGI_USAGE_UNORDERED_ACCESS, 0x400);
+
+        // Cached-RTV copy target avoids excluded slot and busy compositor slots.
+        assert_eq!(pick_cached_copy_slot(1, 0, true, |_| false), 1);
+        assert_eq!(pick_cached_copy_slot(1, 0, true, |s| s == 1), 2);
+        assert_eq!(pick_cached_copy_slot(0, 0, true, |s| s == 1), 2);
+        assert_eq!(pick_cached_copy_slot(2, 2, false, |_| false), 0);
+        assert_eq!(pick_cached_copy_slot(1, 0, true, |_| true), 1);
     }
 
     #[test]
@@ -2607,10 +2674,14 @@ mod tests {
             release(iface);
         }
 
-        // Frame 0 (zero-copy): clear GetBuffer(0) to red and Present(0, 0).
+        // Frame 0 (zero-copy): clear GetBuffer(0) to red and Present(0, 0); verify UAV binding.
         let mut buf0 = 0usize;
         assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf0), S_OK);
         assert_ne!(buf0, 0);
+        let mut uav0 = 0usize;
+        assert!(vcall!(dev, 8, fn(usize, usize, *mut usize) -> i32, buf0, 0, &mut uav0) >= 0, "DXGI_USAGE_UNORDERED_ACCESS (0x400) enables UAV creation");
+        assert_ne!(uav0, 0);
+        release(uav0);
         let mut rtv0 = 0usize;
         assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, buf0, 0, &mut rtv0) >= 0);
         vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv0, [1.0f32, 0.0, 0.0, 1.0].as_ptr());
@@ -2668,12 +2739,27 @@ mod tests {
         release(rtv0);
         release(buf0);
         assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 91, 0), DXGI_ERROR_INVALID_CALL);
-        // Valid ResizeBuffers updates dimensions/format and resets slot to 0.
-        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 24, 0), S_OK);
+        // Valid ResizeBuffers to 2 buffers updates dimensions/format and resets slot to 0.
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 2, 64, 32, 24, 0), S_OK);
         assert_eq!(vcall!(swap, 36, fn() -> u32), 0);
         let mut got_desc = SwapChainDesc1::default();
         assert_eq!(vcall!(swap, 18, fn(*mut SwapChainDesc1) -> i32, &mut got_desc), S_OK);
-        assert_eq!((got_desc.width, got_desc.height, got_desc.format), (64, 32, 24));
+        assert_eq!((got_desc.width, got_desc.height, got_desc.format, got_desc.buffer_count), (64, 32, 24, 2));
+
+        // Cached-RTV presents on a 2-buffer swapchain ping-pong ring slots 1 & 2 while
+        // keeping GetCurrentBackBufferIndex() strictly in 0..2.
+        let mut buf_r = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf_r), S_OK);
+        release(buf_r);
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 1);
+        assert_eq!(capture::published().unwrap().slot, 0);
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0, "2-buffer index wraps to 0");
+        assert_eq!(capture::published().unwrap().slot, 1);
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 1, "2-buffer index stays in 0..2");
+        assert_eq!(capture::published().unwrap().slot, 2);
 
         // window_destroyed cleanly releases D3D11 GPU resources.
         assert!(window_destroyed(hwnd));
