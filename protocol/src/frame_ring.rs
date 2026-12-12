@@ -130,7 +130,11 @@ pub struct RingHeader {
     pub reading: AtomicU64,
     pub released: [AtomicU64; 4],
     pub presents: AtomicU64,
-    pub _pad_comp0: [AtomicU64; 2],
+    /// Monotonic cross-process futex wake sequence incremented on Linux whenever the
+    /// compositor presents a frame or changes pacing/visibility/live state.
+    pub pace_seq: AtomicU32,
+    pub _pad_comp0_u32: AtomicU32,
+    pub _pad_comp0: AtomicU64,
     // --- Cache line 3 (192..256): compositor generations & pacing flags ---
     pub released_gen: [AtomicU32; 4],
     pub flags: AtomicU32,
@@ -147,6 +151,7 @@ const _: () = assert!(std::mem::offset_of!(RingHeader, slot_frame) == 64);
 const _: () = assert!(std::mem::offset_of!(RingHeader, reading) == 128);
 const _: () = assert!(std::mem::offset_of!(RingHeader, released) == 136);
 const _: () = assert!(std::mem::offset_of!(RingHeader, presents) == 168);
+const _: () = assert!(std::mem::offset_of!(RingHeader, pace_seq) == 176);
 const _: () = assert!(std::mem::offset_of!(RingHeader, released_gen) == 192);
 const _: () = assert!(std::mem::offset_of!(RingHeader, flags) == 208);
 const _: () = assert!(std::mem::offset_of!(RingHeader, pace_us) == 212);
@@ -233,6 +238,7 @@ impl RingHeader {
         }
         self.perf_summary.store(0, Ordering::SeqCst);
         self.presents.store(0, Ordering::SeqCst);
+        self.pace_seq.store(0, Ordering::SeqCst);
         self.flags.store(0, Ordering::SeqCst);
         self.pace_us.store(0, Ordering::SeqCst);
         self.sync_divisor.store(1, Ordering::SeqCst);
@@ -573,6 +579,21 @@ impl RingHeader {
     /// The compositor showed a frame.
     pub fn presented(&self) {
         self.presents.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Current cross-process futex wake sequence.
+    pub fn pace_seq(&self) -> u32 {
+        self.pace_seq.load(Ordering::Acquire)
+    }
+
+    /// Increments the cross-process futex wake sequence and returns the new value.
+    pub fn bump_pace_seq(&self) -> u32 {
+        self.pace_seq.fetch_add(1, Ordering::Release).wrapping_add(1)
+    }
+
+    /// Pointer to the 32-bit futex word (`pace_seq`) for Linux `SYS_futex` wait/wake.
+    pub fn pace_seq_ptr(&self) -> *const u32 {
+        self.pace_seq.as_ptr().cast_const()
     }
 }
 

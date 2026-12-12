@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | 0 | 4 | magic `PPDB` |
 //! | 4 | 4 | protocol version (`VERSION`) |
-//! | 8 | 1 | message tag (`1` Hello, `2` Surface, `3` Frame, `4` Release, `5` HostCaps, `6` SurfaceReject) |
+//! | 8 | 1 | message tag (`1` Hello, `2` Surface, `3` Frame, `4` Release, `5` HostCaps, `6` SurfaceReject, `7` PaceRing) |
 //! | 9 | 3 | reserved padding, must be zero |
 //!
 //! File descriptor conventions (`SCM_RIGHTS` ancillary data):
@@ -20,6 +20,7 @@
 //! - `DmabufMsg::Release`: 0 fds.
 //! - `DmabufMsg::HostCaps`: 0 fds.
 //! - `DmabufMsg::SurfaceReject`: 0 fds.
+//! - `DmabufMsg::PaceRing`: 1 shared-memory fd backing the slot's `RingHeader`.
 
 use crate::frame_ring;
 
@@ -50,6 +51,7 @@ const FRAME_BODY_LEN: usize = 10;
 const RELEASE_BODY_LEN: usize = 5;
 const HOST_CAPS_FIXED_LEN: usize = 34;
 const SURFACE_REJECT_BODY_LEN: usize = 5;
+const PACE_RING_BODY_LEN: usize = 0;
 
 /// Largest encoded `DmabufMsg` payload in bytes (header + maximal `DmabufHostCaps`).
 pub const MAX_MSG_BYTES: usize =
@@ -61,6 +63,7 @@ const TAG_FRAME: u8 = 3;
 const TAG_RELEASE: u8 = 4;
 const TAG_HOST_CAPS: u8 = 5;
 const TAG_SURFACE_REJECT: u8 = 6;
+const TAG_PACE_RING: u8 = 7;
 
 /// Offset and row stride (in bytes) of one plane within a slot's DMA-BUF allocation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,6 +164,9 @@ pub enum DmabufMsg {
     Release(DmabufRelease),
     HostCaps(DmabufHostCaps),
     SurfaceReject(DmabufSurfaceReject),
+    /// Host -> layer handoff of the slot's shared-memory `RingHeader` fd (1 fd via
+    /// `SCM_RIGHTS`) for cross-process Linux futex VBlank frame pacing.
+    PaceRing,
 }
 
 fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
@@ -193,6 +199,7 @@ impl DmabufMsg {
             DmabufMsg::Release(_) => 0,
             DmabufMsg::HostCaps(_) => 0,
             DmabufMsg::SurfaceReject(_) => 0,
+            DmabufMsg::PaceRing => 1,
         }
     }
 
@@ -219,6 +226,7 @@ impl DmabufMsg {
                         .sum::<usize>()
             }
             DmabufMsg::SurfaceReject(_) => SURFACE_REJECT_BODY_LEN,
+            DmabufMsg::PaceRing => PACE_RING_BODY_LEN,
         };
         HEADER_LEN + body_len
     }
@@ -232,6 +240,7 @@ impl DmabufMsg {
             DmabufMsg::Release(_) => TAG_RELEASE,
             DmabufMsg::HostCaps(_) => TAG_HOST_CAPS,
             DmabufMsg::SurfaceReject(_) => TAG_SURFACE_REJECT,
+            DmabufMsg::PaceRing => TAG_PACE_RING,
         };
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -286,6 +295,7 @@ impl DmabufMsg {
                 out.extend_from_slice(&r.generation.to_le_bytes());
                 out.push(u8::from(r.force_linear));
             }
+            DmabufMsg::PaceRing => {}
         }
     }
 
@@ -442,6 +452,12 @@ impl DmabufMsg {
                     return None;
                 }
                 Some(DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }))
+            }
+            TAG_PACE_RING => {
+                if body.len() != PACE_RING_BODY_LEN {
+                    return None;
+                }
+                Some(DmabufMsg::PaceRing)
             }
             _ => None,
         }
@@ -690,5 +706,17 @@ mod tests {
         assert_eq!(vk_color_space_to_dxgi(1000104008), frame_ring::COLOR_SPACE_HDR10);
         assert_eq!(vk_color_space_to_dxgi(1000104002), frame_ring::COLOR_SPACE_SCRGB);
         assert_eq!(vk_color_space_to_dxgi(0), frame_ring::COLOR_SPACE_SRGB);
+    }
+
+    #[test]
+    fn pace_ring_round_trip_and_validation() {
+        let msg = DmabufMsg::PaceRing;
+        assert_eq!(msg.expected_fds(), 1);
+        let enc = msg.encode();
+        assert_eq!(enc.len(), HEADER_LEN);
+        assert_eq!(DmabufMsg::decode(&enc), Some(DmabufMsg::PaceRing));
+        let mut with_trailing = enc.clone();
+        with_trailing.push(0);
+        assert_eq!(DmabufMsg::decode(&with_trailing), None);
     }
 }

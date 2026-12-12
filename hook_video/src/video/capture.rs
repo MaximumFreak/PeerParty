@@ -350,18 +350,34 @@ pub(crate) fn clear_cloak(hwnd: usize) {
 }
 
 fn wait_vblank(h: &RingHeader, pace: HANDLE) {
-    if pace.is_null() {
-        return;
-    }
     let now = h.presents.load(Ordering::Acquire);
     let prev = LAST_PACED_PRESENT.load(Ordering::Acquire);
     if now != prev {
         LAST_PACED_PRESENT.store(now, Ordering::Release);
-        // Drain any stale signal so the next fast frame waits cleanly for a fresh VBlank.
-        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, 0) };
+        if !pace.is_null() {
+            // Drain any stale signal so the next fast frame waits cleanly for a fresh VBlank.
+            unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, 0) };
+        }
         return;
     }
-    unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, pace_timeout_ms(h.sync_divisor())) };
+    let timeout_ms = pace_timeout_ms(h.sync_divisor());
+    if !pace.is_null() {
+        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(pace, timeout_ms) };
+    } else {
+        // Wine/non-DMA-BUF fallback without a Windows pace event: wait in 1 ms high-res
+        // slices until the compositor increments `h.presents` or sync ends.
+        let deadline = mono_us().saturating_add(u64::from(timeout_ms) * 1_000);
+        while h.presents.load(Ordering::Acquire) == prev && h.sync_active() {
+            let rem = deadline.saturating_sub(mono_us());
+            if rem == 0 {
+                break;
+            }
+            let slice_us = rem.min(1_000);
+            if !wait_until(std::ptr::null_mut(), slice_us) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
     LAST_PACED_PRESENT.store(h.presents.load(Ordering::Acquire), Ordering::Release);
 }
 
@@ -375,7 +391,16 @@ pub fn pace() {
     let Some(h) = (unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }) else {
         return;
     };
-    let sync = !link.pace.is_null() && h.sync_active();
+    // When zero-copy Linux DMA-BUF capture is active, `libpeerparty_vk_layer.so` paces
+    // `vkQueuePresentKHR` natively via cross-process Linux futex on `RingHeader`, so skip
+    // Wine-side pacing here to avoid double-pacing. (`pace_active()` / `pacing_wanted()`
+    // still return true so `dxgi.rs` suppresses DXVK double-VSync.)
+    if h.dmabuf_active() {
+        NEXT_FRAME_US.store(0, Ordering::Release);
+        LAST_INTERVAL_US.store(0, Ordering::Release);
+        return;
+    }
+    let sync = h.sync_active();
     let hidden = h.hidden();
     let cap_us = u64::from(h.pace_us());
     if !sync && !hidden && cap_us == 0 {
@@ -1907,6 +1932,18 @@ pub(crate) mod tests {
         unhide.join().unwrap();
         assert!(t4.elapsed().as_millis() < 200, "unhidden pane woke cleanly");
         assert_eq!(NEXT_FRAME_US.load(Ordering::Acquire), 0, "unhide cleared hidden throttle state");
+
+        // When Linux DMA-BUF capture is active, `vk_layer` owns pacing via futex so
+        // `hook_video::capture::pace()` skips waiting while `pace_active()` stays true.
+        with_ring(|h| {
+            h.set_flag(FLAG_SYNC_WANTED, true);
+            h.set_flag(peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE, true);
+        });
+        assert!(pace_active());
+        let t_dma = std::time::Instant::now();
+        pace();
+        assert!(t_dma.elapsed().as_millis() < 15, "dmabuf_active skips Wine-side double pacing");
+        with_ring(|h| h.set_flag(peerparty_protocol::frame_ring::FLAG_DMABUF_ACTIVE, false));
 
         configure(false, None, None);
         unsafe { CloseHandle(pace_ev) };

@@ -15,6 +15,8 @@ pub(crate) mod vk;
 mod capture;
 #[cfg(target_os = "linux")]
 mod ipc;
+#[cfg(target_os = "linux")]
+mod pace;
 
 use peerparty_protocol::env;
 
@@ -61,6 +63,7 @@ mod linux {
         CaptureFuncs, LocalModifierSupport, PresentAction, SwapchainCapture, SwapchainMeta,
     };
     use crate::ipc::DmabufClient;
+    use crate::pace::{FramePacer, PaceRing};
     use crate::{is_layer_enabled, vk};
 
     const EXT_EXTERNAL_MEMORY: &CStr = c"VK_KHR_external_memory";
@@ -120,6 +123,7 @@ mod linux {
         has_external_fence_fd: bool,
         capture_enabled: bool,
         inner: Mutex<DeviceInner>,
+        pacer: Mutex<FramePacer>,
     }
 
     impl DeviceState {
@@ -688,6 +692,7 @@ mod linux {
                         client_attempted: false,
                         next_generation: 1,
                     }),
+                    pacer: Mutex::new(FramePacer::default()),
                 });
                 devices().lock().insert(key, state);
             }
@@ -895,6 +900,7 @@ mod linux {
 
             let mut done_semaphore: Option<vk::VkSemaphore> = None;
             let mut dead_captures: Vec<SwapchainCapture> = Vec::new();
+            let mut pace_ring: Option<Arc<PaceRing>> = None;
             {
                 let mut inner = state.inner.lock();
                 let queue_family = inner.queue_families.get(&(queue as usize)).copied().unwrap_or(0);
@@ -980,6 +986,8 @@ mod linux {
                             }
                             entry.capture_failed = true;
                         }
+                    } else {
+                        pace_ring = inner.client.as_ref().and_then(DmabufClient::pace_ring);
                     }
                 }
             }
@@ -994,6 +1002,9 @@ mod linux {
             };
             for mut cap in dead_captures {
                 cap.destroy(state.device(), funcs);
+            }
+            if let Some(ring) = pace_ring {
+                state.pacer.lock().pace(&ring);
             }
             res
         }))

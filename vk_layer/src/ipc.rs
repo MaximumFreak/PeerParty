@@ -2,15 +2,19 @@
 //! DMA-BUF capture layer. Sends `DmabufMsg` payloads with `SCM_RIGHTS` file descriptors
 //! to the Linux host compositor and drains `DmabufMsg::Release` replies without blocking.
 
+use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::dmabuf::{
     DmabufHello, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurfaceReject, MAX_MSG_BYTES,
 };
 use peerparty_protocol::env;
+
+use crate::pace::PaceRing;
 
 const MAX_SEND_FDS: usize = 8;
 const MAX_RECV_BUF: usize = 4096;
@@ -99,10 +103,12 @@ enum ClientState {
 pub(crate) struct DmabufClient {
     stream: UnixStream,
     recv_buf: Vec<u8>,
+    pending_fds: VecDeque<OwnedFd>,
     send_buf: Vec<u8>,
     pending_send: Vec<u8>,
     pending_off: usize,
     state: ClientState,
+    pace_ring: Option<Arc<PaceRing>>,
 }
 
 impl DmabufClient {
@@ -124,10 +130,12 @@ impl DmabufClient {
         let mut client = Self {
             stream,
             recv_buf: Vec::with_capacity(256),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::with_capacity(4 + 128),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
         client.send_msg(&hello, &[]).ok()?;
         Some(client)
@@ -142,6 +150,10 @@ impl DmabufClient {
             ClientState::Ready(caps) => Some(caps),
             ClientState::Connecting | ClientState::Dead => None,
         }
+    }
+
+    pub(crate) fn pace_ring(&self) -> Option<Arc<PaceRing>> {
+        self.pace_ring.clone()
     }
 
     /// Briefly waits (bounded to `timeout_ms`, one-time during first swapchain setup) for
@@ -256,6 +268,7 @@ impl DmabufClient {
         }
 
         let mut tmp = [0u8; 512];
+        let mut cmsg_buf = [0u64; 16];
         let fd = self.stream.as_raw_fd();
         loop {
             let mut hit_would_block = false;
@@ -265,11 +278,47 @@ impl DmabufClient {
                     break;
                 }
                 let want = tmp.len().min(room);
-                let n = unsafe { libc::recv(fd, tmp.as_mut_ptr() as *mut libc::c_void, want, libc::MSG_DONTWAIT) };
+                let mut iov = libc::iovec {
+                    iov_base: tmp.as_mut_ptr().cast(),
+                    iov_len: want,
+                };
+                let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+                msg.msg_iov = &mut iov;
+                msg.msg_iovlen = 1;
+                msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+                msg.msg_controllen = std::mem::size_of_val(&cmsg_buf) as _;
+
+                let n = unsafe {
+                    libc::recvmsg(fd, &mut msg, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC)
+                };
                 if n > 0 {
+                    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+                    while !cmsg.is_null() {
+                        unsafe {
+                            if (*cmsg).cmsg_level == libc::SOL_SOCKET
+                                && (*cmsg).cmsg_type == libc::SCM_RIGHTS
+                            {
+                                let hdr_len = libc::CMSG_LEN(0) as usize;
+                                #[allow(clippy::unnecessary_cast)]
+                                let cmsg_len = (*cmsg).cmsg_len as usize;
+                                if cmsg_len >= hdr_len {
+                                    let count = (cmsg_len - hdr_len) / std::mem::size_of::<RawFd>();
+                                    let data = libc::CMSG_DATA(cmsg) as *const RawFd;
+                                    for i in 0..count {
+                                        let raw = std::ptr::read_unaligned(data.add(i));
+                                        if raw >= 0 {
+                                            self.pending_fds.push_back(OwnedFd::from_raw_fd(raw));
+                                        }
+                                    }
+                                }
+                            }
+                            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+                        }
+                    }
                     self.recv_buf.extend_from_slice(&tmp[..n as usize]);
                 } else if n == 0 {
                     self.state = ClientState::Dead;
+                    self.pending_fds.clear();
                     return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dmabuf host disconnected"));
                 } else {
                     let err = io::Error::last_os_error();
@@ -281,6 +330,7 @@ impl DmabufClient {
                         break;
                     }
                     self.state = ClientState::Dead;
+                    self.pending_fds.clear();
                     return Err(err);
                 }
             }
@@ -291,6 +341,7 @@ impl DmabufClient {
                 let len = u32::from_le_bytes(header) as usize;
                 if len == 0 || len > MAX_MSG_BYTES {
                     self.recv_buf.clear();
+                    self.pending_fds.clear();
                     self.state = ClientState::Dead;
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid dmabuf frame length"));
                 }
@@ -301,6 +352,13 @@ impl DmabufClient {
                     Some(DmabufMsg::Release(rel)) => on_release(rel),
                     Some(DmabufMsg::HostCaps(caps)) => self.state = ClientState::Ready(caps),
                     Some(DmabufMsg::SurfaceReject(rej)) => on_reject(rej),
+                    Some(DmabufMsg::PaceRing) => {
+                        if let Some(ring_fd) = self.pending_fds.pop_front()
+                            && let Some(ring) = PaceRing::from_fd(ring_fd)
+                        {
+                            self.pace_ring = Some(Arc::new(ring));
+                        }
+                    }
                     _ => {}
                 }
                 consumed += 4 + len;
@@ -432,10 +490,12 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
 
         let mut got = Vec::new();
@@ -491,10 +551,12 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
 
         let mut sent_seqs = Vec::new();
@@ -572,10 +634,12 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
 
         drop(host_stream);
@@ -588,10 +652,12 @@ mod tests {
         let mut client2 = DmabufClient {
             stream: client_stream2,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
         drop(host_stream2);
         assert!(client2.send_msg(&DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }), &[]).is_err());
@@ -607,10 +673,12 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
 
         // 300 Release frames (~6.3 KiB) exceed MAX_RECV_BUF (4096) and must all arrive intact.
@@ -643,15 +711,80 @@ mod tests {
         let mut client = DmabufClient {
             stream: client_stream,
             recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
             send_buf: Vec::new(),
             pending_send: Vec::new(),
             pending_off: 0,
             state: ClientState::Connecting,
+            pace_ring: None,
         };
 
         host_stream.write_all(&0u32.to_le_bytes()).expect("write zero length");
         let err = client.try_recv_releases(|_| {}).expect_err("zero length must error");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(client.is_dead());
+    }
+
+    #[test]
+    fn try_recv_messages_maps_pace_ring_over_scm_rights() {
+        use std::fs::OpenOptions;
+
+        let path = std::env::temp_dir().join(format!("peerparty-ipc-pace-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .expect("create ring file");
+        file.set_len(4096).expect("size ring file");
+        let host_ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(host_ptr, libc::MAP_FAILED);
+        let host_hdr = unsafe {
+            frame_ring::RingHeader::from_raw(host_ptr as *const u8, frame_ring::BLOCK_SIZE)
+        }
+        .expect("host header");
+        host_hdr.init();
+        host_hdr.set_sync_divisor(2);
+
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient {
+            stream: client_stream,
+            recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
+            send_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            state: ClientState::Connecting,
+            pace_ring: None,
+        };
+
+        send_msg_with_fds(
+            host_stream.as_raw_fd(),
+            &DmabufMsg::PaceRing.encode(),
+            &[file.as_raw_fd()],
+        )
+        .expect("send pace ring");
+
+        client.try_recv_messages(|_| {}, |_| {}).expect("recv pace ring");
+        let pace = client.pace_ring().expect("mapped pace ring");
+        assert_eq!(pace.header().sync_divisor(), 2);
+        host_hdr.presented();
+        assert_eq!(pace.header().presents.load(std::sync::atomic::Ordering::Acquire), 1);
+
+        unsafe {
+            libc::munmap(host_ptr, 4096);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
