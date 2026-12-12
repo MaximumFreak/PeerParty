@@ -1,11 +1,13 @@
 //! An OpenGL game's frames for the session's window (capture.rs). The shared textures are
-//! made on a Direct3D 11 device of PeerParty's own (`D3d11Ring`) and opened in OpenGL
+//! made on a Direct3D 11 device of PeerParty's own (`D3d11Ring`) and registered in OpenGL
 //! through `WGL_NV_DX_interop2` (NVIDIA, AMD and Intel drivers have it); at each
 //! `SwapBuffers`, PeerParty's own context on the game's device context (gl.rs) blits the
-//! back buffer into a texture OpenGL shares with that device, flipped to Direct3D's
-//! top-down rows, and the device copies it into a free slot. (Drivers won't open a texture
-//! shared by NT handle in OpenGL, so the slots can't be blitted into directly.) Locking the
-//! texture for OpenGL and unlocking it orders OpenGL's writes before the Direct3D copy.
+//! back buffer directly into the free ring slot's texture, flipped to Direct3D's top-down
+//! rows, and unlocks it before signalling the ring's content fence. If a driver rejects
+//! `WGL_NV_DX_interop2` on an NT-shared ring texture, `GlCapture` falls back automatically
+//! to double-buffered non-shared interop textures copied into the slot with `CopyResource`.
+//! Locking the texture for OpenGL and unlocking it orders OpenGL's writes before the
+//! Direct3D fence signal (or fallback copy).
 //!
 //! A multisampled back buffer can't be resolved by a blit that flips it, so it's resolved
 //! first, unflipped, into a texture of its own format, and flipped from there.
@@ -14,6 +16,8 @@
 //! is read back instead (`GlReadback`).
 
 use std::ffi::CStr;
+
+use peerparty_protocol::frame_ring::SLOTS;
 
 use super::super::capture::{D3d11Ring, Kind, Texture2dDesc, private_device};
 use super::super::pixels::CpuFrames;
@@ -109,18 +113,26 @@ fn fns() -> Option<Fns> {
 const RESOLVE_CHECKS: u32 = 3;
 
 
+/// How OpenGL writes frames into `D3d11Ring`:
+/// - `Direct`: `D3d11Ring::textures[0..SLOTS]` registered directly with `WGL_NV_DX_interop2`
+///   (zero intermediate D3D11 textures and no extra `CopyResource` pass).
+/// - `Staging`: double-buffered non-shared D3D11 textures blitted by OpenGL and copied into
+///   `D3d11Ring::textures[slot]` via `CopyResource` when the driver rejects interop on
+///   NT-shared textures.
+enum Target {
+    Direct([(u32, usize); SLOTS]),
+    Staging { pair: [(usize, u32, usize); 2], idx: usize },
+}
+
 /// One device context's capture, inside PeerParty's own context on it.
 pub struct GlCapture {
     fns: Fns,
-    /// PeerParty's Direct3D 11 device (and context), and its interop handle.
-    private: (usize, usize),
+    /// PeerParty's Direct3D 11 device, and its WGL interop handle.
+    device: usize,
     interop: usize,
     ring: Option<D3d11Ring>,
-    /// Double-buffered interop textures OpenGL blits into while D3D11 copies the prior
-    /// one (`(d3d11_tex, gl_tex, interop_obj)`), preventing cross-API GPU stalls.
-    shared: Option<[(usize, u32, usize); 2]>,
-    shared_idx: usize,
-    fbos: [u32; 2],
+    target: Option<Target>,
+    fbos: [u32; SLOTS],
     /// The size and the session's setup (`capture::epoch`) the ring is for.
     made_for: (u32, u32, u64),
     /// A multisampled back buffer's resolve: the texture (of its format) and its
@@ -130,6 +142,9 @@ pub struct GlCapture {
     resolve_checks: u32,
     /// Its context is gone or can't be made current: no GL call is made when it's dropped.
     gl_gone: bool,
+    /// Forces the staging `CopyResource` fallback in tests even when direct registration works.
+    #[cfg(test)]
+    force_staging: bool,
 }
 
 unsafe impl Send for GlCapture {}
@@ -146,17 +161,31 @@ impl GlCapture {
             unsafe { f(DEVICE_LUID_EXT, b.as_mut_ptr()) };
             (u32::from_le_bytes(b[0..4].try_into().unwrap()), i32::from_le_bytes(b[4..8].try_into().unwrap()))
         });
-        let private = private_device(luid.filter(|l| *l != (0, 0)))?;
-        let interop = unsafe { (fns.open_device)(private.0) };
+        let (device, ctx) = private_device(luid.filter(|l| *l != (0, 0)))?;
+        // D3d11Ring acquires its own immediate context reference on `device`.
+        super::com::release(ctx);
+        let interop = unsafe { (fns.open_device)(device) };
         if interop == 0 {
             log!("video: OpenGL couldn't open the Direct3D 11 device for sharing");
-            super::com::release(private.1);
-            super::com::release(private.0);
+            super::com::release(device);
             return None;
         }
-        let mut fbos = [0u32; 2];
-        unsafe { (fns.gen_framebuffers)(2, fbos.as_mut_ptr()) };
-        Some(GlCapture { fns, private, interop, ring: None, shared: None, shared_idx: 0, fbos, made_for: (0, 0, 0), resolve: None, resolve_checks: 0, gl_gone: false })
+        let mut fbos = [0u32; SLOTS];
+        unsafe { (fns.gen_framebuffers)(SLOTS as i32, fbos.as_mut_ptr()) };
+        Some(GlCapture {
+            fns,
+            device,
+            interop,
+            ring: None,
+            target: None,
+            fbos,
+            made_for: (0, 0, 0),
+            resolve: None,
+            resolve_checks: 0,
+            gl_gone: false,
+            #[cfg(test)]
+            force_staging: false,
+        })
     }
 
     /// Lets go of it without a GL call (its context is gone, or isn't current and can't
@@ -166,16 +195,29 @@ impl GlCapture {
     }
 
     fn drop_ring(&mut self) {
-        if let Some(pair) = self.shared.take() {
-            for (tex11, name, obj) in pair {
+        match self.target.take() {
+            Some(Target::Direct(slots)) => {
                 if !self.gl_gone {
-                    unsafe {
-                        (self.fns.unregister)(self.interop, obj);
-                        (self.fns.delete_textures)(1, &name);
+                    for (name, obj) in slots {
+                        unsafe {
+                            (self.fns.unregister)(self.interop, obj);
+                            (self.fns.delete_textures)(1, &name);
+                        }
                     }
                 }
-                super::com::release(tex11);
             }
+            Some(Target::Staging { pair, .. }) => {
+                for (tex11, name, obj) in pair {
+                    if !self.gl_gone {
+                        unsafe {
+                            (self.fns.unregister)(self.interop, obj);
+                            (self.fns.delete_textures)(1, &name);
+                        }
+                    }
+                    super::com::release(tex11);
+                }
+            }
+            None => {}
         }
         if let Some((tex, fbo)) = self.resolve.take()
             && !self.gl_gone
@@ -217,6 +259,92 @@ impl GlCapture {
         })
     }
 
+    /// Attempts to register `ring.textures[0..SLOTS]` directly with `WGL_NV_DX_interop2`
+    /// and verifies with a probe lock/unlock that the driver supports locking NT-shared
+    /// textures directly. Returns `None` (with all partial registrations cleaned up) if
+    /// the driver rejects NT-shared textures so `ensure` can fall back to `create_staging`.
+    fn try_register_direct(&self, ring: &D3d11Ring) -> Option<[(u32, usize); SLOTS]> {
+        let mut slots = [(0u32, 0usize); SLOTS];
+        for (idx, entry) in slots.iter_mut().enumerate() {
+            let mut name = 0u32;
+            unsafe { (self.fns.gen_textures)(1, &mut name) };
+            let obj = unsafe { (self.fns.register)(self.interop, ring.textures[idx], name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
+            if obj == 0 {
+                unsafe { (self.fns.delete_textures)(1, &name) };
+                for &(n, o) in &slots[..idx] {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, o);
+                        (self.fns.delete_textures)(1, &n);
+                    }
+                }
+                return None;
+            }
+            *entry = (name, obj);
+        }
+        // Probe-lock slot 0 once so drivers that accept registration on NT-shared textures
+        // but reject locking them fall back cleanly before the ring is published.
+        if unsafe { (self.fns.lock)(self.interop, 1, &slots[0].1) } == 0 {
+            for &(name, obj) in &slots {
+                unsafe {
+                    (self.fns.unregister)(self.interop, obj);
+                    (self.fns.delete_textures)(1, &name);
+                }
+            }
+            return None;
+        }
+        unsafe { (self.fns.unlock)(self.interop, 1, &slots[0].1) };
+        Some(slots)
+    }
+
+    /// Creates double-buffered non-shared D3D11 textures registered with `WGL_NV_DX_interop2`
+    /// as a fallback when the driver refuses direct interop on NT-shared ring textures.
+    fn create_staging(&self, w: u32, h: u32) -> Option<[(usize, u32, usize); 2]> {
+        let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x08 | 0x20, cpu_access: 0, misc: 0 };
+        let mut pair = [(0usize, 0u32, 0usize); 2];
+        for (idx, entry) in pair.iter_mut().enumerate() {
+            let mut tex11 = 0usize;
+            // ID3D11Device::CreateTexture2D is slot 5.
+            if vcall!(self.device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex11) < 0 {
+                for &(t11, name, obj) in &pair[..idx] {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, obj);
+                        (self.fns.delete_textures)(1, &name);
+                    }
+                    super::com::release(t11);
+                }
+                return None;
+            }
+            let mut name = 0u32;
+            unsafe { (self.fns.gen_textures)(1, &mut name) };
+            let obj = unsafe { (self.fns.register)(self.interop, tex11, name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
+            if obj == 0 {
+                unsafe { (self.fns.delete_textures)(1, &name) };
+                super::com::release(tex11);
+                for &(t11, n, o) in &pair[..idx] {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, o);
+                        (self.fns.delete_textures)(1, &n);
+                    }
+                    super::com::release(t11);
+                }
+                log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
+                return None;
+            }
+            *entry = (tex11, name, obj);
+        }
+        Some(pair)
+    }
+
+    #[cfg(test)]
+    fn allow_direct(&self) -> bool {
+        !self.force_staging
+    }
+
+    #[cfg(not(test))]
+    fn allow_direct(&self) -> bool {
+        true
+    }
+
     fn ensure(&mut self, w: u32, h: u32) -> bool {
         let want = (w, h, super::super::capture::epoch());
         if self.made_for == want {
@@ -243,42 +371,20 @@ impl GlCapture {
             self.resolve_checks = 0;
             log!("video: the OpenGL back buffer is multisampled: resolved (format {format:#x}) before it's copied");
         }
-        let Some(ring) = D3d11Ring::new(self.private.0, w, h, 87, 0x08 | 0x20) else { return false };
-        let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x08 | 0x20, cpu_access: 0, misc: 0 };
-        let mut pair = [(0usize, 0u32, 0usize); 2];
-        for (idx, entry) in pair.iter_mut().enumerate() {
-            let mut tex11 = 0usize;
-            // ID3D11Device::CreateTexture2D is slot 5.
-            if vcall!(self.private.0, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex11) < 0 {
-                for &(t11, name, obj) in &pair[..idx] {
-                    unsafe {
-                        (self.fns.unregister)(self.interop, obj);
-                        (self.fns.delete_textures)(1, &name);
-                    }
-                    super::com::release(t11);
-                }
-                return false;
+        let Some(ring) = D3d11Ring::new(self.device, w, h, 87, 0x08 | 0x20) else { return false };
+        let allow_direct = self.allow_direct();
+        let target = if allow_direct && let Some(slots) = self.try_register_direct(&ring) {
+            log!("video: OpenGL capture registered D3D11 ring textures directly via WGL_NV_DX_interop2 (zero extra GPU copy)");
+            Target::Direct(slots)
+        } else if let Some(pair) = self.create_staging(w, h) {
+            if allow_direct {
+                log!("video: OpenGL driver rejected direct WGL_NV_DX_interop2 on NT-shared textures; using staging CopyResource fallback");
             }
-            let mut name = 0u32;
-            unsafe { (self.fns.gen_textures)(1, &mut name) };
-            let obj = unsafe { (self.fns.register)(self.interop, tex11, name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
-            if obj == 0 {
-                unsafe { (self.fns.delete_textures)(1, &name) };
-                super::com::release(tex11);
-                for &(t11, n, o) in &pair[..idx] {
-                    unsafe {
-                        (self.fns.unregister)(self.interop, o);
-                        (self.fns.delete_textures)(1, &n);
-                    }
-                    super::com::release(t11);
-                }
-                log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
-                return false;
-            }
-            *entry = (tex11, name, obj);
-        }
-        self.shared = Some(pair);
-        self.shared_idx = 0;
+            Target::Staging { pair, idx: 0 }
+        } else {
+            return false;
+        };
+        self.target = Some(target);
         ring.report("opengl");
         self.ring = Some(ring);
         true
@@ -296,10 +402,19 @@ impl GlCapture {
             return false;
         }
         let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else { return true };
-        let idx = self.shared_idx;
-        let Some((tex11, tex, obj)) = self.shared.map(|p| p[idx]) else { return false };
-        let fbo = self.fbos[idx];
-        self.shared_idx = (idx + 1) & 1;
+        let (tex, obj, fbo, staging_tex11) = match self.target.as_mut() {
+            Some(Target::Direct(slots)) => {
+                let (tex, obj) = slots[slot];
+                (tex, obj, self.fbos[slot], None)
+            }
+            Some(Target::Staging { pair, idx }) => {
+                let cur = *idx;
+                *idx = (cur + 1) & 1;
+                let (tex11, tex, obj) = pair[cur];
+                (tex, obj, self.fbos[cur], Some(tex11))
+            }
+            None => return false,
+        };
         let f = &self.fns;
         let (wi, hi) = (w as i32, h as i32);
         unsafe {
@@ -343,8 +458,10 @@ impl GlCapture {
             (f.unlock)(self.interop, 1, &obj);
         }
         if let Some(r) = self.ring.as_mut() {
-            // ID3D11DeviceContext::CopyResource is slot 47.
-            vcall!(r.ctx, 47, fn(usize, usize) -> (), r.textures[slot], tex11);
+            if let Some(tex11) = staging_tex11 {
+                // ID3D11DeviceContext::CopyResource is slot 47.
+                vcall!(r.ctx, 47, fn(usize, usize) -> (), r.textures[slot], tex11);
+            }
             r.finish(slot);
         }
         true
@@ -356,12 +473,11 @@ impl Drop for GlCapture {
         self.drop_ring();
         if !self.gl_gone {
             unsafe {
-                (self.fns.delete_framebuffers)(2, self.fbos.as_ptr());
+                (self.fns.delete_framebuffers)(SLOTS as i32, self.fbos.as_ptr());
                 (self.fns.close_device)(self.interop);
             }
         }
-        super::com::release(self.private.1);
-        super::com::release(self.private.0);
+        super::com::release(self.device);
     }
 }
 
@@ -841,6 +957,56 @@ mod tests {
         assert_eq!(of(hwnd_a), 0, "the gone window's context went");
         assert_eq!(of(b.0 as usize), 1);
         capture::configure(false, None, None);
+        unsafe { make_current()(0, 0) };
+    }
+
+    /// Forces the staging `CopyResource` fallback path even on drivers that support
+    /// direct NT-shared interop, verifying both capture paths deliver identical pixels
+    /// into the published D3D11 ring slot.
+    #[test]
+    fn opengl_staging_fallback_reaches_a_d3d11_device() {
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let Some((win, dc, _game)) = gl_window(0) else { return };
+        if super::fns().is_none() {
+            eprintln!("no WGL_NV_DX_interop2: skipped");
+            unsafe { make_current()(0, 0) };
+            return;
+        }
+        let (w, h) = (64u32, 64u32);
+        paint(w as i32, h as i32);
+        let (_map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+        // First capture creates the context & GlCapture (default direct-or-fallback path).
+        copy_only(dc);
+        {
+            let mut all = crate::sys::lock(&super::super::CTX);
+            let cap = all.iter_mut().find(|c| c.hwnd == win.0 as usize).and_then(|c| c.capture.as_mut()).and_then(|c| c.as_mut()).expect("a capture");
+            cap.force_staging = true;
+            cap.made_for = (0, 0, 0);
+        }
+        // Re-paint and capture through the forced staging CopyResource fallback.
+        paint(w as i32, h as i32);
+        copy_only(dc);
+        let p = capture::published().expect("published");
+        let all = crate::sys::lock(&super::super::CTX);
+        let cap = all.iter().find(|c| c.hwnd == win.0 as usize).and_then(|c| c.capture.as_ref()).and_then(|c| c.as_ref()).expect("a capture");
+        assert!(matches!(cap.target, Some(super::Target::Staging { .. })), "forced staging fallback active");
+        let ring = cap.ring.as_ref().unwrap();
+        assert_eq!(p.generation, ring.generation, "published from the staging ring");
+        let handle = ring.handle(p.slot);
+        drop(all);
+        let (other, octx) = capture::private_device(None).unwrap();
+        let dev1 = com::query(other, &com::IID_ID3D11DEVICE1);
+        let mut tex = 0usize;
+        let hr = com::vcall!(dev1, 48, fn(windows_sys::Win32::Foundation::HANDLE, *const com::Guid, *mut usize) -> i32, handle, &com::IID_ID3D11TEXTURE2D, &mut tex);
+        assert!(hr >= 0 && tex != 0, "OpenSharedResource1 {hr:#x}");
+        let px = super::super::super::d3d11::read_pixels(other, octx, tex, w, h);
+        assert_eq!(px[(w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "staging top row is blue");
+        assert_eq!(px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff00ff, "staging bottom is magenta");
+        capture::configure(false, None, None);
+        for o in [tex, dev1, octx, other] {
+            com::release(o);
+        }
         unsafe { make_current()(0, 0) };
     }
 }
