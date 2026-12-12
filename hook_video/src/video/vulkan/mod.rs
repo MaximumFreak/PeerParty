@@ -53,6 +53,7 @@ use crate::log;
 mod ffi;
 mod gfx;
 mod hooks;
+mod virtual_swapchain;
 #[cfg(test)]
 pub(super) mod test_vk {
     use std::ffi::CStr;
@@ -246,7 +247,7 @@ impl Dev {
 
     /// Everything PeerParty made on the device (`dev`, idle), and the views of `swaps`'
     /// images; the copies' thread ends first.
-    fn destroy(mut self, dev: usize, swaps: Vec<Swap>) {
+    fn destroy(mut self, dev: usize, swaps: Vec<Swap>, virtual_swaps: Vec<virtual_swapchain::VirtualSwapchain>) {
         let Some(fx) = self.funcs.take() else {
             // Nothing drawn or copied: nothing of PeerParty's on the device.
             return;
@@ -257,6 +258,9 @@ impl Dev {
         }
         for s in swaps {
             destroy_targets(&fx, dev, s.targets);
+        }
+        for v in virtual_swaps {
+            v.destroy(&fx, dev);
         }
         for (_, (pool, ring, _)) in self.pools.drain() {
             destroy_ring(&fx, dev, pool, ring);
@@ -282,6 +286,7 @@ struct World {
     devices: HashMap<usize, Dev>,
     queues: HashMap<usize, (usize, u32)>,
     swaps: HashMap<u64, Swap>,
+    virtual_swaps: HashMap<u64, virtual_swapchain::VirtualSwapchain>,
 }
 
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(|| Mutex::new("video.vk.world", World::default()));
@@ -348,7 +353,13 @@ fn install_now() {
         r.get_queue2 = com::proc(m, c"vkGetDeviceQueue2").unwrap_or(0);
         r.create_swapchain = com::proc(m, c"vkCreateSwapchainKHR").unwrap_or(0);
         r.destroy_swapchain = com::proc(m, c"vkDestroySwapchainKHR").unwrap_or(0);
+        r.get_swapchain_images = com::proc(m, c"vkGetSwapchainImagesKHR").unwrap_or(0);
+        r.acquire_next_image = com::proc(m, c"vkAcquireNextImageKHR").unwrap_or(0);
+        r.acquire_next_image2 = com::proc(m, c"vkAcquireNextImage2KHR").unwrap_or(0);
         r.present = com::proc(m, c"vkQueuePresentKHR").unwrap_or(0);
+        r.queue_submit = com::proc(m, c"vkQueueSubmit").unwrap_or(0);
+        r.queue_submit2 = com::proc(m, c"vkQueueSubmit2").unwrap_or(0);
+        r.queue_submit2_khr = com::proc(m, c"vkQueueSubmit2KHR").unwrap_or(0);
         r.destroy_device = com::proc(m, c"vkDestroyDevice").unwrap_or(0);
         r.create_surface = com::proc(m, c"vkCreateWin32SurfaceKHR").unwrap_or(0);
         r.get_mem_props2 = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2").unwrap_or(0);

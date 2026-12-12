@@ -8,7 +8,12 @@ pub(super) type CreateDevice = unsafe extern "system" fn(usize, *const u8, usize
 pub(super) type GetQueue = unsafe extern "system" fn(usize, u32, u32, *mut usize);
 pub(super) type GetQueue2 = unsafe extern "system" fn(usize, *const QueueInfo2, *mut usize);
 pub(super) type CreateSwapchain = unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32;
+pub(super) type GetSwapchainImages = unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32;
+pub(super) type AcquireNextImage = unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32;
+pub(super) type AcquireNextImage2 = unsafe extern "system" fn(usize, *const AcquireNextImageInfo, *mut u32) -> i32;
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
+pub(super) type QueueSubmit = unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32;
+pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
 pub(super) type DestroySwapchain = unsafe extern "system" fn(usize, u64, usize);
 pub(super) type DestroyDevice = unsafe extern "system" fn(usize, usize);
 pub(super) type CreateSurface = unsafe extern "system" fn(usize, *const SurfaceInfo, usize, *mut u64) -> i32;
@@ -25,7 +30,13 @@ pub(super) struct Real {
     pub(super) get_queue2: Pfn,
     pub(super) create_swapchain: Pfn,
     pub(super) destroy_swapchain: Pfn,
+    pub(super) get_swapchain_images: Pfn,
+    pub(super) acquire_next_image: Pfn,
+    pub(super) acquire_next_image2: Pfn,
     pub(super) present: Pfn,
+    pub(super) queue_submit: Pfn,
+    pub(super) queue_submit2: Pfn,
+    pub(super) queue_submit2_khr: Pfn,
     pub(super) destroy_device: Pfn,
     pub(super) create_surface: Pfn,
     pub(super) get_mem_props2: Pfn,
@@ -41,7 +52,13 @@ pub(super) static REAL: Mutex<Real> = Mutex::new("video.vk.real", Real {
     get_queue2: 0,
     create_swapchain: 0,
     destroy_swapchain: 0,
+    get_swapchain_images: 0,
+    acquire_next_image: 0,
+    acquire_next_image2: 0,
     present: 0,
+    queue_submit: 0,
+    queue_submit2: 0,
+    queue_submit2_khr: 0,
     destroy_device: 0,
     create_surface: 0,
     get_mem_props2: 0,
@@ -76,7 +93,12 @@ pub(super) static X_GET_QUEUE: ExportDetour<GetQueue> = OnceLock::new();
 pub(super) static X_GET_QUEUE2: ExportDetour<GetQueue2> = OnceLock::new();
 pub(super) static X_CREATE_SWAPCHAIN: ExportDetour<CreateSwapchain> = OnceLock::new();
 pub(super) static X_DESTROY_SWAPCHAIN: ExportDetour<DestroySwapchain> = OnceLock::new();
+pub(super) static X_GET_SWAPCHAIN_IMAGES: ExportDetour<GetSwapchainImages> = OnceLock::new();
+pub(super) static X_ACQUIRE_NEXT_IMAGE: ExportDetour<AcquireNextImage> = OnceLock::new();
+pub(super) static X_ACQUIRE_NEXT_IMAGE2: ExportDetour<AcquireNextImage2> = OnceLock::new();
 pub(super) static X_PRESENT: ExportDetour<QueuePresent> = OnceLock::new();
+pub(super) static X_QUEUE_SUBMIT: ExportDetour<QueueSubmit> = OnceLock::new();
+pub(super) static X_QUEUE_SUBMIT2: ExportDetour<QueueSubmit2> = OnceLock::new();
 pub(super) static X_DESTROY_DEVICE: ExportDetour<DestroyDevice> = OnceLock::new();
 pub(super) static X_CREATE_SURFACE: ExportDetour<CreateSurface> = OnceLock::new();
 pub(super) static X_GET_MEM_PROPS2: ExportDetour<GetMemProps2> = OnceLock::new();
@@ -111,7 +133,12 @@ pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
     let get_queue2 = com::proc(m, c"vkGetDeviceQueue2");
     let create_swapchain = com::proc(m, c"vkCreateSwapchainKHR");
     let destroy_swapchain = com::proc(m, c"vkDestroySwapchainKHR");
+    let get_swapchain_images = com::proc(m, c"vkGetSwapchainImagesKHR");
+    let acquire_next_image = com::proc(m, c"vkAcquireNextImageKHR");
+    let acquire_next_image2 = com::proc(m, c"vkAcquireNextImage2KHR");
     let present = com::proc(m, c"vkQueuePresentKHR");
+    let queue_submit = com::proc(m, c"vkQueueSubmit");
+    let queue_submit2 = com::proc(m, c"vkQueueSubmit2");
     let destroy_device = com::proc(m, c"vkDestroyDevice");
     let n = with_lock(|| {
         patch(&X_CREATE_DEVICE, create_device, create_device_export as CreateDevice)
@@ -119,7 +146,12 @@ pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
             + patch(&X_GET_QUEUE2, get_queue2, get_queue2_export as GetQueue2)
             + patch(&X_CREATE_SWAPCHAIN, create_swapchain, create_swapchain_export as CreateSwapchain)
             + patch(&X_DESTROY_SWAPCHAIN, destroy_swapchain, destroy_swapchain_export as DestroySwapchain)
+            + patch(&X_GET_SWAPCHAIN_IMAGES, get_swapchain_images, get_swapchain_images_export as GetSwapchainImages)
+            + patch(&X_ACQUIRE_NEXT_IMAGE, acquire_next_image, acquire_next_image_export as AcquireNextImage)
+            + patch(&X_ACQUIRE_NEXT_IMAGE2, acquire_next_image2, acquire_next_image2_export as AcquireNextImage2)
             + patch(&X_PRESENT, present, queue_present_export as QueuePresent)
+            + patch(&X_QUEUE_SUBMIT, queue_submit, queue_submit_export as QueueSubmit)
+            + patch(&X_QUEUE_SUBMIT2, queue_submit2, queue_submit2_export as QueueSubmit2)
             + patch(&X_DESTROY_DEVICE, destroy_device, destroy_device_export as DestroyDevice)
     });
     log!("present: {n} of Vulkan's exports patched too (the session's window draws this copy's frames)");
@@ -138,7 +170,13 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
         "vkGetDeviceQueue2" => (|r, p| r.get_queue2 = p, get_queue2 as *const () as usize),
         "vkCreateSwapchainKHR" => (|r, p| r.create_swapchain = p, create_swapchain as *const () as usize),
         "vkDestroySwapchainKHR" => (|r, p| r.destroy_swapchain = p, destroy_swapchain as *const () as usize),
+        "vkGetSwapchainImagesKHR" => (|r, p| r.get_swapchain_images = p, get_swapchain_images as *const () as usize),
+        "vkAcquireNextImageKHR" => (|r, p| r.acquire_next_image = p, acquire_next_image as *const () as usize),
+        "vkAcquireNextImage2KHR" => (|r, p| r.acquire_next_image2 = p, acquire_next_image2 as *const () as usize),
         "vkQueuePresentKHR" => (|r, p| r.present = p, queue_present as *const () as usize),
+        "vkQueueSubmit" => (|r, p| r.queue_submit = p, queue_submit as *const () as usize),
+        "vkQueueSubmit2" => (|r, p| r.queue_submit2 = p, queue_submit2 as *const () as usize),
+        "vkQueueSubmit2KHR" => (|r, p| r.queue_submit2_khr = p, queue_submit2_khr as *const () as usize),
         "vkDestroyDevice" => (|r, p| r.destroy_device = p, destroy_device as *const () as usize),
         "vkCreateWin32SurfaceKHR" => (|r, p| r.create_surface = p, create_surface as *const () as usize),
         "vkGetPhysicalDeviceMemoryProperties2" if super::super::vram::share().is_some() => (|r, p| r.get_mem_props2 = p, get_mem_props2 as *const () as usize),
@@ -278,6 +316,7 @@ crate::sys::ffi::ffi_fn! {
 /// whose frames the session draws (falling back to memory-import-only or as the game asked).
 pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize) -> i32, phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
     let mut can_capture = false;
+    let mut can_timeline = false;
     let mut r = None;
     if super::super::capture::wanted() && !info.is_null() {
         let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
@@ -299,6 +338,7 @@ pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize)
                 let hr = real(phys, &changed as *const vkcapture::DeviceCreateInfo as *const u8, alloc, out);
                 if hr == 0 {
                     can_capture = true;
+                    can_timeline = plan.can_timeline;
                     r = Some(hr);
                 } else if plan.can_timeline {
                     // Retry with shared-texture import extensions only (without timeline/win32 semaphore).
@@ -320,6 +360,7 @@ pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize)
                 }
             } else {
                 can_capture = true;
+                can_timeline = plan.can_timeline;
             }
         }
     }
@@ -327,7 +368,7 @@ pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize)
     if r == 0 && !out.is_null() {
         let d = unsafe { *out };
         // Without importing, its frames can still be read back (pixel mode).
-        let capture = super::super::capture::wanted().then(|| vkcapture::VkCapture::new(vkcapture::luid(phys), can_capture));
+        let capture = super::super::capture::wanted().then(|| vkcapture::VkCapture::new(vkcapture::luid(phys), can_capture, can_timeline));
         crate::sys::lock(&WORLD).devices.insert(d, Dev::new(phys, capture));
     }
     r
@@ -439,18 +480,56 @@ pub(super) fn creating_swapchain(real: &dyn Fn(usize, *const SwapchainInfo, usiz
         return real(dev, info, alloc, out);
     }
     let given = unsafe { *info };
-    let mode = std::panic::catch_unwind(|| preferred_present_mode(dev, given.surface, given.mode)).unwrap_or(given.mode);
+    // Retire any virtual oldSwapchain up front; if we fall back to a real WSI swapchain,
+    // clear `old` so the Vulkan driver never receives our synthetic handle.
+    let old_was_virtual = if given.old != 0 && virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
+        let mut w = crate::sys::lock(&WORLD);
+        if let Some(old_vsc) = w.virtual_swaps.get_mut(&given.old) {
+            old_vsc.retire();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !out.is_null() && virtual_swapchain::should_try() {
+        let created = std::panic::catch_unwind(|| {
+            let mut w = crate::sys::lock(&WORLD);
+            virtual_swapchain::VirtualSwapchain::try_create(&mut w, dev, &given)
+        })
+        .ok()
+        .flatten();
+        if let Some((handle, images)) = created {
+            let _ = std::panic::catch_unwind(|| {
+                let hwnd = surface_window(given.surface);
+                super::super::report_viewport(given.width, given.height, hwnd, "vulkan");
+                let mut s = Swap::new(dev, &SwapchainInfo { usage: virtual_swapchain::virtual_image_usage(given.usage), ..given });
+                s.targets = vec![(0, 0); images.len()];
+                s.images = images;
+                s.capturable = true;
+                crate::sys::lock(&WORLD).swaps.insert(handle, s);
+                note_window(handle, hwnd);
+            });
+            unsafe { *out = handle };
+            return VK_SUCCESS;
+        }
+    }
+
+    let fallback_given = if old_was_virtual { SwapchainInfo { old: 0, ..given } } else { given };
+    let mode = std::panic::catch_unwind(|| preferred_present_mode(dev, fallback_given.surface, fallback_given.mode)).unwrap_or(fallback_given.mode);
     let wanted = if super::super::capture::wanted() { 0x10 | 0x1 } else { 0x10 }; // COLOR_ATTACHMENT, TRANSFER_SRC
-    let tries = match std::panic::catch_unwind(|| surface_usage(dev, given.surface)).ok().flatten() {
-        Some(supported) => vec![given.usage | wanted & supported],
+    let tries = match std::panic::catch_unwind(|| surface_usage(dev, fallback_given.surface)).ok().flatten() {
+        Some(supported) => vec![fallback_given.usage | wanted & supported],
         // Every surface supports COLOR_ATTACHMENT.
-        None if given.old != 0 => vec![given.usage | 0x10],
-        None if wanted != 0x10 => vec![given.usage | wanted, given.usage | 0x10, given.usage],
-        None => vec![given.usage | 0x10, given.usage],
+        None if fallback_given.old != 0 => vec![fallback_given.usage | 0x10],
+        None if wanted != 0x10 => vec![fallback_given.usage | wanted, fallback_given.usage | 0x10, fallback_given.usage],
+        None => vec![fallback_given.usage | 0x10, fallback_given.usage],
     };
     let mut r = 0;
     for usage in tries {
-        let copy = SwapchainInfo { usage, mode, ..given };
+        let copy = SwapchainInfo { usage, mode, ..fallback_given };
         r = real(dev, &copy, alloc, out);
         if r == 0 {
             if !out.is_null() {
@@ -458,7 +537,7 @@ pub(super) fn creating_swapchain(real: &dyn Fn(usize, *const SwapchainInfo, usiz
             }
             return 0;
         }
-        if given.old != 0 {
+        if fallback_given.old != 0 {
             log!("video: the Vulkan swap chain couldn't be made with usage {usage:#x} ({r}); not tried again, its old one is retired");
             return r;
         }
@@ -484,26 +563,159 @@ pub(super) fn note_swapchain(dev: usize, swap: u64, info: &SwapchainInfo) {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn destroy_swapchain(dev: usize, swap: u64, alloc: usize) {
+        let was_virtual = std::panic::catch_unwind(|| forget_swapchain(dev, swap)).unwrap_or(false);
+        if was_virtual {
+            return;
+        }
         let real: DestroySwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_swapchain)) };
-        let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
         unsafe { real(dev, swap, alloc) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn destroy_swapchain_export(dev: usize, swap: u64, alloc: usize) {
-        let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
+        let was_virtual = std::panic::catch_unwind(|| forget_swapchain(dev, swap)).unwrap_or(false);
+        if was_virtual {
+            return;
+        }
         unsafe { X_DESTROY_SWAPCHAIN.get().unwrap().call(dev, swap, alloc) }
     }
 }
 
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_swapchain_images(dev: usize, swap: u64, count: *mut u32, images: *mut u64) -> i32 {
+        if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::get_images(swap, count, images) }) {
+            return r;
+        }
+        let real: GetSwapchainImages = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_swapchain_images)) };
+        unsafe { real(dev, swap, count, images) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn get_swapchain_images_export(dev: usize, swap: u64, count: *mut u32, images: *mut u64) -> i32 {
+        if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::get_images(swap, count, images) }) {
+            return r;
+        }
+        unsafe { X_GET_SWAPCHAIN_IMAGES.get().unwrap().call(dev, swap, count, images) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn acquire_next_image(dev: usize, swap: u64, timeout: u64, semaphore: u64, fence: u64, index: *mut u32) -> i32 {
+        if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, swap, timeout, semaphore, fence, index) }) {
+            return r;
+        }
+        let real: AcquireNextImage = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.acquire_next_image)) };
+        unsafe { real(dev, swap, timeout, semaphore, fence, index) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn acquire_next_image_export(dev: usize, swap: u64, timeout: u64, semaphore: u64, fence: u64, index: *mut u32) -> i32 {
+        if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, swap, timeout, semaphore, fence, index) }) {
+            return r;
+        }
+        unsafe { X_ACQUIRE_NEXT_IMAGE.get().unwrap().call(dev, swap, timeout, semaphore, fence, index) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn acquire_next_image2(dev: usize, info: *const AcquireNextImageInfo, index: *mut u32) -> i32 {
+        if !info.is_null() {
+            let i = unsafe { *info };
+            if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, i.swapchain, i.timeout, i.semaphore, i.fence, index) }) {
+                return r;
+            }
+        }
+        let real: AcquireNextImage2 = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.acquire_next_image2)) };
+        unsafe { real(dev, info, index) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn acquire_next_image2_export(dev: usize, info: *const AcquireNextImageInfo, index: *mut u32) -> i32 {
+        if !info.is_null() {
+            let i = unsafe { *info };
+            if let Ok(Some(r)) = std::panic::catch_unwind(|| unsafe { virtual_swapchain::acquire(dev, i.swapchain, i.timeout, i.semaphore, i.fence, index) }) {
+                return r;
+            }
+        }
+        unsafe { X_ACQUIRE_NEXT_IMAGE2.get().unwrap().call(dev, info, index) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_submit(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
+        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let real: QueueSubmit = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit)) };
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
+            return unsafe { real(queue, count, submits, fence) };
+        }
+        unsafe { real(queue, count, submits, fence) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_submit_export(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
+            return unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) };
+        }
+        unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_submit2(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
+        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2)) };
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
+            return unsafe { real(queue, count, submits, fence) };
+        }
+        unsafe { real(queue, count, submits, fence) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_submit2_khr(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
+        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2_khr)) };
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
+            return unsafe { real(queue, count, submits, fence) };
+        }
+        unsafe { real(queue, count, submits, fence) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn queue_submit2_export(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
+            return unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) };
+        }
+        unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) }
+    }
+}
+
 /// PeerParty's views and framebuffers of a swap chain's images go before it does, once
-/// the overlay's draws into them and the session's copies of them are done.
-pub(super) fn forget_swapchain(dev: usize, swap: u64) {
+/// the overlay's draws into them and the session's copies of them are done. Returns
+/// `true` when `swap` was a PeerParty-owned virtual swapchain (so the caller must skip
+/// the real driver's `vkDestroySwapchainKHR`).
+pub(super) fn forget_swapchain(dev: usize, swap: u64) -> bool {
     forget_window(&[swap]);
     let mut w = crate::sys::lock(&WORLD);
     let world = &mut *w;
-    if let (Some(s), Some(d)) = (world.swaps.remove(&swap), world.devices.get_mut(&dev)) {
+    let vsc = world.virtual_swaps.remove(&swap);
+    let was_virtual = vsc.is_some();
+    if was_virtual {
+        virtual_swapchain::sync_has_virtual_swapchain(world);
+    }
+    let s = world.swaps.remove(&swap);
+    if let Some(d) = world.devices.get_mut(&dev) {
         if let Some(c) = d.capture.as_mut() {
             c.idle(d.funcs.as_ref(), dev);
         }
@@ -512,9 +724,15 @@ pub(super) fn forget_swapchain(dev: usize, swap: u64) {
             if !fences.is_empty() {
                 unsafe { (fx.wait_fences)(dev, fences.len() as u32, fences.as_ptr(), 1, 1_000_000_000) };
             }
-            destroy_targets(fx, dev, s.targets);
+            if let Some(s) = s {
+                destroy_targets(fx, dev, s.targets);
+            }
+            if let Some(vsc) = vsc {
+                vsc.destroy(fx, dev);
+            }
         }
     }
+    was_virtual
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -535,18 +753,21 @@ crate::sys::ffi::ffi_fn! {
 /// Everything PeerParty made on a device goes before it does (after it's idle), with
 /// what it knew of its queues and swap chains.
 pub(super) fn forget_device(dev: usize) {
-    let (d, swaps) = {
+    let (d, swaps, vswaps) = {
         let mut w = crate::sys::lock(&WORLD);
         let Some(d) = w.devices.remove(&dev) else { return };
         w.queues.retain(|_, q| q.0 != dev);
         let ids: Vec<u64> = w.swaps.iter().filter(|(_, s)| s.dev == dev).map(|(id, _)| *id).collect();
         let swaps: Vec<Swap> = ids.iter().filter_map(|id| w.swaps.remove(id)).collect();
+        let vids: Vec<u64> = w.virtual_swaps.iter().filter(|(_, v)| v.dev == dev).map(|(id, _)| *id).collect();
+        let vswaps: Vec<virtual_swapchain::VirtualSwapchain> = vids.iter().filter_map(|id| w.virtual_swaps.remove(id)).collect();
+        virtual_swapchain::sync_has_virtual_swapchain(&w);
         forget_window(&ids);
-        (d, swaps)
+        (d, swaps, vswaps)
     };
     let drew = d.gfx.is_some();
-    let copied = d.capture.as_ref().is_some_and(|c| c.made_anything());
-    d.destroy(dev, swaps);
+    let copied = d.capture.as_ref().is_some_and(|c| c.made_anything()) || !vswaps.is_empty();
+    d.destroy(dev, swaps, vswaps);
     crate::sys::lock(&DEV_REAL).remove(&dev);
     if drew || copied {
         log!("video: the game destroyed a Vulkan device; what PeerParty made on it (the overlay's objects, the frames' copies) went first");
@@ -585,8 +806,21 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// The overlay drawn into the image, then the image copied for the session's window;
-/// the present waits on whichever went last.
+pub(super) fn merge_present_result(acc: i32, item: i32) -> i32 {
+    if acc < 0 {
+        acc
+    } else if item < 0 {
+        item
+    } else if acc != VK_SUCCESS {
+        acc
+    } else {
+        item
+    }
+}
+
+/// The overlay drawn into the image, then the image copied for the session's window (or,
+/// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared
+/// timeline fence signalled and real WSI present skipped).
 pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue: usize, info: *const PresentInfo) -> i32 {
     if info.is_null() {
         return real(queue, info);
@@ -594,6 +828,108 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
     note_present();
     super::super::presented();
     let i = unsafe { &*info };
+
+    if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && i.swap_count > 0 && !i.swaps.is_null() && !i.indices.is_null() {
+        let count = i.swap_count as usize;
+        let mut virtual_items: Vec<(usize, u64, usize)> = Vec::new();
+        let mut real_indices: Vec<usize> = Vec::new();
+        {
+            let w = crate::sys::lock(&WORLD);
+            for idx in 0..count {
+                let sc = unsafe { *i.swaps.add(idx) };
+                let img_idx = unsafe { *i.indices.add(idx) } as usize;
+                if w.virtual_swaps.contains_key(&sc) {
+                    virtual_items.push((idx, sc, img_idx));
+                } else {
+                    real_indices.push(idx);
+                }
+            }
+        }
+        if !virtual_items.is_empty() {
+            let mut overall_res = VK_SUCCESS;
+            let mut orig_waits_consumed = false;
+            let mut carry_wait_sem: Option<u64> = None;
+            let has_real = !real_indices.is_empty();
+
+            for (v_pos, &(batch_i, sc, slot_idx)) in virtual_items.iter().enumerate() {
+                let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
+                let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
+                let (base_wait_count, base_waits) = if !orig_waits_consumed {
+                    (i.wait_count, i.waits)
+                } else if let Some(ref sem) = carried {
+                    (1u32, sem as *const u64)
+                } else {
+                    (0u32, std::ptr::null())
+                };
+                let slot_u32 = slot_idx as u32;
+                let single_info = PresentInfo {
+                    s_type: i.s_type,
+                    next: 0,
+                    wait_count: base_wait_count,
+                    waits: base_waits,
+                    swap_count: 1,
+                    swaps: &sc,
+                    indices: &slot_u32,
+                    results: std::ptr::null_mut(),
+                };
+                let drew = std::panic::catch_unwind(|| draw(queue, &single_info)).ok().flatten();
+                if drew.is_some() {
+                    super::super::drew("Vulkan");
+                    orig_waits_consumed = true;
+                }
+                let (wait_count, waits) = match drew.as_ref() {
+                    Some(sem) => (1u32, sem as *const u64),
+                    None => (base_wait_count, base_waits),
+                };
+                let (item_res, next_sem) = std::panic::catch_unwind(|| {
+                    virtual_swapchain::present_slot(queue, sc, slot_idx, wait_count, waits, need_signal_sem)
+                })
+                .unwrap_or((VK_ERROR_OUT_OF_DATE_KHR, None));
+                if item_res >= 0 {
+                    orig_waits_consumed = true;
+                    carry_wait_sem = next_sem;
+                }
+                if !i.results.is_null() {
+                    unsafe { *i.results.add(batch_i) = item_res };
+                }
+                overall_res = merge_present_result(overall_res, item_res);
+            }
+
+            if has_real {
+                let real_swaps: Vec<u64> = real_indices.iter().map(|&idx| unsafe { *i.swaps.add(idx) }).collect();
+                let real_img_indices: Vec<u32> = real_indices.iter().map(|&idx| unsafe { *i.indices.add(idx) }).collect();
+                let mut real_results = vec![VK_SUCCESS; real_indices.len()];
+                let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
+                let (wait_count, waits) = if !orig_waits_consumed {
+                    (i.wait_count, i.waits)
+                } else if let Some(ref sem) = carried {
+                    (1u32, sem as *const u64)
+                } else {
+                    (0u32, std::ptr::null())
+                };
+                let filtered = PresentInfo {
+                    s_type: i.s_type,
+                    next: i.next,
+                    wait_count,
+                    waits,
+                    swap_count: real_swaps.len() as u32,
+                    swaps: real_swaps.as_ptr(),
+                    indices: real_img_indices.as_ptr(),
+                    results: if i.results.is_null() { std::ptr::null_mut() } else { real_results.as_mut_ptr() },
+                };
+                let real_res = real(queue, &filtered);
+                if !i.results.is_null() {
+                    for (r_pos, &batch_i) in real_indices.iter().enumerate() {
+                        unsafe { *i.results.add(batch_i) = real_results[r_pos] };
+                    }
+                }
+                overall_res = merge_present_result(overall_res, real_res);
+            }
+            super::super::capture::pace();
+            return overall_res;
+        }
+    }
+
     let drew = std::panic::catch_unwind(|| draw(queue, i)).ok().flatten();
     if drew.is_some() {
         super::super::drew("Vulkan");

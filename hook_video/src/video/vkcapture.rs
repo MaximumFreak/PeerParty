@@ -44,12 +44,12 @@ const D3D11_TEXTURE: u32 = 0x8;
 /// shared `ID3D11Fence` NT handles).
 const D3D12_FENCE: u32 = 0x8;
 const SEMAPHORE_TYPE_TIMELINE: u32 = 1;
-const QUEUE_FAMILY_EXTERNAL: u32 = 0xffff_fffe;
-const IGNORED: u32 = u32::MAX;
-const PRESENT_SRC: u32 = 1000001002;
+pub(super) const QUEUE_FAMILY_EXTERNAL: u32 = 0xffff_fffe;
+pub(super) const IGNORED: u32 = u32::MAX;
+pub(super) const PRESENT_SRC: u32 = 1000001002;
 const TRANSFER_SRC: u32 = 6;
 const TRANSFER_DST: u32 = 7;
-const GENERAL: u32 = 1;
+pub(super) const GENERAL: u32 = 1;
 
 /// `VkPhysicalDeviceTimelineSemaphoreFeatures` (`sType = 1000207000`).
 #[repr(C)]
@@ -208,7 +208,7 @@ pub(super) fn luid(phys: usize) -> Option<(u32, i32)> {
 
 /// A swap chain format's Direct3D 11 twin (a texture of it imports as that Vulkan format,
 /// which a copy from the sRGB view of the same bytes also fits).
-fn twin(vk: u32) -> Option<(u32, u32)> {
+pub(super) fn twin(vk: u32) -> Option<(u32, u32)> {
     match vk {
         44 | 50 => Some((87, 44)), // B8G8R8A8
         37 | 43 => Some((28, 37)), // R8G8B8A8
@@ -219,7 +219,7 @@ fn twin(vk: u32) -> Option<(u32, u32)> {
 }
 
 /// A `VkColorSpaceKHR`'s `DXGI_COLOR_SPACE_TYPE` (what the session reads frames as).
-fn dxgi_color_space(vk: u32) -> u32 {
+pub(super) fn dxgi_color_space(vk: u32) -> u32 {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
     match vk {
         1000104008 => COLOR_SPACE_HDR10, // HDR10_ST2084_EXT
@@ -240,13 +240,13 @@ fn pixel_format(vk: u32) -> Option<(u32, u32)> {
 }
 
 /// The few device functions the copy needs that the overlay's `Funcs` doesn't.
-struct More {
+pub(super) struct More {
     copy_image: unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [u32; 17]),
     copy_to_buffer: unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
     /// Only for importing shared textures.
-    win32_props: Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
+    pub(super) win32_props: Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
     /// Imports `D3d11Ring`'s shared `ID3D11Fence` as a Vulkan timeline semaphore.
-    import_sem_win32: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
+    pub(super) import_sem_win32: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreWin32) -> i32>,
     /// Invalidates non-coherent `HOST_CACHED` readback memory before CPU reads.
     invalidate_mem: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32>,
 }
@@ -260,7 +260,7 @@ struct SemaphoreTypeInfo {
 }
 
 #[repr(C)]
-struct ImportSemaphoreWin32 {
+pub(super) struct ImportSemaphoreWin32 {
     s_type: u32,
     next: usize,
     semaphore: u64,
@@ -271,13 +271,13 @@ struct ImportSemaphoreWin32 {
 }
 
 #[repr(C)]
-struct TimelineSubmitInfo {
-    s_type: u32,
-    next: usize,
-    wait_count: u32,
-    wait_values: *const u64,
-    signal_count: u32,
-    signal_values: *const u64,
+pub(super) struct TimelineSubmitInfo {
+    pub(super) s_type: u32,
+    pub(super) next: usize,
+    pub(super) wait_count: u32,
+    pub(super) wait_values: *const u64,
+    pub(super) signal_count: u32,
+    pub(super) signal_values: *const u64,
 }
 
 #[repr(C)]
@@ -303,7 +303,7 @@ struct MappedMemoryRange {
 }
 
 #[repr(C)]
-struct Win32Props {
+pub(super) struct Win32Props {
     s_type: u32,
     next: usize,
     bits: u32,
@@ -398,6 +398,8 @@ pub(super) struct VkCapture {
     more: Option<More>,
     /// The device can import shared textures (else its frames can only be read back).
     can_import: bool,
+    /// The device also enabled `VK_KHR_external_semaphore_win32` + timeline semaphores.
+    can_timeline: bool,
     readback: Option<Readback>,
     /// True while `capture::dmabuf_active()` is set and CPU pixel readback is bypassed.
     dmabuf_bypass: bool,
@@ -406,7 +408,7 @@ pub(super) struct VkCapture {
 unsafe impl Send for VkCapture {}
 
 impl VkCapture {
-    pub(super) fn new(luid: Option<(u32, i32)>, can_import: bool) -> VkCapture {
+    pub(super) fn new(luid: Option<(u32, i32)>, can_import: bool, can_timeline: bool) -> VkCapture {
         VkCapture {
             luid,
             private: None,
@@ -424,9 +426,33 @@ impl VkCapture {
             in_flight: Arc::new([const { AtomicU32::new(0) }; SLOTS]),
             more: None,
             can_import,
+            can_timeline,
             readback: None,
             dmabuf_bypass: false,
         }
+    }
+
+    /// Whether the device supports both Win32 external memory import and Win32 external
+    /// timeline semaphore import (required for zero-copy virtual Vulkan swapchains).
+    pub(super) fn can_virtual(&self) -> bool {
+        self.can_import && self.can_timeline
+    }
+
+    /// Returns PeerParty's private D3D11 device on this adapter, creating it lazily.
+    pub(super) fn ensure_private(&mut self) -> Option<usize> {
+        if self.private.is_none() {
+            self.private = private_device(self.luid);
+        }
+        self.private.map(|(dev, _)| dev)
+    }
+
+    /// Loads `More` device function pointers lazily.
+    pub(super) fn ensure_more(&mut self, dev: usize) -> Option<&More> {
+        if self.more.is_none() {
+            let gdpa = super::GET_DEVICE_PROC.get()?;
+            self.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
+        }
+        self.more.as_ref()
     }
 
     /// Whether it made anything (on the device or its own).
@@ -709,11 +735,48 @@ impl Drop for VkCapture {
 
 /// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
 fn import(fx: &Funcs, more: &More, dev: usize, phys: usize, handle: usize, w: u32, h: u32, format: u32) -> Option<(u64, u64)> {
-    let external = ExternalImage { s_type: 1000072001, next: 0, handle_types: D3D11_TEXTURE };
+    import_image(fx, more, dev, phys, handle, w, h, format, 0, 0x1 | 0x2, 0, &[], &[])
+}
+
+/// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
+/// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and
+/// optional `view_formats` (`VkImageFormatListCreateInfo`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn import_image(
+    fx: &Funcs,
+    more: &More,
+    dev: usize,
+    phys: usize,
+    handle: usize,
+    w: u32,
+    h: u32,
+    format: u32,
+    flags: u32,
+    usage: u32,
+    sharing: u32,
+    queue_families: &[u32],
+    view_formats: &[u32],
+) -> Option<(u64, u64)> {
+    let format_list = (!view_formats.is_empty()).then_some(super::ImageFormatListInfo {
+        s_type: super::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+        next: 0,
+        view_format_count: view_formats.len() as u32,
+        view_formats: view_formats.as_ptr(),
+    });
+    let external = ExternalImage {
+        s_type: 1000072001,
+        next: format_list.as_ref().map_or(0, |f| f as *const super::ImageFormatListInfo as usize),
+        handle_types: D3D11_TEXTURE,
+    };
+    let (family_count, families) = if sharing == 1 && !queue_families.is_empty() {
+        (queue_families.len() as u32, queue_families.as_ptr() as usize)
+    } else {
+        (0, 0)
+    };
     let ii = ImageInfo {
         s_type: 14,
         next: &external as *const ExternalImage as usize,
-        flags: 0,
+        flags,
         image_type: 1,
         format,
         extent: [w, h, 1],
@@ -721,10 +784,10 @@ fn import(fx: &Funcs, more: &More, dev: usize, phys: usize, handle: usize, w: u3
         layers: 1,
         samples: 1,
         tiling: 0,
-        usage: 0x1 | 0x2, // TRANSFER_SRC | TRANSFER_DST
-        sharing: 0,
-        family_count: 0,
-        families: 0,
+        usage,
+        sharing,
+        family_count,
+        families,
         initial_layout: 0,
     };
     let mut image = 0u64;
@@ -762,7 +825,7 @@ fn import(fx: &Funcs, more: &More, dev: usize, phys: usize, handle: usize, w: u3
 }
 
 /// Imports `D3d11Ring`'s shared `ID3D11Fence` NT handle as a Vulkan timeline semaphore.
-fn import_fence(fx: &Funcs, more: &More, dev: usize, handle: usize) -> Option<u64> {
+pub(super) fn import_fence(fx: &Funcs, more: &More, dev: usize, handle: usize) -> Option<u64> {
     let import_sem = more.import_sem_win32?;
     let sem_type = SemaphoreTypeInfo { s_type: 1000207002, next: 0, semaphore_type: SEMAPHORE_TYPE_TIMELINE, initial_value: 0 };
     let sci = super::Flagged { s_type: 9, next: &sem_type as *const SemaphoreTypeInfo as usize, flags: 0, extra: 0 };
@@ -778,7 +841,7 @@ fn import_fence(fx: &Funcs, more: &More, dev: usize, handle: usize) -> Option<u6
     Some(sem)
 }
 
-fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
+pub(super) fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
     let (c, b, p, s, inv) = (
         get(c"vkCmdCopyImage"),
         get(c"vkCmdCopyImageToBuffer"),
@@ -1194,7 +1257,7 @@ mod tests {
         let swap_id = 0x7777u64;
         {
             let mut world = crate::sys::lock(&WORLD);
-            let mut cap = VkCapture::new(luid, true);
+            let mut cap = VkCapture::new(luid, true, plan.can_timeline);
             cap.more = more(dp);
             let mut d = Dev::new(phys, Some(cap));
             d.funcs = funcs_with(dp, m);

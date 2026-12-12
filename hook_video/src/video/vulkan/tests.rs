@@ -285,3 +285,193 @@ fn draws_the_frame_into_an_hdr10_image_pq_encoded() {
     assert!(top.iter().all(|c| (*c as i32 - want).abs() <= 2), "top {top:?}, want {want}");
     assert_eq!(bottom, [0, 0, 0], "bottom (not flipped)");
 }
+
+#[test]
+fn virtual_swapchain_env_toggle_parsing() {
+    use super::virtual_swapchain::is_virtual_swapchain_enabled_val as enabled;
+    assert!(enabled(None));
+    assert!(enabled(Some("")));
+    assert!(enabled(Some("   ")));
+    assert!(enabled(Some("1")));
+    assert!(enabled(Some("true")));
+    assert!(enabled(Some("yes")));
+    assert!(!enabled(Some("0")));
+    assert!(!enabled(Some(" 0 ")));
+    assert!(!enabled(Some("false")));
+    assert!(!enabled(Some("FALSE")));
+    assert!(!enabled(Some("off")));
+    assert!(!enabled(Some("OFF")));
+    assert!(!enabled(Some("no")));
+    assert!(!enabled(Some("No")));
+}
+
+#[test]
+fn virtual_swapchain_eligibility_gating() {
+    use super::virtual_swapchain::is_eligible_info;
+    use peerparty_protocol::frame_ring::SLOTS;
+
+    let base = swapchain_info(0x100, 0);
+    // Supported formats: BGRA8 (44/50), RGBA8 (37/43), A2B10G10R10 (64), RGBA16F (97).
+    for fmt in [44u32, 50, 37, 43, 64, 97] {
+        assert!(is_eligible_info(&SwapchainInfo { format: fmt, ..base }), "format {fmt} should be eligible");
+    }
+    // Unsupported formats must fall back.
+    for fmt in [0u32, 4, 58, 100, 122] {
+        assert!(!is_eligible_info(&SwapchainInfo { format: fmt, ..base }), "format {fmt} must be rejected");
+    }
+
+    // Zero or oversized dimensions must fall back.
+    assert!(!is_eligible_info(&SwapchainInfo { width: 0, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { height: 0, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { width: 16_385, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { height: 16_385, ..base }));
+    assert!(is_eligible_info(&SwapchainInfo { width: 16_384, height: 16_384, ..base }));
+
+    // Multi-layer, min_images > SLOTS, or zero usage must fall back.
+    assert!(!is_eligible_info(&SwapchainInfo { layers: 2, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { min_images: (SLOTS + 1) as u32, ..base }));
+    assert!(is_eligible_info(&SwapchainInfo { min_images: SLOTS as u32, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { usage: 0, ..base }));
+
+    // MUTABLE_FORMAT_BIT_KHR is supported; other swapchain create flags (e.g. protected) are not.
+    assert!(is_eligible_info(&SwapchainInfo { flags: VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { flags: 0x1, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { flags: 0x2, ..base }));
+
+    // Sharing mode: EXCLUSIVE ok; CONCURRENT requires >= 2 queue families and non-null pointer.
+    let fams = [0u32, 1u32];
+    assert!(is_eligible_info(&SwapchainInfo {
+        sharing: 1,
+        family_count: 2,
+        families: fams.as_ptr() as usize,
+        ..base
+    }));
+    assert!(!is_eligible_info(&SwapchainInfo { sharing: 1, family_count: 1, families: fams.as_ptr() as usize, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { sharing: 1, family_count: 2, families: 0, ..base }));
+    assert!(!is_eligible_info(&SwapchainInfo { sharing: 2, ..base }));
+}
+
+#[test]
+fn virtual_swapchain_bind_flags_and_image_usage() {
+    use super::virtual_swapchain::{d3d11_bind_flags, virtual_image_usage};
+    // Default: SRV (0x8) | RTV (0x20) = 0x28.
+    assert_eq!(d3d11_bind_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT), 0x28);
+    assert_eq!(d3d11_bind_flags(0x1 | 0x2 | 0x4), 0x28);
+    // STORAGE_BIT adds D3D11_BIND_UNORDERED_ACCESS (0x80) -> 0xA8.
+    assert_eq!(d3d11_bind_flags(VK_IMAGE_USAGE_STORAGE_BIT), 0xA8);
+    assert_eq!(d3d11_bind_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT), 0xA8);
+
+    // Requested usage is preserved and COLOR_ATTACHMENT_BIT is always ensured.
+    assert_eq!(virtual_image_usage(0x2), 0x2 | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    assert_eq!(virtual_image_usage(0x1 | 0x2 | 0x10 | 0x8), 0x1 | 0x2 | 0x10 | 0x8);
+}
+
+#[test]
+fn virtual_swapchain_slot_selection_and_pacing() {
+    use super::virtual_swapchain::{SlotState, pick_virtual_slot};
+
+    let mut slots = [SlotState::default(); 3];
+    // Round-robin starting at 0, 1, 2.
+    assert_eq!(pick_virtual_slot(&slots, 0, true, false, |_| false), Some(0));
+    assert_eq!(pick_virtual_slot(&slots, 1, true, false, |_| false), Some(1));
+    assert_eq!(pick_virtual_slot(&slots, 2, true, false, |_| false), Some(2));
+
+    // Never pick an acquired or gpu_pending slot.
+    slots[0].acquired = true;
+    slots[1].gpu_pending = true;
+    assert_eq!(pick_virtual_slot(&slots, 0, true, false, |_| false), Some(2));
+
+    // When compositor holds slot 2, wait (None) unless allow_busy_fallback is set or compositor isn't live.
+    assert_eq!(pick_virtual_slot(&slots, 0, true, false, |s| s == 2), None);
+    assert_eq!(pick_virtual_slot(&slots, 0, true, true, |s| s == 2), Some(2));
+    assert_eq!(pick_virtual_slot(&slots, 0, false, false, |s| s == 2), Some(2));
+
+    // If all slots are acquired or gpu_pending, even busy fallback cannot pick one.
+    slots[2].acquired = true;
+    assert_eq!(pick_virtual_slot(&slots, 0, true, true, |_| false), None);
+
+    // Empty slice returns None safely.
+    assert_eq!(pick_virtual_slot(&[], 0, false, true, |_| false), None);
+}
+
+#[test]
+fn virtual_swapchain_copy_images_contract() {
+    use super::virtual_swapchain::copy_swapchain_images;
+
+    let imgs = [0x1111u64, 0x2222, 0x3333];
+
+    // Null p_count returns error.
+    assert_eq!(
+        unsafe { copy_swapchain_images(&imgs, std::ptr::null_mut(), std::ptr::null_mut()) },
+        VK_ERROR_INITIALIZATION_FAILED
+    );
+
+    // Count query (p_images == null) writes total count and returns VK_SUCCESS.
+    let mut count = 0u32;
+    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, std::ptr::null_mut()) }, VK_SUCCESS);
+    assert_eq!(count, 3);
+
+    // Truncated buffer returns VK_INCOMPLETE and writes only capacity items.
+    let mut out_small = [0u64; 2];
+    count = 2;
+    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, out_small.as_mut_ptr()) }, VK_INCOMPLETE);
+    assert_eq!(count, 2);
+    assert_eq!(out_small, [0x1111, 0x2222]);
+
+    // Full or oversized buffer returns VK_SUCCESS and sets count to total.
+    let mut out_full = [0u64; 4];
+    count = 4;
+    assert_eq!(unsafe { copy_swapchain_images(&imgs, &mut count, out_full.as_mut_ptr()) }, VK_SUCCESS);
+    assert_eq!(count, 3);
+    assert_eq!(&out_full[..3], &imgs);
+    assert_eq!(out_full[3], 0);
+}
+
+#[test]
+fn virtual_swapchain_merge_present_result_precedence() {
+    // First error wins over subsequent errors and successes.
+    assert_eq!(merge_present_result(VK_SUCCESS, VK_SUCCESS), VK_SUCCESS);
+    assert_eq!(merge_present_result(VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_OUT_OF_DATE_KHR);
+    assert_eq!(merge_present_result(VK_ERROR_OUT_OF_DATE_KHR, VK_SUCCESS), VK_ERROR_OUT_OF_DATE_KHR);
+    assert_eq!(merge_present_result(VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_INITIALIZATION_FAILED);
+    // Non-zero positive status (e.g. VK_SUBOPTIMAL_KHR = 1000001003) yields to errors, preserved over VK_SUCCESS.
+    const VK_SUBOPTIMAL_KHR: i32 = 1000001003;
+    assert_eq!(merge_present_result(VK_SUCCESS, VK_SUBOPTIMAL_KHR), VK_SUBOPTIMAL_KHR);
+    assert_eq!(merge_present_result(VK_SUBOPTIMAL_KHR, VK_SUCCESS), VK_SUBOPTIMAL_KHR);
+    assert_eq!(merge_present_result(VK_SUBOPTIMAL_KHR, VK_ERROR_OUT_OF_DATE_KHR), VK_ERROR_OUT_OF_DATE_KHR);
+}
+
+#[test]
+fn virtual_swapchain_ffi_struct_layouts() {
+    use std::mem::{offset_of, size_of};
+    // VkAcquireNextImageInfoKHR layout.
+    assert_eq!(offset_of!(AcquireNextImageInfo, s_type), 0);
+    assert_eq!(offset_of!(AcquireNextImageInfo, next), size_of::<usize>());
+    assert_eq!(offset_of!(AcquireNextImageInfo, swapchain), size_of::<usize>() * 2);
+    assert_eq!(offset_of!(AcquireNextImageInfo, timeout), size_of::<usize>() * 2 + 8);
+    assert_eq!(offset_of!(AcquireNextImageInfo, semaphore), size_of::<usize>() * 2 + 16);
+    assert_eq!(offset_of!(AcquireNextImageInfo, fence), size_of::<usize>() * 2 + 24);
+    assert_eq!(offset_of!(AcquireNextImageInfo, device_mask), size_of::<usize>() * 2 + 32);
+
+    // VkImageFormatListCreateInfo layout.
+    assert_eq!(offset_of!(ImageFormatListInfo, s_type), 0);
+    assert_eq!(offset_of!(ImageFormatListInfo, next), size_of::<usize>());
+    assert_eq!(offset_of!(ImageFormatListInfo, view_format_count), size_of::<usize>() * 2);
+}
+
+#[test]
+fn creating_swapchain_falls_back_cleanly_when_virtual_unavailable() {
+    // Unknown device / unsupported format must fall through to the real WSI vkCreateSwapchainKHR.
+    let called_with = std::cell::Cell::new(None);
+    let real = |_: usize, i: *const SwapchainInfo, _: usize, o: *mut u64| {
+        called_with.set(Some(unsafe { (*i).format }));
+        unsafe { *o = 0x5a5b };
+        VK_SUCCESS
+    };
+    let info = SwapchainInfo { format: 122, ..swapchain_info(0x53, 0) };
+    let mut out = 0u64;
+    assert_eq!(creating_swapchain(&real, 0xd4, &info, 0, &mut out), VK_SUCCESS);
+    assert_eq!(called_with.get(), Some(122));
+    assert_eq!(out, 0x5a5b);
+    assert!(!forget_swapchain(0xd4, 0x5a5b), "real fallback swapchain is not virtual");
+}
