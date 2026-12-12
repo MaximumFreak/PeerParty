@@ -174,21 +174,28 @@ impl DmabufClient {
         }
     }
 
-    /// Briefly waits (bounded to `timeout_ms`, one-time during first swapchain setup) for
+    /// Briefly waits (bounded to `timeout`, one-time during first swapchain setup) for
     /// the host's `DmabufMsg::HostCaps` reply so tiled DRM modifiers can be negotiated.
-    pub(crate) fn wait_for_host_caps(&mut self, timeout_ms: u64) {
-        if !matches!(self.state, ClientState::Connecting) {
+    pub(crate) fn wait_for_host_caps(&mut self, timeout: Duration) {
+        if self.host_caps().is_some() || self.is_dead() {
             return;
         }
-        let _ = self.try_recv_messages(|_| {}, |_| {});
-        if !matches!(self.state, ClientState::Connecting) || timeout_ms == 0 {
+        if self.try_recv_messages(|_| {}, |_| {}).is_err()
+            || self.host_caps().is_some()
+            || self.is_dead()
+            || timeout.is_zero()
+        {
             return;
         }
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let deadline = Instant::now() + timeout;
         let fd = self.stream.as_raw_fd();
         while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
             let wait_ms = rem.as_millis().clamp(1, i32::MAX as u128) as i32;
-            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            let mut events = libc::POLLIN;
+            if self.pending_off < self.pending_send.len() {
+                events |= libc::POLLOUT;
+            }
+            let mut pfd = libc::pollfd { fd, events, revents: 0 };
             let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
             if rc < 0 {
                 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
@@ -199,7 +206,10 @@ impl DmabufClient {
             if rc == 0 {
                 break;
             }
-            if self.try_recv_messages(|_| {}, |_| {}).is_err() || !matches!(self.state, ClientState::Connecting) {
+            if self.try_recv_messages(|_| {}, |_| {}).is_err()
+                || self.host_caps().is_some()
+                || self.is_dead()
+            {
                 break;
             }
         }
@@ -812,5 +822,69 @@ mod tests {
             libc::munmap(host_ptr, 4096);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wait_for_host_caps_receives_caps_and_handles_timeout_and_eof() {
+        let caps = DmabufHostCaps {
+            device_uuid: [0x11; 16],
+            driver_uuid: [0x22; 16],
+            supports_modifiers: true,
+            formats: vec![peerparty_protocol::dmabuf::DmabufFormatModifiers {
+                vk_format: 44,
+                modifiers: vec![0x0100_0000_0000_0004, DRM_FORMAT_MOD_LINEAR],
+            }],
+        };
+
+        // 1. Peer sends HostCaps after a brief delay -> wait_for_host_caps wakes immediately.
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let caps_to_send = caps.clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            send_msg_with_fds(
+                host_stream.as_raw_fd(),
+                &DmabufMsg::HostCaps(caps_to_send).encode(),
+                &[],
+            )
+            .expect("host send caps");
+            host_stream
+        });
+
+        let started = Instant::now();
+        client.wait_for_host_caps(Duration::from_millis(500));
+        let elapsed = started.elapsed();
+        assert_eq!(client.host_caps(), Some(&caps));
+        assert!(!client.is_dead());
+        assert!(elapsed < Duration::from_millis(350), "expected early wakeup, took {elapsed:?}");
+
+        // Already-ready client returns immediately on subsequent calls.
+        let started_ready = Instant::now();
+        client.wait_for_host_caps(Duration::from_millis(500));
+        assert!(started_ready.elapsed() < Duration::from_millis(50));
+        let _host_stream = sender.join().expect("sender thread");
+
+        // 2. No reply within timeout -> returns cleanly with host_caps() == None and stays alive.
+        let (client_stream, _host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        client.wait_for_host_caps(Duration::from_millis(30));
+        assert!(client.host_caps().is_none());
+        assert!(!client.is_dead());
+
+        // 3. Peer closes socket (EOF) -> returns immediately and marks client dead.
+        let (client_stream, host_stream) = UnixStream::pair().expect("unix stream pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        drop(host_stream);
+        let started_eof = Instant::now();
+        client.wait_for_host_caps(Duration::from_millis(500));
+        assert!(client.is_dead());
+        assert!(client.host_caps().is_none());
+        assert!(
+            started_eof.elapsed() < Duration::from_millis(250),
+            "expected immediate EOF exit"
+        );
     }
 }

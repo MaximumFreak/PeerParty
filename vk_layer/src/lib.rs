@@ -145,6 +145,7 @@ mod linux {
         capture_enabled: bool,
         virtual_swapchain_enabled: bool,
         has_virtual_swapchain: AtomicBool,
+        client_connect_lock: Mutex<()>,
         queue_submit_lock: Mutex<()>,
         inner: Mutex<DeviceInner>,
         pacer: Mutex<FramePacer>,
@@ -724,6 +725,7 @@ mod linux {
                     capture_enabled,
                     virtual_swapchain_enabled: capture_enabled && is_virtual_swapchain_enabled(),
                     has_virtual_swapchain: AtomicBool::new(false),
+                    client_connect_lock: Mutex::new(()),
                     queue_submit_lock: Mutex::new(()),
                     inner: Mutex::new(DeviceInner {
                         queue_families: HashMap::new(),
@@ -939,11 +941,28 @@ mod linux {
                 && is_virtual_swapchain_eligible(&orig)
                 && let Some(funcs) = state.capture_funcs.as_ref()
             {
-                let mut inner = state.inner.lock();
-                if !inner.client_attempted {
-                    inner.client_attempted = true;
-                    inner.client = DmabufClient::connect();
+                // Connect and wait briefly for HostCaps outside `state.inner` so other device
+                // hooks are never blocked while the compositor finishes opening its Vulkan context.
+                let can_drm_mod = state.has_drm_modifier
+                    && funcs.get_image_drm_format_modifier_properties.is_some();
+                if !state.inner.lock().client_attempted {
+                    let _connect_guard = state.client_connect_lock.lock();
+                    if !state.inner.lock().client_attempted {
+                        let mut connected = DmabufClient::connect();
+                        if can_drm_mod
+                            && !inherited_force_linear
+                            && let Some(client) = connected.as_mut()
+                        {
+                            client.wait_for_host_caps(Duration::from_millis(500));
+                        }
+                        let mut inner = state.inner.lock();
+                        if !inner.client_attempted {
+                            inner.client_attempted = true;
+                            inner.client = connected;
+                        }
+                    }
                 }
+                let mut inner = state.inner.lock();
                 let mut socket_dead = false;
                 let created = {
                     let DeviceInner { client, next_generation, .. } = &mut *inner;
@@ -2218,6 +2237,7 @@ mod linux {
                 capture_enabled: true,
                 virtual_swapchain_enabled: true,
                 has_virtual_swapchain: AtomicBool::new(false),
+                client_connect_lock: Mutex::new(()),
                 queue_submit_lock: Mutex::new(()),
                 inner: Mutex::new(inner),
                 pacer: Mutex::new(FramePacer::default()),
@@ -2422,6 +2442,7 @@ mod linux {
                 capture_enabled: true,
                 virtual_swapchain_enabled: true,
                 has_virtual_swapchain: AtomicBool::new(false),
+                client_connect_lock: Mutex::new(()),
                 queue_submit_lock: Mutex::new(()),
                 inner: Mutex::new(inner),
                 pacer: Mutex::new(FramePacer::default()),

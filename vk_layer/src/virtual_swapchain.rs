@@ -11,6 +11,7 @@
 use std::ffi::{c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
+use std::time::Duration;
 
 use peerparty_protocol::dmabuf::{
     DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufPlane, DmabufSurface,
@@ -211,7 +212,7 @@ impl VirtualSwapchain {
         let can_drm_mod =
             has_drm_modifier && funcs.get_image_drm_format_modifier_properties.is_some();
         if can_drm_mod && !force_linear {
-            client.wait_for_host_caps(10);
+            client.wait_for_host_caps(Duration::from_millis(10));
         }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
