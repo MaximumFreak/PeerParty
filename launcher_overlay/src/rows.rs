@@ -2,11 +2,11 @@ use std::time::Instant;
 
 use peerparty_protocol::ipc::HostMsg;
 
-use super::super::pad::Style;
 use super::*;
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::store::Prefs;
+use peerparty_launcher_input::pad::Style;
+use peerparty_launcher_rt::store::Prefs;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
 
 impl Overlay {
     /// Problems that keep other players out: the firewall (fixed from here), players on

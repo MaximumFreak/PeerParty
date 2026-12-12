@@ -1,8 +1,8 @@
 use super::*;
 use super::tests_state::*;
-use crate::host::raster::Canvas;
-use crate::host::raster::Textures;
-use crate::ui::store::Prefs;
+use peerparty_launcher_gfx::raster::Canvas;
+use peerparty_launcher_gfx::raster::Textures;
+use peerparty_launcher_rt::store::Prefs;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ fn accepted(cmds: &[Cmd]) -> Option<u64> {
 /// has its place.
 #[test]
 fn the_selection_follows_its_row_through_state_updates() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
@@ -63,7 +63,7 @@ fn the_selection_follows_its_row_through_state_updates() {
 /// other way doesn't say it.
 #[test]
 fn add_friend_says_everyone_is_a_friend_already() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
@@ -85,7 +85,7 @@ fn add_friend_says_everyone_is_a_friend_already() {
 /// later it acts again.
 #[test]
 fn select_waits_a_moment_when_the_selected_row_goes() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
@@ -139,7 +139,7 @@ fn click(ctx: &egui::Context, tex: &mut Textures, o: &mut Overlay, prefs: &mut P
 /// (a switch would flip back, an invite be answered twice).
 #[test]
 fn a_click_acts_once() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
@@ -244,7 +244,7 @@ fn split_screen_has_its_own_tab() {
 /// same buttons: Join, Invite (where the game can), Details.
 #[test]
 fn each_player_is_listed_once_with_the_same_buttons() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut o = Overlay::new("Game".into());
     o.state = sample_state();
     o.open(Page::Players, false);
@@ -308,7 +308,7 @@ fn toast_duration_scales_with_length() {
 #[ignore = "makes the README's screenshots; run by hand with PEERPARTY_PREVIEW_DIR"]
 fn readme_overlay_screenshot() {
     let Some(dir) = std::env::var_os("PEERPARTY_PREVIEW_DIR") else { return };
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let ctx = egui::Context::default();
     theme::install_fonts(&ctx);
     let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
@@ -362,7 +362,7 @@ fn readme_overlay_screenshot() {
 /// and renders cleanly across both standard and narrow split-screen panes.
 #[test]
 fn telemetry_header_pill_colors_and_renders() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     assert_eq!(render::telemetry_health_color(Some(60.0), Some(16.6)), theme::GOOD);
     assert_eq!(render::telemetry_health_color(Some(55.0), Some(18.1)), theme::GOOD);
     assert_eq!(render::telemetry_health_color(Some(42.0), Some(23.8)), theme::WARN);
