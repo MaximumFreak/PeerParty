@@ -210,7 +210,9 @@ impl CompositorWindow {
     pub fn supports_gpu_overlay(&self, m: usize) -> bool {
         #[cfg(windows)]
         return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.gpu.is_some());
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.supports_gpu_overlay());
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = m;
             false
@@ -229,9 +231,36 @@ impl CompositorWindow {
                 delta.clear();
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                let d = std::mem::take(&mut delta);
+                w.set_overlay_ui(layer, d);
+            } else {
+                delta.clear();
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (m, layer);
+            delta.clear();
+        }
+    }
+
+    /// Atomically updates both the GPU `egui` overlay layer and the stage zoom transform
+    /// on monitor `m` before waking the Linux Vulkan compositor thread once.
+    #[cfg(unix)]
+    pub fn set_overlay_ui_and_stage(
+        &self,
+        m: usize,
+        layer: Option<crate::host::gpu_egui::EguiLayer>,
+        mut delta: eframe::egui::TexturesDelta,
+        stage: Option<([u32; 2], [f32; 4])>,
+    ) {
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            let d = std::mem::take(&mut delta);
+            w.set_overlay_ui_and_stage(layer, d, stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect)));
+        } else {
             delta.clear();
         }
     }
@@ -397,7 +426,14 @@ impl CompositorWindow {
                 return;
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                w.queue_overlay_delta(std::mem::take(&mut delta));
+                return;
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = m;
         delta.clear();
     }
@@ -432,7 +468,25 @@ impl CompositorWindow {
                 delta.clear();
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let mut delivered = false;
+            let st = stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect));
+            for (idx, out) in self.outputs.iter().enumerate() {
+                let Some(w) = out.as_ref() else { continue };
+                if idx == m {
+                    let d = std::mem::take(&mut delta);
+                    w.set_overlay_ui_and_stage(layer.clone(), d, st);
+                    delivered = true;
+                } else {
+                    w.clear_overlay_ui();
+                }
+            }
+            if !delivered {
+                delta.clear();
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (m, layer, stage);
             delta.clear();
@@ -459,7 +513,7 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         if let Some(out) = self.outputs.get(m).and_then(Option::as_ref) {
-            out.set_overlay_pixels(None);
+            out.clear_overlay_ui();
         }
         #[cfg(not(any(windows, unix)))]
         let _ = m;

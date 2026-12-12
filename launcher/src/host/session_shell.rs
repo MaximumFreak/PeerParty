@@ -523,7 +523,7 @@ impl SessionHost {
             if let Some(prev_mon) = self.studio_last_unix_mon.take()
                 && prev_mon != active_mon
             {
-                c.set_overlay_pixels(prev_mon, None);
+                c.clear_overlay_ui(prev_mon);
             }
         } else {
             #[cfg(unix)]
@@ -634,7 +634,7 @@ impl SessionHost {
             && prev_mon != active_mon
         {
             if let Some(c) = self.compositor.as_ref() {
-                c.set_overlay_pixels(prev_mon, None);
+                c.clear_overlay_ui(prev_mon);
             }
             self.studio_last_unix_mon = None;
             self.layout_studio.mark_dirty();
@@ -646,6 +646,10 @@ impl SessionHost {
                 && let Some(c) = self.compositor.as_ref()
             {
                 c.set_overlay_ui(active_mon, Some(layer), delta);
+                #[cfg(unix)]
+                {
+                    self.studio_last_unix_mon = Some(active_mon);
+                }
             }
             actions
         } else {
@@ -1122,9 +1126,18 @@ impl SessionHost {
                 }
             } else {
                 if use_gpu {
-                    c.set_stage_transform(shell_mon, stage_arg);
+                    #[cfg(unix)]
                     if let Some((layer, delta)) = gpu_frame {
-                        c.set_overlay_ui(shell_mon, Some(layer), delta);
+                        c.set_overlay_ui_and_stage(shell_mon, Some(layer), delta, stage_arg);
+                    } else {
+                        c.set_stage_transform(shell_mon, stage_arg);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        c.set_stage_transform(shell_mon, stage_arg);
+                        if let Some((layer, delta)) = gpu_frame {
+                            c.set_overlay_ui(shell_mon, Some(layer), delta);
+                        }
                     }
                 } else {
                     #[cfg(unix)]

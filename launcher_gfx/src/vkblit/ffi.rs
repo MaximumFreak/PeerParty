@@ -289,6 +289,21 @@ pub(super) struct StageInfo {
 }
 
 #[repr(C)]
+pub(super) struct VertexBinding {
+    pub(super) binding: u32,
+    pub(super) stride: u32,
+    pub(super) input_rate: u32,
+}
+
+#[repr(C)]
+pub(super) struct VertexAttribute {
+    pub(super) location: u32,
+    pub(super) binding: u32,
+    pub(super) format: u32,
+    pub(super) offset: u32,
+}
+
+#[repr(C)]
 pub(super) struct VertexInput {
     pub(super) s_type: u32,
     pub(super) next: usize,
@@ -510,6 +525,7 @@ pub const B8G8R8A8_UNORM: u32 = 44;
 pub(super) const R8G8B8A8_UNORM: u32 = 37;
 pub(super) const A2B10G10R10_UNORM: u32 = 64;
 pub(super) const R16G16B16A16_SFLOAT: u32 = 97;
+pub(super) const R32G32_SFLOAT: u32 = 103;
 
 /// Maps a DXGI pixel format + color space to its native Vulkan sampled-image format,
 /// bytes per pixel, and compositor fragment-shader mode (0 = SDR, 1 = scRGB, 2 = HDR10 PQ).
@@ -551,9 +567,13 @@ pub(super) struct GfxFns {
     pub(super) bind_pipeline: unsafe extern "system" fn(usize, u32, u64),
     pub(super) bind_sets: unsafe extern "system" fn(usize, u32, u64, u32, u32, *const u64, u32, usize),
     pub(super) push: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const Push),
+    pub(super) push_raw: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const c_void),
     pub(super) set_viewport: unsafe extern "system" fn(usize, u32, u32, *const [f32; 6]),
     pub(super) set_scissor: unsafe extern "system" fn(usize, u32, u32, *const [u32; 4]),
     pub(super) draw: unsafe extern "system" fn(usize, u32, u32, u32, u32),
+    pub(super) bind_vertex_buffers: unsafe extern "system" fn(usize, u32, u32, *const u64, *const u64),
+    pub(super) bind_index_buffer: unsafe extern "system" fn(usize, u64, u64, u32),
+    pub(super) draw_indexed: unsafe extern "system" fn(usize, u32, u32, u32, i32, u32),
 }
 
 /// The device-level functions the blits use.

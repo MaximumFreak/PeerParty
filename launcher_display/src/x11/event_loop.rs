@@ -10,6 +10,7 @@ use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE
 
 use peerparty_launcher_rt::display::MonitorBounds;
 use crate::linux_present;
+use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
 use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
 
 use super::ffi::{
@@ -669,6 +670,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
     let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
     let mut swap = make_swap(&mut b, &f, surface, (w, h), cur_sync, None);
+    shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
     let _ = ready.send(swap.is_some());
     if swap.is_none() {
         unsafe { (f.destroy_surface)(b.instance, surface, 0) };
@@ -686,9 +688,12 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut wants: Vec<Want> = Vec::new();
     let mut seen = u64::MAX;
     let mut ov_seen = 0u64;
+    let mut egui_seen = 0u64;
     let mut toast_seen = 0u64;
     let mut stage_seen = 0u64;
     let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
+    let mut cur_egui: Option<EguiLayer> = None;
+    let mut egui_tex_cache = EguiTextureCache::default();
     let mut cur_toast: Option<Arc<OverlayPixels>> = None;
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
@@ -709,7 +714,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         if let Some(w) = &shared.wake {
             w.drain();
         }
-        let resize = pump_events(&xwin, shared, monitor, cur_overlay.is_some(), &mut event, &mut track);
+        let resize = pump_events(&xwin, shared, monitor, cur_overlay.is_some() || cur_egui.is_some(), &mut event, &mut track);
         if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
             track.last_ptr = Some((wx, wy));
             if let Some(warp) = xwin.x.warp_pointer {
@@ -738,6 +743,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         {
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
+            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
             let new_size = swap.as_ref().map_or(size, |s| s.size);
             {
                 let mut bnd = lock(&shared.bounds);
@@ -757,16 +763,17 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             );
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
+            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
             last_present = None;
             dirty = true;
         }
 
-        // Check for updated Layout Studio / Overlay pixels, corner-toast fallback, and stage zoom transform.
+        // Check for updated Layout Studio / Overlay pixels, GPU egui overlay, corner-toast fallback, and stage zoom transform.
         {
             let ov = lock(&shared.overlay);
             if ov.0 != ov_seen {
                 ov_seen = ov.0;
-                let opened = cur_overlay.is_none() && ov.1.is_some();
+                let opened = cur_overlay.is_none() && cur_egui.is_none() && ov.1.is_some();
                 cur_overlay = ov.1.clone();
                 if opened {
                     xwin.reclaim_stacking(true, Some("shell_open"), true);
@@ -776,11 +783,30 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             }
         }
         {
+            let mut eg = lock(&shared.egui_overlay);
+            let had_deltas = !eg.deltas.is_empty();
+            for d in eg.deltas.drain(..) {
+                egui_tex_cache.apply_delta(d);
+            }
+            if eg.rev != egui_seen {
+                egui_seen = eg.rev;
+                let opened = cur_overlay.is_none() && cur_egui.is_none() && eg.layer.is_some();
+                cur_egui = eg.layer.clone();
+                if opened {
+                    xwin.reclaim_stacking(true, Some("shell_open"), true);
+                    track.last_raise = Some(Instant::now());
+                }
+                dirty = true;
+            } else if had_deltas && cur_egui.is_some() {
+                dirty = true;
+            }
+        }
+        {
             let t = lock(&shared.toast);
             if t.0 != toast_seen {
                 toast_seen = t.0;
                 cur_toast = t.1.clone();
-                if cur_overlay.is_none() {
+                if cur_overlay.is_none() && cur_egui.is_none() {
                     dirty = true;
                 }
             }
@@ -810,8 +836,9 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             let newly_live = pane_became_live(&last_live, &live_buf);
             last_live.clone_from(&live_buf);
             lock(&shared.live).clone_from(&live_buf);
-            if newly_live && should_reclaim_stacking(xwin.in_gs, cur_overlay.is_some(), PEER_FOCUSED.load(Ordering::Acquire)) {
-                xwin.reclaim_stacking(true, Some("pane_live"), xwin.in_gs || cur_overlay.is_some());
+            let overlay_active = cur_overlay.is_some() || cur_egui.is_some();
+            if newly_live && should_reclaim_stacking(xwin.in_gs, overlay_active, PEER_FOCUSED.load(Ordering::Acquire)) {
+                xwin.reclaim_stacking(true, Some("pane_live"), xwin.in_gs || overlay_active);
                 track.last_raise = Some(Instant::now());
             }
         }
@@ -875,6 +902,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
         if r == OUT_OF_DATE {
             swap = make_swap(&mut b, &f, surface, swap_size, cur_sync, swap.take());
+            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
             if let Some(ns) = swap.as_ref() {
                 sync_swap_extent(shared, ns.size);
             }
@@ -891,9 +919,14 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }) else {
             continue;
         };
-        let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
+        let active_overlay = if cur_egui.is_some() {
+            None
+        } else {
+            effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref())
+        };
         let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
-        let drawn = b.record_with_overlay_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev);
+        let active_egui = cur_egui.as_ref().map(|layer| (layer, egui_seen, &egui_tex_cache));
+        let drawn = b.record_with_egui_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev, active_egui);
         if !b.submit(acq_sem, rendered) {
             continue;
         }
@@ -917,6 +950,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             b.wait();
             let bnd = *lock(&shared.bounds);
             swap = make_swap(&mut b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
+            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
             let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
             if r == OUT_OF_DATE || resized {
                 last_present = None;
@@ -931,6 +965,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     }
     unsafe { (f.destroy_surface)(b.instance, surface, 0) };
     drop(b);
+    shared.supports_gpu_egui.store(false, Ordering::Release);
     shared.xid.store(0, Ordering::Release);
     xwin.teardown(blank_cursor);
 }

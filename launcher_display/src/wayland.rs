@@ -212,6 +212,7 @@ mod imp {
     use peerparty_launcher_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
     use peerparty_launcher_rt::display::MonitorBounds;
     use crate::linux_present;
+    use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
     use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
     use crate::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
@@ -1053,6 +1054,7 @@ mod imp {
             let _ = ready.send(false);
             return;
         }
+        shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
         shared.xid.store(wl_surface_ptr as u64, Ordering::Release);
         let _wl_guard = WaylandWindowGuard::register(monitor);
         let (actual_swap, mode_name, img_count) = if let Some(s) = &swap {
@@ -1088,9 +1090,12 @@ mod imp {
         let mut wants: Vec<Want> = Vec::new();
         let mut seen = u64::MAX;
         let mut ov_seen = 0u64;
+        let mut egui_seen = 0u64;
         let mut toast_seen = 0u64;
         let mut stage_seen = 0u64;
         let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
+        let mut cur_egui: Option<EguiLayer> = None;
+        let mut egui_tex_cache = EguiTextureCache::default();
         let mut cur_toast: Option<Arc<OverlayPixels>> = None;
         let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
         let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
@@ -1147,6 +1152,7 @@ mod imp {
                 if swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
                     b.wait();
                     swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                    shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
                     let new_size = swap.as_ref().map_or(next_swap, |s| s.size);
                     let mode_name = swap.as_ref().map_or("NONE", |s| present_mode_name(s.present_mode));
                     let img_count = swap.as_ref().map_or(0, |s| s.images.len());
@@ -1186,11 +1192,25 @@ mod imp {
                 }
             }
             {
+                let mut eg = lock(&shared.egui_overlay);
+                let had_deltas = !eg.deltas.is_empty();
+                for d in eg.deltas.drain(..) {
+                    egui_tex_cache.apply_delta(d);
+                }
+                if eg.rev != egui_seen {
+                    egui_seen = eg.rev;
+                    cur_egui = eg.layer.clone();
+                    dirty = true;
+                } else if had_deltas && cur_egui.is_some() {
+                    dirty = true;
+                }
+            }
+            {
                 let t = lock(&shared.toast);
                 if t.0 != toast_seen {
                     toast_seen = t.0;
                     cur_toast = t.1.clone();
-                    if cur_overlay.is_none() {
+                    if cur_overlay.is_none() && cur_egui.is_none() {
                         dirty = true;
                     }
                 }
@@ -1295,6 +1315,7 @@ mod imp {
             if r == OUT_OF_DATE {
                 let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
                 swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
                 if let Some(ns) = swap.as_ref() {
                     state.swap_size = ns.size;
                     let eff_s120 = state.effective_scale_120();
@@ -1318,9 +1339,14 @@ mod imp {
             }) else {
                 continue;
             };
-            let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
+            let active_overlay = if cur_egui.is_some() {
+                None
+            } else {
+                effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref())
+            };
             let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
-            let drawn = b.record_with_overlay_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev);
+            let active_egui = cur_egui.as_ref().map(|layer| (layer, egui_seen, &egui_tex_cache));
+            let drawn = b.record_with_egui_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev, active_egui);
             if !b.submit(acq_sem, rendered) {
                 continue;
             }
@@ -1344,6 +1370,7 @@ mod imp {
                 b.wait();
                 let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
                 swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
                 let resized = swap.as_ref().is_some_and(|ns| {
                     state.swap_size = ns.size;
                     let eff_s120 = state.effective_scale_120();
@@ -1368,6 +1395,7 @@ mod imp {
         }
         unsafe { (f.destroy_surface)(b.instance, vk_surface, 0) };
         drop(b);
+        shared.supports_gpu_egui.store(false, Ordering::Release);
         shared.xid.store(0, Ordering::Release);
         shared.live_scale_120.store(0, Ordering::Release);
         if let Some(rp) = state.rel_pointer.take() {
