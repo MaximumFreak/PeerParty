@@ -2,7 +2,7 @@
 //! its place (`InstanceSpec`, in `PEERPARTY_INSTANCE` as JSON), and how a screen is cut
 //! into panes for them.
 
-use crate::json::Json;
+use crate::json::{Json, json_obj};
 
 /// The most panes a layout makes or a spec lists.
 pub const MAX_PANES: usize = 16;
@@ -30,13 +30,11 @@ pub struct PaneRect {
 
 impl PaneRect {
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![("x", Json::int(self.x.into())), ("y", Json::int(self.y.into())), ("width", Json::u64(self.width.into())), ("height", Json::u64(self.height.into()))])
+        json_obj! { "x" => self.x, "y" => self.y, "width" => self.width, "height" => self.height }
     }
 
     pub fn from_json(v: &Json) -> Option<PaneRect> {
-        let i = |k: &str| v.get(k).as_i64().and_then(|n| i32::try_from(n).ok());
-        let u = |k: &str| v.get(k).as_u64().and_then(|n| u32::try_from(n).ok());
-        Some(PaneRect { x: i("x")?, y: i("y")?, width: u("width")?, height: u("height")? })
+        Some(PaneRect { x: v.get_i32("x")?, y: v.get_i32("y")?, width: v.get_u32("width")?, height: v.get_u32("height")? })
     }
 }
 
@@ -98,17 +96,11 @@ impl NormRect {
     }
 
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![
-            ("x", Json::u64(self.x.into())),
-            ("y", Json::u64(self.y.into())),
-            ("w", Json::u64(self.w.into())),
-            ("h", Json::u64(self.h.into())),
-        ])
+        json_obj! { "x" => self.x, "y" => self.y, "w" => self.w, "h" => self.h }
     }
 
     pub fn from_json(v: &Json) -> Option<NormRect> {
-        let u = |k: &str| v.get(k).as_u64().and_then(|n| u16::try_from(n).ok());
-        Some(Self::clamped(u("x")?, u("y")?, u("w")?, u("h")?))
+        Some(Self::clamped(v.get_u16("x")?, v.get_u16("y")?, v.get_u16("w")?, v.get_u16("h")?))
     }
 }
 
@@ -309,12 +301,6 @@ pub fn resolve_render_scale_for(width: u32, height: u32, scale_pct: u8, players:
     }
 }
 
-/// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `MIN_RENDER_SCALE..=100`)
-/// into an effective percentage (`MIN_RENDER_SCALE..=100`) for a 2-player pane.
-pub fn resolve_render_scale(width: u32, height: u32, scale_pct: u8) -> u8 {
-    resolve_render_scale_for(width, height, scale_pct, 2)
-}
-
 /// Scales a pane's virtual render dimensions by `scale_pct` (`RENDER_SCALE_AUTO`,
 /// `MIN_RENDER_SCALE..=100`; `0` or `>= 100` keeps native even pixels) for `players`
 /// simultaneous copies. Results are rounded to even pixels and kept above a safe minimum
@@ -451,12 +437,12 @@ impl PaneSlot {
     pub fn from_json(v: &Json) -> Option<PaneSlot> {
         Some(PaneSlot {
             rect: NormRect::from_json(v.get("rect"))?,
-            fit: v.get("fit").as_str().and_then(PaneFit::parse).unwrap_or_default(),
-            aspect: v.get("aspect").as_str().and_then(VirtualAspect::parse).unwrap_or_default(),
-            z: v.get("z").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
-            keep_picture: v.get("keep_picture").as_bool().unwrap_or(false),
-            monitor: v.get("monitor").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
-            rotation: v.get("rotation").as_u64().map(|n| (n & 3) as u8).unwrap_or(0),
+            fit: v.get_str("fit").and_then(PaneFit::parse).unwrap_or_default(),
+            aspect: v.get_str("aspect").and_then(VirtualAspect::parse).unwrap_or_default(),
+            z: v.get_u8("z").unwrap_or(0),
+            keep_picture: v.get_bool("keep_picture").unwrap_or(false),
+            monitor: v.get_u8("monitor").unwrap_or(0),
+            rotation: v.get_u64("rotation").map(|n| (n & 3) as u8).unwrap_or(0),
         })
     }
 
@@ -546,48 +532,6 @@ pub enum LayoutPreset {
     Slots(Vec<PaneSlot>),
     /// Legacy raw-pixel custom panes, in order.
     Custom(Vec<PaneRect>),
-}
-
-/// `total` cut into `n` parts that add up to it exactly: part `i`'s start and length.
-fn split(total: u32, n: u32, i: u32) -> (i32, u32) {
-    let at = |k: u32| (u64::from(total) * u64::from(k) / u64::from(n.max(1))) as u32;
-    (at(i) as i32, at(i + 1) - at(i))
-}
-
-/// A `cols` by `rows` grid's first `count` cells, row by row.
-fn grid(w: u32, h: u32, cols: u32, rows: u32, count: usize) -> Vec<PaneRect> {
-    (0..count as u32)
-        .map(|i| {
-            let (x, width) = split(w, cols, i % cols);
-            let (y, height) = split(h, rows, i / cols);
-            PaneRect { x, y, width, height }
-        })
-        .collect()
-}
-
-/// Two horizontal halves: `top_n` copies across the top, the remaining copies across the
-/// bottom (when `count <= top_n`, all on one row at full height).
-fn two_rows(w: u32, h: u32, top_n: u32, count: usize) -> Vec<PaneRect> {
-    let n = count as u32;
-    if n == 0 {
-        return Vec::new();
-    }
-    if n <= top_n {
-        return grid(w, h, n, 1, count);
-    }
-    let (y0, h0) = split(h, 2, 0);
-    let (y1, h1) = split(h, 2, 1);
-    let bot_n = n - top_n;
-    let mut out = Vec::with_capacity(count);
-    for i in 0..top_n {
-        let (x, width) = split(w, top_n, i);
-        out.push(PaneRect { x, y: y0, width, height: h0 });
-    }
-    for j in 0..bot_n {
-        let (x, width) = split(w, bot_n, j);
-        out.push(PaneRect { x, y: y1, width, height: h1 });
-    }
-    out
 }
 
 /// `NORM_SCALE` cut into `n` parts that add up to it exactly.
@@ -770,23 +714,11 @@ impl LayoutPreset {
     /// the whole screen.
     pub fn compute_panes(&self, screen_w: u32, screen_h: u32, count: usize) -> Vec<PaneRect> {
         let count = count.min(MAX_PANES);
-        let whole = PaneRect { x: 0, y: 0, width: screen_w, height: screen_h };
-        let n = count as u32;
-        match self {
-            LayoutPreset::Single => vec![whole; count],
-            LayoutPreset::Horizontal => grid(screen_w, screen_h, n, 1, count),
-            LayoutPreset::Vertical => grid(screen_w, screen_h, 1, n, count),
-            LayoutPreset::Grid2x2 => {
-                let cols = if count <= 4 { 2 } else { (1..).find(|c: &u32| c * c >= n).unwrap_or(1) };
-                let rows = if count <= 4 { 2 } else { n.div_ceil(cols) };
-                grid(screen_w, screen_h, cols, rows, count)
-            }
-            LayoutPreset::TopTwo => two_rows(screen_w, screen_h, 2, count),
-            LayoutPreset::BottomTwo => two_rows(screen_w, screen_h, 1, count),
-            LayoutPreset::MultiMonitor => Self::per_monitor_slots(count, 1).into_iter().map(|s| s.rect.to_pane_rect(screen_w, screen_h)).collect(),
-            LayoutPreset::Slots(slots) => (0..count).map(|i| slots.get(i).map_or(whole, |s| s.rect.to_pane_rect(screen_w, screen_h))).collect(),
-            LayoutPreset::Custom(panes) => (0..count).map(|i| panes.get(i).copied().unwrap_or(whole)).collect(),
+        if let LayoutPreset::Custom(panes) = self {
+            let whole = PaneRect { x: 0, y: 0, width: screen_w, height: screen_h };
+            return (0..count).map(|i| panes.get(i).copied().unwrap_or(whole)).collect();
         }
+        self.to_slots(count).into_iter().map(|s| s.rect.to_pane_rect(screen_w, screen_h)).collect()
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -870,22 +802,21 @@ impl InputAssignment {
 
     pub fn to_json(&self) -> Json {
         match self {
-            InputAssignment::All => Json::obj(vec![("kind", Json::str("all"))]),
-            InputAssignment::None => Json::obj(vec![("kind", Json::str("none"))]),
-            InputAssignment::Controller { index } => Json::obj(vec![("kind", Json::str("controller")), ("index", Json::u64((*index).into()))]),
-            InputAssignment::KeyboardMouse { device_id } => Json::obj(vec![("kind", Json::str("keyboard_mouse")), ("device_id", Json::u64(*device_id))]),
-            InputAssignment::Wheel { device_id } => Json::obj(vec![("kind", Json::str("wheel")), ("device_id", Json::u64(*device_id))]),
+            InputAssignment::All => json_obj!("kind" => "all"),
+            InputAssignment::None => json_obj!("kind" => "none"),
+            InputAssignment::Controller { index } => json_obj!("kind" => "controller", "index" => *index),
+            InputAssignment::KeyboardMouse { device_id } => json_obj!("kind" => "keyboard_mouse", "device_id" => *device_id),
+            InputAssignment::Wheel { device_id } => json_obj!("kind" => "wheel", "device_id" => *device_id),
         }
     }
 
     pub fn from_json(v: &Json) -> Option<InputAssignment> {
-        let id = || v.get("device_id").as_u64();
-        Some(match v.get("kind").as_str()? {
+        Some(match v.get_str("kind")? {
             "all" => InputAssignment::All,
             "none" => InputAssignment::None,
-            "controller" => InputAssignment::Controller { index: v.get("index").as_u64().and_then(|n| u32::try_from(n).ok())? },
-            "keyboard_mouse" => InputAssignment::KeyboardMouse { device_id: id()? },
-            "wheel" => InputAssignment::Wheel { device_id: id()? },
+            "controller" => InputAssignment::Controller { index: v.get_u32("index")? },
+            "keyboard_mouse" => InputAssignment::KeyboardMouse { device_id: v.get_u64("device_id")? },
+            "wheel" => InputAssignment::Wheel { device_id: v.get_u64("device_id")? },
             _ => return None,
         })
     }
@@ -931,29 +862,23 @@ impl InstanceSpec {
     }
 
     pub fn to_json(&self) -> Json {
-        let opt = |v: Option<u32>| v.map_or(Json::Null, |n| Json::u64(n.into()));
-        Json::obj(vec![
-            ("id", Json::u64(self.id.0.into())),
-            ("slot", Json::u64(self.slot.into())),
-            ("identity_override", self.identity_override.as_deref().map_or(Json::Null, Json::str)),
-            ("pane", self.pane.as_ref().map_or(Json::Null, PaneRect::to_json)),
-            ("virtual_width", opt(self.virtual_width)),
-            ("virtual_height", opt(self.virtual_height)),
-            ("dpi", opt(self.dpi)),
-            ("focus_spoof", Json::Bool(self.focus_spoof)),
-            ("compositor_capture", Json::Bool(self.compositor_capture)),
-            ("input_assignment", self.input_assignment.to_json()),
-        ])
+        json_obj!(
+            "id" => self.id.0,
+            "slot" => self.slot,
+            "identity_override" => self.identity_override.as_deref(),
+            "pane" => self.pane.as_ref().map_or(Json::Null, PaneRect::to_json),
+            "virtual_width" => self.virtual_width,
+            "virtual_height" => self.virtual_height,
+            "dpi" => self.dpi,
+            "focus_spoof" => self.focus_spoof,
+            "compositor_capture" => self.compositor_capture,
+            "input_assignment" => self.input_assignment.to_json(),
+        )
     }
 
     /// A spec, or None when its id or slot is missing or a field is malformed. Fields an
     /// older launcher didn't write take `solo`'s values.
     pub fn from_json(v: &Json) -> Option<InstanceSpec> {
-        let u32_of = |k: &str| v.get(k).as_u64().and_then(|n| u32::try_from(n).ok());
-        let opt_u32 = |k: &str| match v.get(k) {
-            Json::Null => Some(None),
-            x => x.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some),
-        };
         let pane = match v.get("pane") {
             Json::Null => None,
             p => Some(PaneRect::from_json(p)?),
@@ -963,15 +888,15 @@ impl InstanceSpec {
             a => InputAssignment::from_json(a)?,
         };
         Some(InstanceSpec {
-            id: InstanceId(u32_of("id")?),
-            slot: u32_of("slot")?,
-            identity_override: v.get("identity_override").as_str().map(|s| s.chars().take(MAX_IDENTITY).collect()),
+            id: InstanceId(v.get_u32("id")?),
+            slot: v.get_u32("slot")?,
+            identity_override: v.get_str("identity_override").map(|s| s.chars().take(MAX_IDENTITY).collect()),
             pane,
-            virtual_width: opt_u32("virtual_width")?,
-            virtual_height: opt_u32("virtual_height")?,
-            dpi: opt_u32("dpi")?,
-            focus_spoof: v.get("focus_spoof").as_bool().unwrap_or(false),
-            compositor_capture: v.get("compositor_capture").as_bool().unwrap_or(false),
+            virtual_width: v.get_opt_u32("virtual_width")?,
+            virtual_height: v.get_opt_u32("virtual_height")?,
+            dpi: v.get_opt_u32("dpi")?,
+            focus_spoof: v.get_bool("focus_spoof").unwrap_or(false),
+            compositor_capture: v.get_bool("compositor_capture").unwrap_or(false),
             input_assignment,
         })
     }
@@ -998,7 +923,7 @@ mod tests {
         assert_eq!(LayoutPreset::Vertical.compute_panes(1920, 1080, 2), [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]);
         // Odd sizes: the parts still add up to the whole.
         let three = LayoutPreset::Horizontal.compute_panes(1000, 600, 3);
-        assert_eq!(three, [r(0, 0, 333, 600), r(333, 0, 333, 600), r(666, 0, 334, 600)]);
+        assert_eq!(three, [r(0, 0, 333, 600), r(333, 0, 334, 600), r(667, 0, 333, 600)]);
         assert_eq!(
             LayoutPreset::Grid2x2.compute_panes(1920, 1080, 4),
             [r(0, 0, 960, 540), r(960, 0, 960, 540), r(0, 540, 960, 540), r(960, 540, 960, 540)]

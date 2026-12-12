@@ -446,17 +446,14 @@ impl RingHeader {
         unpack(self.published.load(Ordering::SeqCst)).filter(|p| p.0 == generation).map(|(_, seq, slot)| (slot, seq))
     }
 
-    /// Inspects all slots of `generation` (returning `(None, None)` once `published` has
-    /// moved to another generation): returns `(newest_ready, earliest_pending)` where
-    /// `newest_ready` is the newest `(slot, seq)` whose content fence is `<= content_done`,
-    /// and `earliest_pending` is the smallest content-fence value `> content_done` still
-    /// in flight across the slots (so the compositor can arm `SetEventOnCompletion` for
-    /// the next frame that will finish).
-    pub fn inspect_slots(&self, generation: u32, content_done: u64) -> (Option<(usize, u32)>, Option<u64>) {
-        if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
-            return (None, None);
-        }
-        let mut newest_ready: Option<(usize, u32)> = None;
+    /// Scans all slots of `generation` for the newest ready slot (`is_ready(ready)`) and
+    /// the smallest pending content-fence value among slots that are not yet ready.
+    fn best_ready_slot(
+        &self,
+        generation: u32,
+        mut is_ready: impl FnMut(u64) -> bool,
+    ) -> (Option<(u64, u32, usize, u64)>, Option<u64>) {
+        let mut best: Option<(u64, u32, usize, u64)> = None;
         let mut earliest_pending: Option<u64> = None;
         for s in 0..SLOTS {
             let raw = self.slot_frame[s].load(Ordering::SeqCst);
@@ -467,15 +464,29 @@ impl RingHeader {
             if self.slot_frame[s].load(Ordering::SeqCst) != raw {
                 continue;
             }
-            if ready == 0 || ready <= content_done {
-                if newest_ready.is_none_or(|(_, bseq)| seq_newer(seq, bseq)) {
-                    newest_ready = Some((slot, seq));
+            if is_ready(ready) {
+                if best.is_none_or(|(_, bseq, _, _)| seq_newer(seq, bseq)) {
+                    best = Some((raw, seq, slot, ready));
                 }
             } else {
                 earliest_pending = Some(earliest_pending.map_or(ready, |e| e.min(ready)));
             }
         }
-        (newest_ready, earliest_pending)
+        (best, earliest_pending)
+    }
+
+    /// Inspects all slots of `generation` (returning `(None, None)` once `published` has
+    /// moved to another generation): returns `(newest_ready, earliest_pending)` where
+    /// `newest_ready` is the newest `(slot, seq)` whose content fence is `<= content_done`,
+    /// and `earliest_pending` is the smallest content-fence value `> content_done` still
+    /// in flight across the slots (so the compositor can arm `SetEventOnCompletion` for
+    /// the next frame that will finish).
+    pub fn inspect_slots(&self, generation: u32, content_done: u64) -> (Option<(usize, u32)>, Option<u64>) {
+        if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
+            return (None, None);
+        }
+        let (best, earliest_pending) = self.best_ready_slot(generation, |ready| ready == 0 || ready <= content_done);
+        (best.map(|(_, seq, slot, _)| (slot, seq)), earliest_pending)
     }
 
     pub fn take(&self, generation: u32) -> Option<Published> {
@@ -490,28 +501,13 @@ impl RingHeader {
 
     /// Like `take_ready`, but strictly read-only: scans all slots of `generation` and
     /// returns the newest slot where `is_ready(ready)` is true without touching `reading`.
-    pub fn peek_ready(&self, generation: u32, mut is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
+    pub fn peek_ready(&self, generation: u32, is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
         if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
             return None;
         }
-        let mut best: Option<(u32, usize, u64)> = None;
-        for s in 0..SLOTS {
-            let raw = self.slot_frame[s].load(Ordering::SeqCst);
-            let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
-                continue;
-            };
-            let ready = self.ready[s].load(Ordering::SeqCst);
-            if self.slot_frame[s].load(Ordering::SeqCst) != raw {
-                continue;
-            }
-            if !is_ready(ready) {
-                continue;
-            }
-            if best.is_none_or(|(bseq, _, _)| seq_newer(seq, bseq)) {
-                best = Some((seq, slot, ready));
-            }
-        }
-        best.map(|(seq, slot, ready)| Published { generation, seq, slot, ready })
+        self.best_ready_slot(generation, is_ready)
+            .0
+            .map(|(_, seq, slot, ready)| Published { generation, seq, slot, ready })
     }
 
     /// Like `take`, but scans all slots of `generation` and atomically claims the newest
@@ -528,24 +524,7 @@ impl RingHeader {
                 }
                 return None;
             }
-            let mut best: Option<(u64, u32, usize, u64)> = None;
-            for s in 0..SLOTS {
-                let raw = self.slot_frame[s].load(Ordering::SeqCst);
-                let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
-                    continue;
-                };
-                let ready = self.ready[s].load(Ordering::SeqCst);
-                if self.slot_frame[s].load(Ordering::SeqCst) != raw {
-                    continue;
-                }
-                if !is_ready(ready) {
-                    continue;
-                }
-                if best.is_none_or(|(_, bseq, _, _)| seq_newer(seq, bseq)) {
-                    best = Some((raw, seq, slot, ready));
-                }
-            }
-            let Some((raw, seq, slot, ready)) = best else {
+            let Some((raw, seq, slot, ready)) = self.best_ready_slot(generation, &mut is_ready).0 else {
                 if touched {
                     self.reading.store(prev, Ordering::SeqCst);
                 }

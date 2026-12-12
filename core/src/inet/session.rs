@@ -692,20 +692,6 @@ fn deliver_bytes(
     Ok(())
 }
 
-/// What a cookie is the MAC of: the address (IPv4 as IPv4-mapped), port, blob and slot.
-pub(super) fn cookie_input(from: SocketAddr, blob: &[u8; 48], slot: u64) -> [u8; 16 + 2 + 48 + 8] {
-    let ip = match from.ip() {
-        IpAddr::V4(v) => v.to_ipv6_mapped().octets(),
-        IpAddr::V6(v) => v.octets(),
-    };
-    let mut b = [0u8; 16 + 2 + 48 + 8];
-    b[..16].copy_from_slice(&ip);
-    b[16..18].copy_from_slice(&from.port().to_le_bytes());
-    b[18..66].copy_from_slice(blob);
-    b[66..].copy_from_slice(&slot.to_le_bytes());
-    b
-}
-
 pub(super) fn on_packet_into(
     sh: &Arc<Shared>,
     ss: &mut HashMap<SocketAddr, Session>,
@@ -752,12 +738,12 @@ pub(super) fn on_packet_relayed_into(
                 }
                 // Nothing is kept for an address until it shows it gets our packets
                 // (COOKIE_FOR): it's sent a cookie, and comes back with it.
-                if !ss.contains_key(&from) && !(n == INIT_COOKIE_LEN && sh.cookie_ok(from, &blob, &d[INIT_LEN - 16..INIT_LEN], now)) {
+                if !ss.contains_key(&from) && !(n == INIT_COOKIE_LEN && sh.cookie_jar.verify(from, &blob, &d[INIT_LEN - 16..INIT_LEN], now)) {
                     if sh.cookies.lock().allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now) {
                         let mut p = head(T_COOKIE).to_vec();
                         p.extend_from_slice(&cx.room_id);
                         p.extend_from_slice(&blob);
-                        p.extend_from_slice(&sh.cookie(from, &blob, sh.cookie_slot(now)));
+                        p.extend_from_slice(&sh.cookie_jar.make(from, &blob, now));
                         cx.send_session(from, relay_token, &p);
                     }
                     return;
@@ -1401,8 +1387,7 @@ mod tests {
             stop_mapping: AtomicBool::new(false),
             full_logged: Mutex::new(HashSet::new()),
             room_sig: Some(RoomSig { key: Arc::new(public::IdentityKey::generate()) }),
-            cookie_key: crypto::random_array(),
-            cookie_t0: now,
+            cookie_jar: super::CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
             relay_room_tag: [0; 16],

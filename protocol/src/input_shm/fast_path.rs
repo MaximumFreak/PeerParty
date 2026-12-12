@@ -1,10 +1,13 @@
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+
+use crate::shm::{SeqLock, map_at};
 
 use super::{
     CURSOR_BITMAP_OFFSET, FAST_KB_OFFSET, FAST_KB_SIZE, FAST_MOUSE_OFFSET, FAST_MOUSE_SIZE,
     KB_FLAG_ACTIVE,
     KEY_WORDS, MAX_PADS_PER_INSTANCE, MOUSE_FLAG_ACTIVE, MOUSE_FLAG_VIRTUAL_CURSOR,
-    MULTI_PADS_OFFSET, MULTI_PADS_SIZE, VirtualKeyboard, VirtualMouse, VirtualPad, get, put,
+    MULTI_PADS_OFFSET, MULTI_PADS_SIZE, PadWords, VirtualKeyboard, VirtualMouse, VirtualPad, get,
+    put,
 };
 
 /// Cache-line-isolated, 100% lock-free mouse state at offset 384 (64 bytes).
@@ -36,14 +39,7 @@ impl FastMouseBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastMouseBlock> {
-        if base.is_null() || len < FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE {
-            return None;
-        }
-        let ptr = unsafe { base.add(FAST_MOUSE_OFFSET) };
-        if ptr.align_offset(std::mem::align_of::<FastMouseBlock>()) != 0 {
-            return None;
-        }
-        Some(unsafe { &*(ptr as *const FastMouseBlock) })
+        unsafe { map_at(base, len, FAST_MOUSE_OFFSET) }
     }
 
     pub fn pack_xy(x: i32, y: i32) -> u64 {
@@ -194,14 +190,7 @@ impl FastKeyboardBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastKeyboardBlock> {
-        if base.is_null() || len < FAST_KB_OFFSET + FAST_KB_SIZE {
-            return None;
-        }
-        let ptr = unsafe { base.add(FAST_KB_OFFSET) };
-        if ptr.align_offset(std::mem::align_of::<FastKeyboardBlock>()) != 0 {
-            return None;
-        }
-        Some(unsafe { &*(ptr as *const FastKeyboardBlock) })
+        unsafe { map_at(base, len, FAST_KB_OFFSET) }
     }
 
     pub fn write(&self, k: &VirtualKeyboard) {
@@ -260,24 +249,14 @@ impl FastKeyboardBlock {
 /// One controller port inside `MultiPadsBlock` (56 bytes, includes `wgi_id` for >4 Xbox/GIP).
 #[repr(C)]
 pub struct MultiPadWords {
-    pub connected: AtomicU32,
-    pub buttons: AtomicU32,
-    pub left_trigger: AtomicU32,
-    pub right_trigger: AtomicU32,
-    pub thumb_lx: AtomicU32,
-    pub thumb_ly: AtomicU32,
-    pub thumb_rx: AtomicU32,
-    pub thumb_ry: AtomicU32,
-    pub packet_number: AtomicU32,
-    /// `xinput_slot + 1`, 0 for none (HID or WGI #5..#16 overflow).
-    pub xinput_slot: AtomicU32,
-    pub hid_key_lo: AtomicU32,
-    pub hid_key_hi: AtomicU32,
+    pub base: PadWords,
     pub wgi_id_lo: AtomicU32,
     pub wgi_id_hi: AtomicU32,
 }
 
 const _: () = assert!(std::mem::size_of::<MultiPadWords>() == 56);
+const _: () = assert!(std::mem::offset_of!(MultiPadWords, base) == 0);
+const _: () = assert!(std::mem::offset_of!(MultiPadWords, wgi_id_lo) == 48);
 
 /// Multi-controller block (up to 8 controllers per copy) with its own `pad_seq` seqlock,
 /// completely decoupled from mouse/keyboard traffic. Sits at offset 512 (512 bytes).
@@ -302,71 +281,35 @@ impl MultiPadsBlock {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a MultiPadsBlock> {
-        if base.is_null() || len < MULTI_PADS_OFFSET + MULTI_PADS_SIZE {
-            return None;
-        }
-        let ptr = unsafe { base.add(MULTI_PADS_OFFSET) };
-        if ptr.align_offset(std::mem::align_of::<MultiPadsBlock>()) != 0 {
-            return None;
-        }
-        Some(unsafe { &*(ptr as *const MultiPadsBlock) })
+        unsafe { map_at(base, len, MULTI_PADS_OFFSET) }
     }
 
     pub fn publish(&self, pads: &[VirtualPad], claim_mask: u32) {
         let n = pads.len().min(MAX_PADS_PER_INSTANCE);
-        let odd = self.pad_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.pad_seq.store(odd, Ordering::Release);
-        fence(Ordering::Release);
-        put(&self.pad_count, n as u32);
-        put(&self.claim_mask, claim_mask);
-        for (i, dst) in self.pads.iter().enumerate() {
-            let p = pads.get(i).copied().unwrap_or_default();
-            put(&dst.connected, u32::from(p.connected));
-            put(&dst.buttons, p.buttons);
-            put(&dst.left_trigger, p.left_trigger.into());
-            put(&dst.right_trigger, p.right_trigger.into());
-            put(&dst.thumb_lx, i32::from(p.thumb_lx) as u32);
-            put(&dst.thumb_ly, i32::from(p.thumb_ly) as u32);
-            put(&dst.thumb_rx, i32::from(p.thumb_rx) as u32);
-            put(&dst.thumb_ry, i32::from(p.thumb_ry) as u32);
-            put(&dst.packet_number, p.packet_number);
-            put(&dst.xinput_slot, p.xinput_slot.map_or(0, |k| u32::from(k) + 1));
-            put(&dst.hid_key_lo, p.hid_key as u32);
-            put(&dst.hid_key_hi, (p.hid_key >> 32) as u32);
-            put(&dst.wgi_id_lo, p.wgi_id as u32);
-            put(&dst.wgi_id_hi, (p.wgi_id >> 32) as u32);
-        }
-        fence(Ordering::Release);
-        self.pad_seq.store(odd.wrapping_add(1), Ordering::Release);
+        SeqLock(&self.pad_seq).write(|| {
+            put(&self.pad_count, n as u32);
+            put(&self.claim_mask, claim_mask);
+            for (i, dst) in self.pads.iter().enumerate() {
+                let p = pads.get(i).copied().unwrap_or_default();
+                dst.base.write(&p);
+                put(&dst.wgi_id_lo, p.wgi_id as u32);
+                put(&dst.wgi_id_hi, (p.wgi_id >> 32) as u32);
+            }
+        });
     }
 
     /// Reads a tear-free multi-pad snapshot `(pad_seq, pad_count, pads, claim_mask)`.
     /// Returns `None` if never published (`pad_seq == 0`) or torn mid-write.
     pub fn read_stable(&self) -> Option<(u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32)> {
-        let seq = self.pad_seq.load(Ordering::Acquire);
-        if seq == 0 || seq & 1 != 0 {
-            return None;
-        }
-        let count = (get(&self.pad_count) as usize).min(MAX_PADS_PER_INSTANCE) as u8;
-        let claim_mask = get(&self.claim_mask);
-        let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
-        for (dst, src) in out.iter_mut().take(usize::from(count)).zip(&self.pads) {
-            *dst = VirtualPad {
-                connected: get(&src.connected) != 0,
-                buttons: get(&src.buttons),
-                left_trigger: get(&src.left_trigger) as u8,
-                right_trigger: get(&src.right_trigger) as u8,
-                thumb_lx: get(&src.thumb_lx) as i16,
-                thumb_ly: get(&src.thumb_ly) as i16,
-                thumb_rx: get(&src.thumb_rx) as i16,
-                thumb_ry: get(&src.thumb_ry) as i16,
-                packet_number: get(&src.packet_number),
-                xinput_slot: get(&src.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
-                hid_key: u64::from(get(&src.hid_key_lo)) | (u64::from(get(&src.hid_key_hi)) << 32),
-                wgi_id: u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32),
-            };
-        }
-        fence(Ordering::Acquire);
-        (self.pad_seq.load(Ordering::Acquire) == seq).then_some((seq, count, out, claim_mask))
+        SeqLock(&self.pad_seq).read_once(true, |seq| {
+            let count = (get(&self.pad_count) as usize).min(MAX_PADS_PER_INSTANCE) as u8;
+            let claim_mask = get(&self.claim_mask);
+            let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
+            for (dst, src) in out.iter_mut().take(usize::from(count)).zip(&self.pads) {
+                let wgi_id = u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32);
+                *dst = src.base.read(wgi_id);
+            }
+            (seq, count, out, claim_mask)
+        })
     }
 }

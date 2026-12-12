@@ -45,13 +45,7 @@ pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
 const HEADER_LEN: usize = 12;
-const HELLO_BODY_LEN: usize = 8;
-const SURFACE_BODY_LEN: usize = 66;
-const FRAME_BODY_LEN: usize = 10;
-const RELEASE_BODY_LEN: usize = 5;
 const HOST_CAPS_FIXED_LEN: usize = 34;
-const SURFACE_REJECT_BODY_LEN: usize = 5;
-const PACE_RING_BODY_LEN: usize = 0;
 
 /// Largest encoded `DmabufMsg` payload in bytes (header + maximal `DmabufHostCaps`).
 pub const MAX_MSG_BYTES: usize =
@@ -169,19 +163,56 @@ pub enum DmabufMsg {
     PaceRing,
 }
 
-fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
-    let bytes: [u8; 2] = buf.get(off..off + 2)?.try_into().ok()?;
-    Some(u16::from_le_bytes(bytes))
+struct Writer<'a>(&'a mut Vec<u8>);
+
+impl Writer<'_> {
+    fn bytes(&mut self, s: &[u8]) {
+        self.0.extend_from_slice(s);
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn bool(&mut self, v: bool) {
+        self.0.push(u8::from(v));
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
 }
 
-fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
+struct Reader<'a>(&'a [u8]);
 
-fn read_u64(buf: &[u8], off: usize) -> Option<u64> {
-    let bytes: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
-    Some(u64::from_le_bytes(bytes))
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, tail) = self.0.split_at_checked(N)?;
+        self.0 = tail;
+        head.try_into().ok()
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take::<1>()?[0])
+    }
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.take()?))
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take()?))
+    }
 }
 
 impl DmabufMsg {
@@ -205,30 +236,9 @@ impl DmabufMsg {
 
     /// Encodes this message into its fixed little-endian binary wire representation.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.encoded_len());
+        let mut out = Vec::with_capacity(HEADER_LEN + 66);
         self.encode_into(&mut out);
         out
-    }
-
-    /// Returns the encoded byte length of this message on the wire.
-    pub fn encoded_len(&self) -> usize {
-        let body_len = match self {
-            DmabufMsg::Hello(_) => HELLO_BODY_LEN,
-            DmabufMsg::Surface(_) => SURFACE_BODY_LEN,
-            DmabufMsg::Frame(_) => FRAME_BODY_LEN,
-            DmabufMsg::Release(_) => RELEASE_BODY_LEN,
-            DmabufMsg::HostCaps(c) => {
-                HOST_CAPS_FIXED_LEN
-                    + c.formats
-                        .iter()
-                        .take(MAX_HOST_FORMATS)
-                        .map(|f| 4 + 2 + f.modifiers.len().min(MAX_MODIFIERS_PER_FORMAT) * 8)
-                        .sum::<usize>()
-            }
-            DmabufMsg::SurfaceReject(_) => SURFACE_REJECT_BODY_LEN,
-            DmabufMsg::PaceRing => PACE_RING_BODY_LEN,
-        };
-        HEADER_LEN + body_len
     }
 
     /// Appends this message's fixed little-endian binary wire representation to `out`.
@@ -242,58 +252,59 @@ impl DmabufMsg {
             DmabufMsg::SurfaceReject(_) => TAG_SURFACE_REJECT,
             DmabufMsg::PaceRing => TAG_PACE_RING,
         };
-        out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
-        out.push(tag);
-        out.extend_from_slice(&[0u8; 3]);
+        let mut w = Writer(out);
+        w.bytes(&MAGIC);
+        w.u32(VERSION);
+        w.u8(tag);
+        w.bytes(&[0u8; 3]);
         match self {
             DmabufMsg::Hello(h) => {
-                out.extend_from_slice(&h.pid.to_le_bytes());
-                out.extend_from_slice(&h.slot.to_le_bytes());
+                w.u32(h.pid);
+                w.u32(h.slot);
             }
             DmabufMsg::Surface(s) => {
-                out.extend_from_slice(&s.generation.to_le_bytes());
-                out.extend_from_slice(&s.width.to_le_bytes());
-                out.extend_from_slice(&s.height.to_le_bytes());
-                out.extend_from_slice(&s.vk_format.to_le_bytes());
-                out.extend_from_slice(&s.dxgi_format.to_le_bytes());
-                out.extend_from_slice(&s.color_space.to_le_bytes());
-                out.extend_from_slice(&s.drm_modifier.to_le_bytes());
-                out.push(s.plane_count);
-                out.push(s.slot_count);
+                w.u32(s.generation);
+                w.u32(s.width);
+                w.u32(s.height);
+                w.u32(s.vk_format);
+                w.u32(s.dxgi_format);
+                w.u32(s.color_space);
+                w.u64(s.drm_modifier);
+                w.u8(s.plane_count);
+                w.u8(s.slot_count);
                 for p in s.planes {
-                    out.extend_from_slice(&p.offset.to_le_bytes());
-                    out.extend_from_slice(&p.stride.to_le_bytes());
+                    w.u32(p.offset);
+                    w.u32(p.stride);
                 }
             }
             DmabufMsg::Frame(f) => {
-                out.extend_from_slice(&f.generation.to_le_bytes());
-                out.push(f.slot);
-                out.push(u8::from(f.has_sync_fd));
-                out.extend_from_slice(&f.seq.to_le_bytes());
+                w.u32(f.generation);
+                w.u8(f.slot);
+                w.bool(f.has_sync_fd);
+                w.u32(f.seq);
             }
             DmabufMsg::Release(r) => {
-                out.extend_from_slice(&r.generation.to_le_bytes());
-                out.push(r.slot);
+                w.u32(r.generation);
+                w.u8(r.slot);
             }
             DmabufMsg::HostCaps(c) => {
-                out.extend_from_slice(&c.device_uuid);
-                out.extend_from_slice(&c.driver_uuid);
-                out.push(u8::from(c.supports_modifiers));
+                w.bytes(&c.device_uuid);
+                w.bytes(&c.driver_uuid);
+                w.bool(c.supports_modifiers);
                 let fmt_count = c.formats.len().min(MAX_HOST_FORMATS);
-                out.push(fmt_count as u8);
+                w.u8(fmt_count as u8);
                 for f in c.formats.iter().take(fmt_count) {
-                    out.extend_from_slice(&f.vk_format.to_le_bytes());
+                    w.u32(f.vk_format);
                     let mod_count = f.modifiers.len().min(MAX_MODIFIERS_PER_FORMAT);
-                    out.extend_from_slice(&(mod_count as u16).to_le_bytes());
+                    w.u16(mod_count as u16);
                     for &m in f.modifiers.iter().take(mod_count) {
-                        out.extend_from_slice(&m.to_le_bytes());
+                        w.u64(m);
                     }
                 }
             }
             DmabufMsg::SurfaceReject(r) => {
-                out.extend_from_slice(&r.generation.to_le_bytes());
-                out.push(u8::from(r.force_linear));
+                w.u32(r.generation);
+                w.bool(r.force_linear);
             }
             DmabufMsg::PaceRing => {}
         }
@@ -302,42 +313,26 @@ impl DmabufMsg {
     /// Decodes and validates a binary wire message, returning `None` on any magic,
     /// version, tag, length, or bounds mismatch.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < HEADER_LEN {
+        let mut r = Reader(bytes);
+        if r.take::<4>()? != MAGIC || r.u32()? != VERSION {
             return None;
         }
-        if bytes[0..4] != MAGIC {
+        let tag = r.u8()?;
+        if r.take::<3>()? != [0, 0, 0] {
             return None;
         }
-        if read_u32(bytes, 4)? != VERSION {
-            return None;
-        }
-        if bytes[9..12] != [0, 0, 0] {
-            return None;
-        }
-        let tag = bytes[8];
-        let body = &bytes[HEADER_LEN..];
-        match tag {
-            TAG_HELLO => {
-                if body.len() != HELLO_BODY_LEN {
-                    return None;
-                }
-                let pid = read_u32(body, 0)?;
-                let slot = read_u32(body, 4)?;
-                Some(DmabufMsg::Hello(DmabufHello { pid, slot }))
-            }
+        let msg = match tag {
+            TAG_HELLO => DmabufMsg::Hello(DmabufHello { pid: r.u32()?, slot: r.u32()? }),
             TAG_SURFACE => {
-                if body.len() != SURFACE_BODY_LEN {
-                    return None;
-                }
-                let generation = read_u32(body, 0)?;
-                let width = read_u32(body, 4)?;
-                let height = read_u32(body, 8)?;
-                let vk_format = read_u32(body, 12)?;
-                let dxgi_format = read_u32(body, 16)?;
-                let color_space = read_u32(body, 20)?;
-                let drm_modifier = read_u64(body, 24)?;
-                let plane_count = body[32];
-                let slot_count = body[33];
+                let generation = r.u32()?;
+                let width = r.u32()?;
+                let height = r.u32()?;
+                let vk_format = r.u32()?;
+                let dxgi_format = r.u32()?;
+                let color_space = r.u32()?;
+                let drm_modifier = r.u64()?;
+                let plane_count = r.u8()?;
+                let slot_count = r.u8()?;
                 if generation == 0
                     || !(1..=MAX_DIMENSION).contains(&width)
                     || !(1..=MAX_DIMENSION).contains(&height)
@@ -348,15 +343,14 @@ impl DmabufMsg {
                     return None;
                 }
                 let mut planes = [DmabufPlane::default(); MAX_PLANES];
-                for (i, plane) in planes.iter_mut().enumerate() {
-                    let base = 34 + i * 8;
-                    plane.offset = read_u32(body, base)?;
-                    plane.stride = read_u32(body, base + 4)?;
+                for plane in &mut planes {
+                    plane.offset = r.u32()?;
+                    plane.stride = r.u32()?;
                 }
                 if !planes[..usize::from(plane_count)].iter().all(|p| p.stride > 0) {
                     return None;
                 }
-                Some(DmabufMsg::Surface(DmabufSurface {
+                DmabufMsg::Surface(DmabufSurface {
                     generation,
                     width,
                     height,
@@ -367,100 +361,66 @@ impl DmabufMsg {
                     plane_count,
                     slot_count,
                     planes,
-                }))
+                })
             }
             TAG_FRAME => {
-                if body.len() != FRAME_BODY_LEN {
-                    return None;
-                }
-                let generation = read_u32(body, 0)?;
-                let slot = body[4];
-                let has_sync_fd = match body[5] {
-                    0 => false,
-                    1 => true,
-                    _ => return None,
-                };
-                let seq = read_u32(body, 6)?;
+                let generation = r.u32()?;
+                let slot = r.u8()?;
+                let has_sync_fd = r.bool()?;
+                let seq = r.u32()?;
                 if generation == 0 || usize::from(slot) >= frame_ring::SLOTS {
                     return None;
                 }
-                Some(DmabufMsg::Frame(DmabufFrame { generation, slot, has_sync_fd, seq }))
+                DmabufMsg::Frame(DmabufFrame { generation, slot, has_sync_fd, seq })
             }
             TAG_RELEASE => {
-                if body.len() != RELEASE_BODY_LEN {
-                    return None;
-                }
-                let generation = read_u32(body, 0)?;
-                let slot = body[4];
+                let generation = r.u32()?;
+                let slot = r.u8()?;
                 if generation == 0 || usize::from(slot) >= frame_ring::SLOTS {
                     return None;
                 }
-                Some(DmabufMsg::Release(DmabufRelease { generation, slot }))
+                DmabufMsg::Release(DmabufRelease { generation, slot })
             }
             TAG_HOST_CAPS => {
-                if body.len() < HOST_CAPS_FIXED_LEN {
-                    return None;
-                }
-                let device_uuid: [u8; 16] = body[0..16].try_into().ok()?;
-                let driver_uuid: [u8; 16] = body[16..32].try_into().ok()?;
-                let supports_modifiers = match body[32] {
-                    0 => false,
-                    1 => true,
-                    _ => return None,
-                };
-                let fmt_count = usize::from(body[33]);
+                let device_uuid = r.take::<16>()?;
+                let driver_uuid = r.take::<16>()?;
+                let supports_modifiers = r.bool()?;
+                let fmt_count = usize::from(r.u8()?);
                 if fmt_count > MAX_HOST_FORMATS {
                     return None;
                 }
-                let mut pos = HOST_CAPS_FIXED_LEN;
                 let mut formats = Vec::with_capacity(fmt_count);
                 for _ in 0..fmt_count {
-                    let vk_format = read_u32(body, pos)?;
-                    let mod_count = usize::from(read_u16(body, pos + 4)?);
-                    pos += 6;
+                    let vk_format = r.u32()?;
+                    let mod_count = usize::from(r.u16()?);
                     if mod_count > MAX_MODIFIERS_PER_FORMAT {
                         return None;
                     }
                     let mut modifiers = Vec::with_capacity(mod_count);
                     for _ in 0..mod_count {
-                        modifiers.push(read_u64(body, pos)?);
-                        pos += 8;
+                        modifiers.push(r.u64()?);
                     }
                     formats.push(DmabufFormatModifiers { vk_format, modifiers });
                 }
-                if pos != body.len() {
-                    return None;
-                }
-                Some(DmabufMsg::HostCaps(DmabufHostCaps {
+                DmabufMsg::HostCaps(DmabufHostCaps {
                     device_uuid,
                     driver_uuid,
                     supports_modifiers,
                     formats,
-                }))
+                })
             }
             TAG_SURFACE_REJECT => {
-                if body.len() != SURFACE_REJECT_BODY_LEN {
-                    return None;
-                }
-                let generation = read_u32(body, 0)?;
-                let force_linear = match body[4] {
-                    0 => false,
-                    1 => true,
-                    _ => return None,
-                };
+                let generation = r.u32()?;
+                let force_linear = r.bool()?;
                 if generation == 0 {
                     return None;
                 }
-                Some(DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear }))
+                DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear })
             }
-            TAG_PACE_RING => {
-                if body.len() != PACE_RING_BODY_LEN {
-                    return None;
-                }
-                Some(DmabufMsg::PaceRing)
-            }
-            _ => None,
-        }
+            TAG_PACE_RING => DmabufMsg::PaceRing,
+            _ => return None,
+        };
+        r.0.is_empty().then_some(msg)
     }
 }
 
@@ -530,7 +490,6 @@ mod tests {
 
         let surface = DmabufMsg::Surface(sample_surface());
         let enc = surface.encode();
-        assert_eq!(enc.len(), surface.encoded_len());
         assert!(enc.len() <= MAX_MSG_BYTES);
         assert_eq!(DmabufMsg::decode(&enc), Some(surface));
         assert_eq!(DmabufMsg::Surface(sample_surface()).expected_fds(), frame_ring::SLOTS);
@@ -561,7 +520,6 @@ mod tests {
         };
         let caps_msg = DmabufMsg::HostCaps(caps.clone());
         let enc = caps_msg.encode();
-        assert_eq!(enc.len(), caps_msg.encoded_len());
         assert!(enc.len() <= MAX_MSG_BYTES);
         assert_eq!(caps_msg.expected_fds(), 0);
         assert_eq!(DmabufMsg::decode(&enc), Some(caps_msg));
@@ -570,7 +528,6 @@ mod tests {
 
         let reject = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 3, force_linear: true });
         let enc = reject.encode();
-        assert_eq!(enc.len(), reject.encoded_len());
         assert_eq!(reject.expected_fds(), 0);
         assert_eq!(DmabufMsg::decode(&enc), Some(reject));
     }

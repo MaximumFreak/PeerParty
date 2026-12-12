@@ -138,17 +138,6 @@ impl Condvar {
         self.0.wait(guard).unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn wait_while<'a, T, F>(
-        &self,
-        guard: MutexGuard<'a, T>,
-        condition: F,
-    ) -> MutexGuard<'a, T>
-    where
-        F: FnMut(&mut T) -> bool,
-    {
-        self.0.wait_while(guard, condition).unwrap_or_else(|e| e.into_inner())
-    }
-
     pub fn wait_timeout<'a, T>(
         &self,
         guard: MutexGuard<'a, T>,

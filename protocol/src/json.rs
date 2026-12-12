@@ -143,6 +143,48 @@ impl Json {
         matches!(self, Json::Null)
     }
 
+    pub fn get_str(&self, key: &str) -> Option<&str> {
+        self.get(key).as_str()
+    }
+
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        self.get(key).as_bool()
+    }
+
+    pub fn get_u64(&self, key: &str) -> Option<u64> {
+        self.get(key).as_u64()
+    }
+
+    pub fn get_u32(&self, key: &str) -> Option<u32> {
+        self.get(key).as_u64().and_then(|n| u32::try_from(n).ok())
+    }
+
+    pub fn get_u16(&self, key: &str) -> Option<u16> {
+        self.get(key).as_u64().and_then(|n| u16::try_from(n).ok())
+    }
+
+    pub fn get_u8(&self, key: &str) -> Option<u8> {
+        self.get(key).as_u64().and_then(|n| u8::try_from(n).ok())
+    }
+
+    pub fn get_i32(&self, key: &str) -> Option<i32> {
+        self.get(key).as_i64().and_then(|n| i32::try_from(n).ok())
+    }
+
+    /// Optional `u32` field: `Null`/missing -> `Some(None)`, valid `u32` -> `Some(Some(n))`,
+    /// anything else -> `None`.
+    pub fn get_opt_u32(&self, key: &str) -> Option<Option<u32>> {
+        match self.get(key) {
+            Json::Null => Some(None),
+            n => n.as_u64().and_then(|v| u32::try_from(v).ok()).map(Some),
+        }
+    }
+
+    /// `u32` field that defaults to `default` when `Null`/missing, failing on non-`u32`.
+    pub fn get_u32_or(&self, key: &str, default: u32) -> Option<u32> {
+        self.get_opt_u32(key).map(|v| v.unwrap_or(default))
+    }
+
     pub fn parse(text: &str) -> Option<Json> {
         let mut p = Parser {
             s: text.as_bytes(),
@@ -154,6 +196,92 @@ impl Json {
         (p.i == p.s.len()).then_some(v)
     }
 }
+
+/// Lightweight value-to-`Json` conversion for `json_obj!`.
+pub trait ToJson {
+    fn to_json(&self) -> Json;
+}
+
+impl<T: ToJson + ?Sized> ToJson for &T {
+    fn to_json(&self) -> Json {
+        (**self).to_json()
+    }
+}
+impl ToJson for Json {
+    fn to_json(&self) -> Json {
+        self.clone()
+    }
+}
+impl ToJson for bool {
+    fn to_json(&self) -> Json {
+        Json::Bool(*self)
+    }
+}
+impl ToJson for u8 {
+    fn to_json(&self) -> Json {
+        Json::u64((*self).into())
+    }
+}
+impl ToJson for u16 {
+    fn to_json(&self) -> Json {
+        Json::u64((*self).into())
+    }
+}
+impl ToJson for u32 {
+    fn to_json(&self) -> Json {
+        Json::u64((*self).into())
+    }
+}
+impl ToJson for u64 {
+    fn to_json(&self) -> Json {
+        Json::u64(*self)
+    }
+}
+impl ToJson for i32 {
+    fn to_json(&self) -> Json {
+        Json::int((*self).into())
+    }
+}
+impl ToJson for i64 {
+    fn to_json(&self) -> Json {
+        Json::int(*self)
+    }
+}
+impl ToJson for str {
+    fn to_json(&self) -> Json {
+        Json::Str(self.to_string())
+    }
+}
+impl ToJson for String {
+    fn to_json(&self) -> Json {
+        Json::Str(self.clone())
+    }
+}
+impl<T: ToJson> ToJson for Option<T> {
+    fn to_json(&self) -> Json {
+        self.as_ref().map_or(Json::Null, ToJson::to_json)
+    }
+}
+impl<T: ToJson> ToJson for [T] {
+    fn to_json(&self) -> Json {
+        Json::Arr(self.iter().map(ToJson::to_json).collect())
+    }
+}
+impl<T: ToJson> ToJson for Vec<T> {
+    fn to_json(&self) -> Json {
+        self.as_slice().to_json()
+    }
+}
+
+/// Builds a `Json::Obj` from `key => value` pairs using `ToJson`.
+macro_rules! json_obj {
+    ( $( $k:expr => $v:expr ),* $(,)? ) => {
+        $crate::json::Json::Obj(vec![
+            $( ($k.to_string(), $crate::json::ToJson::to_json(&$v)) ),*
+        ])
+    };
+}
+pub(crate) use json_obj;
 
 impl std::fmt::Display for Json {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

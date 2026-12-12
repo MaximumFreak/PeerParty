@@ -271,8 +271,6 @@ pub struct Forwarder {
     tcp_cv: Condvar,
     /// Count of connecting + active server-side (`!opener`) TCP streams for lock-free fast paths.
     incoming_tcp: AtomicUsize,
-    /// Fast lock-free check for hook hot paths: true when at least one internet peer is known.
-    has_internet: AtomicBool,
     /// Fast lock-free check: true when broadcasts should be relayed (internet peers, or
     /// remote-PC LAN peers while `vlan_mode` is active).
     has_relay: AtomicBool,
@@ -331,7 +329,6 @@ impl Forwarder {
             lan_aliases: AtomicBool::new(false),
             tcp_cv: Condvar::new(),
             incoming_tcp: AtomicUsize::new(0),
-            has_internet: AtomicBool::new(has_internet),
             has_relay: AtomicBool::new(has_internet),
             vlan_mode: AtomicBool::new(false),
             log,
@@ -371,12 +368,6 @@ impl Forwarder {
         self.incoming_tcp.load(Ordering::Acquire) != 0
     }
 
-    /// Fast check on the hook's send path: false with a single atomic load when no
-    /// internet peer is connected.
-    pub fn has_internet_peers(&self) -> bool {
-        self.has_internet.load(Ordering::Relaxed)
-    }
-
     /// Fast check on the hook's broadcast path: true when at least one peer should
     /// receive relayed broadcasts (any internet peer, or any remote-PC LAN peer in
     /// virtual LAN mode).
@@ -408,7 +399,6 @@ impl Forwarder {
         } else {
             false
         };
-        self.has_internet.store(any_inet, Ordering::Relaxed);
         self.has_relay.store(any_relay, Ordering::Relaxed);
     }
 
@@ -445,7 +435,6 @@ impl Forwarder {
         }
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
         let standing = self.lan.peers_by_standing();
-        let any_inet = standing.iter().any(|p| self.lan.peer_is_internet(*p));
         let peers: Vec<PeerId> = {
             let st = self.st.lock();
             standing
@@ -454,7 +443,6 @@ impl Forwarder {
                 .take(MAX_BROADCAST_PEERS)
                 .collect()
         };
-        self.has_internet.store(any_inet, Ordering::Relaxed);
         self.has_relay.store(!peers.is_empty(), Ordering::Relaxed);
         if peers.is_empty() {
             return;
@@ -543,7 +531,6 @@ impl Forwarder {
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
         let any_inet = ids.iter().any(|id| self.lan.peer_is_internet(*id));
         let any_relay = any_inet || (vlan && ids.iter().any(|id| self.should_relay_to(*id, &st.local_peers, true)));
-        self.has_internet.store(any_inet, Ordering::Relaxed);
         self.has_relay.store(any_relay, Ordering::Relaxed);
         st.peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
         st.vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
@@ -621,22 +608,11 @@ impl Forwarder {
             .name("peerparty-ipfwd-accept".into())
             .spawn(move || {
                 let _own = own;
-                if listener.set_nonblocking(true).is_err() {
+                if let Some(stream) = crate::accept_with_deadline(&listener, OPEN_WAIT, Duration::from_millis(5)) {
+                    me.run_tcp(peer, socket, stream, true, Some((addr, n)));
+                } else {
                     me.remove_tcp_dest(addr, n);
-                    return;
                 }
-                let deadline = Instant::now() + OPEN_WAIT;
-                while Instant::now() < deadline {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            me.run_tcp(peer, socket, stream, true, Some((addr, n)));
-                            return;
-                        }
-                        Err(_) => thread::sleep(Duration::from_millis(5)),
-                    }
-                }
-                me.remove_tcp_dest(addr, n);
             });
         if spawned.is_err() {
             self.remove_tcp_dest(addr, n);

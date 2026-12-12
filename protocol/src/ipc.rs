@@ -19,7 +19,7 @@
 
 use std::io::BufRead;
 
-use crate::json::Json;
+use crate::json::{Json, json_obj};
 
 /// The longest line the launcher takes from the hook (a state with many players and
 /// lobbies is a few tens of KB).
@@ -56,35 +56,15 @@ pub fn msg_type(v: &Json) -> Option<&str> {
 }
 
 fn text(v: &Json, key: &str) -> Option<String> {
-    v.get(key).as_str().map(|s| s.chars().take(MAX_TEXT).collect())
+    v.get_str(key).map(|s| s.chars().take(MAX_TEXT).collect())
 }
 
 fn texts(v: &Json, key: &str) -> Vec<String> {
     v.get(key).as_arr().iter().filter_map(Json::as_str).take(MAX_ITEMS).map(|s| s.chars().take(MAX_TEXT).collect()).collect()
 }
 
-fn strs(items: &[String]) -> Json {
-    Json::Arr(items.iter().map(|s| Json::str(s.as_str())).collect())
-}
-
-fn opt_str(s: &Option<String>) -> Json {
-    s.as_deref().map_or(Json::Null, Json::str)
-}
-
 fn flag(v: &Json, key: &str) -> bool {
-    v.get(key).as_bool() == Some(true)
-}
-
-fn u32_of(v: &Json, key: &str) -> Option<u32> {
-    v.get(key).as_u64().and_then(|n| u32::try_from(n).ok())
-}
-
-/// A field that may be missing (`default`) but, when there, must be a `u32`.
-fn u32_or(v: &Json, key: &str, default: u32) -> Option<u32> {
-    match v.get(key) {
-        Json::Null => Some(default),
-        n => n.as_u64().and_then(|n| u32::try_from(n).ok()),
-    }
+    v.get_bool(key) == Some(true)
 }
 
 /// Why there's nothing to invite to (hook/src/invite.rs `why_not_for`): the overlay's
@@ -142,13 +122,15 @@ impl InviteBlock {
     }
 
     pub fn to_json(&self) -> Json {
-        let mut pairs = vec![("code", Json::str(self.code()))];
         match self {
-            InviteBlock::Official(items) | InviteBlock::LayersOff(items) | InviteBlock::Unsupported(items) => pairs.push(("items", strs(items))),
-            InviteBlock::PhotonRoom(room) => pairs.push(("room", Json::str(room.as_str()))),
-            InviteBlock::OfficialServers | InviteBlock::LearnFirst | InviteBlock::HostFirst => {}
+            InviteBlock::Official(items) | InviteBlock::LayersOff(items) | InviteBlock::Unsupported(items) => {
+                json_obj! { "code" => self.code(), "items" => items }
+            }
+            InviteBlock::PhotonRoom(room) => json_obj! { "code" => self.code(), "room" => room },
+            InviteBlock::OfficialServers | InviteBlock::LearnFirst | InviteBlock::HostFirst => {
+                json_obj! { "code" => self.code() }
+            }
         }
-        Json::obj(pairs)
     }
 
     pub fn from_json(v: &Json) -> Option<InviteBlock> {
@@ -433,61 +415,19 @@ pub enum WinInput {
 impl WinInput {
     pub fn to_json(&self) -> Json {
         match *self {
-            WinInput::MouseMove { x, y, buttons } => Json::obj(vec![
-                ("kind", Json::str("mm")),
-                ("x", Json::int(i64::from(x))),
-                ("y", Json::int(i64::from(y))),
-                ("b", Json::u64(u64::from(buttons))),
-            ]),
-            WinInput::MouseButton { x, y, bit, down, buttons } => Json::obj(vec![
-                ("kind", Json::str("mb")),
-                ("x", Json::int(i64::from(x))),
-                ("y", Json::int(i64::from(y))),
-                ("bit", Json::u64(u64::from(bit))),
-                ("d", Json::Bool(down)),
-                ("b", Json::u64(u64::from(buttons))),
-            ]),
-            WinInput::MouseWheel { x, y, delta, buttons } => Json::obj(vec![
-                ("kind", Json::str("mw")),
-                ("x", Json::int(i64::from(x))),
-                ("y", Json::int(i64::from(y))),
-                ("w", Json::int(i64::from(delta))),
-                ("b", Json::u64(u64::from(buttons))),
-            ]),
-            WinInput::Key { vk, down } => Json::obj(vec![
-                ("kind", Json::str("k")),
-                ("vk", Json::u64(u64::from(vk))),
-                ("d", Json::Bool(down)),
-            ]),
+            WinInput::MouseMove { x, y, buttons } => json_obj! { "kind" => "mm", "x" => x, "y" => y, "b" => buttons },
+            WinInput::MouseButton { x, y, bit, down, buttons } => json_obj! { "kind" => "mb", "x" => x, "y" => y, "bit" => bit, "d" => down, "b" => buttons },
+            WinInput::MouseWheel { x, y, delta, buttons } => json_obj! { "kind" => "mw", "x" => x, "y" => y, "w" => delta, "b" => buttons },
+            WinInput::Key { vk, down } => json_obj! { "kind" => "k", "vk" => vk, "d" => down },
         }
     }
 
     pub fn from_json(v: &Json) -> Option<WinInput> {
-        let i32_at = |k: &str| v.get(k).as_i64().and_then(|n| i32::try_from(n).ok());
-        let u32_at = |k: &str| v.get(k).as_u64().and_then(|n| u32::try_from(n).ok());
-        match v.get("kind").as_str()? {
-            "mm" => Some(WinInput::MouseMove {
-                x: i32_at("x")?,
-                y: i32_at("y")?,
-                buttons: u32_at("b").unwrap_or(0),
-            }),
-            "mb" => Some(WinInput::MouseButton {
-                x: i32_at("x")?,
-                y: i32_at("y")?,
-                bit: u32_at("bit")?,
-                down: flag(v, "d"),
-                buttons: u32_at("b").unwrap_or(0),
-            }),
-            "mw" => Some(WinInput::MouseWheel {
-                x: i32_at("x")?,
-                y: i32_at("y")?,
-                delta: i32_at("w")?,
-                buttons: u32_at("b").unwrap_or(0),
-            }),
-            "k" => Some(WinInput::Key {
-                vk: u32_at("vk").and_then(|n| u8::try_from(n).ok())?,
-                down: flag(v, "d"),
-            }),
+        match v.get_str("kind")? {
+            "mm" => Some(WinInput::MouseMove { x: v.get_i32("x")?, y: v.get_i32("y")?, buttons: v.get_u32("b").unwrap_or(0) }),
+            "mb" => Some(WinInput::MouseButton { x: v.get_i32("x")?, y: v.get_i32("y")?, bit: v.get_u32("bit")?, down: flag(v, "d"), buttons: v.get_u32("b").unwrap_or(0) }),
+            "mw" => Some(WinInput::MouseWheel { x: v.get_i32("x")?, y: v.get_i32("y")?, delta: v.get_i32("w")?, buttons: v.get_u32("b").unwrap_or(0) }),
+            "k" => Some(WinInput::Key { vk: v.get_u8("vk")?, down: flag(v, "d") }),
             _ => None,
         }
     }
@@ -495,40 +435,34 @@ impl WinInput {
 
 impl HostMsg {
     pub fn to_json(&self) -> Json {
-        let t = |t: &str, mut rest: Vec<(&str, Json)>| {
-            rest.insert(0, ("t", Json::str(t)));
-            Json::obj(rest)
-        };
         match self {
-            HostMsg::Invite { to } => t("invite", vec![("to", opt_str(to))]),
-            HostMsg::Accept { id } => t("accept", vec![("id", Json::u64(*id))]),
-            HostMsg::Decline { id } => t("decline", vec![("id", Json::u64(*id))]),
-            HostMsg::Paste => t("paste", vec![]),
-            HostMsg::Copy { text } => t("copy", vec![("text", Json::str(text.as_str()))]),
-            HostMsg::Join { peer } => t("join", vec![("peer", Json::str(peer.as_str()))]),
-            HostMsg::Block { peer } => t("block", vec![("peer", Json::str(peer.as_str()))]),
-            HostMsg::Unblock { peer } => t("unblock", vec![("peer", Json::str(peer.as_str()))]),
-            HostMsg::Mic { on } => t("mic", vec![("on", Json::Bool(*on))]),
-            HostMsg::Mute { peer, on } => t("mute", vec![("peer", Json::str(peer.as_str())), ("on", Json::Bool(*on))]),
-            HostMsg::Set { key, value } => t("set", vec![("key", Json::str(key.as_str())), ("value", Json::str(value.as_str()))]),
-            HostMsg::Overlay { visible, why, pads_held } => {
-                t("overlay", vec![("visible", Json::Bool(*visible)), ("why", opt_str(why)), ("pads_held", Json::Bool(*pads_held))])
-            }
-            HostMsg::PadsHeld { on } => t("pads_held", vec![("on", Json::Bool(*on))]),
-            HostMsg::Hotkeys { vks } => t("hotkeys", vec![("vks", Json::Arr(vks.iter().map(|&k| Json::Int(k as i64)).collect()))]),
-            HostMsg::Note { text } => t("note", vec![("text", Json::str(text.as_str()))]),
-            HostMsg::Frame { name } => t("frame", vec![("name", Json::str(name.as_str()))]),
-            HostMsg::Instance(spec) => t("instance", vec![("spec", spec.to_json())]),
-            HostMsg::InputShm { name } => t("input_shm", vec![("name", Json::str(name.as_str()))]),
+            HostMsg::Invite { to } => json_obj! { "t" => "invite", "to" => to },
+            HostMsg::Accept { id } => json_obj! { "t" => "accept", "id" => id },
+            HostMsg::Decline { id } => json_obj! { "t" => "decline", "id" => id },
+            HostMsg::Paste => json_obj! { "t" => "paste" },
+            HostMsg::Copy { text } => json_obj! { "t" => "copy", "text" => text },
+            HostMsg::Join { peer } => json_obj! { "t" => "join", "peer" => peer },
+            HostMsg::Block { peer } => json_obj! { "t" => "block", "peer" => peer },
+            HostMsg::Unblock { peer } => json_obj! { "t" => "unblock", "peer" => peer },
+            HostMsg::Mic { on } => json_obj! { "t" => "mic", "on" => on },
+            HostMsg::Mute { peer, on } => json_obj! { "t" => "mute", "peer" => peer, "on" => on },
+            HostMsg::Set { key, value } => json_obj! { "t" => "set", "key" => key, "value" => value },
+            HostMsg::Overlay { visible, why, pads_held } => json_obj! { "t" => "overlay", "visible" => visible, "why" => why, "pads_held" => pads_held },
+            HostMsg::PadsHeld { on } => json_obj! { "t" => "pads_held", "on" => on },
+            HostMsg::Hotkeys { vks } => json_obj! { "t" => "hotkeys", "vks" => vks },
+            HostMsg::Note { text } => json_obj! { "t" => "note", "text" => text },
+            HostMsg::Frame { name } => json_obj! { "t" => "frame", "name" => name },
+            HostMsg::Instance(spec) => json_obj! { "t" => "instance", "spec" => spec.to_json() },
+            HostMsg::InputShm { name } => json_obj! { "t" => "input_shm", "name" => name },
             HostMsg::Capture { enabled, ring, event, pace, pixels } => {
-                let mut fields = vec![("enabled", Json::Bool(*enabled)), ("ring", opt_str(ring)), ("event", opt_str(event)), ("pixels", Json::Bool(*pixels))];
-                if let Some(p) = pace {
-                    fields.push(("pace", Json::str(p.as_str())));
+                let mut obj = json_obj! { "t" => "capture", "enabled" => enabled, "ring" => ring, "event" => event, "pixels" => pixels };
+                if let (Some(p), Json::Obj(fields)) = (pace, &mut obj) {
+                    fields.push(("pace".into(), Json::str(p.as_str())));
                 }
-                t("capture", fields)
+                obj
             }
-            HostMsg::DevicesChanged => t("devices_changed", vec![]),
-            HostMsg::WinInput(ev) => t("win_input", vec![("ev", ev.to_json())]),
+            HostMsg::DevicesChanged => json_obj! { "t" => "devices_changed" },
+            HostMsg::WinInput(ev) => json_obj! { "t" => "win_input", "ev" => ev.to_json() },
         }
     }
 
@@ -537,8 +471,8 @@ impl HostMsg {
         let s = |k: &str| text(v, k);
         Some(match msg_type(v)? {
             "invite" => HostMsg::Invite { to: s("to") },
-            "accept" => HostMsg::Accept { id: v.get("id").as_u64()? },
-            "decline" => HostMsg::Decline { id: v.get("id").as_u64()? },
+            "accept" => HostMsg::Accept { id: v.get_u64("id")? },
+            "decline" => HostMsg::Decline { id: v.get_u64("id")? },
             "paste" => HostMsg::Paste,
             "copy" => HostMsg::Copy { text: s("text")? },
             "join" => HostMsg::Join { peer: s("peer")? },
@@ -609,10 +543,10 @@ impl SurfaceMsg {
             Json::Null => None,
             p => Some(p.as_str().filter(|p| !p.is_empty() && p.len() <= MAX_TEXT)?.to_string()),
         };
-        let width = u32_of(v, "width").filter(|w| *w != 0)?;
-        let height = u32_of(v, "height").filter(|h| *h != 0)?;
-        let format = u32_or(v, "format", 0)?;
-        let stride = u32_or(v, "stride", 0)?;
+        let width = v.get_u32("width").filter(|w| *w != 0)?;
+        let height = v.get_u32("height").filter(|h| *h != 0)?;
+        let format = v.get_u32_or("format", 0)?;
+        let stride = v.get_u32_or("stride", 0)?;
         let (textures, content, release) = if pixels.is_some() {
             // Rows that fit their pixels, in a format the compositor reads.
             let bpp = crate::frame_ring::bytes_per_pixel(format)?;
@@ -623,11 +557,11 @@ impl SurfaceMsg {
         } else {
             let textures: Option<Vec<u64>> = v.get("textures").as_arr().iter().map(Json::as_u64).collect();
             let textures = textures.filter(|t| t.len() == crate::frame_ring::SLOTS && t.iter().all(|h| *h != 0))?;
-            (textures, v.get("content").as_u64().filter(|h| *h != 0)?, v.get("release").as_u64().filter(|h| *h != 0)?)
+            (textures, v.get_u64("content").filter(|h| *h != 0)?, v.get_u64("release").filter(|h| *h != 0)?)
         };
-        let m = SurfaceMsg {
-            pid: u32_of(v, "pid")?,
-            generation: u32_of(v, "generation").filter(|g| *g != 0)?,
+        Some(SurfaceMsg {
+            pid: v.get_u32("pid")?,
+            generation: v.get_u32("generation").filter(|g| *g != 0)?,
             textures,
             content,
             release,
@@ -635,11 +569,10 @@ impl SurfaceMsg {
             height,
             format,
             api: text(v, "api").unwrap_or_default(),
-            color_space: u32_or(v, "color_space", 0)?,
+            color_space: v.get_u32_or("color_space", 0)?,
             pixels,
             stride,
-        };
-        Some(m)
+        })
     }
 }
 
@@ -690,39 +623,31 @@ impl HookMsg {
                 pairs.extend(v.as_obj().iter().filter(|(k, _)| k != "t").cloned());
                 Json::Obj(pairs)
             }
-            HookMsg::Open { page, peer } => Json::obj(vec![("t", Json::str("open")), ("page", Json::str(page.as_str())), ("peer", opt_str(peer))]),
+            HookMsg::Open { page, peer } => json_obj! { "t" => "open", "page" => page, "peer" => peer },
             HookMsg::Note(n) => n.to_json(),
-            HookMsg::LocalSaves { service, path } => {
-                Json::obj(vec![("t", Json::str("local_saves")), ("service", Json::str(service.as_str())), ("path", Json::str(path.as_str()))])
-            }
-            HookMsg::Close => Json::obj(vec![("t", Json::str("close"))]),
-            HookMsg::CursorLock { on } => Json::obj(vec![("t", Json::str("cursor_lock")), ("on", Json::Bool(*on))]),
-            HookMsg::CursorHide { hidden } => Json::obj(vec![("t", Json::str("cursor_hide")), ("hidden", Json::Bool(*hidden))]),
-            HookMsg::CursorShape { handle } => Json::obj(vec![("t", Json::str("cursor_shape")), ("handle", Json::u64(*handle))]),
-            HookMsg::Log(text) => Json::obj(vec![("t", Json::str("log")), ("text", Json::str(text.as_str()))]),
-            HookMsg::Viewport { width, height, hwnd, api } => Json::obj(vec![
-                ("t", Json::str("viewport")),
-                ("width", Json::u64((*width).into())),
-                ("height", Json::u64((*height).into())),
-                ("hwnd", Json::u64(*hwnd)),
-                ("api", Json::str(api.as_str())),
-            ]),
-            HookMsg::Surface(m) => Json::obj(vec![
-                ("t", Json::str("surface")),
-                ("pid", Json::u64(m.pid.into())),
-                ("generation", Json::u64(m.generation.into())),
-                ("textures", Json::Arr(m.textures.iter().map(|h| Json::u64(*h)).collect())),
-                ("content", Json::u64(m.content)),
-                ("release", Json::u64(m.release)),
-                ("width", Json::u64(m.width.into())),
-                ("height", Json::u64(m.height.into())),
-                ("format", Json::u64(m.format.into())),
-                ("api", Json::str(m.api.as_str())),
-                ("color_space", Json::u64(m.color_space.into())),
-                ("pixels", opt_str(&m.pixels)),
-                ("stride", Json::u64(m.stride.into())),
-            ]),
-            HookMsg::SurfaceCleared => Json::obj(vec![("t", Json::str("surface_cleared"))]),
+            HookMsg::LocalSaves { service, path } => json_obj! { "t" => "local_saves", "service" => service, "path" => path },
+            HookMsg::Close => json_obj! { "t" => "close" },
+            HookMsg::CursorLock { on } => json_obj! { "t" => "cursor_lock", "on" => on },
+            HookMsg::CursorHide { hidden } => json_obj! { "t" => "cursor_hide", "hidden" => hidden },
+            HookMsg::CursorShape { handle } => json_obj! { "t" => "cursor_shape", "handle" => handle },
+            HookMsg::Log(text) => json_obj! { "t" => "log", "text" => text },
+            HookMsg::Viewport { width, height, hwnd, api } => json_obj! { "t" => "viewport", "width" => width, "height" => height, "hwnd" => hwnd, "api" => api },
+            HookMsg::Surface(m) => json_obj! {
+                "t" => "surface",
+                "pid" => m.pid,
+                "generation" => m.generation,
+                "textures" => m.textures,
+                "content" => m.content,
+                "release" => m.release,
+                "width" => m.width,
+                "height" => m.height,
+                "format" => m.format,
+                "api" => m.api,
+                "color_space" => m.color_space,
+                "pixels" => m.pixels,
+                "stride" => m.stride,
+            },
+            HookMsg::SurfaceCleared => json_obj! { "t" => "surface_cleared" },
         }
     }
 
@@ -734,13 +659,13 @@ impl HookMsg {
             "note" => HookMsg::Note(Notice::from_json(v)),
             "local_saves" => HookMsg::LocalSaves { service: text(v, "service")?, path: text(v, "path").unwrap_or_default() },
             "close" => HookMsg::Close,
-            "cursor_lock" => HookMsg::CursorLock { on: v.get("on").as_bool()? },
-            "cursor_hide" => HookMsg::CursorHide { hidden: v.get("hidden").as_bool()? },
-            "cursor_shape" => HookMsg::CursorShape { handle: v.get("handle").as_u64()? },
+            "cursor_lock" => HookMsg::CursorLock { on: v.get_bool("on")? },
+            "cursor_hide" => HookMsg::CursorHide { hidden: v.get_bool("hidden")? },
+            "cursor_shape" => HookMsg::CursorShape { handle: v.get_u64("handle")? },
             "log" => HookMsg::Log(text(v, "text")?),
             "viewport" => HookMsg::Viewport {
-                width: u32_of(v, "width")?,
-                height: u32_of(v, "height")?,
+                width: v.get_u32("width")?,
+                height: v.get_u32("height")?,
                 hwnd: match v.get("hwnd") {
                     Json::Null => 0,
                     h => h.as_u64()?,

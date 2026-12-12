@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -240,8 +240,7 @@ struct RegEntry {
 pub struct RelayServer {
     sock: UdpSocket,
     _own: own::Held,
-    secret: [u8; 32],
-    t0: Instant,
+    cookies: super::CookieJar,
     regs: HashMap<([u8; 16], [u8; 16]), RegEntry>,
     ctrl_limit: RateLimit,
     fwd_limit: RateLimit,
@@ -255,8 +254,7 @@ impl RelayServer {
         Ok(RelayServer {
             sock,
             _own: own::udp(port),
-            secret: crypto::random_array(),
-            t0: Instant::now(),
+            cookies: super::CookieJar::new(Instant::now(), CHALLENGE_TTL),
             regs: HashMap::new(),
             ctrl_limit: RateLimit::new(32.0, 8.0),
             fwd_limit: RateLimit::new(512.0, 256.0),
@@ -265,29 +263,6 @@ impl RelayServer {
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.sock.local_addr()
-    }
-
-    fn cookie_slot(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.t0).as_secs() / CHALLENGE_TTL.as_secs()
-    }
-
-    fn make_cookie(&self, from: SocketAddr, nonce: &[u8; 8], slot: u64) -> [u8; 16] {
-        let ip_bytes = match from.ip() {
-            IpAddr::V4(v4) => v4.octets().to_vec(),
-            IpAddr::V6(v6) => v6.octets().to_vec(),
-        };
-        crypto::mac16(&self.secret, &[&ip_bytes, &from.port().to_le_bytes(), nonce, &slot.to_le_bytes()])
-    }
-
-    fn cookie_ok(&self, from: SocketAddr, nonce: &[u8; 8], cookie: &[u8; 16], now: Instant) -> bool {
-        let slot = self.cookie_slot(now);
-        [Some(slot), slot.checked_sub(1)].into_iter().flatten().any(|s| {
-            let ip_bytes = match from.ip() {
-                IpAddr::V4(v4) => v4.octets().to_vec(),
-                IpAddr::V6(v6) => v6.octets().to_vec(),
-            };
-            crypto::mac16_ok(&self.secret, &[&ip_bytes, &from.port().to_le_bytes(), nonce, &s.to_le_bytes()], cookie)
-        })
     }
 
     pub fn handle_packet(&mut self, from: SocketAddr, d: &[u8], now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
@@ -299,11 +274,11 @@ impl RelayServer {
                 if !self.ctrl_limit.allow(from.ip(), now) {
                     return out;
                 }
-                let cookie = self.make_cookie(from, &nonce, self.cookie_slot(now));
+                let cookie = self.cookies.make(from, &nonce, now);
                 out.push((from, encode_challenge_ack(&nonce, &cookie)));
             }
             Frame::Register { room_tag, token, nonce, cookie } => {
-                if !self.ctrl_limit.allow(from.ip(), now) || !self.cookie_ok(from, &nonce, &cookie, now) {
+                if !self.ctrl_limit.allow(from.ip(), now) || !self.cookies.verify(from, &nonce, &cookie, now) {
                     return out;
                 }
                 let key = (room_tag, token);
