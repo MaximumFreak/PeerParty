@@ -13,6 +13,9 @@ crate::sys::ffi::ffi_fn! {
         };
         let invitation = unsafe { text(invitation) };
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(net) {
+            return E_NETWORK_GONE;
+        }
         let entity = s.users.get(&user).map(|u| u.entity.to_string_lossy().to_string()).unwrap_or_else(crate::playfab::entity_id);
         let Some(n) = s.networks.get_mut(&net) else {
             return E_BAD_HANDLE;
@@ -87,6 +90,9 @@ crate::sys::ffi::ffi_fn! {
             return E_UNSUPPORTED;
         };
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(net) {
+            return E_NETWORK_GONE;
+        }
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -381,6 +387,9 @@ crate::sys::ffi::ffi_fn! {
         let entities = unsafe { invitation_entities(config) };
         let revocability = if config.is_null() { 0 } else { unsafe { (*config).revocability } };
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(net) {
+            return E_NETWORK_GONE;
+        }
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -422,6 +431,9 @@ crate::sys::ffi::ffi_fn! {
             return E_UNSUPPORTED;
         };
         let mut s = crate::sys::lock(&STATE);
+        if s.forgotten(net) {
+            return E_NETWORK_GONE;
+        }
         let Some(n) = s.networks.get(&net) else {
             return E_BAD_HANDLE;
         };
@@ -461,7 +473,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_network_statistics(_0: usize, count: u32, _types: usize, values: *mut u64) -> u32 {
         // `put` skips only a null pointer, not the ones past it.
-        if values.is_null() && count > 0 {
+        if (values.is_null() && count > 0) || count > 1024 {
             return E_BAD_ARG;
         }
         for i in 0..count as usize {
@@ -486,6 +498,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = net::lan() else {
             return E_UNSUPPORTED;
         };
+        if (target_count > 0 && targets.is_null())
+            || target_count > 1024
+            || (buffer_count > 0 && buffers.is_null())
+            || buffer_count > 4096
+        {
+            return E_BAD_ARG;
+        }
         let mut s = crate::sys::lock(&STATE);
         // A destroyed endpoint's handle lives until the game has seen it go: it can't send.
         let Some(e) = s.endpoints.get(&ep).filter(|_| !s.forgotten(ep)) else {
@@ -500,10 +519,7 @@ crate::sys::ffi::ffi_fn! {
         let Some(n) = s.networks.get(&network) else {
             return E_NETWORK_GONE;
         };
-        if buffer_count > 0 && buffers.is_null() {
-            return E_BAD_ARG;
-        }
-        let peers: Vec<PeerId> = if target_count == 0 || targets.is_null() {
+        let peers: Vec<PeerId> = if target_count == 0 {
             n.remote
                 .iter()
                 .filter(|r| !s.forgotten(**r))
@@ -641,7 +657,7 @@ crate::sys::ffi::ffi_fn! {
         values: *mut u64,
     ) -> u32 {
         // `put` skips only a null pointer, not the ones past it.
-        if values.is_null() && count > 0 {
+        if (values.is_null() && count > 0) || count > 1024 {
             return E_BAD_ARG;
         }
         for i in 0..count as usize {

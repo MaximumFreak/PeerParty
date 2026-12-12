@@ -357,10 +357,13 @@ impl State {
         for ep in stray {
             self.drop_endpoint(net, ep, reason);
         }
-        // A held endpoint was never created: fail its creation instead of destroying it.
+        // A pending auth or held endpoint was never completed: fail them before tearing down.
+        let cancel_code = if async_id.is_some() { LEAVE_NETWORK_CALLED } else { CANCELED_BY_TITLE };
+        if let Some(p) = self.networks.get_mut(&net).and_then(|n| n.auth.take()) {
+            self.auth_done(lan, net, p, cancel_code);
+        }
         if self.networks[&net].held_endpoint.is_some() {
-            let code = if async_id.is_some() { LEAVE_NETWORK_CALLED } else { CANCELED_BY_TITLE };
-            self.release_endpoint(Some(lan), net, code);
+            self.release_endpoint(Some(lan), net, cancel_code);
         }
         if let Some(ep) = self.networks[&net].local_endpoint {
             self.push(EndpointDestroyed {
@@ -685,6 +688,9 @@ pub(super) fn connect_failed(s: &mut State, lan: &Lan, h: usize, code: u32) {
         async_id,
         network: h,
     });
+    if let Some(p) = s.networks.get_mut(&h).and_then(|n| n.auth.take()) {
+        s.auth_done(lan, h, p, code);
+    }
     s.release_endpoint(Some(lan), h, code);
     if let Some(ep) = s.networks.get_mut(&h).and_then(|n| n.local_endpoint.take()) {
         s.forget.push(ep);

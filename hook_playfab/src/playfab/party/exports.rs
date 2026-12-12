@@ -220,6 +220,7 @@ crate::sys::ffi::ffi_fn! {
             s.chats_cleanup(lan);
             for n in s.networks.values() {
                 let _ = lan.leave(&n.guid);
+                lan.close_socket(&format!("{SOCKET_PREFIX}{}", n.guid));
             }
             for guid in s.hosted.keys() {
                 let _ = lan.leave(guid);
@@ -457,6 +458,9 @@ crate::sys::ffi::ffi_fn! {
         }
         let descriptor = unsafe { descriptor.read_unaligned() };
         let guid = fixed_str(&descriptor.id);
+        if guid.is_empty() {
+            return E_BAD_ARG;
+        }
         let mut s = crate::sys::lock(&STATE);
         if let Some(h) = s.network_of_guid(&guid) {
             unsafe { put(out, h) };
@@ -535,7 +539,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_deserialize_descriptor(text_in: *const c_char, out: *mut Descriptor) -> u32 {
         let text = unsafe { text(text_in) };
-        let Some(guid) = text.strip_prefix(DESCRIPTOR_PREFIX) else {
+        let Some(guid) = text.strip_prefix(DESCRIPTOR_PREFIX).filter(|g| !g.is_empty()) else {
             log!("party-lan descriptor not from peerparty: {text}");
             return E_BAD_ARG;
         };
