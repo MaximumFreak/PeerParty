@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 peerparty_core = { path = "../core" }
+peerparty_hook_demonware = { path = "../hook_demonware" }
 peerparty_hook_eos = { path = "../hook_eos" }
 peerparty_hook_galaxy = { path = "../hook_galaxy" }
 peerparty_hook_gfwl = { path = "../hook_gfwl" }
@@ -34,6 +35,7 @@ winresource = "0.1"
 [dev-dependencies]
 # Tests claim their ports from core's allocator (core/src/test_ports.rs).
 peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_demonware = { path = "../hook_demonware", features = ["test-util"] }
 peerparty_hook_photon = { path = "../hook_photon", features = ["test-util"] }
 peerparty_hook_rallyhere = { path = "../hook_rallyhere", features = ["test-util"] }
 peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
