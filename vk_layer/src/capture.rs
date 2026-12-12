@@ -276,6 +276,10 @@ impl SwapchainCapture {
             // the first swapchain allocates its DMA-BUF ring.
             client.wait_for_host_caps(Duration::from_millis(10));
         }
+        if client.is_dead() {
+            unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
+            return None;
+        }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
             negotiate_modifiers(local_mods, client.host_caps(), capture_vk_format, force_linear)
