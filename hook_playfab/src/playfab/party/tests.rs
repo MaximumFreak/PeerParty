@@ -629,3 +629,61 @@ fn dont_copy_sends_get_their_buffers_back() {
     let c = unsafe { &*(s.queue[1].ptr as *const DataBuffersReturned) };
     assert_eq!((c.buffer_count, c.buffers), (0, 0));
 }
+
+#[test]
+fn pending_auth_fails_when_connect_fails_or_network_ends() {
+    let lan = Lan::start(peerparty_core::Options {
+        game: format!("test:partyauth:{}", std::process::id()),
+        identity: peerparty_core::Identity::ephemeral("a"),
+        discovery_port: peerparty_core::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: true,
+        public_voice: None,
+    })
+    .expect("start");
+    let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+    let pending = |async_id: usize| auth::Pending {
+        user: 1,
+        entity: "E1".into(),
+        invitation: "inv1".into(),
+        async_id,
+        until: Instant::now() + auth::AUTH_WAIT,
+        published: false,
+    };
+
+    let mut s = with_network();
+    s.networks.get_mut(&NET).unwrap().local_endpoint = None;
+    s.networks.get_mut(&NET).unwrap().auth = Some(pending(42));
+    connect_failed(&mut s, &lan, NET, NETWORK_NO_LONGER_EXISTS);
+    assert_eq!(
+        types(&s),
+        vec![CONNECT_TO_NETWORK_COMPLETED, AUTHENTICATE_LOCAL_USER_COMPLETED, LOCAL_USER_REMOVED, NETWORK_DESTROYED]
+    );
+    let a = unsafe { &*(s.queue[1].ptr as *const AuthenticateCompleted) };
+    assert_eq!((a.result, a.async_id), (NETWORK_NO_LONGER_EXISTS, 42));
+    assert!(s.networks[&NET].auth.is_none());
+
+    let mut s = with_network();
+    s.networks.get_mut(&NET).unwrap().local_endpoint = None;
+    s.networks.get_mut(&NET).unwrap().auth = Some(pending(99));
+    s.end_network(&lan, NET, REASON_REQUESTED, Some(100));
+    assert_eq!(
+        types(&s),
+        vec![AUTHENTICATE_LOCAL_USER_COMPLETED, LOCAL_USER_REMOVED, LEAVE_NETWORK_COMPLETED, NETWORK_DESTROYED]
+    );
+    let a = unsafe { &*(s.queue[0].ptr as *const AuthenticateCompleted) };
+    assert_eq!((a.result, a.async_id), (LEAVE_NETWORK_CALLED, 99));
+    assert!(s.networks[&NET].auth.is_none());
+}
+
+#[test]
+fn empty_descriptor_and_implausible_stat_counts_are_rejected() {
+    let mut out = descriptor_for("x");
+    let dangling = std::ptr::NonNull::<u64>::dangling().as_ptr();
+    assert_eq!(unsafe { party_deserialize_descriptor(c"PP1-".as_ptr(), &mut out) }, E_BAD_ARG);
+    assert_eq!(unsafe { party_network_statistics(0, u32::MAX, 0, dangling) }, E_BAD_ARG);
+    assert_eq!(unsafe { party_endpoint_statistics(0, 0, 0, u32::MAX, 0, dangling) }, E_BAD_ARG);
+}
