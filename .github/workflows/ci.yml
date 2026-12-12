@@ -9,6 +9,8 @@ on:
 
 env:
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SCCACHE_GHA_ENABLED: "true"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -31,6 +33,8 @@ jobs:
       linux_ci: ${{ steps.plan.outputs.linux_ci }}
       win_full_build: ${{ steps.plan.outputs.win_full_build }}
       linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
+      hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
+      launcher_pkgs: ${{ steps.plan.outputs.launcher_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
 
@@ -41,7 +45,7 @@ jobs:
       - name: Repository hygiene checks
         run: |
           python3 - << 'EOF'
-          import pathlib, re, subprocess, sys
+          import pathlib, re, subprocess, sys, tomllib
 
           required = [
               "LICENSE",
@@ -67,12 +71,20 @@ jobs:
           if bad:
               sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
 
-          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "hook_rt/Cargo.toml", "hook_input/Cargo.toml", "hook_photon/Cargo.toml", "hook_rallyhere/Cargo.toml", "hook_video/Cargo.toml", "hook_voice/Cargo.toml", "hook_eos/Cargo.toml", "hook_playfab/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
-              text = pathlib.Path(manifest).read_text(encoding="utf-8")
+          ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          members = ws.get("workspace", {}).get("members", [])
+          for member in members:
+              manifest = pathlib.Path(member) / "Cargo.toml"
+              text = manifest.read_text(encoding="utf-8")
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
 
-          # Every top-level extern FFI entry point in hook/src/, hook_rt/src/, hook_input/src/, hook_photon/src/, hook_rallyhere/src/, hook_video/src/, hook_voice/src/, hook_eos/src/, and hook_playfab/src/ must be wrapped in ffi_fn!
+          hook_src_dirs = sorted(
+              f"{m}/src" for m in members
+              if (m == "hook" or m.startswith("hook_")) and (pathlib.Path(m) / "src").is_dir()
+          )
+
+          # Every top-level extern FFI entry point in hook*/src/ must be wrapped in ffi_fn!
           # (or explicitly allowlisted below with direct catch_unwind/catch_ffi) so Rust 2024's
           # nounwind extern ABI never aborts the game process on a panic.
           ffi_allowlist = {
@@ -82,7 +94,7 @@ jobs:
           }
           bare_ffi = []
           hook_rs = [
-              p for root in ("hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src", "hook_eos/src", "hook_playfab/src")
+              p for root in hook_src_dirs
               for p in pathlib.Path(root).rglob("*.rs")
               if "test" not in p.name
           ]
@@ -110,7 +122,7 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ("core/src", "hook/src", "hook_rt/src", "hook_input/src", "hook_photon/src", "hook_rallyhere/src", "hook_video/src", "hook_voice/src", "hook_eos/src", "hook_playfab/src"):
+          for root in ["core/src", *hook_src_dirs]:
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
@@ -136,10 +148,10 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'hook_rt/src/**', 'hook_rt/Cargo.toml', 'hook_input/src/**', 'hook_input/Cargo.toml', 'hook_photon/src/**', 'hook_photon/Cargo.toml', 'hook_rallyhere/src/**', 'hook_rallyhere/Cargo.toml', 'hook_video/src/**', 'hook_video/Cargo.toml', 'hook_voice/src/**', 'hook_voice/Cargo.toml', 'hook_eos/src/**', 'hook_eos/Cargo.toml', 'hook_playfab/src/**', 'hook_playfab/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
-          import json, os, re, subprocess
+          import json, os, pathlib, re, subprocess, tomllib
 
           event = os.environ["EVENT_NAME"]
           hook_hash = os.environ["HOOK_HASH"]
@@ -152,6 +164,18 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                   fh.write(f"{k}={v}\n")
 
+          ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          members = ws.get("workspace", {}).get("members", [])
+          hook_pkgs, launcher_pkgs = [], []
+          for m in members:
+              pkg = tomllib.loads((pathlib.Path(m) / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+              if m == "hook" or m.startswith("hook_"):
+                  hook_pkgs.append(pkg)
+              elif m == "launcher" or m.startswith("launcher_"):
+                  launcher_pkgs.append(pkg)
+
+          write_out("hook_pkgs", " ".join(hook_pkgs))
+          write_out("launcher_pkgs", " ".join(launcher_pkgs))
           write_out("hook_hash", hook_hash)
 
           run_all = event != "pull_request"
@@ -201,9 +225,9 @@ jobs:
                       linux_ci = True
                   elif f.startswith("core/") or f.startswith("protocol/"):
                       test_core = test_hook = test_launcher = linux_ci = True
-                  elif f.startswith("hook/") or f.startswith("hook_rt/") or f.startswith("hook_input/") or f.startswith("hook_photon/") or f.startswith("hook_rallyhere/") or f.startswith("hook_video/") or f.startswith("hook_voice/") or f.startswith("hook_eos/") or f.startswith("hook_playfab/"):
+                  elif re.match(r"^hook(?:_[^/]+)?/", f):
                       test_hook = True
-                  elif f.startswith("launcher/"):
+                  elif re.match(r"^launcher(?:_[^/]+)?/", f):
                       test_launcher = True
                       linux_ci = True
                   elif f.startswith("vk_layer/"):
@@ -262,6 +286,9 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
@@ -269,10 +296,16 @@ jobs:
         shell: pwsh
         env:
           PEERPARTY_TEST_TURNS: "10"
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           cargo nextest run --profile ci --test-threads 10 --locked -p peerparty_core -p peerparty_protocol
           if ($LASTEXITCODE -ne 0) { throw "core/protocol nextest failed" }
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
   win-hook:
     name: Windows Tests (hook)
@@ -295,15 +328,31 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
       - name: Run hook crate tests
         shell: pwsh
+        env:
+          HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          cargo nextest run --profile ci --locked -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook_voice -p peerparty_hook_eos -p peerparty_hook_playfab -p peerparty_hook
+          $hookArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+            $hookArgs += @("-p", $pkg)
+          }
+          if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
+          cargo nextest run --profile ci --locked @hookArgs
           if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
   win-clippy:
     name: Windows Clippy (x64 & x86)
@@ -329,28 +378,43 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Run Clippy (core & hook x64/x86)
         shell: pwsh
         env:
           TEST_CORE: ${{ needs.changes.outputs.test_core }}
           TEST_HOOK: ${{ needs.changes.outputs.test_hook }}
+          HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
+          $hookArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+            $hookArgs += @("-p", $pkg)
+          }
           $pkgs = @()
           if ($env:TEST_CORE -eq "true") {
             $pkgs += @("-p", "peerparty_core", "-p", "peerparty_protocol")
           }
           if ($env:TEST_HOOK -eq "true") {
-            $pkgs += @("-p", "peerparty_hook_rt", "-p", "peerparty_hook_input", "-p", "peerparty_hook_photon", "-p", "peerparty_hook_rallyhere", "-p", "peerparty_hook_video", "-p", "peerparty_hook_voice", "-p", "peerparty_hook_eos", "-p", "peerparty_hook_playfab", "-p", "peerparty_hook")
+            if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
+            $pkgs += $hookArgs
           }
 
           cargo clippy --locked --no-deps @pkgs -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
 
           if ($env:TEST_HOOK -eq "true") {
-            cargo clippy --locked --no-deps -p peerparty_hook_rt -p peerparty_hook_input -p peerparty_hook_photon -p peerparty_hook_rallyhere -p peerparty_hook_video -p peerparty_hook_voice -p peerparty_hook_eos -p peerparty_hook_playfab -p peerparty_hook --target i686-pc-windows-msvc -- -D warnings
+            cargo clippy --locked --no-deps @hookArgs --target i686-pc-windows-msvc -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           }
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
   win-launcher:
     name: Windows Checks & Tests (launcher)
@@ -375,6 +439,9 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
@@ -383,12 +450,24 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_NO_BUILD_SHA: "1"
+          LAUNCHER_PKGS: ${{ needs.changes.outputs.launcher_pkgs }}
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          cargo clippy --locked --no-deps -p peerparty -- -D warnings -D dead_code -D unused_imports
+          $launcherArgs = @()
+          foreach ($pkg in ($env:LAUNCHER_PKGS -split '\s+' | Where-Object { $_ })) {
+            $launcherArgs += @("-p", $pkg)
+          }
+          if ($launcherArgs.Count -eq 0) { throw "No launcher workspace crates discovered" }
+          cargo clippy --locked --no-deps @launcherArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "launcher clippy failed" }
-          cargo nextest run --profile ci --locked -p peerparty
+          cargo nextest run --profile ci --locked @launcherArgs
           if ($LASTEXITCODE -ne 0) { throw "launcher nextest failed" }
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
   win-build-hook-x64:
     name: Windows Hook Build (x64)
@@ -694,6 +773,9 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Run Linux Clippy and tests
         shell: bash
         env:
@@ -701,27 +783,44 @@ jobs:
           PEERPARTY_NO_BUILD_SHA: "1"
           PEERPARTY_TEST_TURNS: "10"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTC_WRAPPER: sccache
           TEST_CORE: ${{ needs.changes.outputs.test_core }}
           TEST_LAUNCHER: ${{ needs.changes.outputs.test_launcher }}
+          LAUNCHER_PKGS: ${{ needs.changes.outputs.launcher_pkgs }}
         run: |
           set -euo pipefail
+          LAUNCHER_ARGS=()
+          for pkg in $LAUNCHER_PKGS; do
+            LAUNCHER_ARGS+=(-p "$pkg")
+          done
+          if [ "${#LAUNCHER_ARGS[@]}" -eq 0 ]; then
+            echo "No launcher workspace crates discovered" >&2
+            exit 1
+          fi
+          LAUNCHER_ARGS+=(-p peerparty_vk_layer)
+
           PKGS=()
           if [ "$TEST_CORE" = "true" ]; then
             PKGS+=(-p peerparty_core -p peerparty_protocol)
           fi
           if [ "$TEST_LAUNCHER" = "true" ]; then
-            PKGS+=(-p peerparty -p peerparty_vk_layer)
+            PKGS+=("${LAUNCHER_ARGS[@]}")
           fi
           if [ "${#PKGS[@]}" -eq 0 ]; then
-            PKGS=(-p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer)
+            PKGS=(-p peerparty_core -p peerparty_protocol "${LAUNCHER_ARGS[@]}")
           fi
           cargo clippy --locked --no-deps "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
           if [ "$TEST_CORE" = "true" ] || [ "$TEST_LAUNCHER" != "true" ]; then
             cargo nextest run --profile ci --test-threads 10 --locked -p peerparty_core -p peerparty_protocol
           fi
           if [ "$TEST_LAUNCHER" = "true" ] || [ "$TEST_CORE" != "true" ]; then
-            cargo nextest run --profile ci --locked -p peerparty -p peerparty_vk_layer
+            cargo nextest run --profile ci --locked "${LAUNCHER_ARGS[@]}"
           fi
+
+      - name: Show sccache stats
+        if: always()
+        shell: bash
+        run: sccache --show-stats
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
