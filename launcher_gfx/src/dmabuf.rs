@@ -234,15 +234,11 @@ mod imp {
 
     impl ReceiverInner {
         fn send_on_peer(&self, peer: &UnixStream, payload: &[u8]) {
-            self.send_on_peer_with_fds(peer, payload, &[]);
-        }
-
-        fn send_on_peer_with_fds(&self, peer: &UnixStream, payload: &[u8], fds: &[RawFd]) {
             let _guard = self.send_lock.lock();
             let _ = send_msg_with_fds_flags(
                 peer.as_raw_fd(),
                 payload,
-                fds,
+                &[],
                 libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
             );
         }
@@ -290,10 +286,17 @@ mod imp {
         inner.send_on_peer(peer, &payload);
     }
 
-    fn send_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream, ring: &RingBlock) {
+    fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream) {
+        let _guard = inner.send_lock.lock();
+        let Some(ring) = inner.ring.lock().clone() else { return };
         let Some(fd) = ring.file_raw_fd() else { return };
         let payload = DmabufMsg::PaceRing.encode();
-        inner.send_on_peer_with_fds(peer, &payload, &[fd]);
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &payload,
+            &[fd],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
     }
 
     impl DmabufReceiver {
@@ -365,13 +368,13 @@ mod imp {
                 let imported = self.inner.imported.load(Ordering::Acquire);
                 new_ring.header().set_flag(FLAG_DMABUF_ACTIVE, imported);
             }
-            let send_ring = ring.clone();
+            let has_ring = ring.is_some();
             *guard = ring;
             drop(guard);
-            if let Some(new_ring) = send_ring
+            if has_ring
                 && let Some(peer) = self.inner.peer.lock().clone()
             {
-                send_pace_ring_on(&self.inner, &peer, &new_ring);
+                send_latest_pace_ring_on(&self.inner, &peer);
             }
         }
 
@@ -380,7 +383,10 @@ mod imp {
         pub fn set_imported(&self, imported: bool) {
             self.inner.imported.store(imported, Ordering::Release);
             if let Some(ring) = self.inner.ring.lock().as_ref() {
-                ring.header().set_flag(FLAG_DMABUF_ACTIVE, imported);
+                let was = ring.header().set_flag(FLAG_DMABUF_ACTIVE, imported);
+                if was && !imported {
+                    ring.signal_pace();
+                }
             }
         }
 
@@ -525,9 +531,7 @@ mod imp {
                                 if let Some(caps) = inner.host_caps.lock().clone() {
                                     send_host_caps_on(&inner, &peer, &caps);
                                 }
-                                if let Some(ring) = inner.ring.lock().clone() {
-                                    send_pace_ring_on(&inner, &peer, &ring);
-                                }
+                                send_latest_pace_ring_on(&inner, &peer);
                             }
                             DmabufMsg::Surface(s) => {
                                 if let Some((old_frame, _)) = inner.latest_frame.lock().take() {

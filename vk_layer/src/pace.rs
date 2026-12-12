@@ -71,8 +71,15 @@ unsafe impl Sync for PaceRing {}
 
 impl PaceRing {
     /// Maps `RingHeader` read-only from an `SCM_RIGHTS` file descriptor sent by the host.
-    /// Returns `None` if `mmap` fails or the header magic/version is invalid.
+    /// Returns `None` if `fstat`/`mmap` fails, the file is shorter than `BLOCK_SIZE`, or
+    /// the header magic/version is invalid.
     pub(crate) fn from_fd(fd: OwnedFd) -> Option<Self> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0
+            || st.st_size < BLOCK_SIZE as libc::off_t
+        {
+            return None;
+        }
         let ptr = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -131,6 +138,7 @@ impl FramePacer {
         loop {
             let seq = h.pace_seq();
             if h.presents.load(Ordering::Acquire) != self.last_presents
+                || !h.dmabuf_active()
                 || !h.sync_active()
                 || h.hidden()
                 || h.pace_us() > 0
@@ -148,8 +156,17 @@ impl FramePacer {
 
     /// Paces this copy to the compositor's refresh boundary, an explicit FPS cap, or the
     /// 20 FPS background throttle while hidden behind a zoomed pane.
+    ///
+    /// Active only while `FLAG_DMABUF_ACTIVE` is set so `vk_layer` and `hook_video`
+    /// remain strictly mutually exclusive (preventing double-pacing during startup or
+    /// CPU-readback fallback).
     pub(crate) fn pace(&mut self, ring: &PaceRing) {
         let h = ring.header();
+        if !h.dmabuf_active() {
+            self.next_frame_us = 0;
+            self.last_interval_us = 0;
+            return;
+        }
         let sync = h.sync_active();
         let hidden = h.hidden();
         let cap_us = u64::from(h.pace_us());
@@ -221,7 +238,9 @@ impl FramePacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN, FLAG_SYNC_WANTED};
+    use peerparty_protocol::frame_ring::{
+        FLAG_COMPOSITOR_LIVE, FLAG_DMABUF_ACTIVE, FLAG_HIDDEN, FLAG_SYNC_WANTED,
+    };
     use std::fs::OpenOptions;
     use std::os::fd::FromRawFd;
     use std::sync::Arc;
@@ -300,6 +319,7 @@ mod tests {
     #[test]
     fn vblank_pace_wakes_immediately_on_compositor_present() {
         let (host, pace) = TestHostRing::new("vblank");
+        host.header().set_flag(FLAG_DMABUF_ACTIVE, true);
         host.header().set_flag(FLAG_SYNC_WANTED, true);
         host.header().set_flag(FLAG_COMPOSITOR_LIVE, true);
 
@@ -322,6 +342,7 @@ mod tests {
     #[test]
     fn hidden_throttle_bails_out_immediately_on_unhide() {
         let (host, pace) = TestHostRing::new("unhide");
+        host.header().set_flag(FLAG_DMABUF_ACTIVE, true);
         host.header().set_flag(FLAG_HIDDEN, true);
 
         let mut pacer = FramePacer::default();
@@ -340,5 +361,34 @@ mod tests {
         t.join().unwrap();
         let elapsed = start.elapsed();
         assert!(elapsed < Duration::from_millis(40), "woke promptly on unhide ({elapsed:?})");
+    }
+
+    #[test]
+    fn skips_pacing_when_dmabuf_inactive_and_rejects_short_fd() {
+        let (host, pace) = TestHostRing::new("inactive");
+        host.header().set_flag(FLAG_SYNC_WANTED, true);
+        host.header().set_flag(FLAG_COMPOSITOR_LIVE, true);
+        // FLAG_DMABUF_ACTIVE is false: vk_layer must not double-pace with hook_video.
+        let mut pacer = FramePacer::default();
+        let start = Instant::now();
+        pacer.pace(&pace);
+        assert!(start.elapsed() < Duration::from_millis(10));
+
+        // Truncated/empty file must be rejected by fstat before mmap (no SIGBUS).
+        let short_path = std::env::temp_dir().join(format!(
+            "peerparty-vk-pace-short-{}",
+            std::process::id()
+        ));
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&short_path)
+            .expect("create short file");
+        let dup = unsafe { libc::dup(f.as_raw_fd()) };
+        assert!(dup >= 0);
+        assert!(PaceRing::from_fd(unsafe { OwnedFd::from_raw_fd(dup) }).is_none());
+        let _ = std::fs::remove_file(&short_path);
     }
 }
