@@ -6,68 +6,61 @@ use super::events::*;
 use super::lobby::*;
 #[allow(unused_imports)]
 use super::search::*;
+use crate::playfab::{pf_exports, pf_getter, pf_stubs};
 
 // ---- the exports ----
 
-pub(super) fn resolve(name: &str) -> Option<usize> {
-    if !name.starts_with("PF") {
-        return None;
+pf_exports! {
+    prefix: "PF";
+    "PFMultiplayerInitialize" => mp_initialize,
+    "PFMultiplayerUninitialize" => mp_uninitialize,
+    "PFMultiplayerGetErrorMessage" => mp_error_message,
+    "PFMultiplayerSetEntityToken" => mp_set_entity_token,
+    "PFMultiplayerSetMemoryCallbacks" | "PFMultiplayerSetThreadAffinityMask" => ok2,
+    "PFMultiplayerStartProcessingLobbyStateChanges" => mp_start_lobby,
+    "PFMultiplayerFinishProcessingLobbyStateChanges" => mp_finish_lobby,
+    "PFMultiplayerStartProcessingMatchmakingStateChanges" => mp_start_tickets,
+    "PFMultiplayerFinishProcessingMatchmakingStateChanges" => mp_finish_tickets,
+    "PFMultiplayerCreateAndJoinLobby" => mp_create_and_join,
+    "PFMultiplayerJoinLobby" => mp_join,
+    "PFMultiplayerJoinArrangedLobby" => mp_join_arranged,
+    "PFMultiplayerFindLobbies" => mp_find_lobbies,
+    "PFMultiplayerStartListeningForLobbyInvites" => mp_start_listening,
+    "PFMultiplayerStopListeningForLobbyInvites" => mp_stop_listening,
+    "PFMultiplayerGetLobbyInviteListenerStatus" => mp_listener_status,
+    "PFMultiplayerCreateMatchmakingTicket" => mp_create_ticket,
+    "PFMultiplayerDestroyMatchmakingTicket" => mp_destroy_ticket,
+    "PFMatchmakingTicketGetStatus" => ticket_status,
+    "PFMatchmakingTicketCancel" => ticket_cancel,
+    "PFMatchmakingTicketGetTicketId" => ticket_id,
+    "PFMatchmakingTicketGetMatch" => ticket_match,
+    "PFLobbyGetLobbyId" => lobby_id,
+    "PFLobbyGetConnectionString" => lobby_connection,
+    "PFLobbyGetMaxMemberCount" => lobby_max_members,
+    "PFLobbyGetOwner" => lobby_owner,
+    "PFLobbyGetOwnerMigrationPolicy" => lobby_migration,
+    "PFLobbyGetAccessPolicy" => lobby_access,
+    "PFLobbyGetMembershipLock" => lobby_lock,
+    "PFLobbyGetMembers" => lobby_members,
+    "PFLobbyGetSearchPropertyKeys" => lobby_search_keys,
+    "PFLobbyGetSearchProperty" => lobby_search_property,
+    "PFLobbyGetLobbyPropertyKeys" => lobby_property_keys,
+    "PFLobbyGetLobbyProperty" => lobby_property,
+    "PFLobbyGetMemberPropertyKeys" => lobby_member_keys,
+    "PFLobbyGetMemberProperty" => lobby_member_property,
+    "PFLobbyGetMemberConnectionStatus" => lobby_member_connection,
+    "PFLobbyGetServer" => null_out,
+    "PFLobbyGetServerPropertyKeys" => no_items,
+    "PFLobbyGetServerProperty" => no_property,
+    "PFLobbyGetServerConnectionStatus" => zero_out,
+    "PFLobbyLeave" => lobby_leave,
+    "PFLobbyPostUpdate" => lobby_post_update,
+    "PFLobbyForceRemoveMember" => lobby_force_remove,
+    "PFLobbySendInvite" => lobby_send_invite;
+    fallback |name| => {
+        note(name);
+        unsupported as *const () as usize
     }
-    let f: usize = match name {
-        "PFMultiplayerInitialize" => mp_initialize as *const () as usize,
-        "PFMultiplayerUninitialize" => mp_uninitialize as *const () as usize,
-        "PFMultiplayerGetErrorMessage" => mp_error_message as *const () as usize,
-        "PFMultiplayerSetEntityToken" => mp_set_entity_token as *const () as usize,
-        "PFMultiplayerSetMemoryCallbacks" => ok2 as *const () as usize,
-        "PFMultiplayerSetThreadAffinityMask" => ok2 as *const () as usize,
-        "PFMultiplayerStartProcessingLobbyStateChanges" => mp_start_lobby as *const () as usize,
-        "PFMultiplayerFinishProcessingLobbyStateChanges" => mp_finish_lobby as *const () as usize,
-        "PFMultiplayerStartProcessingMatchmakingStateChanges" => mp_start_tickets as *const () as usize,
-        "PFMultiplayerFinishProcessingMatchmakingStateChanges" => mp_finish_tickets as *const () as usize,
-        "PFMultiplayerCreateAndJoinLobby" => mp_create_and_join as *const () as usize,
-        "PFMultiplayerJoinLobby" => mp_join as *const () as usize,
-        "PFMultiplayerJoinArrangedLobby" => mp_join_arranged as *const () as usize,
-        "PFMultiplayerFindLobbies" => mp_find_lobbies as *const () as usize,
-        "PFMultiplayerStartListeningForLobbyInvites" => mp_start_listening as *const () as usize,
-        "PFMultiplayerStopListeningForLobbyInvites" => mp_stop_listening as *const () as usize,
-        "PFMultiplayerGetLobbyInviteListenerStatus" => mp_listener_status as *const () as usize,
-        "PFMultiplayerCreateMatchmakingTicket" => mp_create_ticket as *const () as usize,
-        "PFMultiplayerDestroyMatchmakingTicket" => mp_destroy_ticket as *const () as usize,
-        "PFMatchmakingTicketGetStatus" => ticket_status as *const () as usize,
-        "PFMatchmakingTicketCancel" => ticket_cancel as *const () as usize,
-        "PFMatchmakingTicketGetTicketId" => ticket_id as *const () as usize,
-        "PFMatchmakingTicketGetMatch" => ticket_match as *const () as usize,
-        "PFLobbyGetLobbyId" => lobby_id as *const () as usize,
-        "PFLobbyGetConnectionString" => lobby_connection as *const () as usize,
-        "PFLobbyGetMaxMemberCount" => lobby_max_members as *const () as usize,
-        "PFLobbyGetOwner" => lobby_owner as *const () as usize,
-        "PFLobbyGetOwnerMigrationPolicy" => lobby_migration as *const () as usize,
-        "PFLobbyGetAccessPolicy" => lobby_access as *const () as usize,
-        "PFLobbyGetMembershipLock" => lobby_lock as *const () as usize,
-        "PFLobbyGetMembers" => lobby_members as *const () as usize,
-        "PFLobbyGetSearchPropertyKeys" => lobby_search_keys as *const () as usize,
-        "PFLobbyGetSearchProperty" => lobby_search_property as *const () as usize,
-        "PFLobbyGetLobbyPropertyKeys" => lobby_property_keys as *const () as usize,
-        "PFLobbyGetLobbyProperty" => lobby_property as *const () as usize,
-        "PFLobbyGetMemberPropertyKeys" => lobby_member_keys as *const () as usize,
-        "PFLobbyGetMemberProperty" => lobby_member_property as *const () as usize,
-        "PFLobbyGetMemberConnectionStatus" => lobby_member_connection as *const () as usize,
-        "PFLobbyGetServer" => null_out as *const () as usize,
-        "PFLobbyGetServerPropertyKeys" => no_items as *const () as usize,
-        "PFLobbyGetServerProperty" => no_property as *const () as usize,
-        "PFLobbyGetServerConnectionStatus" => zero_out as *const () as usize,
-        "PFLobbyLeave" => lobby_leave as *const () as usize,
-        "PFLobbyPostUpdate" => lobby_post_update as *const () as usize,
-        "PFLobbyForceRemoveMember" => lobby_force_remove as *const () as usize,
-        "PFLobbySendInvite" => lobby_send_invite as *const () as usize,
-        n if n.ends_with("GetCustomContext") => get_custom_context as *const () as usize,
-        n if n.ends_with("SetCustomContext") => set_custom_context as *const () as usize,
-        _ => {
-            note(name);
-            unsupported as *const () as usize
-        }
-    };
-    Some(f)
 }
 
 pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
@@ -78,62 +71,42 @@ pub(super) fn note(name: &str) {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn unsupported() -> i32 {
-        E_NOTIMPL
-    }
-}
+pf_stubs!(ret: i32, ok: S_OK, unsupported: E_NOTIMPL, state: STATE);
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn ok2(_0: usize, _1: usize) -> i32 {
+pf_getter! {
+    pub(super) null_out(_0: usize, out: *mut usize) -> i32 => { unsafe { put(out, 0) }; S_OK };
+    pub(super) zero_out(_0: usize, out: *mut u32) -> i32 => { unsafe { put(out, 0) }; S_OK };
+    pub(super) no_property(_0: usize, _1: *const c_char, value: *mut usize) -> i32 => { unsafe { put(value, 0) }; S_OK };
+    pub(super) mp_set_entity_token(_0: usize, entity: *const EntityKey, _token: *const c_char) -> i32 => {
+        let who = unsafe { entity_in(entity) };
+        trace("PFMultiplayerSetEntityToken", || format!("{who:?}"));
         S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn null_out(_0: usize, out: *mut usize) -> i32 {
-        unsafe { put(out, 0) };
+    };
+    pub(super) mp_listener_status(_0: usize, entity: *const EntityKey, out: *mut u32) -> i32 => {
+        let Some(entity) = (unsafe { entity_in(entity) }) else { return E_INVALIDARG };
+        let listening = crate::sys::lock(&STATE).listening.contains(&entity);
+        unsafe { put(out, u32::from(listening)) };
         S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn zero_out(_0: usize, out: *mut u32) -> i32 {
-        unsafe { put(out, 0) };
+    };
+    pub(super) ticket_status(ticket: usize, out: *mut u32) -> i32 => {
+        let s = crate::sys::lock(&STATE);
+        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
+        unsafe { put(out, t.status) };
         S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn no_items(_0: usize, count: *mut u32, items: *mut usize) -> i32 {
-        unsafe {
-            put(count, 0);
-            put(items, 0);
-        }
+    };
+    pub(super) ticket_id(ticket: usize, out: *mut usize) -> i32 => {
+        let s = crate::sys::lock(&STATE);
+        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
+        unsafe { put(out, t.id_c.as_ptr() as usize) };
         S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn no_property(_0: usize, _1: *const c_char, value: *mut usize) -> i32 {
-        unsafe { put(value, 0) };
+    };
+    pub(super) ticket_match(ticket: usize, out: *mut usize) -> i32 => {
+        let s = crate::sys::lock(&STATE);
+        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
+        let Some(d) = &t.details else { return E_INVALIDARG };
+        unsafe { put(out, &d.details as *const MatchDetails as usize) };
         S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn get_custom_context(obj: usize, out: *mut usize) -> i32 {
-        let v = crate::sys::lock(&STATE).contexts.get(&obj).copied().unwrap_or(0);
-        unsafe { put(out, v) };
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn set_custom_context(obj: usize, value: usize) -> i32 {
-        crate::sys::lock(&STATE).contexts.insert(obj, value);
-        S_OK
-    }
+    };
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -188,14 +161,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn mp_set_entity_token(_0: usize, entity: *const EntityKey, _token: *const c_char) -> i32 {
-        let who = unsafe { entity_in(entity) };
-        trace("PFMultiplayerSetEntityToken", || format!("{who:?}"));
-        S_OK
-    }
-}
-
 pub(super) static TICKS: AtomicUsize = AtomicUsize::new(0);
 
 crate::sys::ffi::ffi_fn! {
@@ -229,19 +194,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn mp_finish_lobby(_0: usize, _1: u32, _2: usize) -> i32 {
-        let mut s = crate::sys::lock(&STATE);
-        for h in s.lobby_changes.finish() {
-            if let Some(l) = s.lobbies.remove(&h) {
-                s.retired.push(l.view);
-            }
-            s.contexts.remove(&h);
-        }
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn mp_start_tickets(_0: usize, count: *mut u32, changes: *mut usize) -> i32 {
         let mut s = crate::sys::lock(&STATE);
         pump_tickets(&mut s);
@@ -263,15 +215,48 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn mp_finish_tickets(_0: usize, _1: u32, _2: usize) -> i32 {
+pf_getter! {
+    safe;
+    pub(super) mp_finish_lobby(_0: usize, _1: u32, _2: usize) -> i32 => {
+        let mut s = crate::sys::lock(&STATE);
+        for h in s.lobby_changes.finish() {
+            if let Some(l) = s.lobbies.remove(&h) {
+                s.retired.push(l.view);
+            }
+            s.contexts.remove(&h);
+        }
+        S_OK
+    };
+    pub(super) mp_finish_tickets(_0: usize, _1: u32, _2: usize) -> i32 => {
         let mut s = crate::sys::lock(&STATE);
         for h in s.ticket_changes.finish() {
             s.tickets.remove(&h);
             s.contexts.remove(&h);
         }
         S_OK
-    }
+    };
+    pub(super) mp_destroy_ticket(_0: usize, ticket: usize) -> i32 => {
+        let mut s = crate::sys::lock(&STATE);
+        let Some(t) = s.tickets.get_mut(&ticket) else { return E_INVALIDARG };
+        if !t.done {
+            t.done = true;
+            api::cancel_ticket(&t.id);
+        }
+        // The game destroys tickets while handling their completion; they last the batch.
+        if !s.ticket_changes.forget_in_flight.contains(&ticket) {
+            s.ticket_changes.forget.push(ticket);
+        }
+        S_OK
+    };
+    pub(super) ticket_cancel(ticket: usize) -> i32 => {
+        let id = match crate::sys::lock(&STATE).tickets.get(&ticket) {
+            Some(t) if !t.done => t.id.clone(),
+            Some(_) => return S_OK,
+            None => return E_INVALIDARG,
+        };
+        api::cancel_ticket(&id);
+        S_OK
+    };
 }
 
 /// Our member attributes: our entity, then the game's member properties.
@@ -641,15 +626,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn mp_listener_status(_0: usize, entity: *const EntityKey, out: *mut u32) -> i32 {
-        let Some(entity) = (unsafe { entity_in(entity) }) else { return E_INVALIDARG };
-        let listening = crate::sys::lock(&STATE).listening.contains(&entity);
-        unsafe { put(out, u32::from(listening)) };
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn mp_create_ticket(
         _0: usize,
         user_count: u32,
@@ -697,63 +673,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn mp_destroy_ticket(_0: usize, ticket: usize) -> i32 {
-        let mut s = crate::sys::lock(&STATE);
-        let Some(t) = s.tickets.get_mut(&ticket) else { return E_INVALIDARG };
-        if !t.done {
-            t.done = true;
-            api::cancel_ticket(&t.id);
-        }
-        // The game destroys tickets while handling their completion; they last the batch.
-        if !s.ticket_changes.forget_in_flight.contains(&ticket) {
-            s.ticket_changes.forget.push(ticket);
-        }
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn ticket_status(ticket: usize, out: *mut u32) -> i32 {
-        let s = crate::sys::lock(&STATE);
-        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
-        unsafe { put(out, t.status) };
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn ticket_cancel(ticket: usize) -> i32 {
-        let id = match crate::sys::lock(&STATE).tickets.get(&ticket) {
-            Some(t) if !t.done => t.id.clone(),
-            Some(_) => return S_OK,
-            None => return E_INVALIDARG,
-        };
-        // The watcher sees the cancellation on its next poll.
-        api::cancel_ticket(&id);
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn ticket_id(ticket: usize, out: *mut usize) -> i32 {
-        let s = crate::sys::lock(&STATE);
-        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
-        unsafe { put(out, t.id_c.as_ptr() as usize) };
-        S_OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn ticket_match(ticket: usize, out: *mut usize) -> i32 {
-        let s = crate::sys::lock(&STATE);
-        let Some(t) = s.tickets.get(&ticket) else { return E_INVALIDARG };
-        let Some(d) = &t.details else { return E_INVALIDARG };
-        unsafe { put(out, &d.details as *const MatchDetails as usize) };
-        S_OK
-    }
-}
-
 // ---- lobby getters ----
 
 pub(super) fn with_view<R>(lobby: usize, f: impl FnOnce(&View) -> R) -> Option<R> {
@@ -761,31 +680,7 @@ pub(super) fn with_view<R>(lobby: usize, f: impl FnOnce(&View) -> R) -> Option<R
     s.lobbies.get(&lobby).map(|l| f(&l.view))
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_id(lobby: usize, out: *mut usize) -> i32 {
-        match with_view(lobby, |v| v.id.as_ptr() as usize) {
-            Some(p) => {
-                unsafe { put(out, p) };
-                S_OK
-            }
-            None => E_INVALIDARG,
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_connection(lobby: usize, out: *mut usize) -> i32 {
-        match with_view(lobby, |v| v.connection.as_ptr() as usize) {
-            Some(p) => {
-                unsafe { put(out, p) };
-                S_OK
-            }
-            None => E_INVALIDARG,
-        }
-    }
-}
-
-pub(super) unsafe fn put_u32(lobby: usize, out: *mut u32, f: impl FnOnce(&View) -> u32) -> i32 {
+unsafe fn put_view<T>(lobby: usize, out: *mut T, f: impl FnOnce(&View) -> T) -> i32 {
     match with_view(lobby, f) {
         Some(v) => {
             unsafe { put(out, v) };
@@ -795,78 +690,17 @@ pub(super) unsafe fn put_u32(lobby: usize, out: *mut u32, f: impl FnOnce(&View) 
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_max_members(lobby: usize, out: *mut u32) -> i32 {
-        unsafe { put_u32(lobby, out, |v| v.max_members) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_migration(lobby: usize, out: *mut u32) -> i32 {
-        unsafe { put_u32(lobby, out, |v| v.migration) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_access(lobby: usize, out: *mut u32) -> i32 {
-        unsafe { put_u32(lobby, out, |v| v.access) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_lock(lobby: usize, out: *mut u32) -> i32 {
-        unsafe { put_u32(lobby, out, |v| v.lock) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_owner(lobby: usize, out: *mut usize) -> i32 {
-        let owner = with_view(lobby, |v| {
-            v.owner.as_ref().map_or(0, |(e, t)| key_ref(e, t) as *const EntityKey as usize)
-        });
-        match owner {
-            Some(p) => {
-                unsafe { put(out, p) };
-                S_OK
-            }
-            None => E_INVALIDARG,
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_members(lobby: usize, count: *mut u32, out: *mut usize) -> i32 {
-        match with_view(lobby, |v| (v.member_keys.len() as u32, ptr_of(&v.member_keys))) {
-            Some((n, p)) => {
-                unsafe {
-                    put(count, n);
-                    put(out, p);
-                }
-                S_OK
-            }
-            None => E_INVALIDARG,
-        }
-    }
-}
-
-pub(super) unsafe fn put_keys(lobby: usize, count: *mut u32, out: *mut usize, f: impl FnOnce(&View) -> Option<&Vec<usize>>) -> i32 {
+unsafe fn put_keys(lobby: usize, count: *mut u32, out: *mut usize, f: impl FnOnce(&View) -> Option<&Vec<usize>>) -> i32 {
     match with_view(lobby, |v| f(v).map(|k| (k.len() as u32, ptr_of(k)))) {
         Some(Some((n, p))) => {
-            unsafe {
-                put(count, n);
-                put(out, p);
-            }
+            unsafe { put(count, n); put(out, p); }
             S_OK
         }
         _ => E_INVALIDARG,
     }
 }
 
-pub(super) unsafe fn put_value(
-    lobby: usize,
-    out: *mut usize,
-    f: impl FnOnce(&View) -> Option<Option<usize>>,
-) -> i32 {
+unsafe fn put_value(lobby: usize, out: *mut usize, f: impl FnOnce(&View) -> Option<Option<usize>>) -> i32 {
     match with_view(lobby, f) {
         Some(Some(v)) => {
             unsafe { put(out, v.unwrap_or(0)) };
@@ -876,72 +710,43 @@ pub(super) unsafe fn put_value(
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_search_keys(lobby: usize, count: *mut u32, out: *mut usize) -> i32 {
-        unsafe { put_keys(lobby, count, out, |v| Some(&v.search_keys)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_search_property(lobby: usize, k: *const c_char, out: *mut usize) -> i32 {
-        let k = unsafe { text(k) };
-        unsafe { put_value(lobby, out, |v| Some(find_prop(&v.search, &k).map(|c| c.as_ptr() as usize))) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_property_keys(lobby: usize, count: *mut u32, out: *mut usize) -> i32 {
-        unsafe { put_keys(lobby, count, out, |v| Some(&v.prop_keys)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_property(lobby: usize, k: *const c_char, out: *mut usize) -> i32 {
-        let k = unsafe { text(k) };
-        unsafe { put_value(lobby, out, |v| Some(find_prop(&v.props, &k).map(|c| c.as_ptr() as usize))) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_member_keys(
-        lobby: usize,
-        member: *const EntityKey,
-        count: *mut u32,
-        out: *mut usize,
-    ) -> i32 {
-        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
-        unsafe { put_keys(lobby, count, out, |v| v.member(&entity).map(|m| &m.prop_keys)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_member_property(
-        lobby: usize,
-        member: *const EntityKey,
-        k: *const c_char,
-        out: *mut usize,
-    ) -> i32 {
-        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
-        let k = unsafe { text(k) };
-        unsafe {
-            put_value(lobby, out, |v| {
-                v.member(&entity)
-                    .map(|m| find_prop(&m.props, &k).map(|c| c.as_ptr() as usize))
-            })
-        }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn lobby_member_connection(lobby: usize, member: *const EntityKey, out: *mut u32) -> i32 {
-        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
-        match with_view(lobby, |v| v.member(&entity).is_some()) {
-            Some(present) => {
-                unsafe { put(out, u32::from(present)) };
-                S_OK
-            }
+pf_getter! {
+    pub(super) lobby_id(lobby: usize, out: *mut usize) -> i32 => unsafe { put_view(lobby, out, |v| v.id.as_ptr() as usize) };
+    pub(super) lobby_connection(lobby: usize, out: *mut usize) -> i32 => unsafe { put_view(lobby, out, |v| v.connection.as_ptr() as usize) };
+    pub(super) lobby_max_members(lobby: usize, out: *mut u32) -> i32 => unsafe { put_view(lobby, out, |v| v.max_members) };
+    pub(super) lobby_migration(lobby: usize, out: *mut u32) -> i32 => unsafe { put_view(lobby, out, |v| v.migration) };
+    pub(super) lobby_access(lobby: usize, out: *mut u32) -> i32 => unsafe { put_view(lobby, out, |v| v.access) };
+    pub(super) lobby_lock(lobby: usize, out: *mut u32) -> i32 => unsafe { put_view(lobby, out, |v| v.lock) };
+    pub(super) lobby_owner(lobby: usize, out: *mut usize) -> i32 => unsafe {
+        put_view(lobby, out, |v| v.owner.as_ref().map_or(0, |(e, t)| key_ref(e, t) as *const EntityKey as usize))
+    };
+    pub(super) lobby_members(lobby: usize, count: *mut u32, out: *mut usize) -> i32 => {
+        match with_view(lobby, |v| (v.member_keys.len() as u32, ptr_of(&v.member_keys))) {
+            Some((n, p)) => { unsafe { put(count, n); put(out, p); } S_OK }
             None => E_INVALIDARG,
         }
-    }
+    };
+    pub(super) lobby_search_keys(lobby: usize, count: *mut u32, out: *mut usize) -> i32 => unsafe { put_keys(lobby, count, out, |v| Some(&v.search_keys)) };
+    pub(super) lobby_search_property(lobby: usize, k: *const c_char, out: *mut usize) -> i32 => {
+        let k = unsafe { text(k) };
+        unsafe { put_value(lobby, out, |v| Some(find_prop(&v.search, &k).map(|c| c.as_ptr() as usize))) }
+    };
+    pub(super) lobby_property_keys(lobby: usize, count: *mut u32, out: *mut usize) -> i32 => unsafe { put_keys(lobby, count, out, |v| Some(&v.prop_keys)) };
+    pub(super) lobby_property(lobby: usize, k: *const c_char, out: *mut usize) -> i32 => {
+        let k = unsafe { text(k) };
+        unsafe { put_value(lobby, out, |v| Some(find_prop(&v.props, &k).map(|c| c.as_ptr() as usize))) }
+    };
+    pub(super) lobby_member_keys(lobby: usize, member: *const EntityKey, count: *mut u32, out: *mut usize) -> i32 => {
+        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
+        unsafe { put_keys(lobby, count, out, |v| v.member(&entity).map(|m| &m.prop_keys)) }
+    };
+    pub(super) lobby_member_property(lobby: usize, member: *const EntityKey, k: *const c_char, out: *mut usize) -> i32 => {
+        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
+        let k = unsafe { text(k) };
+        unsafe { put_value(lobby, out, |v| v.member(&entity).map(|m| find_prop(&m.props, &k).map(|c| c.as_ptr() as usize))) }
+    };
+    pub(super) lobby_member_connection(lobby: usize, member: *const EntityKey, out: *mut u32) -> i32 => {
+        let Some((entity, _)) = (unsafe { entity_in(member) }) else { return E_INVALIDARG };
+        unsafe { put_view(lobby, out, |v| u32::from(v.member(&entity).is_some())) }
+    };
 }
-

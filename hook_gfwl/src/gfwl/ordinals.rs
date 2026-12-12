@@ -2,10 +2,10 @@
 //! Every function here must match the exact 32-bit `stdcall` parameter byte count of
 //! the corresponding `xlive.dll` export so the callee cleans the stack identically.
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::LazyLock;
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashSet;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
@@ -41,46 +41,112 @@ pub fn log_missing_name(name: &str) {
     }
 }
 
-// --- XSocket / XWSA (#1..#27) ------------------------------------------------------------
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_startup(ver: u16, data: *mut WSADATA) -> i32 {
-        unsafe { WSAStartup(ver, data) }
-    }
+macro_rules! winsock_forward {
+    ($( $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $target:ident; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
+                    unsafe { $target($($arg),*) }
+                }
+            }
+        )*
+    };
+    (guarded; $( $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $target:ident; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
+                    let _g = crate::net::vlan::GameCallerGuard::enter();
+                    unsafe { $target($($arg),*) }
+                }
+            }
+        )*
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_cleanup() -> i32 {
-        unsafe { WSACleanup() }
-    }
+macro_rules! stub_ret {
+    ($( $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? => $val:expr; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                $vis unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
+                    $val
+                }
+            }
+        )*
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_create(af: i32, ty: i32, proto: i32) -> SOCKET {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { socket(af, ty, proto) }
-    }
+macro_rules! empty_enum {
+    ($( $name:ident($($arg:ident: $ty:ty),* $(,)?) ; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                pub unsafe extern "system" fn $name($($arg: $ty,)* cb_buf: *mut u32, out_h: *mut usize) -> u32 {
+                    state::create_empty_enum(cb_buf, out_h)
+                }
+            }
+        )*
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_close(s: SOCKET) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { closesocket(s) }
-    }
+macro_rules! gfwl_table {
+    ($( ($ord:literal, $name:literal, $func:ident) ),* $(,)?) => {
+        pub fn resolve_ordinal(ord: u16) -> Option<usize> {
+            let addr = match ord {
+                $( $ord => $func as *const () as usize, )*
+                _ => return None,
+            };
+            Some(addr)
+        }
+
+        pub fn resolve_name(name: &str) -> Option<usize> {
+            let ord = match name {
+                $( $name => $ord, )*
+                _ => return None,
+            };
+            resolve_ordinal(ord)
+        }
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_ioctl(s: SOCKET, cmd: i32, argp: *mut u32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { ioctlsocket(s, cmd, argp) }
-    }
+// --- XSocket / XWSA (#1..#40) ------------------------------------------------------------
+
+winsock_forward! {
+    xwsa_startup(ver: u16, data: *mut WSADATA) -> i32 => WSAStartup;
+    xwsa_cleanup() -> i32 => WSACleanup;
+    xsocket_wsa_get_last_error() -> i32 => WSAGetLastError;
+    xsocket_inet_addr(cp: *const u8) -> u32 => inet_addr;
+    xwsa_set_last_error(err: i32) => WSASetLastError;
+    xwsa_create_event() -> WSAEVENT => WSACreateEvent;
+    xwsa_close_event(event: WSAEVENT) -> i32 => WSACloseEvent;
+    xwsa_set_event(event: WSAEVENT) -> i32 => WSASetEvent;
+    xwsa_reset_event(event: WSAEVENT) -> i32 => WSAResetEvent;
+    xwsa_wait_for_multiple_events(count: u32, events: *const HANDLE, wait_all: i32, timeout: u32, alertable: i32) -> u32 => WSAWaitForMultipleEvents;
+    xwsa_fd_is_set(s: SOCKET, set: *mut FD_SET) -> i32 => __WSAFDIsSet;
+    xwsa_event_select(s: SOCKET, event: WSAEVENT, net_events: i32) -> i32 => WSAEventSelect;
+    xsocket_htonl(v: u32) -> u32 => htonl;
+    xsocket_ntohs(v: u16) -> u16 => ntohs;
+    xsocket_ntohl(v: u32) -> u32 => ntohl;
+    xsocket_htons(v: u16) -> u16 => htons;
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_bind(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { bind(s, name, namelen) }
-    }
+winsock_forward! {
+    guarded;
+    xsocket_create(af: i32, ty: i32, proto: i32) -> SOCKET => socket;
+    xsocket_close(s: SOCKET) -> i32 => closesocket;
+    xsocket_ioctl(s: SOCKET, cmd: i32, argp: *mut u32) -> i32 => ioctlsocket;
+    xsocket_bind(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 => bind;
+    xsocket_shutdown(s: SOCKET, how: i32) -> i32 => shutdown;
+    xsocket_set_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 => setsockopt;
+    xsocket_get_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *mut u8, optlen: *mut i32) -> i32 => getsockopt;
+    xsocket_get_sock_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 => getsockname;
+    xsocket_get_peer_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 => getpeername;
+    xsocket_connect(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 => connect;
+    xsocket_listen(s: SOCKET, backlog: i32) -> i32 => listen;
+    xsocket_accept(s: SOCKET, addr: *mut SOCKADDR, addrlen: *mut i32) -> SOCKET => accept;
+    xsocket_select(nfds: i32, readfds: *mut FD_SET, writefds: *mut FD_SET, exceptfds: *mut FD_SET, timeout: *const TIMEVAL) -> i32 => select;
+    xsocket_recv(s: SOCKET, buf: *mut u8, len: i32, flags: i32) -> i32 => recv;
+    xsocket_recv_from(s: SOCKET, buf: *mut u8, len: i32, flags: i32, from: *mut SOCKADDR, fromlen: *mut i32) -> i32 => recvfrom;
+    xsocket_send(s: SOCKET, buf: *const u8, len: i32, flags: i32) -> i32 => send;
+    xsocket_send_to(s: SOCKET, buf: *const u8, len: i32, flags: i32, to: *const SOCKADDR, tolen: i32) -> i32 => sendto;
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -97,6 +163,21 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
+    pub unsafe extern "system" fn xwsa_recv(
+        s: SOCKET,
+        bufs: *mut WSABUF,
+        count: u32,
+        recvd: *mut u32,
+        flags: *mut u32,
+        ov: *mut c_void,
+        comp: *const c_void,
+    ) -> i32 {
+        let _g = crate::net::vlan::GameCallerGuard::enter();
+        unsafe { WSARecv(s, bufs, count, recvd, flags, ov.cast(), std::mem::transmute(comp)) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xwsa_recv_from(
         s: SOCKET,
         bufs: *mut WSABUF,
@@ -109,19 +190,22 @@ crate::sys::ffi::ffi_fn! {
         comp: *const c_void,
     ) -> i32 {
         let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe {
-            WSARecvFrom(
-                s,
-                bufs,
-                count,
-                recvd,
-                flags,
-                from,
-                fromlen,
-                ov.cast(),
-                std::mem::transmute(comp),
-            )
-        }
+        unsafe { WSARecvFrom(s, bufs, count, recvd, flags, from, fromlen, ov.cast(), std::mem::transmute(comp)) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub unsafe extern "system" fn xwsa_send(
+        s: SOCKET,
+        bufs: *mut WSABUF,
+        count: u32,
+        sent: *mut u32,
+        flags: u32,
+        ov: *mut c_void,
+        comp: *const c_void,
+    ) -> i32 {
+        let _g = crate::net::vlan::GameCallerGuard::enter();
+        unsafe { WSASend(s, bufs, count, sent, flags, ov.cast(), std::mem::transmute(comp)) }
     }
 }
 
@@ -138,230 +222,103 @@ crate::sys::ffi::ffi_fn! {
         comp: *const c_void,
     ) -> i32 {
         let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe {
-            WSASendTo(
-                s,
-                bufs,
-                count,
-                sent,
-                flags,
-                to,
-                tolen,
-                ov.cast(),
-                std::mem::transmute(comp),
-            )
-        }
+        unsafe { WSASendTo(s, bufs, count, sent, flags, to, tolen, ov.cast(), std::mem::transmute(comp)) }
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_wsa_get_last_error() -> i32 {
-        unsafe { WSAGetLastError() }
-    }
+// --- Fixed-return & overlapped-completion stubs -----------------------------------------
+
+stub_ret! {
+    pub xwsa_cancel_overlapped_io(_s: SOCKET) -> i32 => 0;
+    pub xnet_startup(_params: *const c_void) -> i32 => 0;
+    pub xnet_cleanup() -> i32 => 0;
+    pub xnet_register_key(_xnkid: *const c_void, _xnkey: *const c_void) -> i32 => 0;
+    pub xnet_unregister_key(_xnkid: *const c_void) -> i32 => 0;
+    pub xnet_connect(_ina: u32) -> i32 => 0;
+    pub xnet_get_connect_status(_ina: u32) -> u32 => XNET_CONNECT_STATUS_CONNECTED;
+    pub xnet_qos_listen(_pxnkid: *const c_void, _pb: *const u8, _cb: u32, _bits_per_sec: u32, _flags: u32) -> i32 => 0;
+    pub xnet_dns_release(_dns: *mut c_void) -> i32 => 0;
+    pub xnet_get_ethernet_link_status() -> u32 => 0x0001 | 0x0002 | 0x0004; // active + 100mbps + full duplex
+    pub xnotify_position_ui(_pos: u32) => ();
+    pub xlive_input(_p_input: *mut c_void) -> i32 => 0;
+    pub xlive_uninitialize() -> i32 => 0;
+    pub xlive_on_create_device(_d3d: *mut c_void, _pp: *mut c_void) -> i32 => 0;
+    pub xlive_on_reset_device(_pp: *mut c_void) -> i32 => 0;
+    pub xlive_on_destroy_device() -> i32 => 0;
+    // Store checks stay with the store: never grant licences locally.
+    pub xlive_verify_arcade_license(_info: *mut c_void, _offset: u32) -> i32 => 0x8007_0005u32 as i32; // E_ACCESSDENIED
+    pub xlive_pre_translate_message(_msg: *const c_void) -> i32 => 0;
+    pub xlive_query_protected_data_info(_handle: usize, _info: *mut c_void) -> i32 => 0;
+    pub xlive_close_protected_data_ctx(_handle: usize) -> i32 => 0;
+    pub xshow_game_invite_ui(_user: u32, _recipients: *const u64, _count: u32, _text: *const u16) -> u32 => ERROR_SUCCESS;
+    pub xshow_gamer_card_ui(_user: u32, _xuid: u64) -> u32 => ERROR_SUCCESS;
+    pub xcancel_overlapped(_ov: *mut c_void) -> u32 => ERROR_SUCCESS;
+    pub xshow_friends_ui(_user: u32) -> u32 => ERROR_SUCCESS;
+    pub xonline_cleanup() -> u32 => ERROR_SUCCESS;
+    pub xpresence_initialize(_max_peers: u32) -> u32 => ERROR_SUCCESS;
+    pub xpresence_subscribe(_user: u32, _count: u32, _xuids: *const u64) -> u32 => ERROR_SUCCESS;
+    pub xpresence_unsubscribe(_user: u32, _count: u32, _xuids: *const u64) -> u32 => ERROR_SUCCESS;
+    pub xonline_get_nat_type() -> u32 => XONLINE_NAT_OPEN;
+    pub xshow_marketplace_ui(_user: u32, _entry_point: u32, _offer_id: u64, _categories: u32) -> u32 => ERROR_SUCCESS;
+
+    // Overlapped-only completion stubs
+    pub xlive_signout(ov: *mut c_void) -> i32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) as i32 };
+    pub xuser_read_gamer_picture_by_key(_key: *const c_void, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
+    pub xuser_write_achievements(_count: u32, _ach: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xuser_read_gamer_picture(_user: u32, _small: i32, _buf: *mut u8, _pitch: u32, _height: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
+    pub xstorage_upload_from_memory(_user: u32, _path: *const u16, _size: u32, _buf: *const u8, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_write_stats(_session: usize, _xuid: u64, _views: u32, _pviews: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_start(_session: usize, _flags: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_modify(_session: usize, _flags: u32, _max_pub: u32, _max_priv: u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_leave_local(_session: usize, _count: u32, _users: *const u32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_join_remote(_session: usize, _count: u32, _xuids: *const u64, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_join_local(_session: usize, _count: u32, _users: *const u32, _privs: *const i32, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_flush_stats(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_delete(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_end(_session: usize, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xsession_leave_remote(_session: usize, _count: u32, _xuids: *const u64, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xuser_write_profile_settings(_user: u32, _count: u32, _settings: *const c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) };
+    pub xstorage_download_to_memory(_user: u32, _path: *const u16, _size: u32, _buf: *mut u8, _cb_res: u32, _res: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) };
+
+    // Thin state forwarders
+    pub xnet_xnaddr_to_inaddr(pxna: *const u8, pxnkid: *const c_void, pina: *mut u32) -> i32 => unsafe { state::register_xnaddr(pxna, pxnkid.cast(), pina) };
+    pub xnet_inaddr_to_xnaddr(ina: u32, pxna: *mut u8, pxnkid: *mut u8) -> i32 => unsafe { state::lookup_xnaddr(ina, pxna, pxnkid) };
+    pub xnet_unregister_inaddr(ina: u32) -> i32 => state::unregister_inaddr(ina);
+    pub xnet_create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 => unsafe { state::create_key(pxnkid, pxnkey) };
+    pub xnet_qos_service_lookup(_flags: u32, event: HANDLE, out_qos: *mut *mut c_void) -> i32 => unsafe { state::qos_lookup(1, event, out_qos) };
+    pub xnet_qos_release(qos: *mut c_void) -> i32 => state::qos_release(qos);
+    pub xnet_get_title_xnaddr(paddr: *mut u8) -> u32 => state::fill_title_xnaddr(paddr);
+    pub xnet_set_system_link_port(port_be: u16) -> i32 => state::set_system_link_port(u16::from_be(port_be));
+    pub xlive_get_local_online_port() -> u16 => state::get_system_link_port();
+    pub xget_overlapped_extended_error(ov: *mut c_void) -> u32 => unsafe { state::overlapped_extended_error(ov) };
+    pub xget_overlapped_result(ov: *mut c_void, result: *mut u32, _wait: i32) -> u32 => unsafe { state::overlapped_result(ov, result) };
+    pub xlive_pbuffer_alloc(size: u32, out_buf: *mut *mut u8) -> u32 => unsafe { state::pbuffer_alloc(size, out_buf) };
+    pub xlive_pbuffer_free(buf: *mut u8) -> u32 => state::pbuffer_free(buf);
+    pub xlive_pbuffer_get_bytes(buf: *mut u8, offset: u32, dst: *mut u8, size: u32) -> u32 => unsafe { state::pbuffer_get_bytes(buf, offset, dst, size) };
+    pub xlive_pbuffer_set_bytes(buf: *mut u8, offset: u32, src: *const u8, size: u32) -> u32 => unsafe { state::pbuffer_set_bytes(buf, offset, src, size) };
+    pub xlive_pbuffer_get_byte(buf: *mut u8, offset: u32, out: *mut u8) -> u32 => unsafe { state::pbuffer_get_bytes(buf, offset, out, 1) };
+    pub xlive_pbuffer_set_byte(buf: *mut u8, offset: u32, val: u8) -> u32 => unsafe { state::pbuffer_set_bytes(buf, offset, &val, 1) };
+    pub xlive_pbuffer_get_dword(buf: *mut u8, offset: u32, out: *mut u32) -> u32 => unsafe { state::pbuffer_get_bytes(buf, offset, out.cast(), 4) };
+    pub xclose_handle(h: usize) -> i32 => state::close_handle(h);
+    pub xenumerate(h: usize, buf: *mut u8, cb_buf: u32, count_out: *mut u32, ov: *mut c_void) -> u32 => unsafe { state::enumerate(h, buf, cb_buf, count_out, ov) };
+    pub xnotify_create_listener(areas: u64) -> usize => state::create_listener(areas);
+    pub xuser_set_context(_user: u32, ctx_id: u32, val: u32) => state::set_user_context(ctx_id, val);
+    pub xfriends_create_enum(_user: u32, _start: u32, _count: u32, cb_buf: *mut u32, out_h: *mut usize) -> u32 => state::create_friends_enum(cb_buf, out_h);
+    pub xinvite_get_accepted_info(_user: u32, info: *mut c_void) -> u32 => unsafe { state::invite_get_accepted_info(info.cast()) };
+    pub xsession_create(flags: u32, _user: u32, max_public: u32, max_private: u32, nonce: *mut u64, info: *mut c_void, ov: *mut c_void, out_h: *mut usize) -> u32 => unsafe { state::session_create(flags, max_public, max_private, nonce, info, ov, out_h) };
+    pub xsession_search_ex(_proc: u32, _user: u32, max_res: u32, _num_users: u32, _num_props: u16, _num_ctxs: u16, _props: *const c_void, _ctxs: *const c_void, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search(max_res, cb_buf, results, ov) };
+    pub xsession_search_by_id(session_id: u64, _user: u32, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search_filtered(Some(session_id), 1, cb_buf, results, ov) };
+    pub xsession_search(_proc: u32, _user: u32, max_res: u32, _num_props: u16, _num_ctxs: u16, _props: *const c_void, _ctxs: *const c_void, cb_buf: *mut u32, results: *mut c_void, ov: *mut c_void) -> u32 => unsafe { state::session_search(max_res, cb_buf, results, ov) };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_shutdown(s: SOCKET, how: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { shutdown(s, how) }
-    }
+empty_enum! {
+    xuser_create_achievement_enum(_title_id: u32, _user: u32, _xuid: u64, _flags: u32, _start: u32, _count: u32);
+    xlive_content_create_enum(_count: u32, _data: *mut c_void);
+    xmarketplace_create_offer_enum(_user: u32, _offer_type: u32, _categories: u32, _count: u32);
+    xmarketplace_create_offer_enum_by_offering(_user: u32, _c_offers: u32, _offers: *const u64, _count: u32);
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_set_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { setsockopt(s, level, optname, optval, optlen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_get_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *mut u8, optlen: *mut i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { getsockopt(s, level, optname, optval, optlen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_get_sock_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { getsockname(s, name, namelen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_get_peer_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { getpeername(s, name, namelen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_connect(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { connect(s, name, namelen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_listen(s: SOCKET, backlog: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { listen(s, backlog) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_accept(s: SOCKET, addr: *mut SOCKADDR, addrlen: *mut i32) -> SOCKET {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { accept(s, addr, addrlen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_select(nfds: i32, readfds: *mut FD_SET, writefds: *mut FD_SET, exceptfds: *mut FD_SET, timeout: *const TIMEVAL) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { select(nfds, readfds, writefds, exceptfds, timeout) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_cancel_overlapped_io(_s: SOCKET) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_recv(s: SOCKET, buf: *mut u8, len: i32, flags: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { recv(s, buf, len, flags) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_recv(s: SOCKET, bufs: *mut WSABUF, count: u32, recvd: *mut u32, flags: *mut u32, ov: *mut c_void, comp: *const c_void) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSARecv(s, bufs, count, recvd, flags, ov.cast(), std::mem::transmute(comp)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_recv_from(s: SOCKET, buf: *mut u8, len: i32, flags: i32, from: *mut SOCKADDR, fromlen: *mut i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { recvfrom(s, buf, len, flags, from, fromlen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_send(s: SOCKET, buf: *const u8, len: i32, flags: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { send(s, buf, len, flags) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_send(s: SOCKET, bufs: *mut WSABUF, count: u32, sent: *mut u32, flags: u32, ov: *mut c_void, comp: *const c_void) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { WSASend(s, bufs, count, sent, flags, ov.cast(), std::mem::transmute(comp)) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_send_to(s: SOCKET, buf: *const u8, len: i32, flags: i32, to: *const SOCKADDR, tolen: i32) -> i32 {
-        let _g = crate::net::vlan::GameCallerGuard::enter();
-        unsafe { sendto(s, buf, len, flags, to, tolen) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_inet_addr(cp: *const u8) -> u32 {
-        unsafe { inet_addr(cp) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_set_last_error(err: i32) {
-        unsafe { WSASetLastError(err) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_create_event() -> WSAEVENT {
-        unsafe { WSACreateEvent() }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_close_event(event: WSAEVENT) -> i32 {
-        unsafe { WSACloseEvent(event) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_set_event(event: WSAEVENT) -> i32 {
-        unsafe { WSASetEvent(event) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_reset_event(event: WSAEVENT) -> i32 {
-        unsafe { WSAResetEvent(event) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_wait_for_multiple_events(count: u32, events: *const HANDLE, wait_all: i32, timeout: u32, alertable: i32) -> u32 {
-        unsafe { WSAWaitForMultipleEvents(count, events, wait_all, timeout, alertable) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_fd_is_set(s: SOCKET, set: *mut FD_SET) -> i32 {
-        unsafe { __WSAFDIsSet(s, set) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xwsa_event_select(s: SOCKET, event: WSAEVENT, net_events: i32) -> i32 {
-        unsafe { WSAEventSelect(s, event, net_events) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_htonl(v: u32) -> u32 {
-        unsafe { htonl(v) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_ntohs(v: u16) -> u16 {
-        unsafe { ntohs(v) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_ntohl(v: u32) -> u32 {
-        unsafe { ntohl(v) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsocket_htons(v: u16) -> u16 {
-        unsafe { htons(v) }
-    }
-}
-
-// --- XNet (#51..#73) --------------------------------------------------------------------
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_startup(_params: *const c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_cleanup() -> i32 {
-        0
-    }
-}
+// --- XNet (#51..#84) --------------------------------------------------------------------
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnet_random(pb: *mut u8, cb: u32) -> i32 {
@@ -371,44 +328,6 @@ crate::sys::ffi::ffi_fn! {
         const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
         let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), pb, cb, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
         if status == 0 { 0 } else { -1 }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_register_key(_xnkid: *const c_void, _xnkey: *const c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_unregister_key(_xnkid: *const c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_xnaddr_to_inaddr(
-        pxna: *const u8,
-        pxnkid: *const c_void,
-        pina: *mut u32,
-    ) -> i32 {
-        unsafe { state::register_xnaddr(pxna, pxnkid.cast(), pina) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_inaddr_to_xnaddr(
-        ina: u32,
-        pxna: *mut u8,
-        pxnkid: *mut u8,
-    ) -> i32 {
-        unsafe { state::lookup_xnaddr(ina, pxna, pxnkid) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_unregister_inaddr(ina: u32) -> i32 {
-        state::unregister_inaddr(ina)
     }
 }
 
@@ -428,36 +347,6 @@ crate::sys::ffi::ffi_fn! {
             unsafe { out_id.write_unaligned(id) };
         }
         0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_connect(_ina: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_get_connect_status(_ina: u32) -> u32 {
-        XNET_CONNECT_STATUS_CONNECTED
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_qos_listen(
-        _pxnkid: *const c_void,
-        _pb: *const u8,
-        _cb: u32,
-        _bits_per_sec: u32,
-        _flags: u32,
-    ) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
-        unsafe { state::create_key(pxnkid, pxnkey) }
     }
 }
 
@@ -496,12 +385,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_dns_release(_dns: *mut c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnet_qos_lookup(
         cxna: u32,
         _apxna: *const *const u8,
@@ -521,30 +404,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_qos_service_lookup(_flags: u32, event: HANDLE, out_qos: *mut *mut c_void) -> i32 {
-        unsafe { state::qos_lookup(1, event, out_qos) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_qos_release(qos: *mut c_void) -> i32 {
-        state::qos_release(qos)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_get_title_xnaddr(paddr: *mut u8) -> u32 {
-        state::fill_title_xnaddr(paddr)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_get_ethernet_link_status() -> u32 {
-        0x0001 | 0x0002 | 0x0004 // active + 100mbps + full duplex
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnet_get_system_link_port(out_port: *mut u16) -> i32 {
         if out_port.is_null() {
             return state::WSAEINVAL;
@@ -555,19 +414,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnet_set_system_link_port(port_be: u16) -> i32 {
-        state::set_system_link_port(u16::from_be(port_be))
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_get_local_online_port() -> u16 {
-        state::get_system_link_port()
-    }
-}
-
-// --- Notify & Overlapped (#651, #652, #1082, #1083) -------------------------------------
+// --- Notify (#651) ----------------------------------------------------------------------
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xnotify_get_next(
@@ -589,27 +436,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnotify_position_ui(_pos: u32) {}
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xget_overlapped_extended_error(ov: *mut c_void) -> u32 {
-        unsafe { state::overlapped_extended_error(ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xget_overlapped_result(
-        ov: *mut c_void,
-        result: *mut u32,
-        _wait: i32,
-    ) -> u32 {
-        unsafe { state::overlapped_result(ov, result) }
-    }
-}
-
-// --- Core XLive (#5000..#5038) -----------------------------------------------------------
+// --- Core XLive & XHV (#5000..#5038) ----------------------------------------------------
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xlive_initialize(_xii: *const c_void) -> i32 {
@@ -619,32 +446,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_input(_p_input: *mut c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xlive_render() -> i32 {
         state::poll_lan_events();
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_uninitialize() -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_on_create_device(_d3d: *mut c_void, _pp: *mut c_void) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_on_reset_device(_pp: *mut c_void) -> i32 {
         0
     }
 }
@@ -703,40 +506,17 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_ok_u32(_this: *mut XhvEngine, _a: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_ok_local_modes(_this: *mut XhvEngine, _u: u32, _m: *const c_void, _n: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_ok_remote_modes(_this: *mut XhvEngine, _x: u64, _m: *const c_void, _n: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_ok_reg_remote(
-        _this: *mut XhvEngine,
-        _x: u64,
-        _r1: *mut c_void,
-        _r2: *mut c_void,
-        _r3: *mut c_void,
-    ) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_ok_u64(_this: *mut XhvEngine, _x: u64) -> i32 {
-        0
-    }
+stub_ret! {
+    xhv_ok_u32(_this: *mut XhvEngine, _a: u32) -> i32 => 0;
+    xhv_ok_local_modes(_this: *mut XhvEngine, _u: u32, _m: *const c_void, _n: u32) -> i32 => 0;
+    xhv_ok_remote_modes(_this: *mut XhvEngine, _x: u64, _m: *const c_void, _n: u32) -> i32 => 0;
+    xhv_ok_reg_remote(_this: *mut XhvEngine, _x: u64, _r1: *mut c_void, _r2: *mut c_void, _r3: *mut c_void) -> i32 => 0;
+    xhv_ok_u64(_this: *mut XhvEngine, _x: u64) -> i32 => 0;
+    xhv_false_u32(_this: *mut XhvEngine, _a: u32) -> i32 => 0;
+    xhv_false_u64(_this: *mut XhvEngine, _x: u64) -> i32 => 0;
+    xhv_get_data_ready_flags(_this: *mut XhvEngine) -> u32 => 0;
+    xhv_set_playback_priority(_this: *mut XhvEngine, _x: u64, _u: u32, _p: u32) -> i32 => 0;
+    xhv_submit_incoming_chat_data(_this: *mut XhvEngine, _x: u64, _data: *const u8, _size: *mut u32) -> i32 => 0;
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -744,24 +524,6 @@ crate::sys::ffi::ffi_fn! {
         if !count.is_null() {
             unsafe { count.write_unaligned(0) };
         }
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_false_u32(_this: *mut XhvEngine, _a: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_false_u64(_this: *mut XhvEngine, _x: u64) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_get_data_ready_flags(_this: *mut XhvEngine) -> u32 {
         0
     }
 }
@@ -780,23 +542,6 @@ crate::sys::ffi::ffi_fn! {
         if !packets.is_null() {
             unsafe { packets.write_unaligned(0) };
         }
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_set_playback_priority(_this: *mut XhvEngine, _x: u64, _u: u32, _p: u32) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn xhv_submit_incoming_chat_data(
-        _this: *mut XhvEngine,
-        _x: u64,
-        _data: *const u8,
-        _size: *mut u32,
-    ) -> i32 {
         0
     }
 }
@@ -846,74 +591,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_alloc(size: u32, out_buf: *mut *mut u8) -> u32 {
-        unsafe { state::pbuffer_alloc(size, out_buf) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_free(buf: *mut u8) -> u32 {
-        state::pbuffer_free(buf)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_get_bytes(
-        buf: *mut u8,
-        offset: u32,
-        dst: *mut u8,
-        size: u32,
-    ) -> u32 {
-        unsafe { state::pbuffer_get_bytes(buf, offset, dst, size) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_set_bytes(
-        buf: *mut u8,
-        offset: u32,
-        src: *const u8,
-        size: u32,
-    ) -> u32 {
-        unsafe { state::pbuffer_set_bytes(buf, offset, src, size) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_get_byte(buf: *mut u8, offset: u32, out: *mut u8) -> u32 {
-        unsafe { state::pbuffer_get_bytes(buf, offset, out, 1) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_set_byte(buf: *mut u8, offset: u32, val: u8) -> u32 {
-        unsafe { state::pbuffer_set_bytes(buf, offset, &val, 1) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pbuffer_get_dword(buf: *mut u8, offset: u32, out: *mut u32) -> u32 {
-        unsafe { state::pbuffer_get_bytes(buf, offset, out.cast(), 4) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xlive_pbuffer_set_dword(buf: *mut u8, offset: u32, val: u32) -> u32 {
         let bytes = val.to_le_bytes();
         unsafe { state::pbuffer_set_bytes(buf, offset, bytes.as_ptr(), 4) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_on_destroy_device() -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_verify_arcade_license(_info: *mut c_void, _offset: u32) -> i32 {
-        // Store checks stay with the store: never grant licences locally.
-        0x8007_0005u32 as i32 // E_ACCESSDENIED
     }
 }
 
@@ -926,18 +606,6 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         state::mark_initialized();
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) as i32 }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_signout(ov: *mut c_void) -> i32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) as i32 }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_pre_translate_message(_msg: *const c_void) -> i32 {
-        0
     }
 }
 
@@ -989,39 +657,13 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_query_protected_data_info(
-        _handle: usize,
-        _info: *mut c_void,
-    ) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_close_protected_data_ctx(_handle: usize) -> i32 {
-        0
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xlive_initialize_ex(_xii: *const c_void, _ver: u32) -> i32 {
         state::mark_initialized();
         0
     }
 }
 
-// --- UI & Handles (#5208..#5275, #5365) -------------------------------------------------
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xshow_game_invite_ui(
-        _user: u32,
-        _recipients: *const u64,
-        _count: u32,
-        _text: *const u16,
-    ) -> u32 {
-        ERROR_SUCCESS
-    }
-}
+// --- UI, Users & Online (#5215..#5374) --------------------------------------------------
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xshow_guide_ui(_user: u32) -> u32 {
@@ -1063,36 +705,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xclose_handle(h: usize) -> i32 {
-        state::close_handle(h)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xshow_gamer_card_ui(_user: u32, _xuid: u64) -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xcancel_overlapped(_ov: *mut c_void) -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xenumerate(
-        h: usize,
-        buf: *mut u8,
-        cb_buf: u32,
-        count_out: *mut u32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::enumerate(h, buf, cb_buf, count_out, ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xshow_signin_ui(_panes: u32, _flags: u32) -> u32 {
         state::mark_initialized();
         state::push_notification(XNOTIFY_SYS_UI, 1);
@@ -1113,11 +725,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xuser_get_signin_state(user: u32) -> u32 {
-        if user == 0 {
-            XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE
-        } else {
-            0
-        }
+        if user == 0 { XUSER_SIGNIN_STATE_SIGNED_IN_TO_LIVE } else { 0 }
     }
 }
 
@@ -1213,31 +821,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xnotify_create_listener(areas: u64) -> usize {
-        state::create_listener(areas)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_read_gamer_picture_by_key(
-        _key: *const c_void,
-        _small: i32,
-        _buf: *mut u8,
-        _pitch: u32,
-        _height: u32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xshow_friends_ui(_user: u32) -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xuser_set_property(
         _user: u32,
         prop_id: u32,
@@ -1248,12 +831,6 @@ crate::sys::ffi::ffi_fn! {
             let slice = unsafe { std::slice::from_raw_parts(val.cast::<u8>(), cb_val as usize) };
             state::set_user_property(prop_id, slice);
         }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_set_context(_user: u32, ctx_id: u32, val: u32) {
-        state::set_user_context(ctx_id, val);
     }
 }
 
@@ -1333,31 +910,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_write_achievements(
-        _count: u32,
-        _ach: *const c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_create_achievement_enum(
-        _title_id: u32,
-        _user: u32,
-        _xuid: u64,
-        _flags: u32,
-        _start: u32,
-        _count: u32,
-        cb_buf: *mut u32,
-        out_h: *mut usize,
-    ) -> u32 {
-        state::create_empty_enum(cb_buf, out_h)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xuser_read_stats(
         _title_id: u32,
         _c_xuids: u32,
@@ -1376,36 +928,6 @@ crate::sys::ffi::ffi_fn! {
             }
         }
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_read_gamer_picture(
-        _user: u32,
-        _small: i32,
-        _buf: *mut u8,
-        _pitch: u32,
-        _height: u32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) }
-    }
-}
-
-// --- Online / Friends / Presence / Sessions (#5300..#5345) ------------------------------
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_create(
-        flags: u32,
-        _user: u32,
-        max_public: u32,
-        max_private: u32,
-        nonce: *mut u64,
-        info: *mut c_void,
-        ov: *mut c_void,
-        out_h: *mut usize,
-    ) -> u32 {
-        unsafe { state::session_create(flags, max_public, max_private, nonce, info, ov, out_h) }
     }
 }
 
@@ -1430,18 +952,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xstorage_upload_from_memory(
-        _user: u32,
-        _path: *const u16,
-        _size: u32,
-        _buf: *const u8,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xstorage_enumerate(
         _user: u32,
         _path: *const u16,
@@ -1458,53 +968,26 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xstorage_build_server_path_by_xuid(
-        _xuid: u64,
-        _facility: u32,
-        _reserved: *const c_void,
-        _reserved_sz: u32,
-        _item: *const u16,
-        out_path: *mut u16,
-        len: *mut u32,
-    ) -> u32 {
-        if !out_path.is_null() {
-            unsafe { out_path.write_unaligned(0) };
-        }
-        if !len.is_null() {
-            unsafe { len.write_unaligned(1) };
-        }
-        ERROR_SUCCESS
+unsafe fn write_empty_wstr(out_buf: *mut u16, out_len: *mut u32, rc: u32) -> u32 {
+    if !out_buf.is_null() {
+        unsafe { out_buf.write_unaligned(0) };
     }
+    if !out_len.is_null() {
+        unsafe { out_len.write_unaligned(1) };
+    }
+    rc
+}
+
+stub_ret! {
+    pub xstorage_build_server_path_by_xuid(_xuid: u64, _facility: u32, _reserved: *const c_void, _reserved_sz: u32, _item: *const u16, out_path: *mut u16, len: *mut u32) -> u32 => unsafe { write_empty_wstr(out_path, len, ERROR_SUCCESS) };
+    pub xstorage_build_server_path(_user: u32, _facility: u32, _reserved: *const c_void, _reserved_sz: u32, _item: *const u16, out_path: *mut u16, len: *mut u32) -> u32 => unsafe { write_empty_wstr(out_path, len, ERROR_SUCCESS) };
+    pub xlive_content_get_path(_user: u32, _data: *const c_void, path: *mut u16, cch: *mut u32) -> u32 => unsafe { write_empty_wstr(path, cch, ERROR_FILE_NOT_FOUND) };
+    pub xlive_content_get_display_name(_user: u32, _data: *const c_void, name: *mut u16, cch: *mut u32) -> u32 => unsafe { write_empty_wstr(name, cch, ERROR_FILE_NOT_FOUND) };
 }
 
 crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xonline_startup() -> u32 {
         state::mark_initialized();
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xonline_cleanup() -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xfriends_create_enum(
-        _user: u32,
-        _start: u32,
-        _count: u32,
-        cb_buf: *mut u32,
-        out_h: *mut usize,
-    ) -> u32 {
-        state::create_friends_enum(cb_buf, out_h)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xpresence_initialize(_max_peers: u32) -> u32 {
         ERROR_SUCCESS
     }
 }
@@ -1523,12 +1006,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xinvite_get_accepted_info(_user: u32, info: *mut c_void) -> u32 {
-        unsafe { state::invite_get_accepted_info(info.cast()) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xinvite_send(
         _user: u32,
         count: u32,
@@ -1543,18 +1020,6 @@ crate::sys::ffi::ffi_fn! {
         };
         let rc = state::invite_send(slice);
         unsafe { state::complete_overlapped(ov, rc, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xpresence_subscribe(_user: u32, _count: u32, _xuids: *const u64) -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xpresence_unsubscribe(_user: u32, _count: u32, _xuids: *const u64) -> u32 {
-        ERROR_SUCCESS
     }
 }
 
@@ -1578,124 +1043,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_write_stats(
-        _session: usize,
-        _xuid: u64,
-        _views: u32,
-        _pviews: *const c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_start(_session: usize, _flags: u32, ov: *mut c_void) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_search_ex(
-        _proc: u32,
-        _user: u32,
-        max_res: u32,
-        _num_users: u32,
-        _num_props: u16,
-        _num_ctxs: u16,
-        _props: *const c_void,
-        _ctxs: *const c_void,
-        cb_buf: *mut u32,
-        results: *mut c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::session_search(max_res, cb_buf, results, ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_search_by_id(
-        session_id: u64,
-        _user: u32,
-        cb_buf: *mut u32,
-        results: *mut c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::session_search_filtered(Some(session_id), 1, cb_buf, results, ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_search(
-        _proc: u32,
-        _user: u32,
-        max_res: u32,
-        _num_props: u16,
-        _num_ctxs: u16,
-        _props: *const c_void,
-        _ctxs: *const c_void,
-        cb_buf: *mut u32,
-        results: *mut c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::session_search(max_res, cb_buf, results, ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_modify(
-        _session: usize,
-        _flags: u32,
-        _max_pub: u32,
-        _max_priv: u32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xonline_get_nat_type() -> u32 {
-        XONLINE_NAT_OPEN
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_leave_local(
-        _session: usize,
-        _count: u32,
-        _users: *const u32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_join_remote(
-        _session: usize,
-        _count: u32,
-        _xuids: *const u64,
-        _privs: *const i32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_join_local(
-        _session: usize,
-        _count: u32,
-        _users: *const u32,
-        _privs: *const i32,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xsession_get_details(
         _session: usize,
         cb_buf: *mut u32,
@@ -1705,18 +1052,6 @@ crate::sys::ffi::ffi_fn! {
         if !cb_buf.is_null() {
             unsafe { cb_buf.write_unaligned(0) };
         }
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_flush_stats(_session: usize, ov: *mut c_void) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_delete(_session: usize, ov: *mut c_void) -> u32 {
         unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
     }
 }
@@ -1748,34 +1083,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_end(_session: usize, ov: *mut c_void) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xsession_leave_remote(
-        _session: usize,
-        _count: u32,
-        _xuids: *const u64,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xuser_write_profile_settings(
-        _user: u32,
-        _count: u32,
-        _settings: *const c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_SUCCESS, 0) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xuser_read_profile_settings_by_xuid(
         title_id: u32,
         user: u32,
@@ -1788,40 +1095,6 @@ crate::sys::ffi::ffi_fn! {
         ov: *mut c_void,
     ) -> u32 {
         unsafe { xuser_read_profile_settings(title_id, user, num_ids, ids, cb_res, res, ov) }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xstorage_build_server_path(
-        _user: u32,
-        _facility: u32,
-        _reserved: *const c_void,
-        _reserved_sz: u32,
-        _item: *const u16,
-        out_path: *mut u16,
-        len: *mut u32,
-    ) -> u32 {
-        if !out_path.is_null() {
-            unsafe { out_path.write_unaligned(0) };
-        }
-        if !len.is_null() {
-            unsafe { len.write_unaligned(1) };
-        }
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xstorage_download_to_memory(
-        _user: u32,
-        _path: *const u16,
-        _size: u32,
-        _buf: *mut u8,
-        _cb_res: u32,
-        _res: *mut c_void,
-        ov: *mut c_void,
-    ) -> u32 {
-        unsafe { state::complete_overlapped(ov, ERROR_FILE_NOT_FOUND, 0) }
     }
 }
 
@@ -1845,75 +1118,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_content_get_path(
-        _user: u32,
-        _data: *const c_void,
-        path: *mut u16,
-        cch: *mut u32,
-    ) -> u32 {
-        if !path.is_null() {
-            unsafe { path.write_unaligned(0) };
-        }
-        if !cch.is_null() {
-            unsafe { cch.write_unaligned(1) };
-        }
-        ERROR_FILE_NOT_FOUND
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_content_get_display_name(
-        _user: u32,
-        _data: *const c_void,
-        name: *mut u16,
-        cch: *mut u32,
-    ) -> u32 {
-        if !name.is_null() {
-            unsafe { name.write_unaligned(0) };
-        }
-        if !cch.is_null() {
-            unsafe { cch.write_unaligned(1) };
-        }
-        ERROR_FILE_NOT_FOUND
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xlive_content_create_enum(
-        _count: u32,
-        _data: *mut c_void,
-        cb_buf: *mut u32,
-        out_h: *mut usize,
-    ) -> u32 {
-        state::create_empty_enum(cb_buf, out_h)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xshow_marketplace_ui(
-        _user: u32,
-        _entry_point: u32,
-        _offer_id: u64,
-        _categories: u32,
-    ) -> u32 {
-        ERROR_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xmarketplace_create_offer_enum(
-        _user: u32,
-        _offer_type: u32,
-        _categories: u32,
-        _count: u32,
-        cb_buf: *mut u32,
-        out_h: *mut usize,
-    ) -> u32 {
-        state::create_empty_enum(cb_buf, out_h)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub unsafe extern "system" fn xmarketplace_get_download_status(
         _user: u32,
         _offer_id: u64,
@@ -1926,363 +1130,174 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub unsafe extern "system" fn xmarketplace_create_offer_enum_by_offering(
-        _user: u32,
-        _c_offers: u32,
-        _offers: *const u64,
-        _count: u32,
-        cb_buf: *mut u32,
-        out_h: *mut usize,
-    ) -> u32 {
-        state::create_empty_enum(cb_buf, out_h)
-    }
-}
-
 // --- Lookup tables ----------------------------------------------------------------------
 
-pub fn resolve_ordinal(ord: u16) -> Option<usize> {
-    let addr = match ord {
-        1 => xwsa_startup as *const () as usize,
-        2 => xwsa_cleanup as *const () as usize,
-        3 => xsocket_create as *const () as usize,
-        4 => xsocket_close as *const () as usize,
-        5 => xsocket_shutdown as *const () as usize,
-        6 => xsocket_ioctl as *const () as usize,
-        7 => xsocket_set_sock_opt as *const () as usize,
-        8 => xsocket_get_sock_opt as *const () as usize,
-        9 => xsocket_get_sock_name as *const () as usize,
-        10 => xsocket_get_peer_name as *const () as usize,
-        11 => xsocket_bind as *const () as usize,
-        12 => xsocket_connect as *const () as usize,
-        13 => xsocket_listen as *const () as usize,
-        14 => xsocket_accept as *const () as usize,
-        15 => xsocket_select as *const () as usize,
-        16 => xwsa_get_overlapped_result as *const () as usize,
-        17 => xwsa_cancel_overlapped_io as *const () as usize,
-        18 => xsocket_recv as *const () as usize,
-        19 => xwsa_recv as *const () as usize,
-        20 => xsocket_recv_from as *const () as usize,
-        21 => xwsa_recv_from as *const () as usize,
-        22 => xsocket_send as *const () as usize,
-        23 => xwsa_send as *const () as usize,
-        24 => xsocket_send_to as *const () as usize,
-        25 => xwsa_send_to as *const () as usize,
-        26 => xsocket_inet_addr as *const () as usize,
-        27 => xsocket_wsa_get_last_error as *const () as usize,
-        28 => xwsa_set_last_error as *const () as usize,
-        29 => xwsa_create_event as *const () as usize,
-        30 => xwsa_close_event as *const () as usize,
-        31 => xwsa_set_event as *const () as usize,
-        32 => xwsa_reset_event as *const () as usize,
-        33 => xwsa_wait_for_multiple_events as *const () as usize,
-        34 => xwsa_fd_is_set as *const () as usize,
-        35 => xwsa_event_select as *const () as usize,
-        37 => xsocket_htonl as *const () as usize,
-        38 => xsocket_ntohs as *const () as usize,
-        39 => xsocket_ntohl as *const () as usize,
-        40 => xsocket_htons as *const () as usize,
-        51 => xnet_startup as *const () as usize,
-        52 => xnet_cleanup as *const () as usize,
-        53 => xnet_random as *const () as usize,
-        54 => xnet_create_key as *const () as usize,
-        55 => xnet_register_key as *const () as usize,
-        56 => xnet_unregister_key as *const () as usize,
-        57 => xnet_xnaddr_to_inaddr as *const () as usize,
-        58 => xnet_server_to_inaddr as *const () as usize,
-        60 => xnet_inaddr_to_xnaddr as *const () as usize,
-        62 => xnet_inaddr_to_string as *const () as usize,
-        63 => xnet_unregister_inaddr as *const () as usize,
-        64 => xnet_xnaddr_to_machine_id as *const () as usize,
-        65 => xnet_connect as *const () as usize,
-        66 => xnet_get_connect_status as *const () as usize,
-        67 => xnet_dns_lookup as *const () as usize,
-        68 => xnet_dns_release as *const () as usize,
-        69 => xnet_qos_listen as *const () as usize,
-        70 => xnet_qos_lookup as *const () as usize,
-        71 => xnet_qos_service_lookup as *const () as usize,
-        72 => xnet_qos_release as *const () as usize,
-        73 => xnet_get_title_xnaddr as *const () as usize,
-        75 => xnet_get_ethernet_link_status as *const () as usize,
-        83 => xnet_get_system_link_port as *const () as usize,
-        84 => xnet_set_system_link_port as *const () as usize,
-        651 => xnotify_get_next as *const () as usize,
-        652 => xnotify_position_ui as *const () as usize,
-        1082 => xget_overlapped_extended_error as *const () as usize,
-        1083 => xget_overlapped_result as *const () as usize,
-        5000 => xlive_initialize as *const () as usize,
-        5001 => xlive_input as *const () as usize,
-        5002 => xlive_render as *const () as usize,
-        5003 => xlive_uninitialize as *const () as usize,
-        5005 => xlive_on_create_device as *const () as usize,
-        5006 => xlive_on_destroy_device as *const () as usize,
-        5007 => xlive_on_reset_device as *const () as usize,
-        5008 => xhv_create_engine as *const () as usize,
-        5016 => xlive_pbuffer_alloc as *const () as usize,
-        5017 => xlive_pbuffer_free as *const () as usize,
-        5018 => xlive_pbuffer_get_byte as *const () as usize,
-        5019 => xlive_pbuffer_set_byte as *const () as usize,
-        5020 => xlive_pbuffer_get_dword as *const () as usize,
-        5021 => xlive_pbuffer_set_dword as *const () as usize,
-        5030 => xlive_pre_translate_message as *const () as usize,
-        5032 => xlive_verify_arcade_license as *const () as usize,
-        5034 => xlive_protect_data as *const () as usize,
-        5035 => xlive_unprotect_data as *const () as usize,
-        5036 => xlive_create_protected_data_ctx as *const () as usize,
-        5037 => xlive_query_protected_data_info as *const () as usize,
-        5038 => xlive_close_protected_data_ctx as *const () as usize,
-        5208 => xshow_game_invite_ui as *const () as usize,
-        5215 => xshow_guide_ui as *const () as usize,
-        5216 => xshow_keyboard_ui as *const () as usize,
-        5251 => xclose_handle as *const () as usize,
-        5252 => xshow_gamer_card_ui as *const () as usize,
-        5254 => xcancel_overlapped as *const () as usize,
-        5256 => xenumerate as *const () as usize,
-        5258 => xlive_signout as *const () as usize,
-        5259 => xlive_signin as *const () as usize,
-        5260 => xshow_signin_ui as *const () as usize,
-        5261 => xuser_get_xuid as *const () as usize,
-        5262 => xuser_get_signin_state as *const () as usize,
-        5263 => xuser_get_name as *const () as usize,
-        5264 => xuser_are_users_friends as *const () as usize,
-        5265 => xuser_check_privilege as *const () as usize,
-        5266 => xshow_message_box_ui as *const () as usize,
-        5267 => xuser_get_signin_info as *const () as usize,
-        5270 => xnotify_create_listener as *const () as usize,
-        5273 => xuser_read_gamer_picture_by_key as *const () as usize,
-        5275 => xshow_friends_ui as *const () as usize,
-        5276 => xuser_set_property as *const () as usize,
-        5277 => xuser_set_context as *const () as usize,
-        5278 => xuser_write_achievements as *const () as usize,
-        5280 => xuser_create_achievement_enum as *const () as usize,
-        5281 => xuser_read_stats as *const () as usize,
-        5282 => xuser_read_gamer_picture as *const () as usize,
-        5288 => xuser_get_property as *const () as usize,
-        5289 => xuser_get_context as *const () as usize,
-        5292 => xuser_set_context_ex as *const () as usize,
-        5293 => xuser_set_property_ex as *const () as usize,
-        5294 => xlive_pbuffer_get_bytes as *const () as usize,
-        5295 => xlive_pbuffer_set_bytes as *const () as usize,
-        5296 => xlive_get_local_online_port as *const () as usize,
-        5297 => xlive_initialize_ex as *const () as usize,
-        5300 => xsession_create as *const () as usize,
-        5303 => xstring_verify as *const () as usize,
-        5305 => xstorage_upload_from_memory as *const () as usize,
-        5306 => xstorage_enumerate as *const () as usize,
-        5309 => xstorage_build_server_path_by_xuid as *const () as usize,
-        5310 => xonline_startup as *const () as usize,
-        5311 => xonline_cleanup as *const () as usize,
-        5312 => xfriends_create_enum as *const () as usize,
-        5313 => xpresence_initialize as *const () as usize,
-        5314 => xuser_mute_list_query as *const () as usize,
-        5315 => xinvite_get_accepted_info as *const () as usize,
-        5316 => xinvite_send as *const () as usize,
-        5317 => xsession_write_stats as *const () as usize,
-        5318 => xsession_start as *const () as usize,
-        5319 => xsession_search_ex as *const () as usize,
-        5320 => xsession_search_by_id as *const () as usize,
-        5321 => xsession_search as *const () as usize,
-        5322 => xsession_modify as *const () as usize,
-        5324 => xonline_get_nat_type as *const () as usize,
-        5325 => xsession_leave_local as *const () as usize,
-        5326 => xsession_join_remote as *const () as usize,
-        5327 => xsession_join_local as *const () as usize,
-        5328 => xsession_get_details as *const () as usize,
-        5329 => xsession_flush_stats as *const () as usize,
-        5330 => xsession_delete as *const () as usize,
-        5331 => xuser_read_profile_settings as *const () as usize,
-        5332 => xsession_end as *const () as usize,
-        5336 => xsession_leave_remote as *const () as usize,
-        5337 => xuser_write_profile_settings as *const () as usize,
-        5338 => xpresence_subscribe as *const () as usize,
-        5339 => xuser_read_profile_settings_by_xuid as *const () as usize,
-        5340 => xpresence_create_enum as *const () as usize,
-        5341 => xpresence_unsubscribe as *const () as usize,
-        5344 => xstorage_build_server_path as *const () as usize,
-        5345 => xstorage_download_to_memory as *const () as usize,
-        5350 => xlive_content_create_access_handle as *const () as usize,
-        5355 => xlive_content_get_path as *const () as usize,
-        5356 => xlive_content_get_display_name as *const () as usize,
-        5360 => xlive_content_create_enum as *const () as usize,
-        5365 => xshow_marketplace_ui as *const () as usize,
-        5372 => xmarketplace_create_offer_enum as *const () as usize,
-        5374 => xmarketplace_get_download_status as *const () as usize,
-        5376 => xmarketplace_create_offer_enum_by_offering as *const () as usize,
-        _ => return None,
-    };
-    Some(addr)
-}
-
-pub fn resolve_name(name: &str) -> Option<usize> {
-    let ord = match name {
-        "XWSAStartup" => 1,
-        "XWSACleanup" => 2,
-        "XSocketCreate" => 3,
-        "XSocketClose" => 4,
-        "XSocketShutdown" => 5,
-        "XSocketIOCTLSocket" => 6,
-        "XSocketSetSockOpt" => 7,
-        "XSocketGetSockOpt" => 8,
-        "XSocketGetSockName" => 9,
-        "XSocketGetPeerName" => 10,
-        "XSocketBind" => 11,
-        "XSocketConnect" => 12,
-        "XSocketListen" => 13,
-        "XSocketAccept" => 14,
-        "XSocketSelect" => 15,
-        "XWSAGetOverlappedResult" => 16,
-        "XWSACancelOverlappedIO" => 17,
-        "XSocketRecv" => 18,
-        "XWSARecv" => 19,
-        "XSocketRecvFrom" => 20,
-        "XWSARecvFrom" => 21,
-        "XSocketSend" => 22,
-        "XWSASend" => 23,
-        "XSocketSendTo" => 24,
-        "XWSASendTo" => 25,
-        "XSocketInet_Addr" => 26,
-        "XSocketWSAGetLastError" => 27,
-        "XWSASetLastError" => 28,
-        "XWSACreateEvent" => 29,
-        "XWSACloseEvent" => 30,
-        "XWSASetEvent" => 31,
-        "XWSAResetEvent" => 32,
-        "XWSAWaitForMultipleEvents" => 33,
-        "XWSAFDIsSet" => 34,
-        "XWSAEventSelect" => 35,
-        "XSocketHTONL" => 37,
-        "XSocketNTOHS" => 38,
-        "XSocketNTOHL" => 39,
-        "XSocketHTONS" => 40,
-        "XNetStartup" => 51,
-        "XNetCleanup" => 52,
-        "XNetRandom" => 53,
-        "XNetCreateKey" => 54,
-        "XNetRegisterKey" => 55,
-        "XNetUnregisterKey" => 56,
-        "XNetXnAddrToInAddr" => 57,
-        "XNetServerToInAddr" => 58,
-        "XNetInAddrToXnAddr" => 60,
-        "XNetInAddrToString" => 62,
-        "XNetUnregisterInAddr" => 63,
-        "XNetXnAddrToMachineId" => 64,
-        "XNetConnect" => 65,
-        "XNetGetConnectStatus" => 66,
-        "XNetDnsLookup" => 67,
-        "XNetDnsRelease" => 68,
-        "XNetQosListen" => 69,
-        "XNetQosLookup" => 70,
-        "XNetQosServiceLookup" => 71,
-        "XNetQosRelease" => 72,
-        "XNetGetTitleXnAddr" => 73,
-        "XNetGetEthernetLinkStatus" => 75,
-        "XNetGetSystemLinkPort" => 83,
-        "XNetSetSystemLinkPort" => 84,
-        "XNotifyGetNext" => 651,
-        "XNotifyPositionUI" => 652,
-        "XGetOverlappedExtendedError" => 1082,
-        "XGetOverlappedResult" => 1083,
-        "XLiveInitialize" => 5000,
-        "XLiveInput" => 5001,
-        "XLiveRender" => 5002,
-        "XLiveUninitialize" => 5003,
-        "XLiveOnCreateDevice" => 5005,
-        "XLiveOnDestroyDevice" => 5006,
-        "XLiveOnResetDevice" => 5007,
-        "XHVCreateEngine" => 5008,
-        "XLivePBufferAllocate" => 5016,
-        "XLivePBufferFree" => 5017,
-        "XLivePBufferGetByte" => 5018,
-        "XLivePBufferSetByte" => 5019,
-        "XLivePBufferGetDWORD" => 5020,
-        "XLivePBufferSetDWORD" => 5021,
-        "XLivePreTranslateMessage" => 5030,
-        "XLiveVerifyArcadeLicense" => 5032,
-        "XLiveProtectData" => 5034,
-        "XLiveUnprotectData" => 5035,
-        "XLiveCreateProtectedDataContext" => 5036,
-        "XLiveQueryProtectedDataInformation" => 5037,
-        "XLiveCloseProtectedDataContext" => 5038,
-        "XShowGameInviteUI" => 5208,
-        "XShowGuideUI" => 5215,
-        "XShowKeyboardUI" => 5216,
-        "XCloseHandle" => 5251,
-        "XShowGamerCardUI" => 5252,
-        "XCancelOverlapped" => 5254,
-        "XEnumerate" => 5256,
-        "XLiveSignout" => 5258,
-        "XLiveSignin" => 5259,
-        "XShowSigninUI" => 5260,
-        "XUserGetXUID" => 5261,
-        "XUserGetSigninState" => 5262,
-        "XUserGetName" => 5263,
-        "XUserAreUsersFriends" => 5264,
-        "XUserCheckPrivilege" => 5265,
-        "XShowMessageBoxUI" => 5266,
-        "XUserGetSigninInfo" => 5267,
-        "XNotifyCreateListener" => 5270,
-        "XUserReadGamerPictureByKey" => 5273,
-        "XShowFriendsUI" => 5275,
-        "XUserSetProperty" => 5276,
-        "XUserSetContext" => 5277,
-        "XUserWriteAchievements" => 5278,
-        "XUserCreateAchievementEnumerator" => 5280,
-        "XUserReadStats" => 5281,
-        "XUserReadGamerPicture" => 5282,
-        "XUserGetProperty" => 5288,
-        "XUserGetContext" => 5289,
-        "XUserSetContextEx" => 5292,
-        "XUserSetPropertyEx" => 5293,
-        "XLivePBufferGetByteArray" => 5294,
-        "XLivePBufferSetByteArray" => 5295,
-        "XLiveGetLocalOnlinePort" => 5296,
-        "XLiveInitializeEx" => 5297,
-        "XSessionCreate" => 5300,
-        "XStringVerify" => 5303,
-        "XStorageUploadFromMemory" => 5305,
-        "XStorageEnumerate" => 5306,
-        "XStorageBuildServerPathByXuid" => 5309,
-        "XOnlineStartup" => 5310,
-        "XOnlineCleanup" => 5311,
-        "XFriendsCreateEnumerator" => 5312,
-        "XPresenceInitialize" => 5313,
-        "XUserMuteListQuery" => 5314,
-        "XInviteGetAcceptedInfo" => 5315,
-        "XInviteSend" => 5316,
-        "XSessionWriteStats" => 5317,
-        "XSessionStart" => 5318,
-        "XSessionSearchEx" => 5319,
-        "XSessionSearchByID" => 5320,
-        "XSessionSearch" => 5321,
-        "XSessionModify" => 5322,
-        "XOnlineGetNatType" => 5324,
-        "XSessionLeaveLocal" => 5325,
-        "XSessionJoinRemote" => 5326,
-        "XSessionJoinLocal" => 5327,
-        "XSessionGetDetails" => 5328,
-        "XSessionFlushStats" => 5329,
-        "XSessionDelete" => 5330,
-        "XUserReadProfileSettings" => 5331,
-        "XSessionEnd" => 5332,
-        "XSessionLeaveRemote" => 5336,
-        "XUserWriteProfileSettings" => 5337,
-        "XPresenceSubscribe" => 5338,
-        "XUserReadProfileSettingsByXuid" => 5339,
-        "XPresenceCreateEnumerator" => 5340,
-        "XPresenceUnsubscribe" => 5341,
-        "XStorageBuildServerPath" => 5344,
-        "XStorageDownloadToMemory" => 5345,
-        "XLiveContentCreateAccessHandle" => 5350,
-        "XLiveContentGetPath" => 5355,
-        "XLiveContentGetDisplayName" => 5356,
-        "XLiveContentCreateEnumerator" => 5360,
-        "XShowMarketplaceUI" => 5365,
-        "XMarketplaceCreateOfferEnumerator" => 5372,
-        "XMarketplaceGetDownloadStatus" => 5374,
-        "XMarketplaceCreateOfferEnumeratorByOffering" => 5376,
-        _ => return None,
-    };
-    resolve_ordinal(ord)
+gfwl_table! {
+    (1, "XWSAStartup", xwsa_startup),
+    (2, "XWSACleanup", xwsa_cleanup),
+    (3, "XSocketCreate", xsocket_create),
+    (4, "XSocketClose", xsocket_close),
+    (5, "XSocketShutdown", xsocket_shutdown),
+    (6, "XSocketIOCTLSocket", xsocket_ioctl),
+    (7, "XSocketSetSockOpt", xsocket_set_sock_opt),
+    (8, "XSocketGetSockOpt", xsocket_get_sock_opt),
+    (9, "XSocketGetSockName", xsocket_get_sock_name),
+    (10, "XSocketGetPeerName", xsocket_get_peer_name),
+    (11, "XSocketBind", xsocket_bind),
+    (12, "XSocketConnect", xsocket_connect),
+    (13, "XSocketListen", xsocket_listen),
+    (14, "XSocketAccept", xsocket_accept),
+    (15, "XSocketSelect", xsocket_select),
+    (16, "XWSAGetOverlappedResult", xwsa_get_overlapped_result),
+    (17, "XWSACancelOverlappedIO", xwsa_cancel_overlapped_io),
+    (18, "XSocketRecv", xsocket_recv),
+    (19, "XWSARecv", xwsa_recv),
+    (20, "XSocketRecvFrom", xsocket_recv_from),
+    (21, "XWSARecvFrom", xwsa_recv_from),
+    (22, "XSocketSend", xsocket_send),
+    (23, "XWSASend", xwsa_send),
+    (24, "XSocketSendTo", xsocket_send_to),
+    (25, "XWSASendTo", xwsa_send_to),
+    (26, "XSocketInet_Addr", xsocket_inet_addr),
+    (27, "XSocketWSAGetLastError", xsocket_wsa_get_last_error),
+    (28, "XWSASetLastError", xwsa_set_last_error),
+    (29, "XWSACreateEvent", xwsa_create_event),
+    (30, "XWSACloseEvent", xwsa_close_event),
+    (31, "XWSASetEvent", xwsa_set_event),
+    (32, "XWSAResetEvent", xwsa_reset_event),
+    (33, "XWSAWaitForMultipleEvents", xwsa_wait_for_multiple_events),
+    (34, "XWSAFDIsSet", xwsa_fd_is_set),
+    (35, "XWSAEventSelect", xwsa_event_select),
+    (37, "XSocketHTONL", xsocket_htonl),
+    (38, "XSocketNTOHS", xsocket_ntohs),
+    (39, "XSocketNTOHL", xsocket_ntohl),
+    (40, "XSocketHTONS", xsocket_htons),
+    (51, "XNetStartup", xnet_startup),
+    (52, "XNetCleanup", xnet_cleanup),
+    (53, "XNetRandom", xnet_random),
+    (54, "XNetCreateKey", xnet_create_key),
+    (55, "XNetRegisterKey", xnet_register_key),
+    (56, "XNetUnregisterKey", xnet_unregister_key),
+    (57, "XNetXnAddrToInAddr", xnet_xnaddr_to_inaddr),
+    (58, "XNetServerToInAddr", xnet_server_to_inaddr),
+    (60, "XNetInAddrToXnAddr", xnet_inaddr_to_xnaddr),
+    (62, "XNetInAddrToString", xnet_inaddr_to_string),
+    (63, "XNetUnregisterInAddr", xnet_unregister_inaddr),
+    (64, "XNetXnAddrToMachineId", xnet_xnaddr_to_machine_id),
+    (65, "XNetConnect", xnet_connect),
+    (66, "XNetGetConnectStatus", xnet_get_connect_status),
+    (67, "XNetDnsLookup", xnet_dns_lookup),
+    (68, "XNetDnsRelease", xnet_dns_release),
+    (69, "XNetQosListen", xnet_qos_listen),
+    (70, "XNetQosLookup", xnet_qos_lookup),
+    (71, "XNetQosServiceLookup", xnet_qos_service_lookup),
+    (72, "XNetQosRelease", xnet_qos_release),
+    (73, "XNetGetTitleXnAddr", xnet_get_title_xnaddr),
+    (75, "XNetGetEthernetLinkStatus", xnet_get_ethernet_link_status),
+    (83, "XNetGetSystemLinkPort", xnet_get_system_link_port),
+    (84, "XNetSetSystemLinkPort", xnet_set_system_link_port),
+    (651, "XNotifyGetNext", xnotify_get_next),
+    (652, "XNotifyPositionUI", xnotify_position_ui),
+    (1082, "XGetOverlappedExtendedError", xget_overlapped_extended_error),
+    (1083, "XGetOverlappedResult", xget_overlapped_result),
+    (5000, "XLiveInitialize", xlive_initialize),
+    (5001, "XLiveInput", xlive_input),
+    (5002, "XLiveRender", xlive_render),
+    (5003, "XLiveUninitialize", xlive_uninitialize),
+    (5005, "XLiveOnCreateDevice", xlive_on_create_device),
+    (5006, "XLiveOnDestroyDevice", xlive_on_destroy_device),
+    (5007, "XLiveOnResetDevice", xlive_on_reset_device),
+    (5008, "XHVCreateEngine", xhv_create_engine),
+    (5016, "XLivePBufferAllocate", xlive_pbuffer_alloc),
+    (5017, "XLivePBufferFree", xlive_pbuffer_free),
+    (5018, "XLivePBufferGetByte", xlive_pbuffer_get_byte),
+    (5019, "XLivePBufferSetByte", xlive_pbuffer_set_byte),
+    (5020, "XLivePBufferGetDWORD", xlive_pbuffer_get_dword),
+    (5021, "XLivePBufferSetDWORD", xlive_pbuffer_set_dword),
+    (5030, "XLivePreTranslateMessage", xlive_pre_translate_message),
+    (5032, "XLiveVerifyArcadeLicense", xlive_verify_arcade_license),
+    (5034, "XLiveProtectData", xlive_protect_data),
+    (5035, "XLiveUnprotectData", xlive_unprotect_data),
+    (5036, "XLiveCreateProtectedDataContext", xlive_create_protected_data_ctx),
+    (5037, "XLiveQueryProtectedDataInformation", xlive_query_protected_data_info),
+    (5038, "XLiveCloseProtectedDataContext", xlive_close_protected_data_ctx),
+    (5208, "XShowGameInviteUI", xshow_game_invite_ui),
+    (5215, "XShowGuideUI", xshow_guide_ui),
+    (5216, "XShowKeyboardUI", xshow_keyboard_ui),
+    (5251, "XCloseHandle", xclose_handle),
+    (5252, "XShowGamerCardUI", xshow_gamer_card_ui),
+    (5254, "XCancelOverlapped", xcancel_overlapped),
+    (5256, "XEnumerate", xenumerate),
+    (5258, "XLiveSignout", xlive_signout),
+    (5259, "XLiveSignin", xlive_signin),
+    (5260, "XShowSigninUI", xshow_signin_ui),
+    (5261, "XUserGetXUID", xuser_get_xuid),
+    (5262, "XUserGetSigninState", xuser_get_signin_state),
+    (5263, "XUserGetName", xuser_get_name),
+    (5264, "XUserAreUsersFriends", xuser_are_users_friends),
+    (5265, "XUserCheckPrivilege", xuser_check_privilege),
+    (5266, "XShowMessageBoxUI", xshow_message_box_ui),
+    (5267, "XUserGetSigninInfo", xuser_get_signin_info),
+    (5270, "XNotifyCreateListener", xnotify_create_listener),
+    (5273, "XUserReadGamerPictureByKey", xuser_read_gamer_picture_by_key),
+    (5275, "XShowFriendsUI", xshow_friends_ui),
+    (5276, "XUserSetProperty", xuser_set_property),
+    (5277, "XUserSetContext", xuser_set_context),
+    (5278, "XUserWriteAchievements", xuser_write_achievements),
+    (5280, "XUserCreateAchievementEnumerator", xuser_create_achievement_enum),
+    (5281, "XUserReadStats", xuser_read_stats),
+    (5282, "XUserReadGamerPicture", xuser_read_gamer_picture),
+    (5288, "XUserGetProperty", xuser_get_property),
+    (5289, "XUserGetContext", xuser_get_context),
+    (5292, "XUserSetContextEx", xuser_set_context_ex),
+    (5293, "XUserSetPropertyEx", xuser_set_property_ex),
+    (5294, "XLivePBufferGetByteArray", xlive_pbuffer_get_bytes),
+    (5295, "XLivePBufferSetByteArray", xlive_pbuffer_set_bytes),
+    (5296, "XLiveGetLocalOnlinePort", xlive_get_local_online_port),
+    (5297, "XLiveInitializeEx", xlive_initialize_ex),
+    (5300, "XSessionCreate", xsession_create),
+    (5303, "XStringVerify", xstring_verify),
+    (5305, "XStorageUploadFromMemory", xstorage_upload_from_memory),
+    (5306, "XStorageEnumerate", xstorage_enumerate),
+    (5309, "XStorageBuildServerPathByXuid", xstorage_build_server_path_by_xuid),
+    (5310, "XOnlineStartup", xonline_startup),
+    (5311, "XOnlineCleanup", xonline_cleanup),
+    (5312, "XFriendsCreateEnumerator", xfriends_create_enum),
+    (5313, "XPresenceInitialize", xpresence_initialize),
+    (5314, "XUserMuteListQuery", xuser_mute_list_query),
+    (5315, "XInviteGetAcceptedInfo", xinvite_get_accepted_info),
+    (5316, "XInviteSend", xinvite_send),
+    (5317, "XSessionWriteStats", xsession_write_stats),
+    (5318, "XSessionStart", xsession_start),
+    (5319, "XSessionSearchEx", xsession_search_ex),
+    (5320, "XSessionSearchByID", xsession_search_by_id),
+    (5321, "XSessionSearch", xsession_search),
+    (5322, "XSessionModify", xsession_modify),
+    (5324, "XOnlineGetNatType", xonline_get_nat_type),
+    (5325, "XSessionLeaveLocal", xsession_leave_local),
+    (5326, "XSessionJoinRemote", xsession_join_remote),
+    (5327, "XSessionJoinLocal", xsession_join_local),
+    (5328, "XSessionGetDetails", xsession_get_details),
+    (5329, "XSessionFlushStats", xsession_flush_stats),
+    (5330, "XSessionDelete", xsession_delete),
+    (5331, "XUserReadProfileSettings", xuser_read_profile_settings),
+    (5332, "XSessionEnd", xsession_end),
+    (5336, "XSessionLeaveRemote", xsession_leave_remote),
+    (5337, "XUserWriteProfileSettings", xuser_write_profile_settings),
+    (5338, "XPresenceSubscribe", xpresence_subscribe),
+    (5339, "XUserReadProfileSettingsByXuid", xuser_read_profile_settings_by_xuid),
+    (5340, "XPresenceCreateEnumerator", xpresence_create_enum),
+    (5341, "XPresenceUnsubscribe", xpresence_unsubscribe),
+    (5344, "XStorageBuildServerPath", xstorage_build_server_path),
+    (5345, "XStorageDownloadToMemory", xstorage_download_to_memory),
+    (5350, "XLiveContentCreateAccessHandle", xlive_content_create_access_handle),
+    (5355, "XLiveContentGetPath", xlive_content_get_path),
+    (5356, "XLiveContentGetDisplayName", xlive_content_get_display_name),
+    (5360, "XLiveContentCreateEnumerator", xlive_content_create_enum),
+    (5365, "XShowMarketplaceUI", xshow_marketplace_ui),
+    (5372, "XMarketplaceCreateOfferEnumerator", xmarketplace_create_offer_enum),
+    (5374, "XMarketplaceGetDownloadStatus", xmarketplace_get_download_status),
+    (5376, "XMarketplaceCreateOfferEnumeratorByOffering", xmarketplace_create_offer_enum_by_offering),
 }
 
 #[cfg(test)]
