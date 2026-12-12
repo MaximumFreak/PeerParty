@@ -26,7 +26,6 @@
 //! until the player accepts or declines it in the overlay. Accepting delivers it again,
 //! and the front ends then send the SDK's "accepted" event (`decision` says which).
 
-pub(crate) use peerparty_hook_rt::util::lobbychat;
 pub(crate) mod typing;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -562,6 +561,7 @@ impl Decision {
     }
 
     /// Whether the game hears "accepted".
+    #[allow(dead_code)]
     pub fn accept(self) -> bool {
         self != Decision::Ask
     }
