@@ -265,6 +265,7 @@ fn on_swap(dc: usize) -> bool {
         return false;
     }
     super::presented();
+    sync_swap_interval(super::capture::pacing_wanted());
     let dmabuf = super::capture::dmabuf_active();
     let cap = should_capture_gl(super::capture::enabled(), dmabuf);
     let drop_readback = if dmabuf {
@@ -432,9 +433,94 @@ fn client_size(dc: usize) -> Option<(u32, u32, usize)> {
     Some((w, h, wnd as usize))
 }
 
+struct SwapControl {
+    set: unsafe extern "system" fn(i32) -> i32,
+    get: Option<unsafe extern "system" fn() -> i32>,
+}
+
+static SWAP_CONTROL: OnceLock<Option<SwapControl>> = OnceLock::new();
+
+fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
+    if let Some(cached) = SWAP_CONTROL.get() {
+        return cached.as_ref();
+    }
+    // wglGetProcAddress requires an active OpenGL context on this thread.
+    if unsafe { (g.get_context)() } == 0 {
+        return None;
+    }
+    SWAP_CONTROL
+        .get_or_init(|| {
+            let m = com::module("opengl32.dll");
+            type GetProc = unsafe extern "system" fn(*const u8) -> usize;
+            let get_proc: GetProc = unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
+            let ext = |n: &std::ffi::CStr| {
+                let p = unsafe { get_proc(n.as_ptr().cast()) };
+                (p > 3 && p != usize::MAX).then_some(p)
+            };
+            let set = unsafe { std::mem::transmute(ext(c"wglSwapIntervalEXT")?) };
+            let get = ext(c"wglGetSwapIntervalEXT").map(|p| unsafe { std::mem::transmute(p) });
+            Some(SwapControl { set, get })
+        })
+        .as_ref()
+}
+
+/// Computes whether `wglSwapIntervalEXT` should be updated to prevent double-VSync
+/// stalls while PeerParty's frame pacer is active, or restored once pacing stops.
+pub(crate) fn desired_swap_interval(
+    pacing_wanted: bool,
+    current_interval: Option<i32>,
+    saved_interval: &mut Option<i32>,
+    suppressed: &mut bool,
+) -> Option<i32> {
+    if pacing_wanted {
+        if let Some(cur) = current_interval {
+            if cur != 0 {
+                *saved_interval = Some(cur);
+                *suppressed = true;
+                return Some(0);
+            }
+            return None;
+        }
+        if !*suppressed {
+            *suppressed = true;
+            return Some(0);
+        }
+        None
+    } else if *suppressed {
+        *suppressed = false;
+        saved_interval.take()
+    } else {
+        None
+    }
+}
+
+fn sync_swap_interval(pacing_wanted: bool) {
+    if !pacing_wanted && !SWAP_INTERVAL_STATE.with(|s| s.get().0) {
+        return;
+    }
+    let Some(g) = gl() else { return };
+    if unsafe { (g.get_context)() } == 0 {
+        return;
+    }
+    let Some(sc) = swap_control(g) else { return };
+    let current = sc.get.map(|f| unsafe { f() });
+    let next = SWAP_INTERVAL_STATE.with(|s| {
+        let (mut suppressed, mut saved) = s.get();
+        let out = desired_swap_interval(pacing_wanted, current, &mut saved, &mut suppressed);
+        s.set((suppressed, saved));
+        out
+    });
+    if let Some(interval) = next {
+        unsafe { (sc.set)(interval) };
+    }
+}
+
 thread_local! {
     /// Inside one of the swap hooks: a swap that calls another inside is seen once.
     static IN_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether we suppressed the game's OpenGL VSync (`wglSwapIntervalEXT(0)`) while
+    /// PeerParty's frame pacer is active, and the game's prior interval to restore.
+    static SWAP_INTERVAL_STATE: std::cell::Cell<(bool, Option<i32>)> = const { std::cell::Cell::new((false, None)) };
 }
 
 struct SwapGuard;
@@ -508,5 +594,42 @@ mod tests {
         assert!(!should_capture_gl(false, true));
         assert!(should_capture_gl(true, false));
         assert!(!should_capture_gl(true, true));
+    }
+
+    #[test]
+    fn desired_swap_interval_suppresses_and_restores_vsync() {
+        let mut saved = None;
+        let mut suppressed = false;
+        // Game has VSync on (1) and PeerParty pacing starts -> suppress to 0.
+        assert_eq!(desired_swap_interval(true, Some(1), &mut saved, &mut suppressed), Some(0));
+        assert_eq!(saved, Some(1));
+        assert!(suppressed);
+        // Subsequent frame already at 0 -> no-op.
+        assert_eq!(desired_swap_interval(true, Some(0), &mut saved, &mut suppressed), None);
+        // Game changes VSync to 2 while pacing is still active -> re-suppress and update saved.
+        assert_eq!(desired_swap_interval(true, Some(2), &mut saved, &mut suppressed), Some(0));
+        assert_eq!(saved, Some(2));
+        // Pacing stops -> restore 2.
+        assert_eq!(desired_swap_interval(false, Some(0), &mut saved, &mut suppressed), Some(2));
+        assert_eq!(saved, None);
+        assert!(!suppressed);
+        // Further frames with pacing off -> no-op.
+        assert_eq!(desired_swap_interval(false, Some(2), &mut saved, &mut suppressed), None);
+    }
+
+    #[test]
+    fn desired_swap_interval_respects_vsync_off_and_missing_getter() {
+        let mut saved = None;
+        let mut suppressed = false;
+        // Game already has VSync off -> never touch swap interval.
+        assert_eq!(desired_swap_interval(true, Some(0), &mut saved, &mut suppressed), None);
+        assert!(!suppressed);
+        assert_eq!(desired_swap_interval(false, Some(0), &mut saved, &mut suppressed), None);
+
+        // Driver lacks wglGetSwapIntervalEXT -> suppress once, do not spam, do not guess restore.
+        assert_eq!(desired_swap_interval(true, None, &mut saved, &mut suppressed), Some(0));
+        assert_eq!(desired_swap_interval(true, None, &mut saved, &mut suppressed), None);
+        assert_eq!(desired_swap_interval(false, None, &mut saved, &mut suppressed), None);
+        assert!(!suppressed);
     }
 }
