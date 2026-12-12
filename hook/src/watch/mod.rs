@@ -70,6 +70,7 @@ pub fn init(module: *mut core::ffi::c_void) {
     crate::ugs::register_host();
     crate::gfwl::register_host();
     crate::demonware::register_host();
+    crate::xboxlive::register_host();
     STARTING.with(|s| s.set(true));
     struct Started;
     impl Drop for Started {

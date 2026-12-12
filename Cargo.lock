@@ -1947,6 +1947,7 @@ dependencies = [
  "peerparty_hook_ugs",
  "peerparty_hook_video",
  "peerparty_hook_voice",
+ "peerparty_hook_xboxlive",
  "peerparty_protocol",
  "retour",
  "sha2",
@@ -2083,6 +2084,16 @@ dependencies = [
  "peerparty_hook_input",
  "peerparty_hook_rt",
  "rusty-opus",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_hook_xboxlive"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "retour",
  "windows-sys 0.61.2",
 ]
 
