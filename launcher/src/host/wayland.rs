@@ -197,6 +197,7 @@ mod imp {
     use peerparty_protocol::input_shm::MOUSE_LEFT;
     use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_surface};
     use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
+    use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
     use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
     use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1;
     use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
@@ -254,8 +255,11 @@ mod imp {
         viewporter: Option<wp_viewporter::WpViewporter>,
         rel_ptr_mgr: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
         ptr_warp: Option<wp_pointer_warp_v1::WpPointerWarpV1>,
+        cursor_shape_mgr: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+        cursor_shape_dev: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
         outputs: Vec<OutputRec>,
         target_output_idx: Option<usize>,
+        seat: Option<wl_seat::WlSeat>,
         keyboard: Option<wl_keyboard::WlKeyboard>,
         pointer: Option<wl_pointer::WlPointer>,
         rel_pointer: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
@@ -315,10 +319,12 @@ mod imp {
             );
             if want_hidden != self.cur_cursor_hidden {
                 self.cur_cursor_hidden = want_hidden;
-                if want_hidden
-                    && let (Some(ptr), Some(serial)) = (&self.pointer, self.pointer_enter_serial)
-                {
-                    ptr.set_cursor(serial, None, 0, 0);
+                if let (Some(ptr), Some(serial)) = (&self.pointer, self.pointer_enter_serial) {
+                    if want_hidden {
+                        ptr.set_cursor(serial, None, 0, 0);
+                    } else if let Some(dev) = &self.cursor_shape_dev {
+                        dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                    }
                 }
             }
         }
@@ -332,6 +338,8 @@ mod imp {
     delegate_noop!(WlState: ignore wp_viewport::WpViewport);
     delegate_noop!(WlState: ignore zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
     delegate_noop!(WlState: ignore wp_pointer_warp_v1::WpPointerWarpV1);
+    delegate_noop!(WlState: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+    delegate_noop!(WlState: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 
     impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
         fn event(
@@ -350,8 +358,8 @@ mod imp {
                     "xdg_wm_base" if state.wm_base.is_none() => {
                         state.wm_base = Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, version.min(2), qh, ()));
                     }
-                    "wl_seat" if state.keyboard.is_none() && state.pointer.is_none() => {
-                        registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(7), qh, ());
+                    "wl_seat" if state.seat.is_none() => {
+                        state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(7), qh, ()));
                     }
                     "wl_output" => {
                         let idx = state.outputs.len();
@@ -387,6 +395,15 @@ mod imp {
                     }
                     "wp_pointer_warp_v1" if state.ptr_warp.is_none() => {
                         state.ptr_warp = Some(registry.bind::<wp_pointer_warp_v1::WpPointerWarpV1, _, _>(name, 1, qh, ()));
+                    }
+                    "wp_cursor_shape_manager_v1" if state.cursor_shape_mgr.is_none() => {
+                        let mgr = registry.bind::<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, _, _>(name, 1, qh, ());
+                        if let Some(ptr) = &state.pointer
+                            && state.cursor_shape_dev.is_none()
+                        {
+                            state.cursor_shape_dev = Some(mgr.get_pointer(ptr, qh, ()));
+                        }
+                        state.cursor_shape_mgr = Some(mgr);
                     }
                     _ => {}
                 }
@@ -581,17 +598,49 @@ mod imp {
             qh: &QueueHandle<Self>,
         ) {
             if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
-                if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
-                    state.keyboard = Some(seat.get_keyboard(qh, ()));
-                }
-                if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
-                    let ptr = seat.get_pointer(qh, ());
-                    if let Some(mgr) = &state.rel_ptr_mgr
-                        && state.rel_pointer.is_none()
-                    {
-                        state.rel_pointer = Some(mgr.get_relative_pointer(&ptr, qh, ()));
+                if caps.contains(wl_seat::Capability::Keyboard) {
+                    if state.keyboard.is_none() {
+                        state.keyboard = Some(seat.get_keyboard(qh, ()));
                     }
-                    state.pointer = Some(ptr);
+                } else if let Some(kb) = state.keyboard.take() {
+                    if kb.version() >= 3 {
+                        kb.release();
+                    }
+                    let still_focused = set_wayland_focus(state.monitor, false);
+                    if !still_focused || !wayland_any_focused() {
+                        crate::host::unix::input::clear_keys();
+                        push_forwarded(ForwardedInput::ReleaseAll);
+                    }
+                }
+                if caps.contains(wl_seat::Capability::Pointer) {
+                    if state.pointer.is_none() {
+                        let ptr = seat.get_pointer(qh, ());
+                        if let Some(mgr) = &state.rel_ptr_mgr
+                            && state.rel_pointer.is_none()
+                        {
+                            state.rel_pointer = Some(mgr.get_relative_pointer(&ptr, qh, ()));
+                        }
+                        if let Some(mgr) = &state.cursor_shape_mgr
+                            && state.cursor_shape_dev.is_none()
+                        {
+                            state.cursor_shape_dev = Some(mgr.get_pointer(&ptr, qh, ()));
+                        }
+                        state.pointer = Some(ptr);
+                    }
+                } else {
+                    if let Some(rp) = state.rel_pointer.take() {
+                        rp.destroy();
+                    }
+                    if let Some(dev) = state.cursor_shape_dev.take() {
+                        dev.destroy();
+                    }
+                    if let Some(ptr) = state.pointer.take()
+                        && ptr.version() >= 3
+                    {
+                        ptr.release();
+                    }
+                    state.pointer_enter_serial = None;
+                    state.last_ptr_phys = None;
                 }
             }
         }
@@ -658,6 +707,8 @@ mod imp {
                     crate::host::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
                     if state.cur_cursor_hidden {
                         ptr.set_cursor(serial, None, 0, 0);
+                    } else if let Some(dev) = &state.cursor_shape_dev {
+                        dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
                     }
                 }
                 wl_pointer::Event::Leave { .. } => {
@@ -758,6 +809,55 @@ mod imp {
         }
     }
 
+    fn poll_wayland(
+        queue: &mut wayland_client::EventQueue<WlState>,
+        shared: &Shared,
+        timeout_ms: i32,
+    ) -> Result<(), &'static str> {
+        let Some(guard) = queue.prepare_read() else {
+            return Ok(());
+        };
+        let wl_fd = guard.connection_fd().as_raw_fd();
+        let mut pfds = [
+            libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 },
+        ];
+        let mut nfds = 1usize;
+        if let Some(w) = &shared.wake {
+            pfds[1].fd = w.read_fd;
+            nfds = 2;
+        }
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            drop(guard);
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err("poll-error");
+        }
+        if rc > 0 {
+            if pfds[0].revents & libc::POLLIN != 0 {
+                if let Err(e) = guard.read() {
+                    let would_block = matches!(
+                        &e,
+                        wayland_client::backend::WaylandError::Io(io)
+                            if io.kind() == std::io::ErrorKind::WouldBlock
+                    );
+                    if !would_block {
+                        return Err("read-error");
+                    }
+                }
+                return Ok(());
+            }
+            if pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                drop(guard);
+                return Err("compositor-hangup");
+            }
+        }
+        drop(guard);
+        Ok(())
+    }
+
     /// Runs a native Wayland Vulkan compositor window pinned to `output_name` / `target_bounds`.
     /// Signals `ready` with `true` once the Vulkan swapchain is live, or `false` so
     /// `LinuxWindow::open_named` can fall back cleanly to X11/XWayland.
@@ -787,8 +887,11 @@ mod imp {
             viewporter: None,
             rel_ptr_mgr: None,
             ptr_warp: None,
+            cursor_shape_mgr: None,
+            cursor_shape_dev: None,
             outputs: Vec::new(),
             target_output_idx: None,
+            seat: None,
             keyboard: None,
             pointer: None,
             rel_pointer: None,
@@ -933,6 +1036,10 @@ mod imp {
             })
         })();
         let Some(f) = fns else {
+            type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
+            if let Some(destroy_surface) = vkfn!(b.vk.instance_fn(b.instance, c"vkDestroySurfaceKHR"), DestroySurface) {
+                unsafe { destroy_surface(b.instance, vk_surface, 0) };
+            }
             drop(b);
             let _ = ready.send(false);
             return;
@@ -1135,20 +1242,10 @@ mod imp {
                 } else {
                     12
                 };
-                if let Some(guard) = queue.prepare_read() {
-                    let wl_fd = guard.connection_fd().as_raw_fd();
-                    let mut pfds = [libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }];
-                    let mut nfds = 1usize;
-                    if let Some(w) = &shared.wake {
-                        pfds[1].fd = w.read_fd;
-                        nfds = 2;
-                    }
-                    let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
-                    if rc > 0 && (pfds[0].revents & libc::POLLIN != 0) {
-                        let _ = guard.read();
-                    } else {
-                        drop(guard);
-                    }
+                if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
+                    crate::launch::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                    shared.close.store(true, Ordering::Release);
+                    break;
                 }
                 continue;
             }
@@ -1158,22 +1255,10 @@ mod imp {
                 linux_present::PaceAction::PresentNow => {}
                 linux_present::PaceAction::PollMs(timeout_ms) => {
                     dirty = true;
-                    if let Some(guard) = queue.prepare_read() {
-                        let wl_fd = guard.connection_fd().as_raw_fd();
-                        let mut pfds = [libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }];
-                        let mut nfds = 1usize;
-                        if let Some(w) = &shared.wake {
-                            pfds[1].fd = w.read_fd;
-                            nfds = 2;
-                        }
-                        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
-                        if rc > 0 && (pfds[0].revents & libc::POLLIN != 0) {
-                            let _ = guard.read();
-                        } else {
-                            drop(guard);
-                        }
-                    } else {
-                        std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+                    if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
+                        crate::launch::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                        shared.close.store(true, Ordering::Release);
+                        break;
                     }
                     continue;
                 }
@@ -1228,9 +1313,10 @@ mod imp {
                 continue;
             }
             linux_present::build_blit_panes(&wants, &takes, cur_stage, cur_upscale, &mut panes_buf);
-            let (target, rendered) = {
-                let s = swap.as_ref().unwrap();
-                (s.images[index as usize], s.rendered[index as usize])
+            let Some((target, rendered)) = swap.as_ref().and_then(|s| {
+                Some((*s.images.get(index as usize)?, *s.rendered.get(index as usize)?))
+            }) else {
+                continue;
             };
             let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
             let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
@@ -1284,6 +1370,22 @@ mod imp {
         drop(b);
         shared.xid.store(0, Ordering::Release);
         shared.live_scale_120.store(0, Ordering::Release);
+        if let Some(rp) = state.rel_pointer.take() {
+            rp.destroy();
+        }
+        if let Some(dev) = state.cursor_shape_dev.take() {
+            dev.destroy();
+        }
+        if let Some(ptr) = state.pointer.take()
+            && ptr.version() >= 3
+        {
+            ptr.release();
+        }
+        if let Some(kb) = state.keyboard.take()
+            && kb.version() >= 3
+        {
+            kb.release();
+        }
         if let Some(fs) = frac_scale {
             fs.destroy();
         }
