@@ -448,10 +448,13 @@ crate::sys::ffi::ffi_fn! {
             return INVALID_PARAMETERS;
         }
         let b = unsafe { &*o.Buffer };
-        if b.Frames.is_null() || b.Channels == 0 || b.SampleRate == 0 {
+        if b.Frames.is_null() || b.FramesCount == 0 || b.Channels == 0 || b.SampleRate == 0 {
             return INVALID_PARAMETERS;
         }
-        let n = b.FramesCount as usize * b.Channels as usize;
+        let max_samples = (isize::MAX as usize) / size_of::<i16>();
+        let Some(n) = (b.FramesCount as usize).checked_mul(b.Channels as usize).filter(|&n| n <= max_samples) else {
+            return INVALID_PARAMETERS;
+        };
         let samples = unsafe { std::slice::from_raw_parts(b.Frames, n) }.to_vec();
         let room = str_of(o.RoomName);
         let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
@@ -645,6 +648,7 @@ unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> 
     if o.is_null() || out.is_null() {
         return INVALID_PARAMETERS;
     }
+    unsafe { *out = 0 };
     let Some((e, default)) = device_list(output).into_iter().nth(unsafe { (*o).DeviceIndex } as usize) else {
         return NOT_FOUND;
     };

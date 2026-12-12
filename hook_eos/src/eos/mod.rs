@@ -527,15 +527,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     }
     log!(
         "eos-lan on for {module_name}: {} functions are PeerParty's, the rest of the multiplayer surface fails fast",
-        exports
-            .iter()
-            .filter(|e| users::resolve(&e.name)
-                .or_else(|| rtc::resolve(&e.name))
-                .or_else(|| lobby::resolve(&e.name))
-                .or_else(|| p2p::resolve(&e.name))
-                .or_else(|| storage::resolve(&e.name))
-                .is_some())
-            .count()
+        exports.iter().filter(|e| lan_answer(&e.name).is_some()).count()
     );
     skip
 }

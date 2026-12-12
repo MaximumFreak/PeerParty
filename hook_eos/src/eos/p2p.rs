@@ -300,7 +300,10 @@ crate::sys::ffi::ffi_fn! {
         let Some(lan) = lan() else {
             return NO_CONNECTION;
         };
-        if o.is_null() || !is_me(unsafe { (*o).LocalUserId }) {
+        if o.is_null() {
+            return INVALID_PARAMETERS;
+        }
+        if !is_me(unsafe { (*o).LocalUserId }) {
             return INVALID_USER;
         }
         let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
