@@ -8,7 +8,7 @@ use peerparty_protocol::session::InputAssignment;
 
 use super::shm::InputMapping;
 use super::super::pad;
-use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
+use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
 
 /// The devices of a session as they are now, each apart.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,7 +129,7 @@ pub struct DirectMouseTarget {
     pub virtual_cursor: bool,
     /// Optional ref-counted Win32 event handle (`gpu.rs` wake event) pulsed on virtual cursor move.
     #[cfg(windows)]
-    pub wake_event: Option<std::sync::Arc<crate::host::gpu::WakeHandle>>,
+    pub wake_event: Option<std::sync::Arc<crate::wake::WakeHandle>>,
     pub active: bool,
 }
 
@@ -168,11 +168,11 @@ pub fn compute_pad_standby(
         *latched = false;
         return false;
     }
-    let has_any_pad_binding = profile.pads.iter().any(|p| matches!(p, crate::launch::PadPortBinding::AnyPad));
+    let has_any_pad_binding = profile.pads.iter().any(|p| matches!(p, peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad));
     let has_open_pad = profile
         .pads
         .iter()
-        .any(|p| matches!(p, crate::launch::PadPortBinding::Auto | crate::launch::PadPortBinding::AnyPad));
+        .any(|p| matches!(p, peerparty_launcher_rt::launch_types::PadPortBinding::Auto | peerparty_launcher_rt::launch_types::PadPortBinding::AnyPad));
     if any_pad_connected {
         if has_open_pad {
             *latched = true;

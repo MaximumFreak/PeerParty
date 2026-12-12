@@ -32,10 +32,9 @@ pub mod http;
 pub mod launch;
 #[cfg(unix)]
 pub use peerparty_launcher_rt::mmap as overlay;
-pub mod pads;
+pub use peerparty_launcher_input::linux_pads as pads;
 pub mod proton;
 pub mod scan;
-pub mod steamdeck_hid;
 pub mod vk_layer;
 
 pub use peerparty_launcher_rt::os::linux::{

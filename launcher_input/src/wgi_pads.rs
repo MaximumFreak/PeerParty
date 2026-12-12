@@ -14,7 +14,7 @@ use std::sync::Arc;
 use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 
-use super::pad::{BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+use crate::pad::{BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
 /// Maximum number of WGI gamepads read at once (matches `MAX_PANES`).
 #[cfg_attr(not(windows), allow(dead_code))]

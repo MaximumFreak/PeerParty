@@ -8,7 +8,7 @@
 //! The translation (`Translate`) is plain code with tests; opening and reading devices
 //! is Unix-only.
 
-use crate::host::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+use crate::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
 /// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
 #[cfg(unix)]
@@ -106,7 +106,7 @@ pub(crate) fn virtual_xbox_pad_index(product: &str) -> Option<u32> {
 #[cfg(any(unix, test))]
 pub(crate) fn is_external_physical_pad(bus: u16, vid: u16, pid: u16) -> bool {
     bus != 0x06
-        && !(vid == super::steamdeck_hid::VALVE_VID && pid == super::steamdeck_hid::STEAM_DECK_PID)
+        && !(vid == crate::steamdeck_hid::VALVE_VID && pid == crate::steamdeck_hid::STEAM_DECK_PID)
 }
 
 /// Minimal identity of a live or candidate evdev/hidraw pad used for Steam Input
@@ -187,7 +187,7 @@ pub(crate) fn plan_virtual_pads(
 
     let has_hidraw_deck = existing
         .iter()
-        .any(|p| p.path.starts_with(super::steamdeck_hid::HIDRAW_PATH_PREFIX));
+        .any(|p| p.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX));
     // Reserve 1 virtual Xbox pad slot for the Deck ONLY when direct `hidraw:` is unavailable.
     // Once `steamdeck_hid` is reading `28de:1205` directly, it covers the Deck itself so
     // redundant Steam Input `28de:11ff` mirrors are suppressed/evicted, keeping exact 1:1
@@ -423,9 +423,9 @@ impl Translate {
 }
 
 #[cfg(unix)]
-pub use device::{list_kbm_devices, scan};
+pub(crate) use device::{list_kbm_devices, scan};
 #[cfg(target_os = "linux")]
-pub use device::{FfHandle, watch_hotplug};
+pub(crate) use device::{FfHandle, watch_hotplug};
 
 /// Linux UAPI `<linux/input.h>` force-feedback structs for `EVIOCSFF` (`FF_RUMBLE`).
 #[cfg(any(target_os = "linux", test))]
@@ -516,8 +516,8 @@ mod device {
     use peerparty_core::sync::Mutex;
 
     use super::{AbsRange, BTN_SOUTH, EVENT_SIZE, Ranges, Translate, events, fnv1a64};
-    use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
-    use crate::host::pad::{DeviceKind, Hid, Threads, style_of};
+    use crate::input_hub::{KbmDeviceInfo, KbmKind};
+    use crate::pad::{DeviceKind, Hid, Threads, style_of};
 
     /// How long a quiet reader/hotplug thread waits before checking `Threads::stopping`.
     /// 500 ms cuts idle wakeups 5x on Steam Deck while keeping shutdown responsive.
@@ -580,13 +580,13 @@ mod device {
 
     #[cfg(target_os = "linux")]
     impl FfHandle {
-        pub(crate) fn pulse(&mut self, haptic: crate::host::pad::Haptic) {
+        pub(crate) fn pulse(&mut self, haptic: crate::pad::Haptic) {
             use std::io::Write;
             if self.disabled {
                 return;
             }
             let now = std::time::Instant::now();
-            if haptic == crate::host::pad::Haptic::Tick
+            if haptic == crate::pad::Haptic::Tick
                 && self.last_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(40))
             {
                 return;
@@ -694,13 +694,13 @@ mod device {
                 (0, 0, 0)
             };
             let label = read_ioctl_str(fd, EVIOCGNAME);
-            if crate::host::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
+            if crate::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
                 continue;
             }
             let phys = read_ioctl_str(fd, EVIOCGPHYS);
             let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
             let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };
-            let (kb_key, ms_key) = crate::host::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
+            let (kb_key, ms_key) = crate::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
             if let Some(key) = kb_key {
                 out.push(KbmDeviceInfo {
                     key,
@@ -749,7 +749,7 @@ mod device {
             fresh
         });
         for d in &mut out {
-            let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(d.key);
+            let (active, last_activity) = crate::input_hub::linux_raw::activity_for(d.key);
             d.active = active;
             d.last_activity = last_activity;
         }
@@ -757,7 +757,7 @@ mod device {
     }
 
     /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
-    pub fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
+    pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
         let Ok(dir) = std::fs::read_dir("/dev/input") else { return };
         let mut paths: Vec<String> = dir
             .flatten()
@@ -776,7 +776,7 @@ mod device {
                 continue;
             }
             #[cfg(target_os = "linux")]
-            if crate::backend::linux::steamdeck_hid::is_steam_companion_path(&path) {
+            if crate::steamdeck_hid::is_steam_companion_path(&path) {
                 continue;
             }
             if NON_GAMEPADS.lock().iter().any(|p| p == &path) {
@@ -803,20 +803,20 @@ mod device {
         //    so `plan_virtual_pads` sees `has_hidraw_deck = true` on the very first pass and
         //    suppresses redundant Steam Input `28de:11ff` virtual mirrors immediately.
         #[cfg(target_os = "linux")]
-        crate::backend::linux::steamdeck_hid::scan(list, threads);
+        crate::steamdeck_hid::scan(list, threads);
 
         // 2b. Attach Steam Input's lowest-index Deck virtual pad (`28de:11ff`, pad 0) as an
         //     internal companion to `steamdeck_hid` (not a separate seat!) so custom Steam
         //     Input mappings and Deck vibration (`FF_RUMBLE`) work seamlessly whenever Steam
         //     Input Gamepad Mode is active, while `hidraw` guarantees zero-downtime fallback.
         #[cfg(target_os = "linux")]
-        if crate::backend::linux::steamdeck_hid::needs_steam_companion() {
+        if crate::steamdeck_hid::needs_steam_companion() {
             let best_idx = virtual_xbox
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| {
-                    p.vid == crate::backend::linux::steamdeck_hid::VALVE_VID
-                        && p.pid == crate::backend::linux::steamdeck_hid::STEAM_VIRTUAL_PID
+                    p.vid == crate::steamdeck_hid::VALVE_VID
+                        && p.pid == crate::steamdeck_hid::STEAM_VIRTUAL_PID
                 })
                 .min_by(|(_, a), (_, b)| {
                     super::virtual_xbox_pad_index(&a.product)
@@ -836,11 +836,11 @@ mod device {
         //    live physical pads: evict any previously opened virtual pads that became
         //    redundant when a physical pad arrived, and open only non-redundant new ones.
         #[cfg(target_os = "linux")]
-        let has_deck_hw = crate::backend::linux::steamdeck_hid::has_deck_hardware();
+        let has_deck_hw = crate::steamdeck_hid::has_deck_hardware();
         #[cfg(not(target_os = "linux"))]
         let has_deck_hw = false;
         #[cfg(target_os = "linux")]
-        let has_steam_companion = crate::backend::linux::steamdeck_hid::has_steam_companion();
+        let has_steam_companion = crate::steamdeck_hid::has_steam_companion();
         #[cfg(not(target_os = "linux"))]
         let has_steam_companion = false;
 
@@ -895,7 +895,7 @@ mod device {
     /// so USB and Bluetooth controllers waking from sleep trigger an immediate rescan
     /// instead of waiting for the periodic 3-second fallback timer.
     #[cfg(target_os = "linux")]
-    pub fn watch_hotplug(dirty: Arc<AtomicBool>, threads: &Arc<Threads>) {
+    pub(crate) fn watch_hotplug(dirty: Arc<AtomicBool>, threads: &Arc<Threads>) {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return;
@@ -1035,10 +1035,10 @@ mod device {
         let fd = file.as_raw_fd();
         // Skip duplicate kernel hid-steam evdev 28de:1205 when direct hidraw reader owns it.
         if bus != 0x06
-            && vid == super::super::steamdeck_hid::VALVE_VID
-            && pid == super::super::steamdeck_hid::STEAM_DECK_PID
+            && vid == crate::steamdeck_hid::VALVE_VID
+            && pid == crate::steamdeck_hid::STEAM_DECK_PID
             && list.lock().iter().any(|h| {
-                h.alive.load(Ordering::Acquire) && h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX)
+                h.alive.load(Ordering::Acquire) && h.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX)
             })
         {
             return;
@@ -1170,7 +1170,7 @@ mod device {
             }
             // Clear any held buttons/axes before marking dead so sleep/wake or sudden
             // disconnects never leave a ghost button stuck in the UI or overlay.
-            *state.lock() = crate::host::pad::State::default();
+            *state.lock() = crate::pad::State::default();
             alive.store(false, Ordering::Release);
         };
         if !threads.spawn("peerparty-pad-evdev", read) {
@@ -1190,7 +1190,7 @@ mod device {
 
         let ProbedPad { mut file, path, bus, vid, product, .. } = probed;
         let Some((blender, state, deck_alive)) =
-            crate::backend::linux::steamdeck_hid::claim_steam_companion(&path)
+            crate::steamdeck_hid::claim_steam_companion(&path)
         else {
             return;
         };
@@ -1234,12 +1234,12 @@ mod device {
             let mut guard = list.lock();
             if let Some(deck) = guard.iter_mut().find(|h| {
                 h.alive.load(Ordering::Acquire)
-                    && h.path.starts_with(crate::backend::linux::steamdeck_hid::HIDRAW_PATH_PREFIX)
+                    && h.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX)
             }) {
                 deck.ff = Some(ff_handle);
             }
         }
-        crate::launch::shell_note(&format!(
+        peerparty_launcher_rt::logging::shell_note(&format!(
             "steamdeck_hid: attached Steam Input companion {path} ({product:?}, rumble={has_ff})"
         ));
 
@@ -1271,10 +1271,10 @@ mod device {
                     }
                 }
             }
-            crate::backend::linux::steamdeck_hid::release_steam_companion(&vpath);
+            crate::steamdeck_hid::release_steam_companion(&vpath);
         };
         if !threads.spawn("peerparty-deck-steam-input", read) {
-            crate::backend::linux::steamdeck_hid::release_steam_companion(&path);
+            crate::steamdeck_hid::release_steam_companion(&path);
         }
     }
 }
@@ -1397,9 +1397,9 @@ mod tests {
         assert_eq!(eff.id, -1);
         assert_eq!(eff.replay.length, 16);
         assert_eq!(unsafe { eff.u.rumble.weak_magnitude }, 0x1800);
-        assert_eq!(crate::host::pad::Haptic::from_u8(1), Some(crate::host::pad::Haptic::Tick));
-        assert_eq!(crate::host::pad::Haptic::from_u8(2), Some(crate::host::pad::Haptic::Launch));
-        assert_eq!(crate::host::pad::Haptic::from_u8(0), None);
+        assert_eq!(crate::pad::Haptic::from_u8(1), Some(crate::pad::Haptic::Tick));
+        assert_eq!(crate::pad::Haptic::from_u8(2), Some(crate::pad::Haptic::Launch));
+        assert_eq!(crate::pad::Haptic::from_u8(0), None);
         #[cfg(target_os = "linux")]
         {
             assert!(device::is_fatal_ff_errno(libc::ENODEV));
@@ -1430,8 +1430,8 @@ mod tests {
         pad(
             path,
             0x06,
-            crate::backend::linux::steamdeck_hid::VALVE_VID,
-            crate::backend::linux::steamdeck_hid::STEAM_VIRTUAL_PID,
+            crate::steamdeck_hid::VALVE_VID,
+            crate::steamdeck_hid::STEAM_VIRTUAL_PID,
             &format!("Microsoft X-Box 360 pad {idx}"),
         )
     }
