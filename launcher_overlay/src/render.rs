@@ -3,11 +3,11 @@ use std::time::Instant;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use super::*;
-use crate::t;
-use crate::ui::fx;
-use crate::ui::icons::{self, Glyph};
-use crate::ui::store::Prefs;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2};
+use peerparty_launcher_rt::store::Prefs;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::fx;
+use peerparty_launcher_ui_kit::icons::{self, Glyph};
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2};
 
 impl Overlay {
     /// One frame of the full overlay. `screen` is the game's client area in points.
@@ -336,7 +336,7 @@ impl Overlay {
         let list = Rect::from_min_max(Pos2::new(inner.left() - LIST_ROOM, top), Pos2::new(inner.right() + LIST_ROOM, inner.bottom() - 36.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         let scroll_to = std::mem::take(&mut self.scroll_to_sel);
-        crate::ui::widgets::vscroll().auto_shrink([false, false]).show(&mut child, |ui| {
+        peerparty_launcher_ui_kit::widgets::vscroll().auto_shrink([false, false]).show(&mut child, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: LIST_ROOM as i8, right: LIST_ROOM as i8, top: 6, bottom: 8 }).show(ui, |ui| {
                 for (i, row) in rows.iter().enumerate() {
                     if row.header {
@@ -487,7 +487,7 @@ impl Overlay {
                             // A switch, drawn as one (shared with launcher/src/ui/widgets.rs).
                             let on = row.is_on();
                             let sw = Rect::from_min_size(Pos2::new(rx - 40.0, rect.center().y - 11.0), Vec2::new(40.0, 22.0));
-                            crate::ui::shared::paint_switch(p, sw, if on { 1.0 } else { 0.0 }, selected, true);
+                            peerparty_launcher_ui_kit::shared::paint_switch(p, sw, if on { 1.0 } else { 0.0 }, selected, true);
                         } else {
                             let g = p.text(Pos2::new(rx, rect.center().y), Align2::RIGHT_CENTER, &row.value, theme::strong(14.5), TEXT);
                             if selected && row.change.is_some() {
@@ -679,7 +679,7 @@ impl Overlay {
             painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
             painter.rect_stroke(r, 12.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
             let tile = Rect::from_min_size(r.left_top() + Vec2::new(16.0, 14.0), Vec2::splat(28.0));
-            crate::ui::shared::brand_mark(painter, tile);
+            peerparty_launcher_ui_kit::shared::brand_mark(painter, tile);
             let tw = (w - 68.0).max(40.0);
             let mut tjob = egui::text::LayoutJob::simple_singleline(t.title.clone(), theme::strong(15.0), TEXT);
             tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
@@ -752,10 +752,10 @@ pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<
 
 /// PeerParty's 3-node brand mark (shared with the launcher window).
 pub(super) fn brand(p: &egui::Painter, r: Rect) {
-    crate::ui::shared::brand_mark(p, r);
+    peerparty_launcher_ui_kit::shared::brand_mark(p, r);
 }
 
-pub(crate) fn sdk_label(s: &str) -> &str {
+pub fn sdk_label(s: &str) -> &str {
     match s {
         "Eos" => "Epic Online Services",
         "Steam" => "Steam",
@@ -770,7 +770,7 @@ pub(crate) fn sdk_label(s: &str) -> &str {
 }
 
 /// The service a lobby belongs to, from its namespace ("steam.lobby").
-pub(crate) fn lobby_kind(ns: &str) -> Option<&'static str> {
+pub fn lobby_kind(ns: &str) -> Option<&'static str> {
     Some(match ns.split('.').next().unwrap_or_default() {
         "steam" => "Steam",
         "eos" => "Epic Online Services",

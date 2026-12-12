@@ -1,0 +1,23 @@
+[package]
+name = "peerparty_launcher_overlay"
+description = "In-game overlay state machine, navigation rows, and egui rendering for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.37", default-features = false }
+peerparty_core = { path = "../core" }
+peerparty_launcher_input = { path = "../launcher_input" }
+peerparty_launcher_layout = { path = "../launcher_layout" }
+peerparty_launcher_rt = { path = "../launcher_rt" }
+peerparty_launcher_ui_kit = { path = "../launcher_ui_kit" }
+peerparty_protocol = { path = "../protocol" }
+serde_json = "1"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+peerparty_launcher_gfx = { path = "../launcher_gfx" }
+
+[lints]
+workspace = true

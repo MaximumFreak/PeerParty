@@ -41,23 +41,9 @@ impl Tab {
     }
 }
 
-/// PeerParty layers a game can turn off (`PEERPARTY_SKIP`), with what each does: the
-/// game page's (`catalog::game_page_layers`), each with its `layer.<id>` text.
-pub fn layers() -> Vec<(&'static str, &'static str)> {
-    peerparty_protocol::catalog::game_page_layers().map(|l| (l.id, crate::i18n::tr_key(&format!("layer.{}", l.id)).unwrap_or(l.id))).collect()
-}
-
-/// A layer's name as the game page lists it; a name it doesn't list (one only
-/// `PEERPARTY_SKIP` can turn off) as written.
-pub fn layer_name(layer: &str) -> String {
-    layers().iter().find(|(l, _)| *l == layer).map_or_else(|| layer.to_string(), |(_, name)| name.to_string())
-}
-
-/// What a turned-off layer costs while it's off, for the overlay (None for a layer the
-/// game page doesn't list).
-pub fn layer_off_effect(layer: &str) -> Option<&'static str> {
-    peerparty_protocol::catalog::game_page_layers().find(|l| l.id == layer).and_then(|l| crate::i18n::tr_key(&format!("off.{}", l.id)))
-}
+#[cfg(test)]
+pub use peerparty_launcher_overlay::layer_name;
+pub use peerparty_launcher_overlay::{layer_off_effect, layers};
 
 /// The modes a service can be in, in the order the labels list them.
 pub fn mode_values() -> [&'static str; 3] {

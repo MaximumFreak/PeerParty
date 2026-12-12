@@ -1,8 +1,8 @@
 use super::*;
 use super::tests_render::{draw, two_seats};
-use crate::ui::store::Prefs;
+use peerparty_launcher_rt::store::Prefs;
 use eframe::egui::Vec2;
-use crate::host::raster::{Canvas, Textures};
+use peerparty_launcher_gfx::raster::{Canvas, Textures};
 
 pub(super) fn sample_state() -> GameState {
     GameState::from_json(&serde_json::json!({
@@ -420,7 +420,7 @@ fn pages_render() {
 /// others join it, in the overlay's language, and offers no Invite button.
 #[test]
 fn a_game_without_invites_says_how_to_join() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut o = Overlay::new("Game".into());
     o.state = sample_state();
     o.state.can_invite = false;
@@ -452,7 +452,7 @@ fn a_game_without_invites_says_how_to_join() {
 /// instead of asking to host first. The hook's other invite notes are translated too.
 #[test]
 fn a_turned_off_layer_is_named_with_what_it_costs() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let st = GameState::from_json(&serde_json::json!({"t": "state", "layers_off": ["padblock", "steam", "calls"]}));
     assert_eq!(st.layers_off, ["padblock", "steam", "calls"]);
     let mut o = Overlay::new("Game".into());
@@ -537,7 +537,7 @@ fn notes_without_a_known_code_show_their_text() {
 /// the overlay.
 #[test]
 fn a_photon_room_shows_its_code_and_types_received_ones() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut o = Overlay::new("Game".into());
     o.state = sample_state();
     o.state.codes = true;
@@ -570,7 +570,7 @@ fn a_photon_room_shows_its_code_and_types_received_ones() {
 /// room code doesn't hide its sender from the player list.
 #[test]
 fn hybrid_lobby_hides_paste_and_code_keeps_sender_listed() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut o = Overlay::new("Game".into());
     o.state = sample_state();
     o.state.codes = true;
@@ -604,7 +604,7 @@ fn hybrid_lobby_hides_paste_and_code_keeps_sender_listed() {
 /// top of Players when solo on a secondary/composited monitor) and emit the right commands.
 #[test]
 fn audio_mute_and_full_menu_rows_emit_commands() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut o = Overlay::new("Game".into());
     o.state = sample_state();
     // Default solo non-composited mode: neither row is added to Players.

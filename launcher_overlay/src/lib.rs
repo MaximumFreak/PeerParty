@@ -22,7 +22,7 @@ mod tests_render;
 mod tests_state;
 
 pub use render::{background, panel_rect};
-pub(crate) use render::{lobby_kind, sdk_label};
+pub use render::{lobby_kind, sdk_label};
 
 use std::time::{Duration, Instant};
 
@@ -30,11 +30,32 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use peerparty_protocol::ipc::{HostMsg, InviteBlock, Notice, NoticeCode};
 use serde_json::Value;
 
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::settings::{layer_name, layer_off_effect};
-use super::pad::Style;
-use crate::ui::theme::{self, TEXT};
+use peerparty_launcher_input::pad::Style;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_ui_kit::theme::{self, TEXT};
+
+/// PeerParty layers a game can turn off (`PEERPARTY_SKIP`), with what each does: the
+/// game page's (`catalog::game_page_layers`), each with its `layer.<id>` text.
+pub fn layers() -> Vec<(&'static str, &'static str)> {
+    peerparty_protocol::catalog::game_page_layers()
+        .map(|l| (l.id, peerparty_launcher_rt::i18n::tr_key(&format!("layer.{}", l.id)).unwrap_or(l.id)))
+        .collect()
+}
+
+/// A layer's name as the game page lists it; a name it doesn't list (one only
+/// `PEERPARTY_SKIP` can turn off) as written.
+pub fn layer_name(layer: &str) -> String {
+    layers().iter().find(|(l, _)| *l == layer).map_or_else(|| layer.to_string(), |(_, name)| name.to_string())
+}
+
+/// What a turned-off layer costs while it's off, for the overlay (None for a layer the
+/// game page doesn't list).
+pub fn layer_off_effect(layer: &str) -> Option<&'static str> {
+    peerparty_protocol::catalog::game_page_layers()
+        .find(|l| l.id == layer)
+        .and_then(|l| peerparty_launcher_rt::i18n::tr_key(&format!("off.{}", l.id)))
+}
 
 const PANEL: Color32 = theme::SURFACE;
 const PANEL_TOP: Color32 = theme::CARD_HI;
@@ -173,14 +194,14 @@ pub struct Peer {
 }
 
 impl Peer {
-    pub(crate) fn public(&self) -> bool {
+    pub fn public(&self) -> bool {
         self.via == "public"
     }
 
     /// The address to show: a LAN peer's private address only. Anything else, or
     /// anything that isn't a private address, shows nothing (belt and braces: the hook
     /// already leaves it empty).
-    pub(crate) fn shown_ip(&self) -> Option<String> {
+    pub fn shown_ip(&self) -> Option<String> {
         if !(self.via.is_empty() || self.via == "lan") {
             return None;
         }
@@ -197,7 +218,7 @@ impl Peer {
         }
     }
 
-    pub(crate) fn connection(&self) -> String {
+    pub fn connection(&self) -> String {
         match self.via.as_str() {
             "public" => t!("overlay.conn_public", key = if self.fp.is_empty() { t!("overlay.unknown") } else { &self.fp }),
             "room" => t!("overlay.conn_room").into(),
@@ -808,13 +829,13 @@ impl Overlay {
     }
 
     /// Zero-based player slot for this overlay (used for accent color and `P{n}` badge).
-    pub(crate) fn player_slot(&self) -> usize {
+    pub fn player_slot(&self) -> usize {
         self.seats.as_ref().map_or(self.state.me_slot as usize, |s| s.me)
     }
 
     /// Distinct player accent color matching Layout Studio and Shell UI.
-    pub(crate) fn player_accent(&self) -> Color32 {
-        let colors = super::layout_studio::PLAYER_COLORS;
+    pub fn player_accent(&self) -> Color32 {
+        let colors = peerparty_launcher_layout::PLAYER_COLORS;
         colors[self.player_slot() % colors.len()]
     }
 
