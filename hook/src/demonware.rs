@@ -20,7 +20,7 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     redirect: peerparty_hook_demonware::redirect,
 };
 
-fn handle(req: &crate::https::Request) -> (u16, String) {
+pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
     let r = peerparty_hook_demonware::Request {
         method: req.method.clone(),
         path: req.path.clone(),
@@ -48,8 +48,9 @@ mod tests {
     use windows_sys::Win32::Security::Authentication::Identity::{
         AcquireCredentialsHandleW, FreeCredentialsHandle, SCHANNEL_CRED, SCHANNEL_CRED_VERSION,
         SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_REVOCATION_CHECK_CHAIN, SECPKG_CRED_OUTBOUND,
-        SecHandle, UNISP_NAME_W,
+        UNISP_NAME_W,
     };
+    use windows_sys::Win32::Security::Credentials::SecHandle;
 
     /// A client like libcurl's SChannel back end (automatic validation with a
     /// revocation check) reaches PeerParty's HTTPS server under a Demonware name, and

@@ -364,7 +364,7 @@ fn demonware_parsers_reject_hostile_bytes() {
     assert!(stun::answer(&[], from, server).is_none());
     assert!(stun::answer(&[stun::IP_REQUEST], from, server).is_some());
     assert!(stun::answer(&[stun::NAT_REQUEST], v6, v6).is_some());
-    let (status, body) = auth::handle(&Request {
+    let (status, body) = crate::demonware::handle(&Request {
         method: "POST".into(),
         path: "/auth/".into(),
         headers: vec![("Host".into(), "title-pc-auth3.prod.demonware.net".into())],
@@ -376,7 +376,7 @@ fn demonware_parsers_reject_hostile_bytes() {
     survives_with("demonware", &demonware_edges(), |b| {
         let _ = auth::read_app_ticket(b);
         let path = if b.first().copied().unwrap_or(0) % 2 == 0 { "/auth/" } else { "/nope" };
-        let _ = auth::handle(&Request {
+        let _ = crate::demonware::handle(&Request {
             method: "POST".into(),
             path: path.into(),
             headers: vec![("Host".into(), "title-pc-auth3.prod.demonware.net".into())],
