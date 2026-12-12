@@ -315,6 +315,14 @@ impl DmabufClient {
                             cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
                         }
                     }
+                    if (msg.msg_flags & libc::MSG_CTRUNC) != 0 {
+                        self.state = ClientState::Dead;
+                        self.pending_fds.clear();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "dmabuf recvmsg control data truncated",
+                        ));
+                    }
                     self.recv_buf.extend_from_slice(&tmp[..n as usize]);
                 } else if n == 0 {
                     self.state = ClientState::Dead;
