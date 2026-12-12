@@ -220,13 +220,15 @@ struct Dev {
     capture: Option<vkcapture::VkCapture>,
     /// Its queue families' `VkQueueFlags` (read the first time they're needed).
     families: Vec<u32>,
+    /// First `flags == 0` queue family requested in `vkCreateDevice` (safe for `vkGetDeviceQueue`).
+    default_queue_family: Option<u32>,
 }
 
 unsafe impl Send for Dev {}
 
 impl Dev {
     fn new(phys: usize, capture: Option<vkcapture::VkCapture>) -> Dev {
-        Dev { phys, funcs: None, pools: HashMap::new(), gfx: None, capture, families: Vec::new() }
+        Dev { phys, funcs: None, pools: HashMap::new(), gfx: None, capture, families: Vec::new(), default_queue_family: None }
     }
 
     /// Queue family `family`'s `VkQueueFlags` (0 when not known).

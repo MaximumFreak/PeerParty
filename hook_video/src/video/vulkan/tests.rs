@@ -475,3 +475,39 @@ fn creating_swapchain_falls_back_cleanly_when_virtual_unavailable() {
     assert_eq!(out, 0x5a5b);
     assert!(!forget_swapchain(0xd4, 0x5a5b), "real fallback swapchain is not virtual");
 }
+
+#[test]
+fn virtual_swapchain_submit_lock_reentrancy_guard() {
+    assert!(!virtual_swapchain::in_internal_submit());
+    let inside = virtual_swapchain::with_submit_lock(virtual_swapchain::in_internal_submit);
+    assert!(inside);
+    assert!(!virtual_swapchain::in_internal_submit());
+}
+
+#[test]
+fn default_queue_family_parses_first_unflagged_queue() {
+    assert_eq!(default_queue_family_from_create_info(std::ptr::null()), None);
+
+    let prio = 1.0f32;
+    let queues = [
+        test_vk::QueueInfo { s_type: 2, next: 0, flags: 1, family: 0, count: 1, priorities: &prio },
+        test_vk::QueueInfo { s_type: 2, next: 0, flags: 0, family: 2, count: 0, priorities: &prio },
+        test_vk::QueueInfo { s_type: 2, next: 0, flags: 0, family: 3, count: 1, priorities: &prio },
+    ];
+    let dev_info = vkcapture::DeviceCreateInfo {
+        s_type: 3,
+        next: 0,
+        flags: 0,
+        queue_count: queues.len() as u32,
+        queues: queues.as_ptr() as usize,
+        layer_count: 0,
+        layers: 0,
+        ext_count: 0,
+        exts: std::ptr::null(),
+        features: 0,
+    };
+    assert_eq!(
+        default_queue_family_from_create_info(&dev_info as *const _ as *const u8),
+        Some(3),
+    );
+}
