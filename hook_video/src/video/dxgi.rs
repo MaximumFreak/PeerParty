@@ -304,6 +304,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     if hwnd == 0 {
         return false;
     }
+    let released_virtual = super::virtual_swapchain::window_destroyed(hwnd);
     let (removed, dead_d3d12_devs) = {
         let mut st = crate::sys::lock(&STATES);
         let mut removed = Vec::new();
@@ -316,7 +317,7 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
             }
         }
         if removed.is_empty() {
-            return false;
+            return released_virtual;
         }
         let mut dead_devs = Vec::new();
         for s in &removed {
@@ -353,18 +354,18 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
 pub(super) struct SwapChainDesc {
     pub(super) width: u32,
     pub(super) height: u32,
-    refresh_num: u32,
-    refresh_den: u32,
-    format: u32,
-    scanline: u32,
-    scaling: u32,
-    sample_count: u32,
-    sample_quality: u32,
-    usage: u32,
-    buffer_count: u32,
+    pub(super) refresh_num: u32,
+    pub(super) refresh_den: u32,
+    pub(super) format: u32,
+    pub(super) scanline: u32,
+    pub(super) scaling: u32,
+    pub(super) sample_count: u32,
+    pub(super) sample_quality: u32,
+    pub(super) usage: u32,
+    pub(super) buffer_count: u32,
     pub(super) window: usize,
     pub(super) windowed: i32,
-    effect: u32,
+    pub(super) effect: u32,
     pub(super) flags: u32,
 }
 

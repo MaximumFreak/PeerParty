@@ -27,7 +27,7 @@ pub fn release(obj: usize) {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
 pub const IID_ID3D11DEVICE: Guid = Guid(0xdb6f6ddb, 0xac77, 0x4e88, [0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40]);

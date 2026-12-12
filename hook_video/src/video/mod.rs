@@ -19,6 +19,7 @@ mod gl;
 mod overlay;
 mod pixels;
 mod source;
+mod virtual_swapchain;
 mod vkshaders;
 pub(crate) mod vram;
 mod vulkan;
