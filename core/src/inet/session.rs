@@ -313,6 +313,64 @@ impl ActBuf {
     }
 }
 
+/// Reusable TX batch queue for outgoing tunnel datagrams so burst paths (stream flushes,
+/// multi-session ticks, RX batch responses, NAT port fan-out) accumulate encrypted packets
+/// with zero steady-state heap allocations and flush in a single `send_batch` per socket.
+#[derive(Default)]
+pub(super) struct TxBatch {
+    bytes: Vec<u8>,
+    v4: Vec<(std::ops::Range<usize>, SocketAddr)>,
+    v6: Vec<(std::ops::Range<usize>, SocketAddr)>,
+}
+
+impl TxBatch {
+    pub(super) fn push(&mut self, to: SocketAddr, data: &[u8]) {
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(data);
+        let range = start..self.bytes.len();
+        if to.is_ipv6() {
+            self.v6.push((range, to));
+        } else {
+            self.v4.push((range, to));
+        }
+    }
+
+    fn flush_queue(sock: &UdpSocket, bytes: &[u8], queue: &mut Vec<(std::ops::Range<usize>, SocketAddr)>) {
+        if queue.is_empty() {
+            return;
+        }
+        const CHUNK: usize = 64;
+        let dummy = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let mut batch: [(&[u8], SocketAddr); CHUNK] = [(&[], dummy); CHUNK];
+        for chunk in queue.chunks(CHUNK) {
+            for (i, (range, dst)) in chunk.iter().enumerate() {
+                batch[i] = (&bytes[range.clone()], *dst);
+            }
+            crate::sys::send_batch(sock, &batch[..chunk.len()]);
+        }
+        queue.clear();
+    }
+
+    pub(super) fn flush(&mut self, sock: &UdpSocket, sock6: Option<&UdpSocket>) {
+        Self::flush_queue(sock, &self.bytes, &mut self.v4);
+        if let Some(s6) = sock6 {
+            Self::flush_queue(s6, &self.bytes, &mut self.v6);
+        } else {
+            self.v6.clear();
+        }
+        self.bytes.clear();
+        if self.bytes.capacity() > 256 * 1024 {
+            self.bytes.shrink_to(64 * 1024);
+        }
+        if self.v4.capacity() > 512 {
+            self.v4.shrink_to(128);
+        }
+        if self.v6.capacity() > 512 {
+            self.v6.shrink_to(128);
+        }
+    }
+}
+
 pub(super) struct Ctx<'a> {
     pub(super) sock: &'a UdpSocket,
     pub(super) sock6: Option<&'a UdpSocket>,
@@ -328,23 +386,29 @@ pub(super) struct Ctx<'a> {
     pub(super) signer: Option<&'a public::IdentityKey>,
     /// Configured UDP relay: `(relay_addr, room_tag, my_token)`.
     pub(super) relay: Option<(SocketAddr, [u8; 16], [u8; 16])>,
+    /// Optional TX batch queue; when `Some`, outgoing packets accumulate here and are
+    /// flushed after releasing `Shared::sessions`.
+    pub(super) tx: Option<&'a mut TxBatch>,
 }
 
 impl Ctx<'_> {
-    pub(super) fn send(&self, to: SocketAddr, d: &[u8]) {
+    pub(super) fn send(&mut self, to: SocketAddr, d: &[u8]) {
         #[cfg(any(test, feature = "test-util"))]
         if self.loss > 0 && crypto::random_array::<1>()[0] as u32 * 100 / 256 < self.loss as u32 {
             return;
         }
-        let sock = match (to.is_ipv6(), self.sock6) {
-            (false, _) => self.sock,
-            (true, Some(s)) => s,
-            (true, None) => return,
-        };
+        if to.is_ipv6() && self.sock6.is_none() {
+            return;
+        }
+        if let Some(tx) = &mut self.tx {
+            tx.push(to, d);
+            return;
+        }
+        let sock = if to.is_ipv6() { self.sock6.unwrap() } else { self.sock };
         let _ = sock.send_to(d, to);
     }
 
-    pub(super) fn send_session(&self, to: SocketAddr, relay_token: Option<[u8; 16]>, d: &[u8]) {
+    pub(super) fn send_session(&mut self, to: SocketAddr, relay_token: Option<[u8; 16]>, d: &[u8]) {
         if let (Some(dst), Some((r_addr, r_tag, src))) = (relay_token, self.relay) {
             let mut pkt = [0u8; relay::MAX_RELAY_PACKET];
             if let Some(n) = relay::encode_forward_into(&r_tag, &src, &dst, d, &mut pkt) {
@@ -433,7 +497,7 @@ impl Session {
         }
     }
 
-    pub(super) fn send_init(&mut self, cx: &Ctx, now: Instant) {
+    pub(super) fn send_init(&mut self, cx: &mut Ctx, now: Instant) {
         let mut p = head(T_INIT).to_vec();
         p.extend_from_slice(&cx.room_id);
         p.extend_from_slice(&self.eph.blob);
@@ -451,7 +515,7 @@ impl Session {
         self.last_init = Some(now);
     }
 
-    pub(super) fn send_confirm(&mut self, cx: &Ctx, now: Instant) {
+    pub(super) fn send_confirm(&mut self, cx: &mut Ctx, now: Instant) {
         let Some((peer, keys)) = self.handshake.peer_and_keys() else { return };
         let mut p = head(T_CONFIRM).to_vec();
         p.extend_from_slice(&cx.room_id);
@@ -477,11 +541,11 @@ impl Session {
         }
     }
 
-    pub(super) fn send_plain(&mut self, cx: &Ctx, plain: &[u8], now: Instant) {
+    pub(super) fn send_plain(&mut self, cx: &mut Ctx, plain: &[u8], now: Instant) {
         self.send_plain_to(cx, self.path, plain, now);
     }
 
-    pub(super) fn send_plain_to(&mut self, cx: &Ctx, to: SocketAddr, plain: &[u8], now: Instant) {
+    pub(super) fn send_plain_to(&mut self, cx: &mut Ctx, to: SocketAddr, plain: &[u8], now: Instant) {
         let Some(keys) = self.handshake.keys() else { return };
         let c = self.counter;
         self.counter += 1;
@@ -512,7 +576,7 @@ impl Session {
         }
     }
 
-    fn seal_and_send_pkt(&mut self, cx: &Ctx, buf: &mut [u8], plain_len: usize, now: Instant) {
+    fn seal_and_send_pkt(&mut self, cx: &mut Ctx, buf: &mut [u8], plain_len: usize, now: Instant) {
         const AD: usize = HEAD + 8;
         let Some(keys) = self.handshake.keys() else { return };
         let c = self.counter;
@@ -526,7 +590,7 @@ impl Session {
     }
 
     /// Sends the stream's segments and acknowledgements, packed into packets.
-    pub(super) fn flush(&mut self, cx: &Ctx, now: Instant) {
+    pub(super) fn flush(&mut self, cx: &mut Ctx, now: Instant) {
         self.stream.poll_into(now, &mut self.tx_out);
         if self.tx_out.is_empty() {
             return;
@@ -589,7 +653,7 @@ impl Session {
         }
     }
 
-    pub(super) fn send_dgram(&mut self, cx: &Ctx, data: &[u8], now: Instant) {
+    pub(super) fn send_dgram(&mut self, cx: &mut Ctx, data: &[u8], now: Instant) {
         let Some(keys) = self.handshake.keys() else { return };
         let c = self.counter;
         self.counter += 1;
@@ -622,7 +686,7 @@ impl Session {
         self.last_tx = now;
     }
 
-    pub(super) fn send_close(&mut self, cx: &Ctx, now: Instant, leaving: bool) {
+    pub(super) fn send_close(&mut self, cx: &mut Ctx, now: Instant, leaving: bool) {
         let frame: &[u8] = if leaving { &[F_CLOSE, CLOSE_LEAVING] } else { &[F_CLOSE] };
         for _ in 0..3 {
             self.send_plain(cx, frame, now);
@@ -699,17 +763,21 @@ pub(super) fn on_packet_into(
     d: &mut [u8],
     now: Instant,
     acts: &mut ActBuf,
+    tx: &mut TxBatch,
 ) {
-    on_packet_relayed_into(sh, ss, from, d, now, None, acts);
+    on_packet_relayed_into(sh, ss, from, d, now, None, acts, tx);
 }
 
 #[cfg(test)]
 pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, from: SocketAddr, d: &mut [u8], now: Instant) -> Vec<Act> {
     let mut acts = ActBuf::default();
-    on_packet_into(sh, ss, from, d, now, &mut acts);
+    let mut tx = TxBatch::default();
+    on_packet_into(sh, ss, from, d, now, &mut acts, &mut tx);
+    tx.flush(&sh.sock, sh.sock6.as_ref());
     acts.acts
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_packet_relayed_into(
     sh: &Arc<Shared>,
     ss: &mut HashMap<SocketAddr, Session>,
@@ -718,8 +786,9 @@ pub(super) fn on_packet_relayed_into(
     now: Instant,
     relay_token: Option<[u8; 16]>,
     acts: &mut ActBuf,
+    tx: &mut TxBatch,
 ) {
-    let cx = sh.cx();
+    let mut cx = sh.cx_batched(tx);
     let tag = || redact::addr(from);
     match d[2] {
         T_INIT => {
@@ -829,10 +898,10 @@ pub(super) fn on_packet_relayed_into(
             }
             let Some(s) = ss.get_mut(&from) else { return };
             if s.last_confirm.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
-                s.send_confirm(&cx, now);
+                s.send_confirm(&mut cx, now);
             }
             if !s.handshake.is_confirmed() && s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
-                s.send_init(&cx, now);
+                s.send_init(&mut cx, now);
             }
         }
         T_COOKIE => {
@@ -856,7 +925,7 @@ pub(super) fn on_packet_relayed_into(
             }
             s.cookie = Some(d[HEAD + 56..COOKIE_LEN].try_into().unwrap());
             if s.last_init.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(100)) {
-                s.send_init(&cx, now);
+                s.send_init(&mut cx, now);
             }
         }
         T_CONFIRM => {
@@ -1025,7 +1094,7 @@ pub(super) fn on_packet_relayed_into(
             s.info = Some(info);
             s.key = key;
             s.fp = fp;
-            s.send_confirm(&cx, now);
+            s.send_confirm(&mut cx, now);
         }
         T_DATA => {
             if d.len() < HEAD + 8 + 16 {
@@ -1076,12 +1145,12 @@ pub(super) fn on_packet_relayed_into(
                 s.probe_until = None;
                 acts.push(Act::Log(format!("{}: direct over IPv6 now ({})", redact::addr(key), tag())));
             }
-            let r = frames(s, &cx, plain, now, acts);
+            let r = frames(s, &mut cx, plain, now, acts);
             // Acknowledgements may have opened the window for data waiting, or asked for a
             // resend: sent now, not at the next tick. (An acknowledgement alone waits for
             // the tick, as a delayed one.)
             if r.is_ok() && s.stream.wants_send() {
-                s.flush(&cx, now);
+                s.flush(&mut cx, now);
             }
             if let Err(e) = r
                 && let Some(old) = ss.remove(&key)
@@ -1099,7 +1168,7 @@ pub(super) fn on_packet_relayed_into(
 }
 
 /// Handles a data packet's frames. `Err` ends the session (an empty one: a goodbye).
-pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant, acts: &mut ActBuf) -> Result<(), String> {
+pub(super) fn frames(s: &mut Session, cx: &mut Ctx, mut p: &[u8], now: Instant, acts: &mut ActBuf) -> Result<(), String> {
     // One pong per packet: a packet of nothing but pings would otherwise be thousands
     // of packets back, sealed and sent one by one under the sessions' lock.
     let mut ponged = false;
@@ -1190,8 +1259,14 @@ pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant, acts
     Ok(())
 }
 
-pub(super) fn tick_sessions_into(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, now: Instant, acts: &mut ActBuf) {
-    let cx = sh.cx();
+pub(super) fn tick_sessions_into(
+    sh: &Arc<Shared>,
+    ss: &mut HashMap<SocketAddr, Session>,
+    now: Instant,
+    acts: &mut ActBuf,
+    tx: &mut TxBatch,
+) {
+    let mut cx = sh.cx_batched(tx);
     let mut remove = Vec::new();
     let own6 = if ss.values().any(|s| s.handshake.is_confirmed()) { sh.own_v6(now) } else { Vec::new() };
     for s in ss.values_mut() {
@@ -1236,7 +1311,7 @@ pub(super) fn tick_sessions_into(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, 
                         .collect();
                 }
                 if s.last_init.is_none_or(|t| now.duration_since(t) >= every) {
-                    s.send_init(&cx, now);
+                    s.send_init(&mut cx, now);
                 }
             }
             continue;
@@ -1246,7 +1321,7 @@ pub(super) fn tick_sessions_into(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, 
             continue;
         }
         if s.bridge.bridge().is_some_and(|b| b.closed.load(Ordering::Relaxed)) {
-            s.send_close(&cx, now, false);
+            s.send_close(&mut cx, now, false);
             remove.push((s.addr, true, format!("{}: the mesh connection closed", redact::addr(s.addr))));
             continue;
         }
@@ -1256,19 +1331,19 @@ pub(super) fn tick_sessions_into(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, 
             if let Some(since) = s.bridge.mark_finishing(now)
                 && (s.stream.idle() || now.duration_since(since) >= FINISH_FOR)
             {
-                s.send_close(&cx, now, false);
+                s.send_close(&mut cx, now, false);
                 remove.push((s.addr, true, format!("{}: the mesh connection finished", redact::addr(s.addr))));
                 continue;
             }
         }
-        s.flush(&cx, now);
+        s.flush(&mut cx, now);
         if now.duration_since(s.last_tx) >= KEEPALIVE {
             let ping = ping_frame(s, now);
-            s.send_plain(&cx, &ping, now);
+            s.send_plain(&mut cx, &ping, now);
         }
         if cx.sock6.is_some() {
             if now >= s.next_advert && !own6.is_empty() {
-                s.send_plain(&cx, &addrs6_frame(&own6), now);
+                s.send_plain(&mut cx, &addrs6_frame(&own6), now);
                 s.next_advert = now + ADVERT_EVERY;
             }
             if s.path != s.addr {
@@ -1277,13 +1352,13 @@ pub(super) fn tick_sessions_into(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, 
                     s.path = s.addr;
                 } else if now.duration_since(s.v4_ping) >= KEEPALIVE {
                     let ping = ping_frame(s, now);
-                    s.send_plain_to(&cx, s.addr, &ping, now);
+                    s.send_plain_to(&mut cx, s.addr, &ping, now);
                     s.v4_ping = now;
                 }
             } else if s.probe_until.is_some_and(|t| now < t) && now >= s.next_probe {
                 let ping = ping_frame(s, now);
                 for a in s.alt.clone() {
-                    s.send_plain_to(&cx, a, &ping, now);
+                    s.send_plain_to(&mut cx, a, &ping, now);
                 }
                 s.next_probe = now + PROBE_EVERY;
             }
@@ -1603,5 +1678,60 @@ mod tests {
                 (mesh_a, b"third".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn tx_batch_reuses_arena_and_flushes_stream_burst_in_order() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        crate::sys::udp_buffers(&peer_rx, 1 << 20);
+        peer_rx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let peer_addr = peer_rx.local_addr().unwrap();
+
+        let peer_eph = Ephemeral::new();
+        let mut sess = Session::new(peer_addr, 1, now, false, Mode::Room);
+        assert!(sess.set_peer(&sh.cx(), peer_eph.blob));
+        sess.handshake.confirm(None);
+        let peer_keys = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
+
+        // Queue ~10 KB so `Session::flush` emits a multi-packet encrypted burst into `TxBatch`.
+        let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+        sess.stream.write(&payload);
+
+        let mut tx = TxBatch::default();
+        {
+            let mut cx = sh.cx_batched(&mut tx);
+            sess.flush(&mut cx, now);
+        }
+        let queued = tx.v4.len();
+        assert!(queued >= 8, "expected multi-packet burst, got {queued}");
+        let cap_before = tx.bytes.capacity();
+        let ptr_before = tx.bytes.as_ptr();
+        tx.flush(&sh.sock, sh.sock6.as_ref());
+        assert!(tx.bytes.is_empty() && tx.v4.is_empty() && tx.v6.is_empty());
+        assert_eq!(tx.bytes.capacity(), cap_before, "arena capacity stays warm across flushes");
+
+        // Second push reuses the same arena allocation without reallocating.
+        tx.push(peer_addr, b"reuse");
+        assert_eq!(tx.bytes.as_ptr(), ptr_before);
+        tx.v4.clear();
+        tx.bytes.clear();
+
+        // Verify all encrypted packets arrived on loopback in exact counter order and decrypt cleanly.
+        let mut buf = [0u8; 2048];
+        let mut decrypted_len = 0usize;
+        for expected_counter in 0..queued as u64 {
+            let (n, _) = peer_rx.recv_from(&mut buf).unwrap();
+            assert!(n >= HEAD + 8 + 16);
+            assert_eq!(&buf[..HEAD], &head(T_DATA));
+            let c = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+            assert_eq!(c, expected_counter);
+            let plain = peer_keys.open(c, &buf[..HEAD + 8], &buf[HEAD + 8..n]).unwrap();
+            assert_eq!(plain[0], F_SEG);
+            let seg_len = u16::from_le_bytes([plain[5], plain[6]]) as usize;
+            decrypted_len += seg_len;
+        }
+        assert_eq!(decrypted_len, payload.len());
     }
 }
