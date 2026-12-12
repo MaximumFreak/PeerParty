@@ -347,10 +347,10 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     let mut cache = super::super::gpu_egui::EguiTextureCache::default();
     let white_2x2 = [255u8; 16];
     let mut delta = TexturesDelta::default();
-    delta.set.push((
+    delta.push(
         tex_id,
         ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &white_2x2))), TextureOptions::NEAREST),
-    ));
+    );
     cache.apply_delta(delta);
 
     let quad = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| {
@@ -406,10 +406,10 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     // Frame 2 (slot 1): replace texture contents with solid blue via TexturesDelta and redraw white quad.
     let blue_2x2 = [0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
     let mut delta2 = TexturesDelta::default();
-    delta2.set.push((
+    delta2.push(
         tex_id,
         ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &blue_2x2))), TextureOptions::LINEAR),
-    ));
+    );
     cache.apply_delta(delta2);
     let layer2 = super::super::gpu_egui::EguiLayer {
         shapes: vec![ClippedPrimitive {
