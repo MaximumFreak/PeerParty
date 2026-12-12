@@ -22,22 +22,35 @@ mod pace;
 mod virtual_swapchain;
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use peerparty_protocol::env;
 
-static VK_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Count of currently live Vulkan capture swapchains (virtual or real) in this process.
+/// When > 0, the preloaded OpenGL capture hooks pass through to avoid double-capturing
+/// GL-over-Vulkan translation layers (e.g. Mesa Zink) while still allowing GL capture if
+/// Vulkan only probed and destroyed a temporary swapchain.
+static VK_ACTIVE_SWAPCHAINS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static IN_INTERNAL_VK_ALLOC: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn mark_vk_capture_active() {
-    VK_CAPTURE_ACTIVE.store(true, Ordering::Release);
+pub(crate) fn inc_vk_capture_swapchains() {
+    VK_ACTIVE_SWAPCHAINS.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(crate) fn dec_vk_capture_swapchains(count: usize) {
+    if count == 0 {
+        return;
+    }
+    let _ = VK_ACTIVE_SWAPCHAINS.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(cur.saturating_sub(count))
+    });
 }
 
 pub(crate) fn vk_capture_active() -> bool {
-    VK_CAPTURE_ACTIVE.load(Ordering::Acquire)
+    VK_ACTIVE_SWAPCHAINS.load(Ordering::Acquire) > 0
 }
 
 pub(crate) fn in_internal_vk_alloc() -> bool {
@@ -790,9 +803,11 @@ mod linux {
             if let Some(state) = state {
                 let mut drained = Vec::new();
                 let mut drained_virtual = Vec::new();
+                let mut drained_count = 0usize;
                 {
                     let mut inner = state.inner.lock();
                     for (_, entry) in inner.swapchains.drain() {
+                        drained_count += 1;
                         match entry {
                             SwapchainEntry::Real(mut real) => {
                                 if let Some(cap) = real.capture.take() {
@@ -804,6 +819,7 @@ mod linux {
                     }
                     inner.client = None;
                 }
+                crate::dec_vk_capture_swapchains(drained_count);
                 state.has_virtual_swapchain.store(false, Ordering::Release);
                 if let Some(funcs) = state.capture_funcs.as_ref() {
                     for mut cap in drained {
@@ -967,7 +983,6 @@ mod linux {
             if p_create_info.is_null() || p_swapchain.is_null() || !state.capture_enabled {
                 return next_create(device, p_create_info, p_allocator, p_swapchain);
             }
-            crate::mark_vk_capture_active();
 
             let orig = *p_create_info;
             let (old_is_virtual, inherited_force_linear) = {
@@ -1051,7 +1066,9 @@ mod linux {
                         .next_virtual_handle
                         .wrapping_add(1)
                         .max(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
-                    inner.swapchains.insert(handle, SwapchainEntry::Virtual(vsc));
+                    if inner.swapchains.insert(handle, SwapchainEntry::Virtual(vsc)).is_none() {
+                        crate::inc_vk_capture_swapchains();
+                    }
                     state.has_virtual_swapchain.store(true, Ordering::Release);
                     *p_swapchain = handle;
                     return vk::VK_SUCCESS;
@@ -1118,15 +1135,23 @@ mod linux {
                         color_space: vk_color_space_to_dxgi(sanitized.image_color_space),
                         images,
                     };
-                    state.inner.lock().swapchains.insert(
-                        swapchain,
-                        SwapchainEntry::Real(RealSwapchainEntry {
-                            meta,
-                            capture: None,
-                            capture_failed: false,
-                            force_linear: inherited_force_linear,
-                        }),
-                    );
+                    if state
+                        .inner
+                        .lock()
+                        .swapchains
+                        .insert(
+                            swapchain,
+                            SwapchainEntry::Real(RealSwapchainEntry {
+                                meta,
+                                capture: None,
+                                capture_failed: false,
+                                force_linear: inherited_force_linear,
+                            }),
+                        )
+                        .is_none()
+                    {
+                        crate::inc_vk_capture_swapchains();
+                    }
                 }
             }
             res
@@ -1149,6 +1174,9 @@ mod linux {
                 refresh_has_virtual_swapchain(&state, &inner);
                 entry
             };
+            if removed.is_some() {
+                crate::dec_vk_capture_swapchains(1);
+            }
             match removed {
                 Some(SwapchainEntry::Virtual(mut vsc)) => {
                     if let Some(funcs) = state.capture_funcs.as_ref() {

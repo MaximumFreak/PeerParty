@@ -190,7 +190,10 @@ pub fn append_ld_preload(existing: Option<&str>, library_path: &Path) -> String 
     let lib_str = library_path.to_string_lossy();
     match existing.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prev) => {
-            if prev.split([':', ' ']).any(|entry| !entry.is_empty() && entry == lib_str.as_ref()) {
+            if prev
+                .split(|c: char| c == ':' || c.is_ascii_whitespace())
+                .any(|entry| !entry.is_empty() && entry == lib_str.as_ref())
+            {
                 prev.to_string()
             } else {
                 format!("{prev}:{lib_str}")
@@ -371,8 +374,10 @@ mod tests {
         // Existing colon-separated duplicate is preserved without re-appending.
         let colon = format!("/usr/lib/a.so:{}", lib.to_string_lossy());
         assert_eq!(append_ld_preload(Some(&colon), lib), colon);
-        // Existing space-separated duplicate is also recognized.
+        // Existing space- or tab-separated duplicate is also recognized.
         let space = format!("/usr/lib/a.so {}", lib.to_string_lossy());
         assert_eq!(append_ld_preload(Some(&space), lib), space);
+        let tab = format!("/usr/lib/a.so\t{}", lib.to_string_lossy());
+        assert_eq!(append_ld_preload(Some(&tab), lib), tab);
     }
 }
