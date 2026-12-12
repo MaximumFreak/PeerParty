@@ -1008,6 +1008,7 @@ jobs:
     name: Publish Rolling Nightly Pre-release
     needs: [check, check-linux]
     if: >-
+      always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       needs.check.result == 'success' &&
