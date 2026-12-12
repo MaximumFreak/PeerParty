@@ -367,3 +367,31 @@ fn game_caller_guard_marks_hook_wrappers_as_game_while_bypass_wins() {
     }
     assert!(!game_caller());
 }
+
+#[test]
+fn synthetic_hostname_never_falls_through_on_small_or_null_buffers() {
+    use super::hooks::{write_synthetic_hostname_a, write_synthetic_hostname_w};
+
+    let mut small_a = [0xAAu8; 6];
+    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), small_a.len() as i32) }, -1);
+    assert_eq!(unsafe { WSAGetLastError() }, 10014);
+    assert_eq!(small_a, [0xAAu8; 6]);
+    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", std::ptr::null_mut(), 32) }, -1);
+    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", small_a.as_mut_ptr(), 0) }, -1);
+
+    let mut exact_a = [0u8; 14];
+    assert_eq!(unsafe { write_synthetic_hostname_a("player-123456", exact_a.as_mut_ptr(), exact_a.len() as i32) }, 0);
+    assert_eq!(&exact_a[..13], b"player-123456");
+    assert_eq!(exact_a[13], 0);
+
+    let mut small_w = [0xAAAAu16; 6];
+    assert_eq!(unsafe { write_synthetic_hostname_w("player-123456", small_w.as_mut_ptr(), small_w.len() as i32) }, -1);
+    assert_eq!(unsafe { WSAGetLastError() }, 10014);
+    assert_eq!(small_w, [0xAAAAu16; 6]);
+
+    let mut exact_w = [0u16; 14];
+    assert_eq!(unsafe { write_synthetic_hostname_w("player-123456", exact_w.as_mut_ptr(), exact_w.len() as i32) }, 0);
+    let decoded = String::from_utf16_lossy(&exact_w[..13]);
+    assert_eq!(decoded, "player-123456");
+    assert_eq!(exact_w[13], 0);
+}

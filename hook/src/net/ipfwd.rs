@@ -309,15 +309,15 @@ crate::sys::ffi::ffi_fn! {
         }
         let r = unsafe { real(s, msg, got, ov, routine) };
         let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
-        if r == 0 && !from.is_null() {
-            unsafe { fix_from(s, from, fromlen) };
-        }
-        let failed = r != 0 && err != WSA_IO_PENDING;
-        if track && (failed || (r == 0 && routine == done)) {
+        if r == 0 {
+            if !from.is_null() && (!track || take_pending(ov as usize).is_some()) {
+                unsafe { fix_from(s, from, fromlen) };
+            }
+        } else if track && err != WSA_IO_PENDING {
             take_pending(ov as usize);
-        }
-        if track && failed && routine != done {
-            crate::sys::lock(&ROUTINES).remove(&(ov as usize));
+            if routine != done {
+                crate::sys::lock(&ROUTINES).remove(&(ov as usize));
+            }
         }
         if r != 0 {
             unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -440,14 +440,19 @@ crate::sys::ffi::ffi_fn! {
                         f.relay_broadcast(local_port, dest, p);
                     }
                     let mut last_rc = 0;
+                    let mut dummy_sent = 0u32;
                     for (i, t) in targets.iter().enumerate() {
                         let buf = unsafe { rewritten(to, len, *t, v6) };
                         let mut copy = [0u8; WSAMSG_SIZE];
                         unsafe { std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE) };
                         unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), buf.as_ptr()) };
                         unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().add(size_of::<usize>()).cast::<i32>(), len.min(ADDR_MAX)) };
-                        let (t_ov, t_done) = if i + 1 == targets.len() { (ov, done) } else { (std::ptr::null_mut(), std::ptr::null_mut()) };
-                        last_rc = unsafe { real(s, copy.as_ptr(), flags, sent, t_ov, t_done) };
+                        let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
+                            (sent, ov, done)
+                        } else {
+                            (&mut dummy_sent as *mut u32, std::ptr::null_mut(), std::ptr::null_mut())
+                        };
+                        last_rc = unsafe { real(s, copy.as_ptr(), flags, t_sent, t_ov, t_done) };
                     }
                     if targets.is_empty() {
                         if (!ov.is_null() || !done.is_null())
@@ -678,7 +683,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     n += crate::overlapped::install();
     if n > 0 && ipfwd_on {
         STARTING.store(true, Ordering::Relaxed);
-        let _ = std::thread::Builder::new().name("peerparty-ipfwd-start".into()).spawn(|| {
+        if std::thread::Builder::new().name("peerparty-ipfwd-start".into()).spawn(|| {
             // Internet play needs the LAN now (a typed-IP game has nothing else to start
             // it), once this process is the game rather than its starter; otherwise it
             // waits for whatever starts it (a game SDK, or native-LAN socket activity in
@@ -708,7 +713,10 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
             if FWD.set(f).is_ok() {
                 log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
             }
-        });
+            STARTING.store(false, Ordering::Relaxed);
+        }).is_err() {
+            STARTING.store(false, Ordering::Relaxed);
+        }
     }
     n
 }
@@ -1306,10 +1314,15 @@ crate::sys::ffi::ffi_fn! {
                         f.relay_broadcast(local_port, dest, p);
                     }
                     let mut last_rc = 0;
+                    let mut dummy_sent = 0u32;
                     for (i, t) in targets.iter().enumerate() {
                         let buf = unsafe { rewritten(to, len, *t, v6) };
-                        let (t_ov, t_done) = if i + 1 == targets.len() { (ov, done) } else { (std::ptr::null_mut(), std::ptr::null_mut()) };
-                        last_rc = unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), t_ov, t_done) };
+                        let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
+                            (sent, ov, done)
+                        } else {
+                            (&mut dummy_sent as *mut u32, std::ptr::null_mut(), std::ptr::null_mut())
+                        };
+                        last_rc = unsafe { real.call(s, bufs, count, t_sent, flags, buf.as_ptr(), len.min(ADDR_MAX), t_ov, t_done) };
                     }
                     if targets.is_empty() {
                         if (!ov.is_null() || !done.is_null())
@@ -1406,20 +1419,19 @@ crate::sys::ffi::ffi_fn! {
         }
         let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
         let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
-        // 0: it completed now and `from` is filled in (even when overlapped).
+        // 0: it completed now and `from` is filled in (even when overlapped). For a
+        // tracked overlapped call, claim `ov` from `PENDING` first so we never race with
+        // an IOCP thread that already completed it and returned `from` to the game.
         if r == 0 {
-            unsafe { fix_from(s, from, fromlen) };
-        }
-        let failed = r != 0 && err != WSA_IO_PENDING;
-        // Nothing completes later when it failed, or when it finished now without a
-        // routine of ours to run (a completion port may still hand it out; its sender is
-        // fixed already).
-        if track && (failed || (r == 0 && routine == done)) {
+            if !track || take_pending(ov as usize).is_some() {
+                unsafe { fix_from(s, from, fromlen) };
+            }
+        } else if track && err != WSA_IO_PENDING {
+            // Failed at once: nothing completes later and no routine runs for it.
             take_pending(ov as usize);
-        }
-        // Failed at once: no routine runs for it.
-        if track && failed && routine != done {
-            crate::sys::lock(&ROUTINES).remove(&(ov as usize));
+            if routine != done {
+                crate::sys::lock(&ROUTINES).remove(&(ov as usize));
+            }
         }
         if r != 0 {
             unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };

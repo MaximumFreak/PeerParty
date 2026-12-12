@@ -232,7 +232,8 @@ crate::sys::ffi::ffi_fn! {
                     }
                 }
                 if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
-                    let on = unsafe { *optval } != 0;
+                    let bytes = unsafe { std::slice::from_raw_parts(optval, (optlen as usize).min(4)) };
+                    let on = bytes.iter().any(|&b| b != 0);
                     if let Some(SockKind::VlanBound { mcast_loop, .. }) = crate::sys::lock(&SOCKETS).get_mut(&s) {
                         *mcast_loop = on;
                     }
@@ -294,6 +295,34 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+const WSAEFAULT: i32 = 10014;
+
+pub(super) unsafe fn write_synthetic_hostname_a(synth: &str, name: *mut u8, namelen: i32) -> i32 {
+    let bytes = synth.as_bytes();
+    if !name.is_null() && namelen > 0 && bytes.len() < namelen as usize {
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
+            *name.add(bytes.len()) = 0;
+        }
+        return 0;
+    }
+    unsafe { WSASetLastError(WSAEFAULT) };
+    -1
+}
+
+pub(super) unsafe fn write_synthetic_hostname_w(synth: &str, name: *mut u16, namelen: i32) -> i32 {
+    let w: Vec<u16> = synth.encode_utf16().collect();
+    if !name.is_null() && namelen > 0 && w.len() < namelen as usize {
+        unsafe {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
+            *name.add(w.len()) = 0;
+        }
+        return 0;
+    }
+    unsafe { WSASetLastError(WSAEFAULT) };
+    -1
+}
+
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: i32) -> i32 {
@@ -301,17 +330,8 @@ crate::sys::ffi::ffi_fn! {
         if !caller_is_peerparty()
             && let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
-            && !name.is_null()
-            && namelen > 0
         {
-            let bytes = synth.as_bytes();
-            if bytes.len() < namelen as usize {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
-                    *name.add(bytes.len()) = 0;
-                }
-                return 0;
-            }
+            return unsafe { write_synthetic_hostname_a(synth, name, namelen) };
         }
         unsafe { real.call(name, namelen) }
     }
@@ -324,17 +344,8 @@ crate::sys::ffi::ffi_fn! {
         if !caller_is_peerparty()
             && let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
-            && !name.is_null()
-            && namelen > 0
         {
-            let w: Vec<u16> = synth.encode_utf16().collect();
-            if w.len() < namelen as usize {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
-                    *name.add(w.len()) = 0;
-                }
-                return 0;
-            }
+            return unsafe { write_synthetic_hostname_w(synth, name, namelen) };
         }
         unsafe { real.call(name, namelen) }
     }
