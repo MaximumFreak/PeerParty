@@ -104,8 +104,12 @@ struct Saved {
 /// `PEERPARTY_PLAYFAB_DIR` replaces the folder, for tests.
 fn saved_path() -> Option<PathBuf> {
     use crate::util::local_store;
+    let id = entity_id();
+    if id.is_empty() {
+        return None;
+    }
     let dir = crate::config::HookConfig::global().playfab_dir().or_else(|| local_store::game_dir("playfab"))?;
-    Some(dir.join(format!("{}.json", entity_id())))
+    Some(dir.join(format!("{id}.json")))
 }
 
 fn strings_of(j: &Json) -> BTreeMap<String, String> {
@@ -118,21 +122,25 @@ fn strings_of(j: &Json) -> BTreeMap<String, String> {
 fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
     let mut st = crate::sys::lock(&STATE);
     let s = &mut st.saved;
-    if !s.loaded {
+    if !s.loaded
+        && let Some(path) = saved_path()
+    {
         s.loaded = true;
-        let path = saved_path();
-        let text = path.as_ref().and_then(|p| std::fs::read(p).ok());
+        let text = std::fs::read(&path).ok();
         let parsed = text.as_ref().and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
-        if let (Some(p), Some(_), None) = (&path, &text, &parsed) {
-            crate::saves::set_aside_unreadable(p, "playfab");
+        if text.is_some() && parsed.is_none() {
+            crate::saves::set_aside_unreadable(&path, "playfab");
         }
         if let Some(j) = parsed {
             if let Json::Obj(pairs) = j.get("Statistics") {
-                s.stats = pairs.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect();
+                s.stats = pairs
+                    .iter()
+                    .filter_map(|(k, v)| v.as_f64().filter(|n| n.is_finite()).map(|n| (k.clone(), n)))
+                    .collect();
             }
             s.user = strings_of(j.get("UserData"));
             s.publisher = strings_of(j.get("UserPublisherData"));
-            s.version = j.get("DataVersion").as_f64().unwrap_or(0.0);
+            s.version = j.get("DataVersion").as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
         }
     }
     f(s)
@@ -314,7 +322,9 @@ pub fn handle(req: &Request) -> (u16, String) {
         "/Client/UpdatePlayerStatistics" => {
             with_saved(|s| {
                 for st in body.get("Statistics").as_arr() {
-                    if let (Some(name), Some(value)) = (st.get("StatisticName").as_str(), st.get("Value").as_f64()) {
+                    if let (Some(name), Some(value)) = (st.get("StatisticName").as_str(), st.get("Value").as_f64())
+                        && value.is_finite()
+                    {
                         s.stats.insert(name.to_string(), value);
                     }
                 }
@@ -335,10 +345,14 @@ pub fn handle(req: &Request) -> (u16, String) {
         }
         "/Client/GetFriendsList" => ok(Json::obj(vec![("Friends", friends())])),
         "/Client/GetPlayerCombinedInfo" => {
-            let stats: Vec<Json> = with_saved(|s| {
-                s.stats.iter().map(|(k, v)| Json::obj(vec![("StatisticName", Json::str(k.clone())), ("Value", Json::Num(*v)), ("Version", Json::Num(0.0))])).collect()
+            let (stats, data, version) = with_saved(|s| {
+                let stats: Vec<Json> = s
+                    .stats
+                    .iter()
+                    .map(|(k, v)| Json::obj(vec![("StatisticName", Json::str(k.clone())), ("Value", Json::Num(*v)), ("Version", Json::Num(0.0))]))
+                    .collect();
+                (stats, data_json(&s.user, &now), s.version)
             });
-            let data = with_saved(|s| data_json(&s.user, &now));
             ok(Json::obj(vec![
                 ("PlayFabId", Json::str(playfab_id())),
                 (
@@ -347,7 +361,7 @@ pub fn handle(req: &Request) -> (u16, String) {
                         ("PlayerProfile", player_profile()),
                         ("PlayerStatistics", Json::Arr(stats)),
                         ("UserData", data),
-                        ("UserDataVersion", Json::Num(with_saved(|s| s.version))),
+                        ("UserDataVersion", Json::Num(version)),
                         ("UserReadOnlyData", Json::Obj(vec![])),
                         ("TitleData", Json::Obj(vec![])),
                         ("UserInventory", Json::Arr(vec![])),
@@ -604,6 +618,7 @@ pub(crate) fn open_ticket(queue: &str, entity: &str, data: &str, give_up: f64) -
         return Err("no LAN".into());
     };
     net::subscribe(Front::PlayFab);
+    let give_up = if give_up.is_finite() && give_up > 0.0 { give_up } else { 120.0 };
     let data = if data.trim().is_empty() { "{}".to_string() } else { data.to_string() };
     let queue = queue.to_string();
     let id = new_ticket_id();
@@ -869,7 +884,13 @@ fn lobby_result(r: Result<Json, &'static str>) -> (u16, String) {
     match r {
         Ok(data) => ok(data),
         Err(name) => {
-            let code = if name.ends_with("NotFound") { 404 } else { 400 };
+            let code = if name == "ServiceUnavailable" {
+                503
+            } else if name.ends_with("NotFound") {
+                404
+            } else {
+                400
+            };
             error(code, name, 0, name)
         }
     }
@@ -962,6 +983,23 @@ fn string_map(pairs: Vec<(String, String)>) -> Json {
     Json::Obj(pairs.into_iter().map(|(k, v)| (k, Json::Str(v))).collect())
 }
 
+fn access_name(code: u32) -> &'static str {
+    match code {
+        1 => "Friends",
+        2 => "Private",
+        _ => "Public",
+    }
+}
+
+fn migration_name(code: u32) -> &'static str {
+    match code {
+        1 => "Manual",
+        2 => "None",
+        3 => "Server",
+        _ => "Automatic",
+    }
+}
+
 /// `/Lobby/GetLobby`: a LAN lobby this copy is in, as PlayFab's `Lobby` model.
 fn get_lobby(body: &Json) -> (u16, String) {
     let id = body.get("LobbyId").as_str().unwrap_or_default();
@@ -986,8 +1024,8 @@ fn get_lobby(body: &Json) -> (u16, String) {
             ("ConnectionString", Json::str(l.connection)),
             ("MaxPlayers", Json::Num(l.max_members as f64)),
             ("MembershipLock", Json::str(if l.locked { "Locked" } else { "Unlocked" })),
-            ("AccessPolicy", Json::str("Public")),
-            ("OwnerMigrationPolicy", Json::str("Automatic")),
+            ("AccessPolicy", Json::str(access_name(l.access))),
+            ("OwnerMigrationPolicy", Json::str(migration_name(l.migration))),
             ("UseConnections", Json::Bool(true)),
             ("ChangeNumber", Json::Num(1.0)),
             ("Owner", owner_json(&l.owner)),
@@ -1003,19 +1041,18 @@ fn update_lobby(body: &Json) -> (u16, String) {
     let id = body.get("LobbyId").as_str().unwrap_or_default();
     let u = crate::playfab::mp::RestUpdate {
         max: body.get("MaxPlayers").as_f64().map(|n| n as u32),
+        access: body.get("AccessPolicy").as_str().map(str::to_string),
         locked: body.get("MembershipLock").as_str().map(|l| l == "Locked"),
         search: changes(body.get("SearchData"), body.get("SearchDataToDelete")),
         props: changes(body.get("LobbyData"), body.get("LobbyDataToDelete")),
         member: changes(body.get("MemberData"), body.get("MemberDataToDelete")),
         owner: body.get("Owner").get("Id").as_str().map(str::to_string),
     };
-    match crate::playfab::mp::rest_update(id, u) {
-        Ok(()) => ok(Json::Obj(vec![])),
-        Err(name) => {
-            log!("playfab UpdateLobby {id}: {name}");
-            error(400, name, 0, name)
-        }
+    let res = crate::playfab::mp::rest_update(id, u);
+    if let Err(name) = res {
+        log!("playfab UpdateLobby {id}: {name}");
     }
+    lobby_result(res.map(|()| Json::Obj(vec![])))
 }
 
 /// `/Lobby/FindLobbies`: the PlayFab Multiplayer library's LAN lobbies (pfmp.rs), for
@@ -1059,7 +1096,10 @@ fn get_ticket(body: &Json) -> (u16, String) {
         return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
     }
     let s = crate::sys::lock(&STATE);
-    ok(ticket_json(&id, &s.tickets[&id]))
+    let Some(t) = s.tickets.get(&id) else {
+        return error(400, "MatchmakingTicketNotFound", 2053, "Ticket not found.");
+    };
+    ok(ticket_json(&id, t))
 }
 
 /// Matches a waiting ticket if its pair is on the LAN, or cancels it once it has waited
@@ -1516,6 +1556,32 @@ mod tests {
         let (m, members) = find_match(&joiner, &[squatter, open, joiner.clone()]).expect("matched");
         assert_eq!(m, "b+c");
         assert_eq!(members.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn saved_path_is_none_without_entity_id() {
+        assert!(entity_id().is_empty());
+        assert!(saved_path().is_none());
+    }
+
+    #[test]
+    fn lobby_result_maps_http_status_codes() {
+        assert_eq!(lobby_result(Ok(Json::Obj(vec![]))).0, 200);
+        assert_eq!(lobby_result(Err("ServiceUnavailable")).0, 503);
+        assert_eq!(lobby_result(Err("LobbyNotFound")).0, 404);
+        assert_eq!(lobby_result(Err("LobbyMemberNotFound")).0, 404);
+        assert_eq!(lobby_result(Err("LobbyPlayerNotOwner")).0, 400);
+    }
+
+    #[test]
+    fn access_and_migration_names_cover_all_policies() {
+        assert_eq!(access_name(0), "Public");
+        assert_eq!(access_name(1), "Friends");
+        assert_eq!(access_name(2), "Private");
+        assert_eq!(migration_name(0), "Automatic");
+        assert_eq!(migration_name(1), "Manual");
+        assert_eq!(migration_name(2), "None");
+        assert_eq!(migration_name(3), "Server");
     }
 
 }

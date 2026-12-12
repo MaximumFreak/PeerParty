@@ -29,6 +29,7 @@ crate::sys::ffi::ffi_fn! {
 #[derive(Default)]
 pub(crate) struct RestUpdate {
     pub max: Option<u32>,
+    pub access: Option<String>,
     pub locked: Option<bool>,
     pub search: Vec<(String, Option<String>)>,
     pub props: Vec<(String, Option<String>)>,
@@ -48,13 +49,18 @@ pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
     }
     let mut edited = None;
     let mut promote = None;
-    if u.max.is_some() || u.locked.is_some() || !u.search.is_empty() || !u.props.is_empty() || u.owner.is_some() {
+    if u.max.is_some() || u.access.is_some() || u.locked.is_some() || !u.search.is_empty() || !u.props.is_empty() || u.owner.is_some() {
         if !lan.is_owner(id) {
             return Err("LobbyPlayerNotOwner");
         }
         let mut now = lan.lobby(id).ok_or("LobbyNotFound")?;
         if let Some(m) = u.max {
             now.max_members = m.clamp(2, 128);
+        }
+        if let Some(a) = &u.access {
+            let access = access_of(a);
+            now.permission = permission_of(access);
+            peerparty_core::set_attr(&mut now.attrs, str_attr("acc".into(), &access.to_string(), true));
         }
         if let Some(locked) = u.locked {
             peerparty_core::set_attr(&mut now.attrs, str_attr("lock".into(), if locked { "1" } else { "0" }, true));
