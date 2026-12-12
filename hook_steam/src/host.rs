@@ -188,7 +188,8 @@ pub(crate) mod net {
     }
 
     pub(crate) fn enabled() -> bool {
-        super::host().is_some_and(|h| (h.net_enabled)())
+        super::host()
+            .map_or_else(|| crate::config::HookConfig::global().active, |h| (h.net_enabled)())
     }
 
     pub(crate) fn skip(name: &str) -> bool {
