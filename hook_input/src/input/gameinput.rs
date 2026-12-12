@@ -674,9 +674,20 @@ fn all_own_known(snap: &InputSnapshot) -> bool {
     extra.0 == stamp && extra.1.len() + 1 >= count
 }
 
-/// Whether the copy's own device is known for its seat.
-fn own_known() -> bool {
-    own_for_seat().is_some()
+/// Whether any assigned controller for this copy's current seat is known.
+fn any_own_known() -> bool {
+    if own_for_seat().is_some() {
+        return true;
+    }
+    let stamp = super::seat_stamp();
+    let extra = OWN_EXTRA.lock();
+    extra.0 == stamp && !extra.1.is_empty()
+}
+
+/// Whether any assigned controller for `snap` currently has active input.
+fn any_own_pad_active(snap: &InputSnapshot) -> bool {
+    let count = snap.effective_pad_count();
+    (0..count).any(|p| pad_active(&pad_to_gamepad_state(&own_pad_at(snap, p))))
 }
 
 fn has_previous(this: usize) -> bool {
@@ -748,7 +759,7 @@ fn own_current(h: &retour::GenericDetour<Current>, this: usize, kind: u32, devic
         unsafe { *out = r };
         return hr;
     }
-    if !has_previous(this) || !(own_known() || pad_active(&pad_to_gamepad_state(&own_pad(snap)))) {
+    if !has_previous(this) || !(any_own_known() || any_own_pad_active(snap)) {
         unsafe { release(r) };
         return NOT_FOUND;
     }

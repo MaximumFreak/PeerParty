@@ -47,7 +47,8 @@ static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.held", Vec::ne
 /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
 /// standby handles, so reads never leak another player's live inputs while unseated.
 static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.standby_rest", Vec::new());
-static PENDING: Mutex<Vec<(usize, usize, usize)>> = Mutex::new("input.hid.pending", Vec::new());
+/// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
+static PENDING: Mutex<Vec<(usize, usize, usize, bool)>> = Mutex::new("input.hid.pending", Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 static OWN_READS: AtomicU32 = AtomicU32::new(0);
 /// Reads answered with the held report while the overlay showed (`serve_held`).
@@ -254,11 +255,11 @@ crate::sys::ffi::ffi_fn! {
                 overwrite_standby_rest(h, outb, n);
             } else if err == ERROR_IO_PENDING {
                 let mut p = PENDING.lock();
-                p.retain(|(o, _, _)| *o != ol as usize);
+                p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
                 }
-                p.push((ol as usize, h, outb as usize));
+                p.push((ol as usize, h, outb as usize, true));
                 PENDING_ANY.store(true, Ordering::Release);
             }
             set_last_error(err);
@@ -319,24 +320,26 @@ fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usiz
     })
 }
 
-/// The overlay closed: the reports held for this opening go. Which handles are devices,
-/// and which are unplugged for this copy, stay known.
+/// The overlay closed: the reports held for this opening go. In-flight cloaked standby
+/// overlapped reads stay tracked so they still get resting bytes on completion.
 pub fn hidden() {
     HELD.lock().clear();
     let mut p = PENDING.lock();
-    p.clear();
-    PENDING_ANY.store(false, Ordering::Release);
+    p.retain(|(_, _, _, standby)| *standby);
+    PENDING_ANY.store(!p.is_empty(), Ordering::Release);
 }
 
 /// Controllers came or went (`HostMsg::DevicesChanged`): every device handle is judged
 /// again at its next read, a handle unplugged for this copy too (it may be its own now).
 pub fn devices_changed() {
     KNOWN.lock().clear();
+    KNOWN_ANY.store(false, Ordering::Release);
     STANDBY_REST.lock().clear();
     let n = {
         let mut g = GONE.lock();
         let n = g.len();
         g.clear();
+        GONE_ANY.store(false, Ordering::Release);
         n
     };
     if n > 0 {
@@ -347,14 +350,22 @@ pub fn devices_changed() {
 /// A fresh CreateFile returned handle `h`: drop any stale entry from an earlier closed
 /// handle that happened to share the same numeric value.
 pub(super) fn reopened(h: usize) {
-    GONE.lock().retain(|k| *k != h);
-    KNOWN.lock().retain(|(k, _)| *k != h);
+    {
+        let mut g = GONE.lock();
+        g.retain(|k| *k != h);
+        GONE_ANY.store(!g.is_empty(), Ordering::Release);
+    }
+    {
+        let mut k = KNOWN.lock();
+        k.retain(|(handle, _)| *handle != h);
+        KNOWN_ANY.store(!k.is_empty(), Ordering::Release);
+    }
     LAST_READ.lock().retain(|(k, _)| *k != h);
     HELD.lock().retain(|(k, _)| *k != h);
     STANDBY_REST.lock().retain(|(k, _)| *k != h);
     if PENDING_ANY.load(Ordering::Acquire) {
         let mut p = PENDING.lock();
-        p.retain(|(_, k, _)| *k != h);
+        p.retain(|(_, k, _, _)| *k != h);
         PENDING_ANY.store(!p.is_empty(), Ordering::Release);
     }
 }
@@ -442,21 +453,28 @@ fn judge(h: usize) -> Read {
         return Read::Real;
     }
     if is_gone(h) {
-        // The copy's seat may have changed since it was unplugged: its own now, it's
-        // plugged back in (and read as it is from here on).
-        let own = match (super::topology(), device_of(h)) {
-            (Policy::Virtual(snap), Some(d)) => device::is_own(&d, &snap).then_some(d),
-            _ => None,
-        };
-        let Some(d) = own else {
-            UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
-            return Read::Unplugged;
-        };
-        let mut g = GONE.lock();
-        g.retain(|k| *k != h);
-        GONE_ANY.store(!g.is_empty(), Ordering::Release);
-        drop(g);
-        log!("input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in", d.vid, d.pid);
+        // Leaving split screen (PassThrough) or seat change making this handle our own
+        // plugs it back in.
+        let topo = super::topology();
+        if matches!(topo, Policy::PassThrough) {
+            let mut g = GONE.lock();
+            g.retain(|k| *k != h);
+            GONE_ANY.store(!g.is_empty(), Ordering::Release);
+        } else {
+            let own = match (topo, device_of(h)) {
+                (Policy::Virtual(snap), Some(d)) => device::is_own(&d, &snap).then_some(d),
+                _ => None,
+            };
+            let Some(d) = own else {
+                UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
+                return Read::Unplugged;
+            };
+            let mut g = GONE.lock();
+            g.retain(|k| *k != h);
+            GONE_ANY.store(!g.is_empty(), Ordering::Release);
+            drop(g);
+            log!("input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in", d.vid, d.pid);
+        }
     }
     match policy() {
         Policy::PassThrough => Read::Real,
@@ -710,11 +728,11 @@ crate::sys::ffi::ffi_fn! {
                 }
             } else if err == ERROR_IO_PENDING && !ol.is_null() {
                 let mut p = PENDING.lock();
-                p.retain(|(o, _, _)| *o != ol as usize);
+                p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
                 }
-                p.push((ol as usize, h, buf as usize));
+                p.push((ol as usize, h, buf as usize, read_now == Read::Standby));
                 PENDING_ANY.store(true, Ordering::Release);
             }
         }
@@ -729,7 +747,7 @@ fn forget(ol: *mut Overlapped) {
     }
     let mut p = PENDING.lock();
     if !p.is_empty() {
-        p.retain(|(o, _, _)| *o != ol as usize);
+        p.retain(|(o, _, _, _)| *o != ol as usize);
         PENDING_ANY.store(!p.is_empty(), Ordering::Release);
     }
 }
@@ -791,11 +809,11 @@ crate::sys::ffi::ffi_fn! {
                     hold(h, buf as *mut u8, n);
                     HELD_READS.fetch_add(1, Ordering::Relaxed);
                 }
-                Read::Standby => {
+                Read::Standby | Read::Unplugged => {
                     overwrite_standby_rest(h, buf as *mut u8, n);
                     HELD_READS.fetch_add(1, Ordering::Relaxed);
                 }
-                _ => {}
+                Read::Real => {}
             }
         }
         let f: Completion = unsafe { std::mem::transmute(f) };
@@ -810,14 +828,14 @@ const WAIT_IO_COMPLETION_ERR: u32 = 192;
 fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
         let mut p = PENDING.lock();
-        let i = p.iter().position(|(o, k, _)| *o == ol as usize && *k == h);
+        let i = p.iter().position(|(o, k, _, _)| *o == ol as usize && *k == h);
         let entry = i.map(|i| p.swap_remove(i));
         if entry.is_some() {
             PENDING_ANY.store(!p.is_empty(), Ordering::Release);
         }
         entry
     };
-    if let (Some((_, _, buf)), false) = (entry, n.is_null()) {
+    if let (Some((_, _, buf, _)), false) = (entry, n.is_null()) {
         if standby {
             overwrite_standby_rest(h, buf as *mut u8, unsafe { *n });
         } else {
@@ -843,8 +861,8 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
         let err = last_error();
         match judge(h) {
             Read::Held => finished(h, ol, n, false),
-            Read::Standby => finished(h, ol, n, true),
-            _ => {
+            Read::Standby | Read::Unplugged => finished(h, ol, n, true),
+            Read::Real => {
                 // Read while it was held/standby, finished once it isn't: the report is
                 // the device's own.
                 forget(ol);
@@ -935,5 +953,35 @@ mod tests {
             let ptr = ol as *const Overlapped as usize;
             p.iter().any(|(o, _, _, _)| *o == ptr)
         }));
+    }
+
+    /// Closing the overlay clears overlay-held overlapped reads while keeping in-flight
+    /// cloaked standby reads tracked so they still receive resting bytes on completion.
+    #[test]
+    fn hidden_preserves_standby_pending_reads_and_devices_changed_clears_flags() {
+        let _turn = crate::overlay::test_turn();
+        {
+            let mut p = PENDING.lock();
+            p.clear();
+            p.push((0x1111, 0xAAAA, 0x2000, false));
+            p.push((0x2222, 0xBBBB, 0x3000, true));
+            PENDING_ANY.store(true, Ordering::Release);
+        }
+        hidden();
+        assert!(PENDING_ANY.load(Ordering::Acquire));
+        {
+            let mut p = PENDING.lock();
+            assert_eq!(*p, vec![(0x2222, 0xBBBB, 0x3000, true)]);
+            p.clear();
+            PENDING_ANY.store(false, Ordering::Release);
+        }
+
+        GONE.lock().push(0xCCCC);
+        GONE_ANY.store(true, Ordering::Release);
+        KNOWN.lock().push((0xCCCC, None));
+        KNOWN_ANY.store(true, Ordering::Release);
+        devices_changed();
+        assert!(!GONE_ANY.load(Ordering::Acquire));
+        assert!(!KNOWN_ANY.load(Ordering::Acquire));
     }
 }

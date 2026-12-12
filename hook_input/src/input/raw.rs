@@ -139,6 +139,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // Every device there is, then the ones this copy may see.
         let mut all: Vec<RawDevice> = Vec::new();
+        let mut fetched = false;
         for _ in 0..4 {
             let mut n = 0u32;
             if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
@@ -149,9 +150,13 @@ crate::sys::ffi::ffi_fn! {
             let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
             if got != u32::MAX {
                 all.truncate(got as usize);
+                fetched = true;
                 break;
             }
             all.clear();
+        }
+        if !fetched {
+            return unsafe { real.call(list, count, size) };
         }
         let standby_anchor = if device::needs_carrier_anchor(&snap) {
             let ig_candidates: Vec<(isize, Option<u8>)> = all

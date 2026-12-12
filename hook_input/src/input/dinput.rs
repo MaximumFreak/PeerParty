@@ -460,7 +460,7 @@ fn parse_format(f: &DataFormat) -> Option<Format> {
                 (axes < 8).then_some(What::Axis(axes))
             }
             Some(What::Pov(_)) => {
-                povs += 1;
+                povs = povs.saturating_add(1);
                 Some(What::Pov(povs - 1))
             }
             Some(What::Button(_)) => {
@@ -471,7 +471,7 @@ fn parse_format(f: &DataFormat) -> Option<Format> {
         };
         let width = if matches!(what, Some(What::Button(_))) { 1 } else { 4 };
         if let Some(what) = what
-            && o.ofs + width <= f.data_size
+            && o.ofs.checked_add(width).is_some_and(|end| end <= f.data_size)
         {
             objs.push(Obj { ofs: o.ofs, what });
         }
@@ -1648,5 +1648,28 @@ mod tests {
 
         STANDBY_DEV.store(0, Ordering::Relaxed);
         BOUND.lock().1.clear();
+    }
+
+    #[test]
+    fn parse_format_rejects_overflowing_offset_and_saturates_povs() {
+        let mut pov_guid = [0u8; 16];
+        pov_guid[0..4].copy_from_slice(&0xA36D_02F2u32.to_le_bytes());
+        let mut objs = vec![
+            ObjFormat { guid: &pov_guid, ofs: u32::MAX - 1, ty: 0, flags: 0 },
+        ];
+        for i in 0..260u32 {
+            objs.push(ObjFormat { guid: &pov_guid, ofs: i * 4, ty: 0, flags: 0 });
+        }
+        let df = DataFormat {
+            size: size_of::<DataFormat>() as u32,
+            obj_size: size_of::<ObjFormat>() as u32,
+            flags: 0,
+            data_size: 260 * 4,
+            num_objs: objs.len() as u32,
+            objs: objs.as_ptr(),
+        };
+        let f = parse_format(&df).unwrap();
+        assert!(!f.objs.iter().any(|o| o.ofs == u32::MAX - 1), "overflowing offset must be rejected");
+        assert_eq!(f.objs.len(), 260);
     }
 }

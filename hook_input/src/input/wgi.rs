@@ -1063,7 +1063,7 @@ fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
     match stamps.iter_mut().find(|(p, _, _)| *p == this) {
         Some((_, last, ts)) => {
             if !same(last, pad) {
-                *ts = real_ts.max(*ts + 1);
+                *ts = real_ts.max(ts.saturating_add(1));
                 *last = *pad;
             }
             *ts
@@ -1306,7 +1306,12 @@ crate::sys::ffi::ffi_fn! {
             let mut held = AXES.lock();
             let at = match held.iter().position(|(c, _)| *c == this) {
                 Some(i) if held[i].1.len() == now.len() => i,
-                Some(_) => return hr,
+                Some(i) => {
+                    // Pointer reused for a controller with a different axis count: refresh
+                    // the baseline instead of leaking live axes.
+                    held[i].1 = now.to_vec();
+                    i
+                }
                 None => {
                     // A game that makes a new controller object for each read can't grow the
                     // list without end: the oldest goes.
@@ -1353,8 +1358,11 @@ crate::sys::ffi::ffi_fn! {
             }
             return 0;
         }
-        if GAMEPADS.is(this) == Some(true) {
-            return unsafe { h.call(this, v) };
+        match GAMEPADS.is(this) {
+            Some(true) => return unsafe { h.call(this, v) },
+            // Explicitly another player's gamepad: never overwrite this copy's rumble.
+            Some(false) => return 0,
+            None => {}
         }
         if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected && super::policy() != Policy::BlockAll) {
             super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
