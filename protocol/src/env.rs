@@ -84,6 +84,10 @@ pub const D3D9ON12: &str = "PEERPARTY_D3D9ON12";
 pub const DMABUF_SOCK: &str = "PEERPARTY_DMABUF_SOCK";
 /// Set to `1` to enable PeerParty's native Linux Vulkan implicit capture layer.
 pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
+/// `0` / `off` / `false` / `no`: disable zero-copy OpenGL DMA-BUF capture via
+/// `LD_PRELOAD` of `libpeerparty_vk_layer.so` on Linux split-screen. Unset: on
+/// whenever `PEERPARTY_DMABUF_SOCK` is set.
+pub const GL_LAYER: &str = "PEERPARTY_GL_LAYER";
 /// `0` / `off` / `false`: disable zero-copy virtual DMA-BUF swapchains in the Linux Vulkan
 /// capture layer and fall back to real WSI swapchains + `vkCmdCopyImage`. Unset: on.
 pub const VK_VIRTUAL_SWAPCHAIN: &str = "PEERPARTY_VK_VIRTUAL_SWAPCHAIN";

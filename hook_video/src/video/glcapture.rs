@@ -702,7 +702,7 @@ mod tests {
     /// A swap's copy for the session, without the overlay (another test in this process
     /// may have one attached, which would be drawn into the frame first).
     fn copy_only(dc: usize) {
-        super::super::swap_turn(dc, super::super::client_size(dc), None, true);
+        super::super::swap_turn(dc, super::super::client_size(dc), None, true, false);
     }
 
     type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;

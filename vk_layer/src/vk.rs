@@ -44,6 +44,9 @@ pub const VK_TRUE: VkBool32 = 1;
 
 // --- Structure types (VkStructureType) ---------------------------------------------------
 
+pub const VK_STRUCTURE_TYPE_APPLICATION_INFO: VkStructureType = 0;
+pub const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: VkStructureType = 1;
+pub const VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO: VkStructureType = 2;
 pub const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: VkStructureType = 3;
 pub const VK_STRUCTURE_TYPE_SUBMIT_INFO: VkStructureType = 4;
 pub const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: VkStructureType = 5;
@@ -114,6 +117,7 @@ pub const VK_SHARING_MODE_CONCURRENT: u32 = 1;
 pub const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
 
+pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
 pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0002;
 pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
@@ -156,6 +160,7 @@ pub type PfnGetPhysicalDeviceProcAddr = unsafe extern "C" fn(VkInstance, *const 
 
 pub type PfnVkCreateInstance = unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult;
 pub type PfnVkDestroyInstance = unsafe extern "C" fn(VkInstance, *const c_void);
+pub type PfnVkEnumeratePhysicalDevices = unsafe extern "C" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult;
 pub type PfnVkCreateDevice = unsafe extern "C" fn(VkPhysicalDevice, *const VkDeviceCreateInfo, *const c_void, *mut VkDevice) -> VkResult;
 pub type PfnVkDestroyDevice = unsafe extern "C" fn(VkDevice, *const c_void);
 pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(VkPhysicalDevice, *const c_char, *mut u32, *mut VkExtensionProperties) -> VkResult;
@@ -273,6 +278,27 @@ pub struct VkBaseInStructure {
 }
 
 // --- Core & WSI structs ------------------------------------------------------------------
+
+#[repr(C)]
+pub struct VkApplicationInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub p_application_name: *const c_char,
+    pub application_version: u32,
+    pub p_engine_name: *const c_char,
+    pub engine_version: u32,
+    pub api_version: u32,
+}
+
+#[repr(C)]
+pub struct VkDeviceQueueCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub queue_family_index: u32,
+    pub queue_count: u32,
+    pub p_queue_priorities: *const f32,
+}
 
 #[repr(C)]
 pub struct VkInstanceCreateInfo {

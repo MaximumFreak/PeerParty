@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
+pub(crate) mod gl;
 pub(crate) mod vk;
 
 #[cfg(target_os = "linux")]
@@ -20,7 +21,40 @@ mod pace;
 #[cfg(target_os = "linux")]
 mod virtual_swapchain;
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use peerparty_protocol::env;
+
+static VK_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static IN_INTERNAL_VK_ALLOC: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn mark_vk_capture_active() {
+    VK_CAPTURE_ACTIVE.store(true, Ordering::Release);
+}
+
+pub(crate) fn vk_capture_active() -> bool {
+    VK_CAPTURE_ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn in_internal_vk_alloc() -> bool {
+    IN_INTERNAL_VK_ALLOC.with(Cell::get)
+}
+
+pub(crate) fn with_internal_vk_alloc<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            IN_INTERNAL_VK_ALLOC.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = IN_INTERNAL_VK_ALLOC.with(|flag| flag.replace(true));
+    let _reset = Reset(prev);
+    f()
+}
 
 fn check_enabled(vk_layer: Option<&str>, dmabuf_sock: Option<&str>) -> bool {
     vk_layer.is_some_and(|v| v.trim() == "1")
@@ -51,14 +85,14 @@ mod linux {
 
     /// Non-poisoning mutex wrapper so a caught panic inside a Vulkan entry point
     /// cannot permanently poison layer state for the rest of the game session.
-    pub(super) struct Mutex<T>(std::sync::Mutex<T>);
+    pub(crate) struct Mutex<T>(std::sync::Mutex<T>);
 
     impl<T> Mutex<T> {
-        pub(super) const fn new(v: T) -> Self {
+        pub(crate) const fn new(v: T) -> Self {
             Self(std::sync::Mutex::new(v))
         }
 
-        pub(super) fn lock(&self) -> MutexGuard<'_, T> {
+        pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
             self.0.lock().unwrap_or_else(|e| e.into_inner())
         }
     }
@@ -602,7 +636,7 @@ mod linux {
                 get_props(physical_device, &mut mem_props);
             }
 
-            let layer_active = is_layer_enabled();
+            let layer_active = is_layer_enabled() && !crate::in_internal_vk_alloc();
             let orig_info = *p_create_info;
             let mut ext_ptrs: Vec<*const c_char> = Vec::new();
             let mut modified_info = orig_info;
@@ -933,6 +967,7 @@ mod linux {
             if p_create_info.is_null() || p_swapchain.is_null() || !state.capture_enabled {
                 return next_create(device, p_create_info, p_allocator, p_swapchain);
             }
+            crate::mark_vk_capture_active();
 
             let orig = *p_create_info;
             let (old_is_virtual, inherited_force_linear) = {
@@ -1766,7 +1801,7 @@ mod linux {
         state: Option<&DeviceState>,
     ) -> vk::PfnVkVoidFunction {
         if name == c"vkGetDeviceProcAddr" {
-            return as_void_fn(vkGetDeviceProcAddr as *const ());
+            return as_void_fn(peerparty_vkGetDeviceProcAddr as *const ());
         }
         if name == c"vkDestroyDevice" {
             return as_void_fn(destroy_device as *const ());
@@ -1814,8 +1849,9 @@ mod linux {
 
     /// # Safety
     /// Called by the Khronos Vulkan loader per the `vkGetInstanceProcAddr` ABI contract.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vkGetInstanceProcAddr(
+    pub unsafe extern "C" fn peerparty_vkGetInstanceProcAddr(
         instance: vk::VkInstance,
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
@@ -1825,7 +1861,7 @@ mod linux {
             }
             let name = CStr::from_ptr(p_name);
             if name == c"vkGetInstanceProcAddr" {
-                return as_void_fn(vkGetInstanceProcAddr as *const ());
+                return as_void_fn(peerparty_vkGetInstanceProcAddr as *const ());
             }
             if name == c"vkCreateInstance" {
                 return as_void_fn(create_instance as *const ());
@@ -1850,8 +1886,9 @@ mod linux {
 
     /// # Safety
     /// Called by the Khronos Vulkan loader per the `vkGetDeviceProcAddr` ABI contract.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vkGetDeviceProcAddr(
+    pub unsafe extern "C" fn peerparty_vkGetDeviceProcAddr(
         device: vk::VkDevice,
         p_name: *const c_char,
     ) -> vk::PfnVkVoidFunction {
@@ -1861,7 +1898,7 @@ mod linux {
             }
             let name = CStr::from_ptr(p_name);
             if name == c"vkGetDeviceProcAddr" {
-                return as_void_fn(vkGetDeviceProcAddr as *const ());
+                return as_void_fn(peerparty_vkGetDeviceProcAddr as *const ());
             }
             if device.is_null() {
                 return None;
@@ -1877,8 +1914,9 @@ mod linux {
 
     /// # Safety
     /// Called by the Khronos Vulkan loader with a valid `VkNegotiateLayerInterface` pointer.
+    /// Prefixed so `LD_PRELOAD` of `libpeerparty_vk_layer.so` never collides with `libvulkan.so.1`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn vkNegotiateLoaderLayerInterfaceVersion(
+    pub unsafe extern "C" fn peerparty_vkNegotiateLoaderLayerInterfaceVersion(
         p_version_struct: *mut vk::VkNegotiateLayerInterface,
     ) -> vk::VkResult {
         catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -1892,8 +1930,8 @@ mod linux {
             if v.loader_layer_interface_version > vk::CURRENT_LOADER_LAYER_INTERFACE_VERSION {
                 v.loader_layer_interface_version = vk::CURRENT_LOADER_LAYER_INTERFACE_VERSION;
             }
-            v.pfn_get_instance_proc_addr = Some(vkGetInstanceProcAddr);
-            v.pfn_get_device_proc_addr = Some(vkGetDeviceProcAddr);
+            v.pfn_get_instance_proc_addr = Some(peerparty_vkGetInstanceProcAddr);
+            v.pfn_get_device_proc_addr = Some(peerparty_vkGetDeviceProcAddr);
             v.pfn_get_physical_device_proc_addr = None;
             vk::VK_SUCCESS
         }))
@@ -2673,8 +2711,13 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
+pub use gl::imp::{
+    eglGetProcAddress, eglSwapBuffers, glXGetProcAddress, glXGetProcAddressARB, glXSwapBuffers,
+};
+#[cfg(target_os = "linux")]
 pub use linux::{
-    vkGetDeviceProcAddr, vkGetInstanceProcAddr, vkNegotiateLoaderLayerInterfaceVersion,
+    peerparty_vkGetDeviceProcAddr, peerparty_vkGetInstanceProcAddr,
+    peerparty_vkNegotiateLoaderLayerInterfaceVersion,
 };
 
 #[cfg(test)]
@@ -2699,7 +2742,7 @@ mod tests {
         use std::ptr;
 
         assert_eq!(
-            unsafe { vkNegotiateLoaderLayerInterfaceVersion(ptr::null_mut()) },
+            unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(ptr::null_mut()) },
             vk::VK_ERROR_INITIALIZATION_FAILED
         );
 
@@ -2712,7 +2755,7 @@ mod tests {
             pfn_get_physical_device_proc_addr: None,
         };
         assert_eq!(
-            unsafe { vkNegotiateLoaderLayerInterfaceVersion(&mut bad) },
+            unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(&mut bad) },
             vk::VK_ERROR_INITIALIZATION_FAILED
         );
 
@@ -2725,7 +2768,7 @@ mod tests {
             pfn_get_physical_device_proc_addr: None,
         };
         assert_eq!(
-            unsafe { vkNegotiateLoaderLayerInterfaceVersion(&mut iface) },
+            unsafe { peerparty_vkNegotiateLoaderLayerInterfaceVersion(&mut iface) },
             vk::VK_SUCCESS
         );
         assert_eq!(
@@ -2736,17 +2779,17 @@ mod tests {
         assert!(iface.pfn_get_device_proc_addr.is_some());
         assert!(iface.pfn_get_physical_device_proc_addr.is_none());
 
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr()) }.is_some());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr()) }.is_some());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
-        assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_some());
-        assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateInstance".as_ptr()) }.is_some());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetInstanceProcAddr".as_ptr()) }.is_some());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyInstance".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateDevice".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDestroyDevice".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkQueuePresentKHR".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkCreateSwapchainKHR".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
+        assert!(unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_some());
+        assert!(unsafe { peerparty_vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
     }
 
     #[cfg(target_os = "linux")]

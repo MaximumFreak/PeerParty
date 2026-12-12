@@ -18,6 +18,7 @@
 //! there (`super::lower_layer_presents`).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
@@ -86,8 +87,17 @@ struct Ctx {
 
 /// The contexts, the most recently used last.
 static CTX: Mutex<Vec<Ctx>> = Mutex::new("video.gl.ctx", Vec::new());
+/// True once `capture::dmabuf_active()` has bypassed Wine OpenGL CPU readback and
+/// released any prior `GlReadback` resources.
+static DMABUF_BYPASS: AtomicBool = AtomicBool::new(false);
 /// At most this many are kept: the oldest goes first.
 const MAX_CTX: usize = 8;
+
+/// Returns `true` when Wine-side OpenGL frame capture should run: split-screen capture
+/// is enabled and the native Linux DMA-BUF capture layer is not already active.
+pub(crate) fn should_capture_gl(cap_enabled: bool, dmabuf_active: bool) -> bool {
+    cap_enabled && !dmabuf_active
+}
 
 fn gl() -> Option<&'static Gl> {
     GL.get_or_init(|| {
@@ -255,20 +265,37 @@ fn on_swap(dc: usize) -> bool {
         return false;
     }
     super::presented();
-    swap_turn(dc, size, frame(), super::capture::enabled());
+    let dmabuf = super::capture::dmabuf_active();
+    let cap = should_capture_gl(super::capture::enabled(), dmabuf);
+    let drop_readback = if dmabuf {
+        let first = !DMABUF_BYPASS.swap(true, Ordering::AcqRel);
+        if first {
+            log!("video: zero-copy DMA-BUF active; skipping OpenGL CPU pixel readback");
+        }
+        first
+    } else {
+        if DMABUF_BYPASS.swap(false, Ordering::AcqRel) {
+            log!("video: zero-copy DMA-BUF inactive; resuming OpenGL CPU pixel readback");
+        }
+        false
+    };
+    swap_turn(dc, size, frame(), cap, drop_readback);
     true
 }
 
 /// In PeerParty's context on `dc` (its window's client area `size`): the overlay `f` drawn,
 /// then the frame copied when `cap`.
-fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>, cap: bool) {
+fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>, cap: bool, drop_readback: bool) {
     let hwnd = size.map_or(0, |s| s.2);
-    if f.is_none() && !cap {
+    if f.is_none() && !cap && !drop_readback {
         return;
     }
     let Some(g) = gl() else { return };
     let mut all = crate::sys::lock(&CTX);
     evict_gone(g, &mut all);
+    if f.is_none() && !cap && !all.iter().any(|c| c.readback.is_some()) {
+        return;
+    }
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
     let mut current = false;
     for attempt in 0..2 {
@@ -298,6 +325,9 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
         return;
     }
     if let Some(c) = all.last_mut() {
+        if drop_readback {
+            c.readback = None;
+        }
         if let Some(f) = f {
             let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
             if w > 0 && h > 0 && f.w > 0 && f.h > 0 {
@@ -470,5 +500,13 @@ mod tests {
         });
         assert!(res.is_err());
         assert!(!IN_SWAP.with(|s| s.get()), "IN_SWAP must be cleared even when real swap panics");
+    }
+
+    #[test]
+    fn should_capture_gl_skips_when_dmabuf_active() {
+        assert!(!should_capture_gl(false, false));
+        assert!(!should_capture_gl(false, true));
+        assert!(should_capture_gl(true, false));
+        assert!(!should_capture_gl(true, true));
     }
 }

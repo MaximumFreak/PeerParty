@@ -411,6 +411,13 @@ mod run {
                             let existing = env.get("VK_ADD_IMPLICIT_LAYER_PATH").map(|v| v.to_string_lossy().into_owned());
                             let merged = crate::backend::linux::vk_layer::append_vk_layer_path(existing.as_deref(), layer_dir);
                             env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
+                            let gl_layer_env = env.get(penv::GL_LAYER).map(|v| v.to_string_lossy().into_owned());
+                            if crate::backend::linux::vk_layer::should_preload_gl_layer(gl_layer_env.as_deref()) {
+                                let staged_so = layer_dir.join(crate::backend::linux::vk_layer::LAYER_SO_NAME);
+                                let existing_preload = env.get("LD_PRELOAD").map(|v| v.to_string_lossy().into_owned());
+                                let merged_preload = crate::backend::linux::vk_layer::append_ld_preload(existing_preload.as_deref(), &staged_so);
+                                env.set("LD_PRELOAD", merged_preload);
+                            }
                             Some(rx)
                         }
                         None => {

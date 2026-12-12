@@ -45,11 +45,13 @@ fn json_escape(s: &str) -> String {
 }
 
 /// Builds the Khronos Vulkan implicit layer manifest JSON referencing `library_path`
-/// and the exact C symbols exported by `vk_layer/src/lib.rs`.
+/// and the prefixed C symbols exported by `vk_layer/src/lib.rs` (prefixed so preloading
+/// the same `.so` via `LD_PRELOAD` for OpenGL DMA-BUF capture never collides with
+/// `libvulkan.so.1`).
 pub fn manifest_json(library_path: &Path) -> String {
     let escaped = json_escape(&library_path.to_string_lossy());
     format!(
-        "{{\n  \"file_format_version\": \"1.2.1\",\n  \"layer\": {{\n    \"name\": \"{LAYER_NAME}\",\n    \"type\": \"GLOBAL\",\n    \"library_path\": \"{escaped}\",\n    \"library_arch\": \"64\",\n    \"api_version\": \"1.3.0\",\n    \"implementation_version\": \"1\",\n    \"description\": \"PeerParty zero-copy DMA-BUF split-screen capture layer\",\n    \"functions\": {{\n      \"vkNegotiateLoaderLayerInterfaceVersion\": \"vkNegotiateLoaderLayerInterfaceVersion\",\n      \"vkGetInstanceProcAddr\": \"vkGetInstanceProcAddr\",\n      \"vkGetDeviceProcAddr\": \"vkGetDeviceProcAddr\"\n    }},\n    \"enable_environment\": {{\n      \"PEERPARTY_VK_LAYER\": \"1\"\n    }},\n    \"disable_environment\": {{\n      \"DISABLE_PEERPARTY_VK_LAYER\": \"1\"\n    }}\n  }}\n}}\n"
+        "{{\n  \"file_format_version\": \"1.2.1\",\n  \"layer\": {{\n    \"name\": \"{LAYER_NAME}\",\n    \"type\": \"GLOBAL\",\n    \"library_path\": \"{escaped}\",\n    \"library_arch\": \"64\",\n    \"api_version\": \"1.3.0\",\n    \"implementation_version\": \"1\",\n    \"description\": \"PeerParty zero-copy DMA-BUF split-screen capture layer\",\n    \"functions\": {{\n      \"vkNegotiateLoaderLayerInterfaceVersion\": \"peerparty_vkNegotiateLoaderLayerInterfaceVersion\",\n      \"vkGetInstanceProcAddr\": \"peerparty_vkGetInstanceProcAddr\",\n      \"vkGetDeviceProcAddr\": \"peerparty_vkGetDeviceProcAddr\"\n    }},\n    \"enable_environment\": {{\n      \"PEERPARTY_VK_LAYER\": \"1\"\n    }},\n    \"disable_environment\": {{\n      \"DISABLE_PEERPARTY_VK_LAYER\": \"1\"\n    }}\n  }}\n}}\n"
     )
 }
 
@@ -176,6 +178,28 @@ pub fn append_vk_layer_path(existing: Option<&str>, layer_dir: &Path) -> String 
     }
 }
 
+/// Returns `true` when zero-copy OpenGL DMA-BUF capture should be preloaded via
+/// `LD_PRELOAD` (default on unless `PEERPARTY_GL_LAYER` is explicitly set to `0`/`off`/`false`/`no`).
+pub fn should_preload_gl_layer(gl_layer_env: Option<&str>) -> bool {
+    gl_layer_env.and_then(peerparty_protocol::env::parse_bool) != Some(false)
+}
+
+/// Appends `library_path` to an existing `LD_PRELOAD` value using `:`, avoiding
+/// duplicate entries whether the existing list is colon- or space-separated.
+pub fn append_ld_preload(existing: Option<&str>, library_path: &Path) -> String {
+    let lib_str = library_path.to_string_lossy();
+    match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prev) => {
+            if prev.split([':', ' ']).any(|entry| !entry.is_empty() && entry == lib_str.as_ref()) {
+                prev.to_string()
+            } else {
+                format!("{prev}:{lib_str}")
+            }
+        }
+        None => lib_str.into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,10 +226,10 @@ mod tests {
         let funcs = layer.get("functions");
         assert_eq!(
             funcs.get("vkNegotiateLoaderLayerInterfaceVersion").as_str(),
-            Some("vkNegotiateLoaderLayerInterfaceVersion")
+            Some("peerparty_vkNegotiateLoaderLayerInterfaceVersion")
         );
-        assert_eq!(funcs.get("vkGetInstanceProcAddr").as_str(), Some("vkGetInstanceProcAddr"));
-        assert_eq!(funcs.get("vkGetDeviceProcAddr").as_str(), Some("vkGetDeviceProcAddr"));
+        assert_eq!(funcs.get("vkGetInstanceProcAddr").as_str(), Some("peerparty_vkGetInstanceProcAddr"));
+        assert_eq!(funcs.get("vkGetDeviceProcAddr").as_str(), Some("peerparty_vkGetDeviceProcAddr"));
         assert_eq!(layer.get("enable_environment").get("PEERPARTY_VK_LAYER").as_str(), Some("1"));
         assert_eq!(layer.get("disable_environment").get("DISABLE_PEERPARTY_VK_LAYER").as_str(), Some("1"));
 
@@ -319,5 +343,36 @@ mod tests {
             ),
             "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
         );
+    }
+
+    #[test]
+    fn should_preload_gl_layer_defaults_on_and_honors_opt_out() {
+        assert!(should_preload_gl_layer(None));
+        assert!(should_preload_gl_layer(Some("")));
+        assert!(should_preload_gl_layer(Some("1")));
+        assert!(should_preload_gl_layer(Some("true")));
+        assert!(should_preload_gl_layer(Some("on")));
+        assert!(!should_preload_gl_layer(Some("0")));
+        assert!(!should_preload_gl_layer(Some("off")));
+        assert!(!should_preload_gl_layer(Some("false")));
+        assert!(!should_preload_gl_layer(Some("no")));
+        assert!(!should_preload_gl_layer(Some(" OFF ")));
+    }
+
+    #[test]
+    fn append_ld_preload_merges_and_deduplicates_colon_and_space_lists() {
+        let lib = Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
+        assert_eq!(append_ld_preload(None, lib), lib.to_string_lossy());
+        assert_eq!(append_ld_preload(Some("   "), lib), lib.to_string_lossy());
+        assert_eq!(
+            append_ld_preload(Some("/usr/lib/gameoverlayrenderer.so"), lib),
+            format!("/usr/lib/gameoverlayrenderer.so:{}", lib.to_string_lossy())
+        );
+        // Existing colon-separated duplicate is preserved without re-appending.
+        let colon = format!("/usr/lib/a.so:{}", lib.to_string_lossy());
+        assert_eq!(append_ld_preload(Some(&colon), lib), colon);
+        // Existing space-separated duplicate is also recognized.
+        let space = format!("/usr/lib/a.so {}", lib.to_string_lossy());
+        assert_eq!(append_ld_preload(Some(&space), lib), space);
     }
 }
