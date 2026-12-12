@@ -233,7 +233,7 @@ pub fn inject_to(server: bool, id: i32, data: Vec<u8>) {
 }
 
 /// The injected callbacks waiting, oldest first: (id, for the game server, data).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn injected() -> Vec<(i32, bool, Vec<u8>)> {
     crate::sys::lock(&INJECT).iter().map(|p| (p.id, p.server, p.data.clone())).collect()
 }
