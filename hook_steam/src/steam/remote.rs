@@ -70,11 +70,11 @@ pub fn remote_storage() -> Vec<(&'static str, usize)> {
 
 /// A later player's folder for its files; None in player 1's copy.
 fn dir() -> Option<PathBuf> {
-    let st = crate::saves::vfs::state().filter(|s| s.slot != 0)?;
-    let d = st.player.join(peerparty_protocol::saves::STEAM_REMOTE);
+    let (slot, player) = crate::saves::vfs_slot_player_dir().filter(|(slot, _)| *slot != 0)?;
+    let d = player.join(peerparty_protocol::saves::STEAM_REMOTE);
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("steam-remote: player {}'s Steam Remote Storage files are its own, in {}", st.slot + 1, d.display());
+        log!("steam-remote: player {}'s Steam Remote Storage files are its own, in {}", slot + 1, d.display());
     }
     Some(d)
 }
@@ -82,10 +82,10 @@ fn dir() -> Option<PathBuf> {
 /// Player 1 writes through Steam Remote Storage: noted, when watching.
 fn watched() {
     static NOTED: AtomicBool = AtomicBool::new(false);
-    if let Some(st) = crate::saves::vfs::state().filter(|s| s.slot == 0) {
-        if !NOTED.swap(true, Ordering::Relaxed) {
-            crate::saves::vfs::note(&st, peerparty_protocol::saves::Discovered::SteamRemote);
-        }
+    if crate::saves::vfs_slot_player_dir().is_some_and(|(slot, _)| slot == 0)
+        && !NOTED.swap(true, Ordering::Relaxed)
+    {
+        crate::saves::vfs_note_steam_remote();
     }
 }
 
@@ -562,10 +562,9 @@ mod tests {
 
     #[test]
     fn a_later_players_files_are_its_own() {
-        let _g = crate::sys::lock(&crate::saves::vfs::tests::TEST_LOCK);
         let base = std::env::temp_dir().join(format!("peerparty-steam-remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        crate::saves::vfs::tests::install(crate::saves::vfs::tests::test_state(&base, 1, false));
+        crate::saves::set_test_vfs(Some((1, base.join("player-2"))));
         let d = dir().unwrap();
         assert!(d.ends_with(r"player-2\steam-remote"));
         assert!(write_file(&d, "saves/slot1.sav", b"one"));
@@ -600,7 +599,7 @@ mod tests {
         assert_eq!((crate::sys::read::cstr(name as usize).as_deref(), size), (Some("big.bin"), 4));
         assert!(unsafe { v_delete(0, c"big.bin".as_ptr()) } != 0);
         assert!(unsafe { v_exists(0, c"big.bin".as_ptr()) } == 0);
-        crate::saves::vfs::tests::uninstall();
+        crate::saves::set_test_vfs(None);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

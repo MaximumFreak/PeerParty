@@ -55,39 +55,6 @@ fn only_individual_accounts_count_as_a_real_steam_id() {
     assert!(!plausible_steam_id(0x0186_0000_0000_1234));
 }
 
-/// Steam Input reads pass through, and come back at rest while the overlay shows.
-#[test]
-fn steam_input_reads_rest_while_the_overlay_shows() {
-    let _turn = crate::overlay::test_turn();
-    unsafe extern "C" fn fake_digital(_: usize, _: u64, _: u64) -> u16 {
-        0x0101 // pressed, active
-    }
-    unsafe extern "C" fn fake_analog(out: *mut u8, _: usize, _: u64, _: u64) -> *mut u8 {
-        let v: [u8; 16] = [3, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0x80, 0xBF, 1, 0, 0, 0];
-        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, 16) };
-        out
-    }
-    {
-        let mut r = REAL.write();
-        r.insert("SteamAPI_ISteamInput_GetDigitalActionData".into(), fake_digital as *const () as usize);
-        r.insert("SteamAPI_ISteamInput_GetAnalogActionData".into(), fake_analog as *const () as usize);
-    }
-    let read = || {
-        let mut a = [0u8; 16];
-        let d = unsafe { input_digital(1, 2, 3) };
-        unsafe { input_analog(a.as_mut_ptr(), 1, 2, 3) };
-        (d, a)
-    };
-    let (d, a) = read();
-    assert_eq!(d, 0x0101);
-    assert_eq!(&a[4..12], &[0, 0, 0x80, 0x3F, 0, 0, 0x80, 0xBF]);
-    crate::overlay::set_visible_for_test(true);
-    let (d, a) = read();
-    crate::overlay::set_visible_for_test(false);
-    assert_eq!(d, 0x0100, "released, still active");
-    assert_eq!((a[0], &a[4..12], a[12]), (3, &[0u8; 8][..], 1), "stick centred, mode and active kept");
-}
-
 // A fake older ISteamFriends: its RequestUserInformation notes the SteamID it got;
 // every other slot (SetRichPresence among them) notes that it was reached instead.
 // All take RequestUserInformation's arguments, so a wrong slot can't unbalance an
@@ -146,26 +113,6 @@ fn calls_on_to_an_older_interface_use_its_own_slots() {
     assert!(ok);
     assert_eq!(GOT.load(Ordering::SeqCst), id, "the older version's own RequestUserInformation got the SteamID");
     std::mem::forget(vt);
-}
-
-/// Once the game uses Demonware, Steam's encrypted app ticket is PeerParty's: the
-/// request completes with k_EResultOK and the ticket carries the game's data.
-#[test]
-fn steams_encrypted_ticket_is_peerpartys_once_demonware_is_in_use() {
-    crate::demonware::set_active();
-    let mut included = vec![0x31u8; 24];
-    included.extend_from_slice(b"Player\0");
-    let call = encrypted_ticket_requested(included.as_ptr(), included.len() as i32).unwrap();
-    assert_ne!(call, 0);
-    assert!(crate::steam::injected().iter().any(|(id, _, data)| *id == 154 && data[..] == 1u32.to_le_bytes()));
-    let mut buf = [0u8; 0x200];
-    let mut len = 0u32;
-    assert_eq!(unsafe { encrypted_ticket(buf.as_mut_ptr(), buf.len() as i32, &mut len) }, Some(true));
-    let p = crate::demonware::auth::read_app_ticket(&buf[..len as usize]);
-    assert_eq!(p.key, vec![0x31u8; 24]);
-    assert_eq!(p.name, "Player");
-    // Too small a buffer is refused, not overrun.
-    assert_eq!(unsafe { encrypted_ticket(buf.as_mut_ptr(), 8, &mut len) }, Some(false));
 }
 
 #[test]

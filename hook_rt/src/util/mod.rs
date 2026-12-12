@@ -14,6 +14,7 @@ pub mod crypto;
 pub mod encoding;
 pub mod http;
 pub mod json;
+pub mod lobbychat;
 pub mod local_store;
 pub mod time;
 pub mod ws;
