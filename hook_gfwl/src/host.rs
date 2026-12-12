@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 
-use peerparty_core::{Lan, PeerId};
+use peerparty_core::{Event, Lan, PeerId};
 
 /// Callbacks provided by the host `hook` crate.
 #[derive(Clone, Copy)]
@@ -12,6 +12,8 @@ pub struct GfwlHost {
     pub net_enabled: fn() -> bool,
     pub net_skip: fn(&str) -> bool,
     pub net_lan: fn() -> Option<&'static Lan>,
+    pub net_subscribe_gfwl: fn(),
+    pub net_take_one_gfwl: fn(&dyn Fn(&Event) -> bool, &dyn Fn(&Event) -> bool) -> Option<Event>,
     pub net_vlan_active: fn() -> bool,
     pub net_vlan_ip_for_peer: fn(PeerId) -> Option<Ipv4Addr>,
     pub net_vlan_own_virtual_ip: fn() -> Option<Ipv4Addr>,
@@ -43,7 +45,12 @@ pub(crate) mod child {
 }
 
 pub(crate) mod net {
-    use peerparty_core::Lan;
+    use peerparty_core::{Event, Lan};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Front {
+        Gfwl,
+    }
 
     pub(crate) fn enabled() -> bool {
         super::host()
@@ -56,6 +63,20 @@ pub(crate) mod net {
 
     pub(crate) fn lan() -> Option<&'static Lan> {
         super::host().and_then(|h| (h.net_lan)())
+    }
+
+    pub(crate) fn subscribe(_front: Front) {
+        if let Some(h) = super::host() {
+            (h.net_subscribe_gfwl)();
+        }
+    }
+
+    pub(crate) fn take_one(
+        _front: Front,
+        want: impl Fn(&Event) -> bool,
+        others: impl Fn(&Event) -> bool,
+    ) -> Option<Event> {
+        super::host().and_then(|h| (h.net_take_one_gfwl)(&want, &others))
     }
 
     pub(crate) mod vlan {

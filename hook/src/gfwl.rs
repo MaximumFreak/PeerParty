@@ -6,6 +6,8 @@ pub fn register_host() {
         net_enabled: crate::net::enabled,
         net_skip: crate::net::skip,
         net_lan: crate::net::lan,
+        net_subscribe_gfwl: || crate::net::subscribe(crate::net::Front::Gfwl),
+        net_take_one_gfwl: |want, others| crate::net::take_one(crate::net::Front::Gfwl, want, others),
         net_vlan_active: crate::net::vlan::active,
         net_vlan_ip_for_peer: crate::net::vlan::vlan_ip_for_peer,
         net_vlan_own_virtual_ip: crate::net::vlan::own_virtual_ip,
