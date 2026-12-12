@@ -202,6 +202,8 @@ pub(crate) struct Summary {
     pub owner: Option<(String, String)>,
     pub max_members: u32,
     pub members: u32,
+    pub access: u32,
+    pub migration: u32,
     pub locked: bool,
     pub search: Vec<(String, String)>,
     /// Lobby data and members (entity, type, member data), for `GetLobby`.
@@ -221,6 +223,8 @@ pub(super) fn summary(l: &Lobby) -> Summary {
         owner: view.owner.clone(),
         max_members: l.max_members,
         members: l.members.len() as u32,
+        access: view.access,
+        migration: view.migration,
         locked: view.lock == 1,
         search: texts(&view.search),
         props: texts(&view.props),
