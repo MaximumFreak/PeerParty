@@ -113,6 +113,19 @@ fn fns() -> Option<Fns> {
 const RESOLVE_CHECKS: u32 = 3;
 
 
+/// Outcome of a single `GlCapture::capture` attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// Blit succeeded and the frame was published into a shared D3D11 ring slot.
+    Captured,
+    /// Transiently skipped (zero-sized window, all ring slots busy, or lock failed);
+    /// keep GPU capture active without falling back to CPU readback.
+    Skipped,
+    /// Permanent failure for this context/format (setup or multisample resolve failed);
+    /// fall back to CPU readback.
+    Failed,
+}
+
 /// How OpenGL writes frames into `D3d11Ring`:
 /// - `Direct`: `D3d11Ring::textures[0..SLOTS]` registered directly with `WGL_NV_DX_interop2`
 ///   (zero intermediate D3D11 textures and no extra `CopyResource` pass).
@@ -391,17 +404,20 @@ impl GlCapture {
     }
 
     /// Copies the back buffer (`w x h`) into a free slot (none free: this frame isn't
-    /// copied). PeerParty's context on the game's device context is current. False when
-    /// its frames can't be had this way (the textures or the resolve failed): read back
-    /// instead.
-    pub fn capture(&mut self, w: u32, h: u32) -> bool {
+    /// copied). PeerParty's context on the game's device context is current. Returns
+    /// `CaptureOutcome::Captured` when a frame was published to the shared ring,
+    /// `Skipped` on a transient skip, or `Failed` when GPU sharing can't be used here
+    /// (read back instead).
+    pub fn capture(&mut self, w: u32, h: u32) -> CaptureOutcome {
         if w == 0 || h == 0 {
-            return true;
+            return CaptureOutcome::Skipped;
         }
         if !self.ensure(w, h) {
-            return false;
+            return CaptureOutcome::Failed;
         }
-        let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else { return true };
+        let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else {
+            return CaptureOutcome::Skipped;
+        };
         let (tex, obj, fbo, staging_tex11) = match self.target.as_mut() {
             Some(Target::Direct(slots)) => {
                 let (tex, obj) = slots[slot];
@@ -413,14 +429,14 @@ impl GlCapture {
                 let (tex11, tex, obj) = pair[cur];
                 (tex, obj, self.fbos[cur], Some(tex11))
             }
-            None => return false,
+            None => return CaptureOutcome::Failed,
         };
         let f = &self.fns;
         let (wi, hi) = (w as i32, h as i32);
         unsafe {
             if (f.lock)(self.interop, 1, &obj) == 0 {
                 crate::log_throttled!(2, |n| log!("video: the shared texture couldn't be locked for OpenGL (call {n}); the frame isn't copied"));
-                return true;
+                return CaptureOutcome::Skipped;
             }
             (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
             (f.read_buffer)(BACK);
@@ -445,7 +461,7 @@ impl GlCapture {
                     (f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
                     (f.unlock)(self.interop, 1, &obj);
                     log!("video: the multisampled OpenGL back buffer couldn't be resolved (error {e:#x})");
-                    return false;
+                    return CaptureOutcome::Failed;
                 }
                 (f.bind_framebuffer)(READ_FRAMEBUFFER, resolve);
             }
@@ -463,8 +479,9 @@ impl GlCapture {
                 vcall!(r.ctx, 47, fn(usize, usize) -> (), r.textures[slot], tex11);
             }
             r.finish(slot);
+            return CaptureOutcome::Captured;
         }
-        true
+        CaptureOutcome::Failed
     }
 }
 
@@ -818,7 +835,7 @@ mod tests {
     /// A swap's copy for the session, without the overlay (another test in this process
     /// may have one attached, which would be drawn into the frame first).
     fn copy_only(dc: usize) {
-        super::super::swap_turn(dc, super::super::client_size(dc), None, true, false);
+        let _ = super::super::swap_turn(dc, super::super::client_size(dc), None, true, false, false);
     }
 
     type MakeCurrent = unsafe extern "system" fn(usize, usize) -> i32;
