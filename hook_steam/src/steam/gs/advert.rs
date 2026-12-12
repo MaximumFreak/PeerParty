@@ -417,6 +417,9 @@ pub fn tick() {
         if want && st.advert.is_some() && !(st.dirty && due) {
             return;
         }
+        if want && st.advert.is_none() && !due {
+            return;
+        }
         if !want && st.advert.is_none() && !st.dirty {
             return;
         }

@@ -186,7 +186,10 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
     if !readable(vtable, 3 * W) {
         return None;
     }
-    let rtti = if readable(vtable - W, W) { unsafe { *((vtable - W) as *const usize) } } else { 0 };
+    let rtti = vtable
+        .checked_sub(W)
+        .filter(|&a| readable(a, W))
+        .map_or(0, |a| unsafe { *(a as *const usize) });
     let mut v = vec![vtable, rtti];
     for i in 0..MAX_SLOTS {
         let Some(at) = vtable.checked_add(i * W) else {
@@ -400,7 +403,11 @@ crate::sys::ffi::ffi_fn! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
-            unsafe { std::slice::from_raw_parts(ids, n as usize) }.iter().map(|&id| to_steam(id)).collect()
+            let count = n as usize;
+            if count > (isize::MAX as usize) / size_of::<u64>() {
+                return 0;
+            }
+            unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&id| to_steam(id)).collect()
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         flat!("SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", fn(usize, u64, *mut u64, i32) -> u64, 0, this, board, p, n)
@@ -565,7 +572,11 @@ vmethod! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
-            unsafe { std::slice::from_raw_parts(ids, n as usize) }.iter().map(|&id| to_steam(id)).collect()
+            let count = n as usize;
+            if count > (isize::MAX as usize) / size_of::<u64>() {
+                return 0;
+            }
+            unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&id| to_steam(id)).collect()
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         call_real!(this, "DownloadLeaderboardEntriesForUsers", fn(u64, *mut u64, i32) -> u64, 0, board, p, n)
