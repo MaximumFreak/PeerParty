@@ -150,6 +150,8 @@ fn main() {
         "hook_playfab/Cargo.toml",
         "hook_steam/src",
         "hook_steam/Cargo.toml",
+        "hook_ugs/src",
+        "hook_ugs/Cargo.toml",
         "core/src",
         "core/Cargo.toml",
         "protocol/src",

@@ -1,0 +1,17 @@
+[package]
+name = "peerparty_hook_ugs"
+description = "Unity Gaming Services (UGS) auth, lobby, relay, Wire, and cloud-save layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

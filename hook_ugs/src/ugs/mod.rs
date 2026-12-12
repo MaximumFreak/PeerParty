@@ -69,21 +69,6 @@ pub fn is_host(host: &str) -> bool {
     HOSTS.contains(&h.as_str())
 }
 
-/// Unity's services on the local HTTPS server; Wire's WebSocket upgrade takes the
-/// connection over.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "ugs",
-    cert_names: || vec!["*.services.api.unity.com", "wire.unity3d.com", "config.unity3d.com"],
-    is_host,
-    handle,
-    upgrade: Some(wire::serve),
-    // UnityTls reads the ROOT store itself, maybe long before the first lookup.
-    reads_root_early: wanted,
-};
-
-/// Lookups of Unity's hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "ugs", is_host, redirect };
-
 /// Whether the stand-in is on for this game (see the module comment).
 pub fn wanted() -> bool {
     net::enabled()
@@ -92,7 +77,7 @@ pub fn wanted() -> bool {
             Some(on) => on,
             None => ships_multiplayer(),
         }
-        && !crate::config::modes::official("ugs")
+        && !crate::host::modes::official("ugs")
 }
 
 /// Names whose presence says the game uses Lobby or Relay.

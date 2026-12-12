@@ -25,7 +25,8 @@ use std::time::Duration;
 use crate::util::json::Json;
 use crate::log;
 use crate::https::server::Request;
-use crate::https::tls::TlsStream;
+
+pub const POLL: Duration = Duration::from_millis(50);
 use crate::util::ws::{OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame};
 
 enum Out {
@@ -202,7 +203,7 @@ fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
 }
 
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
-pub fn serve(mut tls: TlsStream, req: &Request, mut pending: Vec<u8>) {
+pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
     let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
         let _ = tls.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
@@ -217,7 +218,6 @@ pub fn serve(mut tls: TlsStream, req: &Request, mut pending: Vec<u8>) {
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
-    let _ = tls.set_read_timeout(Some(Duration::from_millis(50)));
     let mut message: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 16384];
     let result: io::Result<()> = (|| loop {
