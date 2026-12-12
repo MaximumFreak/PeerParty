@@ -59,11 +59,12 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
             search,
             items: Vec::new(),
             refreshing: true,
+            generation: 0,
         },
     );
     if search.is_none() {
         // Nothing to look for: complete on the next dispatch.
-        crate::sys::lock(&PENDING_EMPTY).push(handle);
+        crate::sys::lock(&PENDING_EMPTY).push((handle, 0));
     }
     handle
 }
@@ -73,7 +74,7 @@ pub(super) fn searches(kind: ListKind) -> bool {
     matches!(kind, ListKind::Internet | ListKind::Lan | ListKind::Friends)
 }
 
-pub(super) static PENDING_EMPTY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+pub(super) static PENDING_EMPTY: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 vmethod! {
     fn request_internet(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
@@ -114,10 +115,13 @@ vmethod! {
 
 vmethod! {
     fn get_server_details(_this: usize, handle: usize, index: i32) -> *mut ServerItem {
+        let Ok(index) = usize::try_from(index) else {
+            return std::ptr::null_mut();
+        };
         let mut st = crate::sys::lock(&S);
         st.lists
             .get_mut(&handle)
-            .and_then(|l| l.items.get_mut(index.max(0) as usize))
+            .and_then(|l| l.items.get_mut(index))
             .map_or(std::ptr::null_mut(), |b| &mut **b as *mut ServerItem)
     }
 }
@@ -125,6 +129,7 @@ vmethod! {
 vmethod! {
     fn cancel_query(_this: usize, handle: usize) {
         if let Some(l) = crate::sys::lock(&S).lists.get_mut(&handle) {
+            l.generation = l.generation.wrapping_add(1);
             l.search = None;
             l.refreshing = false;
             l.response = 0;
@@ -136,11 +141,12 @@ vmethod! {
     fn refresh_query(_this: usize, handle: usize) {
         let mut st = crate::sys::lock(&S);
         let Some(l) = st.lists.get_mut(&handle) else { return };
+        l.generation = l.generation.wrapping_add(1);
         l.items.clear();
         l.refreshing = true;
         l.search = searches(l.kind).then(|| lan().map(|lan| lan.search(Query::new(NS)))).flatten();
         if l.search.is_none() {
-            crate::sys::lock(&PENDING_EMPTY).push(handle);
+            crate::sys::lock(&PENDING_EMPTY).push((handle, l.generation));
         }
     }
 }
@@ -164,7 +170,7 @@ pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) 
     if response == 0 {
         return -1;
     }
-    let Some(lan) = lan() else { return 0 };
+    let Some(lan) = lan() else { return -1 };
     let id = NEXT_QUERY.fetch_add(1, Ordering::Relaxed) as i32;
     let search = lan.search(Query::new(NS));
     crate::sys::lock(&S).queries.insert(id, ServerQuery { kind, ip, port, response, search });
@@ -229,16 +235,19 @@ pub(super) enum Call {
 pub(super) static DELIVERING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
 /// What must still hold for a call to go: the list request still there with that
-/// response object (not released or cancelled meanwhile), or the query not cancelled.
+/// response object and generation (not released, cancelled, or refreshed meanwhile),
+/// or the query not cancelled.
 pub(super) enum Guard {
-    List(usize, usize),
+    List(usize, usize, u64),
     Query(i32),
 }
 
 impl Guard {
-    fn holds(&self) -> bool {
+    pub(super) fn holds(&self) -> bool {
         match *self {
-            Guard::List(h, resp) => crate::sys::lock(&S).lists.get(&h).is_some_and(|l| l.response == resp),
+            Guard::List(h, resp, generation) => {
+                crate::sys::lock(&S).lists.get(&h).is_some_and(|l| l.response == resp && l.generation == generation)
+            }
             Guard::Query(id) => crate::sys::lock(&DELIVERING).contains(&id),
         }
     }
@@ -339,11 +348,11 @@ pub fn on_event(ev: &Event) {
                 continue;
             }
             for i in 0..list.items.len() {
-                calls.push((Guard::List(*h, list.response), Call::Responded(list.response, *h, i as i32)));
+                calls.push((Guard::List(*h, list.response, list.generation), Call::Responded(list.response, *h, i as i32)));
             }
             // eServerResponded, or eNoServersListedOnMasterServer.
             let r = if list.items.is_empty() { 2 } else { 0 };
-            calls.push((Guard::List(*h, list.response), Call::Complete(list.response, *h, r)));
+            calls.push((Guard::List(*h, list.response, list.generation), Call::Complete(list.response, *h, r)));
         }
         let done: Vec<i32> = st.queries.iter().filter(|(_, q)| q.search == *search).map(|(id, _)| *id).collect();
         for id in done {
@@ -377,19 +386,56 @@ pub fn on_event(ev: &Event) {
 
 /// Completes lists that have nothing to search. Runs from the game's dispatch.
 pub fn finish_empty() {
-    let handles: Vec<usize> = std::mem::take(&mut *crate::sys::lock(&PENDING_EMPTY));
+    let handles: Vec<(usize, u64)> = std::mem::take(&mut *crate::sys::lock(&PENDING_EMPTY));
     let mut calls = Vec::new();
     {
         let mut st = crate::sys::lock(&S);
-        for h in handles {
-            if let Some(l) = st.lists.get_mut(&h) {
+        for (h, generation) in handles {
+            if let Some(l) = st.lists.get_mut(&h)
+                && l.generation == generation
+            {
                 l.refreshing = false;
                 if l.response != 0 {
-                    calls.push((Guard::List(h, l.response), Call::Complete(l.response, h, 2)));
+                    calls.push((Guard::List(h, l.response, generation), Call::Complete(l.response, h, 2)));
                 }
             }
         }
     }
     run(calls);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_server_index_returns_null_and_refresh_advances_guard_generation() {
+        let resp = 0x1234usize;
+        let h = start_list(ListKind::Favorites, Vec::new(), resp);
+        {
+            let mut st = crate::sys::lock(&S);
+            let l = st.lists.get_mut(&h).expect("list inserted");
+            l.items.push(Box::new(item_of(&Lobby::new(NS))));
+        }
+
+        assert!(unsafe { get_server_details(0, h, -1) }.is_null());
+        assert!(!unsafe { get_server_details(0, h, 0) }.is_null());
+        assert!(Guard::List(h, resp, 0).holds());
+
+        unsafe { refresh_query(0, h) };
+        assert!(!Guard::List(h, resp, 0).holds(), "old generation must not deliver after refresh");
+        assert!(Guard::List(h, resp, 1).holds());
+
+        unsafe { release_request(0, h) };
+        crate::sys::lock(&PENDING_EMPTY).retain(|(handle, _)| *handle != h);
+    }
+
+    #[test]
+    fn start_query_returns_invalid_handle_without_response_or_lan() {
+        assert_eq!(start_query(QueryKind::Ping, 0, 27015, 0), -1);
+        if lan().is_none() {
+            assert_eq!(start_query(QueryKind::Ping, 0, 27015, 0x1234), -1);
+        }
+    }
 }
 

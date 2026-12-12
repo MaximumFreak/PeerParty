@@ -314,6 +314,7 @@ fn note_latest(lobby: u64) {
 
 fn forget_lobby(lobby: u64) -> Option<u64> {
     let mut st = crate::sys::lock(&S);
+    st.joins.remove(&core_id(lobby));
     st.chat.forget(lobby);
     st.servers.remove(&lobby);
     st.data_answered.remove(&lobby);
@@ -632,8 +633,13 @@ vmethod! { fn ignore_u64(_this: usize, _v: u64) {} }
 
 vmethod! {
     fn get_lobby_by_index(_this: usize, ret: *mut u64, index: i32) -> *mut u64 {
-        let id = crate::sys::lock(&S).results.get(index.max(0) as usize).copied().unwrap_or(0);
-        unsafe { *ret = id };
+        let id = usize::try_from(index)
+            .ok()
+            .and_then(|i| crate::sys::lock(&S).results.get(i).copied())
+            .unwrap_or(0);
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -753,12 +759,15 @@ vmethod! {
 
 vmethod! {
     fn get_lobby_member_by_index(_this: usize, ret: *mut u64, lobby: u64, index: i32) -> *mut u64 {
-        let id = view(lobby)
-            .and_then(|l| l.members.get(index.max(0) as usize).map(|m| steam_id(m.id)))
+        let id = usize::try_from(index)
+            .ok()
+            .and_then(|i| view(lobby).and_then(|l| l.members.get(i).map(|m| steam_id(m.id))))
             .unwrap_or(0);
         crate::steam::lan::dump_answer(&format!("member #{index}"), || id.to_string());
         crate::log::throttled_key(("steam-lan member", &lobby, &index, &id), 1, |_| log!("steam-lan GetLobbyMemberByIndex {lobby} #{index} -> {id}"));
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -828,7 +837,7 @@ vmethod! {
     ) -> bool {
         let Some(l) = view(lobby) else { return false };
         let attrs = visible(&l.attrs);
-        let Some(a) = attrs.get(index.max(0) as usize) else { return false };
+        let Some(a) = usize::try_from(index).ok().and_then(|i| attrs.get(i)) else { return false };
         copy_out(key, key_size, &a.key);
         copy_out(value, value_size, &crate::steam::lan::ids_in_text(l.owner, a.value.text()));
         true
@@ -1073,7 +1082,9 @@ vmethod! {
         let id = view(lobby).map_or(0, |l| steam_id(l.owner));
         crate::steam::lan::dump_answer("owner", || id.to_string());
         crate::log::throttled_key(("steam-lan owner", &lobby, &id), 1, |_| log!("steam-lan GetLobbyOwner {lobby} -> {id}"));
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -1412,5 +1423,41 @@ mod tests {
         st.note_lobby_entered(lobby, [host]);
         assert!(!st.on_member_joined(lobby, host, host));
         assert!(st.on_member_joined(lobby, host, me));
+    }
+
+    #[test]
+    fn negative_indices_and_forget_lobby_cleanup() {
+        let lobby = 777_001u64;
+        let mut l = Lobby::new(NS);
+        l.id = core_id(lobby);
+        l.attrs.push(Attr { key: "mode".into(), value: Value::Str("coop".into()), public: true });
+        l.members.push(peerparty_core::Member { id: PeerId::random(), attrs: Vec::new() });
+        {
+            let mut st = crate::sys::lock(&S);
+            st.results.push(lobby);
+            st.known.insert(lobby, l);
+            st.joins.insert(core_id(lobby), 99);
+        }
+
+        let mut out = 123u64;
+        unsafe { get_lobby_by_index(0, &mut out, -1) };
+        assert_eq!(out, 0);
+
+        out = 123;
+        unsafe { get_lobby_member_by_index(0, &mut out, lobby, -1) };
+        assert_eq!(out, 0);
+
+        let mut kbuf = [0 as c_char; 16];
+        let mut vbuf = [0 as c_char; 16];
+        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, -1, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 0);
+        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, 0, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 1);
+
+        forget_lobby(lobby);
+        {
+            let mut st = crate::sys::lock(&S);
+            assert!(!st.joins.contains_key(&core_id(lobby)));
+            st.results.retain(|id| *id != lobby);
+            st.known.remove(&lobby);
+        }
     }
 }

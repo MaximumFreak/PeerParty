@@ -267,6 +267,7 @@ struct List {
     #[allow(clippy::vec_box)]
     items: Vec<Box<ServerItem>>,
     refreshing: bool,
+    generation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
