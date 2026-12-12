@@ -35,7 +35,7 @@ fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_ugs::handle(&to_request(req))
 }
 
-fn serve(mut tls: crate::https::tls::TlsStream, req: &crate::https::Request, pending: Vec<u8>) {
+fn serve(tls: crate::https::tls::TlsStream, req: &crate::https::Request, pending: Vec<u8>) {
     let _ = tls.set_read_timeout(Some(peerparty_hook_ugs::wire::POLL));
     peerparty_hook_ugs::wire::serve(tls, &to_request(req), pending);
 }
