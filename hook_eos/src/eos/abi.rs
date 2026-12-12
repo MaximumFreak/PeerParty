@@ -20,7 +20,6 @@ pub mod result {
     pub const NO_CONNECTION: i32 = 1;
     pub const INVALID_USER: i32 = 3;
     pub const INVALID_PARAMETERS: i32 = 10;
-    pub const NOT_IMPLEMENTED: i32 = 16;
     pub const NOT_FOUND: i32 = 18;
     /// EOS_NoChange: what EOS_Platform_CheckForLauncherAndRestart answers when the game
     /// may carry on.
@@ -37,9 +36,6 @@ pub mod result {
 pub const LOGIN_STATUS_LOGGED_IN: i32 = 2;
 pub const P2P_MAX_PACKET_SIZE: u32 = 1170;
 pub const SOCKET_NAME_SIZE: usize = 33;
-pub const PUID_STRING_SIZE: i32 = 33;
-/// Longest EpicAccountId string, NUL included.
-pub const EPIC_ID_STRING_SIZE: i32 = 33;
 
 // Field cutoffs (the ApiVersion a field first appeared in).
 pub const CREATELOBBY_PRESENCE: i32 = 2;

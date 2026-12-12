@@ -3,91 +3,79 @@ use super::*;
 #[allow(unused_imports)]
 use super::endpoints::*;
 use super::state::{connect_failed, connected, pump};
+use crate::playfab::{pf_exports, pf_getter, pf_stubs};
 
 // ---- the exports ----
 
-pub(super) fn resolve(name: &str) -> Option<usize> {
-    if !name.starts_with("Party") {
-        return None;
+pf_exports! {
+    prefix: "Party";
+    delegate: chat::resolve;
+    "PartyInitialize" => party_initialize,
+    "PartyCleanup" => party_cleanup,
+    "PartyGetErrorMessage" => party_get_error_message,
+    "PartyStartProcessingStateChanges" => party_start_processing,
+    "PartyFinishProcessingStateChanges" => party_finish_processing,
+    "PartyGetRegions" => party_get_regions,
+    "PartyGetLocalDevice" => party_get_local_device,
+    "PartyCreateLocalUser" => party_create_local_user,
+    "PartyDestroyLocalUser" => party_destroy_local_user,
+    "PartyGetLocalUsers" => party_get_local_users,
+    "PartyLocalUserGetEntityId" => party_local_user_get_entity_id,
+    "PartyLocalUserUpdateEntityToken" => ok2,
+    "PartyCreateNewNetwork" => party_create_new_network,
+    "PartyConnectToNetwork" => party_connect_to_network,
+    "PartyGetNetworks" => party_get_networks,
+    "PartySerializeNetworkDescriptor" => party_serialize_descriptor,
+    "PartyDeserializeNetworkDescriptor" => party_deserialize_descriptor,
+    "PartyNetworkAuthenticateLocalUser" => party_network_authenticate,
+    "PartyNetworkRemoveLocalUser" => party_network_remove_local_user,
+    "PartyNetworkCreateEndpoint" => party_network_create_endpoint,
+    "PartyNetworkDestroyEndpoint" => party_network_destroy_endpoint,
+    "PartyNetworkLeaveNetwork" => party_network_leave,
+    "PartyNetworkGetEndpoints" => party_network_get_endpoints,
+    "PartyNetworkFindEndpointByUniqueIdentifier" => party_network_find_endpoint,
+    "PartyNetworkGetNetworkDescriptor" => party_network_get_descriptor,
+    "PartyNetworkGetNetworkConfiguration" => party_network_get_configuration,
+    "PartyNetworkGetLocalUsers" => party_network_get_local_users,
+    "PartyNetworkGetDevices" => party_network_get_devices,
+    "PartyNetworkGetInvitations" => party_network_get_invitations,
+    "PartyNetworkCreateInvitation" => party_network_create_invitation,
+    "PartyNetworkRevokeInvitation" => party_network_revoke_invitation,
+    "PartyNetworkGetDeviceConnectionType" => party_network_connection_type,
+    "PartyNetworkGetNetworkStatistics" => party_network_statistics,
+    "PartyEndpointSendMessage" => party_endpoint_send,
+    "PartyEndpointGetEntityId" => party_endpoint_get_entity_id,
+    "PartyEndpointIsLocal" => party_endpoint_is_local,
+    "PartyEndpointGetUniqueIdentifier" => party_endpoint_get_uid,
+    "PartyEndpointGetDevice" => party_endpoint_get_device,
+    "PartyEndpointGetLocalUser" => party_endpoint_get_local_user,
+    "PartyEndpointGetNetwork" => party_endpoint_get_network,
+    "PartyEndpointGetEndpointStatistics" => party_endpoint_statistics,
+    "PartyEndpointFlushMessages" => ok3,
+    "PartyDeviceIsLocal" => party_device_is_local,
+    "PartyInvitationGetCreatorEntityId" => party_invitation_get_creator,
+    "PartyInvitationGetInvitationConfiguration" => party_invitation_get_configuration,
+    "PartyDeviceGetSharedPropertyKeys" => shared::device_keys,
+    "PartyEndpointGetSharedPropertyKeys" => shared::endpoint_keys,
+    "PartyNetworkGetSharedPropertyKeys" => shared::network_keys,
+    "PartyChatControlGetSharedPropertyKeys" => shared::chat_keys,
+    "PartyDeviceGetSharedProperty" => shared::device_get,
+    "PartyEndpointGetSharedProperty" => shared::endpoint_get,
+    "PartyNetworkGetSharedProperty" => shared::network_get,
+    "PartyChatControlGetSharedProperty" => shared::chat_get,
+    "PartyDeviceSetSharedProperties" => shared::device_set,
+    "PartyEndpointSetSharedProperties" => shared::endpoint_set,
+    "PartyNetworkSetSharedProperties" => shared::network_set,
+    "PartyChatControlSetSharedProperties" => shared::chat_set,
+    "PartyDoWork" | "PartySetOption" | "PartySetWorkMode" | "PartySetThreadAffinityMask"
+    | "PartySetMemoryCallbacks" | "PartySetProfilingCallbacksForMethodEntryExit" => ok3,
+    "PartyGetWorkMode" => party_get_work_mode,
+    "PartyGetThreadAffinityMask" => party_get_affinity,
+    "PartyGetMemoryCallbacks" | "PartyGetProfilingCallbacksForMethodEntryExit" => two_nulls;
+    fallback |name| => {
+        note(name);
+        unsupported as *const () as usize
     }
-    if let Some(f) = chat::resolve(name) {
-        return Some(f);
-    }
-    let f: usize = match name {
-        "PartyInitialize" => party_initialize as *const () as usize,
-        "PartyCleanup" => party_cleanup as *const () as usize,
-        "PartyGetErrorMessage" => party_get_error_message as *const () as usize,
-        "PartyStartProcessingStateChanges" => party_start_processing as *const () as usize,
-        "PartyFinishProcessingStateChanges" => party_finish_processing as *const () as usize,
-        "PartyGetRegions" => party_get_regions as *const () as usize,
-        "PartyGetLocalDevice" => party_get_local_device as *const () as usize,
-        "PartyCreateLocalUser" => party_create_local_user as *const () as usize,
-        "PartyDestroyLocalUser" => party_destroy_local_user as *const () as usize,
-        "PartyGetLocalUsers" => party_get_local_users as *const () as usize,
-        "PartyLocalUserGetEntityId" => party_local_user_get_entity_id as *const () as usize,
-        "PartyLocalUserUpdateEntityToken" => ok2 as *const () as usize,
-        "PartyCreateNewNetwork" => party_create_new_network as *const () as usize,
-        "PartyConnectToNetwork" => party_connect_to_network as *const () as usize,
-        "PartyGetNetworks" => party_get_networks as *const () as usize,
-        "PartySerializeNetworkDescriptor" => party_serialize_descriptor as *const () as usize,
-        "PartyDeserializeNetworkDescriptor" => party_deserialize_descriptor as *const () as usize,
-        "PartyNetworkAuthenticateLocalUser" => party_network_authenticate as *const () as usize,
-        "PartyNetworkRemoveLocalUser" => party_network_remove_local_user as *const () as usize,
-        "PartyNetworkCreateEndpoint" => party_network_create_endpoint as *const () as usize,
-        "PartyNetworkDestroyEndpoint" => party_network_destroy_endpoint as *const () as usize,
-        "PartyNetworkLeaveNetwork" => party_network_leave as *const () as usize,
-        "PartyNetworkGetEndpoints" => party_network_get_endpoints as *const () as usize,
-        "PartyNetworkFindEndpointByUniqueIdentifier" => party_network_find_endpoint as *const () as usize,
-        "PartyNetworkGetNetworkDescriptor" => party_network_get_descriptor as *const () as usize,
-        "PartyNetworkGetNetworkConfiguration" => party_network_get_configuration as *const () as usize,
-        "PartyNetworkGetLocalUsers" => party_network_get_local_users as *const () as usize,
-        "PartyNetworkGetDevices" => party_network_get_devices as *const () as usize,
-        "PartyNetworkGetInvitations" => party_network_get_invitations as *const () as usize,
-        "PartyNetworkCreateInvitation" => party_network_create_invitation as *const () as usize,
-        "PartyNetworkRevokeInvitation" => party_network_revoke_invitation as *const () as usize,
-        "PartyNetworkGetDeviceConnectionType" => party_network_connection_type as *const () as usize,
-        "PartyNetworkGetNetworkStatistics" => party_network_statistics as *const () as usize,
-        "PartyEndpointSendMessage" => party_endpoint_send as *const () as usize,
-        "PartyEndpointGetEntityId" => party_endpoint_get_entity_id as *const () as usize,
-        "PartyEndpointIsLocal" => party_endpoint_is_local as *const () as usize,
-        "PartyEndpointGetUniqueIdentifier" => party_endpoint_get_uid as *const () as usize,
-        "PartyEndpointGetDevice" => party_endpoint_get_device as *const () as usize,
-        "PartyEndpointGetLocalUser" => party_endpoint_get_local_user as *const () as usize,
-        "PartyEndpointGetNetwork" => party_endpoint_get_network as *const () as usize,
-        "PartyEndpointGetEndpointStatistics" => party_endpoint_statistics as *const () as usize,
-        "PartyEndpointFlushMessages" => ok3 as *const () as usize,
-        "PartyDeviceIsLocal" => party_device_is_local as *const () as usize,
-        "PartyInvitationGetCreatorEntityId" => party_invitation_get_creator as *const () as usize,
-        "PartyInvitationGetInvitationConfiguration" => party_invitation_get_configuration as *const () as usize,
-        "PartyDeviceGetSharedPropertyKeys" => shared::device_keys as *const () as usize,
-        "PartyEndpointGetSharedPropertyKeys" => shared::endpoint_keys as *const () as usize,
-        "PartyNetworkGetSharedPropertyKeys" => shared::network_keys as *const () as usize,
-        "PartyChatControlGetSharedPropertyKeys" => shared::chat_keys as *const () as usize,
-        "PartyDeviceGetSharedProperty" => shared::device_get as *const () as usize,
-        "PartyEndpointGetSharedProperty" => shared::endpoint_get as *const () as usize,
-        "PartyNetworkGetSharedProperty" => shared::network_get as *const () as usize,
-        "PartyChatControlGetSharedProperty" => shared::chat_get as *const () as usize,
-        "PartyDeviceSetSharedProperties" => shared::device_set as *const () as usize,
-        "PartyEndpointSetSharedProperties" => shared::endpoint_set as *const () as usize,
-        "PartyNetworkSetSharedProperties" => shared::network_set as *const () as usize,
-        "PartyChatControlSetSharedProperties" => shared::chat_set as *const () as usize,
-        "PartyDoWork" | "PartySetOption" | "PartySetWorkMode" | "PartySetThreadAffinityMask"
-        | "PartySetMemoryCallbacks" | "PartySetProfilingCallbacksForMethodEntryExit" => {
-            ok3 as *const () as usize
-        }
-        "PartyGetWorkMode" => party_get_work_mode as *const () as usize,
-        "PartyGetThreadAffinityMask" => party_get_affinity as *const () as usize,
-        "PartyGetMemoryCallbacks" | "PartyGetProfilingCallbacksForMethodEntryExit" => {
-            two_nulls as *const () as usize
-        }
-        n if n.ends_with("GetCustomContext") => get_custom_context as *const () as usize,
-        n if n.ends_with("SetCustomContext") => set_custom_context as *const () as usize,
-        _ => {
-            note(name);
-            unsupported as *const () as usize
-        }
-    };
-    Some(f)
 }
 
 pub(super) static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
@@ -100,22 +88,11 @@ pub(super) fn note(name: &str) {
 
 // Generic answers. Party's C API returns its error code and writes outputs through
 // pointers; on x64 extra arguments are harmless, so one body serves any arity.
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn unsupported() -> u32 {
-        E_UNSUPPORTED
-    }
-}
+pf_stubs!(ret: u32, ok: OK, unsupported: E_UNSUPPORTED, state: STATE);
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn ok2(_0: usize, _1: usize) -> u32 {
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn ok3(_0: usize, _1: usize, _2: usize) -> u32 {
-        OK
-    }
+pf_getter! {
+    safe;
+    pub(super) ok3(_0: usize, _1: usize, _2: usize) -> u32 => OK;
 }
 
 /// Shared properties aren't carried on the LAN yet: each call is logged (its first ones)
@@ -155,61 +132,57 @@ mod shared {
     carried_not!(chat_keys, chat_get, chat_set, "ChatControl");
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn no_items(_0: usize, count: *mut u32, items: *mut usize) -> u32 {
-        unsafe {
-            put(count, 0);
-            put(items, 0);
-        }
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
+pf_getter! {
     /// No such property: an empty PARTY_DATA_BUFFER (all of it, pointer and size).
-    pub(super) unsafe extern "system" fn no_property(_0: usize, _1: *const c_char, value: *mut DataBuffer) -> u32 {
+    pub(super) no_property(_0: usize, _1: *const c_char, value: *mut DataBuffer) -> u32 => {
         unsafe { put(value, DataBuffer { buffer: 0, len: 0 }) };
         OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn two_nulls(a: *mut usize, b: *mut usize) -> u32 {
-        unsafe {
-            put(a, 0);
-            put(b, 0);
-        }
+    };
+    pub(super) two_nulls(a: *mut usize, b: *mut usize) -> u32 => {
+        unsafe { put(a, 0); put(b, 0); }
         OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_work_mode(_0: usize, _1: u32, mode: *mut u32) -> u32 {
+    };
+    pub(super) party_get_work_mode(_0: usize, _1: u32, mode: *mut u32) -> u32 => {
         unsafe { put(mode, 0) };
         OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_affinity(_0: u32, mask: *mut u64) -> u32 {
+    };
+    pub(super) party_get_affinity(_0: u32, mask: *mut u64) -> u32 => {
         unsafe { put(mask, u64::MAX) };
         OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn get_custom_context(obj: usize, out: *mut usize) -> u32 {
-        let v = crate::sys::lock(&STATE).contexts.get(&obj).copied().unwrap_or(0);
-        unsafe { put(out, v) };
+    };
+    pub(super) party_get_regions(_0: usize, count: *mut u32, regions: *mut usize) -> u32 => {
+        let s = crate::sys::lock(&STATE);
+        unsafe {
+            put(count, s.regions.len() as u32);
+            put(regions, if s.regions.is_empty() { 0 } else { s.regions.as_ptr() as usize });
+        }
         OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) extern "system" fn set_custom_context(obj: usize, value: usize) -> u32 {
-        crate::sys::lock(&STATE).contexts.insert(obj, value);
+    };
+    pub(super) party_get_local_device(_0: usize, out: *mut usize) -> u32 => {
+        let d = crate::sys::lock(&STATE).local_device;
+        unsafe { put(out, d) };
         OK
-    }
+    };
+    pub(super) party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
+        let mut s = crate::sys::lock(&STATE);
+        let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
+        let (n, p) = s.list("users", users);
+        unsafe { put(count, n); put(out, p); }
+        OK
+    };
+    pub(super) party_local_user_get_entity_id(user: usize, out: *mut *const c_char) -> u32 => {
+        let s = crate::sys::lock(&STATE);
+        let Some(u) = s.users.get(&user) else { return E_BAD_HANDLE; };
+        unsafe { put(out, u.entity.as_ptr()) };
+        OK
+    };
+    pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
+        let mut s = crate::sys::lock(&STATE);
+        let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
+        let (n, p) = s.list("networks", nets);
+        unsafe { put(count, n); put(out, p); }
+        OK
+    };
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -337,25 +310,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_regions(_0: usize, count: *mut u32, regions: *mut usize) -> u32 {
-        let s = crate::sys::lock(&STATE);
-        unsafe {
-            put(count, s.regions.len() as u32);
-            put(regions, if s.regions.is_empty() { 0 } else { s.regions.as_ptr() as usize });
-        }
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_local_device(_0: usize, out: *mut usize) -> u32 {
-        let d = crate::sys::lock(&STATE).local_device;
-        unsafe { put(out, d) };
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_create_local_user(
         _0: usize,
         entity: *const c_char,
@@ -392,30 +346,6 @@ crate::sys::ffi::ffi_fn! {
         // Kept until the game has seen that change (its entity id string with it), as
         // every other destroyed handle is.
         s.forget.push(user);
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
-        let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
-        let (n, p) = s.list("users", users);
-        unsafe {
-            put(count, n);
-            put(out, p);
-        }
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_local_user_get_entity_id(user: usize, out: *mut *const c_char) -> u32 {
-        let s = crate::sys::lock(&STATE);
-        let Some(u) = s.users.get(&user) else {
-            return E_BAD_HANDLE;
-        };
-        unsafe { put(out, u.entity.as_ptr()) };
         OK
     }
 }
@@ -590,19 +520,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 {
-        let mut s = crate::sys::lock(&STATE);
-        let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
-        let (n, p) = s.list("networks", nets);
-        unsafe {
-            put(count, n);
-            put(out, p);
-        }
-        OK
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn party_serialize_descriptor(descriptor: *const Descriptor, out: *mut c_char) -> u32 {
         if descriptor.is_null() || out.is_null() {
             return E_BAD_ARG;
@@ -626,4 +543,3 @@ crate::sys::ffi::ffi_fn! {
         OK
     }
 }
-

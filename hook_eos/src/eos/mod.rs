@@ -23,6 +23,7 @@ mod p2p;
 mod presence;
 mod rtc;
 mod sessions;
+mod shared_handles;
 pub(crate) mod storage;
 mod table;
 mod ui;

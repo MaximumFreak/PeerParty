@@ -34,6 +34,97 @@ pub(crate) mod api;
 pub(crate) mod mp;
 pub(crate) mod party;
 
+/// Generates `resolve(name: &str) -> Option<usize>` for PlayFab export tables.
+macro_rules! pf_exports {
+    (
+        prefix: $prefix:literal;
+        $( delegate: $delegate:path; )?
+        $( $($name:literal)|+ => $func:path ),* $(,)? ;
+        fallback |$arg:ident| => $fallback:expr
+    ) => {
+        pub(super) fn resolve($arg: &str) -> Option<usize> {
+            if !$arg.starts_with($prefix) {
+                return None;
+            }
+            $( if let Some(f) = $delegate($arg) { return Some(f); } )?
+            let f: usize = match $arg {
+                $( $($name)|+ => $func as *const () as usize, )*
+                n if n.ends_with("GetCustomContext") => get_custom_context as *const () as usize,
+                n if n.ends_with("SetCustomContext") => set_custom_context as *const () as usize,
+                _ => $fallback,
+            };
+            Some(f)
+        }
+    };
+    ($( $($name:literal)|+ => $func:path ),* $(,)?) => {
+        pub(super) fn resolve(name: &str) -> Option<usize> {
+            let f: usize = match name {
+                $( $($name)|+ => $func as *const () as usize, )*
+                _ => return None,
+            };
+            Some(f)
+        }
+    };
+}
+pub(crate) use pf_exports;
+
+/// Shared `unsupported`, `ok2`, `no_items`, and `custom_context` FFI stubs for PlayFab modules.
+macro_rules! pf_stubs {
+    (ret: $ret:ty, ok: $ok:expr, unsupported: $unsup:expr, state: $state:ident) => {
+        crate::sys::ffi::ffi_fn! {
+            pub(super) extern "system" fn unsupported() -> $ret { $unsup }
+        }
+        crate::sys::ffi::ffi_fn! {
+            pub(super) extern "system" fn ok2(_0: usize, _1: usize) -> $ret { $ok }
+        }
+        crate::sys::ffi::ffi_fn! {
+            pub(super) unsafe extern "system" fn no_items(_0: usize, count: *mut u32, items: *mut usize) -> $ret {
+                unsafe { put(count, 0); put(items, 0); }
+                $ok
+            }
+        }
+        crate::sys::ffi::ffi_fn! {
+            pub(super) unsafe extern "system" fn get_custom_context(obj: usize, out: *mut usize) -> $ret {
+                let v = crate::sys::lock(&$state).contexts.get(&obj).copied().unwrap_or(0);
+                unsafe { put(out, v) };
+                $ok
+            }
+        }
+        crate::sys::ffi::ffi_fn! {
+            pub(super) extern "system" fn set_custom_context(obj: usize, value: usize) -> $ret {
+                crate::sys::lock(&$state).contexts.insert(obj, value);
+                $ok
+            }
+        }
+    };
+}
+pub(crate) use pf_stubs;
+
+/// Compact `ffi_fn!` generator for PlayFab handle getters and thin wrappers.
+macro_rules! pf_getter {
+    ($( $(#[$m:meta])* $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty => $body:expr; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                $(#[$m])*
+                $vis unsafe extern "system" fn $name($($arg: $ty),*) -> $ret {
+                    $body
+                }
+            }
+        )*
+    };
+    (safe; $( $(#[$m:meta])* $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty => $body:expr; )*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                $(#[$m])*
+                $vis extern "system" fn $name($($arg: $ty),*) -> $ret {
+                    $body
+                }
+            }
+        )*
+    };
+}
+pub(crate) use pf_getter;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::net::ToSocketAddrs;
