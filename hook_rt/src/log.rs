@@ -365,9 +365,14 @@ pub fn gap(layer: &str, what: &str) {
         LazyLock::new(|| std::array::from_fn(|_| Mutex::new(HashSet::new())));
     let hash = hash_key(&(layer, what));
     let shard = &SEEN[(hash as usize) & (SHARDS - 1)];
-    if shard.lock().insert(hash) {
+    if record_gap_hash(shard, hash, MAX_SHARD_KEYS) {
         crate::log!("gap: {layer} {what}");
     }
+}
+
+fn record_gap_hash(set: &Mutex<HashSet<u64>>, hash: u64, max_keys: usize) -> bool {
+    let mut s = set.lock();
+    s.len() < max_keys && s.insert(hash)
 }
 
 /// The most distinct keys `throttle` counts at once (split evenly across `SHARDS`).
@@ -572,5 +577,15 @@ mod tests {
         assert!(SEEN_TEST.load(Ordering::Relaxed));
         gap_static(&SEEN_TEST, "test-layer", "test-gap");
         assert!(SEEN_TEST.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn gap_hash_deduplicates_and_caps_at_limit() {
+        let seen: Mutex<HashSet<u64>> = Mutex::new(HashSet::new());
+        assert!(record_gap_hash(&seen, 1, 2));
+        assert!(!record_gap_hash(&seen, 1, 2));
+        assert!(record_gap_hash(&seen, 2, 2));
+        assert!(!record_gap_hash(&seen, 3, 2));
+        assert_eq!(seen.lock().len(), 2);
     }
 }
