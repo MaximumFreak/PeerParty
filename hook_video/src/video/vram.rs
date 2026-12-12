@@ -185,16 +185,17 @@ fn dedicated_vram_of(adapter: usize) -> u64 {
     }
     let mut desc: AdapterDesc1 = unsafe { std::mem::zeroed() };
     // IDXGIAdapter1::GetDesc1 is slot 10.
-    let bytes = if vcall!(adapter, 10, fn(*mut AdapterDesc1) -> i32, &mut desc) >= 0 {
-        desc.dedicated_video_memory as u64
-    } else {
-        0
-    };
-    let mut cache = crate::sys::lock(&ADAPTER_VRAM);
-    if cache.len() >= 16 {
-        cache.clear();
+    if vcall!(adapter, 10, fn(*mut AdapterDesc1) -> i32, &mut desc) < 0 {
+        return 0;
     }
-    cache.insert(adapter, bytes);
+    let bytes = desc.dedicated_video_memory as u64;
+    if bytes > 0 {
+        let mut cache = crate::sys::lock(&ADAPTER_VRAM);
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(adapter, bytes);
+    }
     bytes
 }
 

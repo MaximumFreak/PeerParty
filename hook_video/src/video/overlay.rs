@@ -220,8 +220,9 @@ impl Frame {
     /// # Safety
     /// As `copy_to`; `px` must be this frame's `stable` copy.
     pub unsafe fn write_rows(&self, px: &[u32], dst: *mut u8, pitch: usize) {
-        let row = self.w as usize * 4;
-        if px.len() < self.w as usize * self.h as usize {
+        let Some(row) = (self.w as usize).checked_mul(4) else { return };
+        let Some(need) = (self.w as usize).checked_mul(self.h as usize) else { return };
+        if dst.is_null() || pitch < row || px.len() < need {
             return;
         }
         // Rows back to back (a texture as wide as the frame): one copy.
@@ -288,6 +289,11 @@ mod tests {
         let mut padded = [9u32; 8];
         unsafe { f.write_rows(&copy, padded.as_mut_ptr() as *mut u8, 16) };
         assert_eq!(padded, [1, 2, 3, 9, 4, 5, 6, 9]);
+        // Short pitch or null destination must be a safe no-op.
+        let mut untouched = [7u32; 6];
+        unsafe { f.write_rows(&copy, untouched.as_mut_ptr() as *mut u8, 8) };
+        assert_eq!(untouched, [7u32; 6]);
+        unsafe { f.write_rows(&copy, std::ptr::null_mut(), 12) };
         drop(copy);
         assert!(HELD.load(Ordering::Acquire));
     }

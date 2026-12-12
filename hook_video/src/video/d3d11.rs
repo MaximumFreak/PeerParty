@@ -155,6 +155,10 @@ impl Renderer {
         vcall!(device, 1, fn() -> u32);
         let mut ctx = 0usize;
         vcall!(device, 40, fn(*mut usize) -> (), &mut ctx);
+        if ctx == 0 {
+            release(device);
+            return None;
+        }
         let mut r = Renderer {
             device, ctx, vs: 0, ps: 0, ps_srgb: 0, ps_scrgb: 0, ps_pq: 0, hdr10: false, sampler: 0, blend: 0, raster: 0, depth: 0, tex: 0, srv: 0, size: (0, 0), seq: None, uav_slots: 8,
         };
@@ -247,9 +251,14 @@ impl Renderer {
         if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut Mapped) -> i32, self.tex, 0, 4, 0, &mut m) < 0 {
             return;
         }
-        unsafe { f.write_rows(&px, m.data, m.row_pitch as usize) };
+        let valid = !m.data.is_null() && (f.w as usize).checked_mul(4).is_some_and(|row| (m.row_pitch as usize) >= row);
+        if valid {
+            unsafe { f.write_rows(&px, m.data, m.row_pitch as usize) };
+        }
         vcall!(self.ctx, 15, fn(usize, u32) -> (), self.tex, 0);
-        self.seq = Some(f.seq);
+        if valid {
+            self.seq = Some(f.seq);
+        }
     }
 
     /// A render target view for a back buffer (typeless formats get their UNORM view).

@@ -118,6 +118,9 @@ impl PixelFile {
     /// `bits` must hold `kind.height` rows of at least `stride` bytes, `pitch` apart.
     pub unsafe fn write(&self, slot: usize, bits: *const u8, pitch: usize) {
         let row = self.stride as usize;
+        if bits.is_null() || pitch < row {
+            return;
+        }
         let base = unsafe { self.view.add(slot * self.slot) };
         if pitch == row {
             unsafe { std::ptr::copy_nonoverlapping(bits, base, row * self.kind.height as usize) };
@@ -135,6 +138,9 @@ impl PixelFile {
     /// `bits` must hold `kind.height` rows of at least `stride` bytes, `pitch` apart.
     pub unsafe fn write_flipped(&self, slot: usize, bits: *const u8, pitch: usize) {
         let row = self.stride as usize;
+        if bits.is_null() || pitch < row {
+            return;
+        }
         let h = self.kind.height as usize;
         let base = unsafe { self.view.add(slot * self.slot) };
         for y in 0..h {
@@ -346,11 +352,14 @@ impl CpuFrames {
                 true
             }
             Target::Textures(r) => {
-                let Some(slot) = r.pick() else { return false };
                 let Some(bpp) = bytes_per_pixel(kind.format) else { return false };
-                let row = kind.width as usize * bpp as usize;
+                let Some(row) = (kind.width as usize).checked_mul(bpp as usize) else { return false };
                 let h = kind.height as usize;
-                let need = row * h;
+                let Some(need) = row.checked_mul(h) else { return false };
+                if pitch < row {
+                    return false;
+                }
+                let Some(slot) = r.pick() else { return false };
                 if scratch.len() != need {
                     scratch.resize(need, 0);
                 }

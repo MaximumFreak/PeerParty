@@ -195,6 +195,9 @@ fn retire(g: &Gl, mut c: Ctx) {
         if let Some(Some(r)) = c.readback.take() {
             r.abandon();
         }
+        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+            unsafe { (g.make_current)(old_dc, old_ctx) };
+        }
     }
     unsafe { (g.delete_context)(c.ctx) };
 }
@@ -269,7 +272,12 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
     let mut current = false;
     for attempt in 0..2 {
-        let Some(c) = own(g, &mut all, dc, hwnd) else { return };
+        let Some(c) = own(g, &mut all, dc, hwnd) else {
+            if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+                unsafe { (g.make_current)(old_dc, old_ctx) };
+            }
+            return;
+        };
         if unsafe { (g.make_current)(dc, c.ctx) } != 0 {
             current = true;
             break;
@@ -284,14 +292,19 @@ fn swap_turn(dc: usize, size: Option<(u32, u32, usize)>, f: Option<super::Frame>
         }
     }
     if !current {
+        if old_ctx != 0 && unsafe { (g.get_context)() } != old_ctx {
+            unsafe { (g.make_current)(old_dc, old_ctx) };
+        }
         return;
     }
     if let Some(c) = all.last_mut() {
         if let Some(f) = f {
             let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
-            draw(g, c, &f, w, h);
+            if w > 0 && h > 0 && f.w > 0 && f.h > 0 {
+                draw(g, c, &f, w, h);
+            }
         }
-        if cap && let Some((w, h, _)) = size {
+        if cap && let Some((w, h, _)) = size && w > 0 && h > 0 {
             copy(c, w, h);
         }
     }
@@ -370,6 +383,10 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
     }
 }
 
+fn rect_size(left: i32, top: i32, right: i32, bottom: i32) -> (u32, u32) {
+    (right.saturating_sub(left).max(0) as u32, bottom.saturating_sub(top).max(0) as u32)
+}
+
 fn client_size(dc: usize) -> Option<(u32, u32, usize)> {
     use windows_sys::Win32::Graphics::Gdi::WindowFromDC;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -378,8 +395,11 @@ fn client_size(dc: usize) -> Option<(u32, u32, usize)> {
         return None;
     }
     let mut r = unsafe { std::mem::zeroed() };
-    unsafe { GetClientRect(wnd, &mut r) };
-    Some(((r.right - r.left) as u32, (r.bottom - r.top) as u32, wnd as usize))
+    if unsafe { GetClientRect(wnd, &mut r) } == 0 {
+        return None;
+    }
+    let (w, h) = rect_size(r.left, r.top, r.right, r.bottom);
+    Some((w, h, wnd as usize))
 }
 
 thread_local! {
@@ -387,12 +407,21 @@ thread_local! {
     static IN_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+struct SwapGuard;
+
+impl Drop for SwapGuard {
+    fn drop(&mut self) {
+        IN_SWAP.with(|s| s.set(false));
+    }
+}
+
 fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
     let outer = !IN_SWAP.with(|s| s.replace(true));
+    let _guard = outer.then_some(SwapGuard);
     let handled = outer && std::panic::catch_unwind(|| on_swap(dc)).unwrap_or(false);
     let r = real();
     if outer {
-        IN_SWAP.with(|s| s.set(false));
+        drop(_guard);
         if handled {
             super::capture::pace();
         }
@@ -419,5 +448,27 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn gdi_swap_hook(dc: usize) -> i32 {
         swapping(dc, || unsafe { GDI_SWAP.get().unwrap().call(dc) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_size_clamps_inverted_and_overflowing_rects() {
+        assert_eq!(rect_size(0, 0, 1280, 720), (1280, 720));
+        assert_eq!(rect_size(100, 50, 50, 10), (0, 0));
+        assert_eq!(rect_size(-10, -20, 10, 20), (20, 40));
+        assert_eq!(rect_size(i32::MIN, 0, i32::MAX, 0), (i32::MAX as u32, 0));
+    }
+
+    #[test]
+    fn swap_guard_resets_reentrancy_flag_on_unwind() {
+        let res = std::panic::catch_unwind(|| {
+            let _ = swapping(0, || -> i32 { panic!("boom") });
+        });
+        assert!(res.is_err());
+        assert!(!IN_SWAP.with(|s| s.get()), "IN_SWAP must be cleared even when real swap panics");
     }
 }
