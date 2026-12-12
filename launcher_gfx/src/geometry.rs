@@ -3,13 +3,13 @@ use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, VirtualAspect
 /// The presets `cycle_layout` goes through, in order (for 3 copies, the 2+1 and 1+2
 /// layouts come first so no quarter sits empty). When 2+ monitors are active, `MultiMonitor`
 /// joins the cycle so `Ctrl+Alt+L` flips seamlessly between split-screen and one-per-screen.
-pub(super) const CYCLE: [LayoutPreset; 3] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
-pub(super) const CYCLE_MULTI: [LayoutPreset; 4] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
-pub(super) const CYCLE_3: [LayoutPreset; 5] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
-pub(super) const CYCLE_3_MULTI: [LayoutPreset; 6] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
+pub const CYCLE: [LayoutPreset; 3] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
+pub const CYCLE_MULTI: [LayoutPreset; 4] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
+pub const CYCLE_3: [LayoutPreset; 5] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
+pub const CYCLE_3_MULTI: [LayoutPreset; 6] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
 
 /// An empty pane: a copy not shown.
-pub(super) const HIDDEN: PaneRect = PaneRect { x: 0, y: 0, width: 0, height: 0 };
+pub const HIDDEN: PaneRect = PaneRect { x: 0, y: 0, width: 0, height: 0 };
 
 /// Fits a `src_w x src_h` source image inside `pane` while preserving aspect ratio
 /// (centered letterbox or pillarbox). Fills `pane` edge-to-edge when aspect ratios match
@@ -208,7 +208,7 @@ pub fn map_point_to_source(cx: i32, cy: i32, dest: PaneRect, src_w: u32, src_h: 
 /// that pane, and are suppressed whenever `stage_transform` is active (zoomed-out shell)
 /// because DWM thumbnails composite above DirectComposition (`IDCompositionTarget`).
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub(super) fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
+pub fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
     allow_dwm && !stage_active && dest.width > 0 && dest.height > 0
 }
 

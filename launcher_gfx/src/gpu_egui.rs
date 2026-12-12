@@ -71,7 +71,7 @@ impl EguiTextureCache {
                         existing.rev = rev;
                         continue;
                     }
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "gpu_egui: partial texture patch ({w}x{h} at {},{}) arrived for missing texture {id:?}; GPU device was likely recreated without resetting egui::Context",
                         pos[0], pos[1]
                     ));

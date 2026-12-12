@@ -50,7 +50,7 @@ pub use ffi::{
 };
 #[cfg(test)]
 pub use ffi::CAS_STRENGTH;
-pub(crate) use ffi::vkfn;
+pub use crate::vkfn;
 use ffi::*;
 use gfx::*;
 

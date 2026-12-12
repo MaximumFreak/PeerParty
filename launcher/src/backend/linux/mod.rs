@@ -30,8 +30,6 @@ pub mod handoff;
 #[cfg(unix)]
 pub mod http;
 pub mod launch;
-#[cfg(unix)]
-pub use peerparty_launcher_rt::mmap as overlay;
 pub use peerparty_launcher_input::linux_pads as pads;
 pub mod proton;
 pub mod scan;

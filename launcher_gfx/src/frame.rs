@@ -34,7 +34,7 @@ pub struct Shared {
     /// The mapping itself (its view is `view`), held for as long as this is.
     #[cfg(unix)]
     #[allow(dead_code)]
-    map: crate::backend::linux::overlay::Mmap,
+    map: peerparty_launcher_rt::mmap::Mmap,
     view: *mut u8,
     capacity: usize,
     /// The size of the last frame written (a frame of another size is written whole).
@@ -89,7 +89,7 @@ impl Shared {
         let capacity = clamp_capacity(pixels);
         let size = peerparty_protocol::shm::block_size(capacity)?;
         let file = FileShm::create(&FileShm::path_in(dir, pid, &peerparty_core::inet::crypto::random_array::<8>()), size as u64).ok()?;
-        let map = match crate::backend::linux::overlay::Mmap::shared(&file.file, size) {
+        let map = match peerparty_launcher_rt::mmap::Mmap::shared(&file.file, size) {
             Ok(m) => m,
             Err(_) => {
                 let _ = file.remove();

@@ -88,7 +88,7 @@ fn wide(s: &str) -> Vec<u16> {
     peerparty_core::wide_str(s)
 }
 
-pub(crate) fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
+pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     system_proc(dll, name)
 }
 
@@ -280,7 +280,7 @@ pub struct PaneDraw {
     pub surface: Option<Arc<SharedSurface>>,
     /// Input shared memory for reading live `FastMouseBlock`, `CursorChannel`, and
     /// `CursorBitmapSlot` when multi-mouse GPU virtual cursors are active.
-    pub input: Option<Arc<super::input_hub::InputMapping>>,
+    pub input: Option<Arc<peerparty_launcher_input::input_hub::InputMapping>>,
     /// RGBA player accent color used for the built-in fallback cursor outline.
     pub accent: [u8; 4],
     /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).
@@ -766,6 +766,7 @@ impl Gpu {
     /// at `size` (when non-zero), pumping inter-thread sent messages so DXGI calls on the
     /// render thread never stall the window thread, and returning early if minimized or
     /// resized again mid-wait.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn wait_for_present_size(&self, hwnd: HWND, after: u64, size: (u32, u32), timeout: std::time::Duration) {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, MSG, PM_NOREMOVE, PeekMessageW};

@@ -333,7 +333,7 @@ pub(super) fn note_all(panes: &[Pane], line: &str) {
         let pid = p.opened.as_ref().map(|o| o.surface.pid).or_else(|| p.draw.surface.as_ref().map(|s| s.pid)).unwrap_or(0);
         if pid != 0 && !seen.contains(&pid) {
             seen.push(pid);
-            crate::launch::note(pid, line);
+            peerparty_launcher_rt::logging::note(pid, line);
         }
     }
 }
@@ -435,10 +435,10 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
     let mut stage_seen = 0u64;
     let mut override_seen = 0u64;
     let mut stage: Option<StageTransform> = None;
-    let mut underlay: Option<crate::host::gpu_egui::EguiLayer> = None;
-    let mut overlay: Option<crate::host::gpu_egui::EguiLayer> = None;
-    let mut underlay_cache = crate::host::gpu_egui::EguiTextureCache::default();
-    let mut overlay_cache = crate::host::gpu_egui::EguiTextureCache::default();
+    let mut underlay: Option<crate::gpu_egui::EguiLayer> = None;
+    let mut overlay: Option<crate::gpu_egui::EguiLayer> = None;
+    let mut underlay_cache = crate::gpu_egui::EguiTextureCache::default();
+    let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
     let mut gpu: Option<Renderer> = None;
     // The adapter no device could be made on, so it isn't retried every frame.
     let mut failed_luid: Option<Luid> = None;
@@ -991,10 +991,10 @@ fn sync_shared_ui(
     shared: &Shared,
     gpu: Option<&mut Renderer>,
     ui_seen: &mut u64,
-    underlay: &mut Option<crate::host::gpu_egui::EguiLayer>,
-    overlay: &mut Option<crate::host::gpu_egui::EguiLayer>,
-    underlay_cache: &mut crate::host::gpu_egui::EguiTextureCache,
-    overlay_cache: &mut crate::host::gpu_egui::EguiTextureCache,
+    underlay: &mut Option<crate::gpu_egui::EguiLayer>,
+    overlay: &mut Option<crate::gpu_egui::EguiLayer>,
+    underlay_cache: &mut crate::gpu_egui::EguiTextureCache,
+    overlay_cache: &mut crate::gpu_egui::EguiTextureCache,
     dirty: &mut bool,
 ) {
     let mut ui = shared.ui.lock();
@@ -1101,7 +1101,7 @@ fn signal_post_present(
         let Some(o) = p.opened.as_ref() else { continue };
         p.shown.presented(o.last.map(|(_, seq)| seq));
         if let Some(line) = p.shown.report(now) {
-            crate::launch::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
+            peerparty_launcher_rt::logging::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
         }
     }
 }

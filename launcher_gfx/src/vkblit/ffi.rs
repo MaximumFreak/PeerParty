@@ -78,13 +78,13 @@ impl Vk {
 }
 
 /// Casts a looked-up function to its type (None when it isn't there).
+#[macro_export]
 macro_rules! vkfn {
     ($p:expr, $t:ty) => {{
-        let p: Pfn = $p;
-        if p == 0 { None } else { Some(unsafe { std::mem::transmute::<Pfn, $t>(p) }) }
+        let p: $crate::vkblit::Pfn = $p;
+        if p == 0 { None } else { Some(unsafe { ::std::mem::transmute::<$crate::vkblit::Pfn, $t>(p) }) }
     }};
 }
-pub(crate) use vkfn;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

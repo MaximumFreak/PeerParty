@@ -6,7 +6,7 @@ use super::*;
 impl Renderer {
     #[cfg(test)]
     pub(super) fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
-        let empty = crate::host::gpu_egui::EguiTextureCache::default();
+        let empty = crate::gpu_egui::EguiTextureCache::default();
         self.draw_layered(rtv, panes, take, None, &empty, None, &empty, 0, None)
     }
 
@@ -19,10 +19,10 @@ impl Renderer {
         rtv: usize,
         panes: &mut [Pane],
         take: &[Option<(usize, u64)>],
-        underlay: Option<&crate::host::gpu_egui::EguiLayer>,
-        underlay_cache: &crate::host::gpu_egui::EguiTextureCache,
-        overlay: Option<&crate::host::gpu_egui::EguiLayer>,
-        overlay_cache: &crate::host::gpu_egui::EguiTextureCache,
+        underlay: Option<&crate::gpu_egui::EguiLayer>,
+        underlay_cache: &crate::gpu_egui::EguiTextureCache,
+        overlay: Option<&crate::gpu_egui::EguiLayer>,
+        overlay_cache: &crate::gpu_egui::EguiTextureCache,
         ui_rev: u64,
         stage: Option<StageTransform>,
     ) -> Vec<(usize, usize)> {
