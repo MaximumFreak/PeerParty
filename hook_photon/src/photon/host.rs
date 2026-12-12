@@ -411,8 +411,14 @@ impl Host {
                             if tx.send(Input::TcpOpen(TCP_BASE + r, from, w)).is_err() {
                                 break;
                             }
-                            let tx = tx.clone();
-                            let _ = thread::Builder::new().name("pp-photon-tcp-rx".into()).spawn(move || read_tcp(TCP_BASE + r, from, s, tx));
+                            let tx_rx = tx.clone();
+                            if thread::Builder::new()
+                                .name("pp-photon-tcp-rx".into())
+                                .spawn(move || read_tcp(TCP_BASE + r, from, s, tx_rx))
+                                .is_err()
+                            {
+                                let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
+                            }
                         }
                         Err(_) => thread::sleep(Duration::from_millis(50)),
                     }

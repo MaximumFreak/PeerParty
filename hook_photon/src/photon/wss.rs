@@ -154,12 +154,14 @@ pub const POLL: Duration = Duration::from_millis(4);
 /// host's side is read on a thread of its own.
 pub fn splice(client: &mut (impl Read + Write), up: TcpStream) {
     let Ok(mut reader) = up.try_clone() else { return };
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
     let pump = std::thread::Builder::new().name("peerparty-photon-wss".into()).spawn(move || {
         let mut buf = vec![0u8; 16 << 10];
         loop {
             match reader.read(&mut buf) {
-                Ok(0) | Err(_) => return,
+                Ok(0) => return,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
                 Ok(n) => {
                     if tx.send(buf[..n].to_vec()).is_err() {
                         return;
