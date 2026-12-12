@@ -342,6 +342,14 @@ struct PacketCache {
     tcp: Option<Arc<Tcp>>,
 }
 
+impl PacketCache {
+    fn tcp_hit(&self, peer: PeerId, socket: &str) -> bool {
+        self.tcp
+            .as_ref()
+            .is_some_and(|t| t.peer == peer && t.socket == socket && !t.closed.load(Ordering::Acquire))
+    }
+}
+
 /// Parses a forwarded UDP frame (`[dst_be16, src_be16, payload...]`), rejecting empty
 /// headers, zero ports and oversized payloads.
 pub fn parse_udp_frame(data: &[u8]) -> Option<(u16, u16, &[u8])> {
@@ -1427,9 +1435,11 @@ impl Forwarder {
             let _ = a.sock.send_to(payload, a.target);
             return;
         }
-        let hit = cache.tcp.as_ref().is_some_and(|t| t.peer == p.peer && t.socket == p.socket);
-        if !hit {
-            let Some(t) = self.find_tcp(p.peer, &p.socket) else { return };
+        if !cache.tcp_hit(p.peer, &p.socket) {
+            let Some(t) = self.find_tcp(p.peer, &p.socket) else {
+                cache.tcp = None;
+                return;
+            };
             cache.tcp = Some(t);
         }
         let Some(t) = cache.tcp.as_ref() else { return };
@@ -1553,8 +1563,11 @@ impl Tcp {
     }
 
     fn kill(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.flow.lock().state = FlowState::Closed;
+        {
+            let mut f = self.flow.lock();
+            f.state = FlowState::Closed;
+            self.closed.store(true, Ordering::Release);
+        }
         self.out.lock().take();
         let _ = self.stream.shutdown(Shutdown::Both);
         self.cv.notify_all();
@@ -2070,5 +2083,35 @@ mod tests {
         }
         let expected: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'g', i]).collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn packet_cache_skips_closed_tcp_stream() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _peer = l.accept().unwrap();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let peer = PeerId([9; 16]);
+        let socket = "peerparty-ip:t:7777:1";
+        let t = Arc::new(Tcp {
+            peer,
+            socket: socket.into(),
+            stream: s,
+            opener: false,
+            local_addr: None,
+            out: Mutex::new(Some(tx)),
+            queued: AtomicUsize::new(0),
+            acked: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            flow: Mutex::new(Flow { sent: 0, acked: 0, state: FlowState::Open, reading: true, writing: true, peer_done: false }),
+            cv: Condvar::new(),
+        });
+        let cache = PacketCache { udp: None, tcp: Some(t.clone()) };
+        assert!(cache.tcp_hit(peer, socket));
+        assert!(!cache.tcp_hit(peer, "peerparty-ip:t:7777:2"));
+        t.kill();
+        assert!(t.closed.load(Ordering::Acquire));
+        assert!(t.flow.lock().state == FlowState::Closed);
+        assert!(!cache.tcp_hit(peer, socket), "killed stream must not hit PacketCache");
     }
 }
