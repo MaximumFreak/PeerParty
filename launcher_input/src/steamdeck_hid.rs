@@ -316,13 +316,20 @@ mod imp {
     /// Releases the Steam Input companion slot when its evdev reader exits and reverts the
     /// Deck controller immediately to `hidraw`.
     pub fn release_steam_companion(vpad_path: &str) {
-        let mut guard = DECK_BRIDGE.lock();
-        if let Some(b) = guard.as_mut()
-            && b.steam_vpad_path.as_deref() == Some(vpad_path)
-        {
-            b.steam_vpad_path = None;
-            let s = b.blender.lock().on_steam_disconnected();
-            *b.state.lock() = s;
+        let update = {
+            let mut guard = DECK_BRIDGE.lock();
+            if let Some(b) = guard.as_mut()
+                && b.steam_vpad_path.as_deref() == Some(vpad_path)
+            {
+                b.steam_vpad_path = None;
+                let s = b.blender.lock().on_steam_disconnected();
+                Some((b.state.clone(), s))
+            } else {
+                None
+            }
+        };
+        if let Some((state, s)) = update {
+            crate::linux_pads::publish_state(&state, s);
         }
     }
 
@@ -607,7 +614,7 @@ mod imp {
                     let out = blender
                         .lock()
                         .on_hidraw_with_overlay(s, std::time::Instant::now(), steam_overlay);
-                    *state.lock() = out;
+                    crate::linux_pads::publish_state(&state, out);
                 }
             }
             reader_alive.store(false, Ordering::Release);

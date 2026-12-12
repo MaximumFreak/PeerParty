@@ -268,9 +268,18 @@ impl InputHub {
         self.with_kbm(|k| k.key_presses)
     }
 
-    /// Key and button events so far (`Kbm::others`).
+    /// Key and button events so far (`Kbm::others`, plus Linux pad state transitions so
+    /// event-driven pad wakeups run a full `tick()` immediately instead of `kbm_tick()`).
     pub fn kbm_others(&mut self) -> u64 {
-        self.with_kbm(|k| k.others)
+        let kbm = self.with_kbm(|k| k.others);
+        #[cfg(unix)]
+        {
+            kbm.wrapping_add(crate::linux_pads::input_seq())
+        }
+        #[cfg(not(unix))]
+        {
+            kbm
+        }
     }
 
     /// The pane the last whole publish gave the combined keyboard and mouse, if any.

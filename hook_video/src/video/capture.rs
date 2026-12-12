@@ -896,6 +896,17 @@ impl D3d11Ring {
         self.handles[i]
     }
 
+    /// The shared content fence's NT handle (for importing it into another API such as Vulkan).
+    pub fn content_handle(&self) -> HANDLE {
+        self.handles[SLOTS]
+    }
+
+    /// Advances and returns the next monotonically increasing content fence value.
+    pub fn next_content_value(&mut self) -> u64 {
+        self.value += 1;
+        self.value
+    }
+
     /// Tells the session about this set.
     pub fn report(&self, api: &str) {
         let k = Kind { width: self.width, height: self.height, format: self.format, color_space: self.color_space };

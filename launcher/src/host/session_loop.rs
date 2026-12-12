@@ -15,6 +15,8 @@ fn next_step_due(due: Instant, now: Instant, open: bool, wait_ms: u32) -> Instan
 
 impl SessionHost {
     pub(super) fn run(mut self) {
+        #[cfg(unix)]
+        peerparty_launcher_input::linux_pads::set_input_wake(Some(std::sync::Arc::new(desktop::notify_input)));
         // When the next whole tick is due. The raw input of a moving mouse wakes the wait
         // up to a thousand times a second: before then, with no overlay open and no key
         // or button changed, only the keyboards and mice are published (`kbm_tick`).
@@ -68,6 +70,8 @@ impl SessionHost {
             crate::launch::shell_note("session: all copies exited; finishing host");
         }
         self.input.set_direct_routing(input_hub::DirectRouting::default());
+        #[cfg(unix)]
+        peerparty_launcher_input::linux_pads::set_input_wake(None);
         #[cfg(windows)]
         input::set_local_fallback_monitor(None);
         input::capture(false);
@@ -180,16 +184,9 @@ impl SessionHost {
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
             16
         } else if self.compositor.is_some() && self.in_front() {
-            // 250 Hz on Linux (where `wait()` uses `thread::sleep`) so evdev/hidraw pad
-            // states reach `input_shm` in ~2-4 ms instead of waiting up to 16 ms.
-            #[cfg(unix)]
-            {
-                4
-            }
-            #[cfg(not(unix))]
-            {
-                16
-            }
+            // Event-driven pad wakeups (`linux_pads::set_input_wake`) wake `desktop::wait`
+            // immediately on evdev/hidraw state changes, so 60 Hz idle pacing is plenty.
+            16
         } else if self.in_front() {
             33
         } else {

@@ -272,9 +272,18 @@ mod unix {
     pub type Ended = Arc<AtomicBool>;
 
     static EXIT_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+    static PENDING_INPUT: AtomicBool = AtomicBool::new(false);
 
     /// Wakes `wait()` immediately when a child game exits, eliminating 200 Hz sleep polling.
     pub fn notify_ended() {
+        let _g = EXIT_WAKE.0.lock();
+        EXIT_WAKE.1.notify_all();
+    }
+
+    /// Wakes `wait()` immediately when a Linux gamepad reader observes a state change,
+    /// eliminating 250 Hz idle polling while cutting gamepad-to-SHM latency to sub-millisecond.
+    pub fn notify_input() {
+        PENDING_INPUT.store(true, Ordering::Release);
         let _g = EXIT_WAKE.0.lock();
         EXIT_WAKE.1.notify_all();
     }
@@ -284,10 +293,14 @@ mod unix {
 
     pub fn dpi_aware() {}
 
-    /// Waits up to `ms` for the game to end. True once it has.
+    /// Waits up to `ms` for the game to end or fresh gamepad input to arrive. True once
+    /// the game has ended.
     pub fn wait(ended: &Ended, ms: u32) -> bool {
         if ended.load(Ordering::Acquire) {
             return true;
+        }
+        if PENDING_INPUT.swap(false, Ordering::AcqRel) {
+            return ended.load(Ordering::Acquire);
         }
         if ms == 0 {
             return false;
@@ -297,6 +310,9 @@ mod unix {
         loop {
             if ended.load(Ordering::Acquire) {
                 return true;
+            }
+            if PENDING_INPUT.swap(false, Ordering::AcqRel) {
+                return false;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -385,5 +401,27 @@ mod tests {
         assert_eq!(landscape_mode("1920x1080i"), Some((1920, 1080)));
         assert_eq!(landscape_mode("0x0"), None);
         assert_eq!(landscape_mode("wide"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_wait_wakes_immediately_on_notify_input() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        let ended = Arc::new(AtomicBool::new(false));
+        // Clear any leftover flag from another test.
+        let _ = wait(&ended, 0);
+
+        let start = Instant::now();
+        let handle = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            notify_input();
+        });
+        assert!(!wait(&ended, 1000));
+        let elapsed = start.elapsed();
+        handle.join().unwrap();
+        assert!(elapsed < Duration::from_millis(250), "wait() should wake on notify_input(), took {elapsed:?}");
     }
 }

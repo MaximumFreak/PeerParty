@@ -273,25 +273,54 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// Makes the device, with what importing shared textures takes added for a split-screen
-/// copy whose frames the session draws (as the game asked, if the driver refuses).
+/// Makes the device, with what importing shared textures (and, when supported, signalling
+/// the shared content fence via timeline semaphore) takes added for a split-screen copy
+/// whose frames the session draws (falling back to memory-import-only or as the game asked).
 pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize) -> i32, phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
     let mut can_capture = false;
     let mut r = None;
     if super::super::capture::wanted() && !info.is_null() {
         let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
-        let (more, possible) = vkcapture::extensions_for(phys, &given);
-        if let Some(list) = more {
-            let changed = vkcapture::DeviceCreateInfo { ext_count: list.len() as u32, exts: list.as_ptr(), ..given };
-            let hr = real(phys, &changed as *const vkcapture::DeviceCreateInfo as *const u8, alloc, out);
-            if hr == 0 {
-                can_capture = true;
-                r = Some(hr);
+        let plan = vkcapture::extensions_for(phys, &given);
+        if plan.can_import {
+            let need_timeline_feature = plan.can_timeline && !vkcapture::has_timeline_feature_struct(given.next);
+            if plan.list.is_some() || need_timeline_feature {
+                let mut tl = vkcapture::TimelineSemaphoreFeatures { s_type: 1000207000, next: given.next, timeline_semaphore: 1 };
+                let (ext_count, exts) = match plan.list.as_ref() {
+                    Some(list) => (list.len() as u32, list.as_ptr()),
+                    None => (given.ext_count, given.exts),
+                };
+                let changed = vkcapture::DeviceCreateInfo {
+                    next: if need_timeline_feature { &mut tl as *mut _ as usize } else { given.next },
+                    ext_count,
+                    exts,
+                    ..given
+                };
+                let hr = real(phys, &changed as *const vkcapture::DeviceCreateInfo as *const u8, alloc, out);
+                if hr == 0 {
+                    can_capture = true;
+                    r = Some(hr);
+                } else if plan.can_timeline {
+                    // Retry with shared-texture import extensions only (without timeline/win32 semaphore).
+                    if let Some(mem_list) = plan.mem_only {
+                        let changed_mem = vkcapture::DeviceCreateInfo { ext_count: mem_list.len() as u32, exts: mem_list.as_ptr(), ..given };
+                        let hr2 = real(phys, &changed_mem as *const vkcapture::DeviceCreateInfo as *const u8, alloc, out);
+                        if hr2 == 0 {
+                            can_capture = true;
+                            r = Some(hr2);
+                        } else {
+                            log!("video: the Vulkan device refused the extensions for shared textures ({hr2}); made as the game asked");
+                        }
+                    } else {
+                        // Memory-import extensions were already requested by the game.
+                        can_capture = true;
+                    }
+                } else {
+                    log!("video: the Vulkan device refused the extensions for shared textures ({hr}); made as the game asked");
+                }
             } else {
-                log!("video: the Vulkan device refused the extensions for shared textures ({hr}); made as the game asked");
+                can_capture = true;
             }
-        } else {
-            can_capture = possible;
         }
     }
     let r = r.unwrap_or_else(|| real(phys, info, alloc, out));
@@ -474,9 +503,9 @@ pub(super) fn forget_swapchain(dev: usize, swap: u64) {
     forget_window(&[swap]);
     let mut w = crate::sys::lock(&WORLD);
     let world = &mut *w;
-    if let (Some(s), Some(d)) = (world.swaps.remove(&swap), world.devices.get(&dev)) {
-        if let Some(c) = d.capture.as_ref() {
-            c.idle();
+    if let (Some(s), Some(d)) = (world.swaps.remove(&swap), world.devices.get_mut(&dev)) {
+        if let Some(c) = d.capture.as_mut() {
+            c.idle(d.funcs.as_ref(), dev);
         }
         if let Some(fx) = d.funcs.as_ref() {
             let fences: Vec<u64> = d.pools.values().flat_map(|p| p.1.iter().map(|r| r.1)).collect();
