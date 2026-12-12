@@ -562,7 +562,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             }
         }
         let size_override = unpack_size_override(override_packed);
-        let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some());
+        let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some() || p.draw.hud.is_some());
         // A device on the copies' adapter (or default adapter when GPU UI is active).
         if gpu.is_none()
             && let Some(luid) = prefer.take().or_else(|| {
@@ -601,6 +601,8 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         };
         shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
         if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
+            waiting_for_vblank = false;
+            vblank_at = None;
             set_live(shared, &panes, false);
             dirty = false;
             continue;
@@ -635,6 +637,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 waitable_ready = false;
                 vblank_at = None;
                 hwnd_flip_stalls = 0;
+                shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
                 dirty = true;
             } else if r.swap == 0 {
                 note_all(&panes, "session: compositor swap chain switch lost the swap chain; making a new device");
@@ -644,18 +647,32 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 waiting_for_vblank = false;
                 waitable_ready = false;
                 vblank_at = None;
+                shared.composition_active.store(false, Ordering::Release);
                 set_live(shared, &panes, false);
                 reset_gpu(&mut panes);
                 gpu = None;
                 failed_luid = None;
                 set_failed(shared, &panes, false);
                 continue;
-            } else if want_comp {
-                r.fallbacks.dcomp_failed = true;
-                note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
             } else {
-                r.fallbacks.hwnd_flip_failed = true;
-                note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
+                if want_comp {
+                    r.fallbacks.dcomp_failed = true;
+                    note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
+                } else {
+                    r.fallbacks.hwnd_flip_failed = true;
+                    note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
+                }
+                // `switch_swap_chain_for` already tore down and recreated the fallback swap
+                // chain (with a fresh waitable handle), so reset VBlank pacing state and redraw.
+                if waiting_for_vblank {
+                    signal_pace_all(&panes);
+                }
+                waiting_for_vblank = false;
+                waitable_ready = false;
+                vblank_at = None;
+                hwnd_flip_stalls = 0;
+                shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+                dirty = true;
             }
         }
         open_pane_surfaces(r, &mut panes, &mut dirty);
@@ -710,9 +727,14 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             dirty = true;
         }
         if waiting_for_vblank {
-            // `wake` interrupted our VBlank wait for a state/UI update: return to wait
-            // for `r.waitable` so we keep VBlank phase and consume the semaphore once.
-            continue;
+            if r.waitable.is_null() {
+                waiting_for_vblank = false;
+                signal_pace_all(&panes);
+            } else {
+                // `wake` interrupted our VBlank wait for a state/UI update: return to wait
+                // for `r.waitable` so we keep VBlank phase and consume the semaphore once.
+                continue;
+            }
         }
         let (fresh, all_expected) = any_fresh_with_expected(&mut panes, frames, expected_mask);
         set_live(shared, &panes, true);
@@ -880,60 +902,78 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
     drop(gpu);
 }
 
-fn sync_shared_want(shared: &Shared, panes: &mut Vec<Pane>, seen: &mut u64, dirty: &mut bool) {
+fn release_ring(r: &RingBlock) {
+    let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+        | r.header().set_flag(FLAG_HIDDEN, false);
+    if wake_copy {
+        r.signal_pace();
+    }
+    r.header().stop_reading();
+}
+
+pub(super) fn sync_shared_want(shared: &Shared, panes: &mut Vec<Pane>, seen: &mut u64, dirty: &mut bool) {
     let w = shared.want.lock();
     if w.0 == *seen {
         return;
     }
     *seen = w.0;
+    let still_owned = |ring: &Arc<RingBlock>| {
+        w.1.iter().any(|x| !x.preview && x.ring.as_ref().is_some_and(|r| Arc::ptr_eq(r, ring)))
+    };
     if w.1.len() < panes.len() {
         for p in panes.drain(w.1.len()..) {
             if !p.draw.preview
                 && let Some(r) = &p.draw.ring
+                && !still_owned(r)
             {
-                let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                    | r.header().set_flag(FLAG_HIDDEN, false);
-                if wake_copy {
-                    r.signal_pace();
-                }
-                r.header().stop_reading();
+                release_ring(r);
             }
         }
     }
     panes.resize_with(w.1.len(), Pane::default);
     for (p, d) in panes.iter_mut().zip(w.1.iter()) {
+        let same_ring = match (&p.draw.ring, &d.ring) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         let same_surface = match (&p.draw.surface, &d.surface) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        if !same_surface {
+        if !same_ring {
+            if !p.draw.preview
+                && let Some(r) = &p.draw.ring
+                && !still_owned(r)
+            {
+                release_ring(r);
+            }
+            p.opened = None;
+            p.previous = None;
+            p.failed = None;
+            p.failed_on = None;
+            p.shown = Shown::default();
+            p.cursor_tex = None;
+            p.last_cursor_gen = 0;
+        } else if !same_surface {
             // A new set: the old one's last frame stays up meanwhile.
             let old = p.opened.take().filter(|o| o.last.is_some());
             p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
             p.failed = None;
             p.failed_on = None;
             if !p.draw.preview
-                && (d.surface.is_none() || d.preview)
+                && (d.surface.is_none() || (d.preview && p.draw.ring.as_ref().is_none_or(|r| !still_owned(r))))
                 && let Some(r) = &p.draw.ring
             {
-                let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                    | r.header().set_flag(FLAG_HIDDEN, false);
-                if wake_copy {
-                    r.signal_pace();
-                }
-                r.header().stop_reading();
+                release_ring(r);
             }
         } else if !p.draw.preview
             && d.preview
             && let Some(r) = &p.draw.ring
+            && !still_owned(r)
         {
-            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
-                | r.header().set_flag(FLAG_HIDDEN, false);
-            if wake_copy {
-                r.signal_pace();
-            }
-            r.header().stop_reading();
+            release_ring(r);
         }
         if d.toast.is_none() {
             p.toast_tex = None;

@@ -71,6 +71,7 @@ pub(super) struct Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        self.egui = None;
         if !self.waitable.is_null() {
             unsafe { CloseHandle(self.waitable) };
         }
@@ -539,13 +540,23 @@ impl Renderer {
         }
         let pitch = mapped[1] & 0xffff_ffff;
         let rows = p.slot(slot);
-        let n = (p.width * peerparty_protocol::frame_ring::bytes_per_pixel(p.format).unwrap_or(4)) as usize;
-        for y in 0..p.height as usize {
-            let from = &rows[y * p.stride as usize..y * p.stride as usize + n];
-            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (mapped[0] + y * pitch) as *mut u8, n) };
+        let n = (p.width as usize).saturating_mul(peerparty_protocol::frame_ring::bytes_per_pixel(p.format).unwrap_or(4) as usize);
+        let stride = p.stride as usize;
+        let height = p.height as usize;
+        let valid = mapped[0] != 0
+            && n <= stride
+            && n <= pitch
+            && rows.len() >= height.saturating_mul(stride);
+        if valid {
+            for y in 0..height {
+                let from = &rows[y * stride..y * stride + n];
+                unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (mapped[0] + y * pitch) as *mut u8, n) };
+            }
         }
         vcall!(self.ctx, 15, fn(usize, u32) -> (), o.tex[0], 0);
-        o.uploaded = Some((slot, seq));
+        if valid {
+            o.uploaded = Some((slot, seq));
+        }
     }
 
     /// A copy's textures and fences, opened here; for pixels, a texture to upload them to.
