@@ -479,15 +479,23 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         out
     };
     let mut matched = Vec::new();
+    let mut matched_devs = Vec::new();
+    let mut live_devs = Vec::new();
     for ptr in snapshot {
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
-        let is_match = {
+        let (is_match, dev) = {
             let inner = crate::sys::lock(&com.inner);
-            inner.hwnd == hwnd
+            (inner.hwnd == hwnd, inner.device)
         };
         if is_match {
             matched.push(ptr);
+            if dev != 0 && !matched_devs.contains(&dev) {
+                matched_devs.push(dev);
+            }
         } else {
+            if dev != 0 && !live_devs.contains(&dev) {
+                live_devs.push(dev);
+            }
             release(ptr);
         }
     }
@@ -506,6 +514,11 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
         super::fullscreen::forget_swap(ptr);
         d3d12::forget_swap(ptr);
         release(ptr);
+    }
+    for dev in matched_devs {
+        if !live_devs.contains(&dev) {
+            d3d12::forget_device(dev);
+        }
     }
     log!("video: window 0x{hwnd:x} destroyed: released {count} virtual DXGI swapchain(s)");
     true
@@ -1009,16 +1022,27 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
 
         let mut ring_info = None;
         let queue = inner.queue;
+        let device = inner.device;
         if let Some(ring) = &mut inner.ring
             && cur < SLOTS
             && ring.content != 0
             && queue != 0
         {
-            ring.last_signaled = ring.last_signaled.wrapping_add(1);
-            let val = ring.last_signaled;
+            let val = ring.last_signaled.wrapping_add(1);
             // ID3D12CommandQueue::Signal is slot 14 (zero CopyResource, zero command list).
             let hr = vcall!(queue, 14, fn(usize, u64) -> i32, ring.content, val);
-            if hr >= 0 && capture::enabled() {
+            if hr < 0 {
+                if device != 0 {
+                    // ID3D12Device::GetDeviceRemovedReason is slot 37.
+                    let reason = vcall!(device, 37, fn() -> i32);
+                    if reason < 0 {
+                        return reason;
+                    }
+                }
+                return hr;
+            }
+            ring.last_signaled = val;
+            if capture::enabled() {
                 capture::publish(ring.generation, cur, val);
             }
             ring_info = Some((ring.generation, ring.release_fence, ring.release_completed()));
@@ -1077,7 +1101,10 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         }
         release(rel_fence);
         let next = chosen.unwrap_or((cur + 1) % buf_count);
-        crate::sys::lock(&com.inner).current_slot = next;
+        let mut inner = crate::sys::lock(&com.inner);
+        if inner.ring.as_ref().is_some_and(|r| r.generation == generation) {
+            inner.current_slot = next;
+        }
     }
 
     if should_pace {
@@ -1118,12 +1145,20 @@ crate::sys::ffi::ffi_fn! {
             if buffer >= inner.desc.buffer_count || (buffer as usize) >= SLOTS {
                 return DXGI_ERROR_INVALID_CALL;
             }
-            inner.ring.as_ref().map_or(0, |r| r.textures[buffer as usize])
+            let r = inner.ring.as_ref().map_or(0, |r| r.textures[buffer as usize]);
+            if r != 0 {
+                // AddRef inside the lock so a concurrent window_destroyed/ResizeBuffers
+                // cannot free the texture before QueryInterface runs.
+                vcall!(r, 1, fn() -> u32);
+            }
+            r
         };
         if res == 0 {
             return DXGI_ERROR_INVALID_CALL;
         }
-        vcall!(res, 0, fn(*const Guid, *mut usize) -> i32, riid, out)
+        let hr = vcall!(res, 0, fn(*const Guid, *mut usize) -> i32, riid, out);
+        release(res);
+        hr
     }
 }
 
@@ -1227,7 +1262,13 @@ fn resize_impl(
         let keep_win = super::fullscreen::keep_windowed();
         let eff_flags = super::fullscreen::keep_flags(flags, keep_win);
 
-        // Release overlay wrappers before dropping/recreating backbuffers.
+        // Allocate the new ring before mutating queue/overlay state so a failure leaves
+        // the existing swapchain intact.
+        let Some(new_ring) = SharedD3d12Ring::new(inner.device, rw, rh, fmt, inner.desc.buffer_usage) else {
+            return E_FAIL;
+        };
+
+        // Release overlay wrappers before dropping the old backbuffers.
         if let Some(Some(r)) = &mut inner.overlay {
             r.release_buffers();
         }
@@ -1248,9 +1289,12 @@ fn resize_impl(
             }
         }
 
-        let Some(new_ring) = SharedD3d12Ring::new(inner.device, rw, rh, fmt, inner.desc.buffer_usage) else {
-            return E_FAIL;
-        };
+        if capture::typeless(fmt) != capture::typeless(inner.desc.format)
+            || !supports_color_space(fmt, inner.color_space)
+        {
+            inner.color_space = default_color_space(fmt);
+        }
+
         // Drop old ring (waits briefly for GPU idle and retires old NT handles).
         inner.ring = Some(new_ring);
         inner.desc.buffer_count = new_count;
@@ -1519,8 +1563,14 @@ crate::sys::ffi::ffi_fn! {
         let mut inner = crate::sys::lock(&com.inner);
         let prev = inner.max_frame_latency;
         inner.max_frame_latency = max_latency;
-        if !inner.waitable_sem.is_null() && max_latency > prev {
-            unsafe { ReleaseSemaphore(inner.waitable_sem, (max_latency - prev) as i32, std::ptr::null_mut()) };
+        if !inner.waitable_sem.is_null() {
+            if max_latency > prev {
+                unsafe { ReleaseSemaphore(inner.waitable_sem, (max_latency - prev) as i32, std::ptr::null_mut()) };
+            } else if max_latency < prev {
+                for _ in 0..(prev - max_latency) {
+                    unsafe { WaitForSingleObject(inner.waitable_sem, 0) };
+                }
+            }
         }
         S_OK
     }
@@ -1931,8 +1981,20 @@ mod tests {
         // Waitable object is immediately signaled for frame 0 and is a duplicated handle.
         let wait_h = vcall!(swap, 33, fn() -> HANDLE);
         assert!(!wait_h.is_null());
+        // Increasing then decreasing max frame latency drains extra semaphore tokens.
+        assert_eq!(vcall!(swap, 31, fn(u32) -> i32, 3), S_OK);
+        assert_eq!(vcall!(swap, 31, fn(u32) -> i32, 1), S_OK);
         assert_eq!(unsafe { WaitForSingleObject(wait_h, 100) }, 0);
+        // Only 1 token should have been available after draining back to latency 1.
+        assert_ne!(unsafe { WaitForSingleObject(wait_h, 0) }, 0);
         unsafe { CloseHandle(wait_h) };
+
+        // DXGI_PRESENT_TEST must not advance backbuffer index or present count.
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, DXGI_PRESENT_TEST), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0);
+        let mut test_cnt = 99u32;
+        assert_eq!(vcall!(swap, 17, fn(*mut u32) -> i32, &mut test_cnt), S_OK);
+        assert_eq!(test_cnt, 0);
 
         // Render red directly into GetBuffer(0) and Present(0, 0) with zero CopyResource.
         let mut buf0 = 0usize;
@@ -2007,6 +2069,29 @@ mod tests {
         assert_eq!(vcall!(swap, 37, fn(u32, *mut u32) -> i32, COLOR_SPACE_HDR10, &mut cs_support), S_OK);
         assert_eq!(cs_support, DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT);
         assert_eq!(vcall!(swap, 38, fn(u32) -> i32, COLOR_SPACE_HDR10), S_OK);
+
+        // Resizing from HDR10 (24) to SDR (87) resets color_space to sRGB, and to fp16 (10)
+        // resets to scRGB; zero buffer_count/format preserves current values.
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, 64, 32, 87, 0), S_OK);
+        {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            assert_eq!(inner.color_space, COLOR_SPACE_SRGB);
+            assert_eq!(inner.desc.buffer_count, 3);
+        }
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, 64, 32, 10, 0), S_OK);
+        {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            assert_eq!(inner.color_space, COLOR_SPACE_SCRGB);
+        }
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, 64, 32, 0, 0), S_OK);
+        {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            assert_eq!(inner.desc.format, 10);
+            assert_eq!(inner.color_space, COLOR_SPACE_SCRGB);
+        }
 
         // Fullscreen state round-trip.
         assert_eq!(vcall!(swap, 10, fn(i32, usize) -> i32, 1, 0), S_OK);
