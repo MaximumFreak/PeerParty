@@ -35,6 +35,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
   frames and captures frames for split screen; `net/` runs the shared LAN, DNS and the
   typed-IP forwarder.
 - `launcher_rt`: shared launcher runtime (`os`, `portable`, `i18n`, `launch_types`, `logging`, `store`, `display`, `linux_display`, `mmap`, `pin`, `shell_state`, `steamos`, `icon_art`) extracted from `launcher` so launcher subsystems can compile as separate workspace crates.
+- `launcher_input`: controller, HID, WGI, Linux evdev, Steam Deck hidraw, Raw Input, and per-copy virtual input hub (`pad`, `input_hub`, `input`, `wgi_pads`, `linux_pads`, `steamdeck_hid`, `wake`) extracted from `launcher`.
 - `launcher`: `peerparty.exe`. `main.rs` and `launch.rs` start a game (or a split-screen
   session) with the hook; `ui/` is the launcher window; `host/` runs beside the game,
   draws the overlay and composites split-screen frames. `build.rs` builds the hook for
