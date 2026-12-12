@@ -1,0 +1,24 @@
+[package]
+name = "peerparty_launcher_ui_kit"
+description = "Shared egui theme, icons, widgets, animation helpers, gamepad navigation, and pattern matching for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.37", default-features = false }
+peerparty_core = { path = "../core" }
+peerparty_launcher_input = { path = "../launcher_input" }
+peerparty_launcher_rt = { path = "../launcher_rt" }
+peerparty_launcher_sys = { path = "../launcher_sys" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+regex = "1"
+
+[lints]
+workspace = true

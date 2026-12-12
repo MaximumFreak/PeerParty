@@ -7,7 +7,7 @@
 use eframe::egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::theme;
-use crate::host::pad::Style;
+use peerparty_launcher_input::pad::Style;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {

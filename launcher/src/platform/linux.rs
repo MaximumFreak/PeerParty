@@ -4,76 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{FontFile, Rgba, UiFonts};
-use crate::backend::linux::{self, home, xdg_dir};
+use super::Rgba;
+use crate::backend::linux::{self, xdg_dir};
 
 pub use crate::backend::linux::control::close_game;
 pub use peerparty_launcher_rt::os::linux::{
     local_time, logs_dir, process_exe, quiet, user_name,
 };
 pub use crate::backend::linux::scan::{scan_installed_games, steam_dir};
-
-/// The folders fonts are installed in: the system's, then the user's.
-fn font_dirs() -> Vec<PathBuf> {
-    let mut out = vec![PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
-    out.extend(xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("fonts")));
-    out.extend(home().map(|h| h.join(".fonts")));
-    out
-}
-
-/// The first of these font files found (by file name, anywhere a few folders down in
-/// the font folders), with the face to use in it.
-fn first_font(names: &[(&str, u32)]) -> Option<FontFile> {
-    fn find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
-        let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
-        if let Some(e) = entries.iter().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)) {
-            return Some(e.path());
-        }
-        if depth == 0 {
-            return None;
-        }
-        entries.iter().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).find_map(|e| find(&e.path(), name, depth - 1))
-    }
-    let dirs = font_dirs();
-    names.iter().find_map(|(name, index)| dirs.iter().find_map(|d| find(d, name, 4)).map(|path| FontFile { path, index: *index }))
-}
-
-/// The interface fonts: Noto Sans (SteamOS's and most systems'), else the common others.
-/// No icon font: `ui::icons` draws its shapes.
-pub fn ui_fonts() -> UiFonts {
-    UiFonts {
-        regular: first_font(&[("NotoSans-Regular.ttf", 0), ("Cantarell-Regular.otf", 0), ("DejaVuSans.ttf", 0), ("LiberationSans-Regular.ttf", 0)]),
-        semibold: first_font(&[("NotoSans-SemiBold.ttf", 0), ("NotoSans-Bold.ttf", 0), ("Cantarell-Bold.otf", 0), ("DejaVuSans-Bold.ttf", 0)]),
-        mono: first_font(&[("NotoSansMono-Regular.ttf", 0), ("DejaVuSansMono.ttf", 0), ("LiberationMono-Regular.ttf", 0)]),
-        icons: None,
-    }
-}
-
-/// A font for a character the interface fonts lack, by Unicode block. `lang` picks the
-/// face of Noto's CJK collection (Japanese, Korean, Simplified or Traditional Chinese).
-pub fn fallback_font(c: char, lang: &str) -> Option<FontFile> {
-    let cjk_face = match lang {
-        "ja" => 0,
-        "ko" => 1,
-        "zh-TW" => 3,
-        _ => 2,
-    };
-    let cjk = [("NotoSansCJK-Regular.ttc", cjk_face), ("NotoSansCJKsc-Regular.otf", 0), ("wqy-microhei.ttc", 0), ("DroidSansFallbackFull.ttf", 0)];
-    let names: &[(&str, u32)] = match c as u32 {
-        0x1100..=0x11FF | 0x3040..=0x30FF | 0x3130..=0x318F | 0x31F0..=0x31FF | 0xAC00..=0xD7AF | 0x2E80..=0x2FDF | 0x3000..=0x303F
-        | 0x3100..=0x312F | 0x3190..=0x31EF | 0x3200..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => &cjk,
-        0x0E00..=0x0EFF => &[("NotoSansThai-Regular.ttf", 0)],
-        0x0900..=0x0DFF => &[("NotoSansDevanagari-Regular.ttf", 0)],
-        0x1F000..=0x1FAFF | 0x2600..=0x27BF => &[("NotoColorEmoji.ttf", 0), ("NotoSansSymbols2-Regular.ttf", 0), ("DejaVuSans.ttf", 0)],
-        _ => &[("NotoSansSymbols2-Regular.ttf", 0), ("NotoSansSymbols-Regular.ttf", 0), ("DejaVuSans.ttf", 0)],
-    };
-    first_font(names)
-}
-
-/// The desktop's reduced-motion setting isn't one there is everywhere: animations on.
-pub fn animations_enabled() -> bool {
-    true
-}
 
 /// Windows' background mode has no match here (a lowered priority can't be raised
 /// again without privileges): nothing changes.

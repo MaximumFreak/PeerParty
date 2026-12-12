@@ -1903,6 +1903,7 @@ dependencies = [
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
  "peerparty_launcher_sys",
+ "peerparty_launcher_ui_kit",
  "peerparty_protocol",
  "png",
  "regex",
@@ -2152,6 +2153,19 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_ui_kit"
+version = "1.5.4"
+dependencies = [
+ "eframe",
+ "peerparty_core",
+ "peerparty_launcher_input",
+ "peerparty_launcher_rt",
+ "peerparty_launcher_sys",
+ "regex",
  "windows-sys 0.61.2",
 ]
 

@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 pub use super::Rgba;
-use super::{FontFile, UiFonts};
 use std::{mem, ptr};
 
 use windows_sys::Win32::Graphics::Gdi::{
@@ -288,60 +287,6 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     let mut f = Find { ours: std::env::current_exe().ok()?, found: ptr::null_mut() };
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
     (!f.found.is_null()).then_some(f.found)
-}
-
-fn fonts_dir() -> PathBuf {
-    let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
-    win.join("Fonts")
-}
-
-/// The first of these font files that exists, with the face to use in it.
-fn first_font(names: &[(&str, u32)]) -> Option<FontFile> {
-    let dir = fonts_dir();
-    names.iter().map(|(n, i)| (dir.join(n), *i)).find(|(p, _)| p.is_file()).map(|(path, index)| FontFile { path, index })
-}
-
-/// The interface fonts: Segoe UI, its semibold, Consolas, and the Fluent (or MDL2) icon
-/// font. Fonts Wine and Proton prefixes have come after them (no font is built in).
-pub fn ui_fonts() -> UiFonts {
-    UiFonts {
-        regular: first_font(&[("segoeui.ttf", 0), ("tahoma.ttf", 0), ("arial.ttf", 0), ("verdana.ttf", 0), ("micross.ttf", 0)]),
-        semibold: first_font(&[("seguisb.ttf", 0), ("segoeuib.ttf", 0), ("tahomabd.ttf", 0), ("arialbd.ttf", 0)]),
-        mono: first_font(&[("consola.ttf", 0), ("CascadiaMono.ttf", 0), ("lucon.ttf", 0), ("cour.ttf", 0)]),
-        icons: first_font(&[("SegoeIcons.ttf", 0), ("segmdl2.ttf", 0)]),
-    }
-}
-
-/// A font for a character the interface fonts lack (another script, a symbol), by
-/// Unicode block. `lang` picks between the Chinese, Japanese and Korean fonts.
-pub fn fallback_font(c: char, lang: &str) -> Option<FontFile> {
-    // The collections' "UI" faces (Yu Gothic UI, Microsoft YaHei UI, JhengHei UI) are
-    // drawn to sit on Segoe UI's baseline, so a Latin word among them lines up.
-    let cjk: &[(&str, u32)] = match lang {
-        "ja" => &[("YuGothM.ttc", 1), ("meiryo.ttc", 2), ("msgothic.ttc", 0), ("msyh.ttc", 1)],
-        "ko" => &[("malgun.ttf", 0), ("msyh.ttc", 1)],
-        "zh-TW" => &[("msjh.ttc", 1), ("msjh.ttf", 0), ("msyh.ttc", 1)],
-        _ => &[("msyh.ttc", 1), ("msyh.ttf", 0), ("simsun.ttc", 0), ("YuGothM.ttc", 1)],
-    };
-    let names: &[(&str, u32)] = match c as u32 {
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => &[("malgun.ttf", 0)],
-        0x3040..=0x30FF | 0x31F0..=0x31FF => &[("YuGothM.ttc", 1), ("meiryo.ttc", 2), ("msgothic.ttc", 0)],
-        0x2E80..=0x2FDF | 0x3000..=0x303F | 0x3100..=0x312F | 0x3190..=0x31EF | 0x3200..=0x9FFF | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF => cjk,
-        0x0E00..=0x0EFF => &[("LeelawUI.ttf", 0), ("leelawad.ttf", 0)],
-        0x0900..=0x0DFF => &[("Nirmala.ttc", 0), ("Nirmala.ttf", 0)],
-        0x1F000..=0x1FAFF | 0x2600..=0x27BF => &[("seguiemj.ttf", 0), ("seguisym.ttf", 0)],
-        _ => &[("seguisym.ttf", 0)],
-    };
-    first_font(names)
-}
-
-/// Windows' "Animation effects" (Settings > Accessibility > Visual effects).
-pub fn animations_enabled() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
-    let mut on = 1i32;
-    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
-    ok == 0 || on != 0
 }
 
 /// Background mode: this process's CPU, disk and memory priority drop below a game's.

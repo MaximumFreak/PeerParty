@@ -54,7 +54,7 @@ pub fn effects() -> bool {
 }
 
 pub fn set_effects(on: bool) {
-    EFFECTS.store(on && crate::platform::animations_enabled(), Ordering::Relaxed);
+    EFFECTS.store(on && crate::sys_fonts::animations_enabled(), Ordering::Relaxed);
 }
 
 /// How long transitions take (none with effects off).
@@ -91,7 +91,7 @@ pub fn have_icon_font() -> bool {
     ICON_FONT.load(Ordering::Relaxed)
 }
 
-fn load(f: &crate::platform::FontFile) -> Option<egui::FontData> {
+fn load(f: &crate::sys_fonts::FontFile) -> Option<egui::FontData> {
     let bytes = std::fs::read(&f.path).ok()?;
     let mut d = egui::FontData::from_owned(bytes);
     d.index = f.index;
@@ -104,7 +104,7 @@ fn load(f: &crate::platform::FontFile) -> Option<egui::FontData> {
 /// found the first time a character needs it. A character nothing has shows as a box.
 /// Called again when the language changes (the provider stays).
 pub fn install_fonts(ctx: &egui::Context) {
-    let sys = crate::platform::ui_fonts();
+    let sys = crate::sys_fonts::ui_fonts();
     let mut defs = egui::FontDefinitions::empty();
     let mut proportional = Vec::new();
     if let Some(d) = sys.regular.as_ref().and_then(load) {
@@ -142,7 +142,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     let loaded: Mutex<HashMap<PathBuf, Option<egui::FontData>>> = Mutex::new(HashMap::new());
     ctx.add_font_provider(Arc::new(move |req: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> {
         let c = req.cluster.chars().next()?;
-        let f = crate::platform::fallback_font(c, crate::i18n::font_lang())?;
+        let f = crate::sys_fonts::fallback_font(c, peerparty_launcher_rt::i18n::font_lang())?;
         let data = loaded
             .lock()
             .entry(f.path.clone())

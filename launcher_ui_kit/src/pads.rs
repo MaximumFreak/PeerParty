@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use crate::host::pad::{self, DeviceInfo, Haptic, Style};
+use peerparty_launcher_input::pad::{self, DeviceInfo, Haptic, Style};
 
 pub struct PadThread {
     rx: Receiver<(u32, Style, f32, u8)>,
@@ -49,13 +49,13 @@ impl PadThread {
             let mut last_devs_sig: Option<u64> = None;
             let mut was_front = false;
             #[cfg(target_os = "linux")]
-            let mut last_suspend_secs = crate::backend::linux::pads::suspend_secs();
+            let mut last_suspend_secs = peerparty_launcher_input::linux_pads::suspend_secs();
             #[cfg(target_os = "linux")]
             let mut post_wake_rescan: Option<std::time::Instant> = None;
             loop {
                 #[cfg(target_os = "linux")]
                 let woke_from_sleep = {
-                    let cur = crate::backend::linux::pads::suspend_secs();
+                    let cur = peerparty_launcher_input::linux_pads::suspend_secs();
                     let woke = cur > last_suspend_secs;
                     last_suspend_secs = cur;
                     woke
