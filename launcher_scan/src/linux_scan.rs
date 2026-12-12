@@ -14,9 +14,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{home, xdg_dir};
-use crate::ui::mainexe;
-use crate::ui::scan::{Game, Source, acf_value, clean_name, steam_games};
+use peerparty_launcher_rt::os::linux::{home, xdg_dir};
+use crate::mainexe;
+use crate::scan::{Game, Source, acf_value, clean_name, steam_games};
 
 /// Steam's folder: the first of the usual places that has a `steamapps` folder.
 pub fn steam_dir() -> Option<PathBuf> {
@@ -282,7 +282,7 @@ fn heroic_games_folder(root: &Path, seen: &mut Vec<PathBuf>, seen_dirs: &mut Vec
     dirs.sort();
     for dir in dirs {
         let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-        if crate::ui::scan::is_not_game_folder(&name) {
+        if crate::scan::is_not_game_folder(&name) {
             continue;
         }
         let real = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());

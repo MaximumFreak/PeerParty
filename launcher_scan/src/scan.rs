@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-use super::mainexe;
+use crate::mainexe;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Source {
@@ -49,7 +49,7 @@ const NOT_GAME_FOLDERS: &[&str] = &[
 /// themselves (Heroic installs games under `~/Games/Heroic/<Game>`).
 const CONTAINER_FOLDERS: &[&str] = &["Heroic"];
 
-pub(crate) fn is_not_game_folder(name: &str) -> bool {
+pub fn is_not_game_folder(name: &str) -> bool {
     name.starts_with('.') || NOT_GAME_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
@@ -85,10 +85,10 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
             }
             send(g);
         };
-        crate::platform::scan_installed_games(&record_and_send);
+        crate::scan_installed_games(&record_and_send);
         let store_exes = store_exes.into_inner();
         let store_dirs = store_dirs.into_inner();
-        let shortcuts = if folders.is_empty() { HashSet::new() } else { super::lnk::collect_shortcut_targets(&folders) };
+        let shortcuts = if folders.is_empty() { HashSet::new() } else { crate::lnk::collect_shortcut_targets(&folders) };
         for root in folders {
             folder_inner(&root, &shortcuts, &store_exes, &store_dirs, false, &send);
         }
@@ -121,7 +121,7 @@ pub fn clean_name(folder: &str) -> String {
 
 /// Steam's own folder, where the system keeps it (`platform::steam_dir`).
 pub fn steam_dir() -> Option<PathBuf> {
-    crate::platform::steam_dir()
+    crate::steam_dir()
 }
 
 /// A top-level `"key"  "value"` from a Steam .acf / .vdf (KeyValues) file.
@@ -215,15 +215,15 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
 // ---- folders of games ----
 
 fn record_path(set: &mut HashSet<String>, path: &Path) {
-    set.insert(super::store::key_of(path));
+    set.insert(peerparty_launcher_rt::store::key_of(path));
     if let Ok(real) = fs::canonicalize(path) {
-        set.insert(super::store::key_of(&real));
+        set.insert(peerparty_launcher_rt::store::key_of(&real));
     }
 }
 
 fn has_path(set: &HashSet<String>, path: &Path) -> bool {
-    set.contains(&super::store::key_of(path))
-        || fs::canonicalize(path).ok().is_some_and(|real| set.contains(&super::store::key_of(&real)))
+    set.contains(&peerparty_launcher_rt::store::key_of(path))
+        || fs::canonicalize(path).ok().is_some_and(|real| set.contains(&peerparty_launcher_rt::store::key_of(&real)))
 }
 
 fn folder_inner(

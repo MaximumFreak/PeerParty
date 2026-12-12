@@ -11,71 +11,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     GetDIBits, GetObjectW, HBITMAP,
 };
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW};
 
 pub use crate::backend::windows::invite::close_game;
 pub use peerparty_launcher_rt::os::windows::{
     local_time, logs_dir, process_exe, quiet, user_name,
 };
-pub use crate::backend::windows::scan::{scan_installed_games, steam_dir};
 use crate::backend::windows::wide;
-
-pub enum Hive {
-    User,
-    Machine,
-}
-
-fn root(h: &Hive) -> HKEY {
-    match h {
-        Hive::User => HKEY_CURRENT_USER,
-        Hive::Machine => HKEY_LOCAL_MACHINE,
-    }
-}
-
-/// A string value. Machine keys are read from the 32-bit view (where launchers write).
-pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
-    let k = wide(key);
-    let v = wide(value);
-    let mut buf = vec![0u16; 2048];
-    let mut len = (buf.len() * 2) as u32;
-    let flags = RRF_RT_REG_SZ | if matches!(hive, Hive::Machine) { 0x0002_0000 } else { 0 };
-    let rc = unsafe {
-        RegGetValueW(root(&hive), k.as_ptr(), v.as_ptr(), flags, ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
-    };
-    if rc != 0 {
-        return None;
-    }
-    let n = (len as usize / 2).saturating_sub(1);
-    Some(String::from_utf16_lossy(&buf[..n]))
-}
-
-/// The names of a key's subkeys.
-pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
-    let k = wide(key);
-    let mut h: HKEY = ptr::null_mut();
-    let access = KEY_READ | if matches!(hive, Hive::Machine) { KEY_WOW64_32KEY } else { 0 };
-    if unsafe { RegOpenKeyExW(root(&hive), k.as_ptr(), 0, access, &mut h) } != 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for i in 0.. {
-        let mut name = [0u16; 256];
-        let mut len = name.len() as u32;
-        let rc = unsafe {
-            RegEnumKeyExW(h, i, name.as_mut_ptr(), &mut len, ptr::null(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
-        };
-        if rc != 0 {
-            break;
-        }
-        out.push(String::from_utf16_lossy(&name[..len as usize]));
-    }
-    unsafe { RegCloseKey(h) };
-    out
-}
 
 /// A program's own icon at about `size` pixels.
 pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {

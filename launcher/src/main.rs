@@ -40,10 +40,10 @@ mod platform;
 pub use peerparty_launcher_rt::portable;
 pub use peerparty_launcher_sys::qr;
 pub use peerparty_launcher_sys::release;
-mod saves;
+pub use peerparty_launcher_scan::saves;
 mod steamos;
 pub use peerparty_launcher_sys::steamos_art;
-mod steamid;
+pub use peerparty_launcher_scan::steamid;
 mod ui;
 mod update;
 

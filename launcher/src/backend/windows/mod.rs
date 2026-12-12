@@ -14,7 +14,6 @@ pub use peerparty_launcher_sys::win_http as http;
 pub mod invite;
 pub mod launch;
 pub mod packaged;
-pub mod scan;
 pub mod tree;
 pub mod wow64;
 pub mod wrapper;

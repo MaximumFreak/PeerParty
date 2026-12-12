@@ -32,7 +32,7 @@ pub use peerparty_launcher_sys::linux_http as http;
 pub mod launch;
 pub use peerparty_launcher_input::linux_pads as pads;
 pub use peerparty_launcher_sys::linux_proton as proton;
-pub mod scan;
+pub use peerparty_launcher_scan::linux_scan as scan;
 pub use peerparty_launcher_sys::linux_vk_layer as vk_layer;
 
 pub use peerparty_launcher_rt::os::linux::{

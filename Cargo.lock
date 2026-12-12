@@ -1904,6 +1904,7 @@ dependencies = [
  "peerparty_launcher_input",
  "peerparty_launcher_layout",
  "peerparty_launcher_rt",
+ "peerparty_launcher_scan",
  "peerparty_launcher_sys",
  "peerparty_launcher_ui_kit",
  "peerparty_protocol",
@@ -2166,6 +2167,22 @@ dependencies = [
  "serde_json",
  "wayland-client",
  "wayland-protocols",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_scan"
+version = "1.5.4"
+dependencies = [
+ "libc",
+ "peerparty_core",
+ "peerparty_launcher_rt",
+ "peerparty_launcher_sys",
+ "peerparty_launcher_ui_kit",
+ "peerparty_protocol",
+ "regex",
+ "serde",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

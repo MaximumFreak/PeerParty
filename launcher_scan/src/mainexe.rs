@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
-use super::lnk::norm_path;
-use super::pattern::Pattern;
+use crate::lnk::norm_path;
+use peerparty_launcher_ui_kit::pattern::Pattern;
 
 pub const MAX_DEPTH: usize = 6;
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
@@ -169,7 +169,7 @@ fn words(name: &str) -> Vec<String> {
 /// letter in order, from the first: "SG2" for "Some Game II"). Build words
 /// ("-Win64-Shipping") don't count.
 fn names_folder(stem: &str, folder: &str) -> bool {
-    let folder: String = words(&super::scan::clean_name(folder)).concat();
+    let folder: String = words(&crate::scan::clean_name(folder)).concat();
     let stem: String = words(stem).into_iter().filter(|w| !BUILD_WORDS.contains(&w.as_str())).collect();
     if stem.chars().count() < 2 || folder.is_empty() {
         return false;
