@@ -1,0 +1,23 @@
+//! Shared launcher runtime, configuration, localization, OS primitives, display
+//! discovery, and logging extracted from `launcher` so heavy subsystems (`input`,
+//! `gfx`, `backend`) can compile as separate workspace crates without circular
+//! dependencies.
+
+pub mod display;
+pub mod i18n;
+pub mod icon_art;
+pub mod launch_types;
+#[cfg_attr(not(unix), allow(dead_code))]
+pub mod linux_display;
+pub mod logging;
+#[cfg(unix)]
+pub mod mmap;
+pub mod os;
+pub mod pin;
+pub mod portable;
+pub mod shell_state;
+pub mod steamos;
+pub mod store;
+
+pub use pin::DevicePin;
+pub use store::UpdateChannel;

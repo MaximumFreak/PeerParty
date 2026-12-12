@@ -231,17 +231,9 @@ pub(crate) use session_launch::{
     take_pending_switch_game, take_returned_launcher_app,
 };
 pub(crate) use session_launch::RECORD_FOR;
-use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, UNIFIED_SHELL_MODE, usable_hotkeys};
+use session_launch::{PENDING_SWITCH_GAME, STASHED_APP, usable_hotkeys};
 
-/// Closes one copy of a session: the backend's, which knows all of its programs (on
-/// Windows its job, tree.rs).
-pub trait StopCopy: Send {
-    /// Asks its windows to close as their close buttons would, `known` among them (its
-    /// window as the session knows it, 0: none) even while hidden. How many were asked.
-    fn ask(&self, known: u64) -> usize;
-    /// Ends every program of it now.
-    fn force(&self);
-}
+pub use peerparty_launcher_rt::shell_state::{StopCopy, close_session};
 
 /// How long the copies have to close (and save) after being asked before they're ended.
 const CLOSE_WAIT: Duration = Duration::from_secs(6);
@@ -249,15 +241,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(6);
 /// detaches any wedged child so SteamOS handoff can always return to Gaming Mode.
 const FORCE_CLOSE_WAIT: Duration = Duration::from_secs(4);
 
-/// Close all in the launcher's window, for a session running in this process: taken by
-/// its next tick, as its own window's Close is.
-static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Asks the split-screen session in this process to close every copy (they're ended if
-/// they haven't after `CLOSE_WAIT`).
-pub fn close_session() {
-    CLOSE_ASKED.store(true, std::sync::atomic::Ordering::Release);
-}
 
 /// Keys and mouse buttons pressed in a player's pane, with no controller of theirs, that
 /// make them a keyboard player (`SessionHost::watch_keyboard`): one non-modifier keyboard
@@ -667,7 +651,7 @@ struct SessionHost {
 
 impl Drop for SessionHost {
     fn drop(&mut self) {
-        if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
+        if peerparty_launcher_rt::shell_state::is_unified_shell_mode()
             && let Some(app) = self.shell.ui.take_app()
         {
             *STASHED_APP.lock() = Some(app);
@@ -729,7 +713,7 @@ impl SessionHost {
             #[cfg(unix)]
             studio_last_unix_mon: None,
             shell: ShellState {
-                ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
+                ui: shell_ui::ShellUi::new(peerparty_launcher_rt::shell_state::is_unified_shell_mode()),
                 monitor: None,
                 invoker: None,
                 tex_cache: gpu_egui::EguiTextureCache::default(),
@@ -990,17 +974,7 @@ pub(crate) const COUCH_DEFAULT_CHORD: u32 = pad::BACK | pad::START;
 /// Desktop Mode's ~1 s Hold-Menu Action Set toggle intercepts Menu.
 pub(super) const COUCH_CHORD_HOLD: Duration = Duration::from_millis(250);
 
-/// True when this session runs inside SteamOS Game Mode / couch fullscreen.
-pub(crate) fn is_couch_session() -> bool {
-    #[cfg(not(windows))]
-    {
-        crate::ui::want_couch_fullscreen()
-    }
-    #[cfg(windows)]
-    {
-        false
-    }
-}
+pub(crate) use peerparty_launcher_rt::shell_state::is_couch_session;
 
 /// Effective controller menu chord: honors an explicit recorded chord first, otherwise
 /// enables `COUCH_DEFAULT_CHORD` (`View + Menu`) in SteamOS / couch mode so controllers

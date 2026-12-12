@@ -54,7 +54,8 @@ impl SessionHost {
                 ShellAction::SwitchGame(req) => {
                     self.input.stop_rumble();
                     self.shell.ui.cancel_auto_zoom();
-                    if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
+                    if peerparty_launcher_rt::shell_state::is_unified_shell_mode() {
+                        peerparty_launcher_rt::shell_state::set_pending_split_switch(req.split_players >= 2);
                         *PENDING_SWITCH_GAME.lock() = Some(req);
                     } else if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).args(&req.args).spawn();

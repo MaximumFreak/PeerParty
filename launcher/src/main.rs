@@ -31,12 +31,13 @@ mod firewall;
 mod gameroot;
 mod hooks;
 mod host;
-mod i18n;
+pub use peerparty_launcher_rt::i18n;
+pub use peerparty_launcher_rt::t;
 mod icon_art;
 mod launch;
 mod log_upload;
 mod platform;
-mod portable;
+pub use peerparty_launcher_rt::portable;
 mod qr;
 mod release;
 mod saves;
@@ -58,7 +59,10 @@ fn main() -> ExitCode {
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     portable::init();
     #[cfg(unix)]
-    backend::linux::display::init_x11_threads();
+    {
+        backend::linux::display::init_x11_threads();
+        peerparty_launcher_rt::shell_state::register_gamescope_steam_overlay_hook(host::x11::gamescope_steam_overlay_active);
+    }
     launch::install_crash_handlers();
     // No arguments: the window. `--updated`: the window, started by the update that
     // put this exe in place (update.rs); `--moved`: by the window that moved

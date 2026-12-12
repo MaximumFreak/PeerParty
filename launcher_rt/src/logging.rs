@@ -1,13 +1,21 @@
 //! Session/shell logging, crash handlers, log pruning, and exit-code reporting.
 
-use super::*;
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use peerparty_protocol::env as penv;
+
+use crate::launch_types::Exited;
+use crate::os as platform;
 
 /// Maximum number of `.log` files retained in the default `%TEMP%\peerparty\logs` folder.
-pub(super) const MAX_KEPT_LOGS: usize = 30;
+pub const MAX_KEPT_LOGS: usize = 30;
 
 /// Keeps the newest `keep` `.log` files in `dir` and removes older ones. Non-`.log` files,
 /// subdirectories, and files currently held open by a running game are left untouched.
-pub(super) fn prune_logs(dir: &Path, keep: usize) -> usize {
+pub fn prune_logs(dir: &Path, keep: usize) -> usize {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
     let mut logs: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     for entry in entries.flatten() {
@@ -38,7 +46,7 @@ pub(super) fn prune_logs(dir: &Path, keep: usize) -> usize {
 
 /// What an exit code usually means: the NTSTATUS of a crash, or a runtime's
 /// unhandled-exception code. `None` for an ordinary code the game chose itself.
-pub(super) fn exit_meaning(code: u32) -> Option<&'static str> {
+pub fn exit_meaning(code: u32) -> Option<&'static str> {
     Some(match code {
         0 => "normal exit",
         0xC000_0005 => "crash: access violation",
@@ -298,7 +306,7 @@ pub fn note(pid: u32, line: &str) {
 
 /// The newest log in `dir` written by process `pid` (the hook names its log after the
 /// exe and ends it with `-<pid>.log`).
-pub(super) fn find_log(dir: &Path, pid: u32) -> Option<PathBuf> {
+pub fn find_log(dir: &Path, pid: u32) -> Option<PathBuf> {
     let suffix = format!("-{pid}.log");
     fs::read_dir(dir)
         .ok()?
@@ -330,12 +338,12 @@ pub fn remember(exe: &Path) {
 }
 
 /// How many launches recent.tsv keeps (trimmed back to that once it has twice as many).
-pub(super) const RECENT_KEEP: usize = 200;
+pub const RECENT_KEEP: usize = 200;
 
 /// Appends `line` to `file` in one write, then, once the file has `2 * keep` lines, cuts
 /// it to its last `keep` through a new file renamed over it: a reader sees the old file
 /// or the new one, whole.
-pub(super) fn note_recent(file: &Path, line: &str, keep: usize) {
+pub fn note_recent(file: &Path, line: &str, keep: usize) {
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());

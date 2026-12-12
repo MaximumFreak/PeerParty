@@ -121,7 +121,7 @@ pub fn in_use(dir: &Path) -> Option<String> {
         let (Some(pid), Some(exe)) = (lines.next().and_then(|p| p.trim().parse::<u32>().ok()), lines.next()) else { continue };
         let exe = Path::new(exe.trim());
         // A process id may since belong to another program.
-        let running = pid != me && crate::platform::process_exe(pid).is_some_and(|p| same_file_name(&p, exe));
+        let running = pid != me && crate::os::process_exe(pid).is_some_and(|p| same_file_name(&p, exe));
         if running {
             return Some(exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| exe.display().to_string()));
         }
@@ -147,8 +147,8 @@ pub enum SwitchError {
 /// where they are now. An error means nothing changed. The caller starts the window
 /// again (`restart`): this process's environment still names the old folder.
 pub fn switch(on: bool) -> Result<PathBuf, SwitchError> {
-    let from = crate::platform::data_dir();
-    let to = if on { folder().ok_or_else(|| SwitchError::Failed(PathBuf::from(FOLDER), "can't tell where peerparty.exe is".into()))? } else { crate::platform::usual_data_dir() };
+    let from = crate::os::data_dir();
+    let to = if on { folder().ok_or_else(|| SwitchError::Failed(PathBuf::from(FOLDER), "can't tell where peerparty.exe is".into()))? } else { crate::os::usual_data_dir() };
     if from == to {
         return Ok(to);
     }
@@ -341,8 +341,8 @@ mod tests {
             cmd.arg("30");
         }
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let mut child = crate::platform::quiet(&mut cmd).spawn().unwrap();
-        let exe = crate::platform::process_exe(child.id()).unwrap();
+        let mut child = crate::os::quiet(&mut cmd).spawn().unwrap();
+        let exe = crate::os::process_exe(child.id()).unwrap();
         std::fs::write(r.join("identity").join("slot-2.owner"), format!("{}\r\n{}\r\n", child.id(), exe.display())).unwrap();
         let named = in_use(&r);
         let _ = child.kill();

@@ -91,7 +91,7 @@ pub fn set(choice: &str) {
     let env = std::env::var("PEERPARTY_LANG").ok().filter(|v| !v.trim().is_empty());
     let pick = env.as_deref().unwrap_or(choice);
     let i = if pick.is_empty() || pick.eq_ignore_ascii_case("auto") { None } else { closest(pick) };
-    let i = i.or_else(|| crate::platform::languages().iter().find_map(|t| closest(t))).unwrap_or(0);
+    let i = i.or_else(|| crate::os::languages().iter().find_map(|t| closest(t))).unwrap_or(0);
     CURRENT.store(i, Ordering::Relaxed);
 }
 
@@ -265,7 +265,17 @@ mod tests {
         let en = parse(text(0));
         let en_bases: HashSet<&str> = en.keys().map(|k| base(k)).collect();
         let mut src = String::new();
-        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut src);
+        let ws_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for entry in std::fs::read_dir(ws_root).unwrap().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == "launcher" || name.starts_with("launcher_") {
+                let dir = entry.path().join("src");
+                if dir.is_dir() {
+                    sources(&dir, &mut src);
+                }
+            }
+        }
         // Keys always have a dot ("area.thing"); the macro's own docs don't.
         let re = regex::Regex::new(r#"t!\(\s*"([a-z0-9_]+\.[a-z0-9_.]+)""#).unwrap();
         let mut missing: Vec<String> = re.captures_iter(&src).map(|c| c[1].to_string()).filter(|k| !en_bases.contains(k.as_str())).collect();

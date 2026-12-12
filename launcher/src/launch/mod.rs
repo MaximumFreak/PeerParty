@@ -10,22 +10,20 @@
 //! and the logs, and a reason the launcher window says in the player's language (asked
 //! for with `--why`: `peerparty-why: <reason>\t<value>`, read by `ui::why_text`).
 
-use std::collections::BTreeMap;
 use std::env;
-use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use peerparty_protocol::env as penv;
+#[cfg(test)]
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment, LayoutPreset};
 
 use crate::ui::store::{self, Prefs};
 use crate::{anticheat, backend, gameroot, host, platform, steamid};
 
 mod child_env;
-mod logging;
-mod types;
+use peerparty_launcher_rt::launch_types as types;
+use peerparty_launcher_rt::logging;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +34,11 @@ pub use logging::{
 };
 #[cfg(windows)]
 pub use logging::log_exit;
-use logging::*;
+use logging::{MAX_KEPT_LOGS, prune_logs};
+#[cfg(test)]
+use logging::{exit_line, find_log, note_recent};
+#[cfg(all(test, not(windows)))]
+use logging::log_exit;
 pub use types::{
     ChildEnv, Exited, FpsCap, InstanceInputMode, InstanceInputs, KbmDeviceBinding, Launch,
     LaunchError, PadPortBinding, SlotInput, SplitScreen, StaggerMode, why_line,

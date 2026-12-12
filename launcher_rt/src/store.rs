@@ -17,10 +17,20 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Which GitHub release track to follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+    Nightly,
+}
+
 /// PeerParty's own folder (`platform::data_dir`: `%LOCALAPPDATA%\peerparty` on Windows,
 /// `$XDG_DATA_HOME/peerparty` on Linux).
 pub fn data_dir() -> PathBuf {
-    crate::platform::data_dir()
+    crate::os::data_dir()
 }
 
 /// A game's identity across scans: its exe path, case folded.
@@ -60,7 +70,7 @@ pub struct GameOptions {
     /// Turn off Contrast Adaptive Sharpening (CAS) on upscaled panes (`--no-upscale`).
     pub split_no_upscale: bool,
     /// Per-copy FPS cap (`--fps`; default = match display refresh, `"1/2"`/`"1/3"`, or `15..=240`).
-    pub split_fps: crate::launch::FpsCap,
+    pub split_fps: crate::launch_types::FpsCap,
     /// Turn off fair-share VRAM budget reporting (`--no-vram-budget`).
     pub split_no_vram_budget: bool,
     /// Turn off CPU core partitioning and worker thread scaling (`--no-cpu-balance`).
@@ -137,7 +147,7 @@ impl GameOptions {
 
     /// Whether a saved Layout Studio custom layout exists for the current player count.
     pub fn has_custom_layout(&self) -> bool {
-        let want = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+        let want = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
         peerparty_protocol::session::LayoutPreset::parse_slots(&self.split_custom_layout).is_some_and(|s| s.len() == want)
     }
 
@@ -169,7 +179,7 @@ impl GameOptions {
     /// Whether any active split-screen player is explicitly assigned keyboard and mouse
     /// (shared or pinned).
     pub fn has_kbm_player(&self) -> bool {
-        let n = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+        let n = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
         (0..n).any(|k| {
             let p = self.split_profile(k);
             p.is_kbm_only() || p.has_pinned_kbm()
@@ -179,19 +189,19 @@ impl GameOptions {
     /// Split-screen player `k`'s input token: "auto", "kbm", "pad", a device pin, or a
     /// compound `+`-joined profile token (`kb:...`, `mouse:...`, `xinput:0+xinput:1`, ...).
     pub fn split_input(&self, k: usize) -> String {
-        crate::launch::SlotInput::named(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default().to_arg()
+        crate::launch_types::SlotInput::named(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default().to_arg()
     }
 
     /// Split-screen player `k`'s parsed composable `InstanceInputs` profile.
-    pub fn split_profile(&self, k: usize) -> crate::launch::InstanceInputs {
-        crate::launch::InstanceInputs::parse(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default()
+    pub fn split_profile(&self, k: usize) -> crate::launch_types::InstanceInputs {
+        crate::launch_types::InstanceInputs::parse(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default()
     }
 
     /// Saves composable `profile` for player `k`, automatically clearing any duplicate
     /// pinned keyboard, mouse, or controller from other instances so two players never
     /// fight over the same physical hardware.
-    pub fn set_split_profile(&mut self, k: usize, profile: &crate::launch::InstanceInputs) {
-        use crate::launch::{KbmDeviceBinding, PadPortBinding};
+    pub fn set_split_profile(&mut self, k: usize, profile: &crate::launch_types::InstanceInputs) {
+        use crate::launch_types::{KbmDeviceBinding, PadPortBinding};
         let pinned_kb = match profile.keyboard {
             KbmDeviceBinding::Pinned(id) => Some(id),
             _ => None,
@@ -200,7 +210,7 @@ impl GameOptions {
             KbmDeviceBinding::Pinned(id) => Some(id),
             _ => None,
         };
-        let pinned_pads: Vec<crate::host::pad::DevicePin> = profile
+        let pinned_pads: Vec<crate::DevicePin> = profile
             .pads
             .iter()
             .filter_map(|p| match *p {
@@ -230,18 +240,18 @@ impl GameOptions {
                 other.pads.retain(|p| !matches!(p, PadPortBinding::Pinned(pin) if pinned_pads.contains(pin)));
                 if other.pads.len() != before {
                     if was_single_pad_only && other.pads.is_empty() {
-                        other = crate::launch::InstanceInputs::auto();
+                        other = crate::launch_types::InstanceInputs::auto();
                     }
                     changed = true;
                 }
             }
             if changed {
-                if other.mode != crate::launch::InstanceInputMode::WatchOnly
+                if other.mode != crate::launch_types::InstanceInputMode::WatchOnly
                     && other.keyboard == KbmDeviceBinding::None
                     && other.mouse == KbmDeviceBinding::None
                     && other.pads.is_empty()
                 {
-                    other = crate::launch::InstanceInputs::auto();
+                    other = crate::launch_types::InstanceInputs::auto();
                 }
                 self.split_inputs[j] = other.to_token();
             }
@@ -266,7 +276,7 @@ impl GameOptions {
     /// Assigns `token` to player `k`, clearing any duplicate pin on another player so two
     /// players never fight over the same physical device, and remembers its friendly name.
     pub fn set_split_device(&mut self, k: usize, token: &str, friendly_name: Option<&str>) {
-        let profile = crate::launch::InstanceInputs::parse(token).unwrap_or_default();
+        let profile = crate::launch_types::InstanceInputs::parse(token).unwrap_or_default();
         let canonical = profile.to_token();
         if let Some(name) = friendly_name {
             self.remember_input_name(&canonical, name);
@@ -276,7 +286,7 @@ impl GameOptions {
 
     /// `--inputs`' value for the players there are, or None when they're all "auto".
     pub fn split_inputs_arg(&self) -> Option<String> {
-        let n = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+        let n = usize::from(self.players.clamp(2, crate::launch_types::SplitScreen::MAX_INSTANCES as u8));
         let v: Vec<String> = (0..n).map(|k| self.split_input(k)).collect();
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
@@ -324,7 +334,7 @@ impl Default for GameOptions {
             split_no_sync: false,
             split_render_scale: 0,
             split_no_upscale: false,
-            split_fps: crate::launch::FpsCap::Display,
+            split_fps: crate::launch_types::FpsCap::Display,
             split_no_vram_budget: false,
             split_no_cpu_balance: false,
             split_inputs: Vec::new(),
@@ -594,7 +604,7 @@ pub struct Settings {
     /// Ask GitHub once a day whether a newer PeerParty is out (update.rs).
     pub check_updates: bool,
     /// Which GitHub release channel to check (Stable, Beta, or Nightly).
-    pub update_channel: crate::update::Channel,
+    pub update_channel: UpdateChannel,
     /// When it last asked (seconds since 1970).
     pub update_checked: u64,
     /// The SteamOS "Add to Steam Gaming Mode" prompt was dismissed with "Don't ask again".
@@ -641,7 +651,7 @@ pub const SECOND_DELAYS: [u32; 10] = [3, 5, 8, 10, 12, 15, 20, 30, 45, 60];
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            folders: vec![crate::platform::default_games_dir()],
+            folders: vec![crate::os::default_games_dir()],
             added: Vec::new(),
             hidden: Vec::new(),
             games: HashMap::new(),
@@ -651,7 +661,7 @@ impl Default for Settings {
             onboarded: false,
             ui_version: UI_VERSION,
             check_updates: true,
-            update_channel: crate::update::Channel::Stable,
+            update_channel: UpdateChannel::Stable,
             update_checked: 0,
             steamos_prompt_dismissed: false,
             steamos_prompt_dismissed_version: None,
@@ -945,10 +955,10 @@ mod tests {
         let mut ours = base.clone();
         ours.second_delay = 30;
         let mut disk = base.clone();
-        disk.games.insert("game.exe".into(), GameOptions { split_screen: true, split_fps: crate::launch::FpsCap::Divisor(2), ..GameOptions::default() });
+        disk.games.insert("game.exe".into(), GameOptions { split_screen: true, split_fps: crate::launch_types::FpsCap::Divisor(2), ..GameOptions::default() });
         let merged = ours.merged_with(&base, &disk);
         assert_eq!(merged.second_delay, 30, "our edit");
-        assert_eq!(merged.games.get("game.exe").map(|g| g.split_fps), Some(crate::launch::FpsCap::Divisor(2)), "the session's save");
+        assert_eq!(merged.games.get("game.exe").map(|g| g.split_fps), Some(crate::launch_types::FpsCap::Divisor(2)), "the session's save");
     }
 
     /// Settings that don't read are set aside, not lost to the next save.

@@ -1034,7 +1034,7 @@ impl SessionHost {
         }
         let Some(c) = self.compositor.as_mut() else { return };
         let window_close = c.take_close_requested();
-        let close_all = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel);
+        let close_all = peerparty_launcher_rt::shell_state::take_close_asked();
         if window_close || close_all {
             let how = if window_close { "the session's window was closed" } else { "Close all in PeerParty's window" };
             match self.close {

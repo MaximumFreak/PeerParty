@@ -156,21 +156,18 @@ pub struct SessionLaunch {
 }
 
 
-pub(super) static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(windows)]
-static PERSISTENT_SHELL_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub(super) static STASHED_APP: peerparty_core::sync::Mutex<Option<Box<crate::ui::App>>> = peerparty_core::sync::Mutex::new(None);
 pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = peerparty_core::sync::Mutex::new(None);
 
 /// Marks whether `SessionHost` is running inside the unified GPU shell process.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_unified_shell_mode(on: bool) {
-    UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
+    peerparty_launcher_rt::shell_state::set_unified_shell_mode(on);
 }
 
 #[cfg(windows)]
 pub(crate) fn is_unified_shell_mode() -> bool {
-    UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
+    peerparty_launcher_rt::shell_state::is_unified_shell_mode()
 }
 
 /// Registers the main thread's persistent shell `HWND` so `CompositorWindow` adopts it
@@ -179,30 +176,26 @@ pub(crate) fn is_unified_shell_mode() -> bool {
 /// Cancel Launch is preserved rather than wiped when `run_session()` starts.
 #[cfg(windows)]
 pub(crate) fn register_persistent_shell(hwnd: usize) {
-    CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
-    PERSISTENT_SHELL_HWND.store(hwnd, std::sync::atomic::Ordering::Release);
+    peerparty_launcher_rt::shell_state::register_persistent_shell(hwnd);
 }
 
 /// Unregisters the persistent shell `HWND` before `shell_win` exits.
 #[cfg(windows)]
 pub(crate) fn clear_persistent_shell() {
-    PERSISTENT_SHELL_HWND.store(0, std::sync::atomic::Ordering::Release);
+    peerparty_launcher_rt::shell_state::clear_persistent_shell();
 }
 
 /// Returns the registered persistent shell `HWND` (or `0` for headless / CLI sessions).
 #[cfg(windows)]
 pub(crate) fn persistent_shell_hwnd() -> usize {
-    PERSISTENT_SHELL_HWND.load(std::sync::atomic::Ordering::Acquire)
+    peerparty_launcher_rt::shell_state::persistent_shell_hwnd()
 }
 
 /// True when a split-to-split game switch is queued, so dropping the current session's
 /// `HostWindow` keeps the persistent window in borderless fullscreen with zero desktop flash.
 #[cfg(windows)]
 pub(crate) fn has_pending_split_switch() -> bool {
-    PENDING_SWITCH_GAME
-        .lock()
-        .as_ref()
-        .is_some_and(|r| r.split_players >= 2)
+    peerparty_launcher_rt::shell_state::has_pending_split_switch()
 }
 
 /// Hands the desktop shell's live `App` into the in-process split-screen session so the
@@ -221,6 +214,7 @@ pub(crate) fn take_returned_launcher_app() -> Option<Box<crate::ui::App>> {
 /// Takes any "Switch Game" launch queued from the in-game Library tab before the session closed.
 #[cfg(windows)]
 pub(crate) fn take_pending_switch_game() -> Option<crate::ui::SwitchGameRequest> {
+    peerparty_launcher_rt::shell_state::set_pending_split_switch(false);
     PENDING_SWITCH_GAME.lock().take()
 }
 
@@ -338,9 +332,9 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         })
         .collect();
     let total = look.total_count.max(copies.len());
-    if !UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
-        CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
-    } else if CLOSE_ASKED.load(std::sync::atomic::Ordering::Acquire) {
+    if !peerparty_launcher_rt::shell_state::is_unified_shell_mode() {
+        peerparty_launcher_rt::shell_state::reset_close_asked();
+    } else if peerparty_launcher_rt::shell_state::is_close_asked() {
         // User clicked Cancel Launch while hooks/copy 0 were preparing: tear down cleanly
         // without opening a compositor window.
         for c in &copies {
@@ -444,7 +438,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         &pane_hwnds,
     );
     if should_open_launching_shell(
-        UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire),
+        peerparty_launcher_rt::shell_state::is_unified_shell_mode(),
         cfg!(unix),
         host.prefs.overlay,
         host.compositor.as_ref().is_some_and(|c| c.hwnd() != 0),

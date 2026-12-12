@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use peerparty_core::sync::Mutex;
 
-use crate::host::{MonitorBounds, MonitorInfo};
+use crate::display::{MonitorBounds, MonitorInfo};
 
 /// Parses a `WxH` or `WxH@Hz` mode token (e.g. `"1920x1080"`, `"2560x1440@120"`),
 /// returning `(width, height, refresh_hz)`.
@@ -383,7 +383,7 @@ fn read_kde_scale_maps() -> (Vec<(String, f32)>, Vec<(String, f32)>) {
         .ok()
         .map(|raw| parse_qt_screen_scale_factors(&raw))
         .unwrap_or_default();
-    let cfg_dir = crate::backend::linux::xdg_dir("XDG_CONFIG_HOME", ".config");
+    let cfg_dir = crate::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config");
     if qt.is_empty()
         && let Some(dir) = &cfg_dir
         && let Ok(text) = std::fs::read_to_string(dir.join("kdeglobals"))
@@ -1091,7 +1091,7 @@ mod xrandr {
     }
 
     unsafe extern "C" fn log_x11_io_error(_dpy: *mut Display) -> c_int {
-        crate::launch::shell_note("x11: fatal X11 I/O error; libX11 is exiting");
+        crate::logging::shell_note("x11: fatal X11 I/O error; libX11 is exiting");
         0
     }
 
@@ -1099,7 +1099,7 @@ mod xrandr {
     /// error handlers once, before the process's first `XOpenDisplay` call. Calling
     /// `XInitThreads` after an earlier `XOpenDisplay` leaves existing `Display*` connections
     /// with null lock tables and races libX11's global lock state across multi-monitor threads.
-    pub(crate) fn init_x11_threads() {
+    pub fn init_x11_threads() {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| {
             let Some(lib) = dlopen_permanent(&[c"libX11.so.6", c"libX11.so"]) else {

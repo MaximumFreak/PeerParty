@@ -1,0 +1,349 @@
+//! Shared low-level OS primitives (paths, locale tags, timestamps, process lookup,
+//! Win32 UTF-16/SDDL/COM helpers, and XDG/Unix runtime dirs) used across launcher crates.
+
+use std::path::PathBuf;
+
+/// PeerParty's own folder: the one `PEERPARTY_DATA_DIR` names when it's an absolute path
+/// (`peerparty-data` beside the exe, which portable.rs puts there, or a test run's own),
+/// else the usual one (`usual_data_dir`). Once this process has moved the files
+/// (`portable::switch`), where they went.
+pub fn data_dir() -> PathBuf {
+    crate::portable::moved_to()
+        .or_else(|| std::env::var_os(peerparty_protocol::env::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute()))
+        .unwrap_or_else(usual_data_dir)
+}
+
+#[cfg(windows)]
+pub use windows::{
+    default_games_dir, languages, local_time, logs_dir, process_exe, quiet, user_name,
+    usual_data_dir,
+};
+
+#[cfg(unix)]
+pub use linux::{
+    default_games_dir, languages, local_time, logs_dir, process_exe, quiet, user_name,
+    usual_data_dir,
+};
+
+#[cfg_attr(not(unix), allow(dead_code))]
+pub mod linux {
+    use std::path::{Path, PathBuf};
+
+    /// The user's home folder (`$HOME`).
+    pub fn home() -> Option<PathBuf> {
+        std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())
+    }
+
+    /// An XDG base folder: `$<var>` when it's an absolute path, else `$HOME/<fallback>`.
+    pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+        std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home().map(|h| h.join(fallback)))
+    }
+
+    /// Where this run's private files go (control sockets, launcher lock):
+    /// `$XDG_RUNTIME_DIR/peerparty`, only this user's (mode 0700), made if need be. Without
+    /// a runtime folder, a folder of this user's own in the temp folder.
+    pub fn runtime_dir() -> PathBuf {
+        let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+        let dir = match base {
+            Some(b) => b.join("peerparty"),
+            None => std::env::temp_dir().join(format!("peerparty-{}", user_id())),
+        };
+        make_private_dir(&dir);
+        dir
+    }
+
+    /// Container-safe runtime directory for `FileMmap` files shared between the native Linux
+    /// host and Windows hooks running inside Proton's `SteamLinuxRuntime_sniper` /
+    /// `pressure-vessel` sandbox (`overlay`, `input_shm`, `frame_ring`, `pixels`).
+    ///
+    /// `pressure-vessel` selectively filters `/run/user/$UID` (`$XDG_RUNTIME_DIR`) and often
+    /// hides arbitrary subdirectories from Wine's `Z:\` drive, whereas `/tmp` (and `$HOME`)
+    /// are consistently visible. `PEERPARTY_RUNTIME_DIR` overrides this path if set.
+    pub fn shared_frame_dir() -> PathBuf {
+        let dir = std::env::var_os("PEERPARTY_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("peerparty-{}", user_id())));
+        make_private_dir(&dir);
+        dir
+    }
+
+    /// The user's numeric id (0 off Unix, where nothing asks).
+    pub fn user_id() -> u32 {
+        #[cfg(unix)]
+        {
+            unsafe { libc::getuid() }
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
+    /// Makes `dir` (mode 0700 on Unix), and takes back a folder of that name another user
+    /// left open to everyone: only this user's processes may reach what goes in it.
+    fn make_private_dir(dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// The program process `pid` runs (`/proc/<pid>/exe`).
+    pub fn process_exe(pid: u32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
+    /// Every running process's id (`/proc`).
+    pub fn processes() -> Vec<u32> {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
+    }
+
+    /// PeerParty's default data directory on Linux (`~/.local/share/peerparty`).
+    pub fn usual_data_dir() -> PathBuf {
+        xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(std::env::temp_dir).join("peerparty")
+    }
+
+    /// The game folder the window starts with: `~/Games`, where Heroic and Lutris put
+    /// games too.
+    pub fn default_games_dir() -> PathBuf {
+        home().unwrap_or_else(|| PathBuf::from("/")).join("Games")
+    }
+
+    /// The user's languages from the usual locale variables ("de_DE.UTF-8" reads as "de-DE").
+    pub fn languages() -> Vec<String> {
+        ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .flat_map(|v| v.split(':').map(|s| s.split(['.', '@']).next().unwrap_or_default().replace('_', "-")).collect::<Vec<_>>())
+            .filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
+            .collect()
+    }
+
+    pub fn user_name() -> String {
+        std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default()
+    }
+
+    /// Where PeerParty's logs go (the hook's too, through Wine's drive Z:).
+    /// Stored under PeerParty's persistent data directory (`~/.local/share/peerparty/logs`)
+    /// rather than `/tmp` (which is RAM-backed tmpfs on SteamOS and wiped on reboot).
+    pub fn logs_dir() -> PathBuf {
+        super::data_dir().join("logs")
+    }
+
+    pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
+        cmd
+    }
+
+    #[cfg(unix)]
+    pub fn local_time() -> [u16; 6] {
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+            return [1970, 1, 1, 0, 0, 0];
+        }
+        let n = |v: libc::c_int| v.clamp(0, i32::from(u16::MAX)) as u16;
+        [n(tm.tm_year + 1900), n(tm.tm_mon + 1), n(tm.tm_mday), n(tm.tm_hour), n(tm.tm_min), n(tm.tm_sec)]
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn xdg_folders_fall_back_to_home() {
+            let got = xdg_dir("PEERPARTY_TEST_UNSET_XDG", ".local/share");
+            if let Some(h) = home() {
+                assert_eq!(got, Some(h.join(".local/share")));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub mod windows {
+    use std::ffi::OsStr;
+    use std::mem;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+
+    /// A string as Windows takes it: UTF-16, ending in a zero.
+    pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(Some(0)).collect()
+    }
+
+    /// `wide`'s units as bytes, for writing into another process.
+    pub fn wide_bytes(s: &OsStr) -> Vec<u8> {
+        wide(s).iter().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    /// "`what` failed: " and Windows' last error.
+    pub fn os_error(what: &str) -> String {
+        format!("{what} failed: {}", std::io::Error::last_os_error())
+    }
+
+    /// The exe a running process was started from.
+    pub fn process_exe(pid: u32) -> Option<PathBuf> {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        };
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
+        unsafe { CloseHandle(h) };
+        ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    }
+
+    /// A security descriptor (freed on drop).
+    pub struct Descriptor(*mut core::ffi::c_void);
+
+    impl Descriptor {
+        /// Security attributes that hand this descriptor to a new object (not inherited).
+        /// They point into `self`, so they live no longer than it.
+        pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.0,
+                bInheritHandle: 0,
+            }
+        }
+    }
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    /// A DACL letting only this process's user (and the system) at a pipe: the default one
+    /// lets every user on the PC read it.
+    pub fn owner_only() -> Option<Descriptor> {
+        owner_and(&[])
+    }
+
+    /// `owner_only`, and the accounts or groups `others` names (SDDL's: `BA` is the
+    /// Administrators group).
+    pub fn owner_and(others: &[&str]) -> Option<Descriptor> {
+        let sid = user_sid()?;
+        let more: String = others.iter().map(|o| format!("(A;;GA;;;{o})")).collect();
+        let sddl = wide(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY){more}"));
+        let mut sd = ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, ptr::null_mut())
+        };
+        (ok != 0 && !sd.is_null()).then_some(Descriptor(sd))
+    }
+
+    /// This process's user, as an SID string ("S-1-5-21-...").
+    pub fn user_sid() -> Option<String> {
+        unsafe {
+            let mut token = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            let mut buf = vec![0u64; 64];
+            let mut len = 0u32;
+            let got = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+            CloseHandle(token);
+            if got == 0 {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut text = ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return None;
+            }
+            let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+            LocalFree(text.cast());
+            Some(sid)
+        }
+    }
+
+    /// A COM class or interface id, laid out as Windows' `GUID`.
+    #[repr(C)]
+    pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+
+    /// PeerParty's default data directory on Windows (`%LOCALAPPDATA%\peerparty`).
+    pub fn usual_data_dir() -> PathBuf {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("peerparty")
+    }
+
+    /// The game folder the window starts with.
+    pub fn default_games_dir() -> PathBuf {
+        PathBuf::from(r"C:\Games")
+    }
+
+    pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS)
+    }
+
+    pub fn languages() -> Vec<String> {
+        use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+        let mut out = Vec::new();
+        let (mut n, mut len) = (0u32, 0u32);
+        unsafe {
+            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, ptr::null_mut(), &mut len) != 0 && len > 0 {
+                let mut buf = vec![0u16; len as usize];
+                if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) != 0 {
+                    out.extend(buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy));
+                }
+            }
+            let mut buf = [0u16; 85];
+            let n = GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32);
+            if n > 1 {
+                out.push(String::from_utf16_lossy(&buf[..n as usize - 1]));
+            }
+        }
+        out
+    }
+
+    pub fn user_name() -> String {
+        std::env::var("USERNAME").unwrap_or_default()
+    }
+
+    /// Where PeerParty's logs go.
+    pub fn logs_dir() -> PathBuf {
+        std::env::temp_dir().join("peerparty").join("logs")
+    }
+
+    pub fn local_time() -> [u16; 6] {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { mem::zeroed() };
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+        [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn strings_and_the_owner_descriptor() {
+            assert_eq!(wide("ab"), [0x61, 0x62, 0]);
+            assert_eq!(wide_bytes(OsStr::new("a")), [0x61, 0, 0, 0]);
+            assert!(user_sid().is_some_and(|s| s.starts_with("S-1-")), "{:?}", user_sid());
+            let sd = owner_only().expect("a descriptor");
+            assert!(!sd.attributes().lpSecurityDescriptor.is_null());
+            let me = process_exe(std::process::id()).expect("our own program");
+            assert_eq!(me.file_name(), std::env::current_exe().unwrap().file_name());
+        }
+    }
+}
