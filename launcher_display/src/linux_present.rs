@@ -162,6 +162,7 @@ pub(super) fn poll_sources(
     live_buf.clear();
     for (i, (w, t)) in wants.iter().zip(takes.iter()).enumerate() {
         let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
+        let has_imported_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some() && d.is_imported());
         let is_live = (w.frames.is_some() && t.is_some()) || (has_dmabuf && dmabuf_seqs[i] > 0);
         live_buf.push(is_live);
         if (w.frames.is_some() || has_dmabuf) && w.dest.width > 0 && w.dest.height > 0 {
@@ -169,7 +170,7 @@ pub(super) fn poll_sources(
             if i < 64 {
                 summary.visible_source_mask |= 1u64 << i;
             }
-            if w.frames.is_some() && !has_dmabuf {
+            if w.frames.is_some() && !has_imported_dmabuf {
                 summary.any_visible_shm = true;
             }
         }
@@ -389,6 +390,16 @@ pub(super) fn late_latch_window(refresh_hz: u32, sync_interval: u8) -> Duration 
     Duration::from_micros(period_us.saturating_sub(margin_us).max(1_000))
 }
 
+/// Bounded inter-pane arrival skew window used when the first arriving pane lands at or
+/// after `last_present + late_latch_window` (e.g. steady-state Wayland `MAILBOX` or
+/// non-saturated X11 `FIFO` where frames arrive ~1 refresh period apart).
+pub(super) fn coalesce_skew_window(refresh_hz: u32, sync_interval: u8) -> Duration {
+    let hz = u64::from(refresh_hz.clamp(24, 500));
+    let div = u64::from(sync_interval.clamp(1, 4));
+    let period_us = (1_000_000 * div) / hz;
+    Duration::from_micros((period_us / 4).clamp(1_500, 4_000))
+}
+
 /// Adaptive idle `poll()` timeout when neither a fresh game frame nor a dirty UI/overlay
 /// update is pending. All-DMA-BUF sessions wake immediately via `shared.wake`, so they
 /// avoid 500 Hz mmap polling.
@@ -411,10 +422,10 @@ pub(super) fn idle_poll_timeout_ms(
 /// Decision returned by `FrameCoalescer::action` before acquiring the next swapchain image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoalesceAction {
-    /// All expected panes have arrived, the late-latch deadline has passed, or coalescing
+    /// All expected panes have arrived, the coalescing deadline has passed, or coalescing
     /// is inactive (VSync off, UI/overlay dirty, or <= 1 expected pane): present now.
     PresentNow,
-    /// Waiting for remaining expected panes until the late-latch deadline: poll display
+    /// Waiting for remaining expected panes until the coalescing deadline: poll display
     /// and wake fds for up to `ms` milliseconds, then re-poll sources.
     WaitMs(i32),
 }
@@ -425,6 +436,8 @@ pub(super) struct FrameCoalescer {
     expected_mask: u64,
     pending_fresh_mask: u64,
     pending_any_fresh: bool,
+    first_pending_at: Option<Instant>,
+    last_missed_mask: u64,
     missed: [u8; 64],
 }
 
@@ -434,13 +447,15 @@ impl FrameCoalescer {
             expected_mask: 0,
             pending_fresh_mask: 0,
             pending_any_fresh: false,
+            first_pending_at: None,
+            last_missed_mask: 0,
             missed: [0; 64],
         }
     }
 
-    /// Incorporates the latest `poll_sources` result, dropping disappeared/hidden panes
-    /// from `expected_mask` and accumulating newly arrived frames for the current refresh.
-    pub(super) fn note_poll(&mut self, poll: PollSummary) {
+    /// Incorporates the latest `poll_sources` result at `now`, dropping disappeared/hidden
+    /// panes from `expected_mask` and accumulating newly arrived frames for this refresh.
+    pub(super) fn note_poll_at(&mut self, poll: PollSummary, now: Instant) {
         let gone = self.expected_mask & !poll.visible_source_mask;
         if gone != 0 {
             let mut bits = gone;
@@ -451,9 +466,21 @@ impl FrameCoalescer {
             }
         }
         self.expected_mask &= poll.visible_source_mask;
+        self.last_missed_mask &= poll.visible_source_mask;
         self.pending_fresh_mask &= poll.visible_source_mask;
         self.pending_fresh_mask |= poll.fresh_mask;
         self.pending_any_fresh |= poll.any_fresh;
+        if self.has_pending_frame() {
+            if self.first_pending_at.is_none() {
+                self.first_pending_at = Some(now);
+            }
+        } else {
+            self.first_pending_at = None;
+        }
+    }
+
+    pub(super) fn note_poll(&mut self, poll: PollSummary) {
+        self.note_poll_at(poll, Instant::now());
     }
 
     #[inline]
@@ -462,7 +489,10 @@ impl FrameCoalescer {
     }
 
     /// Decides whether to present immediately or wait in `poll()` for remaining expected
-    /// panes up to `last_present + late_latch_window(refresh_hz, cur_sync)`.
+    /// panes. Early arrivals wait up to `last_present + late_latch_window`; steady-state
+    /// arrivals at or past `last_present + late_latch_window` wait up to
+    /// `first_pending_at + coalesce_skew_window`; a late peer arriving right after a
+    /// partial present bypasses waiting so it catches up immediately.
     pub(super) fn action_at(
         &self,
         cur_sync: u8,
@@ -479,10 +509,17 @@ impl FrameCoalescer {
         if expected.count_ones() < 2 || (self.pending_fresh_mask & expected) == expected {
             return CoalesceAction::PresentNow;
         }
-        let Some(prev) = last_present else {
+        if (self.pending_fresh_mask & self.last_missed_mask) != 0 {
             return CoalesceAction::PresentNow;
+        }
+        let late_latch = last_present.map(|prev| prev + late_latch_window(refresh_hz, cur_sync));
+        let deadline = match late_latch {
+            Some(ll) if now < ll => ll,
+            _ => match self.first_pending_at {
+                Some(first) => first + coalesce_skew_window(refresh_hz, cur_sync),
+                None => return CoalesceAction::PresentNow,
+            },
         };
-        let deadline = prev + late_latch_window(refresh_hz, cur_sync);
         let Some(rem) = deadline.checked_duration_since(now) else {
             return CoalesceAction::PresentNow;
         };
@@ -506,8 +543,10 @@ impl FrameCoalescer {
 
     /// Records a completed present: adds arriving panes to `expected_mask`, resets their
     /// miss counters, and retires panes that miss `COALESCE_MISS_LIMIT` consecutive
-    /// non-dirty refreshes.
+    /// non-dirty refreshes. A late-peer catch-up present clears its missed bit without
+    /// penalizing panes that already presented on the same refresh.
     pub(super) fn on_present(&mut self, was_dirty: bool) {
+        let is_late_peer_catchup = !was_dirty && (self.pending_fresh_mask & self.last_missed_mask) != 0;
         if self.pending_fresh_mask != 0 {
             let mut arrived = self.pending_fresh_mask;
             while arrived != 0 {
@@ -516,21 +555,32 @@ impl FrameCoalescer {
                 self.missed[idx] = 0;
                 arrived &= arrived - 1;
             }
-            if !was_dirty {
+            if is_late_peer_catchup {
+                self.last_missed_mask &= !self.pending_fresh_mask;
+            } else if !was_dirty {
                 let mut missing = self.expected_mask & !self.pending_fresh_mask;
+                let mut next_missed_mask = 0u64;
                 while missing != 0 {
                     let idx = missing.trailing_zeros() as usize;
                     self.missed[idx] = self.missed[idx].saturating_add(1);
                     if self.missed[idx] >= COALESCE_MISS_LIMIT {
                         self.expected_mask &= !(1u64 << idx);
                         self.missed[idx] = 0;
+                    } else {
+                        next_missed_mask |= 1u64 << idx;
                     }
                     missing &= missing - 1;
                 }
+                self.last_missed_mask = next_missed_mask;
+            } else {
+                self.last_missed_mask = 0;
             }
+        } else if was_dirty {
+            self.last_missed_mask = 0;
         }
         self.pending_fresh_mask = 0;
         self.pending_any_fresh = false;
+        self.first_pending_at = None;
     }
 }
 
@@ -601,6 +651,14 @@ mod tests {
     }
 
     #[test]
+    fn coalesce_skew_window_matches_refresh_and_divisor() {
+        assert_eq!(coalesce_skew_window(60, 1), Duration::from_micros(4_000));
+        assert_eq!(coalesce_skew_window(90, 1), Duration::from_micros(2_777));
+        assert_eq!(coalesce_skew_window(120, 1), Duration::from_micros(2_083));
+        assert_eq!(coalesce_skew_window(60, 2), Duration::from_micros(4_000));
+    }
+
+    #[test]
     fn idle_poll_timeout_avoids_500hz_polling_for_dmabuf() {
         assert_eq!(idle_poll_timeout_ms(false, false, Duration::from_millis(5)), 200);
         assert_eq!(idle_poll_timeout_ms(true, false, Duration::from_millis(5)), 50);
@@ -624,24 +682,79 @@ mod tests {
         let t0 = Instant::now();
 
         // Warm up expected_mask with both panes (0b11).
-        c.note_poll(poll_bits(0b11, 0b11, false));
+        c.note_poll_at(poll_bits(0b11, 0b11, false), t0);
         assert_eq!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::PresentNow);
         c.on_present(false);
 
-        // Next refresh: P1 arrives at +4 ms -> wait for P2 (DMA-BUF sleeps full remaining ~10 ms).
-        c.note_poll(poll_bits(0b01, 0b11, false));
-        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::WaitMs(10));
+        // Next refresh: P1 arrives early at +4 ms -> wait for P2 (DMA-BUF sleeps full remaining ~10 ms).
+        let t1 = t0 + Duration::from_millis(4);
+        c.note_poll_at(poll_bits(0b01, 0b11, false), t1);
+        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t1), CoalesceAction::WaitMs(10));
         // SHM fallback caps wait at 2 ms so mmap rings are polled promptly.
-        assert_eq!(c.action_at(1, 60, false, Some(t0), true, t0 + Duration::from_millis(4)), CoalesceAction::WaitMs(2));
+        assert_eq!(c.action_at(1, 60, false, Some(t0), true, t1), CoalesceAction::WaitMs(2));
         // VSync off or UI dirty never waits.
-        assert_eq!(c.action_at(0, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::PresentNow);
-        assert_eq!(c.action_at(1, 60, true, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::PresentNow);
+        assert_eq!(c.action_at(0, 60, false, Some(t0), false, t1), CoalesceAction::PresentNow);
+        assert_eq!(c.action_at(1, 60, true, Some(t0), false, t1), CoalesceAction::PresentNow);
 
         // P2 arrives at +7 ms -> all expected panes ready, present immediately.
-        c.note_poll(poll_bits(0b10, 0b11, false));
-        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(7)), CoalesceAction::PresentNow);
+        let t2 = t0 + Duration::from_millis(7);
+        c.note_poll_at(poll_bits(0b10, 0b11, false), t2);
+        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t2), CoalesceAction::PresentNow);
         c.on_present(false);
         assert!(!c.has_pending_frame());
+    }
+
+    #[test]
+    fn coalescer_steady_state_refresh_coalesces_without_split_oscillation() {
+        let mut c = FrameCoalescer::new();
+        let t0 = Instant::now();
+        let period = Duration::from_micros(16_667);
+
+        // Refresh 0: both panes present together at t0.
+        c.note_poll_at(poll_bits(0b11, 0b11, false), t0);
+        c.on_present(false);
+        let mut last_present = Some(t0);
+
+        // Refreshes 1..=3: panes arrive 1 period later, 0.5 ms apart.
+        // Even though `now > last_present + late_latch_window`, skew window coalesces them.
+        for n in 1u32..=3 {
+            let p1_at = t0 + period * n;
+            let p2_at = p1_at + Duration::from_micros(500);
+            c.note_poll_at(poll_bits(0b01, 0b11, false), p1_at);
+            assert_eq!(c.action_at(1, 60, false, last_present, false, p1_at), CoalesceAction::WaitMs(4));
+            c.note_poll_at(poll_bits(0b10, 0b11, false), p2_at);
+            assert_eq!(c.action_at(1, 60, false, last_present, false, p2_at), CoalesceAction::PresentNow);
+            c.on_present(false);
+            last_present = Some(p2_at);
+        }
+    }
+
+    #[test]
+    fn coalescer_late_peer_bypasses_wait_after_partial_present() {
+        let mut c = FrameCoalescer::new();
+        let t0 = Instant::now();
+
+        // Warm up both panes.
+        c.note_poll_at(poll_bits(0b11, 0b11, false), t0);
+        c.on_present(false);
+
+        // Refresh 1: P1 arrives at +16.7 ms, waits 4 ms, P2 misses -> P1 presents alone at +20.7 ms.
+        let p1_at = t0 + Duration::from_micros(16_667);
+        c.note_poll_at(poll_bits(0b01, 0b11, false), p1_at);
+        let partial_at = p1_at + Duration::from_millis(4);
+        assert_eq!(c.action_at(1, 60, false, Some(t0), false, partial_at), CoalesceAction::PresentNow);
+        c.on_present(false);
+
+        // P2 arrives 1 ms later: must bypass waiting (no ~13 ms stall) and not penalize P1.
+        let p2_late = partial_at + Duration::from_millis(1);
+        c.note_poll_at(poll_bits(0b10, 0b11, false), p2_late);
+        assert_eq!(c.action_at(1, 60, false, Some(partial_at), false, p2_late), CoalesceAction::PresentNow);
+        c.on_present(false);
+
+        // Next refresh: P1 arrives and still waits for P2 (both remain expected).
+        let next_p1 = p2_late + Duration::from_millis(12);
+        c.note_poll_at(poll_bits(0b01, 0b11, false), next_p1);
+        assert!(matches!(c.action_at(1, 60, false, Some(p2_late), false, next_p1), CoalesceAction::WaitMs(_)));
     }
 
     #[test]
@@ -651,41 +764,43 @@ mod tests {
         let deadline = t0 + late_latch_window(60, 1);
 
         // Both panes expected.
-        c.note_poll(poll_bits(0b11, 0b11, false));
+        c.note_poll_at(poll_bits(0b11, 0b11, false), t0);
         c.on_present(false);
 
         // Refresh 1: P2 misses deadline (transient stutter) -> presents at deadline, P2 stays expected.
-        c.note_poll(poll_bits(0b01, 0b11, false));
+        c.note_poll_at(poll_bits(0b01, 0b11, false), t0 + Duration::from_millis(4));
         assert_eq!(c.action_at(1, 60, false, Some(t0), false, deadline), CoalesceAction::PresentNow);
         c.on_present(false);
 
         // Refresh 2: P1 arrives early -> still waits for P2 (1 miss < limit).
-        c.note_poll(poll_bits(0b01, 0b11, false));
-        assert!(matches!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::WaitMs(_)));
+        let t2 = t0 + Duration::from_millis(4);
+        c.note_poll_at(poll_bits(0b01, 0b11, false), t2);
+        assert!(matches!(c.action_at(1, 60, false, Some(t0), false, t2), CoalesceAction::WaitMs(_)));
         // P2 misses a 2nd consecutive refresh -> retired from expected_mask.
         c.on_present(false);
 
         // Refresh 3: P1 now presents immediately without waiting for paused P2.
-        c.note_poll(poll_bits(0b01, 0b11, false));
-        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::PresentNow);
+        c.note_poll_at(poll_bits(0b01, 0b11, false), t2);
+        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t2), CoalesceAction::PresentNow);
         c.on_present(false);
 
         // Once P2 resumes publishing, it automatically rejoins expected_mask.
-        c.note_poll(poll_bits(0b10, 0b11, false));
+        c.note_poll_at(poll_bits(0b10, 0b11, false), t2);
         c.on_present(true); // dirty present does not penalize P1
-        c.note_poll(poll_bits(0b01, 0b11, false));
-        assert!(matches!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::WaitMs(_)));
+        c.note_poll_at(poll_bits(0b01, 0b11, false), t2);
+        assert!(matches!(c.action_at(1, 60, false, Some(t0), false, t2), CoalesceAction::WaitMs(_)));
     }
 
     #[test]
     fn coalescer_drops_hidden_pane_immediately() {
         let mut c = FrameCoalescer::new();
         let t0 = Instant::now();
-        c.note_poll(poll_bits(0b11, 0b11, false));
+        c.note_poll_at(poll_bits(0b11, 0b11, false), t0);
         c.on_present(false);
 
         // P2 becomes hidden (visible_source_mask drops to 0b01): P1 presents without waiting.
-        c.note_poll(poll_bits(0b01, 0b01, false));
-        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t0 + Duration::from_millis(4)), CoalesceAction::PresentNow);
+        let t1 = t0 + Duration::from_millis(4);
+        c.note_poll_at(poll_bits(0b01, 0b01, false), t1);
+        assert_eq!(c.action_at(1, 60, false, Some(t0), false, t1), CoalesceAction::PresentNow);
     }
 }

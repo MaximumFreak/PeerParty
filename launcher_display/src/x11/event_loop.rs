@@ -865,6 +865,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }
         let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
         let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
+        let mut paced_finish = false;
         match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
             linux_present::PaceAction::PresentNow => {}
             linux_present::PaceAction::PollMs(timeout_ms) => {
@@ -872,6 +873,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 continue;
             }
             linux_present::PaceAction::FinishAt(deadline) => {
+                paced_finish = true;
                 linux_present::finish_pace_deadline(deadline, &shared.quit);
                 if shared.quit.load(Ordering::Acquire) {
                     break;
@@ -883,11 +885,13 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 }
             }
         }
-        match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
-            linux_present::CoalesceAction::PresentNow => {}
-            linux_present::CoalesceAction::WaitMs(timeout_ms) => {
-                poll_wait(xwin.x11_fd, shared, timeout_ms);
-                continue;
+        if !paced_finish {
+            match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
+                linux_present::CoalesceAction::PresentNow => {}
+                linux_present::CoalesceAction::WaitMs(timeout_ms) => {
+                    poll_wait(xwin.x11_fd, shared, timeout_ms);
+                    continue;
+                }
             }
         }
         if shared.quit.load(Ordering::Acquire) {

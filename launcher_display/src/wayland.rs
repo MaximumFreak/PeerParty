@@ -1274,6 +1274,7 @@ mod imp {
             }
             let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
             let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
+            let mut paced_finish = false;
             match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
                 linux_present::PaceAction::PresentNow => {}
                 linux_present::PaceAction::PollMs(timeout_ms) => {
@@ -1285,6 +1286,7 @@ mod imp {
                     continue;
                 }
                 linux_present::PaceAction::FinishAt(deadline) => {
+                    paced_finish = true;
                     linux_present::finish_pace_deadline(deadline, &shared.quit);
                     if shared.quit.load(Ordering::Acquire) {
                         break;
@@ -1296,15 +1298,17 @@ mod imp {
                     }
                 }
             }
-            match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
-                linux_present::CoalesceAction::PresentNow => {}
-                linux_present::CoalesceAction::WaitMs(timeout_ms) => {
-                    if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
-                        peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
-                        shared.close.store(true, Ordering::Release);
-                        break;
+            if !paced_finish {
+                match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
+                    linux_present::CoalesceAction::PresentNow => {}
+                    linux_present::CoalesceAction::WaitMs(timeout_ms) => {
+                        if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
+                            peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                            shared.close.store(true, Ordering::Release);
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             if shared.quit.load(Ordering::Acquire) {

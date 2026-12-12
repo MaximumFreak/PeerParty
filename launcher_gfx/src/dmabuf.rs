@@ -390,6 +390,11 @@ mod imp {
             }
         }
 
+        /// Returns whether `vkblit` currently has this receiver's DMA-BUF surface imported.
+        pub fn is_imported(&self) -> bool {
+            self.inner.imported.load(Ordering::Acquire)
+        }
+
         /// Registers or clears a callback invoked when a new DMA-BUF surface or frame
         /// arrives so the compositor wakes immediately without polling delay.
         pub fn set_wake(&self, wake: Option<WakeFn>) {
