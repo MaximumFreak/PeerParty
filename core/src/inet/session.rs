@@ -267,6 +267,8 @@ pub(super) struct Session {
 /// What a tick or a packet leaves to do once the sessions are unlocked.
 pub(super) enum Act {
     Bridge(SocketAddr, u64, PeerId),
+    /// An authenticated mesh datagram from a bridged peer, delivered after unlocking `sessions`.
+    Dgram(SocketAddr, Vec<u8>),
     /// A session's bridge goes; whether its peer said it's leaving for good.
     Gone(Option<Bridge>, bool),
     Log(String),
@@ -595,15 +597,16 @@ impl Session {
         };
         let name = (self.mode == Mode::Public).then_some(info.name.as_str());
         // Past the Hello, the segment's own bytes go on (no copy).
-        let out = peer_hello(&mut self.filter, &data, info.id, b.relay_port, name)?.unwrap_or(data);
+        let out = peer_hello(&mut self.filter, &data, info.id, b.mesh.port(), name)?.unwrap_or(data);
         if !out.is_empty() {
-            let len = out.len();
-            if b.to_tcp_bytes.fetch_add(len, Ordering::Relaxed) + len > crate::mesh::SEND_QUEUE_MAX {
-                b.to_tcp_bytes.fetch_sub(len, Ordering::Relaxed);
-                return Err("our mesh stopped taking the peer's data (send queue full)".into());
-            }
-            if b.to_tcp.send(out).is_err() {
-                b.to_tcp_bytes.fetch_sub(len, Ordering::Relaxed);
+            match b.in_pipe.push(out, crate::mesh::SEND_QUEUE_MAX) {
+                Ok(()) => {}
+                Err(PushError::Full) => {
+                    return Err("our mesh stopped taking the peer's data (send queue full)".into());
+                }
+                Err(PushError::Closed) => {
+                    b.closed.store(true, Ordering::Relaxed);
+                }
             }
         }
         Ok(())
@@ -1009,7 +1012,7 @@ pub(super) fn on_packet_relayed(
                 s.probe_until = None;
                 acts.push(Act::Log(format!("{}: direct over IPv6 now ({})", redact::addr(key), tag())));
             }
-            let r = frames(s, &cx, plain, now);
+            let r = frames(s, &cx, plain, now, &mut acts);
             // Acknowledgements may have opened the window for data waiting, or asked for a
             // resend: sent now, not at the next tick. (An acknowledgement alone waits for
             // the tick, as a delayed one.)
@@ -1033,7 +1036,7 @@ pub(super) fn on_packet_relayed(
 }
 
 /// Handles a data packet's frames. `Err` ends the session (an empty one: a goodbye).
-pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant) -> Result<(), String> {
+pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant, acts: &mut Vec<Act>) -> Result<(), String> {
     // One pong per packet: a packet of nothing but pings would otherwise be thousands
     // of packets back, sealed and sent one by one under the sessions' lock.
     let mut ponged = false;
@@ -1047,7 +1050,7 @@ pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant) -> R
                 if len > stream::MAX_SEG_IN {
                     return Err("a segment bigger than any peerparty sends".into());
                 }
-                let data = p.get(6..6 + len).ok_or("bad segment")?.to_vec();
+                let data = p.get(6..6 + len).ok_or("bad segment")?;
                 p = &p[6 + len..];
                 let ready = s.stream.on_segment(seq, data);
                 s.deliver(ready)?;
@@ -1064,17 +1067,13 @@ pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant) -> R
                 let data = p.get(2..2 + len).ok_or("bad datagram")?;
                 p = &p[2 + len..];
                 // A mesh datagram names its sender, and our mesh takes it at its word
-                // from this address (every tunnel ends at this one). Here is where it is
-                // known who sent it: the player this session was proved to be, and no
-                // other.
+                // for this tunnel connection. Here is where it is known who sent it: the
+                // player this session was proved to be, and no other.
                 if s.info.as_ref().is_none_or(|i| !crate::mesh::datagram_is_from(data, i.id)) {
                     continue;
                 }
                 if let Some(b) = s.bridge.bridge() {
-                    let port = b.mesh_udp.load(Ordering::Relaxed);
-                    if port != 0 {
-                        let _ = b.relay.send_to(data, (Ipv4Addr::LOCALHOST, port));
-                    }
+                    acts.push(Act::Dgram(b.mesh, data.to_vec()));
                 }
             }
             F_PING => {
@@ -1255,8 +1254,8 @@ mod tests {
         fn name(&self) -> String { "me".into() }
         fn game(&self) -> String { "test:g".into() }
         fn knows(&self, _: PeerId) -> bool { false }
-        fn mesh_port(&self) -> u16 { 0 }
-        fn dial_local(&self, _: u16, _: PeerId) {}
+        fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> { Ok(()) }
+        fn tunnel_dgram(&self, _: SocketAddr, _: &[u8]) {}
         fn tunnel_up(&self, _: SocketAddr, _: Tunnel) {}
         fn tunnel_down(&self, _: SocketAddr, _: bool) {}
         fn tunnel_closed(&self, _: SocketAddr) {}

@@ -1,13 +1,23 @@
-//! Bridging a session into our mesh: a loopback TCP connection the mesh takes as any
-//! other (the lower id's side has its mesh dial a listener of ours, the other dials its
-//! own mesh), whose first frame (the Hello) is rewritten on the way (`hello`), and a
-//! loopback UDP relay for the mesh's datagrams.
+//! Direct in-process bridge between an internet tunnel session and our local mesh:
+//! stream bytes flow through an in-memory pipe (`PipeWriter` -> `PipeReader`) and
+//! `DirectWriter` -> `Session::stream`, and unreliable datagrams flow directly between
+//! `mesh::Conn` and `Session::send_dgram` / `Host::tunnel_dgram` with zero loopback
+//! sockets and zero extra relay threads per peer. The first frame (the Hello) is still
+//! rewritten on the way (`peer_hello` / `HelloRewriter`) so the wire protocol and
+//! security checks stay identical.
+
+use std::collections::VecDeque;
+use std::io::{IoSlice, Read, Write};
+use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 
 use super::*;
 
+const WRITE_CHUNK: usize = 64 * 1024;
+
 /// The peer's side of a tunnel's mesh connection: its Hello must be from `expect`; its
-/// UDP port becomes our relay's, and its name the cleaned-up one (for a public player,
-/// the one its signed handshake gave).
+/// UDP port becomes our non-zero marker (when the peer advertised UDP), and its name the
+/// cleaned-up one (for a public player, the one its signed handshake gave).
 pub(super) fn peer_hello(filter: &mut HelloRewriter, data: &[u8], expect: PeerId, relay: u16, name: Option<&str>) -> Result<Option<Vec<u8>>, String> {
     filter.edit(data, &mut |id, n, udp| {
         if id != expect {
@@ -24,130 +34,409 @@ pub(super) fn peer_hello(filter: &mut HelloRewriter, data: &[u8], expect: PeerId
     })
 }
 
+/// Allocates a synthetic loopback `SocketAddr` in `127.128.0.0/9` with a non-zero port.
+/// Never collides with real OS loopback sockets on `127.0.0.1`.
+fn next_direct_addr() -> SocketAddr {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let port = (n % 65535) as u16 + 1;
+    let q = n / 65535;
+    let ip = Ipv4Addr::new(
+        127,
+        128 + ((q >> 16) & 0x7f) as u8,
+        ((q >> 8) & 0xff) as u8,
+        (q & 0xff) as u8,
+    );
+    SocketAddr::from((ip, port))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PushError {
+    Full,
+    Closed,
+}
+
+#[derive(Default)]
+struct PipeState {
+    chunks: VecDeque<Vec<u8>>,
+    head_off: usize,
+    buffered: usize,
+    write_closed: bool,
+    read_closed: bool,
+}
+
+pub(super) struct PipeHalf {
+    state: Mutex<PipeState>,
+    wake_read: Condvar,
+}
+
+impl PipeHalf {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(PipeState::default()),
+            wake_read: Condvar::new(),
+        })
+    }
+
+    fn push(&self, data: Vec<u8>, max_bytes: usize) -> Result<(), PushError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut s = self.state.lock();
+        if s.write_closed || s.read_closed {
+            return Err(PushError::Closed);
+        }
+        if s.buffered.saturating_add(data.len()) > max_bytes {
+            return Err(PushError::Full);
+        }
+        s.buffered += data.len();
+        s.chunks.push_back(data);
+        self.wake_read.notify_one();
+        Ok(())
+    }
+
+    /// Graceful write-side EOF: already-buffered chunks remain readable before EOF.
+    fn close_write(&self) {
+        let mut s = self.state.lock();
+        if !s.write_closed {
+            s.write_closed = true;
+            self.wake_read.notify_all();
+        }
+    }
+
+    /// Hard close: drops unread chunks and immediately wakes any blocked reader with EOF.
+    fn close_both(&self) {
+        let mut s = self.state.lock();
+        s.write_closed = true;
+        s.read_closed = true;
+        s.chunks.clear();
+        s.head_off = 0;
+        s.buffered = 0;
+        self.wake_read.notify_all();
+    }
+
+    fn close_read(&self) {
+        let mut s = self.state.lock();
+        s.read_closed = true;
+        s.chunks.clear();
+        s.head_off = 0;
+        s.buffered = 0;
+        self.wake_read.notify_all();
+    }
+}
+
+pub(super) struct PipeWriter {
+    half: Arc<PipeHalf>,
+}
+
+impl PipeWriter {
+    pub(super) fn push(&self, data: Vec<u8>, max_bytes: usize) -> Result<(), PushError> {
+        self.half.push(data, max_bytes)
+    }
+
+    pub(super) fn close_write(&self) {
+        self.half.close_write();
+    }
+
+    pub(super) fn close_both(&self) {
+        self.half.close_both();
+    }
+}
+
+impl Drop for PipeWriter {
+    fn drop(&mut self) {
+        self.half.close_write();
+    }
+}
+
+/// Read end of the in-process tunnel pipe, consumed by `mesh`'s handshake and reader thread.
+pub struct PipeReader {
+    half: Arc<PipeHalf>,
+    read_timeout: Option<Duration>,
+}
+
+impl PipeReader {
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        self.read_timeout = timeout;
+    }
+
+    pub fn close(&self) {
+        self.half.close_read();
+    }
+}
+
+impl Read for PipeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let deadline = self.read_timeout.map(|d| Instant::now() + d);
+        let mut s = self.half.state.lock();
+        loop {
+            if let Some(front) = s.chunks.front() {
+                let front_len = front.len();
+                let avail = &front[s.head_off..];
+                let n = avail.len().min(buf.len());
+                buf[..n].copy_from_slice(&avail[..n]);
+                s.head_off += n;
+                s.buffered -= n;
+                if s.head_off == front_len {
+                    s.chunks.pop_front();
+                    s.head_off = 0;
+                }
+                return Ok(n);
+            }
+            if s.write_closed || s.read_closed {
+                return Ok(0);
+            }
+            match deadline {
+                None => s = self.half.wake_read.wait(s),
+                Some(dl) => {
+                    let now = Instant::now();
+                    if now >= dl {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+                    }
+                    s = self.half.wake_read.wait_timeout(s, dl.saturating_duration_since(now)).0;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        self.half.close_read();
+    }
+}
+
+/// Shared shutdown handle held by `mesh::Conn` and `DirectTunnel`. Dropping the last
+/// reference or calling `shutdown()` closes the incoming pipe and marks the tunnel EOF
+/// so `tick_sessions` drains in-flight stream bytes (up to `FINISH_FOR`) before closing.
+pub struct DirectControl {
+    in_pipe: Arc<PipeHalf>,
+    closed: Arc<AtomicBool>,
+    eof: Arc<AtomicBool>,
+}
+
+impl DirectControl {
+    pub fn shutdown(&self) {
+        self.in_pipe.close_both();
+        if !self.closed.load(Ordering::Relaxed) {
+            self.eof.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for DirectControl {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Write end of the in-process tunnel, feeding bytes directly from `mesh` into the
+/// session's reliable `Stream` with `stream::MAX_QUEUED` backpressure.
+/// Holds a `Weak<Shared>` so `Inet::stop` can drop the tunnel UDP socket immediately
+/// without waiting for `mesh::Conn`'s sender thread to unwind.
+pub struct DirectWriter {
+    sh: Weak<Shared>,
+    addr: SocketAddr,
+    epoch: u64,
+    closed: Arc<AtomicBool>,
+    /// Public sessions: our Hello carries our public name, not the LAN one.
+    ours: Option<HelloRewriter>,
+    write_timeout: Option<Duration>,
+}
+
+impl DirectWriter {
+    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
+        self.write_timeout = timeout;
+    }
+
+    fn write_slices_atomic(&self, slices: &[&[u8]]) -> io::Result<()> {
+        let Some(sh) = self.sh.upgrade() else {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel stopped"));
+        };
+        let deadline = self.write_timeout.map(|d| Instant::now() + d);
+        let mut ss = sh.sessions.lock();
+        loop {
+            if self.closed.load(Ordering::Relaxed) || sh.stop.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel closed"));
+            }
+            let Some(s) = ss.get_mut(&self.addr).filter(|s| s.epoch == self.epoch) else {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel session gone"));
+            };
+            if s.stream.backlog() < stream::MAX_QUEUED {
+                for slice in slices {
+                    if !slice.is_empty() {
+                        s.stream.write(slice);
+                    }
+                }
+                // Sent now, not at the next tick (up to a timer tick, 15.6 ms on
+                // Windows, on every message's way).
+                s.flush(&sh.cx(), Instant::now());
+                return Ok(());
+            }
+            let wait_for = match deadline {
+                Some(dl) => {
+                    let now = Instant::now();
+                    if now >= dl {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+                    }
+                    dl.saturating_duration_since(now).min(Duration::from_millis(50))
+                }
+                None => Duration::from_millis(50),
+            };
+            struct WaitGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+            impl Drop for WaitGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+            sh.drain_waiters.fetch_add(1, Ordering::Relaxed);
+            let _guard = WaitGuard(&sh.drain_waiters);
+            ss = sh.drained.wait_timeout(ss, wait_for).0;
+        }
+    }
+
+    fn write_chunked(&self, data: &[u8]) -> io::Result<()> {
+        for chunk in data.chunks(WRITE_CHUNK) {
+            self.write_slices_atomic(&[chunk])?;
+        }
+        Ok(())
+    }
+
+    fn write_filtered(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if let Some(filter) = &mut self.ours {
+            let Some(sh) = self.sh.upgrade() else {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel stopped"));
+            };
+            let r = filter.edit(data, &mut |_, n, _| {
+                *n = sh.me.name.clone();
+                Ok(())
+            });
+            match r {
+                Ok(Some(out)) => {
+                    if !out.is_empty() {
+                        self.write_chunked(&out)?;
+                    }
+                    return Ok(());
+                }
+                Ok(None) => {
+                    self.ours = None;
+                }
+                Err(e) => {
+                    self.closed.store(true, Ordering::Relaxed);
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+                }
+            }
+        }
+        self.write_chunked(data)
+    }
+}
+
+impl Write for DirectWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_filtered(buf)?;
+        Ok(buf.len())
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        let total: usize = bufs.iter().map(|b| b.len()).sum();
+        if total == 0 {
+            return Ok(0);
+        }
+        // Fast path for normal frames after Hello: write length prefix + body under a
+        // single session lock and flush once without intermediate copies.
+        if self.ours.is_none() && total <= WRITE_CHUNK && bufs.len() <= 4 {
+            let mut slices: [&[u8]; 4] = [&[]; 4];
+            let mut count = 0;
+            for b in bufs {
+                if !b.is_empty() {
+                    slices[count] = b;
+                    count += 1;
+                }
+            }
+            self.write_slices_atomic(&slices[..count])?;
+            return Ok(total);
+        }
+        for b in bufs {
+            self.write_filtered(b)?;
+        }
+        Ok(total)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Direct in-process transport passed from `inet::bridge` to `Host::attach_tunnel`.
+pub struct DirectTunnel {
+    pub addr: SocketAddr,
+    pub rx: PipeReader,
+    pub tx: DirectWriter,
+    pub control: Arc<DirectControl>,
+    pub dgram_tx: Arc<dyn Fn(&[u8]) + Send + Sync>,
+}
+
 pub(super) struct Bridge {
-    pub(super) tcp: TcpStream,
-    /// The far end of the mesh connection as our mesh sees it (`Host::tunnel_up`).
+    /// Synthetic loopback address identifying this connection in `mesh`/`lan` (`Host::tunnel_up`).
     pub(super) mesh: SocketAddr,
-    pub(super) to_tcp: mpsc::Sender<Vec<u8>>,
-    /// Bytes in `to_tcp` our mesh hasn't taken yet (capped at mesh::SEND_QUEUE_MAX).
-    pub(super) to_tcp_bytes: Arc<AtomicUsize>,
-    pub(super) relay: Arc<UdpSocket>,
-    pub(super) relay_port: u16,
-    pub(super) _relay_own: crate::own::Held,
-    /// Our mesh's data socket port (0 until its Hello passes).
-    pub(super) mesh_udp: Arc<AtomicU16>,
+    pub(super) in_pipe: PipeWriter,
     pub(super) closed: Arc<AtomicBool>,
     /// Our mesh stopped writing (it finished with the connection, see FINISH_FOR).
     pub(super) eof: Arc<AtomicBool>,
 }
 
 impl Bridge {
+    /// Hard close (stopping / attachment failure): discards buffered bytes and wakes reader.
     pub(super) fn shut(&self) {
         self.closed.store(true, Ordering::Relaxed);
-        let _ = self.tcp.shutdown(std::net::Shutdown::Both);
+        self.in_pipe.close_both();
+    }
+
+    /// Graceful close (session ended): lets `mesh` finish reading already-buffered bytes
+    /// before seeing EOF.
+    pub(super) fn finish(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.in_pipe.close_write();
     }
 }
 
-/// Connects a confirmed session to our mesh: the lower id's side has its mesh dial a
-/// loopback listener, the other side dials its own mesh.
-pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: PeerId) {
-    let _ = spawn(&sh.clone(), "peerparty-inet-bridge", move |sh| {
-        let tcp = (|| -> io::Result<TcpStream> {
-            if sh.me.id < id {
-                let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-                l.set_nonblocking(true)?;
-                // Only our own mesh may come to this listener (see `own`).
-                let _own = crate::own::tcp(l.local_addr()?.port());
-                sh.host.dial_local(l.local_addr()?.port(), id);
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    match l.accept() {
-                        Ok((s, _)) => {
-                            s.set_nonblocking(false)?;
-                            return Ok(s);
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline && !sh.stop.load(Ordering::Relaxed) => {
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            return Err(io::Error::new(io::ErrorKind::TimedOut, "our mesh didn't dial the tunnel"));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-            } else {
-                TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, sh.host.mesh_port())), Duration::from_secs(5))
-            }
-        })();
-        let tcp = match tcp {
-            Ok(t) => t,
-            Err(e) => {
-                sh.log(&format!("{}: couldn't connect the tunnel to our mesh: {e}", redact::addr(addr)));
-                if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
-                    s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
-                }
-                return;
-            }
-        };
-        if let Err(e) = attach(&sh, addr, epoch, tcp) {
-            sh.log(&format!("{}: tunnel bridge failed: {e}", redact::addr(addr)));
-            if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
-                s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
-            }
-        }
-    });
-}
-
-pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStream) -> io::Result<()> {
-    let _ = tcp.set_nodelay(true);
-    let relay = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
-    relay.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let relay_port = relay.local_addr()?.port();
-    // The relay takes our mesh's datagrams for this peer, and nobody else's (see `own`):
-    // held for as long as the bridge or its thread has the socket.
-    let (relay_own, relay_own_thread) = (crate::own::udp(relay_port), crate::own::udp(relay_port));
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let to_tcp_bytes = Arc::new(AtomicUsize::new(0));
-    let closed = Arc::new(AtomicBool::new(false));
-    let eof = Arc::new(AtomicBool::new(false));
-    let mesh_udp = Arc::new(AtomicU16::new(0));
-    let mut writer = tcp.try_clone()?;
-    let mut reader = tcp.try_clone()?;
-    let mesh = tcp.local_addr()?;
+/// Connects a confirmed session directly to our mesh in-process (no loopback sockets).
+pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: PeerId) {
     let tag = redact::addr(addr);
-    // Tell the engine what this connection is before any of the peer's bytes reach it.
     let tunnel = {
         let mut ss = sh.sessions.lock();
         let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
-            let _ = tcp.shutdown(std::net::Shutdown::Both);
-            return Ok(());
+            return;
         };
         let Some(info) = &s.info else {
             s.bridge = BridgeState::Idle { retry_at: Instant::now() };
-            let _ = tcp.shutdown(std::net::Shutdown::Both);
-            return Ok(());
+            return;
         };
         Tunnel { id: info.id, public: s.mode == Mode::Public, key: s.fp.clone(), name: info.name.clone() }
     };
-    let id = tunnel.id;
+    let mesh = next_direct_addr();
+    let in_half = PipeHalf::new();
+    let closed = Arc::new(AtomicBool::new(false));
+    let eof = Arc::new(AtomicBool::new(false));
+
+    // Tell the engine what this connection is before any of the peer's bytes reach it.
     sh.host.tunnel_up(mesh, tunnel);
-    {
+    let early_failed = {
         let mut ss = sh.sessions.lock();
         let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
             drop(ss);
-            let _ = tcp.shutdown(std::net::Shutdown::Both);
             sh.host.tunnel_down(mesh, false);
-            return Ok(());
+            return;
         };
         s.bridge = BridgeState::Attached(Bridge {
-            tcp,
             mesh,
-            to_tcp: tx,
-            to_tcp_bytes: to_tcp_bytes.clone(),
-            relay: relay.clone(),
-            relay_port,
-            _relay_own: relay_own,
-            mesh_udp: mesh_udp.clone(),
+            in_pipe: PipeWriter { half: in_half.clone() },
             closed: closed.clone(),
             eof: eof.clone(),
         });
@@ -155,142 +444,131 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
         if let Err(e) = s.deliver(early) {
             sh.log(&format!("{tag}: {e}"));
             closed.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
         }
+    };
+    if early_failed {
+        return;
     }
-    sh.log(&format!("{tag}: the mesh connection to {id} now runs through the tunnel"));
-    let spawned = (|| -> io::Result<()> {
-    {
-        let (closed, tag) = (closed.clone(), tag.clone());
-        spawn(sh, "peerparty-inet-w", move |sh| {
-            let mut failed = false;
-            for chunk in rx {
-                let ok = writer.write_all(&chunk).is_ok();
-                to_tcp_bytes.fetch_sub(chunk.len(), Ordering::Relaxed);
-                if !ok {
-                    failed = true;
-                    break;
-                }
-            }
-            closed.store(true, Ordering::Relaxed);
-            // What ends our mesh's connection on this tunnel (and so the peer, or its
-            // grace). Refused ("not connected") when the mesh's end closed first, as is
-            // usual; but now and then on Windows also without that end hearing anything,
-            // and the engine then cuts that connection from its own side
-            // (`Host::tunnel_closed`).
-            let shut = writer.shutdown(std::net::Shutdown::Both);
-            sh.log(&format!(
-                "{tag}: the tunnel's mesh connection is closed ({}){}",
-                if failed { "our mesh stopped taking data" } else { "the session ended" },
-                match &shut {
-                    Ok(()) => String::new(),
-                    Err(e) => format!("; our end was already shut ({})", e.kind()),
-                }
-            ));
-            sh.host.tunnel_closed(mesh);
-        })?;
-    }
-    {
-        let (closed, mesh_udp, eof) = (closed.clone(), mesh_udp.clone(), eof.clone());
-        spawn(sh, "peerparty-inet-r", move |sh| {
-            let mut buf = vec![0u8; 16 * 1024];
-            let mut hello = Some(Vec::new());
-            // Public sessions: our Hello carries our public name, not the LAN one.
-            let mut ours = (sh.mode() == Mode::Public).then(HelloRewriter::default);
-            loop {
-                let n = match reader.read(&mut buf) {
-                    // Our mesh finished writing: what it wrote is queued; the peer's
-                    // side still flows to it until the session closes (FINISH_FOR).
-                    Ok(0) if !closed.load(Ordering::Relaxed) => {
-                        eof.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                // What our mesh wrote goes into the session's stream from `buf` as it is,
-                // once the Hello is by.
-                let out: std::borrow::Cow<[u8]> = match &mut ours {
-                    Some(filter) => {
-                        let r = filter.edit(&buf[..n], &mut |_, n, udp| {
-                            *n = sh.me.name.clone();
-                            mesh_udp.store(*udp, Ordering::Relaxed);
-                            Ok(())
-                        });
-                        match r {
-                            Ok(Some(o)) => o.into(),
-                            Ok(None) => buf[..n].into(),
-                            Err(_) => break,
-                        }
-                    }
-                    None => {
-                        if let Some(h) = &mut hello
-                            && let Some(port) = sniff_hello(h, &buf[..n])
-                        {
-                            mesh_udp.store(port, Ordering::Relaxed);
-                            hello = None;
-                        }
-                        buf[..n].into()
-                    }
-                };
-                if out.is_empty() {
-                    continue;
-                }
-                // Room in the session's stream: woken as acks come (`Shared::drained`),
-                // and looked at again now and then regardless.
-                let mut ss = sh.sessions.lock();
-                loop {
-                    if closed.load(Ordering::Relaxed) || sh.stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
-                    if s.stream.backlog() < stream::MAX_QUEUED {
-                        s.stream.write(&out);
-                        // Sent now, not at the next tick (up to a timer tick, 15.6 ms on
-                        // Windows, on every message's way).
-                        s.flush(&sh.cx(), Instant::now());
-                        break;
-                    }
-                    struct WaitGuard<'a>(&'a std::sync::atomic::AtomicUsize);
-                    impl Drop for WaitGuard<'_> {
-                        fn drop(&mut self) {
-                            self.0.fetch_sub(1, Ordering::Relaxed);
-                        }
-                    }
-                    sh.drain_waiters.fetch_add(1, Ordering::Relaxed);
-                    let _guard = WaitGuard(&sh.drain_waiters);
-                    ss = sh.drained.wait_timeout(ss, Duration::from_millis(50)).0;
-                }
-            }
-            closed.store(true, Ordering::Relaxed);
-        })?;
-    }
-    {
+
+    let control = Arc::new(DirectControl {
+        in_pipe: in_half.clone(),
+        closed: closed.clone(),
+        eof,
+    });
+    let tx = DirectWriter {
+        sh: Arc::downgrade(sh),
+        addr,
+        epoch,
+        closed: closed.clone(),
+        ours: (sh.mode() == Mode::Public).then(HelloRewriter::default),
+        write_timeout: None,
+    };
+    let dgram_tx: Arc<dyn Fn(&[u8]) + Send + Sync> = {
+        let sh = Arc::downgrade(sh);
         let closed = closed.clone();
-        spawn(sh, "peerparty-inet-u", move |sh| {
-            let _own = relay_own_thread;
-            let mut buf = vec![0u8; 65536];
-            while !closed.load(Ordering::Relaxed) && !sh.stop.load(Ordering::Relaxed) {
-                let Ok((n, from)) = relay.recv_from(&mut buf) else { continue };
-                let port = mesh_udp.load(Ordering::Relaxed);
-                if !from.ip().is_loopback() || port == 0 || from.port() != port {
-                    continue;
-                }
-                let mut ss = sh.sessions.lock();
-                let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
-                s.send_dgram(&sh.cx(), &buf[..n], Instant::now());
+        Arc::new(move |data: &[u8]| {
+            if closed.load(Ordering::Relaxed) {
+                return;
             }
-        })?;
-    }
-    Ok(())
-    })();
-    if let Err(e) = spawned {
+            let Some(sh) = sh.upgrade() else { return };
+            if sh.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut ss = sh.sessions.lock();
+            let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
+            s.send_dgram(&sh.cx(), data, Instant::now());
+        })
+    };
+    let direct = DirectTunnel {
+        addr: mesh,
+        rx: PipeReader { half: in_half, read_timeout: None },
+        tx,
+        control,
+        dgram_tx,
+    };
+    let expect = (sh.me.id < id).then_some(id);
+    if let Err(e) = sh.host.attach_tunnel(direct, expect) {
+        sh.log(&format!("{tag}: tunnel bridge failed: {e}"));
         closed.store(true, Ordering::Relaxed);
-        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take_bridge());
+        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| {
+            let b = s.bridge.take_bridge();
+            s.bridge = BridgeState::Idle { retry_at: Instant::now() + Duration::from_secs(10) };
+            b
+        });
         if let Some(b) = bridge {
             b.shut();
             sh.host.tunnel_down(b.mesh, false);
+            sh.host.tunnel_closed(b.mesh);
         }
-        return Err(e);
+        return;
     }
-    Ok(())
+    sh.log(&format!("{tag}: the mesh connection to {id} now runs through the tunnel"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_streams_chunks_and_drains_on_graceful_close() {
+        let half = PipeHalf::new();
+        let w = PipeWriter { half: half.clone() };
+        let mut r = PipeReader { half, read_timeout: None };
+
+        w.push(b"hello ".to_vec(), 1024).unwrap();
+        w.push(b"world".to_vec(), 1024).unwrap();
+        w.close_write();
+
+        let mut buf = [0u8; 4];
+        let mut out = Vec::new();
+        loop {
+            let n = r.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(out, b"hello world");
+    }
+
+    #[test]
+    fn pipe_enforces_backpressure_and_hard_close() {
+        let half = PipeHalf::new();
+        let w = PipeWriter { half: half.clone() };
+        let mut r = PipeReader { half, read_timeout: None };
+
+        w.push(vec![1u8; 8], 10).unwrap();
+        assert_eq!(w.push(vec![2u8; 4], 10), Err(PushError::Full));
+        w.push(vec![3u8; 2], 10).unwrap();
+
+        w.close_both();
+        let mut buf = [0u8; 16];
+        assert_eq!(r.read(&mut buf).unwrap(), 0, "hard close drops unread bytes and returns EOF");
+        assert_eq!(w.push(vec![4u8; 1], 10), Err(PushError::Closed));
+    }
+
+    #[test]
+    fn pipe_read_timeout_returns_timed_out() {
+        let half = PipeHalf::new();
+        let _w = PipeWriter { half: half.clone() };
+        let mut r = PipeReader { half, read_timeout: Some(Duration::from_millis(25)) };
+        let mut buf = [0u8; 8];
+        let err = r.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn direct_addrs_are_unique_non_default_loopback() {
+        let a = next_direct_addr();
+        let b = next_direct_addr();
+        assert_ne!(a, b);
+        assert!(a.ip().is_loopback() && b.ip().is_loopback());
+        assert_ne!(a.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(b.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(a.port(), 0);
+        assert_ne!(b.port(), 0);
+    }
 }

@@ -997,11 +997,11 @@ impl inet::Host for InetHost {
         }
     }
 
-    fn mesh_port(&self) -> u16 {
-        self.mesh.port
+    fn attach_tunnel(&self, tunnel: inet::DirectTunnel, expect: Option<PeerId>) -> io::Result<()> {
+        self.mesh.attach_direct(tunnel, expect)
     }
-    fn dial_local(&self, port: u16, id: PeerId) {
-        self.mesh.dial_local(port, id);
+    fn tunnel_dgram(&self, mesh: SocketAddr, data: &[u8]) {
+        self.mesh.deliver_dgram(mesh, data);
     }
     fn tunnel_up(&self, mesh: SocketAddr, t: inet::Tunnel) {
         let mut m = self.inner.tunnels.lock();

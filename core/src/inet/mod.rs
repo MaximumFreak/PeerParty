@@ -12,13 +12,12 @@
 //! punched the same way, with or without the DHT.
 //!
 //! The tunnel: a handshake keyed with the room code (`crypto`) gives a session; inside
-//! it, a reliable stream (`stream`) carries the bytes of one mesh TCP connection and
-//! datagrams carry the mesh's UDP channel data. The mesh itself doesn't change: the side
-//! with the lower peer id opens a loopback listener and asks its mesh to dial it, the
-//! other side connects to its own mesh's listener, and each gateway relays. The only
-//! rewrite is the peer's Hello, whose UDP port becomes a local relay socket's, so the
-//! mesh sends datagrams there and they go out through the tunnel too. A peer the LAN
-//! already reaches gets no tunnel.
+//! it, a reliable stream (`stream`) carries the bytes of one mesh connection and
+//! datagrams carry the mesh's UDP channel data. Rather than shuttling traffic through
+//! loopback TCP/UDP sockets, the bridge attaches directly in-process to the local mesh
+//! (`Host::attach_tunnel` / `Host::tunnel_dgram`), rewriting the peer's Hello on the way
+//! so the wire protocol and security checks stay identical. A peer the LAN already reaches
+//! gets no tunnel.
 //!
 //! Public sessions (`public`, opt-in): the same, in a room everyone shares, with each
 //! player's own signing key in the handshake, a block list, and tighter limits.
@@ -38,15 +37,16 @@ pub mod stream;
 pub mod stun;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
 use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
 pub use code::RoomCode;
 /// Crate-level since they serve more than the internet layer; kept here too under their
 /// old paths (`inet::crypto`, `inet::redact`).
@@ -60,7 +60,7 @@ use disc::*;
 use probe::*;
 use session::*;
 
-use crate::hello::{HelloRewriter, sniff_hello};
+use crate::hello::HelloRewriter;
 use crate::id::PeerId;
 use crypto::{Ephemeral, Keys, Replay};
 use dht::Dht;
@@ -277,12 +277,13 @@ pub trait Host: Send + Sync + 'static {
     fn game(&self) -> String;
     /// Whether the mesh already has this peer (over the LAN, or a tunnel).
     fn knows(&self, id: PeerId) -> bool;
-    /// The mesh's TCP listener port on this PC.
-    fn mesh_port(&self) -> u16;
-    /// Asks the mesh to dial a loopback port that a tunnel to `id` listens on.
-    fn dial_local(&self, port: u16, id: PeerId);
-    /// A tunnel is about to carry the mesh connection whose far end (as our mesh sees
-    /// it) is `mesh`, a loopback address. Called before any of the peer's bytes pass.
+    /// Attaches a direct in-process tunnel transport to the local mesh (`expect`: `Some(id)`
+    /// when our side speaks first in the mesh handshake, `None` when the peer does).
+    fn attach_tunnel(&self, tunnel: DirectTunnel, expect: Option<PeerId>) -> io::Result<()>;
+    /// Delivers an authenticated mesh datagram received over the tunnel identified by `mesh`.
+    fn tunnel_dgram(&self, mesh: SocketAddr, data: &[u8]);
+    /// A tunnel is about to carry the mesh connection whose synthetic address (as our mesh
+    /// sees it) is `mesh`, a loopback address. Called before any of the peer's bytes pass.
     fn tunnel_up(&self, mesh: SocketAddr, t: Tunnel);
     /// The tunnel under that mesh connection ended; `leaving`: its peer left for good
     /// (said so, or we dropped it), so it isn't waited for.
@@ -935,6 +936,7 @@ impl Inet {
             if let Some(b) = v.bridge.bridge() {
                 b.shut();
                 self.sh.host.tunnel_down(b.mesh, true);
+                self.sh.host.tunnel_closed(b.mesh);
             }
         }
         {
@@ -1098,13 +1100,15 @@ fn tick_loop(sh: &Arc<Shared>) {
 fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
     for a in acts {
         match a {
-            Act::Bridge(addr, epoch, id) => start_bridge(sh.clone(), addr, epoch, id),
+            Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
+            Act::Dgram(mesh, data) => sh.host.tunnel_dgram(mesh, &data),
             Act::Gone(bridge, leaving) => {
                 if let Some(b) = bridge {
-                    // Not cut: the writer still hands our mesh what already came from
-                    // the peer, then closes (dropping the bridge ends its queue).
-                    b.closed.store(true, Ordering::Relaxed);
+                    // Not cut: the mesh reader still drains what already came from the
+                    // peer before seeing EOF.
+                    b.finish();
                     sh.host.tunnel_down(b.mesh, leaving);
+                    sh.host.tunnel_closed(b.mesh);
                 }
             }
             Act::Log(s) => sh.log(&s),
@@ -1442,28 +1446,28 @@ mod tests {
         assert_eq!(addrs6_frame(&addrs).len(), 2 + MAX_ALT * 18);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(false, true), &f, now).is_ok());
+        assert!(frames(&mut s, &cx(false, true), &f, now, &mut Vec::new()).is_ok());
         assert_eq!(s.alt, addrs[1..].iter().filter(|a| a.port() != 3).take(MAX_ALT).copied().collect::<Vec<_>>());
         assert!(s.probe_until.is_some() && s.path == v4);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f, now).is_ok());
+        assert!(frames(&mut s, &cx(true, true), &f, now, &mut Vec::new()).is_ok());
         assert_eq!(s.alt[..2], addrs[1..3]);
 
         // No IPv6 socket here: ignored.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, false), &f, now).is_ok());
+        assert!(frames(&mut s, &cx(true, false), &f, now, &mut Vec::new()).is_ok());
         assert!(s.alt.is_empty() && s.probe_until.is_none());
 
         // Cut short: a bad frame ends the session.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f[..f.len() - 1], now).is_err());
-        assert!(frames(&mut s, &cx(true, true), &[F_ADDRS6], now).is_err());
+        assert!(frames(&mut s, &cx(true, true), &f[..f.len() - 1], now, &mut Vec::new()).is_err());
+        assert!(frames(&mut s, &cx(true, true), &[F_ADDRS6], now, &mut Vec::new()).is_err());
 
         // The peer stopped listing the address we use: back to its IPv4 one.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
         s.path = addrs[1];
-        assert!(frames(&mut s, &cx(false, true), &addrs6_frame(&addrs[3..4]), now).is_ok());
+        assert!(frames(&mut s, &cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut Vec::new()).is_ok());
         assert_eq!((s.path, s.alt.clone()), (v4, vec![addrs[3]]));
     }
 
@@ -1530,9 +1534,6 @@ mod tests {
         // Someone else's hello is refused.
         let mut f = HelloRewriter::default();
         assert!(peer_hello(&mut f, &bytes, PeerId::random(), 7777, None).is_err());
-        let mut buf = Vec::new();
-        assert_eq!(sniff_hello(&mut buf, &bytes[..3]), None);
-        assert_eq!(sniff_hello(&mut buf, &bytes[3..]), Some(5000));
     }
 
     fn hello_name(out: &[u8]) -> String {
