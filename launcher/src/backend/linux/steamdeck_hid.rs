@@ -280,6 +280,25 @@ mod imp {
             .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.is_none())
     }
 
+    /// True when the direct Steam Deck `hidraw` reader currently has an attached Steam
+    /// Input `28de:11ff` companion.
+    pub fn has_steam_companion() -> bool {
+        let guard = DECK_BRIDGE.lock();
+        guard
+            .as_ref()
+            .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.is_some())
+    }
+
+    /// True when `path` is the evdev node currently owned by the Steam Deck's internal
+    /// Steam Input companion reader (so periodic `pads::scan` passes do not re-probe or
+    /// open it as a second standalone controller).
+    pub fn is_steam_companion_path(path: &str) -> bool {
+        let guard = DECK_BRIDGE.lock();
+        guard
+            .as_ref()
+            .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.as_deref() == Some(path))
+    }
+
     /// Claims the Steam Input companion slot for `vpad_path` (`28de:11ff`, pad 0), returning
     /// the shared blender, Deck `Hid` state, and Deck `alive` flag.
     pub fn claim_steam_companion(
@@ -600,7 +619,10 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{claim_steam_companion, has_deck_hardware, needs_steam_companion, release_steam_companion, scan};
+pub use imp::{
+    claim_steam_companion, has_deck_hardware, has_steam_companion, is_steam_companion_path, needs_steam_companion,
+    release_steam_companion, scan,
+};
 
 #[cfg(test)]
 mod tests {

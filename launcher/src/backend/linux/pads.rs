@@ -158,6 +158,7 @@ pub(crate) fn plan_virtual_pads(
     existing: &[PadSummary],
     new_virtual: &[PadSummary],
     has_deck_hw: bool,
+    has_steam_companion: bool,
 ) -> VirtualPadPlan {
     let external_physical = existing
         .iter()
@@ -188,11 +189,13 @@ pub(crate) fn plan_virtual_pads(
         .iter()
         .any(|p| p.path.starts_with(super::steamdeck_hid::HIDRAW_PATH_PREFIX));
     // Reserve 1 virtual Xbox pad slot for the Deck ONLY when direct `hidraw:` is unavailable.
-    // Once `steamdeck_hid` is reading `28de:1205` directly, it covers the Deck itself so all
-    // redundant Steam Input `28de:11ff` mirrors (for the Deck and external physical pads) are
-    // suppressed/evicted, keeping exact 1:1 hardware seating.
+    // Once `steamdeck_hid` is reading `28de:1205` directly, it covers the Deck itself so
+    // redundant Steam Input `28de:11ff` mirrors are suppressed/evicted, keeping exact 1:1
+    // hardware seating. When `has_steam_companion` is true, the Deck's own `28de:11ff` mirror
+    // is already attached internally to `steamdeck_hid` and excluded from `existing`/`new_virtual`,
+    // so only `external_physical` remains to be subtracted from `all_virtual`.
     let deck_reserved = usize::from(has_deck_hw && !has_hidraw_deck);
-    let physical_covered = external_physical + usize::from(has_hidraw_deck);
+    let physical_covered = external_physical + usize::from(has_hidraw_deck && !has_steam_companion);
 
     let total_virtual = all_virtual.len();
     let keep_virtual = total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(physical_covered)));
@@ -772,6 +775,10 @@ mod device {
             if list.lock().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            if crate::backend::linux::steamdeck_hid::is_steam_companion_path(&path) {
+                continue;
+            }
             if NON_GAMEPADS.lock().iter().any(|p| p == &path) {
                 continue;
             }
@@ -832,6 +839,10 @@ mod device {
         let has_deck_hw = crate::backend::linux::steamdeck_hid::has_deck_hardware();
         #[cfg(not(target_os = "linux"))]
         let has_deck_hw = false;
+        #[cfg(target_os = "linux")]
+        let has_steam_companion = crate::backend::linux::steamdeck_hid::has_steam_companion();
+        #[cfg(not(target_os = "linux"))]
+        let has_steam_companion = false;
 
         let plan = {
             let mut guard = list.lock();
@@ -856,7 +867,7 @@ mod device {
                     product: p.product.clone(),
                 })
                 .collect();
-            let plan = super::plan_virtual_pads(&existing, &new_virtual, has_deck_hw);
+            let plan = super::plan_virtual_pads(&existing, &new_virtual, has_deck_hw, has_steam_companion);
             if !plan.evict_paths.is_empty() {
                 guard.retain(|h| {
                     if plan.evict_paths.iter().any(|p| p == &h.path) {
@@ -1439,23 +1450,23 @@ mod tests {
         assert!(!is_external_physical_pad(0x06, 0x28de, 0x11ff));
 
         // Simultaneous scan: physical opened first, then virtuals reconciled -> open pad 0 only.
-        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone(), pad1.clone()], true);
+        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone(), pad1.clone()], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Physical-before-virtual hotplug: pad 0 + DualSense already open, pad 1 arrives -> suppressed.
-        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[pad1.clone()], true);
+        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[pad1.clone()], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // Virtual-before-physical hotplug: pad 0 + pad 1 already open, DualSense arrives -> evict pad 1.
-        let plan = plan_virtual_pads(&[pad0.clone(), pad1.clone(), dualsense.clone()], &[], true);
+        let plan = plan_virtual_pads(&[pad0.clone(), pad1.clone(), dualsense.clone()], &[], true, false);
         assert!(plan.open_paths.is_empty());
         assert_eq!(plan.evict_paths, vec!["/dev/input/event16"]);
 
         // Also works when virtual mirror reports 045e:028e instead of 28de:11ff.
         let pad1_ms = pad("/dev/input/event17", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 1");
-        let plan = plan_virtual_pads(&[pad0, dualsense], &[pad1_ms], true);
+        let plan = plan_virtual_pads(&[pad0, dualsense], &[pad1_ms], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
     }
@@ -1473,6 +1484,7 @@ mod tests {
             &[dualsense.clone(), switch_pro.clone()],
             &[pad0.clone(), pad1.clone(), pad2.clone()],
             true,
+            false,
         );
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
@@ -1482,17 +1494,18 @@ mod tests {
             &[pad0.clone(), pad1.clone(), pad2, dualsense.clone(), switch_pro.clone()],
             &[],
             true,
+            false,
         );
         assert!(plan.open_paths.is_empty());
         assert_eq!(plan.evict_paths, vec!["/dev/input/event11", "/dev/input/event12"]);
 
         // Only 1 of the 2 external pads uses Steam Input (pad 0 + pad 1) -> still keep pad 0, drop pad 1.
-        let plan = plan_virtual_pads(&[dualsense.clone(), switch_pro.clone()], &[pad0.clone(), pad1], true);
+        let plan = plan_virtual_pads(&[dualsense.clone(), switch_pro.clone()], &[pad0.clone(), pad1], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Neither external pad uses Steam Input (only Deck pad 0 exists) -> keep pad 0.
-        let plan = plan_virtual_pads(&[dualsense, switch_pro], &[pad0], true);
+        let plan = plan_virtual_pads(&[dualsense, switch_pro], &[pad0], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
     }
@@ -1504,22 +1517,22 @@ mod tests {
         let pad1 = vpad("/dev/input/event11", 1);
 
         // Physical-before-virtual: 1 DualSense + Steam Input pad 0 -> suppress pad 0 (1 controller total).
-        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone()], false);
+        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone()], false, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // Virtual-before-physical: pad 0 already open, DualSense arrives -> evict pad 0.
-        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[], false);
+        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[], false, false);
         assert!(plan.open_paths.is_empty());
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
         // No physical pads, 1 standalone virtual pad (e.g. Remote Play) -> keep pad 0.
-        let plan = plan_virtual_pads(&[], &[pad0.clone()], false);
+        let plan = plan_virtual_pads(&[], &[pad0.clone()], false, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // 1 physical DualSense + 2 virtual pads (1 mirror + 1 Remote Play) -> keep 1 virtual pad.
-        let plan = plan_virtual_pads(&[dualsense], &[pad0, pad1], false);
+        let plan = plan_virtual_pads(&[dualsense], &[pad0, pad1], false, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
     }
@@ -1532,29 +1545,54 @@ mod tests {
         let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
 
         // Steam Deck with ONLY built-in controller and no hidraw fallback -> keep pad 0.
-        let plan = plan_virtual_pads(&[], &[pad0.clone()], true);
+        let plan = plan_virtual_pads(&[], &[pad0.clone()], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Direct hidraw active + Steam Input 28de:11ff pad 0 arrives -> suppress pad 0 (hidraw owns Deck).
-        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0.clone()], true);
+        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0.clone()], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // Direct hidraw + external DualSense + 2 Steam Input virtual mirrors -> suppress both mirrors.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad0.clone(), pad1], true);
+        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad0.clone(), pad1], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // If pad 0 was opened before hidraw arrived, evict pad 0 once hidraw is active.
-        let plan = plan_virtual_pads(&[pad0, hidraw_deck.clone()], &[], true);
+        let plan = plan_virtual_pads(&[pad0, hidraw_deck.clone()], &[], true, false);
         assert!(plan.open_paths.is_empty());
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
         // Active hidraw + external DualSense + non-Steam 045e:028e virtual mirror -> suppress mirror.
         let non_steam_vpad = pad("/dev/input/event16", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 0");
-        let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[non_steam_vpad], true);
+        let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[non_steam_vpad], true, false);
         assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn steam_deck_with_attached_companion_keeps_extra_virtual_pads_and_suppresses_external_mirrors() {
+        let hidraw_deck = pad("hidraw:/dev/hidraw3", 0x03, 0x28de, 0x1205, "Valve Steam Deck Controller (HID)");
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let pad1 = vpad("/dev/input/event11", 1);
+        let pad2 = vpad("/dev/input/event12", 2);
+
+        // Deck hidraw + attached companion (pad 0 already excluded from virtual list) + Remote Play pad 1
+        // -> must open pad 1 rather than double-counting hidraw_deck and dropping it.
+        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad1.clone()], true, true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event11"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Deck hidraw + attached companion + external DualSense + DualSense mirror (pad 1) -> suppress pad 1.
+        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad1.clone()], true, true);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+
+        // Deck hidraw + attached companion + external DualSense + DualSense mirror (pad 1) + Remote Play (pad 2)
+        // -> keep 1 virtual pad (exact 1:1 with the 1 non-physical controller).
+        let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[pad1, pad2], true, true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event11"]);
         assert!(plan.evict_paths.is_empty());
     }
 
@@ -1566,12 +1604,12 @@ mod tests {
 
         // If pad 1 somehow opened first on a lower event node alongside DualSense and pad 0 arrives later,
         // converge to keeping pad 0 and evicting pad 1.
-        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], &[pad0_late.clone()], true);
+        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], &[pad0_late.clone()], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event16"]);
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
         // After DualSense is unplugged, if a second virtual pad remains in /dev/input, it opens cleanly again.
-        let plan = plan_virtual_pads(&[pad0_late], &[pad1_early], true);
+        let plan = plan_virtual_pads(&[pad0_late], &[pad1_early], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
     }
