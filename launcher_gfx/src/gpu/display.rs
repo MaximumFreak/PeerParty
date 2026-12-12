@@ -65,7 +65,7 @@ V vs(uint id : SV_VertexID) {
 Texture2D t : register(t0);
 SamplerState s : register(s0);
 cbuffer Pane : register(b0) {
-    uint input;      // the frame's values: 0 sRGB-encoded, 1 scRGB (linear), 2 HDR10 (PQ, BT.2020)
+    uint input;      // 0 sRGB-encoded, 1 scRGB (linear), 2 HDR10 (PQ, BT.2020), 3 linear SDR (hardware-decoded _SRGB SRV)
     uint output;     // the window's: 0 sRGB-encoded (an SDR display), 1 scRGB (an HDR one)
     float sdr_white; // where SDR white goes on an HDR display, in scRGB (1.0 = 80 nits)
     float hdr_white; // the nits of an HDR frame shown as white on an SDR display
@@ -138,6 +138,7 @@ float4 ps(V i) : SV_Target {
     float2 uv = uv_rect.xy + q * uv_rect.zw;
     float3 c = sample_cas(uv);
     if (input == 0) return float4(output == 1 ? srgb_decode(c) * sdr_white : c, 1);
+    if (input == 3) return float4(output == 1 ? c * sdr_white : srgb_encode(c), 1);
     float3 nits = input == 2 ? mul(BT2020_TO_709, pq_nits(c)) : c * 80.0;
     if (output == 1) return float4(nits / 80.0, 1);
     return float4(srgb_encode(roll_off(max(nits, 0) / hdr_white)), 1);
@@ -178,12 +179,14 @@ pub(super) const CAS_STRENGTH: f32 = 0.6;
 pub(super) const HDR_WHITE_NITS: f32 = 203.0;
 
 /// How a frame's values are encoded, for `cbuffer Pane`'s `input`: from its colour space,
-/// and its format (a float frame is linear light whatever it said).
+/// and its SRV format (a float frame is linear light whatever it said; a typed `_SRGB`
+/// SRV is already hardware-decoded to linear SDR).
 pub(super) fn input_of(format: u32, color_space: u32) -> u32 {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_HDR10, COLOR_SPACE_SCRGB};
     match (format, color_space) {
         (_, COLOR_SPACE_HDR10) => 2,
         (9 | 10, _) | (_, COLOR_SPACE_SCRGB) => 1,
+        (29 | 91 | 93, _) => 3,
         _ => 0,
     }
 }
@@ -212,14 +215,28 @@ pub(super) struct Luid {
     pub(super) high: i32,
 }
 
-/// The format a typeless shared texture (or a pixel frame) is read as: UNORM, also for
-/// an sRGB one, so sRGB-encoded values stay so and the shader decodes them when it needs
-/// linear light (an sRGB view would decode them once more).
+/// The format a pixel frame's dynamic texture is created as: UNORM, also for an sRGB one,
+/// so sRGB-encoded values stay so and the shader decodes them when it needs linear light.
 pub(super) fn view_format(format: u32) -> u32 {
     match format {
         27 | 29 => 28,
         90 | 91 => 87,
         92 | 93 => 88,
+        23 => 24,
+        9 => 10,
+        f => f,
+    }
+}
+
+/// The SRV format for an opened shared texture: typeless shared textures are viewed as
+/// UNORM/FLOAT (no hardware sRGB decode), while typed `_SRGB` shared textures (e.g. a
+/// D3D11 virtual swapchain) must keep their `_SRGB` view format because D3D11 rejects a
+/// `_UNORM` SRV on a typed `_SRGB` texture.
+pub(super) fn shared_srv_format(format: u32) -> u32 {
+    match format {
+        27 => 28,
+        90 => 87,
+        92 => 88,
         23 => 24,
         9 => 10,
         f => f,

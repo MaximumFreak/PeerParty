@@ -41,6 +41,8 @@ const DXGI_ERROR_INVALID_CALL: i32 = 0x887A_0001u32 as i32;
 const DXGI_ERROR_NOT_FOUND: i32 = 0x887A_0002u32 as i32;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
 
+const DXGI_SWAP_EFFECT_DISCARD: u32 = 0;
+const DXGI_SWAP_EFFECT_SEQUENTIAL: u32 = 1;
 const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3;
 const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4;
 const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
@@ -141,29 +143,90 @@ pub(crate) fn is_supported_format(format: u32) -> bool {
     matches!(format, 10 | 24 | 28 | 29 | 87 | 91)
 }
 
-/// Returns `true` when `format` is a flip-model D3D11 format whose typed `ID3D11Texture2D`
-/// matches the compositor's SRV view format (`view_format(fmt) == fmt`, excluding `_SRGB`
-/// formats which flip-model DXGI rejects directly).
+/// Returns `true` when `format` is supported for a D3D11 virtual swapchain (including
+/// typed `_SRGB` formats `29` / `91`, which the compositor opens with an `_SRGB` SRV).
 pub(crate) fn is_supported_d3d11_format(format: u32) -> bool {
-    matches!(format, 10 | 24 | 28 | 87)
+    is_supported_format(format)
 }
 
-/// Returns `true` when `desc` describes a flip-model swapchain eligible for zero-copy
-/// virtual backing.
-pub(crate) fn is_eligible_desc(desc: &SwapChainDesc1, hwnd: usize, resolved_w: u32, resolved_h: u32) -> bool {
+/// Returns `true` for legacy BitBlt swap effects (`DISCARD` / `SEQUENTIAL`).
+pub(crate) fn is_bitblt_swap_effect(swap_effect: u32) -> bool {
+    matches!(swap_effect, DXGI_SWAP_EFFECT_DISCARD | DXGI_SWAP_EFFECT_SEQUENTIAL)
+}
+
+/// Returns `true` for flip-model swap effects (`FLIP_SEQUENTIAL` / `FLIP_DISCARD`).
+pub(crate) fn is_flip_swap_effect(swap_effect: u32) -> bool {
+    matches!(swap_effect, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL | DXGI_SWAP_EFFECT_FLIP_DISCARD)
+}
+
+/// Returns `true` when `desc` describes a swapchain eligible for zero-copy virtual
+/// backing on D3D12 (`is_d3d12 = true`, strictly requiring flip-model with `>= 2`
+/// buffers) or D3D11 (`is_d3d12 = false`, also allowing BitBlt `DISCARD`/`SEQUENTIAL`
+/// with `buffer_count >= 1` and `_SRGB` formats).
+pub(crate) fn is_eligible_desc_for(
+    desc: &SwapChainDesc1,
+    hwnd: usize,
+    resolved_w: u32,
+    resolved_h: u32,
+    is_d3d12: bool,
+) -> bool {
     if hwnd == 0 || desc.stereo != 0 || desc.sample_count != 1 {
         return false;
     }
     if !(1..=MAX_DIMENSION).contains(&resolved_w) || !(1..=MAX_DIMENSION).contains(&resolved_h) {
         return false;
     }
-    if !(2..=SLOTS as u32).contains(&desc.buffer_count) {
-        return false;
+    if is_d3d12 {
+        if !is_flip_swap_effect(desc.swap_effect) || !(2..=SLOTS as u32).contains(&desc.buffer_count) {
+            return false;
+        }
+        is_supported_format(desc.format)
+    } else {
+        let min_buffers = if is_flip_swap_effect(desc.swap_effect) {
+            2
+        } else if is_bitblt_swap_effect(desc.swap_effect) {
+            1
+        } else {
+            return false;
+        };
+        if !(min_buffers..=SLOTS as u32).contains(&desc.buffer_count) {
+            return false;
+        }
+        is_supported_d3d11_format(desc.format)
     }
-    if !matches!(desc.swap_effect, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL | DXGI_SWAP_EFFECT_FLIP_DISCARD) {
-        return false;
+}
+
+/// Returns `true` when `desc` describes a flip-model D3D12 swapchain eligible for
+/// zero-copy virtual backing.
+pub(crate) fn is_eligible_desc(desc: &SwapChainDesc1, hwnd: usize, resolved_w: u32, resolved_h: u32) -> bool {
+    is_eligible_desc_for(desc, hwnd, resolved_w, resolved_h, true)
+}
+
+/// Returns `true` when `desc` describes a D3D11 swapchain (flip-model or BitBlt)
+/// eligible for virtual backing.
+pub(crate) fn is_eligible_d3d11_desc(desc: &SwapChainDesc1, hwnd: usize, resolved_w: u32, resolved_h: u32) -> bool {
+    is_eligible_desc_for(desc, hwnd, resolved_w, resolved_h, false)
+}
+
+/// Returns `true` when D3D11 `Present` must copy out of `last_returned_slot` into an
+/// alternate ring slot instead of publishing `current_slot` directly: either the game
+/// cached its RTV without calling `GetBuffer(0)` since the previous `Present`, or the
+/// swapchain uses `DXGI_SWAP_EFFECT_SEQUENTIAL` (whose buffer 0 contents must stay
+/// intact for the game across `Present`).
+pub(crate) fn d3d11_needs_copy_out(swap_effect: u32, get_buffer_called_since_present: bool) -> bool {
+    !get_buffer_called_since_present || swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL
+}
+
+/// Number of ring slots available for zero-copy rotation on a D3D11 swapchain.
+/// BitBlt `DISCARD` has no rotating `GetCurrentBackBufferIndex` contract (buffer 0 is
+/// always the sole backbuffer), so it rotates across all `SLOTS` shared textures even
+/// when `buffer_count == 1`. Flip-model swapchains rotate within `0..buffer_count`.
+pub(crate) fn d3d11_zero_copy_pool(swap_effect: u32, buffer_count: u32) -> usize {
+    if swap_effect == DXGI_SWAP_EFFECT_DISCARD {
+        SLOTS
+    } else {
+        (buffer_count as usize).clamp(1, SLOTS)
     }
-    is_supported_format(desc.format)
 }
 
 /// Picks the next backbuffer index in `0..buffer_count` after publishing `current`,
@@ -851,12 +914,18 @@ pub(super) unsafe fn try_create_for_hwnd(
     keep_windowed: bool,
 ) -> Option<(usize, u32, u32)> {
     let (w, h) = resolve_dimensions(hwnd, desc.width, desc.height)?;
-    if !is_eligible_desc(desc, hwnd, w, h) {
+    // Fast pre-check before querying COM interfaces: D3D11 is a strict superset of D3D12
+    // eligibility (BitBlt + buffer_count == 1 + _SRGB).
+    if !is_eligible_d3d11_desc(desc, hwnd, w, h) {
         return None;
     }
     let (device, backend) = {
         let queue = com::query(device_or_queue, &IID_ID3D12COMMANDQUEUE);
         if queue != 0 {
+            if !is_eligible_desc(desc, hwnd, w, h) {
+                release(queue);
+                return None;
+            }
             let mut device = 0usize;
             // ID3D12DeviceChild::GetDevice is slot 7.
             if vcall!(queue, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut device) < 0 || device == 0 {
@@ -872,10 +941,6 @@ pub(super) unsafe fn try_create_for_hwnd(
         } else {
             let d11_dev = com::query(device_or_queue, &IID_ID3D11DEVICE);
             if d11_dev == 0 {
-                return None;
-            }
-            if !is_supported_d3d11_format(desc.format) {
-                release(d11_dev);
                 return None;
             }
             let Some(ring) = SharedD3d11Ring::new(d11_dev, w, h, desc.format, desc.buffer_usage) else {
@@ -1316,7 +1381,9 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         let cur = inner.current_slot;
         let hdr10 = inner.color_space == COLOR_SPACE_HDR10;
         let device = inner.device;
+        let swap_effect = inner.desc.swap_effect;
         let buf_count = (inner.desc.buffer_count as usize).clamp(1, SLOTS);
+        let preserve_backbuffer = !inner.backend.is_d3d12() && swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL;
         let mut ring_info = None;
         let mut pub_slot = cur;
         let mut slot_pool = buf_count;
@@ -1365,8 +1432,8 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 }
             }
             Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present, copy_slot } => {
-                let cached_rtv = !*get_buffer_called_since_present;
-                if cached_rtv {
+                let use_copy_out = d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present);
+                if use_copy_out {
                     slot_pool = SLOTS;
                     exclude_slot = Some(*last_returned_slot);
                     update_copy_slot = true;
@@ -1380,11 +1447,13 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                     } else {
                         pick_cached_copy_slot(*copy_slot, *last_returned_slot, false, |_| false)
                     };
+                } else {
+                    slot_pool = d3d11_zero_copy_pool(swap_effect, buf_count as u32);
                 }
                 if let Some(ring) = ring.as_mut()
                     && pub_slot < SLOTS
                 {
-                    if cached_rtv {
+                    if use_copy_out {
                         let src_tex = ring.textures[*last_returned_slot];
                         let dst_tex = ring.textures[pub_slot];
                         if src_tex != 0 && dst_tex != 0 && src_tex != dst_tex && ring.ctx != 0 {
@@ -1436,9 +1505,10 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         }
 
         inner.present_count = inner.present_count.wrapping_add(1);
-        if update_copy_slot {
+        if update_copy_slot && !preserve_backbuffer {
             // Keep GetCurrentBackBufferIndex() strictly within 0..buf_count even when cached-RTV
-            // copies ping-pong across the full 3-slot shared ring.
+            // copies ping-pong across the full 3-slot shared ring. For BitBlt SEQUENTIAL,
+            // current_slot stays pinned to buffer 0's retained texture.
             inner.current_slot = (cur + 1) % buf_count;
         }
         let mut pending_wait = None;
@@ -1681,7 +1751,8 @@ fn resize_impl(
     let (resolved_w, resolved_h, hwnd) = {
         let mut inner = crate::sys::lock(&com.inner);
         let new_count = if buffer_count == 0 { inner.desc.buffer_count } else { buffer_count };
-        if !(2..=SLOTS as u32).contains(&new_count) {
+        let min_count = if inner.backend.is_d3d12() || is_flip_swap_effect(inner.desc.swap_effect) { 2 } else { 1 };
+        if !(min_count..=SLOTS as u32).contains(&new_count) {
             return DXGI_ERROR_INVALID_CALL;
         }
         let Some((rw, rh)) = resolve_dimensions(inner.hwnd, width, height)
@@ -2093,7 +2164,13 @@ crate::sys::ffi::ffi_fn! {
         let Some(com) = (unsafe { as_com(this) }) else {
             return 0;
         };
-        crate::sys::lock(&com.inner).current_slot as u32
+        let inner = crate::sys::lock(&com.inner);
+        if !inner.backend.is_d3d12() && is_bitblt_swap_effect(inner.desc.swap_effect) {
+            0
+        } else {
+            let count = (inner.desc.buffer_count as usize).max(1);
+            (inner.current_slot % count) as u32
+        }
     }
 }
 
@@ -2562,13 +2639,59 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_checks_d3d11_formats_and_cached_slot_rotation() {
-        for fmt in [10, 24, 28, 87] {
+    fn eligibility_checks_d3d11_formats_bitblt_and_cached_slot_rotation() {
+        for fmt in [10, 24, 28, 29, 87, 91] {
             assert!(is_supported_d3d11_format(fmt), "D3D11 format {fmt} should be eligible");
         }
-        for fmt in [0, 2, 29, 91] {
+        for fmt in [0, 2] {
             assert!(!is_supported_d3d11_format(fmt), "D3D11 format {fmt} should fall back");
         }
+
+        // D3D11 allows BitBlt DISCARD/SEQUENTIAL with buffer_count 1..=SLOTS and _SRGB formats,
+        // while D3D12 still strictly requires flip-model with buffer_count 2..=SLOTS.
+        let base = sample_desc();
+        for effect in [DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_SEQUENTIAL] {
+            for (count, d11_ok) in [(0, false), (1, true), (2, true), (3, true), (4, false)] {
+                for fmt in [28, 29, 87, 91] {
+                    let mut d = base;
+                    d.swap_effect = effect;
+                    d.buffer_count = count;
+                    d.format = fmt;
+                    assert!(!is_eligible_desc(&d, 0x1234, 1280, 720), "D3D12 rejects BitBlt effect={effect}");
+                    assert_eq!(
+                        is_eligible_d3d11_desc(&d, 0x1234, 1280, 720),
+                        d11_ok,
+                        "D3D11 BitBlt effect={effect} count={count} fmt={fmt}"
+                    );
+                }
+            }
+        }
+        // Flip-model on D3D11 still requires >= 2 buffers (matches DXGI spec).
+        for effect in [DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_SWAP_EFFECT_FLIP_DISCARD] {
+            let mut d = base;
+            d.swap_effect = effect;
+            d.buffer_count = 1;
+            assert!(!is_eligible_d3d11_desc(&d, 0x1234, 1280, 720));
+            d.buffer_count = 2;
+            assert!(is_eligible_d3d11_desc(&d, 0x1234, 1280, 720));
+        }
+        let mut unknown_effect = base;
+        unknown_effect.swap_effect = 2;
+        assert!(!is_eligible_d3d11_desc(&unknown_effect, 0x1234, 1280, 720));
+
+        // Copy-out and zero-copy rotation pool rules for D3D11 swap effects.
+        assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, true));
+        assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, false));
+        assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_SEQUENTIAL, true), "SEQUENTIAL always copies out to preserve buffer 0");
+        assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_SEQUENTIAL, false));
+        assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_DISCARD, true));
+        assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_DISCARD, false));
+        assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, true));
+        assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, false));
+        assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_DISCARD, 1), SLOTS);
+        assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_DISCARD, 2), SLOTS);
+        assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_FLIP_DISCARD, 2), 2);
+        assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, 3), 3);
 
         // Excluding cached slot 0 in a 3-slot ring ping-pongs strictly between slots 1 and 2.
         assert_eq!(pick_next_slot_excluding(0, SLOTS, Some(0), false, |_| false), Some(1));
@@ -2612,8 +2735,8 @@ mod tests {
         let win = com::HiddenWindow::new().unwrap();
         let hwnd = win.0 as usize;
 
-        // Legacy bitblt DISCARD and MSAA descriptors must fall back cleanly (return None).
-        let legacy_desc = SwapChainDesc {
+        // MSAA descriptors must fall back cleanly (return None).
+        let msaa_desc = SwapChainDesc {
             width: 32,
             height: 16,
             refresh_num: 60,
@@ -2621,7 +2744,7 @@ mod tests {
             format: 87,
             scanline: 0,
             scaling: 0,
-            sample_count: 1,
+            sample_count: 4,
             sample_quality: 0,
             usage: 0x20,
             buffer_count: 2,
@@ -2630,7 +2753,7 @@ mod tests {
             effect: 0, // DISCARD
             flags: 0,
         };
-        assert!(unsafe { try_create_swap_chain(factory, dev, &legacy_desc, true) }.is_none());
+        assert!(unsafe { try_create_swap_chain(factory, dev, &msaa_desc, true) }.is_none());
 
         let (w, h) = (32u32, 16u32);
         let desc1 = SwapChainDesc1 {
@@ -2735,10 +2858,10 @@ mod tests {
         let px1 = d3d11::read_pixels(d2, d2_ctx, opened_tex1, w, h);
         assert_eq!(px1[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0x00ff00, "cached-RTV green pixel arrived");
 
-        // ResizeBuffers rejects unsupported D3D11 sRGB format without disturbing existing state.
+        // ResizeBuffers rejects unsupported D3D11 format without disturbing existing state.
         release(rtv0);
         release(buf0);
-        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 91, 0), DXGI_ERROR_INVALID_CALL);
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 2, 0), DXGI_ERROR_INVALID_CALL);
         // Valid ResizeBuffers to 2 buffers updates dimensions/format and resets slot to 0.
         assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 2, 64, 32, 24, 0), S_OK);
         assert_eq!(vcall!(swap, 36, fn() -> u32), 0);
@@ -2771,6 +2894,220 @@ mod tests {
 
         capture::configure(false, None, None);
         for o in [opened_fence, opened_tex1, opened_tex0, dev5, dev1, d2_ctx, d2, swap, ctx, dev, factory] {
+            release(o);
+        }
+    }
+
+    #[test]
+    fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let (_map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+
+        let dxgi = com::load("dxgi.dll");
+        type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+        let mut factory = 0usize;
+        assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
+
+        let d3d11_mod = com::load("d3d11.dll");
+        type Create11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+        let c11: Create11 = unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+        let win = com::HiddenWindow::new().unwrap();
+        let hwnd = win.0 as usize;
+
+        let (w, h) = (32u32, 16u32);
+        let desc = SwapChainDesc {
+            width: w,
+            height: h,
+            refresh_num: 60,
+            refresh_den: 1,
+            format: 91, // DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            scanline: 0,
+            scaling: 0,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0x20,
+            buffer_count: 1,
+            window: hwnd,
+            windowed: 1,
+            effect: DXGI_SWAP_EFFECT_DISCARD,
+            flags: 0,
+        };
+        let (swap, rw, rh) = unsafe { try_create_swap_chain(factory, dev, &desc, true) }
+            .expect("D3D11 BitBlt DISCARD + buffer_count=1 + _SRGB virtual swapchain created on WARP");
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0);
+
+        // GetDesc and GetDesc1 both reflect buffer_count=1, format=91, effect=DISCARD.
+        let mut got_desc: SwapChainDesc = unsafe { std::mem::zeroed() };
+        assert_eq!(vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut got_desc), S_OK);
+        assert_eq!((got_desc.buffer_count, got_desc.format, got_desc.effect), (1, 91, DXGI_SWAP_EFFECT_DISCARD));
+        let mut got_desc1 = SwapChainDesc1::default();
+        assert_eq!(vcall!(swap, 18, fn(*mut SwapChainDesc1) -> i32, &mut got_desc1), S_OK);
+        assert_eq!((got_desc1.buffer_count, got_desc1.format, got_desc1.swap_effect), (1, 91, DXGI_SWAP_EFFECT_DISCARD));
+
+        // GetBuffer(1) is rejected; GetBuffer(0) returns a typed _SRGB texture supporting CreateRenderTargetView(tex, NULL).
+        let mut bad_buf = 0usize;
+        assert_eq!(
+            vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 1, &com::IID_ID3D11TEXTURE2D, &mut bad_buf),
+            DXGI_ERROR_INVALID_CALL
+        );
+        let mut buf0 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf0), S_OK);
+        let mut rtv0 = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, buf0, 0, &mut rtv0) >= 0, "default RTV on typed _SRGB texture");
+        // Linear 0.21586 hardware-encodes to sRGB 0x80.
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv0, [0.215_86f32, 0.0, 0.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0, "BitBlt GetCurrentBackBufferIndex stays 0");
+        let pub0 = capture::published().expect("frame 0 published");
+        assert_eq!((pub0.slot, pub0.ready), (0, 1));
+
+        // Second frame calling GetBuffer(0) rotates zero-copy to ring slot 1 while index stays 0.
+        release(rtv0);
+        release(buf0);
+        let mut buf1 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf1), S_OK);
+        assert_ne!(buf1, 0);
+        let mut rtv1 = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, buf1, 0, &mut rtv1) >= 0);
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv1, [0.0f32, 0.215_86, 0.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0, "BitBlt GetCurrentBackBufferIndex stays 0");
+        let pub1 = capture::published().expect("frame 1 published");
+        assert_eq!((pub1.slot, pub1.ready), (1, 2));
+
+        // Cross-device open verifies typed _SRGB SRV succeeds and hardware sRGB encoding wrote ~0x80.
+        let (h_tex0, h_fence) = {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            let Backend::D3d11 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D11 backend");
+            };
+            (ring.handles[0], ring.handles[SLOTS])
+        };
+        let (mut d2, mut d2_ctx, mut fl2) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut d2, &mut fl2, &mut d2_ctx) } >= 0);
+        let dev1 = com::query(d2, &com::IID_ID3D11DEVICE1);
+        let dev5 = com::query(d2, &IID_ID3D11DEVICE5);
+        let (mut opened_tex0, mut opened_fence) = (0usize, 0usize);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex0, &com::IID_ID3D11TEXTURE2D, &mut opened_tex0) >= 0);
+        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h_fence, &IID_ID3D11FENCE, &mut opened_fence) >= 0);
+        let srv_desc: [u32; 6] = [91, 4, 0, 1, 0, 0];
+        let mut srv = 0usize;
+        assert!(vcall!(d2, 7, fn(usize, *const u32, *mut usize) -> i32, opened_tex0, srv_desc.as_ptr(), &mut srv) >= 0, "_SRGB SRV on typed _SRGB shared texture");
+        release(srv);
+        let start = Instant::now();
+        while vcall!(opened_fence, 8, fn() -> u64) < pub0.ready && start.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        let px0 = d3d11::read_pixels(d2, d2_ctx, opened_tex0, w, h);
+        let red = (px0[(h / 2 * w + w / 2) as usize] >> 16) & 0xff;
+        assert!((126..=130).contains(&red), "sRGB-encoded red channel expected ~0x80, got {red:#x}");
+
+        // ResizeBuffers(0, ...) preserves buffer_count=1 and format=91; ResizeBuffers(1, ..., 29, 0) switches to R8G8B8A8_UNORM_SRGB.
+        release(rtv1);
+        release(buf1);
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, 64, 32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 18, fn(*mut SwapChainDesc1) -> i32, &mut got_desc1), S_OK);
+        assert_eq!((got_desc1.width, got_desc1.height, got_desc1.buffer_count, got_desc1.format), (64, 32, 1, 91));
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 1, 64, 32, 29, 0), S_OK);
+        assert_eq!(vcall!(swap, 18, fn(*mut SwapChainDesc1) -> i32, &mut got_desc1), S_OK);
+        assert_eq!((got_desc1.buffer_count, got_desc1.format), (1, 29));
+
+        capture::configure(false, None, None);
+        for o in [opened_fence, opened_tex0, dev5, dev1, d2_ctx, d2, swap, ctx, dev, factory] {
+            release(o);
+        }
+    }
+
+    #[test]
+    fn d3d11_bitblt_sequential_preserves_buffer_zero_across_present() {
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let (_map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+
+        let dxgi = com::load("dxgi.dll");
+        type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+        let mut factory = 0usize;
+        assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
+
+        let d3d11_mod = com::load("d3d11.dll");
+        type Create11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+        let c11: Create11 = unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+        let win = com::HiddenWindow::new().unwrap();
+        let hwnd = win.0 as usize;
+
+        let (w, h) = (32u32, 16u32);
+        let desc = SwapChainDesc {
+            width: w,
+            height: h,
+            refresh_num: 60,
+            refresh_den: 1,
+            format: 87,
+            scanline: 0,
+            scaling: 0,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0x20,
+            buffer_count: 2,
+            window: hwnd,
+            windowed: 1,
+            effect: DXGI_SWAP_EFFECT_SEQUENTIAL,
+            flags: 0,
+        };
+        let (swap, _, _) = unsafe { try_create_swap_chain(factory, dev, &desc, true) }
+            .expect("D3D11 BitBlt SEQUENTIAL virtual swapchain created on WARP");
+
+        // Frame 0: call GetBuffer(0), clear to blue, Present -> must copy out to slot 1 (preserving slot 0).
+        let mut buf0 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf0), S_OK);
+        let mut rtv0 = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, buf0, 0, &mut rtv0) >= 0);
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv0, [0.0f32, 0.0, 1.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        let pub0 = capture::published().expect("sequential frame 0 published");
+        assert_eq!(pub0.slot, 1, "SEQUENTIAL copies out to alternate ring slot instead of publishing slot 0");
+
+        // Frame 1: GetBuffer(0) again MUST return the same texture with blue intact, and Present copies to slot 2.
+        let mut buf1 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf1), S_OK);
+        assert_eq!(buf1, buf0, "SEQUENTIAL keeps buffer 0 pinned to the same retained texture");
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        let pub1 = capture::published().expect("sequential frame 1 published");
+        assert_eq!(pub1.slot, 2, "SEQUENTIAL ping-pongs copy-out across alternate slots");
+
+        // Verify slot 2 received the preserved blue pixels from buffer 0.
+        let (h_tex2, h_fence) = {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            let Backend::D3d11 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D11 backend");
+            };
+            (ring.handles[2], ring.handles[SLOTS])
+        };
+        let (mut d2, mut d2_ctx, mut fl2) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut d2, &mut fl2, &mut d2_ctx) } >= 0);
+        let dev1 = com::query(d2, &com::IID_ID3D11DEVICE1);
+        let dev5 = com::query(d2, &IID_ID3D11DEVICE5);
+        let (mut opened_tex2, mut opened_fence) = (0usize, 0usize);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex2, &com::IID_ID3D11TEXTURE2D, &mut opened_tex2) >= 0);
+        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h_fence, &IID_ID3D11FENCE, &mut opened_fence) >= 0);
+        let start = Instant::now();
+        while vcall!(opened_fence, 8, fn() -> u64) < pub1.ready && start.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        let px2 = d3d11::read_pixels(d2, d2_ctx, opened_tex2, w, h);
+        assert_eq!(px2[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0x0000ff, "retained blue pixel copied out on frame 1");
+
+        capture::configure(false, None, None);
+        for o in [opened_fence, opened_tex2, dev5, dev1, d2_ctx, d2, buf1, rtv0, buf0, swap, ctx, dev, factory] {
             release(o);
         }
     }
