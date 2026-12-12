@@ -1,6 +1,8 @@
 //! Shared Linux Vulkan compositor frame-loop helpers used by both the Wayland and
 //! X11/Gamescope compositor backends (`wayland.rs` and `x11/event_loop.rs`).
 
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -271,19 +273,110 @@ pub(super) fn pace_action(
     pace_action_at(is_mailbox, cur_sync, refresh_hz, last_present, Instant::now())
 }
 
-/// Finishes the final sub-2 ms pacing window accurately: sleeps until `PACE_SPIN_TAIL`
-/// before `deadline`, then briefly spins so OS timer slack cannot overshoot the refresh.
-pub(super) fn finish_pace_deadline(deadline: Instant, quit: &AtomicBool) {
-    if let Some(rem) = deadline.checked_duration_since(Instant::now())
-        && rem > PACE_SPIN_TAIL
-    {
-        std::thread::sleep(rem - PACE_SPIN_TAIL);
-    }
-    while Instant::now() < deadline {
-        if quit.load(Ordering::Acquire) {
-            break;
+/// High-resolution pacing timer for finishing the final sub-2 ms VSync/MAILBOX window.
+/// On Linux, lowers the compositor thread's timer slack to 1 ns (`PR_SET_TIMERSLACK`) and
+/// blocks on a `CLOCK_MONOTONIC` `timerfd` instead of busy-spinning for 450 us per frame.
+pub(super) struct PaceTimer {
+    #[cfg(target_os = "linux")]
+    fd: Option<OwnedFd>,
+}
+
+impl PaceTimer {
+    pub(super) fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            // Lower kernel hrtimer slack on this compositor thread from ~50 us to 1 ns
+            // so relative timerfd waits land accurately without a CPU spin tail.
+            unsafe {
+                libc::prctl(libc::PR_SET_TIMERSLACK, 1, 0, 0, 0);
+            }
+            let raw = unsafe {
+                libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
+            };
+            let fd = (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) });
+            Self { fd }
         }
-        std::hint::spin_loop();
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {}
+        }
+    }
+
+    /// Finishes the final sub-2 ms pacing window accurately without CPU busy-spinning on
+    /// Linux, falling back to sleep + short spin if `timerfd` is unavailable.
+    pub(super) fn finish_deadline(&self, deadline: Instant, quit: &AtomicBool) {
+        if quit.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return;
+        };
+        if rem.is_zero() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = &self.fd {
+            let tv_sec = rem.as_secs().min(i64::MAX as u64) as libc::time_t;
+            let mut tv_nsec = rem.subsec_nanos() as libc::c_long;
+            if tv_sec == 0 && tv_nsec == 0 {
+                tv_nsec = 1;
+            }
+            let spec = libc::itimerspec {
+                it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
+                it_value: libc::timespec { tv_sec, tv_nsec },
+            };
+            if unsafe { libc::timerfd_settime(fd.as_raw_fd(), 0, &spec, std::ptr::null_mut()) } != 0 {
+                Self::finish_deadline_fallback(deadline, quit);
+                return;
+            }
+            let mut pfd = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            loop {
+                if quit.load(Ordering::Acquire) {
+                    break;
+                }
+                let r = unsafe { libc::poll(&mut pfd, 1, 10) };
+                if r < 0 {
+                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                if r > 0 {
+                    let mut expirations = 0u64;
+                    let _ = unsafe {
+                        libc::read(
+                            fd.as_raw_fd(),
+                            (&mut expirations as *mut u64).cast::<libc::c_void>(),
+                            std::mem::size_of::<u64>(),
+                        )
+                    };
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+            return;
+        }
+        Self::finish_deadline_fallback(deadline, quit);
+    }
+
+    fn finish_deadline_fallback(deadline: Instant, quit: &AtomicBool) {
+        if let Some(rem) = deadline.checked_duration_since(Instant::now())
+            && rem > PACE_SPIN_TAIL
+        {
+            std::thread::sleep(rem - PACE_SPIN_TAIL);
+        }
+        while Instant::now() < deadline {
+            if quit.load(Ordering::Acquire) {
+                break;
+            }
+            std::hint::spin_loop();
+        }
     }
 }
 
@@ -802,5 +895,26 @@ mod tests {
         let t1 = t0 + Duration::from_millis(4);
         c.note_poll_at(poll_bits(0b01, 0b01, false), t1);
         assert_eq!(c.action_at(1, 60, false, Some(t0), false, t1), CoalesceAction::PresentNow);
+    }
+
+    #[test]
+    fn pace_timer_waits_for_deadline_and_honors_quit() {
+        let timer = PaceTimer::new();
+        let quit = AtomicBool::new(false);
+
+        // Already-elapsed deadline returns immediately.
+        timer.finish_deadline(Instant::now(), &quit);
+
+        // Short 2 ms deadline completes on or after target without hanging.
+        let start = Instant::now();
+        let target = start + Duration::from_millis(2);
+        timer.finish_deadline(target, &quit);
+        assert!(Instant::now() >= target, "timer returned before deadline");
+
+        // Pre-set quit flag returns immediately without waiting for a long deadline.
+        quit.store(true, Ordering::Release);
+        let q_start = Instant::now();
+        timer.finish_deadline(q_start + Duration::from_secs(1), &quit);
+        assert!(q_start.elapsed() < Duration::from_millis(50));
     }
 }

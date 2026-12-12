@@ -708,6 +708,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut cur_cursor_hidden = false;
     let mut last_present: Option<Instant> = None;
     let mut coalescer = linux_present::FrameCoalescer::new();
+    let pace_timer = linux_present::PaceTimer::new();
     let mut track = InputTrack { last_mouse_at: Instant::now(), last_ptr: None, last_raise: None };
     let mut event = [0 as c_long; 24];
 
@@ -874,7 +875,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             }
             linux_present::PaceAction::FinishAt(deadline) => {
                 paced_finish = true;
-                linux_present::finish_pace_deadline(deadline, &shared.quit);
+                pace_timer.finish_deadline(deadline, &shared.quit);
                 if shared.quit.load(Ordering::Acquire) {
                     break;
                 }
