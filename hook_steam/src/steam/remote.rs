@@ -366,7 +366,7 @@ vmethod! {
         let Ok(n) = usize::try_from(len) else { return false };
         let mut s = crate::sys::lock(&STREAMS);
         let Some((_, buf)) = s.get_mut(&handle) else { return false };
-        if buf.len() + n > MAX_FILE || (data.is_null() && n > 0) {
+        if buf.len().saturating_add(n) > MAX_FILE || (data.is_null() && n > 0) {
             return false;
         }
         if n > 0 {

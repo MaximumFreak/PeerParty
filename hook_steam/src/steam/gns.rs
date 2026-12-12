@@ -334,10 +334,11 @@ fn text_into(dst: &mut [u8], s: &str) {
 
 /// A ptr-valued config callback in an options array.
 unsafe fn option_callback(n: i32, opts: *const ConfigValue, which: i32) -> usize {
-    if opts.is_null() || n <= 0 {
+    let Ok(count) = usize::try_from(n) else { return 0 };
+    if opts.is_null() || count == 0 || count > (isize::MAX as usize) / size_of::<ConfigValue>() {
         return 0;
     }
-    unsafe { std::slice::from_raw_parts(opts, n as usize) }
+    unsafe { std::slice::from_raw_parts(opts, count) }
         .iter()
         .find(|o| o.value == which && o.kind == CONFIG_PTR)
         .map_or(0, |o| o.data as usize)
@@ -1103,7 +1104,13 @@ vmethod! {
 
 vmethod! {
     fn send_message(_this: usize, h: u32, data: *const u8, len: u32, flags: i32, out: *mut i64) -> i32 {
-        let body = if data.is_null() || len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+        if len > MAX_MESSAGE || (data.is_null() && len > 0) {
+            if !out.is_null() {
+                unsafe { *out = 0 };
+            }
+            return INVALID_PARAM;
+        }
+        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
         let (r, number) = send(h, body, flags);
         if !out.is_null() {
             unsafe { *out = number };
@@ -1130,8 +1137,12 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
             continue;
         }
         let (conn, data, size, flags) = unsafe { ((*m).conn, (*m).data, (*m).size, (*m).flags) };
-        let body = if data.is_null() || size <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, size as usize) } };
-        let (r, number) = send(conn, body, flags);
+        let (r, number) = if size < 0 || size as u32 > MAX_MESSAGE || (data.is_null() && size > 0) {
+            (INVALID_PARAM, 0)
+        } else {
+            let body = if size == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, size as usize) } };
+            send(conn, body, flags)
+        };
         if !out.is_null() {
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };
         }
@@ -1221,12 +1232,20 @@ fn status_of(state: i32) -> RealTimeStatus {
 vmethod! {
     fn get_realtime_status(_this: usize, h: u32, out: *mut RealTimeStatus, lanes: i32, lane_out: *mut u8) -> i32 {
         let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return INVALID_PARAM };
+        let lane_bytes = if !lane_out.is_null() && lanes > 0 {
+            let Some(bytes) = (lanes as usize).checked_mul(64).filter(|&b| b <= isize::MAX as usize) else {
+                return INVALID_PARAM;
+            };
+            bytes
+        } else {
+            0
+        };
         if !out.is_null() {
             unsafe { out.write(status_of(state)) };
         }
         // SteamNetConnectionRealTimeLaneStatus_t: 64 bytes each, all quiet.
-        if !lane_out.is_null() && lanes > 0 {
-            unsafe { std::ptr::write_bytes(lane_out, 0, lanes as usize * 64) };
+        if lane_bytes > 0 {
+            unsafe { std::ptr::write_bytes(lane_out, 0, lane_bytes) };
         }
         OK
     }
@@ -1393,7 +1412,10 @@ vmethod! {
         if len > MAX_MESSAGE {
             return LIMIT_EXCEEDED;
         }
-        let body = if data.is_null() || len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+        if data.is_null() && len > 0 {
+            return INVALID_PARAM;
+        }
+        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
         crate::sys::lock(&S).sessions.insert(peer);
         let body = crate::steam::lan::ids_out(peer, body);
         lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
@@ -1939,5 +1961,46 @@ mod tests {
         assert!(s.listens.contains_key(&lc));
         assert!(!s.conns.contains_key(&hs));
         assert_eq!(s.conns[&hc].state, CLOSED_BY_PEER);
+    }
+
+    #[test]
+    fn send_message_and_send_many_reject_invalid_buffers_without_reading() {
+        let mut msg_num = 99i64;
+        assert_eq!(
+            unsafe { send_message(0, 1, std::ptr::null(), 4, SEND_RELIABLE, &mut msg_num) },
+            INVALID_PARAM
+        );
+        assert_eq!(msg_num, 0);
+
+        msg_num = 99;
+        assert_eq!(
+            unsafe { send_message(0, 1, std::ptr::null(), MAX_MESSAGE + 1, SEND_RELIABLE, &mut msg_num) },
+            INVALID_PARAM
+        );
+        assert_eq!(msg_num, 0);
+
+        let mk = |size: i32| Message {
+            data: std::ptr::null_mut(),
+            size,
+            conn: 1,
+            identity: steam_identity(0),
+            conn_user_data: 0,
+            time: 0,
+            number: 0,
+            free_data: None,
+            release: None,
+            channel: 0,
+            flags: SEND_RELIABLE,
+            user_data: 0,
+            lane: 0,
+            pad: 0,
+        };
+        let mut null_msg = mk(4);
+        let mut neg_msg = mk(-1);
+        let mut oversized_msg = mk((MAX_MESSAGE + 1) as i32);
+        let msgs: [*mut Message; 3] = [&mut null_msg, &mut neg_msg, &mut oversized_msg];
+        let mut out = [0i64; 3];
+        send_many(3, msgs.as_ptr(), out.as_mut_ptr(), false);
+        assert_eq!(out, [-(INVALID_PARAM as i64); 3]);
     }
 }
