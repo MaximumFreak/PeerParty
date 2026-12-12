@@ -44,20 +44,7 @@ pub mod wss {
     }
 }
 
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_photon`.
+/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
 pub(crate) fn register_host() {
-    peerparty_hook_photon::set_host(peerparty_hook_photon::PhotonHost {
-        config_modes_official: crate::config::modes::official,
-        https_server: crate::https::server,
-        net_enabled: crate::net::enabled,
-        net_skip: crate::net::skip,
-        net_lan: crate::net::lan,
-        net_lan_if_started: crate::net::lan_if_started,
-        net_set_presence: crate::net::set_presence,
-        ipfwd_active: crate::net::ipfwd::active,
-        ipfwd_forwarded_peer: crate::net::ipfwd::forwarded_peer,
-        vlan_active: crate::net::vlan::active,
-        vlan_note_own_socket: crate::net::vlan::note_own_socket,
-        vlan_other_slot_peer_for_backing: crate::net::vlan::other_slot_peer_for_backing,
-    });
+    crate::register_host_services();
 }

@@ -63,79 +63,13 @@ pub mod web {
         crate::net::dns::DnsService { layer: "steam", is_host, redirect };
 
     fn handle(req: &crate::https::Request) -> (u16, String) {
-        let r = peerparty_hook_steam::Request {
-            method: req.method.clone(),
-            path: req.path.clone(),
-            headers: req.headers.clone(),
-            body: req.body.clone(),
-        };
-        peerparty_hook_steam::web::handle(&r)
+        peerparty_hook_steam::web::handle(req)
     }
 }
 
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_steam`.
+/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
 pub(crate) fn register_host() {
-    peerparty_hook_steam::set_host(peerparty_hook_steam::SteamHost {
-        config_modes_official_now: crate::config::modes::official_now,
-        demonware_active: crate::demonware::active,
-        demonware_app_ticket: crate::demonware::auth::app_ticket,
-        https_server: crate::https::server,
-        https_pass_on: |host, req, waits| {
-            let r = crate::https::Request {
-                method: req.method.clone(),
-                path: req.path.clone(),
-                headers: req.headers.clone(),
-                body: req.body.clone(),
-            };
-            let w = crate::https::client::Waits { connect: waits.connect, answer: waits.answer };
-            crate::https::client::pass_on(host, &r, w)
-        },
-        invite_decision: |from, connect, lobby| match crate::invite::decision(from, connect, lobby)
-        {
-            crate::invite::Decision::Auto => peerparty_hook_steam::InviteDecision::Auto,
-            crate::invite::Decision::Ask => peerparty_hook_steam::InviteDecision::Ask,
-            crate::invite::Decision::Forced => peerparty_hook_steam::InviteDecision::Forced,
-        },
-        invite_send: crate::invite::send,
-        invite_send_lobby: crate::invite::send_lobby,
-        ipc_connected: crate::ipc::connected,
-        ipc_note_notice: crate::ipc::note_notice,
-        net_enabled: crate::net::enabled,
-        net_skip: crate::net::skip,
-        net_lan: crate::net::lan,
-        net_lan_if_started: crate::net::lan_if_started,
-        net_has_steam_front: || crate::net::fronts().contains(&crate::net::Front::Steam),
-        net_companions_of: crate::net::companions_of,
-        net_my_companions: crate::net::my_companions,
-        net_has_live_host: crate::net::has_live_host,
-        net_set_presence: crate::net::set_presence,
-        net_subscribe_steam: || crate::net::subscribe(crate::net::Front::Steam),
-        net_take_steam: || crate::net::take(crate::net::Front::Steam),
-        net_ipfwd_hooks_connect: crate::net::ipfwd::hooks_connect,
-        net_ipfwd_forwarded_peer: crate::net::ipfwd::forwarded_peer,
-        net_vlan_active: crate::net::vlan::active,
-        net_vlan_ip_for_peer: crate::net::vlan::vlan_ip_for_peer,
-        net_vlan_peer_for_ip: crate::net::vlan::peer_for_vlan_ip,
-        overlay_invite_dialog: crate::overlay::invite_dialog,
-        overlay_steam_dialog: crate::overlay::steam_dialog,
-        saves_adopt_steam: crate::saves::adopt_steam,
-        saves_earlier_own_steam_ids: crate::saves::earlier_own_steam_ids,
-        saves_first_slot: crate::saves::first_slot,
-        saves_learn: crate::saves::learn,
-        saves_own_saves: crate::saves::own_saves,
-        saves_watching: crate::saves::watching,
-        saves_write_whole: crate::saves::write_whole,
-        saves_vfs_slot_player_dir: || {
-            crate::saves::vfs::state().map(|s| (s.slot, s.player.clone()))
-        },
-        saves_vfs_note_steam_remote: || {
-            if let Some(st) = crate::saves::vfs::state().filter(|s| s.slot == 0) {
-                crate::saves::vfs::note(&st, peerparty_protocol::saves::Discovered::SteamRemote);
-            }
-        },
-        swap_register: crate::sys::swap::register,
-        window_session_slot: crate::window::session_slot,
-    });
+    crate::register_host_services();
 }
 
 #[cfg(test)]

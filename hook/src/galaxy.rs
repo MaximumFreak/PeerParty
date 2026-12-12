@@ -23,23 +23,5 @@ pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayLis
 };
 
 pub fn register_host() {
-    peerparty_hook_galaxy::set_host(peerparty_hook_galaxy::GalaxyHost {
-        invite_decision: |from, connect, lobby| match crate::invite::decision(from, connect, lobby) {
-            crate::invite::Decision::Auto => peerparty_hook_galaxy::InviteDecision::Auto,
-            crate::invite::Decision::Ask => peerparty_hook_galaxy::InviteDecision::Ask,
-            crate::invite::Decision::Forced => peerparty_hook_galaxy::InviteDecision::Forced,
-        },
-        invite_send: crate::invite::send,
-        ipc_enabled: crate::ipc::enabled,
-        ipc_local_store: crate::ipc::local_store,
-        ipc_note_notice: crate::ipc::note_notice,
-        net_enabled: crate::net::enabled,
-        net_lan: crate::net::lan,
-        net_set_presence: crate::net::set_presence,
-        net_subscribe_galaxy: || crate::net::subscribe(crate::net::Front::Galaxy),
-        net_take_galaxy: || crate::net::take(crate::net::Front::Galaxy),
-        overlay_visible: crate::overlay::visible,
-        overlay_invite_dialog: crate::overlay::invite_dialog,
-        saves_write_whole: crate::saves::write_whole,
-    });
+    crate::register_host_services();
 }

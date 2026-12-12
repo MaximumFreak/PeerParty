@@ -2,6 +2,7 @@
 //! configuration, logging, Windows/PE/detour/vtable plumbing, and small utilities.
 
 pub mod config;
+pub mod host;
 pub mod log;
 pub mod sys;
 pub mod util;
