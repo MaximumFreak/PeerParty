@@ -1110,6 +1110,7 @@ mod imp {
         let mut dirty = true;
         let mut last_present: Option<Instant> = None;
         let mut coalescer = linux_present::FrameCoalescer::new();
+        let pace_timer = linux_present::PaceTimer::new();
         state.scale_changed = false;
         state.size_changed = false;
 
@@ -1287,7 +1288,7 @@ mod imp {
                 }
                 linux_present::PaceAction::FinishAt(deadline) => {
                     paced_finish = true;
-                    linux_present::finish_pace_deadline(deadline, &shared.quit);
+                    pace_timer.finish_deadline(deadline, &shared.quit);
                     if shared.quit.load(Ordering::Acquire) {
                         break;
                     }
