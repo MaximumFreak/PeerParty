@@ -906,6 +906,17 @@ mod linux {
         sanitized
     }
 
+    fn prepare_connected_client(
+        mut connected: Option<DmabufClient>,
+        wait_for_caps: bool,
+        wait_timeout: Duration,
+    ) -> Option<DmabufClient> {
+        if wait_for_caps && let Some(client) = connected.as_mut() {
+            client.wait_for_host_caps(wait_timeout);
+        }
+        connected.filter(|client| !client.is_dead())
+    }
+
     unsafe extern "C" fn create_swapchain_khr(
         device: vk::VkDevice,
         p_create_info: *const vk::VkSwapchainCreateInfoKHR,
@@ -948,13 +959,11 @@ mod linux {
                 if !state.inner.lock().client_attempted {
                     let _connect_guard = state.client_connect_lock.lock();
                     if !state.inner.lock().client_attempted {
-                        let mut connected = DmabufClient::connect();
-                        if can_drm_mod
-                            && !inherited_force_linear
-                            && let Some(client) = connected.as_mut()
-                        {
-                            client.wait_for_host_caps(Duration::from_millis(500));
-                        }
+                        let connected = prepare_connected_client(
+                            DmabufClient::connect(),
+                            can_drm_mod && !inherited_force_linear,
+                            Duration::from_millis(500),
+                        );
                         let mut inner = state.inner.lock();
                         if !inner.client_attempted {
                             inner.client_attempted = true;
@@ -966,25 +975,28 @@ mod linux {
                 let mut socket_dead = false;
                 let created = {
                     let DeviceInner { client, next_generation, .. } = &mut *inner;
-                    if let Some(client) = client.as_mut()
-                        && !client.is_dead()
-                    {
-                        let generation = *next_generation;
-                        *next_generation = next_generation.wrapping_add(1).max(1);
-                        let vsc = VirtualSwapchain::new(
-                            device,
-                            funcs,
-                            &state.mem_props,
-                            &orig,
-                            generation,
-                            state.has_drm_modifier,
-                            state.has_external_fence_fd,
-                            state.local_mods.as_ref(),
-                            inherited_force_linear,
-                            client,
-                        );
-                        socket_dead = client.is_dead();
-                        vsc
+                    if let Some(client) = client.as_mut() {
+                        if client.is_dead() {
+                            socket_dead = true;
+                            None
+                        } else {
+                            let generation = *next_generation;
+                            *next_generation = next_generation.wrapping_add(1).max(1);
+                            let vsc = VirtualSwapchain::new(
+                                device,
+                                funcs,
+                                &state.mem_props,
+                                &orig,
+                                generation,
+                                state.has_drm_modifier,
+                                state.has_external_fence_fd,
+                                state.local_mods.as_ref(),
+                                inherited_force_linear,
+                                client,
+                            );
+                            socket_dead = client.is_dead();
+                            vsc
+                        }
                     } else {
                         None
                     }
@@ -2545,6 +2557,116 @@ mod linux {
                 destroy_swapchain_khr(fake_dev, sc2, ptr::null());
                 destroy_swapchain_khr(fake_dev, sc3, ptr::null());
             }
+            devices().lock().remove(&dispatch_key_val);
+        }
+
+        #[test]
+        fn prepare_connected_client_drops_dead_client_and_create_swapchain_clears_stale_dead_client()
+        {
+            // 1. If the peer disconnects during the HostCaps wait, prepare_connected_client
+            //    must discard the dead DmabufClient instead of storing it in DeviceInner.
+            let (client_stream, host_stream) = UnixStream::pair().expect("pair");
+            client_stream.set_nonblocking(true).expect("nonblocking");
+            drop(host_stream);
+            let client = DmabufClient::from_stream(client_stream);
+            assert!(
+                prepare_connected_client(Some(client), true, Duration::from_millis(200)).is_none(),
+                "dead client after HostCaps wait must not be retained"
+            );
+
+            // 2. If DeviceInner already holds a dead client, create_swapchain_khr must clear
+            //    inner.client to None and fall back cleanly to the real WSI swapchain.
+            let (client_stream, host_stream) = UnixStream::pair().expect("pair");
+            client_stream.set_nonblocking(true).expect("nonblocking");
+            drop(host_stream);
+            let mut dead_client = DmabufClient::from_stream(client_stream);
+            dead_client.wait_for_host_caps(Duration::from_millis(50));
+            assert!(dead_client.is_dead());
+
+            let dispatch_key_val: usize = 0xDEAD_BEEF_CAFE_0423;
+            let mut fake_dev_obj: usize = dispatch_key_val;
+            let mut fake_queue_obj: usize = dispatch_key_val;
+            let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
+            let fake_queue = (&mut fake_queue_obj as *mut usize).cast::<c_void>();
+
+            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
+            mem_props.memory_type_count = 1;
+            mem_props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+            let mut inner = DeviceInner {
+                queue_families: HashMap::new(),
+                default_queue: Some((fake_queue, 0)),
+                swapchains: HashMap::new(),
+                surface_force_linear: HashMap::new(),
+                client: Some(dead_client),
+                client_attempted: true,
+                next_generation: 1,
+                next_virtual_handle: VIRTUAL_SWAPCHAIN_HANDLE_BASE,
+            };
+            inner.queue_families.insert(fake_queue as usize, 0);
+
+            let state = Arc::new(DeviceState {
+                device_handle: fake_dev as usize,
+                next_gdpa: mock_gdpa,
+                destroy_device: None,
+                get_device_queue: None,
+                get_device_queue2: None,
+                create_swapchain: Some(mock_next_create),
+                destroy_swapchain: Some(mock_next_destroy),
+                get_swapchain_images: None,
+                acquire_next_image: None,
+                acquire_next_image2: None,
+                queue_present: Some(mock_next_present),
+                queue_submit: Some(mock_queue_submit),
+                queue_submit2: None,
+                queue_submit2_khr: None,
+                capture_funcs: Some(mock_capture_funcs()),
+                mem_props,
+                local_mods: None,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                capture_enabled: true,
+                virtual_swapchain_enabled: true,
+                has_virtual_swapchain: AtomicBool::new(false),
+                client_connect_lock: Mutex::new(()),
+                queue_submit_lock: Mutex::new(()),
+                inner: Mutex::new(inner),
+                pacer: Mutex::new(FramePacer::default()),
+            });
+            devices().lock().insert(dispatch_key_val, state.clone());
+
+            let info = vk::VkSwapchainCreateInfoKHR {
+                s_type: vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+                p_next: ptr::null(),
+                flags: 0,
+                surface: 0x3333,
+                min_image_count: 3,
+                image_format: 44,
+                image_color_space: 0,
+                image_extent: vk::VkExtent2D { width: 640, height: 360 },
+                image_array_layers: 1,
+                image_usage: vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                image_sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
+                queue_family_index_count: 0,
+                p_queue_family_indices: ptr::null(),
+                pre_transform: 0,
+                composite_alpha: 0,
+                present_mode: 0,
+                clipped: vk::VK_TRUE,
+                old_swapchain: 0,
+            };
+
+            let mut sc: vk::VkSwapchainKHR = 0;
+            assert_eq!(
+                unsafe { create_swapchain_khr(fake_dev, &info, ptr::null(), &mut sc) },
+                vk::VK_SUCCESS
+            );
+            assert!(sc != 0 && sc < VIRTUAL_SWAPCHAIN_HANDLE_BASE, "expected real WSI fallback");
+            assert!(
+                state.inner.lock().client.is_none(),
+                "stale dead DmabufClient must be cleared from DeviceInner"
+            );
+
             devices().lock().remove(&dispatch_key_val);
         }
     }

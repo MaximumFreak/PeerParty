@@ -187,9 +187,14 @@ impl DmabufClient {
         {
             return;
         }
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return;
+        };
         let fd = self.stream.as_raw_fd();
         while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+            if rem.is_zero() {
+                break;
+            }
             let wait_ms = rem.as_millis().clamp(1, i32::MAX as u128) as i32;
             let mut events = libc::POLLIN;
             if self.pending_off < self.pending_send.len() {
@@ -209,6 +214,7 @@ impl DmabufClient {
             if self.try_recv_messages(|_| {}, |_| {}).is_err()
                 || self.host_caps().is_some()
                 || self.is_dead()
+                || (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
             {
                 break;
             }
