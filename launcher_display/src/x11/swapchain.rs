@@ -1,8 +1,9 @@
 //! Vulkan swapchain creation, teardown, present mode selection, and fractional VSync pacing.
 
+use std::ffi::{CStr, c_char};
 use std::time::Duration;
 
-use peerparty_launcher_gfx::vkblit::{Blitter, FRAMES};
+use peerparty_launcher_gfx::vkblit::{Blitter, FRAMES, Pfn, vkfn};
 
 /// The swap chain and what goes with it.
 pub struct Swap {
@@ -28,6 +29,26 @@ pub struct SwapFns {
     pub acquire: unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32,
     pub present: unsafe extern "system" fn(usize, *const PresentInfo) -> i32,
     pub destroy_surface: unsafe extern "system" fn(usize, u64, usize),
+}
+
+impl SwapFns {
+    pub fn load(b: &Blitter) -> Option<Self> {
+        type Gdpa = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
+        let gdpa = vkfn!(b.vk.instance_fn(b.instance, c"vkGetDeviceProcAddr"), Gdpa)?;
+        let d = |n: &CStr| unsafe { gdpa(b.dev, n.as_ptr()) };
+        let i = |n: &CStr| b.vk.instance_fn(b.instance, n);
+        Some(Self {
+            caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), _)?,
+            formats: vkfn!(i(c"vkGetPhysicalDeviceSurfaceFormatsKHR"), _)?,
+            present_modes: vkfn!(i(c"vkGetPhysicalDeviceSurfacePresentModesKHR"), _),
+            destroy_surface: vkfn!(i(c"vkDestroySurfaceKHR"), _)?,
+            create: vkfn!(d(c"vkCreateSwapchainKHR"), _)?,
+            destroy: vkfn!(d(c"vkDestroySwapchainKHR"), _)?,
+            images: vkfn!(d(c"vkGetSwapchainImagesKHR"), _)?,
+            acquire: vkfn!(d(c"vkAcquireNextImageKHR"), _)?,
+            present: vkfn!(d(c"vkQueuePresentKHR"), _)?,
+        })
+    }
 }
 
 #[repr(C)]

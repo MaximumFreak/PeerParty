@@ -279,7 +279,17 @@ pub mod windows {
 
     /// A COM class or interface id, laid out as Windows' `GUID`.
     #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+
+    /// Calls `IUnknown::Release` (vtable slot 2) on a non-null raw COM object pointer.
+    pub fn com_release(obj: usize) {
+        if obj != 0 {
+            let vt = unsafe { *(obj as *const *const usize) };
+            let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(*vt.add(2)) };
+            unsafe { f(obj) };
+        }
+    }
 
     /// PeerParty's default data directory on Windows (`%LOCALAPPDATA%\peerparty`).
     pub fn usual_data_dir() -> PathBuf {

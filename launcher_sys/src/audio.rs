@@ -203,13 +203,6 @@ impl AudioMixer {
         self.router.set_per_display(on);
     }
 
-    /// Live per-player audio output override from the Unified Shell.
-    #[cfg(unix)]
-    #[allow(dead_code)]
-    pub fn set_slot_target(&mut self, slot: usize, target: SlotAudioTarget) {
-        self.router.set_slot_target(slot, target);
-    }
-
     /// Cycles slot `slot`'s audio output through Auto (Display) -> Default -> each available sink.
     #[cfg(unix)]
     pub fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
@@ -232,13 +225,6 @@ impl AudioMixer {
     #[cfg(unix)]
     pub fn slot_output_label(&self, slot: usize) -> String {
         self.router.slot_output_label(slot)
-    }
-
-    /// Returns slot `slot`'s current `SlotAudioTarget`.
-    #[cfg(unix)]
-    #[allow(dead_code)]
-    pub fn slot_target(&self, slot: usize) -> SlotAudioTarget {
-        self.router.slot_target(slot)
     }
 
     /// Pops any pending fallback toast (e.g. when a pinned Bluetooth headset disconnects).
@@ -651,17 +637,6 @@ mod unix_audio {
                     .map(short_sink_label)
                     .unwrap_or_else(|| "Pinned".into()),
             }
-        }
-
-        #[allow(dead_code)]
-        pub(super) fn slot_target(&self, slot: usize) -> SlotAudioTarget {
-            self.state
-                .0
-                .lock()
-                .slots
-                .get(slot)
-                .map(|s| s.target.clone())
-                .unwrap_or_default()
         }
 
         pub(super) fn take_fallback_toast(&self) -> Option<String> {
@@ -1328,9 +1303,7 @@ mod win {
         }};
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Guid(u32, u16, u16, [u8; 8]);
+    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
     const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid(0xBCDE0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
     const IID_IMM_DEVICE_ENUMERATOR: Guid = Guid(0xA95664D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
@@ -1363,12 +1336,6 @@ mod win {
             }
         })
         .as_ref()
-    }
-
-    fn release(obj: usize) {
-        if obj != 0 {
-            vcall!(obj, 2, fn() -> u32);
-        }
     }
 
     fn query(obj: usize, iid: &Guid) -> usize {

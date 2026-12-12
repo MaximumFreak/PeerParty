@@ -245,11 +245,6 @@ impl CompositorWindow {
         self.upscale
     }
 
-    #[allow(dead_code)]
-    pub fn sync_interval(&self) -> u8 {
-        self.sync_interval
-    }
-
     /// Returns whether monitor `m`'s DPI was resolved from a verified per-output source
     /// (Wayland `wp_fractional_scale_v1`/`zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`/
     /// `kwinoutputconfig.json`, or `XRRGetCrtcTransform`) rather than global `Xft.dpi`.
@@ -362,21 +357,6 @@ impl CompositorWindow {
         }
     }
 
-    /// True if pane `i` has an attached game window.
-    #[allow(dead_code)]
-    pub fn has_window(&self, i: usize) -> bool {
-        #[cfg(windows)]
-        {
-            let m = self.pane_monitor(i);
-            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.has_window(i));
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = i;
-            false
-        }
-    }
-
     /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit
     /// `PEERPARTY_COMPOSITOR=dwm` or after GPU capture failed for that pane).
     pub fn is_dwm_fallback(&self, i: usize) -> bool {
@@ -438,19 +418,6 @@ impl CompositorWindow {
         }
         #[cfg(not(any(windows, unix)))]
         let _ = interval;
-    }
-
-    /// The layout and its output window(s), anchored on `bounds` with any additional
-    /// connected monitors available for multi-monitor layouts (`PaneSlot::monitor > 0`).
-    #[allow(dead_code)]
-    pub fn open(layout: LayoutPreset, bounds: MonitorBounds, count: usize, title: &str, exe: &Path) -> CompositorWindow {
-        let mut monitors = vec![bounds];
-        for m in MonitorBounds::all() {
-            if !monitors.contains(&m) {
-                monitors.push(m);
-            }
-        }
-        CompositorWindow::open_multi(layout, monitors, count, title, exe)
     }
 
     /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
@@ -1342,13 +1309,6 @@ impl CompositorWindow {
             .or_else(|| self.outputs.first().and_then(Option::as_ref))
             .and_then(|w| w.gpu.as_ref())
             .map(crate::host::gpu::Gpu::wake_handle)
-    }
-
-    /// Ref-counted Win32 event handle waking monitor 0's GPU compositor thread.
-    #[cfg(windows)]
-    #[allow(dead_code)]
-    pub fn gpu_wake_handle(&self) -> Option<Arc<crate::host::gpu::WakeHandle>> {
-        self.gpu_wake_handle_for(0)
     }
 }
 

@@ -20,6 +20,8 @@
 //! the overlay shows, as before (`HostMsg::Overlay`).
 
 
+#[cfg(any(windows, unix))]
+mod direct;
 #[cfg(any(unix, test))]
 pub mod linux_raw;
 mod raw;
@@ -203,12 +205,6 @@ impl InputHub {
         self.pairs.insert(keyboard, mouse);
     }
 
-    /// A wheel's state, from its reader.
-    #[allow(dead_code)]
-    pub fn set_wheel(&mut self, device: u64, wheel: VirtualWheel) {
-        self.wheels.insert(device, wheel);
-    }
-
     /// Whether Windows reported a device arrival/removal (`WM_DEVICECHANGE`) since the last
     /// check, used to wake XInput polling immediately when a wireless controller turns on.
     pub fn take_device_changed(&self) -> bool {
@@ -239,13 +235,6 @@ impl InputHub {
         }
     }
 
-    /// A keyboard or mouse event from a reader other than Windows' raw input.
-    #[cfg(not(windows))]
-    #[allow(dead_code)]
-    pub fn apply_raw(&mut self, e: RawEvent) {
-        self.with_kbm(|k| k.apply(e));
-    }
-
     fn with_kbm<T>(&mut self, f: impl FnOnce(&mut Kbm) -> T) -> T {
         #[cfg(any(windows, unix))]
         {
@@ -271,12 +260,6 @@ impl InputHub {
     /// Key and button events so far (`Kbm::others`).
     pub fn kbm_others(&mut self) -> u64 {
         self.with_kbm(|k| k.others)
-    }
-
-    /// The pane the last whole publish gave the combined keyboard and mouse, if any.
-    #[allow(dead_code)]
-    pub fn kbm_focus(&self) -> Option<usize> {
-        self.kbm_focus
     }
 
     /// The devices now: the controllers as the last poll read them (a packet number

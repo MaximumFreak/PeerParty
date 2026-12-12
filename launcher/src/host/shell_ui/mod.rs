@@ -114,6 +114,8 @@ struct SnapBack {
 
 mod chrome;
 mod geometry;
+#[cfg(windows)]
+pub(crate) use geometry::vk_to_key;
 mod inputs;
 mod inputs_stage;
 mod perf;

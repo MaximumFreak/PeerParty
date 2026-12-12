@@ -19,8 +19,9 @@ pub struct RawInput {
 pub(crate) mod raw_win {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::ops::{Deref, DerefMut};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use peerparty_core::sync::Mutex;
     use std::time::Instant;
 
@@ -41,6 +42,10 @@ pub(crate) mod raw_win {
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
+    use super::direct::{
+        self, DirectEngine, KbStep, mouse_button_label, note_activity, populate_device_activities,
+        vk_short_label,
+    };
     use super::{DirectRouting, KbmDeviceInfo, KbmKind, RawEvent};
 
     /// Set on any `WM_DEVICECHANGE` so `Pads` retries disconnected XInput slots immediately
@@ -48,93 +53,12 @@ pub(crate) mod raw_win {
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
 
-    /// Shared RCU routing table updated by `SessionHost`, read lock-free on the Raw Input
-    /// thread via version-checked thread-local cache.
-    static ROUTING_VER: AtomicU64 = AtomicU64::new(0);
-    static ROUTING: OnceLock<Mutex<Arc<DirectRouting>>> = OnceLock::new();
-    /// Pending per-keyboard overlay open request (`instance_idx + 1`, `0` = none).
-    static OVERLAY_REQ: AtomicU32 = AtomicU32::new(0);
-
-    pub(crate) fn routing_store() -> &'static Mutex<Arc<DirectRouting>> {
-        ROUTING.get_or_init(|| Mutex::new(Arc::new(DirectRouting::default())))
-    }
-
     pub(crate) fn set_routing(r: DirectRouting) {
-        *routing_store().lock() = Arc::new(r);
-        ROUTING_VER.fetch_add(1, Ordering::Release);
+        direct::store_routing(r);
     }
 
     pub(crate) fn take_overlay_instance() -> Option<usize> {
-        let v = OVERLAY_REQ.swap(0, Ordering::AcqRel);
-        v.checked_sub(1).map(|i| i as usize)
-    }
-
-    /// Live per-device Touch-to-Identify activity timestamps & short labels.
-    struct ActivityMap {
-        entries: HashMap<u64, (u64, String)>,
-    }
-
-    fn activity_store() -> &'static Mutex<ActivityMap> {
-        static ACT: OnceLock<Mutex<ActivityMap>> = OnceLock::new();
-        ACT.get_or_init(|| Mutex::new(ActivityMap { entries: HashMap::new() }))
-    }
-
-    pub(crate) fn mono_ms() -> u64 {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
-    }
-
-    pub(crate) fn note_activity(key: u64, label: &str) {
-        if key == 0 {
-            return;
-        }
-        let now = mono_ms();
-        // Throttle high-rate mouse motion ("Moving" at 1000-8000 Hz) to ~30 Hz per thread
-        // and reuse existing String allocations in-place (zero allocs on mouse movement).
-        if label == "Moving" {
-            thread_local! {
-                static LAST_MOVE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-            }
-            let (prev_key, prev_ms) = LAST_MOVE.get();
-            if prev_key == key && now.saturating_sub(prev_ms) < 32 {
-                return;
-            }
-            LAST_MOVE.set((key, now));
-        }
-        if let Some(mut map) = activity_store().try_lock() {
-            if let Some(entry) = map.entries.get_mut(&key) {
-                entry.0 = now;
-                if entry.1 != label {
-                    entry.1.clear();
-                    entry.1.push_str(label);
-                }
-                return;
-            }
-            if map.entries.len() > 64 {
-                map.entries.retain(|_, (t, _)| now.saturating_sub(*t) < 5_000);
-            }
-            map.entries.insert(key, (now, label.to_string()));
-        }
-    }
-
-    pub(crate) fn vk_short_label(vk: u8) -> String {
-        match vk {
-            0x30..=0x39 | 0x41..=0x5A => (vk as char).to_string(),
-            0x20 => "Space".into(),
-            0x0D => "Enter".into(),
-            0x1B => "Esc".into(),
-            0x09 => "Tab".into(),
-            0x08 => "Bksp".into(),
-            0x25 => "Left".into(),
-            0x26 => "Up".into(),
-            0x27 => "Right".into(),
-            0x28 => "Down".into(),
-            0xA0 | 0xA1 | 0x10 => "Shift".into(),
-            0xA2 | 0xA3 | 0x11 => "Ctrl".into(),
-            0xA4 | 0xA5 | 0x12 => "Alt".into(),
-            0x70..=0x7B => format!("F{}", vk - 0x6F),
-            _ => format!("Key {vk:#04X}"),
-        }
+        direct::take_overlay_instance()
     }
 
     const RIM_TYPEMOUSE: u32 = 0;
@@ -355,16 +279,7 @@ pub(crate) mod raw_win {
             *cache.lock() = Some((cur_gen, Instant::now(), fresh.clone()));
             fresh
         });
-        let now = mono_ms();
-        let act = activity_store().lock();
-        for d in &mut out {
-            if let Some((t, lbl)) = act.entries.get(&d.key)
-                && now.saturating_sub(*t) < 700
-            {
-                d.active = true;
-                d.last_activity = lbl.clone();
-            }
-        }
+        populate_device_activities(&mut out);
         out
     }
 
@@ -376,30 +291,25 @@ pub(crate) mod raw_win {
     }
 
     /// Per-thread state on the dedicated `peerparty-rawinput` thread (zero locks on hot path!).
+    #[derive(Default)]
     pub(crate) struct ThreadState {
         dev_gen: u64,
         /// `hDevice -> stable kbm_device_key`
         dev_keys: HashMap<isize, u64>,
-        routing_ver: u64,
-        pub(crate) routing: Arc<DirectRouting>,
-        /// Per-pinned-keyboard Win32 256-byte key state for independent `ToUnicodeEx`.
-        kb_states: HashMap<u64, [u8; 256]>,
-        /// Per-pinned-mouse virtual cursor coordinates `(cx, cy)` & coalesced move seq.
-        mouse_pos: HashMap<u64, (i32, i32)>,
+        pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
     }
 
-    impl Default for ThreadState {
-        fn default() -> Self {
-            Self {
-                dev_gen: 0,
-                dev_keys: HashMap::new(),
-                routing_ver: 0,
-                routing: Arc::new(DirectRouting::default()),
-                kb_states: HashMap::new(),
-                mouse_pos: HashMap::new(),
-                mouse_move_posted: HashMap::new(),
-            }
+    impl Deref for ThreadState {
+        type Target = DirectEngine;
+        fn deref(&self) -> &Self::Target {
+            &self.engine
+        }
+    }
+
+    impl DerefMut for ThreadState {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.engine
         }
     }
 
@@ -458,8 +368,7 @@ pub(crate) mod raw_win {
         key
     }
 
-    pub(crate) fn release_held_keys(st: &mut ThreadState, device: u64, target: &super::DirectKbTarget) {
-        let Some(state) = st.kb_states.get_mut(&device) else { return };
+    fn release_held_keys_state(state: &mut [u8; 256], target: &super::DirectKbTarget) {
         if let Some(fk) = target.mapping.fast_keyboard() {
             fk.clear_keys();
         }
@@ -488,47 +397,10 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
-        let ver = ROUTING_VER.load(Ordering::Acquire);
-        if st.routing_ver != ver {
-            let next = routing_store().lock().clone();
-            let old_paused = st.routing.paused;
-            let old_routing = std::mem::replace(&mut st.routing, next);
-            for (&dev, old_target) in &old_routing.keyboards {
-                if !old_paused && old_target.active {
-                    let still_same = !st.routing.paused
-                        && st.routing.keyboards.get(&dev).is_some_and(|t| t.active && t.hwnd == old_target.hwnd);
-                    if !still_same {
-                        release_held_keys(st, dev, old_target);
-                    }
-                }
-            }
-            if !st.routing.paused {
-                let mut init_vc = |key: u64, target: &super::DirectMouseTarget, was_vc: bool| {
-                    if target.active && target.virtual_cursor && !was_vc {
-                        let w = target.client_w.max(1) as i32;
-                        let h = target.client_h.max(1) as i32;
-                        let pos = st.mouse_pos.entry(key).or_insert((w / 2, h / 2));
-                        pos.0 = pos.0.clamp(0, w - 1);
-                        pos.1 = pos.1.clamp(0, h - 1);
-                        if let Some(fm) = target.mapping.fast_mouse() {
-                            fm.record_motion(0, 0, pos.0, pos.1);
-                        }
-                        if let Some(wake) = target.wake_event.as_ref() {
-                            wake.signal();
-                        }
-                    }
-                };
-                for (&dev, target) in &st.routing.mice {
-                    let was_vc = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active && t.virtual_cursor);
-                    init_vc(dev, target, was_vc);
-                }
-                if let Some(target) = st.routing.shared_mouse.as_ref() {
-                    let was_vc = !old_paused && old_routing.shared_mouse.as_ref().is_some_and(|t| t.active && t.virtual_cursor);
-                    init_vc(0, target, was_vc);
-                }
-            }
-            st.routing_ver = ver;
-        }
+        st.engine.refresh_routing(
+            |cur, old| cur.hwnd == old.hwnd,
+            release_held_keys_state,
+        );
     }
 
     pub(crate) fn make_key_lparam(make: u16, flags: u16, down: bool) -> LPARAM {
@@ -539,50 +411,19 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) fn direct_keyboard(st: &mut ThreadState, device: u64, vk: u8, make: u16, flags: u16, down: bool) {
-        let Some(target) = st.routing.keyboards.get(&device).cloned() else { return };
-        if st.routing.paused || !target.active {
-            // Still apply key-up transitions to `kb_states` so modifiers/keys released
-            // while paused or while an overlay is open never stick when resuming.
-            if !down && let Some(state) = st.kb_states.get_mut(&device) {
-                state[vk as usize] = 0;
-                if let 0xA0..=0xA5 = vk {
-                    let left = (vk & !1) as usize;
-                    let generic = (0x10 + (vk - 0xA0) / 2) as usize;
-                    state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
-                }
-            }
+        let KbStep::Applied { target, is_alt } = st.engine.apply_keyboard(
+            device,
+            vk,
+            down,
+            |v| v == 0x09 || crate::input::is_watched_hotkey(u32::from(v)),
+            release_held_keys_state,
+        ) else {
             return;
-        }
-        // Per-keyboard Win32 modifier table so Keyboard #1's Shift never leaks into Keyboard #2's WM_CHAR!
-        let state = st.kb_states.entry(device).or_insert([0u8; 256]);
-        state[vk as usize] = if down { 0x80 } else { 0 };
-        if let 0xA0..=0xA5 = vk {
-            let left = (vk & !1) as usize;
-            let generic = (0x10 + (vk - 0xA0) / 2) as usize;
-            state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
-        }
-        // Per-keyboard overlay hotkey (Shift+Tab or any watched Shift+<vk>) opens THAT
-        // keyboard's instance overlay without interrupting others or forwarding the key.
-        if down && (vk == 0x09 || crate::input::is_watched_hotkey(u32::from(vk))) && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
-            // Clear the hotkey before releasing held keys so we don't post an unmatched WM_KEYUP.
-            state[vk as usize] = 0;
-            OVERLAY_REQ.store(target.instance_idx as u32 + 1, Ordering::Release);
-            release_held_keys(st, device, &target);
-            return;
-        }
-        // Lock-free direct SHM write (0 host-tick wait!).
-        if let Some(fk) = target.mapping.fast_keyboard() {
-            fk.set_key(vk, down);
-            if let 0xA0..=0xA5 = vk {
-                let generic = 0x10 + (vk - 0xA0) / 2;
-                fk.set_key(generic, state[generic as usize] != 0);
-            }
-        }
+        };
         if target.hwnd == 0 {
             return;
         }
         let hwnd = target.hwnd as HWND;
-        let is_alt = state[0x12] != 0;
         let msg = match (down, is_alt) {
             (true, false) => WM_KEYDOWN,
             (false, false) => WM_KEYUP,
@@ -591,7 +432,9 @@ pub(crate) mod raw_win {
         };
         let lp = make_key_lparam(make, flags, down);
         unsafe { PostMessageW(hwnd, msg, vk as WPARAM, lp) };
-        if down {
+        if down
+            && let Some(state) = st.engine.kb_states.get(&device)
+        {
             let mut chars = [0u16; 4];
             let scan = if make != 0 { u32::from(make) } else { unsafe { MapVirtualKeyW(u32::from(vk), 0) } };
             let layout = unsafe { GetKeyboardLayout(0) };
@@ -606,73 +449,29 @@ pub(crate) mod raw_win {
         }
     }
 
+    fn mouse_wparam(target: &super::DirectMouseTarget) -> usize {
+        target.mapping.fast_mouse().map_or(0, |fm| {
+            let b = fm.buttons.load(Ordering::Relaxed);
+            let mut w = 0usize;
+            if b & MOUSE_LEFT != 0 { w |= 0x0001; }
+            if b & MOUSE_RIGHT != 0 { w |= 0x0002; }
+            if b & MOUSE_MIDDLE != 0 { w |= 0x0010; }
+            if b & MOUSE_X1 != 0 { w |= 0x0020; }
+            if b & MOUSE_X2 != 0 { w |= 0x0040; }
+            w
+        })
+    }
+
     pub(crate) fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
-        let (target, pos_key) = match st.routing.mice.get(&device) {
-            Some(t) => (t.clone(), device),
-            None => match st.routing.shared_mouse.as_ref() {
-                Some(t) => (t.clone(), 0u64),
-                None => return,
-            },
-        };
-        if st.routing.paused || !target.active {
-            // Apply button-up transitions while paused or blocked by an overlay so mouse
-            // buttons released while the overlay is open never stick when resuming.
-            if let Some(fm) = target.mapping.fast_mouse() {
-                for &ev in events {
-                    if let RawEvent::Buttons { up, .. } = ev
-                        && up != 0
-                    {
-                        fm.record_buttons(0, up);
-                    }
-                }
-            }
-            return;
-        }
-        let w = target.client_w.max(1);
-        let h = target.client_h.max(1);
-        let pos = st.mouse_pos.entry(pos_key).or_insert((w as i32 / 2, h as i32 / 2));
-        if target.virtual_cursor
-            && let Some(fm) = target.mapping.fast_mouse()
-        {
-            let shm_pos = fm.cursor_xy();
-            if shm_pos != *pos {
-                *pos = shm_pos;
-            }
-        }
-        let mut moved = false;
-        let hwnd = target.hwnd as HWND;
-        for &ev in events {
-            match ev {
-                RawEvent::Motion { dx, dy, .. } => {
-                    if target.virtual_cursor {
-                        pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
-                        pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
-                        if let Some(fm) = target.mapping.fast_mouse() {
-                            fm.record_motion(dx, dy, pos.0, pos.1);
-                        }
-                    } else if let Some(fm) = target.mapping.fast_mouse() {
-                        // Live OS cursor mode: write raw deltas at full hardware polling
-                        // rate without touching `cursor_packed` (live OS cursor owns that).
-                        fm.record_delta(dx, dy);
-                    }
-                    moved = true;
-                }
-                RawEvent::Buttons { down, up, .. } => {
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_buttons(down, up);
-                    }
-                    if target.virtual_cursor && !hwnd.is_null() {
-                        let lp = ((pos.0 as u16 as u32) | ((pos.1 as u16 as u32) << 16)) as LPARAM;
-                        let mk = target.mapping.fast_mouse().map_or(0, |fm| {
-                            let b = fm.buttons.load(Ordering::Relaxed);
-                            let mut w = 0usize;
-                            if b & MOUSE_LEFT != 0 { w |= 0x0001; }
-                            if b & MOUSE_RIGHT != 0 { w |= 0x0002; }
-                            if b & MOUSE_MIDDLE != 0 { w |= 0x0010; }
-                            if b & MOUSE_X1 != 0 { w |= 0x0020; }
-                            if b & MOUSE_X2 != 0 { w |= 0x0040; }
-                            w
-                        });
+        let Some(applied) = st.engine.apply_mouse(device, events) else { return };
+        let hwnd = applied.target.hwnd as HWND;
+        if applied.target.virtual_cursor && !hwnd.is_null() {
+            let (cx, cy) = applied.pos;
+            let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
+            for &ev in events {
+                match ev {
+                    RawEvent::Buttons { down, up, .. } => {
+                        let mk = mouse_wparam(&applied.target);
                         for (bit, dmsg, umsg, xhi) in [
                             (MOUSE_LEFT, WM_LBUTTONDOWN, WM_LBUTTONUP, 0usize),
                             (MOUSE_RIGHT, WM_RBUTTONDOWN, WM_RBUTTONUP, 0usize),
@@ -688,49 +487,35 @@ pub(crate) mod raw_win {
                             }
                         }
                     }
-                }
-                RawEvent::Wheel { delta, .. } => {
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_wheel(delta);
-                    }
-                    if target.virtual_cursor && !hwnd.is_null() {
-                        let mut pt = POINT { x: pos.0, y: pos.1 };
+                    RawEvent::Wheel { delta, .. } => {
+                        let mut pt = POINT { x: cx, y: cy };
                         unsafe { ClientToScreen(hwnd, &mut pt) };
-                        let lp = ((pt.x as u16 as u32) | ((pt.y as u16 as u32) << 16)) as LPARAM;
+                        let wlp = ((pt.x as u16 as u32) | ((pt.y as u16 as u32) << 16)) as LPARAM;
                         let wp = ((delta as i16 as u16 as usize) << 16) as WPARAM;
-                        unsafe { PostMessageW(hwnd, WM_MOUSEWHEEL, wp, lp) };
+                        unsafe { PostMessageW(hwnd, WM_MOUSEWHEEL, wp, wlp) };
                     }
+                    RawEvent::Motion { .. } | RawEvent::Key { .. } => {}
                 }
-                RawEvent::Key { .. } => {}
             }
         }
-        if moved && target.virtual_cursor {
+        if applied.moved && applied.target.virtual_cursor {
             // Wake GPU compositor immediately so the virtual cursor renders on the very next VBlank.
-            if let Some(wake) = target.wake_event.as_ref() {
+            if let Some(wake) = applied.target.wake_event.as_ref() {
                 wake.signal();
             }
             if !hwnd.is_null() {
-                let (cx, cy) = *pos;
+                let (cx, cy) = applied.pos;
                 let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
-                let mk = target.mapping.fast_mouse().map_or(0usize, |fm| {
-                    let b = fm.buttons.load(Ordering::Relaxed);
-                    let mut w = 0usize;
-                    if b & MOUSE_LEFT != 0 { w |= 0x0001; }
-                    if b & MOUSE_RIGHT != 0 { w |= 0x0002; }
-                    if b & MOUSE_MIDDLE != 0 { w |= 0x0010; }
-                    if b & MOUSE_X1 != 0 { w |= 0x0020; }
-                    if b & MOUSE_X2 != 0 { w |= 0x0040; }
-                    w
-                });
-                let post = if let Some(ch) = target.mapping.cursor_channel() {
+                let mk = mouse_wparam(&applied.target);
+                let post = if let Some(ch) = applied.target.mapping.cursor_channel() {
                     let seq = ch.record_move(mk as u32, cx, cy);
-                    let in_flight = st.mouse_move_posted.get(&pos_key).is_some_and(|&(last, at)| {
+                    let in_flight = st.mouse_move_posted.get(&applied.pos_key).is_some_and(|&(last, at)| {
                         ch.coalescing_active() && last != 0 && !ch.is_move_acked(last) && at.elapsed().as_millis() < 16
                     });
                     if in_flight {
                         false
                     } else {
-                        st.mouse_move_posted.insert(pos_key, (seq, Instant::now()));
+                        st.mouse_move_posted.insert(applied.pos_key, (seq, Instant::now()));
                         true
                     }
                 } else {
@@ -785,16 +570,7 @@ pub(crate) mod raw_win {
                                 for &ev in &events {
                                     match ev {
                                         RawEvent::Buttons { down, .. } if down != 0 => {
-                                            let lbl = if down & MOUSE_LEFT != 0 {
-                                                "L-Click"
-                                            } else if down & MOUSE_RIGHT != 0 {
-                                                "R-Click"
-                                            } else if down & MOUSE_MIDDLE != 0 {
-                                                "M-Click"
-                                            } else {
-                                                "Click"
-                                            };
-                                            note_activity(device, lbl);
+                                            note_activity(device, mouse_button_label(down));
                                         }
                                         RawEvent::Motion { .. } => note_activity(device, "Moving"),
                                         RawEvent::Wheel { .. } => note_activity(device, "Scroll"),

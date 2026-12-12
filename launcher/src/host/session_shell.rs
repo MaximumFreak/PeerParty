@@ -581,52 +581,7 @@ impl SessionHost {
         let (w, h) = (i32::try_from(bounds.width).unwrap_or(i32::MAX), i32::try_from(bounds.height).unwrap_or(i32::MAX));
         let rect = Rect { left: bounds.x, top: bounds.y, right: bounds.x.saturating_add(w), bottom: bounds.y.saturating_add(h) };
         let total = self.layout_studio.slots.len().max(self.instances.len());
-        let players: Vec<PlayerInfo> = (0..total)
-            .map(|i| {
-                let input_summary = self.routing.profiles.get(i).map_or_else(String::new, |p| {
-                    if p.mode == InstanceInputMode::WatchOnly {
-                        "Watch".into()
-                    } else if p.is_auto() {
-                        "Auto".into()
-                    } else {
-                        let mut parts = Vec::new();
-                        if matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) {
-                            parts.push("KB".into());
-                        }
-                        if matches!(p.mouse, KbmDeviceBinding::Pinned(_)) {
-                            parts.push("Mouse".into());
-                        }
-                        if parts.is_empty() && p.keyboard == KbmDeviceBinding::Shared && p.mouse == KbmDeviceBinding::Shared && p.pads.is_empty() {
-                            parts.push("KB/M".into());
-                        }
-                        if !p.pads.is_empty() {
-                            parts.push(if p.pads.len() == 1 { "1 Pad".into() } else { format!("{} Pads", p.pads.len()) });
-                        }
-                        parts.join(" + ")
-                    }
-                });
-                match self.instances.get(i) {
-                    Some(inst) => {
-                        let name = if !inst.state.me.is_empty() {
-                            inst.state.me.clone()
-                        } else {
-                            inst.spec.identity_override.clone().unwrap_or_default()
-                        };
-                        PlayerInfo { name, muted: self.audio.is_slot_muted(i, inst.pid), starting: false, gone: inst.gone, input_summary }
-                    }
-                    None => PlayerInfo { name: String::new(), muted: false, starting: true, gone: false, input_summary },
-                }
-            })
-            .collect();
-        let info = StudioInfo {
-            players,
-            screen: (bounds.width, bounds.height),
-            monitor_count,
-            keyboard: (!self.routing.kbm_off).then_some(self.focus),
-            zoomed,
-            sync: self.studio_sync(),
-            pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
-        };
+        let info = self.build_studio_info_for(bounds, monitor_count, zoomed, total);
         let pad = self.studio_pad();
         let active_mon = self.layout_studio.active_monitor.min(monitor_count.saturating_sub(1));
         #[cfg(unix)]
@@ -680,104 +635,12 @@ impl SessionHost {
             acts
         };
         for action in actions {
-            match action {
-                StudioAction::Preview(slots) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.preview_slots(slots, &self.instances);
-                    }
-                }
-                StudioAction::Commit(slots) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_zoomed(false);
-                        c.set_layout(LayoutPreset::Slots(slots));
-                    }
-                    self.sync_audio_monitors();
-                    self.panes_stale = true;
-                }
-                StudioAction::Preset(preset) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_zoomed(false);
-                        c.set_layout(preset);
-                    }
-                    self.sync_audio_monitors();
-                    self.panes_stale = true;
-                }
-                StudioAction::ToggleMute(i) => {
-                    if let Some(inst) = self.instances.get(i) {
-                        let muted = self.audio.toggle_slot(i, inst.pid);
-                        let msg = if muted {
-                            format!("session: muted player {}'s game audio", i + 1)
-                        } else {
-                            format!("session: unmuted player {}'s game audio", i + 1)
-                        };
-                        inst.send(&HostMsg::Note { text: msg });
-                        self.layout_studio.dirty = true;
-                    }
-                }
-                StudioAction::ToggleZoom(i) => {
-                    if i < self.instances.len() && !self.instances[i].gone {
-                        self.set_focus(i);
-                        if let Some(c) = self.compositor.as_mut() {
-                            let same = c.zoomed() && c.focused() == i;
-                            c.focus_pane(i);
-                            c.set_zoomed(!same);
-                        }
-                        self.panes_stale = true;
-                        self.close_layout_studio();
-                    }
-                }
-                StudioAction::SetSync(mode) => {
-                    self.clear_auto_fps_cap("manual VSync change");
-                    let on = mode.is_on();
-                    self.perf.sync_frames = on;
-                    match mode {
-                        StudioSync::Full | StudioSync::Off => {
-                            if self.perf.fps_cap.sync_divisor() > 1 {
-                                self.perf.fps_cap = crate::launch::FpsCap::Display;
-                            }
-                        }
-                        StudioSync::Half => self.perf.fps_cap = crate::launch::FpsCap::Divisor(2),
-                        StudioSync::Third => self.perf.fps_cap = crate::launch::FpsCap::Divisor(3),
-                    }
-                    let interval = if on { self.perf.fps_cap.sync_divisor() } else { 0 };
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_sync_interval(interval);
-                    }
-                    for (i, inst) in self.instances.iter().enumerate() {
-                        inst.set_sync(on);
-                        inst.set_fps_cap(self.effective_fps_cap_for(i), on, self.pane_refresh_hz(i));
-                    }
-                    let msg = match mode {
-                        StudioSync::Full => "session: VSync set to full display refresh",
-                        StudioSync::Half => "session: VSync set to 1/2 display refresh",
-                        StudioSync::Third => "session: VSync set to 1/3 display refresh",
-                        StudioSync::Off => "session: VSync turned off (copies render at their own frame rate)",
-                    };
-                    self.cur().send(&HostMsg::Note { text: msg.into() });
-                    self.layout_studio.dirty = true;
-                }
-                StudioAction::Save(slots) => {
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_zoomed(false);
-                        c.set_layout(LayoutPreset::Slots(slots.clone()));
-                    }
-                    self.save_custom_layout(&slots);
-                    self.panes_stale = true;
-                }
-                StudioAction::Close => self.close_layout_studio(),
-            }
+            self.apply_studio_action(action);
         }
     }
 
-    /// Builds the `StudioInfo` snapshot shared by `LayoutStudio` and the Unified Zoom-Out Shell.
-    pub(super) fn build_studio_info(&self) -> StudioInfo {
-        let (bounds, monitor_count, zoomed) = self.compositor.as_ref().map_or((MonitorBounds::primary(), 1, None), |c| {
-            let mons = c.monitors();
-            let active = self.shell.ui.studio.active_monitor.min(mons.len().saturating_sub(1));
-            (mons.get(active).copied().unwrap_or_else(|| c.bounds()), mons.len().max(1), c.zoomed().then_some(c.focused()))
-        });
-        let total = self.shell.ui.studio.slots.len().max(self.layout_studio.slots.len()).max(self.instances.len());
-        let players: Vec<PlayerInfo> = (0..total)
+    fn build_studio_players(&self, total: usize) -> Vec<PlayerInfo> {
+        (0..total)
             .map(|i| {
                 let input_summary = self.routing.profiles.get(i).map_or_else(String::new, |p| {
                     if p.mode == InstanceInputMode::WatchOnly {
@@ -813,9 +676,12 @@ impl SessionHost {
                     None => PlayerInfo { name: String::new(), muted: false, starting: true, gone: false, input_summary },
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn build_studio_info_for(&self, bounds: MonitorBounds, monitor_count: usize, zoomed: Option<usize>, total: usize) -> StudioInfo {
         StudioInfo {
-            players,
+            players: self.build_studio_players(total),
             screen: (bounds.width, bounds.height),
             monitor_count,
             keyboard: (!self.routing.kbm_off).then_some(self.focus),
@@ -823,6 +689,17 @@ impl SessionHost {
             sync: self.studio_sync(),
             pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
         }
+    }
+
+    /// Builds the `StudioInfo` snapshot shared by `LayoutStudio` and the Unified Zoom-Out Shell.
+    pub(super) fn build_studio_info(&self) -> StudioInfo {
+        let (bounds, monitor_count, zoomed) = self.compositor.as_ref().map_or((MonitorBounds::primary(), 1, None), |c| {
+            let mons = c.monitors();
+            let active = self.shell.ui.studio.active_monitor.min(mons.len().saturating_sub(1));
+            (mons.get(active).copied().unwrap_or_else(|| c.bounds()), mons.len().max(1), c.zoomed().then_some(c.focused()))
+        });
+        let total = self.shell.ui.studio.slots.len().max(self.layout_studio.slots.len()).max(self.instances.len());
+        self.build_studio_info_for(bounds, monitor_count, zoomed, total)
     }
 
     /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·

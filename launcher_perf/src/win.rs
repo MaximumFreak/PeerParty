@@ -519,9 +519,7 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
 }
 
 fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Guid(u32, u16, u16, [u8; 8]);
+    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
     #[repr(C)]
     struct AdapterDesc1 {
         description: [u16; 128],
@@ -546,13 +544,6 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
         return None;
     }
-    let release = |obj: usize| {
-        if obj != 0 {
-            let vt = unsafe { *(obj as *const *const usize) };
-            let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(*vt.add(2)) };
-            unsafe { f(obj) };
-        }
-    };
     let vt_f = unsafe { *(factory as *const *const usize) };
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut best: Option<((u32, i32), String, u32)> = None;
@@ -582,9 +573,7 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
 }
 
 fn query_dxgi_vram_fallback() -> (u32, u32) {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Guid(u32, u16, u16, [u8; 8]);
+    use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
     #[repr(C)]
     struct VideoMemoryInfo {
         budget: u64,
@@ -602,13 +591,6 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
         return (0, 0);
     }
-    let release = |obj: usize| {
-        if obj != 0 {
-            let vt = unsafe { *(obj as *const *const usize) };
-            let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(*vt.add(2)) };
-            unsafe { f(obj) };
-        }
-    };
     let mut adapter = 0usize;
     let vt_f = unsafe { *(factory as *const *const usize) };
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt_f.add(12)) };

@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::session::PaneRect;
 
-use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter};
+use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
+use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, UNDEFINED};
 use crate::x11::{
-    Shared, Swap, VK_PRESENT_MODE_MAILBOX_KHR, Want, lock, present_mode_name,
+    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, Swap, SwapFns, VK_PRESENT_MODE_MAILBOX_KHR, Want,
+    effective_egui_layer, effective_overlay, lock, pane_became_live, present_mode_name,
     should_detach_old_ring, vsync_divisor_interval_for,
 };
 
@@ -674,6 +676,337 @@ impl FrameCoalescer {
         self.pending_fresh_mask = 0;
         self.pending_any_fresh = false;
         self.first_pending_at = None;
+    }
+}
+
+/// Shared Vulkan compositor frame-loop state and present step used by both X11 and
+/// native Wayland backends.
+pub(super) struct PresentLoop {
+    wants: Vec<Want>,
+    seen: u64,
+    ov_seen: u64,
+    egui_seen: u64,
+    egui_toast_seen: u64,
+    toast_seen: u64,
+    stage_seen: u64,
+    cur_overlay: Option<Arc<OverlayPixels>>,
+    cur_egui: Option<EguiLayer>,
+    egui_tex_cache: EguiTextureCache,
+    cur_egui_toast: Option<EguiLayer>,
+    egui_toast_tex_cache: EguiTextureCache,
+    cur_toast: Option<Arc<OverlayPixels>>,
+    cur_stage: Option<((u32, u32), [f32; 4])>,
+    takes: Vec<Option<(usize, u32)>>,
+    dmabuf_seqs: Vec<u64>,
+    live_buf: Vec<bool>,
+    last_live: Vec<bool>,
+    logged_frame_gen: Vec<Option<u32>>,
+    panes_buf: Vec<BlitPane>,
+    last_frame_at: Instant,
+    pub dirty: bool,
+    pub last_present: Option<Instant>,
+    coalescer: FrameCoalescer,
+    pace_timer: PaceTimer,
+}
+
+impl PresentLoop {
+    pub(super) fn new() -> Self {
+        Self {
+            wants: Vec::new(),
+            seen: u64::MAX,
+            ov_seen: 0,
+            egui_seen: 0,
+            egui_toast_seen: 0,
+            toast_seen: 0,
+            stage_seen: 0,
+            cur_overlay: None,
+            cur_egui: None,
+            egui_tex_cache: EguiTextureCache::default(),
+            cur_egui_toast: None,
+            egui_toast_tex_cache: EguiTextureCache::default(),
+            cur_toast: None,
+            cur_stage: None,
+            takes: Vec::new(),
+            dmabuf_seqs: Vec::new(),
+            live_buf: Vec::new(),
+            last_live: Vec::new(),
+            logged_frame_gen: Vec::new(),
+            panes_buf: Vec::new(),
+            last_frame_at: Instant::now(),
+            dirty: true,
+            last_present: None,
+            coalescer: FrameCoalescer::new(),
+            pace_timer: PaceTimer::new(),
+        }
+    }
+
+    pub(super) fn overlay_open(&self) -> bool {
+        self.cur_overlay.is_some() || self.cur_egui.is_some()
+    }
+
+    /// Synchronizes overlay, GPU egui, toast, and stage state from `shared`.
+    /// Returns `true` if a full overlay/shell layer just opened (was previously closed).
+    pub(super) fn sync_overlays(&mut self, shared: &Shared) -> bool {
+        let mut shell_opened = false;
+        {
+            let ov = lock(&shared.overlay);
+            if ov.0 != self.ov_seen {
+                self.ov_seen = ov.0;
+                if self.cur_overlay.is_none() && self.cur_egui.is_none() && ov.1.is_some() {
+                    shell_opened = true;
+                }
+                self.cur_overlay = ov.1.clone();
+                self.dirty = true;
+            }
+        }
+        {
+            let mut eg = lock(&shared.egui_overlay);
+            let had_deltas = !eg.deltas.is_empty();
+            for d in eg.deltas.drain(..) {
+                self.egui_tex_cache.apply_delta(d);
+            }
+            if eg.rev != self.egui_seen {
+                self.egui_seen = eg.rev;
+                if self.cur_overlay.is_none() && self.cur_egui.is_none() && eg.layer.is_some() {
+                    shell_opened = true;
+                }
+                self.cur_egui = eg.layer.clone();
+                self.dirty = true;
+            } else if had_deltas && self.cur_egui.is_some() {
+                self.dirty = true;
+            }
+        }
+        {
+            let mut et = lock(&shared.egui_toast);
+            let had_deltas = !et.deltas.is_empty();
+            for d in et.deltas.drain(..) {
+                self.egui_toast_tex_cache.apply_delta(d);
+            }
+            if et.rev != self.egui_toast_seen {
+                self.egui_toast_seen = et.rev;
+                self.cur_egui_toast = et.layer.clone();
+                if !self.overlay_open() {
+                    self.dirty = true;
+                }
+            } else if had_deltas && self.cur_egui_toast.is_some() && !self.overlay_open() {
+                self.dirty = true;
+            }
+        }
+        {
+            let t = lock(&shared.toast);
+            if t.0 != self.toast_seen {
+                self.toast_seen = t.0;
+                self.cur_toast = t.1.clone();
+                if !self.overlay_open() {
+                    self.dirty = true;
+                }
+            }
+        }
+        {
+            let st = lock(&shared.stage);
+            if st.0 != self.stage_seen {
+                self.stage_seen = st.0;
+                self.cur_stage = st.1;
+                self.dirty = true;
+            }
+        }
+        shell_opened
+    }
+
+    /// Synchronizes pane wants, polls all DMA-BUF/SHM sources, and updates `shared.live`.
+    /// Returns `(poll, Some((newly_live, any_live)))` when pane liveness changed.
+    pub(super) fn sync_wants_and_poll(
+        &mut self,
+        shared: &Shared,
+        blitter: &mut Blitter,
+    ) -> (PollSummary, Option<(bool, bool)>) {
+        if sync_wants(
+            shared,
+            &mut self.seen,
+            &mut self.wants,
+            &mut self.takes,
+            &mut self.dmabuf_seqs,
+            blitter,
+        ) {
+            self.dirty = true;
+        }
+        let poll = poll_sources(shared, &self.wants, &mut self.takes, &mut self.dmabuf_seqs, &mut self.live_buf);
+        self.coalescer.note_poll(poll);
+        if poll.any_fresh {
+            self.last_frame_at = Instant::now();
+        }
+        let live_change = if self.live_buf != self.last_live {
+            let newly_live = pane_became_live(&self.last_live, &self.live_buf);
+            let any_live = self.live_buf.iter().any(|&v| v);
+            self.last_live.clone_from(&self.live_buf);
+            lock(&shared.live).clone_from(&self.live_buf);
+            Some((newly_live, any_live))
+        } else {
+            None
+        };
+        (poll, live_change)
+    }
+
+    /// Runs idle wait, pacing, coalescing, swapchain acquire, record/submit, present, and
+    /// `OUT_OF_DATE`/`SUBOPTIMAL` recreation for one loop iteration. Returns `false` if
+    /// the compositor loop should terminate (quit requested or fatal poll error).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn step_present(
+        &mut self,
+        backend: &str,
+        monitor: usize,
+        shared: &Shared,
+        cur_sync: u8,
+        cur_upscale: bool,
+        poll: PollSummary,
+        b: &mut Blitter,
+        f: &SwapFns,
+        swap: &mut Option<Swap>,
+        mut poll_fn: impl FnMut(i32) -> bool,
+        mut recreate_swap: impl FnMut(&mut Blitter, &mut Option<Swap>) -> bool,
+    ) -> bool {
+        if swap.is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+            return true;
+        }
+        if !self.coalescer.has_pending_frame() && !self.dirty {
+            let timeout_ms = idle_poll_timeout_ms(
+                poll.any_visible_source,
+                poll.any_visible_shm,
+                self.last_frame_at.elapsed(),
+            );
+            return poll_fn(timeout_ms);
+        }
+        let is_mailbox = swap_is_mailbox(swap.as_ref());
+        let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
+        let mut paced_finish = false;
+        match pace_action(is_mailbox, cur_sync, refresh_hz, self.last_present) {
+            PaceAction::PresentNow => {}
+            PaceAction::PollMs(timeout_ms) => return poll_fn(timeout_ms),
+            PaceAction::FinishAt(deadline) => {
+                paced_finish = true;
+                self.pace_timer.finish_deadline(deadline, &shared.quit);
+                if shared.quit.load(Ordering::Acquire) {
+                    return false;
+                }
+                let late_poll = poll_sources(shared, &self.wants, &mut self.takes, &mut self.dmabuf_seqs, &mut self.live_buf);
+                self.coalescer.note_poll(late_poll);
+                if late_poll.any_fresh {
+                    self.last_frame_at = Instant::now();
+                }
+            }
+        }
+        if !paced_finish {
+            match self.coalescer.action(cur_sync, refresh_hz, self.dirty, self.last_present, poll.any_visible_shm) {
+                CoalesceAction::PresentNow => {}
+                CoalesceAction::WaitMs(timeout_ms) => return poll_fn(timeout_ms),
+            }
+        }
+        if shared.quit.load(Ordering::Acquire) {
+            return false;
+        }
+        if !b.wait_slot() {
+            return true;
+        }
+        if shared.quit.load(Ordering::Acquire) {
+            return false;
+        }
+        let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
+        let (swap_handle, swap_size, swap_format, can_render_target) = {
+            let s = swap.as_ref().unwrap();
+            (s.swap, s.size, s.format, s.can_render_target)
+        };
+        let mut index = 0u32;
+        let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
+        if r == OUT_OF_DATE {
+            recreate_swap(b, swap);
+            self.last_present = None;
+            self.dirty = true;
+            return true;
+        }
+        if r != 0 && r != SUBOPTIMAL {
+            return true;
+        }
+        build_blit_panes(&self.wants, &self.takes, self.cur_stage, cur_upscale, &mut self.panes_buf);
+        let Some((target, rendered)) = swap.as_ref().and_then(|s| {
+            Some((*s.images.get(index as usize)?, *s.rendered.get(index as usize)?))
+        }) else {
+            return true;
+        };
+        let active_egui = effective_egui_layer(
+            self.cur_egui.as_ref().map(|layer| (layer, self.egui_seen, &self.egui_tex_cache)),
+            self.cur_overlay.is_some(),
+            self.cur_egui_toast.as_ref().map(|layer| (layer, self.egui_toast_seen, &self.egui_toast_tex_cache)),
+        );
+        let active_overlay = if active_egui.is_some() {
+            None
+        } else {
+            effective_overlay(self.cur_overlay.as_deref(), self.cur_toast.as_deref())
+        };
+        let active_overlay_rev = if self.cur_overlay.is_some() { (self.ov_seen << 1) | 1 } else { self.toast_seen << 1 };
+        let drawn = b.record_with_egui_fmt(
+            target,
+            swap_size,
+            swap_format,
+            can_render_target,
+            UNDEFINED,
+            PRESENT_SRC,
+            &self.panes_buf,
+            active_overlay,
+            active_overlay_rev,
+            active_egui,
+        );
+        if !b.submit(acq_sem, rendered) {
+            return true;
+        }
+        if shared.quit.load(Ordering::Acquire) {
+            return false;
+        }
+        let pi = PresentInfo {
+            s_type: 1000001001,
+            next: 0,
+            wait_count: 1,
+            waits: &rendered,
+            swap_count: 1,
+            swaps: &swap_handle,
+            indices: &index,
+            results: std::ptr::null_mut(),
+        };
+        let r = unsafe { (f.present)(b.queue, &pi) };
+        if r == 0 || r == SUBOPTIMAL {
+            self.last_present = Some(next_present_timestamp(
+                is_mailbox,
+                cur_sync,
+                shared.refresh_hz.load(Ordering::Acquire),
+                self.last_present,
+                Instant::now(),
+            ));
+        }
+        finish_drawn_panes(
+            backend,
+            monitor,
+            &self.wants,
+            &self.takes,
+            &self.panes_buf,
+            drawn,
+            &mut self.logged_frame_gen,
+            swap.as_ref(),
+        );
+        self.coalescer.on_present(self.dirty);
+        self.dirty = false;
+        if r == OUT_OF_DATE || r == SUBOPTIMAL {
+            b.wait();
+            let resized = recreate_swap(b, swap);
+            if r == OUT_OF_DATE || resized {
+                self.last_present = None;
+                self.dirty = true;
+            }
+        }
+        true
+    }
+
+    pub(super) fn detach_all_rings(&self) {
+        detach_all_rings(&self.wants);
     }
 }
 

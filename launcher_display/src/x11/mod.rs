@@ -36,7 +36,7 @@ pub use gamescope::gamescope_steam_overlay_active;
 pub use input::{ForwardedInput, discard_input_for_monitor, drain_input};
 pub use gamescope::{minimize_steam_windows, set_gamescope_launcher_focus};
 pub(super) use focus::{WaylandWindowGuard, set_wayland_focus, should_hide_x11_cursor, wayland_any_focused};
-pub(super) use gamescope::demote_xwayland_game_windows;
+pub(super) use gamescope::{demote_xwayland_game_windows, pane_became_live};
 use input::WakePipe;
 pub(super) use input::push_forwarded;
 pub(super) use swapchain::{
@@ -556,13 +556,6 @@ impl LinuxWindow {
             self.panes = panes;
             self.push();
         }
-    }
-
-    /// Backward-compatible helper showing panes with default UV, Z=0, and rotation=0.
-    #[allow(dead_code)]
-    pub fn show(&mut self, dests: Vec<PaneRect>) {
-        let panes = dests.into_iter().map(|d| (d, [0.0, 0.0, 1.0, 1.0], 0, 0)).collect();
-        self.show_panes(panes);
     }
 
     fn push(&self) {

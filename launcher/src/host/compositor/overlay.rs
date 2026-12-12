@@ -175,12 +175,6 @@ impl CompositorWindow {
         }
     }
 
-    /// The name of the primary monitor's frame event (backward-compatible helper).
-    #[allow(dead_code)]
-    pub fn frame_event(&self) -> Option<String> {
-        self.frame_event_for(0)
-    }
-
     /// What changed in each copy's pane since last asked (for the copies' logs).
     pub fn take_notes(&mut self) -> Vec<(usize, String)> {
         #[cfg(windows)]
@@ -493,18 +487,6 @@ impl CompositorWindow {
         }
     }
 
-    /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its texture cache across
-    /// all monitor outputs once Layer 2 (`ShellUi`) is live.
-    #[allow(dead_code)]
-    pub fn clear_underlay_and_evict(&self) {
-        #[cfg(windows)]
-        for out in self.outputs.iter().flatten() {
-            if let Some(gpu) = out.gpu.as_ref() {
-                gpu.clear_underlay_and_evict();
-            }
-        }
-    }
-
     /// Clears GPU Layer 2 (overlay / Layout Studio) on monitor `m` only.
     pub fn clear_overlay_ui(&self, m: usize) {
         #[cfg(windows)]
@@ -534,13 +516,6 @@ impl CompositorWindow {
         if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
             w.set_overlay_and_stage(overlay, stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect)));
         }
-    }
-
-    /// Clears premultiplied RGBA8 overlay pixels on monitor `m` only (Linux Vulkan compositor).
-    #[cfg(unix)]
-    #[allow(dead_code)]
-    pub fn clear_overlay_pixels(&self, m: usize) {
-        self.set_overlay_pixels(m, None);
     }
 
     /// True if monitor `m` has an active Linux Vulkan compositor output capable of

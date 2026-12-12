@@ -697,28 +697,137 @@ pub mod wayland_outputs {
 
     use super::{MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, record_output_dpi_source, scale_to_dpi, wayland_fractional_scale};
 
-    #[derive(Clone, Debug, Default)]
-    struct OutputEntry {
-        wl: Option<wl_output::WlOutput>,
-        xdg: Option<zxdg_output_v1::ZxdgOutputV1>,
-        name: String,
-        phys_w: u32,
-        phys_h: u32,
-        refresh_hz: u32,
-        transform: u32,
-        int_scale: i32,
-        log_x: i32,
-        log_y: i32,
-        log_w: i32,
-        log_h: i32,
-        has_log_pos: bool,
-        geo_x: i32,
-        geo_y: i32,
+    #[derive(Clone, Debug)]
+    pub struct WaylandOutputInfo {
+        pub wl: Option<wl_output::WlOutput>,
+        pub xdg: Option<zxdg_output_v1::ZxdgOutputV1>,
+        pub name: String,
+        pub phys_w: u32,
+        pub phys_h: u32,
+        pub refresh_hz: u32,
+        pub transform: u32,
+        pub int_scale: i32,
+        pub log_x: i32,
+        pub log_y: i32,
+        pub log_w: i32,
+        pub log_h: i32,
+        pub has_log_pos: bool,
+        pub geo_x: i32,
+        pub geo_y: i32,
+    }
+
+    impl Default for WaylandOutputInfo {
+        fn default() -> Self {
+            Self {
+                wl: None,
+                xdg: None,
+                name: String::new(),
+                phys_w: 0,
+                phys_h: 0,
+                refresh_hz: 60,
+                transform: 0,
+                int_scale: 1,
+                log_x: 0,
+                log_y: 0,
+                log_w: 0,
+                log_h: 0,
+                has_log_pos: false,
+                geo_x: 0,
+                geo_y: 0,
+            }
+        }
+    }
+
+    impl WaylandOutputInfo {
+        /// Applies a `wl_output` event and returns `true` when physical mode dimensions changed.
+        pub fn apply_wl_output_event(&mut self, event: wl_output::Event) -> bool {
+            let mut size_changed = false;
+            match event {
+                wl_output::Event::Geometry { x, y, transform, .. } => {
+                    self.geo_x = x;
+                    self.geo_y = y;
+                    if !self.has_log_pos && self.log_x == 0 && self.log_y == 0 {
+                        self.log_x = x;
+                        self.log_y = y;
+                    }
+                    self.transform = match transform {
+                        WEnum::Value(v) => v as u32,
+                        WEnum::Unknown(u) => u,
+                    };
+                }
+                wl_output::Event::Mode { flags, width, height, refresh } => {
+                    let is_current = match flags {
+                        WEnum::Value(m) => m.contains(wl_output::Mode::Current),
+                        WEnum::Unknown(u) => (u & 1) != 0,
+                    };
+                    if is_current || self.phys_w == 0 {
+                        if width > 0 && height > 0 {
+                            let (w, h) = (width as u32, height as u32);
+                            if self.phys_w != w || self.phys_h != h {
+                                self.phys_w = w;
+                                self.phys_h = h;
+                                size_changed = true;
+                            }
+                        }
+                        if refresh > 0 {
+                            self.refresh_hz = ((refresh as u64 + 500) / 1000).clamp(24, 500) as u32;
+                        }
+                    }
+                }
+                wl_output::Event::Scale { factor } => {
+                    if factor > 0 {
+                        self.int_scale = factor;
+                    }
+                }
+                wl_output::Event::Name { name } => {
+                    if !name.trim().is_empty() {
+                        self.name = name.trim().to_string();
+                    }
+                }
+                _ => {}
+            }
+            size_changed
+        }
+
+        /// Applies a `zxdg_output_v1` event and returns `true` when logical dimensions changed.
+        pub fn apply_xdg_output_event(&mut self, event: zxdg_output_v1::Event) -> bool {
+            let mut size_changed = false;
+            match event {
+                zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                    self.log_x = x;
+                    self.log_y = y;
+                    self.has_log_pos = true;
+                }
+                zxdg_output_v1::Event::LogicalSize { width, height } => {
+                    if width > 0 && height > 0 && (self.log_w != width || self.log_h != height) {
+                        self.log_w = width;
+                        self.log_h = height;
+                        size_changed = true;
+                    }
+                }
+                zxdg_output_v1::Event::Name { name } => {
+                    if self.name.is_empty() && !name.trim().is_empty() {
+                        self.name = name.trim().to_string();
+                    }
+                }
+                _ => {}
+            }
+            size_changed
+        }
+
+        /// Returns physical `(width, height)` swapped for 90°/270° transforms.
+        pub fn rotated_phys(&self) -> (u32, u32) {
+            if matches!(self.transform, 1 | 3 | 5 | 7) {
+                (self.phys_h, self.phys_w)
+            } else {
+                (self.phys_w, self.phys_h)
+            }
+        }
     }
 
     struct ProbeState {
         xdg_mgr: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
-        outputs: Vec<OutputEntry>,
+        outputs: Vec<WaylandOutputInfo>,
     }
 
     delegate_noop!(ProbeState: ignore zxdg_output_manager_v1::ZxdgOutputManagerV1);
@@ -738,11 +847,9 @@ pub mod wayland_outputs {
                         let idx = state.outputs.len();
                         let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, idx);
                         let xdg = state.xdg_mgr.as_ref().map(|m| m.get_xdg_output(&out, qh, idx));
-                        state.outputs.push(OutputEntry {
+                        state.outputs.push(WaylandOutputInfo {
                             wl: Some(out),
                             xdg,
-                            refresh_hz: 60,
-                            int_scale: 1,
                             ..Default::default()
                         });
                     }
@@ -772,42 +879,8 @@ pub mod wayland_outputs {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            let Some(o) = state.outputs.get_mut(idx) else { return };
-            match event {
-                wl_output::Event::Geometry { x, y, transform, .. } => {
-                    o.geo_x = x;
-                    o.geo_y = y;
-                    o.transform = match transform {
-                        WEnum::Value(v) => v as u32,
-                        WEnum::Unknown(u) => u,
-                    };
-                }
-                wl_output::Event::Mode { flags, width, height, refresh } => {
-                    let is_current = match flags {
-                        WEnum::Value(m) => m.contains(wl_output::Mode::Current),
-                        WEnum::Unknown(u) => (u & 1) != 0,
-                    };
-                    if is_current || o.phys_w == 0 {
-                        if width > 0 && height > 0 {
-                            o.phys_w = width as u32;
-                            o.phys_h = height as u32;
-                        }
-                        if refresh > 0 {
-                            o.refresh_hz = ((refresh as u64 + 500) / 1000).clamp(24, 500) as u32;
-                        }
-                    }
-                }
-                wl_output::Event::Scale { factor } => {
-                    if factor > 0 {
-                        o.int_scale = factor;
-                    }
-                }
-                wl_output::Event::Name { name } => {
-                    if !name.trim().is_empty() {
-                        o.name = name.trim().to_string();
-                    }
-                }
-                _ => {}
+            if let Some(o) = state.outputs.get_mut(idx) {
+                o.apply_wl_output_event(event);
             }
         }
     }
@@ -821,30 +894,13 @@ pub mod wayland_outputs {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            let Some(o) = state.outputs.get_mut(idx) else { return };
-            match event {
-                zxdg_output_v1::Event::LogicalPosition { x, y } => {
-                    o.log_x = x;
-                    o.log_y = y;
-                    o.has_log_pos = true;
-                }
-                zxdg_output_v1::Event::LogicalSize { width, height } => {
-                    if width > 0 && height > 0 {
-                        o.log_w = width;
-                        o.log_h = height;
-                    }
-                }
-                zxdg_output_v1::Event::Name { name } => {
-                    if o.name.is_empty() && !name.trim().is_empty() {
-                        o.name = name.trim().to_string();
-                    }
-                }
-                _ => {}
+            if let Some(o) = state.outputs.get_mut(idx) {
+                o.apply_xdg_output_event(event);
             }
         }
     }
 
-    fn probe() -> Option<Vec<OutputEntry>> {
+    fn probe() -> Option<Vec<WaylandOutputInfo>> {
         if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
             return None;
         }

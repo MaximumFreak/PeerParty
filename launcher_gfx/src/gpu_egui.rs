@@ -115,7 +115,6 @@ impl EguiTextureCache {
         self.textures.clear();
     }
 
-    #[allow(dead_code)]
     pub fn iter(&self) -> impl Iterator<Item = (&egui::TextureId, &CachedTexture)> {
         self.textures.iter()
     }
@@ -159,6 +158,7 @@ mod d3d11 {
 
     use eframe::egui;
 
+    use peerparty_launcher_rt::os::windows::com_release as release;
     use super::{EguiLayer, EguiTextureCache};
 
     /// Calls method `slot` of COM object `obj` (stdcall, `this` first).
@@ -169,12 +169,6 @@ mod d3d11 {
             let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
             unsafe { f(obj $(, $arg)*) }
         }};
-    }
-
-    fn release(obj: usize) {
-        if obj != 0 {
-            vcall!(obj, 2, fn() -> u32);
-        }
     }
 
     const EGUI_HLSL: &str = r#"
