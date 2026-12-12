@@ -184,8 +184,8 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
 /// launcher process's X11 window without unmapping it. Keeping the launcher mapped avoids
 /// Gamescope dropping back to Steam Gaming Mode (or winit/eframe stalling on an unmapped
 /// root viewport) when a child session closes.
-pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
-    if !crate::backend::linux::display::in_gamescope() {
+pub fn set_gamescope_launcher_focus(active: bool) -> usize {
+    if !peerparty_launcher_rt::linux_display::in_gamescope() {
         return 0;
     }
     let _guard = lock(&X11_HELPER_LOCK);
@@ -264,7 +264,7 @@ pub(super) fn gamescope_steam_overlay_state(
 /// zero-CPU `PropertyNotify` watcher on Gamescope's control X11 root window (`:0`,
 /// falling back to the current `DISPLAY`) on first call.
 pub fn gamescope_steam_overlay_active() -> bool {
-    if !crate::backend::linux::display::in_gamescope() {
+    if !peerparty_launcher_rt::linux_display::in_gamescope() {
         return false;
     }
     GAMESCOPE_OVERLAY_WATCHER.call_once(|| {
@@ -319,7 +319,7 @@ fn watch_gamescope_overlay() {
     }
 
     let Some((dpy, root, focused_app_atom, focused_gfx_atom, focused_win_atom, is_default, label)) = chosen else {
-        crate::launch::shell_note("gamescope: focus watcher found no GAMESCOPE_FOCUSED_APP root property");
+        peerparty_launcher_rt::logging::shell_note("gamescope: focus watcher found no GAMESCOPE_FOCUSED_APP root property");
         return;
     };
 
@@ -344,7 +344,7 @@ fn watch_gamescope_overlay() {
 
     let (init_app, init_gfx, mut last_active) = read_state();
     GAMESCOPE_STEAM_OVERLAY.store(last_active, Ordering::Release);
-    crate::launch::shell_note(&format!(
+    peerparty_launcher_rt::logging::shell_note(&format!(
         "gamescope: focus watcher attached (display={label} our_app={our_app_id:?} focused_app={init_app:?} focused_gfx={init_gfx:?} steam_overlay={last_active})"
     ));
 
@@ -361,7 +361,7 @@ fn watch_gamescope_overlay() {
                 if active != last_active {
                     last_active = active;
                     GAMESCOPE_STEAM_OVERLAY.store(active, Ordering::Release);
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "gamescope: focus changed (focused_app={f_app:?} focused_gfx={f_gfx:?} steam_overlay={active})"
                     ));
                 }
@@ -387,7 +387,7 @@ fn watch_gamescope_overlay() {
 /// Wayland compositor windows on Plasma/GNOME Wayland (setting `_NET_WM_STATE_BELOW`,
 /// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
 /// stacking) without iconifying them so DXVK/Vulkan swapchains keep presenting smoothly.
-pub(in crate::host) fn demote_xwayland_game_windows() -> usize {
+pub fn demote_xwayland_game_windows() -> usize {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return 0;
     }
@@ -478,7 +478,7 @@ pub(in crate::host) fn demote_xwayland_game_windows() -> usize {
 /// Iconifies and lowers any viewable Steam X11 windows during an automated SteamOS
 /// appliance handoff so Steam's login/splash/library window never pops up over the
 /// loading curtain or Monitor 0.
-pub(crate) fn minimize_steam_windows() -> usize {
+pub fn minimize_steam_windows() -> usize {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return 0;
     }
@@ -694,7 +694,7 @@ pub(super) unsafe fn demote_gamescope_child_window(
             lower(dpy, child);
         }
     }
-    crate::launch::shell_note(&format!(
+    peerparty_launcher_rt::logging::shell_note(&format!(
         "gamescope: demoted child xid={child:#x} ({w}x{h}@{},{} or={} wine={} pid={pid:?} steam_game={steam_game:?}->0 force={})",
         if has_attrs { attrs.x } else { 0 },
         if has_attrs { attrs.y } else { 0 },
@@ -788,7 +788,7 @@ pub(super) unsafe fn sweep_gamescope_windows(
                 u8::from(skip),
             ));
         }
-        crate::launch::shell_note(&format!(
+        peerparty_launcher_rt::logging::shell_note(&format!(
             "gamescope[{reason}]: focus_app={f_app:?} focus_gfx={f_gfx:?} focus_win={f_win:#x?} x_focus={x_focus:#x} tree=[{}]",
             items.join(", "),
         ));

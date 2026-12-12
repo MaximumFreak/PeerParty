@@ -1899,6 +1899,7 @@ dependencies = [
  "image",
  "libc",
  "peerparty_core",
+ "peerparty_launcher_display",
  "peerparty_launcher_gfx",
  "peerparty_launcher_input",
  "peerparty_launcher_rt",
@@ -1911,8 +1912,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "wayland-client",
- "wayland-protocols",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2099,6 +2098,21 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "retour",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_display"
+version = "1.5.4"
+dependencies = [
+ "libc",
+ "peerparty_core",
+ "peerparty_launcher_gfx",
+ "peerparty_launcher_input",
+ "peerparty_launcher_rt",
+ "peerparty_protocol",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
 ]
 

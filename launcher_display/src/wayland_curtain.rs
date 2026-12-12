@@ -125,7 +125,7 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
 
     let min_dim = width.min(height) as i32;
     let icon_size = ((min_dim as f32 * 0.19).round() as usize).clamp(32, 160);
-    let icon_rgba = crate::icon_art::icon_rgba(icon_size);
+    let icon_rgba = peerparty_launcher_rt::icon_art::icon_rgba(icon_size);
     let icon_x0 = (w as i32 - icon_size as i32) / 2;
     let icon_y0 = (h as f32 * 0.36) as i32 - (icon_size as i32 / 2);
     for iy in 0..icon_size {
@@ -315,7 +315,7 @@ mod imp {
                 },
             );
             self.total_attached += 1;
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "curtain[{}]: attached output global={global_name} active={} t+{}ms",
                 self.label,
                 self.curtains.len(),
@@ -396,7 +396,7 @@ mod imp {
                 wl_registry::Event::GlobalRemove { name } => {
                     if let Some(old) = state.curtains.remove(&name) {
                         old.destroy();
-                        crate::launch::shell_note(&format!(
+                        peerparty_launcher_rt::logging::shell_note(&format!(
                             "curtain[{}]: detached removed output global={name} active={}",
                             state.label,
                             state.curtains.len(),
@@ -463,7 +463,7 @@ mod imp {
                 c.surface.commit();
                 if !c.committed {
                     c.committed = true;
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "curtain[{}]: painted output global={global_name} logical={}x{} t+{}ms",
                         state.label,
                         c.logical_size.0,
@@ -568,7 +568,7 @@ mod imp {
             phase: CurtainPhase::Initializing,
         };
         if queue.roundtrip(&mut state).is_err() {
-            crate::launch::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
+            peerparty_launcher_rt::logging::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
             return "roundtrip-error";
         }
         if state.phase == CurtainPhase::Initializing {
@@ -631,7 +631,7 @@ mod imp {
             pool.destroy();
         }
         let _ = conn.flush();
-        crate::launch::shell_note(&format!(
+        peerparty_launcher_rt::logging::shell_note(&format!(
             "curtain[{label}]: dismissed reason={reason} elapsed={}ms attached={total} active={active}",
             started.elapsed().as_millis(),
         ));

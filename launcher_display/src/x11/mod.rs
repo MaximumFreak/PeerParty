@@ -25,15 +25,15 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::PaneRect;
 
-use super::compositor::MonitorBounds;
-use super::dmabuf::DmabufReceiver;
-use super::ring::{PixelFrames, RingBlock};
-use super::vkblit::OverlayPixels;
+use peerparty_launcher_rt::display::MonitorBounds;
+use peerparty_launcher_gfx::dmabuf::DmabufReceiver;
+use peerparty_launcher_gfx::ring::{PixelFrames, RingBlock};
+use peerparty_launcher_gfx::vkblit::OverlayPixels;
 
 pub use focus::{peer_focused, set_session_pids};
 pub use gamescope::gamescope_steam_overlay_active;
 pub use input::{ForwardedInput, discard_input_for_monitor, drain_input};
-pub(crate) use gamescope::{minimize_steam_windows, set_gamescope_launcher_focus};
+pub use gamescope::{minimize_steam_windows, set_gamescope_launcher_focus};
 pub(super) use focus::{WaylandWindowGuard, set_wayland_focus, should_hide_x11_cursor, wayland_any_focused};
 pub(super) use gamescope::demote_xwayland_game_windows;
 use input::WakePipe;
@@ -170,7 +170,7 @@ impl LinuxWindow {
                 wake: WakePipe::new(),
             })
         };
-        if crate::backend::linux::display::use_native_wayland() {
+        if peerparty_launcher_rt::linux_display::use_native_wayland() {
             let shared = make_shared();
             let (tx, rx) = mpsc::channel::<bool>();
             let s = shared.clone();
@@ -233,7 +233,7 @@ impl LinuxWindow {
         let top = bnd.y.saturating_add(dest.y);
         let right = left.saturating_add(dest.width as i32);
         let bottom = top.saturating_add(dest.height as i32);
-        if let Some((ax, ay)) = super::unix::input::last_cursor_pos()
+        if let Some((ax, ay)) = crate::unix::input::last_cursor_pos()
             && (left..right).contains(&ax)
             && (top..bottom).contains(&ay)
         {
@@ -242,7 +242,7 @@ impl LinuxWindow {
         let cx = dest.x.saturating_add((dest.width / 2) as i32);
         let cy = dest.y.saturating_add((dest.height / 2) as i32);
         *lock(&self.shared.pending_warp) = Some((cx, cy));
-        super::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+        crate::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
         self.shared.wake();
         true
     }
@@ -487,7 +487,7 @@ impl Drop for LinuxWindow {
             if t.is_finished() {
                 let _ = t.join();
             } else {
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "compositor: window thread did not exit within {}ms; detaching",
                     DROP_JOIN_TIMEOUT.as_millis()
                 ));

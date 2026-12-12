@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
-use crate::host::compositor::MonitorBounds;
-use crate::host::linux_present;
-use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
+use peerparty_launcher_rt::display::MonitorBounds;
+use crate::linux_present;
+use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
 
 use super::ffi::{
     Atom, BUTTON_PRESS, BUTTON_PRESS_MASK, BUTTON_RELEASE, BUTTON_RELEASE_MASK, CLIENT_MESSAGE,
@@ -81,7 +81,7 @@ impl X11Win {
         let net_active_window = atom(c"_NET_ACTIVE_WINDOW");
         let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
         let net_wm_pid = atom(c"_NET_WM_PID");
-        let in_gs = crate::backend::linux::display::in_gamescope();
+        let in_gs = peerparty_launcher_rt::linux_display::in_gamescope();
         let gs_atoms = in_gs.then(|| GamescopeAtoms::intern(x, dpy));
         let self_pid_u32 = std::process::id();
         unsafe {
@@ -124,7 +124,7 @@ impl X11Win {
                 None
             };
             if in_gs {
-                let drm_n = crate::backend::linux::display::connected_drm_count();
+                let drm_n = peerparty_launcher_rt::linux_display::connected_drm_count();
                 if drm_n >= 2 {
                     eprintln!("peerparty: session: Gamescope exposes 1 virtual output ({drm_n} physical displays detected); switch to SteamOS Desktop Mode for multi-monitor split screen");
                 }
@@ -168,7 +168,7 @@ impl X11Win {
                     "gamescope: compositor window mapped (xid={win:#x}, STEAM_GAME={steam_game_app:?}, root_focused_app={focused_app:?}, {w}x{h})"
                 );
                 eprintln!("peerparty: session: {msg}");
-                crate::launch::shell_note(&msg);
+                peerparty_launcher_rt::logging::shell_note(&msg);
                 if let Some(gs) = gs_atoms.as_ref() {
                     sweep_gamescope_windows(x, dpy, root_win, win, gs, self_pid_u32, false, Some("compositor_mapped"));
                 }
@@ -416,10 +416,10 @@ fn handle_button_event(shared: &Shared, monitor: usize, ev: &XButtonEvent, down:
     }
     let bnd = *lock(&shared.bounds);
     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-    crate::host::unix::input::record_cursor_pos(abs_x, abs_y);
-    let captured_here = crate::host::unix::input::is_captured_on(monitor);
+    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+    let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {
-        crate::host::unix::input::push_pos(abs_x, abs_y);
+        crate::unix::input::push_pos(abs_x, abs_y);
     }
     match ev.button {
         1 => {
@@ -427,7 +427,7 @@ fn handle_button_event(shared: &Shared, monitor: usize, ev: &XButtonEvent, down:
                 *lock(&shared.click) = Some((cx, cy));
             }
             if captured_here {
-                crate::host::unix::input::push_button(true, down);
+                crate::unix::input::push_button(true, down);
             } else {
                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_LEFT, down });
             }
@@ -439,21 +439,21 @@ fn handle_button_event(shared: &Shared, monitor: usize, ev: &XButtonEvent, down:
         }
         3 => {
             if captured_here {
-                crate::host::unix::input::push_button(false, down);
+                crate::unix::input::push_button(false, down);
             } else {
                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_RIGHT, down });
             }
         }
         4 if down => {
             if captured_here {
-                crate::host::unix::input::push_wheel(1.0);
+                crate::unix::input::push_wheel(1.0);
             } else {
                 push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: 120 });
             }
         }
         5 if down => {
             if captured_here {
-                crate::host::unix::input::push_wheel(-1.0);
+                crate::unix::input::push_wheel(-1.0);
             } else {
                 push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: -120 });
             }
@@ -480,10 +480,10 @@ fn handle_motion_event(shared: &Shared, monitor: usize, ev: &XMotionEvent, track
     };
     let bnd = *lock(&shared.bounds);
     let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
-    crate::host::unix::input::record_cursor_pos(abs_x, abs_y);
-    let captured_here = crate::host::unix::input::is_captured_on(monitor);
+    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+    let captured_here = crate::unix::input::is_captured_on(monitor);
     if captured_here {
-        crate::host::unix::input::push_pos(abs_x, abs_y);
+        crate::unix::input::push_pos(abs_x, abs_y);
     } else {
         push_forwarded(ForwardedInput::MouseMove { monitor, cx: ev.x, cy: ev.y, dx, dy });
     }
@@ -502,7 +502,7 @@ fn handle_focus_out(xwin: &X11Win, ev: &XFocusChangeEvent, overlay_open: bool, t
     if !peer_focused {
         PEER_FOCUSED.store(false, Ordering::Release);
         track.last_ptr = None;
-        crate::host::unix::input::clear_keys();
+        crate::unix::input::clear_keys();
         push_forwarded(ForwardedInput::ReleaseAll);
     } else if focus_win > 1
         && !is_peer_xid(focus_win)
@@ -583,7 +583,7 @@ fn pump_events(
                     let sym = unsafe { lookup(event, 0) };
                     if let Some(vk) = keysym_to_vk(sym) {
                         let down = kind == KEY_PRESS;
-                        let captured_here = crate::host::unix::input::push_key_on(monitor, vk, down);
+                        let captured_here = crate::unix::input::push_key_on(monitor, vk, down);
                         if !captured_here && vk <= 0xFF {
                             push_forwarded(ForwardedInput::Key { monitor, vk: vk as u8, down });
                         }

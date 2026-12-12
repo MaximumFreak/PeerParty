@@ -39,6 +39,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `launcher_gfx`: D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HDR tone mapping, pane geometry, and GPU/software egui rendering (`gpu`, `gpu_egui`, `vkblit`, `vkblit_shaders`, `dmabuf`, `tonemap`, `ring`, `frame`, `raster`, `geometry`) extracted from `launcher`.
 - `launcher_sys`: OS/system services, split-screen audio routing, Windows Firewall policy checks, diagnostics, QR encoding, PE icon extraction, SteamOS artwork, native HTTP clients, Proton/Vulkan layer helpers, and release verification extracted from `launcher`.
 - `launcher_ui_kit`: shared egui theme tokens and system font loading, vector icons, reusable widgets, animation helpers, shared dialogs/headers, gamepad navigation and debounce gating, and lightweight pattern matching extracted from `launcher`.
+- `launcher_display`: X11/Gamescope compositor and focus management, native Wayland surface and curtain windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry, and Unix overlay input/window shims extracted from `launcher`.
 - `launcher`: `peerparty.exe`. `main.rs` and `launch.rs` start a game (or a split-screen
   session) with the hook; `ui/` is the launcher window; `host/` runs beside the game,
   draws the overlay and composites split-screen frames. `build.rs` builds the hook for

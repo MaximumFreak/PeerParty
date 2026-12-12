@@ -20,7 +20,7 @@ pub enum ForwardedInput {
 
 static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
-pub(in crate::host) fn push_forwarded(ev: ForwardedInput) {
+pub fn push_forwarded(ev: ForwardedInput) {
     let mut q = lock(&FORWARDED);
     if let ForwardedInput::MouseMove { monitor, cx, cy, dx, dy } = ev
         && let Some(ForwardedInput::MouseMove {
@@ -133,8 +133,8 @@ pub(super) fn keysym_to_vk(sym: KeySym) -> Option<u32> {
 
 /// Non-blocking self-pipe so the host thread wakes the X11/Wayland/Vulkan compositor thread
 /// immediately via `poll()` without 500 Hz busy-sleeping.
-pub(in crate::host) struct WakePipe {
-    pub(in crate::host) read_fd: c_int,
+pub struct WakePipe {
+    pub read_fd: c_int,
     write_fd: c_int,
 }
 
@@ -166,7 +166,7 @@ impl WakePipe {
         }
     }
 
-    pub(in crate::host) fn drain(&self) {
+    pub fn drain(&self) {
         let mut buf = [0u8; 64];
         while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
     }

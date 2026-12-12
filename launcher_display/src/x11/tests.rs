@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use peerparty_protocol::input_shm::MOUSE_LEFT;
 
-use crate::host::compositor::MonitorBounds;
-use crate::host::vkblit::OverlayPixels;
+use peerparty_launcher_rt::display::MonitorBounds;
+use peerparty_launcher_gfx::vkblit::OverlayPixels;
 
 use super::ffi::{
     NOTIFY_GRAB, NOTIFY_POINTER, NOTIFY_UNGRAB, Window, XButtonEvent, XClientMessageEvent,
@@ -435,7 +435,7 @@ fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure()
 
 #[test]
 fn keysym_to_vk_covers_shifted_symbols_and_forwarded_input_coalesces_motion() {
-    let _guard = crate::host::unix::input::TEST_LOCK.lock();
+    let _guard = crate::unix::input::TEST_LOCK.lock();
     assert_eq!(keysym_to_vk(0x0021), Some(0x31)); // '!' -> '1'
     assert_eq!(keysym_to_vk(0x003F), Some(0xBF)); // '?' -> VK_OEM_2
     assert_eq!(keysym_to_vk(0x007E), Some(0xC0)); // '~' -> VK_OEM_3
@@ -458,10 +458,10 @@ fn keysym_to_vk_covers_shifted_symbols_and_forwarded_input_coalesces_motion() {
 
 #[test]
 fn capture_scoping_preserves_unblocked_monitor_x11_fallback_forwarding() {
-    let _guard = crate::host::unix::input::TEST_LOCK.lock();
+    let _guard = crate::unix::input::TEST_LOCK.lock();
     let _ = drain_input();
-    crate::host::unix::input::capture(false);
-    crate::host::unix::input::set_capture_monitor(Some(1));
+    crate::unix::input::capture(false);
+    crate::unix::input::set_capture_monitor(Some(1));
 
     // Queue fallback events for both monitors before capture starts on Monitor 1.
     push_forwarded(ForwardedInput::Key { monitor: 0, vk: b'W', down: true });
@@ -470,7 +470,7 @@ fn capture_scoping_preserves_unblocked_monitor_x11_fallback_forwarding() {
     push_forwarded(ForwardedInput::MouseButton { monitor: 1, cx: 10, cy: 20, bit: MOUSE_LEFT, down: true });
 
     // Starting capture on Monitor 1 drops Monitor 1's queued events while keeping Monitor 0's.
-    crate::host::unix::input::capture(true);
+    crate::unix::input::capture(true);
     assert_eq!(
         drain_input(),
         vec![
@@ -480,19 +480,19 @@ fn capture_scoping_preserves_unblocked_monitor_x11_fallback_forwarding() {
     );
 
     // Live routing decisions while Monitor 1 is captured: Monitor 0 forwards, Monitor 1 is captured.
-    assert!(!crate::host::unix::input::is_captured_on(0));
-    assert!(crate::host::unix::input::is_captured_on(1));
-    assert!(!crate::host::unix::input::push_key_on(0, u32::from(b'D'), true));
-    assert!(crate::host::unix::input::push_key_on(1, 0x1B, true));
+    assert!(!crate::unix::input::is_captured_on(0));
+    assert!(crate::unix::input::is_captured_on(1));
+    assert!(!crate::unix::input::push_key_on(0, u32::from(b'D'), true));
+    assert!(crate::unix::input::push_key_on(1, 0x1B, true));
 
     // Tearing down monitor-scoped capture must not discard unblocked Monitor 0's queued input.
     push_forwarded(ForwardedInput::Key { monitor: 0, vk: b'D', down: true });
-    crate::host::unix::input::capture(false);
+    crate::unix::input::capture(false);
     assert_eq!(
         drain_input(),
         vec![ForwardedInput::Key { monitor: 0, vk: b'D', down: true }]
     );
-    let _ = crate::host::unix::input::take();
+    let _ = crate::unix::input::take();
 }
 
 #[test]

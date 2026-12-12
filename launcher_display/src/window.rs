@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::raster::Canvas;
+use peerparty_launcher_gfx::raster::Canvas;
 
 pub struct Layered {
     hwnd: HWND,
@@ -128,7 +128,7 @@ impl Layered {
         let rects: Vec<[usize; 4]> = if full {
             vec![[0, 0, canvas.w, canvas.h]]
         } else {
-            dirty.iter().map(|r| super::raster::clamp_rect(*r, canvas.w, canvas.h)).filter(|r| r[0] < r[2] && r[1] < r[3]).collect()
+            dirty.iter().map(|r| peerparty_launcher_gfx::raster::clamp_rect(*r, canvas.w, canvas.h)).filter(|r| r[0] < r[2] && r[1] < r[3]).collect()
         };
         if rects.is_empty() {
             return;
@@ -143,8 +143,8 @@ impl Layered {
         let [x0, y0, x1, y1] = if full {
             [0, 0, canvas.w, canvas.h]
         } else {
-            let u = rects.iter().fold([0i32; 4], |acc, r| super::raster::union(acc, [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32]));
-            super::raster::clamp_rect(u, canvas.w, canvas.h)
+            let u = rects.iter().fold([0i32; 4], |acc, r| peerparty_launcher_gfx::raster::union(acc, [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32]));
+            peerparty_launcher_gfx::raster::clamp_rect(u, canvas.w, canvas.h)
         };
         let pos = POINT { x, y };
         let size = SIZE { cx: canvas.w as i32, cy: canvas.h as i32 };

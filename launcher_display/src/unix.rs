@@ -33,8 +33,8 @@ pub mod input {
     static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
 
-    #[cfg(test)]
-    pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+    /// Serializes cross-crate tests that mutate the shared input queue/cursor state.
+    pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     pub fn heartbeat() {}
 
@@ -53,18 +53,18 @@ pub mod input {
         let next = mon.unwrap_or(usize::MAX);
         let prev = CAPTURE_MONITOR.swap(next, Ordering::AcqRel);
         if prev != next && is_captured() {
-            crate::host::x11::discard_input_for_monitor(mon);
+            crate::x11::discard_input_for_monitor(mon);
         }
     }
 
     /// True if events from `monitor` should feed the captured overlay/shell queue.
-    pub(crate) fn accepts_input_from(monitor: usize) -> bool {
+    pub fn accepts_input_from(monitor: usize) -> bool {
         let target = CAPTURE_MONITOR.load(Ordering::Acquire);
         target == usize::MAX || target == monitor
     }
 
     /// True if UI input capture is currently active for `monitor`.
-    pub(crate) fn is_captured_on(monitor: usize) -> bool {
+    pub fn is_captured_on(monitor: usize) -> bool {
         is_captured() && accepts_input_from(monitor)
     }
 
@@ -76,9 +76,9 @@ pub mod input {
             // keys/buttons when capture is unscoped (monitor-scoped callers release
             // fallback state only when the focused game pane itself is blocked).
             let target = capture_monitor();
-            crate::host::x11::discard_input_for_monitor(target);
+            crate::x11::discard_input_for_monitor(target);
             if target.is_none() {
-                crate::host::input_hub::linux_raw::release_x11_fallback();
+                peerparty_launcher_input::input_hub::linux_raw::release_x11_fallback();
             }
         } else if was && !on {
             CAPTURE_MONITOR.store(usize::MAX, Ordering::Release);
@@ -121,21 +121,21 @@ pub mod input {
     /// keys arrive monitor-scoped through `x11.rs` -> `push_key_on` -> `QUEUE`, so polling
     /// `KEYS_DOWN` would bypass `CAPTURE_MONITOR` and let an unblocked monitor dismiss
     /// another monitor's overlay or shell.
-    pub(crate) fn allow_global_key_poll() -> bool {
+    pub fn allow_global_key_poll() -> bool {
         false
     }
 
     /// Global `Esc` polling is disabled on Unix: `Esc` arrives monitor-scoped through
     /// `x11.rs` -> `push_key_on` -> `QUEUE`, so polling `KEYS_DOWN[0x1B]` would bypass
     /// `CAPTURE_MONITOR` and let an unblocked monitor dismiss another monitor's shell.
-    pub(crate) fn global_esc_down() -> bool {
+    pub fn global_esc_down() -> bool {
         false
     }
 
     /// Records a key transition from `monitor` into `KEYS_DOWN`, routes it to the captured
     /// UI queue only when capture is active on `monitor` (or unscoped), and returns `true`
     /// if the event was consumed by UI capture.
-    pub(crate) fn push_key_on(monitor: usize, vk: u32, down: bool) -> bool {
+    pub fn push_key_on(monitor: usize, vk: u32, down: bool) -> bool {
         if let Some(slot) = KEYS_DOWN.get(vk as usize) {
             slot.store(down, Ordering::Release);
         }
@@ -241,7 +241,7 @@ pub mod input {
 }
 
 pub mod window {
-    use crate::host::raster::Canvas;
+    use peerparty_launcher_gfx::raster::Canvas;
 
     /// Never made (`new` is None): on Linux, overlays go into the game's frames or the
     /// Vulkan compositor swap chain instead.
@@ -260,8 +260,9 @@ pub mod window {
 }
 
 pub mod gamebar {
-    use crate::host::desktop::Rect;
+    use crate::desktop::Rect;
 
+    #[derive(Default)]
     pub struct GameBar;
 
     impl GameBar {

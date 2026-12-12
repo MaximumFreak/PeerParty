@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::session::PaneRect;
 
-use crate::host::vkblit::{BlitPane, Blitter};
-use crate::host::x11::{
+use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter};
+use crate::x11::{
     Shared, Swap, VK_PRESENT_MODE_MAILBOX_KHR, Want, lock, present_mode_name,
     should_detach_old_ring, vsync_divisor_interval_for,
 };
@@ -295,7 +295,7 @@ pub(super) fn finish_drawn_panes(
                 let nonblack = sample_frame_nonblack(frames.slot(slot));
                 let mode_name = swap.map_or("NONE", |s| present_mode_name(s.present_mode));
                 let (dst_w, dst_h) = panes_buf.get(i).map_or((0, 0), |p| (p.dest.width, p.dest.height));
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "{backend}: mon {monitor} first frame pane={} set={} src={}x{} dst={}x{} nonblack={nonblack} mode={mode_name}",
                     i + 1,
                     frames.generation,
