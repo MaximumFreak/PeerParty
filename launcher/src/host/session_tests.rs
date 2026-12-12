@@ -1119,7 +1119,7 @@
 
         let r0 = host.instances[0].ring.as_ref().expect("ring 0").clone();
         let r1 = host.instances[1].ring.as_ref().expect("ring 1").clone();
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "linux")))]
         {
             use peerparty_protocol::session::NormRect;
 
@@ -1150,10 +1150,12 @@
             assert_eq!(r0.header().pace_us(), 0, "VSync Off leaves Pane 0 uncapped");
             assert_eq!(r1.header().pace_us(), 0, "VSync Off leaves Pane 1 uncapped");
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             assert_eq!(r0.header().sync_divisor(), 2);
             assert_eq!(r1.header().sync_divisor(), 2);
+            assert_eq!(r0.header().pace_us(), 0);
+            assert_eq!(r1.header().pace_us(), 0);
         }
     }
 

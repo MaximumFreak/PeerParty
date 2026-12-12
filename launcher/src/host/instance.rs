@@ -280,13 +280,12 @@ impl InstanceConn {
     pub fn set_fps_cap(&self, cap: crate::launch::FpsCap, sync: bool, monitor_hz: u32) {
         let Some(ring) = &self.ring else { return };
         let h = ring.header();
-        let has_pace = ring.pace_event_name().is_some();
+        let has_pace = ring.has_pace();
         let (us, div) = match cap {
             crate::launch::FpsCap::Display => {
                 if sync && !has_pace {
-                    // Platforms without a cross-process VBlank pace event (Linux/Wine)
-                    // pace Full VSync to the hosting monitor's refresh rate so occluded
-                    // XWayland windows on secondary outputs never run uncapped into MAILBOX.
+                    // Platforms without cross-process VBlank pacing pace Full VSync to
+                    // the hosting monitor's refresh rate.
                     let hz = monitor_hz.clamp(30, 360);
                     (1_000_000 / hz, 1)
                 } else {
@@ -298,9 +297,8 @@ impl InstanceConn {
                 if sync && has_pace {
                     (0, d)
                 } else if !has_pace {
-                    // Platforms without a cross-process VBlank pace event (Linux/Wine)
-                    // derive the timer interval from the hosting display's real refresh
-                    // rate (e.g., 90 Hz Steam Deck OLED, 40/45 Hz custom, 144 Hz docked).
+                    // Platforms without cross-process VBlank pacing derive the timer
+                    // interval from the hosting display's real refresh rate.
                     let hz = monitor_hz.clamp(30, 360);
                     (1_000_000 * u32::from(d) / hz, 1)
                 } else {
@@ -591,7 +589,7 @@ mod tests {
         inst.ring = super::super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
         let ring = inst.ring.as_ref().expect("file ring block").clone();
 
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "linux")))]
         {
             inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 90);
             assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 90);
@@ -625,13 +623,17 @@ mod tests {
             assert_eq!(ring.header().sync_divisor(), 1);
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 90);
             assert_eq!(ring.header().pace_us(), 0);
             assert_eq!(ring.header().sync_divisor(), 2);
 
             inst.set_fps_cap(crate::launch::FpsCap::Divisor(3), false, 90);
+            assert_eq!(ring.header().pace_us(), 0);
+            assert_eq!(ring.header().sync_divisor(), 1);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Display, true, 90);
             assert_eq!(ring.header().pace_us(), 0);
             assert_eq!(ring.header().sync_divisor(), 1);
         }

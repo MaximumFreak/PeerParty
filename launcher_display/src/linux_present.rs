@@ -72,6 +72,7 @@ pub(super) fn sync_wants(
             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
             r.header().set_flag(FLAG_HIDDEN, false);
             r.header().stop_reading();
+            r.signal_pace();
         }
     }
     *wants = w.1.clone();
@@ -105,8 +106,13 @@ pub(super) fn poll_sources(
         if !want.preview
             && let Some(ring) = &want.ring
         {
-            ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some() || has_dmabuf_surface);
-            ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
+            let live_now = want.frames.is_some() || has_dmabuf_surface;
+            let hidden_now = any_visible && !visible;
+            let was_live = ring.header().set_flag(FLAG_COMPOSITOR_LIVE, live_now);
+            let was_hidden = ring.header().set_flag(FLAG_HIDDEN, hidden_now);
+            if (was_live && !live_now) || (was_hidden && !hidden_now) {
+                ring.signal_pace();
+            }
         }
         if visible {
             if let Some(dmabuf) = &want.dmabuf {
@@ -306,10 +312,15 @@ pub(super) fn finish_drawn_panes(
                 ));
             }
         }
-        if !wants[i].preview
-            && let Some(ring) = &wants[i].ring
+    }
+    for w in wants {
+        if !w.preview
+            && w.dest.width > 0
+            && w.dest.height > 0
+            && let Some(ring) = &w.ring
         {
             ring.header().presented();
+            ring.signal_pace();
         }
     }
 }
@@ -324,6 +335,7 @@ pub(super) fn detach_all_rings(wants: &[Want]) {
             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
             r.header().set_flag(FLAG_HIDDEN, false);
             r.header().stop_reading();
+            r.signal_pace();
         }
     }
 }

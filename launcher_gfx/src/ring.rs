@@ -154,11 +154,46 @@ impl RingBlock {
         None
     }
 
+    /// Whether this ring supports cross-process compositor VBlank wakeups (Windows
+    /// named pace event or Linux shared-memory `futex` on `RingHeader::pace_seq`).
+    pub fn has_pace(&self) -> bool {
+        #[cfg(windows)]
+        return self.pace.is_some();
+        #[cfg(target_os = "linux")]
+        return true;
+        #[cfg(all(not(windows), not(target_os = "linux")))]
+        return false;
+    }
+
+    /// Raw file descriptor backing this shared-memory `RingBlock` on Unix (sent over
+    /// `SCM_RIGHTS` to `vk_layer` so it can map `RingHeader` across container namespaces).
+    #[cfg(unix)]
+    pub fn file_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        let Keep::File(file, _) = &self.keep;
+        file.as_ref().map(|f| f.file.as_raw_fd())
+    }
+
     /// Wakes the copy if it is waiting on the compositor's refresh boundary.
     pub fn signal_pace(&self) {
         #[cfg(windows)]
         if let Some((_, h)) = &self.pace {
             unsafe { windows_sys::Win32::System::Threading::SetEvent(*h) };
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.header().bump_pace_seq();
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.header().pace_seq_ptr(),
+                    libc::FUTEX_WAKE,
+                    i32::MAX,
+                    std::ptr::null::<libc::timespec>(),
+                    std::ptr::null::<u32>(),
+                    0i32,
+                );
+            }
         }
     }
 
@@ -353,6 +388,44 @@ mod tests {
         assert!(std::path::Path::new(&rp).is_file());
         drop(ring);
         assert!(!std::path::Path::new(&rp).exists(), "removed with the block");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_signal_pace_wakes_futex_waiter() {
+        let dir = std::env::temp_dir().join(format!("peerparty-ring-futex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ring = RingBlock::create_file(&dir, 99).expect("ring file");
+        assert!(ring.has_pace());
+        assert!(ring.file_raw_fd().is_some());
+
+        let seq0 = ring.header().pace_seq();
+        let wake_ring = ring.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            wake_ring.signal_pace();
+        });
+
+        let ts = libc::timespec { tv_sec: 1, tv_nsec: 0 };
+        let start = std::time::Instant::now();
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                ring.header().pace_seq_ptr(),
+                libc::FUTEX_WAIT,
+                seq0,
+                &ts as *const libc::timespec,
+                std::ptr::null::<u32>(),
+                0i32,
+            )
+        };
+        t.join().unwrap();
+        assert!(rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN));
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(ring.header().pace_seq(), seq0.wrapping_add(1));
+
+        drop(ring);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
