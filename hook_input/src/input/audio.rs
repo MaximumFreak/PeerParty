@@ -256,7 +256,7 @@ fn others_containers() -> Vec<[u8; 16]> {
         _ if !super::shm::attached() && crate::window::in_pane() => None,
         _ => return Vec::new(),
     };
-    let who = seat.as_ref().map_or((false, 0), |s| (s.pad.connected, s.pad.hid_key));
+    let who = (seat.is_some(), super::seat_stamp());
     if let Some((at, w, c)) = CACHE.lock().as_ref()
         && *w == who
         && at.elapsed() < std::time::Duration::from_secs(2)
@@ -351,13 +351,16 @@ fn left_out(dev: usize) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out: *mut usize) -> i32 {
         let hr = unsafe { ENUM.get().unwrap().call(this, flow, mask, out) };
-        if hr < 0 || out.is_null() || bypassed() {
+        if hr < 0 || out.is_null() {
             return hr;
         }
         let coll = unsafe { *out };
         let mut filtered = FILTERED.lock();
         filtered.retain(|(c, _)| *c != coll);
         drop(filtered);
+        if bypassed() {
+            return hr;
+        }
         let (Some(count), Some(item)) = (COUNT.get(), ITEM.get()) else { return hr };
         let containers = others_containers();
         if coll == 0 || containers.is_empty() {
@@ -456,6 +459,7 @@ crate::sys::ffi::ffi_fn! {
         let hr = unsafe { COUNT.get().unwrap().call(coll, n) };
         if hr >= 0
             && !n.is_null()
+            && !bypassed()
             && let Some(k) = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
         {
             unsafe { *n = k as u32 };
@@ -467,6 +471,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
         let real = ITEM.get().unwrap();
+        if bypassed() {
+            return unsafe { real.call(coll, i, out) };
+        }
         let mapped = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
         match mapped {
             None => unsafe { real.call(coll, i, out) },
