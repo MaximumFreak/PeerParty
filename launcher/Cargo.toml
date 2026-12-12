@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 # Room codes and the internet check (--new-room, --net-test, the Settings page).
 peerparty_core = { path = "../core" }
+peerparty_launcher_input = { path = "../launcher_input" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 # What the launcher and the hook agree on: messages, the frame block, the catalog.
 peerparty_protocol = { path = "../protocol" }

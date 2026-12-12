@@ -332,7 +332,7 @@ pub(crate) fn style_of(vid: u16) -> Style {
 /// Linux's controllers are its evdev devices.
 #[cfg(unix)]
 pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
-    crate::backend::linux::pads::scan(list, threads);
+    crate::linux_pads::scan(list, threads);
 }
 
 /// Whether an `&IG_` HID correlation entry should be retained on a HID rescan.

@@ -395,7 +395,7 @@ impl Pads {
             // On SteamOS when Steam Input suppresses `28de:1205` and exposes the Deck only
             // as `28de:11ff`, keep `28de:11ff` eligible so it takes Seat 0 (priority 1)
             // ahead of external TV controllers (priority 2) instead of giving Seat 0 away.
-            let skip_steam_vpad = has_builtin_deck || (has_physical_hid && !crate::steamos::is_steamos());
+            let skip_steam_vpad = has_builtin_deck || (has_physical_hid && !peerparty_launcher_rt::steamos::is_steamos());
             let empty_explicit: Vec<usize> = (0..self.seats.len())
                 .filter(|&k| {
                     self.explicit_pads.get(k) == Some(&true)

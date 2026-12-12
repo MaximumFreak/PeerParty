@@ -14,7 +14,7 @@
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
 use super::RawEvent;
-use crate::backend::linux::pads::{EV_KEY, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
+use crate::linux_pads::{EV_KEY, EV_SYN, Event, SYN_DROPPED, SYN_REPORT};
 
 pub(crate) const EV_REL: u16 = 0x02;
 pub(crate) const REL_X: u16 = 0x00;
@@ -63,7 +63,7 @@ pub(crate) fn kbm_device_keys(seed: &str, is_kb: bool, is_mouse: bool) -> (Optio
 
 /// Translates a Linux `<linux/input-event-codes.h>` `KEY_*` code to a Windows `VK_*`
 /// virtual-key code understood by Wine/Proton games and `InputBlock` SHM.
-pub(crate) fn evdev_key_to_vk(code: u16) -> Option<u8> {
+pub fn evdev_key_to_vk(code: u16) -> Option<u8> {
     Some(match code {
         1 => 0x1B, // KEY_ESC -> VK_ESCAPE
         2..=10 => b'1' + (code - 2) as u8,
@@ -314,8 +314,8 @@ mod runtime {
     use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
     use super::{EvdevPacket, PacketStep, kbm_device_keys, vk_short_label};
-    use crate::backend::linux::pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
-    use crate::host::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
+    use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
+    use crate::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
 
     /// Synthetic device keys used for X11 fallback events when `/dev/input/event*` is
     /// unreadable (e.g. user not in the `input` group). Never collide with FNV-1a evdev keys.
@@ -382,7 +382,7 @@ mod runtime {
     }
 
     /// Returns `(active_within_700ms, last_activity_label)` for Touch-to-Identify on Linux.
-    pub(crate) fn activity_for(key: u64) -> (bool, String) {
+    pub fn activity_for(key: u64) -> (bool, String) {
         let now = mono_ms();
         let map = activity_store().lock();
         match map.entries.get(&key) {
@@ -479,7 +479,7 @@ mod runtime {
             }
         }
         if !st.routing.paused {
-            let mut init_vc = |key: u64, target: &crate::host::input_hub::DirectMouseTarget, was_vc: bool| {
+            let mut init_vc = |key: u64, target: &crate::input_hub::DirectMouseTarget, was_vc: bool| {
                 if target.active && target.virtual_cursor && !was_vc {
                     let w = target.client_w.max(1) as i32;
                     let h = target.client_h.max(1) as i32;
@@ -503,7 +503,7 @@ mod runtime {
         st.routing_ver = ver;
     }
 
-    pub(crate) fn set_routing(r: DirectRouting) {
+    pub fn set_routing(r: DirectRouting) {
         *routing_store().lock() = Arc::new(r);
         ROUTING_VER.fetch_add(1, Ordering::Release);
         // Apply pause/deactivation key releases immediately rather than waiting for the next event.
@@ -511,16 +511,16 @@ mod runtime {
         refresh_routing(&mut st);
     }
 
-    pub(crate) fn take_overlay_instance() -> Option<usize> {
+    pub fn take_overlay_instance() -> Option<usize> {
         let v = OVERLAY_REQ.swap(0, Ordering::AcqRel);
         v.checked_sub(1).map(|i| i as usize)
     }
 
-    pub(crate) fn evdev_has_keyboard() -> bool {
+    pub fn evdev_has_keyboard() -> bool {
         EVDEV_HAS_KB.load(Ordering::Acquire)
     }
 
-    pub(crate) fn evdev_has_mouse() -> bool {
+    pub fn evdev_has_mouse() -> bool {
         EVDEV_HAS_MOUSE.load(Ordering::Acquire)
     }
 
@@ -734,7 +734,7 @@ mod runtime {
     }
 
     /// Feeds a shared-focus X11 key event when evdev keyboards are unavailable.
-    pub(crate) fn feed_x11_key(vk: u8, down: bool) {
+    pub fn feed_x11_key(vk: u8, down: bool) {
         {
             let mut st = direct_state().lock();
             st.x11_held_keys[vk as usize] = down;
@@ -743,7 +743,7 @@ mod runtime {
     }
 
     /// Feeds a shared-focus X11 mouse motion delta when evdev mice are unavailable.
-    pub(crate) fn feed_x11_motion(dx: i32, dy: i32) {
+    pub fn feed_x11_motion(dx: i32, dy: i32) {
         if dx == 0 && dy == 0 {
             return;
         }
@@ -751,7 +751,7 @@ mod runtime {
     }
 
     /// Feeds a shared-focus X11 mouse button transition when evdev mice are unavailable.
-    pub(crate) fn feed_x11_button(bit: u32, down: bool) {
+    pub fn feed_x11_button(bit: u32, down: bool) {
         if bit == 0 {
             return;
         }
@@ -772,7 +772,7 @@ mod runtime {
     }
 
     /// Feeds a shared-focus X11 mouse wheel delta when evdev mice are unavailable.
-    pub(crate) fn feed_x11_wheel(delta: i32) {
+    pub fn feed_x11_wheel(delta: i32) {
         if delta == 0 {
             return;
         }
@@ -781,7 +781,7 @@ mod runtime {
 
     /// Releases every key and mouse button currently held via the X11 fallback path
     /// (called on `FocusOut` or when a UI overlay/ShellUi takes input capture).
-    pub(crate) fn release_x11_fallback() {
+    pub fn release_x11_fallback() {
         let mut to_release: Vec<RawEvent> = Vec::new();
         {
             let mut st = direct_state().lock();
@@ -814,12 +814,12 @@ mod runtime {
     /// Returns true when a compositor-forwarded `wl_keyboard` / X11 key-down event has no
     /// backing physical `evdev` keyboard on a Steam Deck / Steam Input system (meaning it
     /// originated from Steam Input's virtual Desktop Config, e.g. A -> Enter pausing the game).
-    pub(crate) fn should_drop_synthetic_wayland_key(vk: u8, down: bool) -> bool {
+    pub fn should_drop_synthetic_wayland_key(vk: u8, down: bool) -> bool {
         if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
             return false;
         }
         let guard_active = STEAM_VIRTUAL_KB_SEEN.load(Ordering::Acquire)
-            || crate::backend::linux::steamdeck_hid::has_deck_hardware();
+            || crate::steamdeck_hid::has_deck_hardware();
         if !guard_active {
             return false;
         }
@@ -833,7 +833,7 @@ mod runtime {
             }
         }
         if !SYNTHETIC_DROP_LOGGED.swap(true, Ordering::AcqRel) {
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "input: suppressed synthetic compositor key (vk=0x{vk:02x}) with no matching physical keyboard (Steam Desktop Config guard)"
             ));
         }
@@ -842,12 +842,12 @@ mod runtime {
 
     /// Returns true when a compositor-forwarded mouse button press has no backing physical
     /// `evdev` mouse on a Steam Deck / Steam Input system (Steam Desktop Config R2/L2 clicks).
-    pub(crate) fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
+    pub fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
         if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
             return false;
         }
         let guard_active = STEAM_VIRTUAL_MS_SEEN.load(Ordering::Acquire)
-            || crate::backend::linux::steamdeck_hid::has_deck_hardware();
+            || crate::steamdeck_hid::has_deck_hardware();
         if !guard_active {
             return false;
         }
@@ -1079,7 +1079,7 @@ mod runtime {
     }
 
     /// Starts the single process-wide Linux evdev KB/M monitor thread (idempotent).
-    pub(crate) fn ensure_global_monitor() {
+    pub fn ensure_global_monitor() {
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
             let _ = std::thread::Builder::new().name("peerparty-kbm-evdev".into()).spawn(run_evdev_monitor);
@@ -1093,7 +1093,7 @@ mod runtime {
 }
 
 #[cfg(unix)]
-pub(crate) use runtime::{
+pub use runtime::{
     activity_for, ensure_global_monitor, evdev_has_keyboard, evdev_has_mouse, feed_x11_button,
     feed_x11_key, feed_x11_motion, feed_x11_wheel, release_x11_fallback, set_routing,
     should_drop_synthetic_wayland_key, should_drop_synthetic_wayland_mouse_button,
@@ -1202,9 +1202,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn direct_routing_and_x11_fallback_update_shm_and_release_cleanly() {
-        use crate::host::input_hub::{DirectKbTarget, DirectMouseTarget, DirectRouting, InputBlock};
+        use crate::input_hub::{DirectKbTarget, DirectMouseTarget, DirectRouting, InputBlock};
 
-        let _guard = crate::host::unix::input::TEST_LOCK.lock();
+        static TEST_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+        let _guard = TEST_LOCK.lock();
 
         let dir = std::env::temp_dir();
         let block = InputBlock::create_file(&dir, std::process::id()).expect("shm block");

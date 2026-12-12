@@ -21,7 +21,7 @@
 
 
 #[cfg(any(unix, test))]
-pub(crate) mod linux_raw;
+pub mod linux_raw;
 mod raw;
 mod routing;
 mod shm;
@@ -52,13 +52,22 @@ use peerparty_protocol::input_shm::{
 };
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
 
-use super::instance::InstanceConn;
 use super::pad;
-use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
+use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
 
 use routing::{combined_excluding, route_profile_excluding, route_profile_from};
 
 /// The session's devices and every copy's block.
+/// Minimal per-instance surface needed by `InputHub` to publish virtual input state.
+pub trait InputInstance {
+    fn is_gone(&self) -> bool;
+    fn has_input_block(&self) -> bool;
+    fn input_block_mut(&mut self) -> Option<&mut InputBlock>;
+    fn screen_size(&self) -> Option<(u32, u32)>;
+    fn input_assignment(&self) -> InputAssignment;
+    fn send_host_msg(&mut self, msg: &peerparty_protocol::ipc::HostMsg);
+}
+
 pub struct InputHub {
     pads: pad::Pads,
     /// The controllers as last published, and their packet numbers (which change when a
@@ -88,6 +97,12 @@ pub struct InputHub {
     scratch_pinned_mice: Vec<u64>,
     scratch_pinned_bounds: Vec<u64>,
     scratch_unpinned_mice: Vec<u64>,
+}
+
+impl Default for InputHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InputHub {
@@ -330,9 +345,9 @@ impl InputHub {
     /// Fast mouse/keyboard publish for composable `InstanceInputs` profiles (runs between
     /// full ticks when only mouse/keyboard moved).
     #[allow(clippy::too_many_arguments)]
-    pub fn publish_kbm_profiles(
+    pub fn publish_kbm_profiles<I: InputInstance>(
         &mut self,
-        instances: &mut [InstanceConn],
+        instances: &mut [I],
         profiles: &[InstanceInputs],
         focus: Option<usize>,
         multi_mouse: bool,
@@ -344,7 +359,7 @@ impl InputHub {
         self.scratch_pinned_kbs.clear();
         self.scratch_pinned_mice.clear();
         for (i, p) in profiles.iter().enumerate() {
-            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.gone) {
+            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.is_gone()) {
                 continue;
             }
             if let KbmDeviceBinding::Pinned(k) = p.keyboard {
@@ -363,7 +378,7 @@ impl InputHub {
         let pinned_kbs = &self.scratch_pinned_kbs;
         let pinned_mice = &self.scratch_pinned_mice;
         for (idx, inst) in instances.iter_mut().enumerate() {
-            let Some(block) = inst.input.as_mut() else { continue };
+            let Some(block) = inst.input_block_mut() else { continue };
             let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
             let Some(prof) = profiles.get(idx) else { continue };
             if prof.mode == InstanceInputMode::WatchOnly {
@@ -449,9 +464,9 @@ impl InputHub {
     /// Full session publish using composable `InstanceInputs` profiles and per-instance
     /// `seat_map` (`0..=8` flat controller seats per instance).
     #[allow(clippy::too_many_arguments)]
-    pub fn publish_session_profiles(
+    pub fn publish_session_profiles<I: InputInstance>(
         &mut self,
-        instances: &mut [InstanceConn],
+        instances: &mut [I],
         profiles: &[InstanceInputs],
         seat_map: &[Vec<usize>],
         open: &[bool],
@@ -462,7 +477,7 @@ impl InputHub {
         focus_pane: PaneProjection,
         pane_hwnds: &[u64],
     ) {
-        if !instances.iter().any(|i| i.input.is_some()) {
+        if !instances.iter().any(|i| i.has_input_block()) {
             return;
         }
         let any_kbm = focus.is_some() || profiles.iter().any(InstanceInputs::has_pinned_kbm);
@@ -471,7 +486,7 @@ impl InputHub {
         }
         self.scratch_pinned_bounds.clear();
         for (idx, inst) in instances.iter().enumerate() {
-            if inst.input.is_none() {
+            if !inst.has_input_block() {
                 continue;
             }
             if let Some(prof) = profiles.get(idx)
@@ -517,7 +532,7 @@ impl InputHub {
         self.scratch_pinned_kbs.clear();
         self.scratch_pinned_mice.clear();
         for (i, p) in profiles.iter().enumerate() {
-            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.gone) {
+            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.is_gone()) {
                 continue;
             }
             if let KbmDeviceBinding::Pinned(k) = p.keyboard {
@@ -580,7 +595,7 @@ impl InputHub {
                 if is_held(idx) {
                     apply_pad_held(&mut snapshot);
                 }
-                if let Some(block) = inst.input.as_mut() {
+                if let Some(block) = inst.input_block_mut() {
                     block.publish(&snapshot);
                     if block.note_pad(&snapshot) {
                         pad_notes_needed.push((idx, snapshot));
@@ -608,8 +623,8 @@ impl InputHub {
                 } else {
                     format!("input: this copy's controller(s): {}", names.join(", "))
                 };
-                instances[idx].send(&peerparty_protocol::ipc::HostMsg::Note { text });
-                instances[idx].send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                instances[idx].send_host_msg(&peerparty_protocol::ipc::HostMsg::Note { text });
+                instances[idx].send_host_msg(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
             }
         }
     }
@@ -618,7 +633,7 @@ impl InputHub {
     /// and mouse starts the raw input reader; its mouse's cursor is kept inside the
     /// copy's screen.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn publish(&mut self, instances: &mut [InstanceConn], overlay_open: bool) {
+    pub fn publish<I: InputInstance>(&mut self, instances: &mut [I], overlay_open: bool) {
         let open = vec![overlay_open; instances.len()];
         let held = vec![false; instances.len()];
         self.publish_session(instances, &open, &held, None, None, PaneProjection::default(), &[]);
@@ -630,9 +645,9 @@ impl InputHub {
     /// routes combined keyboard and mouse state to the focused pane (a controller player's,
     /// or the keyboard player's: `ANY_KEYBOARD`) while keeping unfocused panes isolated.
     #[allow(clippy::too_many_arguments)]
-    pub fn publish_session(
+    pub fn publish_session<I: InputInstance>(
         &mut self,
-        instances: &mut [InstanceConn],
+        instances: &mut [I],
         open: &[bool],
         pads_held: &[bool],
         focus: Option<usize>,
@@ -640,14 +655,14 @@ impl InputHub {
         focus_pane: PaneProjection,
         pane_hwnds: &[u64],
     ) {
-        if !instances.iter().any(|i| i.input.is_some()) {
+        if !instances.iter().any(|i| i.has_input_block()) {
             return;
         }
         if focus.is_some() {
             self.want_kbm();
         }
-        for inst in instances.iter().filter(|i| i.input.is_some()) {
-            if let InputAssignment::KeyboardMouse { device_id } = inst.spec.input_assignment
+        for inst in instances.iter().filter(|i| i.has_input_block()) {
+            if let InputAssignment::KeyboardMouse { device_id } = inst.input_assignment()
                 && device_id != ANY_KEYBOARD
             {
                 self.want_kbm();
@@ -663,7 +678,7 @@ impl InputHub {
         self.kbm_focus = focus.filter(|&f| !is_open(f));
         let focused_kbm = self.kbm_focus.map(|_| devices.combined_kbm(focus_cursor));
         for (idx, inst) in instances.iter_mut().enumerate() {
-            let mut snapshot = route(&inst.spec.input_assignment, is_open(idx), &devices);
+            let mut snapshot = route(&inst.input_assignment(), is_open(idx), &devices);
             if is_held(idx) {
                 apply_pad_held(&mut snapshot);
             }
@@ -672,16 +687,16 @@ impl InputHub {
             snapshot.pane = idle_pane;
             if let Some((kb, ms)) = focused_kbm
                 && focus == Some(idx)
-                && matches!(inst.spec.input_assignment, InputAssignment::Controller { .. } | InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD })
+                && matches!(inst.input_assignment(), InputAssignment::Controller { .. } | InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD })
             {
                 snapshot.keyboard = kb;
                 snapshot.mouse = ms;
                 snapshot.pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
             }
-            if let Some(block) = inst.input.as_mut() {
+            if let Some(block) = inst.input_block_mut() {
                 block.publish(&snapshot);
                 if block.note_pad(&snapshot) {
-                    let (seat_idx, seat_name) = match inst.spec.input_assignment {
+                    let (seat_idx, seat_name) = match inst.input_assignment() {
                         InputAssignment::Controller { index } => (
                             Some(index),
                             usize::try_from(index)
@@ -703,8 +718,8 @@ impl InputHub {
                         (false, Some(seat), _) => format!("input: this copy's controller (seat {seat}) went away"),
                         (false, None, _) => "input: this copy's controller went away".into(),
                     };
-                    inst.send(&peerparty_protocol::ipc::HostMsg::Note { text });
-                    inst.send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                    inst.send_host_msg(&peerparty_protocol::ipc::HostMsg::Note { text });
+                    inst.send_host_msg(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
                 }
             }
         }
@@ -750,7 +765,7 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     }
     #[cfg(unix)]
     {
-        crate::backend::linux::pads::list_kbm_devices()
+        crate::linux_pads::list_kbm_devices()
     }
     #[cfg(not(any(windows, unix)))]
     {

@@ -830,7 +830,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     });
     let gpu = Gpu {
         shared: shared.clone(),
-        wake: Arc::new(WakeHandle(wake_evt)),
+        wake: Arc::new(WakeHandle::new(wake_evt)),
         _frames: Arc::new(Handle(frames_evt)),
         event_name: String::new(),
         thread: None,
