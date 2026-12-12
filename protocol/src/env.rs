@@ -88,6 +88,11 @@ pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
 /// `LD_PRELOAD` of `libpeerparty_vk_layer.so` on Linux split-screen. Unset: on
 /// whenever `PEERPARTY_DMABUF_SOCK` is set.
 pub const GL_LAYER: &str = "PEERPARTY_GL_LAYER";
+/// `0` / `off` / `false` / `no`: disable skipping hidden-window OpenGL `SwapBuffers`
+/// (`wglSwapBuffers`/`wglSwapLayerBuffers`/`SwapBuffers` on Windows,
+/// `glXSwapBuffers`/`eglSwapBuffers` on Linux) when split-screen GPU capture is live.
+/// Unset: on.
+pub const GL_SKIP_SWAP: &str = "PEERPARTY_GL_SKIP_SWAP";
 /// `0` / `off` / `false` / `no`: disable zero-copy virtual Vulkan swapchains (Linux
 /// DMA-BUF capture layer and Windows Vulkan split-screen) and fall back to real WSI
 /// swapchains + `vkCmdCopyImage`. Unset: on.

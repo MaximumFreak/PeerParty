@@ -47,6 +47,52 @@ pub fn is_gl_layer_enabled() -> bool {
     check_gl_enabled(gl_layer.as_deref(), sock.as_deref())
 }
 
+/// How many consecutive hidden-window swaps may be skipped before letting one real
+/// `glXSwapBuffers` / `eglSwapBuffers` through to keep X11 DRI3 / Wayland surface
+/// resize and configure events flowing cleanly.
+pub(crate) const KEEPALIVE_SWAP_INTERVAL: u32 = 60;
+
+/// Returns `true` unless `PEERPARTY_GL_SKIP_SWAP` is explicitly disabled (`0`/`off`/`false`/`no`).
+pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
+    val.and_then(env::parse_bool) != Some(false)
+}
+
+/// Pure decision helper: whether the real `glXSwapBuffers` / `eglSwapBuffers` call can be
+/// skipped for this frame on Linux.
+///
+/// Requires DMA-BUF capture + IPC frame publish to have succeeded for this frame, no lower
+/// Vulkan capture layer active (e.g. Zink), the host DMA-BUF surface and compositor to be
+/// live, `FramePacer` actively pacing this frame (so skipping a VSync'd swap never lets
+/// the game spin uncapped), matching dimensions since the last real swap (forcing a real
+/// swap on the first frame and on resize so DRI3/Wayland reallocates the backbuffer), and
+/// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_skip_real_swap(
+    skip_enabled: bool,
+    captured_this_frame: bool,
+    vk_capture_active: bool,
+    dmabuf_active: bool,
+    compositor_live: bool,
+    pace_active: bool,
+    size: (u32, u32),
+    last_real_swap_size: Option<(u32, u32)>,
+    skipped_since_real: u32,
+) -> bool {
+    if !skip_enabled
+        || !captured_this_frame
+        || vk_capture_active
+        || !dmabuf_active
+        || !compositor_live
+        || !pace_active
+    {
+        return false;
+    }
+    if size.0 == 0 || size.1 == 0 || last_real_swap_size != Some(size) {
+        return false;
+    }
+    skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
+}
+
 /// Maps a DRM fourcc returned by `eglExportDMABUFImageQueryMESA` to `(vk_format, dxgi_format)`
 /// accepted by the Linux Vulkan compositor (`protocol::dmabuf`).
 pub(crate) fn drm_fourcc_to_formats(code: u32) -> Option<(u32, u32)> {
@@ -148,12 +194,27 @@ pub(crate) mod imp {
         DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufMsg, DmabufPlane, DmabufSurface, MAX_DIMENSION,
         MAX_PLANES,
     };
-    use peerparty_protocol::frame_ring::{self, SLOTS};
+    use peerparty_protocol::env;
+    use peerparty_protocol::frame_ring::{self, FLAG_COMPOSITOR_LIVE, SLOTS};
 
     use super::{
-        drm_fourcc_to_formats, ext_string_has, is_gl_layer_enabled, select_free_slot,
-        validate_export_query, validate_exported_planes, y_flip_blit_rect,
+        check_gl_skip_swap, drm_fourcc_to_formats, ext_string_has, is_gl_layer_enabled,
+        select_free_slot, should_skip_real_swap, validate_export_query, validate_exported_planes,
+        y_flip_blit_rect,
     };
+
+    fn gl_layer_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(is_gl_layer_enabled)
+    }
+
+    fn gl_skip_swap_enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            let val = std::env::var(env::GL_SKIP_SWAP).ok();
+            check_gl_skip_swap(val.as_deref())
+        })
+    }
     use crate::capture::{close_fds, find_memory_type, poll_sync_fd_signaled};
     use crate::ipc::DmabufClient;
     use crate::pace::{FramePacer, PaceRing};
@@ -1067,22 +1128,28 @@ pub(crate) mod imp {
         prev_read_fbo: i32,
         prev_draw_fbo: i32,
         prev_read_buf: i32,
+        changed_read_buf: bool,
         prev_scissor: bool,
         prev_srgb: bool,
     }
 
     impl GlBlitStateGuard {
-        unsafe fn enter(gl: GlFuncs) -> Self {
+        unsafe fn enter(gl: GlFuncs, bind_default_draw_fbo: bool) -> Self {
             let mut prev_read_fbo = 0i32;
             let mut prev_draw_fbo = 0i32;
             let mut prev_read_buf = -1i32;
             unsafe {
                 (gl.get_integerv)(GL_READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
                 (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-                (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
-                // Bind default draw FBO as well so `GL_SAMPLE_BUFFERS` queries the default
-                // framebuffer rather than an offscreen FBO left bound by the application.
-                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, 0);
+                if prev_read_fbo != 0 {
+                    (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
+                }
+                // Bind default draw FBO only when querying `GL_SAMPLE_BUFFERS` for the
+                // first time on this surface so it queries the default framebuffer rather
+                // than an offscreen FBO left bound by the application.
+                if bind_default_draw_fbo && prev_draw_fbo != 0 {
+                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, 0);
+                }
                 (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
             }
             let prev_scissor = unsafe { (gl.is_enabled)(GL_SCISSOR_TEST) } != 0;
@@ -1094,7 +1161,22 @@ pub(crate) mod imp {
             if prev_srgb {
                 unsafe { (gl.disable)(GL_FRAMEBUFFER_SRGB) };
             }
-            Self { gl, prev_read_fbo, prev_draw_fbo, prev_read_buf, prev_scissor, prev_srgb }
+            Self {
+                gl,
+                prev_read_fbo,
+                prev_draw_fbo,
+                prev_read_buf,
+                changed_read_buf: false,
+                prev_scissor,
+                prev_srgb,
+            }
+        }
+
+        unsafe fn set_read_buffer(&mut self, buf: u32) {
+            if self.prev_read_buf != buf as i32 {
+                unsafe { (self.gl.read_buffer)(buf) };
+                self.changed_read_buf = true;
+            }
         }
     }
 
@@ -1107,8 +1189,8 @@ pub(crate) mod imp {
                 if self.prev_scissor {
                     (self.gl.enable)(GL_SCISSOR_TEST);
                 }
-                (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
-                if self.prev_read_buf >= 0 {
+                if self.changed_read_buf && self.prev_read_buf >= 0 {
+                    (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
                     (self.gl.read_buffer)(self.prev_read_buf as u32);
                 }
                 (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
@@ -1148,6 +1230,9 @@ pub(crate) mod imp {
         slots: Vec<GlSlot>,
         resolve_tex: u32,
         resolve_fbo: u32,
+        /// Cached `(is_multisampled, is_double_buffered)` of the default framebuffer,
+        /// queried once on first blit for this surface.
+        default_fb_props: Option<(bool, bool)>,
         seq: u32,
     }
 
@@ -1322,6 +1407,8 @@ pub(crate) mod imp {
         capture: Option<GlSurfaceCapture>,
         force_linear: bool,
         failed_dims: Option<(u32, u32)>,
+        last_real_swap_size: Option<(u32, u32)>,
+        skipped_since_real: u32,
     }
 
     struct GlInner {
@@ -1629,6 +1716,7 @@ pub(crate) mod imp {
             slots,
             resolve_tex: 0,
             resolve_fbo: 0,
+            default_fb_props: None,
             seq: 0,
         };
 
@@ -1822,6 +1910,7 @@ pub(crate) mod imp {
             slots,
             resolve_tex: 0,
             resolve_fbo: 0,
+            default_fb_props: None,
             seq: 0,
         };
 
@@ -1854,20 +1943,26 @@ pub(crate) mod imp {
         Some(capture)
     }
 
+    #[derive(Default)]
+    struct GlCaptureResult {
+        pace_ring: Option<Arc<PaceRing>>,
+        skip_real_swap: bool,
+    }
+
     unsafe fn capture_current_frame(
         ctx_key: usize,
         width: u32,
         height: u32,
         egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
-    ) -> Option<Arc<PaceRing>> {
-        if !is_gl_layer_enabled() || crate::vk_capture_active() {
-            return None;
+    ) -> GlCaptureResult {
+        if !gl_layer_enabled() || crate::vk_capture_active() {
+            return GlCaptureResult::default();
         }
         if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
-            return None;
+            return GlCaptureResult::default();
         }
         let Some((sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1)) = y_flip_blit_rect(width, height) else {
-            return None;
+            return GlCaptureResult::default();
         };
 
         let mut inner = gl_state().inner.lock();
@@ -1880,27 +1975,42 @@ pub(crate) mod imp {
                 }
             }
         }
-        let client = inner.client.as_mut()?;
+        let Some(client) = inner.client.as_mut() else {
+            return GlCaptureResult::default();
+        };
         if client.is_dead() {
-            return None;
+            return GlCaptureResult::default();
         }
 
         let prefer_egl = egl_ctx_info.is_some();
         if !inner.contexts.contains_key(&ctx_key) {
             if inner.contexts.len() >= 8 {
-                return None;
+                return GlCaptureResult::default();
             }
-            let gl = unsafe { GlFuncs::load(prefer_egl)? };
+            let Some(gl) = (unsafe { GlFuncs::load(prefer_egl) }) else {
+                return GlCaptureResult::default();
+            };
             inner.contexts.insert(
                 ctx_key,
-                GlContextEntry { gl, capture: None, force_linear: false, failed_dims: None },
+                GlContextEntry {
+                    gl,
+                    capture: None,
+                    force_linear: false,
+                    failed_dims: None,
+                    last_real_swap_size: None,
+                    skipped_since_real: 0,
+                },
             );
         }
 
         // Split borrows cleanly across `inner` fields.
         let GlInner { client, vk_alloc, vk_alloc_attempted, contexts, .. } = &mut *inner;
-        let client = client.as_mut()?;
-        let entry = contexts.get_mut(&ctx_key)?;
+        let Some(client) = client.as_mut() else {
+            return GlCaptureResult::default();
+        };
+        let Some(entry) = contexts.get_mut(&ctx_key) else {
+            return GlCaptureResult::default();
+        };
         let gl = entry.gl;
 
         // Drain host replies (`Release`, `SurfaceReject`, `PaceRing`) without blocking.
@@ -1924,7 +2034,9 @@ pub(crate) mod imp {
             )
             .is_err()
         {
-            return None;
+            entry.skipped_since_real = 0;
+            entry.last_real_swap_size = Some((width, height));
+            return GlCaptureResult::default();
         }
 
         if rejected_linear {
@@ -1941,7 +2053,9 @@ pub(crate) mod imp {
         };
         if need_rebuild {
             if entry.failed_dims == Some((width, height)) {
-                return client.pace_ring();
+                entry.skipped_since_real = 0;
+                entry.last_real_swap_size = Some((width, height));
+                return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
             }
             if let Some(mut old) = entry.capture.take() {
                 unsafe { old.destroy(&gl, vk_alloc.as_ref()) };
@@ -1972,36 +2086,58 @@ pub(crate) mod imp {
                 }
                 None => {
                     entry.failed_dims = Some((width, height));
-                    return None;
+                    entry.skipped_since_real = 0;
+                    entry.last_real_swap_size = Some((width, height));
+                    return GlCaptureResult::default();
                 }
             }
         }
 
-        let cap = entry.capture.as_mut()?;
+        let Some(cap) = entry.capture.as_mut() else {
+            entry.skipped_since_real = 0;
+            entry.last_real_swap_size = Some((width, height));
+            return GlCaptureResult::default();
+        };
         let mut ready = [false; SLOTS];
         let count = cap.slots.len().min(SLOTS);
         for (i, r) in ready.iter_mut().take(count).enumerate() {
             *r = cap.is_slot_ready(&gl, i);
         }
         let Some(slot_idx) = select_free_slot(cap.seq, &ready[..count]) else {
-            return client.pace_ring();
+            entry.skipped_since_real = 0;
+            entry.last_real_swap_size = Some((width, height));
+            return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
         };
 
         let slot_fbo = cap.slots[slot_idx].fbo;
         {
-            let _guard = unsafe { GlBlitStateGuard::enter(gl) };
-            let mut sample_buffers = 0i32;
-            let mut double_buf = 1i32;
-            unsafe {
-                (gl.get_integerv)(GL_SAMPLE_BUFFERS, &mut sample_buffers);
-                if !gl.is_gles {
-                    (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf);
+            let need_fb_props = cap.default_fb_props.is_none();
+            let mut guard = unsafe { GlBlitStateGuard::enter(gl, need_fb_props) };
+            let (is_multisampled, is_double_buffered) = match cap.default_fb_props {
+                Some(props) => props,
+                None => {
+                    let mut sample_buffers = 0i32;
+                    let mut double_buf = 1i32;
+                    unsafe {
+                        (gl.get_integerv)(GL_SAMPLE_BUFFERS, &mut sample_buffers);
+                        if !gl.is_gles {
+                            (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf);
+                        }
+                    }
+                    let props = (sample_buffers > 0, double_buf != 0);
+                    cap.default_fb_props = Some(props);
+                    props
                 }
-                (gl.read_buffer)(if double_buf != 0 { GL_BACK } else { GL_FRONT });
+            };
+            unsafe {
+                guard.set_read_buffer(if is_double_buffered { GL_BACK } else { GL_FRONT });
             }
-            if sample_buffers > 0 {
+            if is_multisampled {
                 let Some(resolve_fbo) = (unsafe { cap.ensure_resolve_fbo(&gl) }) else {
-                    return client.pace_ring();
+                    drop(guard);
+                    entry.skipped_since_real = 0;
+                    entry.last_real_swap_size = Some((width, height));
+                    return GlCaptureResult { pace_ring: client.pace_ring(), skip_real_swap: false };
                 };
                 unsafe {
                     (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, resolve_fbo);
@@ -2068,8 +2204,6 @@ pub(crate) mod imp {
                     sync_fd = fd;
                 }
             }
-        } else {
-            unsafe { (gl.flush)() };
         }
 
         let slot = &mut cap.slots[slot_idx];
@@ -2078,11 +2212,12 @@ pub(crate) mod imp {
             slot.sync = if poll_fd >= 0 { GlSlotSync::SyncFd(poll_fd) } else { GlSlotSync::Ready };
         } else if let Some(fence_sync) = gl.fence_sync {
             let s = unsafe { fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
-            // Flush after inserting the fence so `glClientWaitSync(..., 0, 0)` observes it
-            // promptly instead of waiting for a later application flush.
+            // Flush once after inserting the fence so both the blit and the fence are
+            // submitted together without an extra driver flush round-trip.
             unsafe { (gl.flush)() };
             slot.sync = if !s.is_null() { GlSlotSync::GlSync(s) } else { GlSlotSync::Ready };
         } else {
+            unsafe { (gl.flush)() };
             slot.sync = GlSlotSync::Ready;
         }
 
@@ -2102,7 +2237,34 @@ pub(crate) mod imp {
         if send_ok {
             slot.host_busy = true;
         }
-        client.pace_ring()
+        let pace_ring = client.pace_ring();
+        let (dmabuf_active, compositor_live, pace_active) =
+            pace_ring.as_ref().map_or((false, false, false), |ring| {
+                let h = ring.header();
+                (
+                    h.dmabuf_active(),
+                    (h.flags.load(Ordering::Acquire) & FLAG_COMPOSITOR_LIVE) != 0,
+                    h.pace_active(),
+                )
+            });
+        let skip_real_swap = should_skip_real_swap(
+            gl_skip_swap_enabled(),
+            send_ok,
+            crate::vk_capture_active(),
+            dmabuf_active,
+            compositor_live,
+            pace_active,
+            (width, height),
+            entry.last_real_swap_size,
+            entry.skipped_since_real,
+        );
+        if skip_real_swap {
+            entry.skipped_since_real = entry.skipped_since_real.saturating_add(1);
+        } else {
+            entry.last_real_swap_size = Some((width, height));
+            entry.skipped_since_real = 0;
+        }
+        GlCaptureResult { pace_ring, skip_real_swap }
     }
 
     unsafe fn query_glx_size(dpy: *mut c_void, drawable: usize, glx: &GlxFuncs) -> Option<(u32, u32)> {
@@ -2169,11 +2331,11 @@ pub(crate) mod imp {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
             let _guard = outer.then_some(SwapGuard);
-            let mut pace_ring = None;
+            let mut result = GlCaptureResult::default();
             if outer
                 && !dpy.is_null()
                 && drawable != 0
-                && is_gl_layer_enabled()
+                && gl_layer_enabled()
                 && !crate::vk_capture_active()
                 && let Some(glx) = glx_funcs()
             {
@@ -2181,13 +2343,15 @@ pub(crate) mod imp {
                 if !ctx.is_null()
                     && let Some((w, h)) = query_glx_size(dpy, drawable, glx)
                 {
-                    pace_ring = capture_current_frame(ctx as usize, w, h, None);
+                    result = capture_current_frame(ctx as usize, w, h, None);
                 }
             }
-            if let Some(real) = next_glx_swap() {
+            if !result.skip_real_swap
+                && let Some(real) = next_glx_swap()
+            {
                 real(dpy, drawable);
             }
-            if outer && let Some(ring) = pace_ring {
+            if outer && let Some(ring) = result.pace_ring {
                 gl_state().pacer.lock().pace(&ring);
             }
         }));
@@ -2200,7 +2364,7 @@ pub(crate) mod imp {
     pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         catch_unwind(AssertUnwindSafe(|| unsafe {
             if !proc_name.is_null()
-                && is_gl_layer_enabled()
+                && gl_layer_enabled()
                 && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
                 && next_glx_swap().is_some()
             {
@@ -2218,7 +2382,7 @@ pub(crate) mod imp {
     pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
         catch_unwind(AssertUnwindSafe(|| unsafe {
             if !proc_name.is_null()
-                && is_gl_layer_enabled()
+                && gl_layer_enabled()
                 && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
                 && next_glx_swap().is_some()
             {
@@ -2238,11 +2402,11 @@ pub(crate) mod imp {
         catch_unwind(AssertUnwindSafe(|| unsafe {
             let outer = !IN_GL_SWAP.with(|f| f.replace(true));
             let _guard = outer.then_some(SwapGuard);
-            let mut pace_ring = None;
+            let mut result = GlCaptureResult::default();
             if outer
                 && !dpy.is_null()
                 && !surface.is_null()
-                && is_gl_layer_enabled()
+                && gl_layer_enabled()
                 && !crate::vk_capture_active()
                 && let Some(egl) = egl_funcs()
             {
@@ -2254,13 +2418,17 @@ pub(crate) mod imp {
                         && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
                         && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
                     {
-                        pace_ring =
+                        result =
                             capture_current_frame(ctx as usize, wu, hu, Some((dpy, ctx)));
                     }
                 }
             }
-            let rc = next_egl_swap().map_or(0, |real| real(dpy, surface));
-            if outer && let Some(ring) = pace_ring {
+            let rc = if result.skip_real_swap {
+                EGL_TRUE
+            } else {
+                next_egl_swap().map_or(0, |real| real(dpy, surface))
+            };
+            if outer && let Some(ring) = result.pace_ring {
                 gl_state().pacer.lock().pace(&ring);
             }
             rc
@@ -2275,7 +2443,7 @@ pub(crate) mod imp {
     pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
         catch_unwind(AssertUnwindSafe(|| unsafe {
             if !proc_name.is_null()
-                && is_gl_layer_enabled()
+                && gl_layer_enabled()
                 && CStr::from_ptr(proc_name) == c"eglSwapBuffers"
                 && next_egl_swap().is_some()
             {
@@ -2405,5 +2573,76 @@ mod tests {
         // Saturating decrement never underflows.
         crate::dec_vk_capture_swapchains(3);
         assert!(!crate::vk_capture_active());
+    }
+
+    #[test]
+    fn gl_skip_swap_env_defaults_on_and_respects_opt_out() {
+        assert!(check_gl_skip_swap(None));
+        assert!(check_gl_skip_swap(Some("")));
+        assert!(check_gl_skip_swap(Some("1")));
+        assert!(check_gl_skip_swap(Some("on")));
+        assert!(check_gl_skip_swap(Some("true")));
+        assert!(check_gl_skip_swap(Some("yes")));
+        assert!(!check_gl_skip_swap(Some("0")));
+        assert!(!check_gl_skip_swap(Some("false")));
+        assert!(!check_gl_skip_swap(Some("off")));
+        assert!(!check_gl_skip_swap(Some("no")));
+        assert!(!check_gl_skip_swap(Some(" OFF ")));
+    }
+
+    #[test]
+    fn should_skip_real_swap_enforces_dmabuf_live_pacing_zink_resize_and_keepalive() {
+        let dims = (1280, 720);
+        // Steady-state captured frame with active DMA-BUF, live compositor, and pacer -> skip.
+        assert!(should_skip_real_swap(true, true, false, true, true, true, dims, Some(dims), 0));
+        // Opt-out env var -> do not skip.
+        assert!(!should_skip_real_swap(false, true, false, true, true, true, dims, Some(dims), 0));
+        // Frame was not captured/published this swap -> do not skip.
+        assert!(!should_skip_real_swap(true, false, false, true, true, true, dims, Some(dims), 0));
+        // Lower Vulkan layer (e.g. Zink) active -> do not skip.
+        assert!(!should_skip_real_swap(true, true, true, true, true, true, dims, Some(dims), 0));
+        // Host DMA-BUF surface not active yet -> do not skip.
+        assert!(!should_skip_real_swap(true, true, false, false, true, true, dims, Some(dims), 0));
+        // Compositor not live -> do not skip.
+        assert!(!should_skip_real_swap(true, true, false, true, false, true, dims, Some(dims), 0));
+        // FramePacer not active -> do not skip (prevents VSync'd games from spinning uncapped).
+        assert!(!should_skip_real_swap(true, true, false, true, true, false, dims, Some(dims), 0));
+        // First frame or resize -> force real swap so DRI3/Wayland reallocates backbuffer.
+        assert!(!should_skip_real_swap(true, true, false, true, true, true, dims, None, 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            (1920, 1080),
+            Some(dims),
+            0
+        ));
+        assert!(!should_skip_real_swap(true, true, false, true, true, true, (0, 720), Some((0, 720)), 0));
+        // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
+        assert!(should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            KEEPALIVE_SWAP_INTERVAL - 2
+        ));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            dims,
+            Some(dims),
+            KEEPALIVE_SWAP_INTERVAL - 1
+        ));
     }
 }
