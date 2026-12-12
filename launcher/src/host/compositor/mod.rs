@@ -125,6 +125,8 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     unix_toast_keys: Vec<Option<u64>>,
     #[cfg(unix)]
+    unix_toast_gpu_seeded: Vec<bool>,
+    #[cfg(unix)]
     last_monitor_poll: std::time::Instant,
     #[cfg(unix)]
     unix_pressed_buttons: Vec<(u32, usize, i32, i32)>,
@@ -189,6 +191,8 @@ impl CompositorWindow {
             cached_dmabufs: Vec::new(),
             #[cfg(unix)]
             unix_toast_keys: vec![None; n_mon],
+            #[cfg(unix)]
+            unix_toast_gpu_seeded: vec![false; n_mon],
             #[cfg(unix)]
             last_monitor_poll: std::time::Instant::now(),
             #[cfg(unix)]
@@ -498,8 +502,13 @@ impl CompositorWindow {
             self.outputs.resize_with(n_mon, || None);
         }
         #[cfg(unix)]
-        if self.unix_toast_keys.len() < n_mon {
-            self.unix_toast_keys.resize(n_mon, None);
+        {
+            if self.unix_toast_keys.len() < n_mon {
+                self.unix_toast_keys.resize(n_mon, None);
+            }
+            if self.unix_toast_gpu_seeded.len() < n_mon {
+                self.unix_toast_gpu_seeded.resize(n_mon, false);
+            }
         }
         let mut needed = vec![false; n_mon];
         if n_mon > 0 {
@@ -572,12 +581,18 @@ impl CompositorWindow {
                     }
                     self.outputs[m] = w;
                     self.unix_toast_keys[m] = None;
+                    self.unix_toast_gpu_seeded[m] = false;
                 }
             } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
                 self.outputs[m] = None;
                 #[cfg(unix)]
-                if let Some(k) = self.unix_toast_keys.get_mut(m) {
-                    *k = None;
+                {
+                    if let Some(k) = self.unix_toast_keys.get_mut(m) {
+                        *k = None;
+                    }
+                    if let Some(s) = self.unix_toast_gpu_seeded.get_mut(m) {
+                        *s = false;
+                    }
                 }
                 for owner in &mut self.pane_owner {
                     if *owner == Some(m) {
@@ -824,6 +839,9 @@ impl CompositorWindow {
                         if let Some(k) = self.unix_toast_keys.get_mut(0) {
                             *k = None;
                         }
+                        if let Some(s) = self.unix_toast_gpu_seeded.get_mut(0) {
+                            *s = false;
+                        }
                     }
                     if !self.recreated_outputs.contains(&0) {
                         self.recreated_outputs.push(0);
@@ -849,8 +867,13 @@ impl CompositorWindow {
                 }
                 self.outputs[m] = None;
                 #[cfg(unix)]
-                if let Some(k) = self.unix_toast_keys.get_mut(m) {
-                    *k = None;
+                {
+                    if let Some(k) = self.unix_toast_keys.get_mut(m) {
+                        *k = None;
+                    }
+                    if let Some(s) = self.unix_toast_gpu_seeded.get_mut(m) {
+                        *s = false;
+                    }
                 }
                 if !self.recreated_outputs.contains(&m) {
                     self.recreated_outputs.push(m);
@@ -869,8 +892,13 @@ impl CompositorWindow {
             self.outputs.truncate(new_len);
         }
         #[cfg(unix)]
-        if self.unix_toast_keys.len() > new_len {
-            self.unix_toast_keys.truncate(new_len);
+        {
+            if self.unix_toast_keys.len() > new_len {
+                self.unix_toast_keys.truncate(new_len);
+            }
+            if self.unix_toast_gpu_seeded.len() > new_len {
+                self.unix_toast_gpu_seeded.truncate(new_len);
+            }
         }
         self.last_monitor_remap = Some(match self.last_monitor_remap.take() {
             Some(prev) => prev.into_iter().map(|m| m.and_then(remap_mon)).collect(),

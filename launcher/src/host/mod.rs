@@ -522,6 +522,10 @@ struct PerfState {
     monitor: perf::PerfMonitor,
     /// Host-side 2 Hz software rasterizer for the optional In-Game Performance HUD.
     hud_renderer: perf_hud::HudRenderer,
+    /// Native GPU `egui` context & canonical texture mirror for Linux/SteamOS Performance
+    /// HUD and corner toasts (used whenever `supports_gpu_overlay(mon)` is true).
+    #[cfg(unix)]
+    unix_toast_gpu: session_overlay::UnixToastHudRenderer,
     /// Timestamp of the last in-game HUD bitmap push (throttled to 2 Hz, zero work when Off).
     hud_at: Option<Instant>,
     /// True when any pane currently has a live in-game HUD bitmap attached (so turning Off clears once).
@@ -716,6 +720,8 @@ impl SessionHost {
             perf: PerfState {
                 monitor: perf::PerfMonitor::default(),
                 hud_renderer: perf_hud::HudRenderer::default(),
+                #[cfg(unix)]
+                unix_toast_gpu: session_overlay::UnixToastHudRenderer::default(),
                 hud_at: None,
                 #[cfg(windows)]
                 hud_pushed: false,

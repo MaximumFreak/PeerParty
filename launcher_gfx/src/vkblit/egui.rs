@@ -69,6 +69,7 @@ struct RetiredTex {
 }
 
 struct PendingUpload {
+    cache_id: u64,
     tex_id: egui::TextureId,
     width: u32,
     height: u32,
@@ -151,7 +152,9 @@ pub(super) struct VulkanEgui {
     frag: u64,
     /// `target_format -> VkPipeline` (created against `Gfx::pass_for`'s render pass).
     pipelines: HashMap<u32, u64>,
-    textures: HashMap<egui::TextureId, VkEguiTex>,
+    /// Keyed by `(cache.id(), TextureId)` so overlay and HUD/toast caches never collide or
+    /// evict each other's GPU textures when switching layers.
+    textures: HashMap<(u64, egui::TextureId), VkEguiTex>,
     /// Deferred texture teardowns freed once the frame slot that last used them finishes.
     retired: [Vec<RetiredTex>; FRAMES],
     /// Per-slot reusable host-visible staging buffer for texture uploads.
@@ -161,7 +164,8 @@ pub(super) struct VulkanEgui {
     vb: [Option<HostBuf>; FRAMES],
     ib: [Option<HostBuf>; FRAMES],
     slot_batches: [Vec<DrawBatch>; FRAMES],
-    slot_key: [(u64, u32, u32); FRAMES],
+    /// `(cache_id, layer_rev, width, height)` cached in each swapchain frame slot.
+    slot_key: [(u64, u64, u32, u32); FRAMES],
     verts_scratch: Vec<EguiVertex>,
     idxs_scratch: Vec<u32>,
 }
@@ -183,7 +187,7 @@ impl VulkanEgui {
             vb: std::array::from_fn(|_| None),
             ib: std::array::from_fn(|_| None),
             slot_batches: std::array::from_fn(|_| Vec::new()),
-            slot_key: [(0, 0, 0); FRAMES],
+            slot_key: [(0, 0, 0, 0); FRAMES],
             verts_scratch: Vec::new(),
             idxs_scratch: Vec::new(),
         };
@@ -468,15 +472,17 @@ impl Blitter {
             return false;
         };
 
-        // 1. Retire textures removed from cache (freed on the next slot cycle).
-        let stale: Vec<egui::TextureId> = egui
+        let cache_id = cache.id();
+
+        // 1. Retire textures removed from this cache (leaving other caches warm in VRAM).
+        let stale: Vec<(u64, egui::TextureId)> = egui
             .textures
             .keys()
             .copied()
-            .filter(|id| cache.get(id).is_none())
+            .filter(|&(cid, id)| cid == cache_id && cache.get(&id).is_none())
             .collect();
-        for id in stale {
-            if let Some(old) = egui.textures.remove(&id) {
+        for key in stale {
+            if let Some(old) = egui.textures.remove(&key) {
                 egui.retired[slot].push(RetiredTex { image: old.image, mem: old.mem, view: old.view, set: old.set });
             }
         }
@@ -494,17 +500,18 @@ impl Blitter {
                 continue;
             }
             let linear = c.options.magnification != egui::TextureFilter::Nearest;
-            let up_to_date = egui.textures.get(&id).is_some_and(|t| {
+            let tex_key = (cache_id, id);
+            let up_to_date = egui.textures.get(&tex_key).is_some_and(|t| {
                 t.rev == c.rev && t.width == c.width && t.height == c.height && t.linear == linear
             });
             if up_to_date {
                 continue;
             }
-            let need_alloc = egui.textures.get(&id).is_none_or(|t| {
+            let need_alloc = egui.textures.get(&tex_key).is_none_or(|t| {
                 t.width != c.width || t.height != c.height || t.linear != linear
             });
             if need_alloc {
-                if let Some(old) = egui.textures.remove(&id) {
+                if let Some(old) = egui.textures.remove(&tex_key) {
                     egui.retired[slot].push(RetiredTex { image: old.image, mem: old.mem, view: old.view, set: old.set });
                 }
                 let Some((image, mem)) = self.image_fmt(c.width, c.height, R8G8B8A8_UNORM, 0x2 | 0x4) else {
@@ -518,7 +525,7 @@ impl Blitter {
                     continue;
                 };
                 egui.textures.insert(
-                    id,
+                    tex_key,
                     VkEguiTex {
                         width: c.width,
                         height: c.height,
@@ -540,17 +547,17 @@ impl Blitter {
             let dst_base = egui.upload_stage[slot].as_ref().expect("upload_stage").mapped;
             let mut off: usize = 0;
             for (id, w, h, bytes) in dirty_ids {
-                if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&id)) {
+                if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id))) {
                     unsafe { std::ptr::copy_nonoverlapping(c.rgba.as_ptr(), dst_base.add(off), bytes) };
                     t.rev = c.rev;
-                    egui.pending_uploads.push(PendingUpload { tex_id: id, width: w, height: h, offset: off as u64 });
+                    egui.pending_uploads.push(PendingUpload { cache_id, tex_id: id, width: w, height: h, offset: off as u64 });
                     off += bytes;
                 }
             }
         }
 
-        // 3. Build and upload vertex/index buffers only when `layer_rev` or `size` changed.
-        let key = (layer_rev, size.0, size.1);
+        // 3. Build and upload vertex/index buffers only when `cache_id`, `layer_rev`, or `size` changed.
+        let key = (cache_id, layer_rev, size.0, size.1);
         let hit = layer_rev != 0 && egui.slot_key[slot] == key && egui.vb[slot].is_some() && egui.ib[slot].is_some();
         if !hit {
             build_batches(layer, size, &mut egui.verts_scratch, &mut egui.idxs_scratch, &mut egui.slot_batches[slot]);
@@ -564,7 +571,7 @@ impl Blitter {
                 || !ensure_host_buf(self, &mut egui.ib[slot], ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER)
             {
                 egui.slot_batches[slot].clear();
-                egui.slot_key[slot] = (0, 0, 0);
+                egui.slot_key[slot] = (0, 0, 0, 0);
                 return false;
             }
             unsafe {
@@ -612,7 +619,7 @@ impl Blitter {
         };
         self.barriers_scratch.clear();
         for u in &egui.pending_uploads {
-            if let Some(t) = egui.textures.get(&u.tex_id) {
+            if let Some(t) = egui.textures.get(&(u.cache_id, u.tex_id)) {
                 let src_acc = if t.layout == SHADER_READ { 0x20 } else { 0 };
                 self.barriers_scratch.push(bar(t.image, t.layout, TRANSFER_DST, src_acc, 0x1000));
             }
@@ -623,7 +630,7 @@ impl Blitter {
             }
             self.barriers_scratch.clear();
             for u in egui.pending_uploads.drain(..) {
-                if let Some(t) = egui.textures.get_mut(&u.tex_id) {
+                if let Some(t) = egui.textures.get_mut(&(u.cache_id, u.tex_id)) {
                     let region = BufferImageCopy {
                         offset: u.offset,
                         row_length: 0,
@@ -658,6 +665,7 @@ impl Blitter {
         let Some(pipe) = egui.pipeline_for(self.dev, g, target_format, pass) else {
             return;
         };
+        let cache_id = egui.slot_key[slot].0;
         let screen_size = [size.0 as f32, size.1 as f32];
         let zero_off = 0u64;
         unsafe {
@@ -668,7 +676,7 @@ impl Blitter {
             let mut last_scissor: Option<[u32; 4]> = None;
             let mut last_tex: Option<egui::TextureId> = None;
             for batch in &egui.slot_batches[slot] {
-                let Some(tex) = egui.textures.get(&batch.tex_id).filter(|t| t.layout == SHADER_READ) else { continue };
+                let Some(tex) = egui.textures.get(&(cache_id, batch.tex_id)).filter(|t| t.layout == SHADER_READ) else { continue };
                 if last_scissor != Some(batch.scissor) {
                     (g.f.set_scissor)(cmd, 0, 1, &batch.scissor);
                     last_scissor = Some(batch.scissor);

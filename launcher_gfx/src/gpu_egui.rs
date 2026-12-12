@@ -10,9 +10,12 @@
 //! onto the Vulkan compositor swap chain.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 pub use eframe::egui::TexturesDelta;
+
+static NEXT_TEXTURE_CACHE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// One tessellated `egui` frame ready for GPU composition.
 #[derive(Clone)]
@@ -34,14 +37,30 @@ pub struct CachedTexture {
     pub rev: u64,
 }
 
-/// CPU mirror of all live textures for one `egui::Context` (underlay or overlay).
-#[derive(Default)]
+/// CPU mirror of all live textures for one `egui::Context` (underlay, overlay, or HUD/toast).
 pub struct EguiTextureCache {
+    id: u64,
     textures: HashMap<egui::TextureId, CachedTexture>,
     next_rev: u64,
 }
 
+impl Default for EguiTextureCache {
+    fn default() -> Self {
+        Self {
+            id: NEXT_TEXTURE_CACHE_ID.fetch_add(1, Ordering::Relaxed),
+            textures: HashMap::new(),
+            next_rev: 0,
+        }
+    }
+}
+
 impl EguiTextureCache {
+    /// Globally unique identifier for this cache instance so GPU backends can keep
+    /// multiple independent `egui::Context` texture caches warm without `TextureId` collisions.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn apply_delta(&mut self, mut delta: egui::TexturesDelta) {
         for (id, deltas) in &delta.set {
             for img_delta in deltas {
