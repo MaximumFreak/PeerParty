@@ -707,6 +707,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
     let mut last_present: Option<Instant> = None;
+    let mut coalescer = linux_present::FrameCoalescer::new();
     let mut track = InputTrack { last_mouse_at: Instant::now(), last_ptr: None, last_raise: None };
     let mut event = [0 as c_long; 24];
 
@@ -831,7 +832,11 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }
 
         // Each copy's newest frame & RingHeader pacing flags.
-        let (fresh, any_visible_source) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+        let poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+        coalescer.note_poll(poll);
+        if poll.any_fresh {
+            last_frame_at = Instant::now();
+        }
         if live_buf != last_live {
             let newly_live = pane_became_live(&last_live, &live_buf);
             last_live.clone_from(&live_buf);
@@ -846,18 +851,15 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
-        if !fresh && !dirty {
+        if !coalescer.has_pending_frame() && !dirty {
             // Event-driven wait on X11 socket + host wake pipe: instant wakeup on input,
-            // resize, overlay, or layout changes; adaptive timeout for mmap frame polling
-            // (2 ms while frames are flowing, backing off to 16 ms when idle and 200 ms
-            // when no panes are visible) so Steam Deck CPUs enter deep C-states.
-            let timeout_ms = if !any_visible_source {
-                200
-            } else if last_frame_at.elapsed() < Duration::from_millis(120) {
-                2
-            } else {
-                12
-            };
+            // DMA-BUF frame arrival, resize, overlay, or layout changes; adaptive timeout
+            // for mmap frame polling only when an SHM fallback pane is active.
+            let timeout_ms = linux_present::idle_poll_timeout_ms(
+                poll.any_visible_source,
+                poll.any_visible_shm,
+                last_frame_at.elapsed(),
+            );
             poll_wait(xwin.x11_fd, shared, timeout_ms);
             continue;
         }
@@ -866,7 +868,6 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
             linux_present::PaceAction::PresentNow => {}
             linux_present::PaceAction::PollMs(timeout_ms) => {
-                dirty = true;
                 poll_wait(xwin.x11_fd, shared, timeout_ms);
                 continue;
             }
@@ -875,14 +876,19 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 if shared.quit.load(Ordering::Acquire) {
                     break;
                 }
-                let (late_fresh, _) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
-                if late_fresh {
+                let late_poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+                coalescer.note_poll(late_poll);
+                if late_poll.any_fresh {
                     last_frame_at = Instant::now();
                 }
             }
         }
-        if fresh {
-            last_frame_at = Instant::now();
+        match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
+            linux_present::CoalesceAction::PresentNow => {}
+            linux_present::CoalesceAction::WaitMs(timeout_ms) => {
+                poll_wait(xwin.x11_fd, shared, timeout_ms);
+                continue;
+            }
         }
         if shared.quit.load(Ordering::Acquire) {
             break;
@@ -945,6 +951,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             ));
         }
         linux_present::finish_drawn_panes("x11", monitor, &wants, &takes, &panes_buf, drawn, &mut logged_frame_gen, swap.as_ref());
+        coalescer.on_present(dirty);
         dirty = false;
         if r == OUT_OF_DATE || r == SUBOPTIMAL {
             b.wait();
