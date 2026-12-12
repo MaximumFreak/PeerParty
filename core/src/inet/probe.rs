@@ -19,37 +19,53 @@ pub(super) fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
 
 /// Keeps a port mapping on the router: makes one, renews it at half its lease, and
 /// tries again later (a minute, doubling to half an hour) when the router has none.
-pub(super) fn portmap_loop(sh: &Arc<Shared>) {
+/// Holds only a `Weak<Shared>` across blocking router probes so `Inet::stop` can drop
+/// the UDP sockets immediately without waiting for UPnP/NAT-PMP timeouts.
+pub(super) fn portmap_loop(weak: std::sync::Weak<Shared>) {
     let mut next = Instant::now();
     let mut fails = 0u32;
-    while !sh.stop_mapping.load(Ordering::Relaxed) {
+    loop {
+        let Some(sh) = weak.upgrade() else { return };
+        if sh.stop_mapping.load(Ordering::Relaxed) {
+            return;
+        }
         if Instant::now() >= next {
             let cur = sh.mapping.lock().clone();
+            let local_port = sh.local_port;
             let renewing = cur.is_some();
+            // Drop the strong ref before blocking on router I/O so Inet::stop can close
+            // its UDP sockets immediately if internet play is toggled off mid-probe.
+            drop(sh);
             let res = match cur {
                 Some(mut m) => m.renew().map(|_| m),
                 None => match lan_ipv4() {
-                    Some(ip) => portmap::map(ip, portmap::default_gateway(), sh.local_port),
+                    Some(ip) => portmap::map(ip, portmap::default_gateway(), local_port),
                     None => Err("no LAN address".into()),
                 },
+            };
+            let Some(sh) = weak.upgrade() else {
+                if let Ok(m) = res {
+                    m.remove();
+                }
+                return;
             };
             match res {
                 Ok(m) => {
                     fails = 0;
                     next = m.renew_at();
-                    set_mapping(sh, Some(m), None);
+                    set_mapping(&sh, Some(m), None);
                 }
                 Err(e) => {
                     fails += 1;
                     next = Instant::now() + Duration::from_secs((60u64 << fails.min(5)).min(1800));
                     let note = if renewing { format!("lost: {e}") } else { format!("none ({e})") };
-                    set_mapping(sh, None, Some(note));
+                    set_mapping(&sh, None, Some(note));
                 }
             }
-        }
-        // Woken early when the layer stops (`release_port_map` alone lets it see
-        // `stop_mapping` within this).
-        if sh.naps.nap(Duration::from_millis(200)) {
+            if sh.naps.nap(Duration::from_millis(200)) {
+                return;
+            }
+        } else if sh.naps.nap(Duration::from_millis(200)) {
             return;
         }
     }

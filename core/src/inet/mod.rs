@@ -786,7 +786,8 @@ impl Inet {
             spawn(sh, "peerparty-inet-tick", |sh| tick_loop(&sh))?;
             spawn(sh, "peerparty-inet-disc", |sh| disc_loop(&sh))?;
             if sh.cfg.portmap {
-                spawn(sh, "peerparty-inet-portmap", |sh| portmap_loop(&sh))?;
+                let weak = Arc::downgrade(sh);
+                thread::Builder::new().name("peerparty-inet-portmap".into()).spawn(move || portmap_loop(weak))?;
             }
             io::Result::Ok(())
         })();
