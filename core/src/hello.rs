@@ -64,21 +64,6 @@ impl HelloRewriter {
     }
 }
 
-/// Learns a mesh's UDP port from the Hello it sends first (`None` until it is all in;
-/// `Some(0)` when the first frame isn't a Hello).
-pub(crate) fn sniff_hello(buf: &mut Vec<u8>, data: &[u8]) -> Option<u16> {
-    buf.extend_from_slice(data);
-    let len = u32::from_le_bytes(buf.get(..4)?.try_into().ok()?) as usize;
-    if len > HELLO_MAX {
-        buf.clear();
-        return Some(0);
-    }
-    match Msg::decode(buf.get(4..4 + len)?) {
-        Some(Msg::Hello { udp, .. }) => Some(udp),
-        _ => Some(0),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,17 +111,5 @@ mod tests {
             m => panic!("{m:?}"),
         }
         assert!(HelloRewriter::default().edit(&stream(), &mut |_, _, _| Err("refused".into())).is_err());
-        let mut buf = Vec::new();
-        assert_eq!(sniff_hello(&mut buf, &stream()[..6]), None);
-        assert_eq!(sniff_hello(&mut buf, &stream()[6..]), Some(5000));
-    }
-
-    #[test]
-    fn sniff_hello_rejects_oversized_frames_immediately() {
-        let mut buf = Vec::new();
-        assert_eq!(sniff_hello(&mut buf, &u32::MAX.to_le_bytes()), Some(0));
-        assert!(buf.is_empty());
-        assert_eq!(sniff_hello(&mut buf, &((HELLO_MAX as u32) + 1).to_le_bytes()), Some(0));
-        assert!(buf.is_empty());
     }
 }

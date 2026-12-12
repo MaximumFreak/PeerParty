@@ -452,6 +452,49 @@ fn copies_find_each_other_through_a_dht() {
     t.join().unwrap();
 }
 
+/// Direct in-process tunnel bridge: unreliable sequenced datagrams flow both ways without
+/// loopback relay sockets, and shutting one side down delivers a clean peer departure.
+#[test]
+fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
+    let game = format!("test:inet-direct:{}", std::process::id());
+    let room = RoomCode::generate();
+    let (pa, pb) = (base_port(36), base_port(37));
+    let a = start(&game, "a", base_port(38), local_cfg(&room, pa, vec![format!("127.0.0.1:{pb}")]));
+    let b = start(&game, "b", base_port(39), local_cfg(&room, pb, Vec::new()));
+    let (mut ea, mut eb) = (Vec::new(), Vec::new());
+    wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
+    wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
+
+    open_channel(&a, &mut ea, &b, &mut eb);
+
+    // Wait for both sides' direct in-process UDP datagram ping/pong to establish sequencing.
+    super::wait_for(Duration::from_secs(10), || {
+        a.tick();
+        b.tick();
+        ea.extend(a.poll());
+        eb.extend(b.poll());
+        (a.udp_ready(b.me()) && a.udp_sequenced(b.me()) && b.udp_ready(a.me()) && b.udp_sequenced(a.me())).then_some(())
+    })
+    .expect("direct tunnel did not become udp_ready + udp_sequenced");
+
+    for i in 0..8u8 {
+        let payload = [0xA0, i, 0x55];
+        assert_eq!(a.send(b.me(), "game", 2, &payload, false, false, false), SendResult::Sent);
+        let p = receive(&b, 2, 5);
+        assert_eq!((p.peer, p.data.as_slice()), (a.me(), payload.as_slice()));
+
+        let reply = [0xB0, i, 0xAA];
+        assert_eq!(b.send(a.me(), "game", 2, &reply, false, false, false), SendResult::Sent);
+        let p = receive(&a, 2, 5);
+        assert_eq!((p.peer, p.data.as_slice()), (b.me(), reply.as_slice()));
+    }
+
+    // Graceful shutdown of B must close the tunnel cleanly so A observes PeerLeft.
+    b.shutdown();
+    wait(&a, &mut ea, 10, |e| *e == Event::PeerLeft(b.me()));
+    a.shutdown();
+}
+
 /// The real internet from this PC: STUN, the public DHT, and our own announcement read
 /// back from a second socket. Prints what it found.
 #[test]

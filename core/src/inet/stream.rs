@@ -5,6 +5,7 @@
 //! Time comes from the caller, so all of it is tested without a network.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Bytes in one segment: with the headers, a packet stays under 1200 bytes.
@@ -24,7 +25,7 @@ const INITIAL_RTO: Duration = Duration::from_millis(500);
 const INITIAL_CWND: f64 = 16.0;
 
 struct Sent {
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     at: Instant,
     tries: u32,
     /// Marked lost by fast retransmit: due on the next poll.
@@ -34,7 +35,7 @@ struct Sent {
 /// One segment or acknowledgement to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Out {
-    Seg { seq: u32, data: Vec<u8> },
+    Seg { seq: u32, data: Arc<[u8]> },
     Ack { next: u32, sack: u64 },
 }
 
@@ -116,13 +117,13 @@ impl Stream {
                 s.at = now;
                 s.tries += 1;
                 self.resent += 1;
-                out.push(Out::Seg { seq, data: s.data.clone() });
+                out.push(Out::Seg { seq, data: Arc::clone(&s.data) });
             } else if now.duration_since(s.at) >= self.rto * (1u32 << s.tries.min(4)) {
                 s.at = now;
                 s.tries += 1;
                 self.resent += 1;
                 timed_out = true;
-                out.push(Out::Seg { seq, data: s.data.clone() });
+                out.push(Out::Seg { seq, data: Arc::clone(&s.data) });
             }
         }
         if timed_out {
@@ -135,10 +136,10 @@ impl Stream {
             && self.in_flight.len() < MAX_IN_FLIGHT
         {
             let n = self.queued.len().min(MAX_SEG);
-            let data: Vec<u8> = self.queued.drain(..n).collect();
+            let data: Arc<[u8]> = self.queued.drain(..n).collect();
             let seq = self.next_seq;
             self.next_seq = self.next_seq.wrapping_add(1);
-            self.in_flight.insert(seq, Sent { data: data.clone(), at: now, tries: 0, fast: false });
+            self.in_flight.insert(seq, Sent { data: Arc::clone(&data), at: now, tries: 0, fast: false });
             out.push(Out::Seg { seq, data });
         }
         out
@@ -156,19 +157,19 @@ impl Stream {
     }
 
     /// A segment arrived: returns the bytes that are now in order.
-    pub fn on_segment(&mut self, seq: u32, data: Vec<u8>) -> Vec<u8> {
+    pub fn on_segment(&mut self, seq: u32, data: &[u8]) -> Vec<u8> {
         self.ack_due = true;
         let off = seq.wrapping_sub(self.expected);
         if off >= RECV_WINDOW {
             return Vec::new(); // old (a duplicate) or too far ahead
         }
-        // The one expected next (most segments): its bytes are the start of what's ready,
-        // not copied. `ahead` never holds the expected one (it's drained below).
+        // The one expected next (most segments): copy once into the ready buffer.
+        // `ahead` never holds the expected one (it's drained below).
         let mut ready = if off == 0 {
             self.expected = self.expected.wrapping_add(1);
-            data
+            data.to_vec()
         } else {
-            self.ahead.entry(seq).or_insert(data);
+            self.ahead.entry(seq).or_insert_with(|| data.to_vec());
             Vec::new()
         };
         while let Some(d) = self.ahead.remove(&self.expected) {
@@ -316,7 +317,7 @@ mod tests {
             to_b = rest;
             for (_, o) in due {
                 if let Out::Seg { seq, data } = o {
-                    got.extend(b.on_segment(seq, data));
+                    got.extend(b.on_segment(seq, &data));
                 }
             }
             let (due, rest): (Vec<_>, Vec<_>) = to_a.drain(..).partition(|(t, _)| *t <= now);
@@ -351,13 +352,13 @@ mod tests {
     #[test]
     fn duplicates_and_old_segments_are_dropped() {
         let mut b = Stream::default();
-        assert_eq!(b.on_segment(1, vec![2]), Vec::<u8>::new());
+        assert_eq!(b.on_segment(1, &[2]), Vec::<u8>::new());
         assert_eq!(b.poll(Instant::now()), vec![Out::Ack { next: 0, sack: 1 }]);
-        assert_eq!(b.on_segment(0, vec![1]), vec![1, 2]);
-        assert_eq!(b.on_segment(0, vec![9]), Vec::<u8>::new());
-        assert_eq!(b.on_segment(1, vec![9]), Vec::<u8>::new());
-        assert_eq!(b.on_segment(5000, vec![9]), Vec::<u8>::new());
-        assert_eq!(b.on_segment(2, vec![3]), vec![3]);
+        assert_eq!(b.on_segment(0, &[1]), vec![1, 2]);
+        assert_eq!(b.on_segment(0, &[9]), Vec::<u8>::new());
+        assert_eq!(b.on_segment(1, &[9]), Vec::<u8>::new());
+        assert_eq!(b.on_segment(5000, &[9]), Vec::<u8>::new());
+        assert_eq!(b.on_segment(2, &[3]), vec![3]);
     }
 
     /// An ack frees what's below its `next` and what its bits name, nothing else.
@@ -384,7 +385,7 @@ mod tests {
         let mut got = Vec::new();
         for o in a.poll(now) {
             if let Out::Seg { seq, data } = o {
-                got.extend(b.on_segment(seq, data));
+                got.extend(b.on_segment(seq, &data));
             }
         }
         assert_eq!(got.len(), MAX_SEG * 6);
@@ -392,5 +393,65 @@ mod tests {
         assert_eq!(next, 3);
         a.on_ack(next, sack, now);
         assert!(a.idle());
+    }
+
+    #[test]
+    fn retransmits_share_segment_buffer_without_cloning() {
+        let mut a = Stream::default();
+        let t0 = Instant::now();
+        a.write(&vec![42u8; MAX_SEG]);
+        let initial0: Vec<(u32, Arc<[u8]>)> = a
+            .poll(t0)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Seg { seq, data } => Some((seq, data)),
+                Out::Ack { .. } => None,
+            })
+            .collect();
+        assert_eq!(initial0.len(), 1);
+        assert_eq!(initial0[0].0, 0);
+        let seg0 = Arc::clone(&initial0[0].1);
+
+        // Send 3 later segments at t1 so SACKing them at t2 establishes a 20 ms SRTT
+        // while seq 0 is 120 ms old (>= 1.25 * 20 ms), triggering fast retransmit.
+        let t1 = t0 + Duration::from_millis(100);
+        a.write(&vec![43u8; MAX_SEG * 3]);
+        let initial_rest: Vec<(u32, Arc<[u8]>)> = a
+            .poll(t1)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Seg { seq, data } => Some((seq, data)),
+                Out::Ack { .. } => None,
+            })
+            .collect();
+        assert_eq!(initial_rest.len(), 3);
+
+        let t2 = t1 + Duration::from_millis(20);
+        a.on_ack(0, 0b111, t2);
+        let fast: Vec<(u32, Arc<[u8]>)> = a
+            .poll(t2)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Seg { seq, data } => Some((seq, data)),
+                Out::Ack { .. } => None,
+            })
+            .collect();
+        assert_eq!(fast.len(), 1);
+        assert_eq!(fast[0].0, 0);
+        assert!(Arc::ptr_eq(&seg0, &fast[0].1), "fast retransmit must reuse the Arc<[u8]> buffer");
+
+        // Timeout retransmit of seq 0 after backed-off RTO (2 * rto).
+        let t3 = t2 + MAX_RTO * 2;
+        let timeout: Vec<(u32, Arc<[u8]>)> = a
+            .poll(t3)
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Seg { seq, data } => Some((seq, data)),
+                Out::Ack { .. } => None,
+            })
+            .collect();
+        assert_eq!(timeout.len(), 1);
+        assert_eq!(timeout[0].0, 0);
+        assert!(Arc::ptr_eq(&seg0, &timeout[0].1), "timeout retransmit must reuse the Arc<[u8]> buffer");
     }
 }

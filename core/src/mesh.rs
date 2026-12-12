@@ -126,6 +126,93 @@ pub(crate) trait Sink: Send + Sync + 'static {
     fn log(&self, line: &str);
 }
 
+enum TransportHandle {
+    Tcp(TcpStream),
+    Direct(Arc<crate::inet::DirectControl>),
+}
+
+impl TransportHandle {
+    fn shutdown(&self) {
+        match self {
+            Self::Tcp(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            Self::Direct(c) => c.shutdown(),
+        }
+    }
+}
+
+enum TransportReader {
+    Tcp(TcpStream),
+    Direct(crate::inet::PipeReader),
+}
+
+impl TransportReader {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_read_timeout(timeout),
+            Self::Direct(r) => {
+                r.set_read_timeout(timeout);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Read for TransportReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.read(buf),
+            Self::Direct(r) => r.read(buf),
+        }
+    }
+}
+
+enum TransportWriter {
+    Tcp(TcpStream),
+    Direct(crate::inet::DirectWriter),
+}
+
+impl TransportWriter {
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_write_timeout(timeout),
+            Self::Direct(w) => {
+                w.set_write_timeout(timeout);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Write for TransportWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write(buf),
+            Self::Direct(w) => w.write(buf),
+        }
+    }
+
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write_vectored(bufs),
+            Self::Direct(w) => w.write_vectored(bufs),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.flush(),
+            Self::Direct(w) => w.flush(),
+        }
+    }
+}
+
+enum Transport {
+    Tcp(TcpStream),
+    Direct(crate::inet::DirectTunnel),
+}
+
 pub struct Conn {
     pub peer: PeerId,
     /// The side that dialed. Used to pick one connection when both dial at once.
@@ -137,9 +224,11 @@ pub struct Conn {
     /// theirs). They name this one connection to the peer (see `lan::relay`).
     pub nonces: ([u8; 16], [u8; 16]),
     tx: Mutex<Option<Sender<Vec<u8>>>>,
-    stream: TcpStream,
+    stream: TransportHandle,
     local: PeerId,
     data: Arc<UdpSocket>,
+    /// Direct in-process datagram sender for internet tunnel connections (bypasses loopback UDP).
+    dgram_tx: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
     /// Where the peer's data socket is: from its Hello, then from its pings.
     udp: Mutex<Option<SocketAddr>>,
     /// Where its Hello said, for peers on this PC (see `elsewhere`).
@@ -243,6 +332,15 @@ impl Conn {
     }
 
 
+    fn send_dgram(&self, bytes: &[u8]) -> bool {
+        if let Some(tx) = &self.dgram_tx {
+            tx(bytes);
+            return true;
+        }
+        let to = *self.udp.lock();
+        to.is_some_and(|to| self.data.send_to(bytes, to).is_ok())
+    }
+
     /// Zero-allocation UDP fast path for `Msg::ChanData`: encodes directly into a stack
     /// buffer when UDP is ready and the wire datagram fits within `MAX_DATAGRAM`, only
     /// materializing owned `String`/`Vec<u8>` fields on the TCP fallback path.
@@ -251,6 +349,13 @@ impl Conn {
             let seq = self.peer_seq.load(Ordering::Relaxed);
             let mut buf = [0u8; MAX_DATAGRAM];
             if let Some(len) = encode_unreliable_chan(self.local, seq.then_some(self.epoch), socket, channel, reliable, data, &mut buf) {
+                if let Some(tx) = &self.dgram_tx {
+                    if seq {
+                        set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
+                    }
+                    tx(&buf[..len]);
+                    return;
+                }
                 let to = *self.udp.lock();
                 if let Some(to) = to {
                     if seq {
@@ -276,16 +381,13 @@ impl Conn {
     }
 
     fn ping(&self) {
-        let to = *self.udp.lock();
-        if let Some(to) = to {
-            let body = caps_body(self.epoch, None);
-            let _ = self.data.send_to(&datagram(DGRAM_PING, self.local, &body), to);
-        }
+        let body = caps_body(self.epoch, None);
+        let _ = self.send_dgram(&datagram(DGRAM_PING, self.local, &body));
     }
 
     pub fn close(&self) {
         self.tx.lock().take();
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.stream.shutdown();
     }
 
     /// Ends the connection for good, after what is queued and a `Msg::Bye`: the peer
@@ -336,7 +438,7 @@ impl Reaper {
             }
             // No thread to wait with: cut now rather than never.
             None => {
-                let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+                conn.stream.shutdown();
             }
         }
     }
@@ -350,7 +452,7 @@ impl Reaper {
             if !cut.is_empty() {
                 drop(due);
                 for (_, conn) in cut {
-                    let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+                    conn.stream.shutdown();
                 }
                 due = self.due.lock();
                 continue;
@@ -701,10 +803,126 @@ fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
     Some((d[4], id, &d[DGRAM_HEADER..]))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_datagram(
+    kind: u8,
+    peer: PeerId,
+    body: &[u8],
+    from: Option<SocketAddr>,
+    elsewhere: bool,
+    conn: &Arc<Conn>,
+    data: &UdpSocket,
+    sink: &Arc<dyn Sink>,
+) {
+    match kind {
+        DGRAM_PING => {
+            // A ping from another of the peer's addresses gets its pong
+            // there, but our traffic keeps going where it went.
+            if let Some(from) = from
+                && !elsewhere
+            {
+                *conn.udp.lock() = Some(from);
+            }
+            let echo = parse_caps(body).map(|(_, epoch, _)| {
+                conn.seq_in.lock().set_epoch(epoch);
+                epoch
+            });
+            // An older copy pings with an empty body and gets an empty pong
+            // back, as it always did.
+            let pong = match echo {
+                Some(e) => caps_body(conn.epoch, Some(e)),
+                None => Vec::new(),
+            };
+            let pkt = datagram(DGRAM_PONG, conn.local, &pong);
+            if let Some(from) = from {
+                let _ = data.send_to(&pkt, from);
+            } else {
+                let _ = conn.send_dgram(&pkt);
+            }
+        }
+        DGRAM_PONG => {
+            let caps = parse_caps(body);
+            if caps.is_some_and(|(_, _, echo)| echo != Some(conn.epoch)) {
+                // An answer to another connection's ping (one the
+                // tie-break or a move just replaced): it says nothing
+                // about this one, and taking it would leave this one
+                // unsequenced for good, as the pings stop once UDP works.
+                return;
+            }
+            if !conn.udp_ok.swap(true, Ordering::Relaxed) {
+                match from {
+                    Some(from) => sink.log(&format!("lan udp to {peer} works ({})", crate::redact::lan(from))),
+                    None => sink.log(&format!("lan udp to {peer} works (tunnel)")),
+                }
+            }
+            if let Some((caps, epoch, echo)) = caps {
+                conn.seq_in.lock().set_epoch(epoch);
+                if caps & CAP_SEQ != 0
+                    && echo == Some(conn.epoch)
+                    && !conn.peer_seq.swap(true, Ordering::Relaxed)
+                {
+                    sink.log(&format!("lan udp to {peer} is sequenced"));
+                }
+            }
+        }
+        DGRAM_MSG => {
+            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
+                sink.message(conn, msg, false);
+            }
+        }
+        DGRAM_SEQ => {
+            let Some((epoch, seq, body)) = parse_seq(body) else {
+                return;
+            };
+            let fresh = conn.seq_in.lock().accept(epoch, seq);
+            if !fresh {
+                let n = conn.dgram_drops.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 3 || n.is_power_of_two() {
+                    sink.log(&format!(
+                        "lan dropped a stale, duplicate or foreign datagram from {peer} (seq {seq}; {n} so far)"
+                    ));
+                }
+                return;
+            }
+            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
+                sink.message(conn, msg, false);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Mesh {
-    /// Dials a peer at a port on this PC (an internet tunnel's end), as for a beacon.
+    /// Dials a peer at a port on this PC (e.g. a relayed connection's local end), as for a beacon.
     pub fn dial_local(&self, port: u16, id: PeerId) {
         dial(Ipv4Addr::LOCALHOST.into(), port, id, false, &self.cfg, &self.sink, &self.dialing, &self.data, &self.upgrades);
+    }
+
+    /// Attaches a direct in-process internet tunnel without loopback sockets.
+    pub fn attach_direct(&self, tunnel: crate::inet::DirectTunnel, expect: Option<PeerId>) -> io::Result<()> {
+        let (cfg, sink, data) = (self.cfg.clone(), self.sink.clone(), self.data.clone());
+        thread::Builder::new()
+            .name("peerparty-handshake".into())
+            .spawn(move || {
+                if let Err(err) = handshake(Transport::Direct(tunnel), &cfg, &sink, &data, expect, false) {
+                    sink.log(&format!("lan tunnel handshake failed: {err}"));
+                }
+            })?;
+        Ok(())
+    }
+
+    /// Delivers an authenticated datagram received over a direct in-process tunnel.
+    pub fn deliver_dgram(&self, mesh_addr: SocketAddr, d: &[u8]) {
+        let Some((kind, peer, body)) = parse_datagram(d) else {
+            return;
+        };
+        let Some(conn) = self.sink.conn(peer) else {
+            return;
+        };
+        if conn.addr != mesh_addr {
+            return;
+        }
+        handle_datagram(kind, peer, body, None, false, &conn, &self.data, &self.sink);
     }
 
     /// Turns LAN beacons and the same-PC board on or off while running.
@@ -769,72 +987,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         }
                         continue;
                     }
-                    match kind {
-                        DGRAM_PING => {
-                            // A ping from another of the peer's addresses gets its pong
-                            // there, but our traffic keeps going where it went.
-                            if !elsewhere {
-                                *conn.udp.lock() = Some(from);
-                            }
-                            let echo = parse_caps(body).map(|(_, epoch, _)| {
-                                conn.seq_in.lock().set_epoch(epoch);
-                                epoch
-                            });
-                            // An older copy pings with an empty body and gets an empty pong
-                            // back, as it always did.
-                            let pong = match echo {
-                                Some(e) => caps_body(conn.epoch, Some(e)),
-                                None => Vec::new(),
-                            };
-                            let _ = data.send_to(&datagram(DGRAM_PONG, conn.local, &pong), from);
-                        }
-                        DGRAM_PONG => {
-                            let caps = parse_caps(body);
-                            if caps.is_some_and(|(_, _, echo)| echo != Some(conn.epoch)) {
-                                // An answer to another connection's ping (one the
-                                // tie-break or a move just replaced): it says nothing
-                                // about this one, and taking it would leave this one
-                                // unsequenced for good, as the pings stop once UDP works.
-                                continue;
-                            }
-                            if !conn.udp_ok.swap(true, Ordering::Relaxed) {
-                                sink.log(&format!("lan udp to {peer} works ({})", crate::redact::lan(from)));
-                            }
-                            if let Some((caps, epoch, echo)) = caps {
-                                conn.seq_in.lock().set_epoch(epoch);
-                                if caps & CAP_SEQ != 0
-                                    && echo == Some(conn.epoch)
-                                    && !conn.peer_seq.swap(true, Ordering::Relaxed)
-                                {
-                                    sink.log(&format!("lan udp to {peer} is sequenced"));
-                                }
-                            }
-                        }
-                        DGRAM_MSG => {
-                            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
-                                sink.message(&conn, msg, false);
-                            }
-                        }
-                        DGRAM_SEQ => {
-                            let Some((epoch, seq, body)) = parse_seq(body) else {
-                                continue;
-                            };
-                            let fresh = conn.seq_in.lock().accept(epoch, seq);
-                            if !fresh {
-                                let n = conn.dgram_drops.fetch_add(1, Ordering::Relaxed) + 1;
-                                if n <= 3 || n.is_power_of_two() {
-                                    sink.log(&format!(
-                                        "lan dropped a stale, duplicate or foreign datagram from {peer} (seq {seq}; {n} so far)"
-                                    ));
-                                }
-                                continue;
-                            }
-                            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
-                                sink.message(&conn, msg, false);
-                            }
-                        }
-                        _ => {}
-                    }
+                    handle_datagram(kind, peer, body, Some(from), elsewhere, &conn, &data, &sink);
                 }
             })?;
     }
@@ -868,7 +1021,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         .name("peerparty-handshake".into())
                         .spawn(move || {
                             let _guard = guard;
-                            if let Err(err) = handshake(stream, &cfg_c, &sink_c, &data_c, None, false) {
+                            if let Err(err) = handshake(Transport::Tcp(stream), &cfg_c, &sink_c, &data_c, None, false) {
                                 sink_c.log(&format!("lan accept failed: {err}"));
                             }
                         })
@@ -1072,7 +1225,7 @@ fn dial(
             if connected.is_ok() || timed_out {
                 upgrades_c.dialed(id, timed_out);
             }
-            let result = connected.and_then(|s| handshake(s, &cfg_c, &sink_c, &data_c, Some(id), lan));
+            let result = connected.and_then(|s| handshake(Transport::Tcp(s), &cfg_c, &sink_c, &data_c, Some(id), lan));
             if let Err(e) = result {
                 sink_c.log(&format!("lan dial {} failed: {e}", crate::redact::lan(addr)));
             }
@@ -1225,7 +1378,7 @@ fn directed_broadcast(addr: [u8; 4], mask: [u8; 4]) -> Option<Ipv4Addr> {
 /// Hello both ways, then hand the connection to the engine and start its threads.
 /// `expect` is the id the beacon promised when we are the dialer.
 fn handshake(
-    stream: TcpStream,
+    transport: Transport,
     cfg: &Config,
     sink: &Arc<dyn Sink>,
     data: &Arc<UdpSocket>,
@@ -1235,12 +1388,27 @@ fn handshake(
     // A LAN dial (see `dial`) gives up once LAN discovery is off: before saying who we
     // are, and again before the connection becomes the peer's.
     let lan_off = || lan && !cfg.lan();
-    let addr = stream.peer_addr()?;
-    stream.set_nodelay(true)?;
-    if let Err(e) = keepalive(&stream, KEEPALIVE_IDLE, KEEPALIVE_EVERY) {
-        sink.log(&format!("lan: no TCP keepalive on a connection: {e}"));
-    }
-    stream.set_read_timeout(Some(cfg.handshake_timeout))?;
+    let (addr, stream_handle, mut reader, mut writer, dgram_tx) = match transport {
+        Transport::Tcp(stream) => {
+            let addr = stream.peer_addr()?;
+            stream.set_nodelay(true)?;
+            if let Err(e) = keepalive(&stream, KEEPALIVE_IDLE, KEEPALIVE_EVERY) {
+                sink.log(&format!("lan: no TCP keepalive on a connection: {e}"));
+            }
+            let writer = stream.try_clone()?;
+            let reader = stream.try_clone()?;
+            (addr, TransportHandle::Tcp(stream), TransportReader::Tcp(reader), TransportWriter::Tcp(writer), None)
+        }
+        Transport::Direct(tunnel) => (
+            tunnel.addr,
+            TransportHandle::Direct(tunnel.control),
+            TransportReader::Direct(tunnel.rx),
+            TransportWriter::Direct(tunnel.tx),
+            Some(tunnel.dgram_tx),
+        ),
+    };
+    reader.set_read_timeout(Some(cfg.handshake_timeout))?;
+    writer.set_write_timeout(Some(cfg.handshake_timeout))?;
     let nonce: [u8; 16] = crate::crypto::random_array();
     let hello = Msg::Hello {
         version: VERSION,
@@ -1251,8 +1419,6 @@ fn handshake(
         key: cfg.key.public(),
         nonce,
     };
-    let mut writer = stream.try_clone()?;
-    writer.set_write_timeout(Some(cfg.handshake_timeout))?;
     // Whoever dialed says who it is first. The one dialed answers only a caller that
     // turns out to be a copy of this game: its Hello carries this player's name and id,
     // which aren't for whatever connects to the port and waits.
@@ -1262,7 +1428,6 @@ fn handshake(
         }
         write_frame(&mut writer, &hello.encode())?;
     }
-    let mut reader = stream.try_clone()?;
     let frame = read_frame_max(&mut reader, HELLO_MAX)?;
     let Some(Msg::Hello {
         version,
@@ -1305,10 +1470,9 @@ fn handshake(
         sink.log(&format!("lan: a connection from {} said it was {id} and couldn't prove it: dropped", crate::redact::lan(addr)));
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the peer didn't prove its id"));
     }
-    // A cloned handle keeps its own timeouts; clear both reader and writer after handshake.
+    // Clear timeouts after handshake.
     reader.set_read_timeout(None)?;
     writer.set_write_timeout(None)?;
-    stream.set_read_timeout(None)?;
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let epoch = u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap_or_default());
@@ -1319,9 +1483,10 @@ fn handshake(
         key: their_key,
         nonces: (nonce, their_nonce),
         tx: Mutex::new(Some(tx)),
-        stream,
+        stream: stream_handle,
         local: cfg.me,
         data: data.clone(),
+        dgram_tx,
         udp: Mutex::new((udp != 0).then(|| SocketAddr::new(addr.ip(), udp))),
         udp_said: (udp != 0).then(|| SocketAddr::new(addr.ip(), udp)),
         udp_ok: AtomicBool::new(false),
@@ -1376,6 +1541,7 @@ fn handshake(
         }
     }
 
+    let conn_send = conn.clone();
     if let Err(e) = thread::Builder::new()
         .name("peerparty-send".into())
         .spawn(move || {
@@ -1393,7 +1559,7 @@ fn handshake(
             // what the peer sends; a closed one is already shut both ways; one that said
             // goodbye is shut now that the goodbye went out.
             if failed || ending.load(Ordering::Relaxed) {
-                let _ = writer.shutdown(std::net::Shutdown::Both);
+                conn_send.stream.shutdown();
             }
         })
     {
@@ -1587,9 +1753,10 @@ mod tests {
             key: [0; 32],
             nonces: ([0; 16], [0; 16]),
             tx: Mutex::new(Some(tx)),
-            stream: a,
+            stream: TransportHandle::Tcp(a),
             local: PeerId::random(),
             data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+            dgram_tx: None,
             udp: Mutex::new(None),
             udp_said: None,
             udp_ok: AtomicBool::new(false),

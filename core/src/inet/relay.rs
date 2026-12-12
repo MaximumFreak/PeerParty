@@ -491,27 +491,24 @@ mod tests {
 
     #[test]
     fn two_peers_connect_through_loopback_relay() {
-        use std::net::{TcpListener, TcpStream};
         use std::sync::{Arc, Mutex};
         use std::sync::atomic::AtomicUsize;
 
         struct TestHost {
             id: PeerId,
-            mesh: u16,
             ups: AtomicUsize,
-            conns: Mutex<Vec<TcpStream>>,
+            conns: Mutex<Vec<crate::inet::DirectTunnel>>,
         }
         impl crate::inet::Host for TestHost {
             fn me(&self) -> PeerId { self.id }
             fn name(&self) -> String { "p".into() }
             fn game(&self) -> String { "test:relay".into() }
             fn knows(&self, _: PeerId) -> bool { false }
-            fn mesh_port(&self) -> u16 { self.mesh }
-            fn dial_local(&self, port: u16, _id: PeerId) {
-                if let Ok(s) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
-                    self.conns.lock().unwrap().push(s);
-                }
+            fn attach_tunnel(&self, tunnel: crate::inet::DirectTunnel, _expect: Option<PeerId>) -> std::io::Result<()> {
+                self.conns.lock().unwrap().push(tunnel);
+                Ok(())
             }
+            fn tunnel_dgram(&self, _: SocketAddr, _: &[u8]) {}
             fn tunnel_up(&self, _: SocketAddr, _: crate::inet::Tunnel) {
                 self.ups.fetch_add(1, Ordering::Relaxed);
             }
@@ -528,12 +525,10 @@ mod tests {
             srv.run(&stop_srv2);
         });
 
-        let mesh_a = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mesh_b = TcpListener::bind("127.0.0.1:0").unwrap();
         let ka = std::sync::Arc::new(crate::inet::public::IdentityKey::generate());
         let kb = std::sync::Arc::new(crate::inet::public::IdentityKey::generate());
-        let ha = Arc::new(TestHost { id: PeerId::of_key(&ka.public()), mesh: mesh_a.local_addr().unwrap().port(), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
-        let hb = Arc::new(TestHost { id: PeerId::of_key(&kb.public()), mesh: mesh_b.local_addr().unwrap().port(), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
+        let ha = Arc::new(TestHost { id: PeerId::of_key(&ka.public()), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
+        let hb = Arc::new(TestHost { id: PeerId::of_key(&kb.public()), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
 
         let room = crate::inet::RoomCode::generate();
         let mut ca = crate::inet::Config::new(room.clone());
