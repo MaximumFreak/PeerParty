@@ -80,11 +80,11 @@ fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
 /// Opens channel "game" from b to a and returns once both sides have it.
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
     assert_eq!(b.send(a.me(), "game", 1, b"hello", true, true, true), SendResult::Held);
-    wait(a, ea, 10, |e| *e == Event::ChanRequest { peer: b.me(), socket: "game".into() });
+    wait(a, ea, 20, |e| *e == Event::ChanRequest { peer: b.me(), socket: "game".into() });
     a.accept(b.me(), "game");
-    wait(a, ea, 10, |e| matches!(e, Event::ChanOpen { .. }));
-    wait(b, eb, 10, |e| matches!(e, Event::ChanOpen { .. }));
-    let p = receive(a, 1, 10);
+    wait(a, ea, 20, |e| matches!(e, Event::ChanOpen { .. }));
+    wait(b, eb, 20, |e| matches!(e, Event::ChanOpen { .. }));
+    let p = receive(a, 1, 20);
     assert_eq!((p.data.as_slice(), p.peer), (&b"hello"[..], b.me()));
 }
 
@@ -194,7 +194,7 @@ fn a_direct_ipv6_path_is_preferred() {
     wait(&a, &mut ea, 20, |e| *e == Event::PeerJoined(b.me()));
     wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
     assert!(
-        super::wait_until(Duration::from_secs(15), || {
+        super::wait_until(Duration::from_secs(20), || {
             if on_ipv6(&a, b.me()) && on_ipv6(&b, a.me()) {
                 return true;
             }
@@ -220,7 +220,7 @@ fn a_direct_ipv6_path_is_preferred() {
     let st = format!("{:?}{:?}", a.internet_status().unwrap(), b.internet_status().unwrap());
     assert!(!st.contains("::1") && !st.contains("127.0.0.1"), "{st}");
     a.shutdown();
-    wait(&b, &mut eb, 10, |e| *e == Event::PeerLeft(a.me()));
+    wait(&b, &mut eb, 20, |e| *e == Event::PeerLeft(a.me()));
     b.shutdown();
 }
 

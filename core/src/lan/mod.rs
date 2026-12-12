@@ -835,7 +835,7 @@ impl Env {
 
 /// Tries, and the wait between them, for a fixed internet port still held as internet
 /// play is switched on again (see `Lan::internet_up`).
-const RETRY_PORT: (u32, Duration) = (5, Duration::from_millis(50));
+const RETRY_PORT: (u32, Duration) = (20, Duration::from_millis(50));
 
 /// The switch flipped before the engine started (0: not flipped, 1: on, 2: off).
 static INTERNET_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1183,10 +1183,11 @@ impl Lan {
                 let host = Arc::new(InetHost { inner: self.inner.clone(), mesh: self.mesh.clone(), public });
                 match inet::Inet::start(cfg.clone(), host) {
                     Ok(i) => return Some(Arc::new(i)),
-                    Err(e) if tries > 0 && e.kind() == io::ErrorKind::AddrInUse => {
-                        tries -= 1;
-                        thread::sleep(RETRY_PORT.1);
-                        if tries == 0 {
+                    Err(e) if retry && cfg.port != 0 && e.kind() == io::ErrorKind::AddrInUse => {
+                        if tries > 0 {
+                            tries -= 1;
+                            thread::sleep(RETRY_PORT.1);
+                        } else {
                             (self.inner.log)(&format!("{what}: udp {} still in use; taking any port", cfg.port));
                             cfg.port = 0;
                         }
