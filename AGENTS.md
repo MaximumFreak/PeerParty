@@ -44,6 +44,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `launcher_scan`: game library discovery, shortcut/LNK parsing, main executable detection, Steam AppID lookup, compatibility inspection, and per-slot save isolation extracted from `launcher`.
 - `launcher_perf`: live performance telemetry (CPU/GPU/VRAM/RAM/FPS/frametime), bottleneck diagnostics, live CPU affinity/priority controls, and in-game HUD rendering extracted from `launcher`.
 - `launcher_overlay`: in-game overlay state machine, navigation rows, and egui rendering extracted from `launcher`.
+- `launcher_steamos`: SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff extracted from `launcher`.
 - `launcher`: `peerparty.exe`. `main.rs` and `launch.rs` start a game (or a split-screen
   session) with the hook; `ui/` is the launcher window; `host/` runs beside the game,
   draws the overlay and composites split-screen frames. `build.rs` builds the hook for

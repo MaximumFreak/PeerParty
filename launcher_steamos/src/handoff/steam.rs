@@ -41,7 +41,7 @@ pub(super) fn fifo_has_reader(path: &Path) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) fn steam_ipc_pipe_ready() -> bool {
-    let Some(home) = super::super::home() else {
+    let Some(home) = peerparty_launcher_rt::os::linux::home() else {
         return false;
     };
     fifo_has_reader(&home.join(".steam/steam.pipe"))
@@ -149,7 +149,7 @@ pub(super) fn ensure_steam_client_ready_for_direct_launch() {
         }
         if last_minimize.elapsed() >= Duration::from_millis(500) {
             last_minimize = Instant::now();
-            crate::host::minimize_steam_windows();
+            peerparty_launcher_display::x11::minimize_steam_windows();
         }
         std::thread::sleep(Duration::from_millis(150));
         pipe_ready = steam_ipc_pipe_ready();
@@ -173,10 +173,10 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let rungameid = crate::steamos::ensure_peerparty_gamepad_shortcut()?;
+    let rungameid = crate::ensure_peerparty_gamepad_shortcut()?;
     let steam_bin = find_executable("steam")?;
 
-    let exec_path = crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME);
+    let exec_path = peerparty_launcher_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME);
     let pid_path = rt_dir
         .map(|rt| rt.join(STEAM_SESSION_PID_FILENAME))
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/{STEAM_SESSION_PID_FILENAME}")));
@@ -333,7 +333,7 @@ pub(super) fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Pa
         }
         if last_minimize.elapsed() >= Duration::from_millis(500) {
             last_minimize = Instant::now();
-            crate::host::minimize_steam_windows();
+            peerparty_launcher_display::x11::minimize_steam_windows();
         }
         std::thread::sleep(Duration::from_millis(120));
     }

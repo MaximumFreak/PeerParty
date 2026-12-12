@@ -243,7 +243,7 @@ pub fn can_handoff_to_plasma() -> bool {
 #[cfg(unix)]
 pub(super) fn handoff_log(msg: &str) {
     eprintln!("peerparty: {msg}");
-    crate::launch::shell_note(msg);
+    peerparty_launcher_rt::logging::shell_note(msg);
 }
 
 /// Runs `systemctl --user daemon-reload` and logs its exit status so `systemd --user`

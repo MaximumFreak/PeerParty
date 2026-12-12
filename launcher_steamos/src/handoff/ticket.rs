@@ -207,7 +207,7 @@ pub fn appliance_handoff_active() -> bool {
 /// when Steam launches PeerParty's Non-Steam shortcut with no arguments).
 #[cfg(unix)]
 pub fn consume_pending_handoff_exec() -> Option<HandoffExec> {
-    let path = crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME);
+    let path = peerparty_launcher_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME);
     if !path.is_file() {
         return None;
     }
@@ -296,12 +296,12 @@ pub(super) fn now_unix_secs() -> u64 {
 
 /// Resolves the live ticket path (`<data_dir>/multidisplay-handoff.json`).
 pub fn ticket_path() -> PathBuf {
-    crate::platform::data_dir().join(TICKET_FILENAME)
+    peerparty_launcher_rt::os::data_dir().join(TICKET_FILENAME)
 }
 
 /// Resolves the user's XDG autostart file (`~/.config/autostart/peerparty-handoff.desktop`).
 pub fn autostart_path() -> Option<PathBuf> {
-    super::super::xdg_dir("XDG_CONFIG_HOME", ".config").map(|c| c.join("autostart").join(AUTOSTART_FILENAME))
+    peerparty_launcher_rt::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config").map(|c| c.join("autostart").join(AUTOSTART_FILENAME))
 }
 
 /// Resolves the user's tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or `/run/user/<euid>`).
@@ -325,7 +325,7 @@ pub fn signal_curtain_dismiss() {
     {
         let dismiss = rt.join(CURTAIN_DISMISS_FILENAME);
         if fs::write(&dismiss, b"ready\n").is_ok() {
-            crate::launch::shell_note(&format!("curtain: signaled session-ready ({})", dismiss.display()));
+            peerparty_launcher_rt::logging::shell_note(&format!("curtain: signaled session-ready ({})", dismiss.display()));
         }
     }
 }

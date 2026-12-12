@@ -41,8 +41,7 @@ pub use peerparty_launcher_rt::portable;
 pub use peerparty_launcher_sys::qr;
 pub use peerparty_launcher_sys::release;
 pub use peerparty_launcher_scan::saves;
-mod steamos;
-pub use peerparty_launcher_sys::steamos_art;
+pub use peerparty_launcher_steamos as steamos;
 pub use peerparty_launcher_scan::steamid;
 mod ui;
 mod update;
@@ -58,6 +57,7 @@ fn main() -> ExitCode {
     backend::only_system_dlls();
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     portable::init();
+    steamos::set_current_build_id(update::current_version_tag());
     #[cfg(unix)]
     {
         backend::linux::display::init_x11_threads();

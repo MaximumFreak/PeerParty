@@ -26,7 +26,7 @@ pub use peerparty_launcher_sys::linux_console as console;
 #[cfg(unix)]
 pub use peerparty_launcher_sys::linux_control as control;
 pub use peerparty_launcher_rt::linux_display as display;
-pub mod handoff;
+pub use peerparty_launcher_steamos::handoff;
 #[cfg(unix)]
 pub use peerparty_launcher_sys::linux_http as http;
 pub mod launch;
@@ -36,5 +36,5 @@ pub use peerparty_launcher_scan::linux_scan as scan;
 pub use peerparty_launcher_sys::linux_vk_layer as vk_layer;
 
 pub use peerparty_launcher_rt::os::linux::{
-    home, processes, runtime_dir, shared_frame_dir, xdg_dir,
+    processes, runtime_dir, shared_frame_dir, xdg_dir,
 };

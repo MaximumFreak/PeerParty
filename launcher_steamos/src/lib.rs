@@ -12,12 +12,16 @@
 
 #![cfg_attr(not(unix), allow(dead_code))]
 
+pub mod handoff;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use peerparty_core::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{icon_art, steamos_art};
+use peerparty_launcher_rt::icon_art;
+use peerparty_launcher_sys::steamos_art;
 
 /// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
 /// "Add to Steam Gaming Mode" click can never race on the install directory.
@@ -37,9 +41,16 @@ const MAX_VDF_DEPTH: usize = 32;
 /// Filename written inside `~/.local/share/peerparty` to record the installed build version.
 pub const VERSION_FILE: &str = ".version";
 
+static BUILD_ID: OnceLock<String> = OnceLock::new();
+
+/// Registers the running binary's build version tag (called at launcher startup).
+pub fn set_current_build_id(tag: String) {
+    let _ = BUILD_ID.set(tag);
+}
+
 /// Build version identifier for the currently running PeerParty binary.
 pub fn current_build_id() -> String {
-    crate::update::current_version_tag()
+    BUILD_ID.get().cloned().unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")))
 }
 
 /// Returns true when the SteamOS prompt dismissal applies to the currently running build.
@@ -105,7 +116,7 @@ pub fn steam_roots_from(home: &Path, xdg_data_home: Option<&Path>) -> Vec<PathBu
 pub fn find_steam_root() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        let home = crate::backend::linux::home()?;
+        let home = peerparty_launcher_rt::os::linux::home()?;
         let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
         steam_roots_from(&home, xdg.as_deref()).into_iter().next()
     }
@@ -537,13 +548,13 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
                 }
                 let tmp = unique_tmp_path(&vdf_path);
                 if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
                         vdf_path.display()
                     ));
                 } else {
                     let _ = fs::remove_file(&tmp);
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "steamos: failed writing AllowDesktopConfig=0 to {}",
                         vdf_path.display()
                     ));
@@ -551,7 +562,7 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
             }
             Ok(None) => {}
             Err(e) => {
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
                     vdf_path.display()
                 ));
@@ -559,11 +570,11 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
         }
     }
     let Some(appid) = best_appid else {
-        crate::launch::shell_note("steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf");
+        peerparty_launcher_rt::logging::shell_note("steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf");
         return None;
     };
     let rungameid = steam_shortcut_rungameid(appid);
-    crate::launch::shell_note(&format!("steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"));
+    peerparty_launcher_rt::logging::shell_note(&format!("steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"));
     Some(rungameid)
 }
 
@@ -859,9 +870,9 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
 /// Resolves default user-local paths on Linux/SteamOS and runs `install_to`.
 #[cfg(unix)]
 pub fn install_self() -> Result<InstallReport, String> {
-    let home = crate::backend::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
+    let home = peerparty_launcher_rt::os::linux::home().ok_or_else(|| "HOME is not set".to_string())?;
     let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let local_share = crate::backend::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
+    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
     let paths = InstallPaths {
         current_exe,
         install_dir: local_share.join("peerparty"),
@@ -885,10 +896,10 @@ pub fn install_self() -> Result<InstallReport, String> {
 /// after an in-app update inside Gaming Mode).
 #[cfg(unix)]
 pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
-    let home = crate::backend::linux::home()?;
+    let home = peerparty_launcher_rt::os::linux::home()?;
     let current_exe = std::env::current_exe().ok()?;
     let appimage_env = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let local_share = crate::backend::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
+    let local_share = peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
     let install_dir = local_share.join("peerparty");
     let build_id = current_build_id();
 
