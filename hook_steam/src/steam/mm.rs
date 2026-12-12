@@ -1447,10 +1447,10 @@ mod tests {
         unsafe { get_lobby_member_by_index(0, &mut out, lobby, -1) };
         assert_eq!(out, 0);
 
-        let mut kbuf = [0i8; 16];
-        let mut vbuf = [0i8; 16];
-        assert!(!unsafe { get_lobby_data_by_index(0, lobby, -1, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) });
-        assert!(unsafe { get_lobby_data_by_index(0, lobby, 0, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) });
+        let mut kbuf = [0 as c_char; 16];
+        let mut vbuf = [0 as c_char; 16];
+        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, -1, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 0);
+        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, 0, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 1);
 
         forget_lobby(lobby);
         {
