@@ -862,16 +862,19 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         continue;
                     }
                     waiting.fetch_add(1, Ordering::Relaxed);
-                    let (cfg, sink) = (cfg.clone(), sink.clone());
-                    let data = data.clone();
-                    let waiting = waiting.clone();
-                    thread::spawn(move || {
-                        let result = handshake(stream, &cfg, &sink, &data, None, false);
-                        waiting.fetch_sub(1, Ordering::Relaxed);
-                        if let Err(e) = result {
-                            sink.log(&format!("lan accept failed: {e}"));
-                        }
-                    });
+                    let guard = WaitingGuard(waiting.clone());
+                    let (cfg_c, sink_c, data_c) = (cfg.clone(), sink.clone(), data.clone());
+                    if let Err(e) = thread::Builder::new()
+                        .name("peerparty-handshake".into())
+                        .spawn(move || {
+                            let _guard = guard;
+                            if let Err(err) = handshake(stream, &cfg_c, &sink_c, &data_c, None, false) {
+                                sink_c.log(&format!("lan accept failed: {err}"));
+                            }
+                        })
+                    {
+                        sink.log(&format!("lan accept spawn failed: {e}"));
+                    }
                 }
             })?;
     }
@@ -981,6 +984,9 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         }
                         continue;
                     };
+                    if b.port == 0 {
+                        continue;
+                    }
                     if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback() {
                         let mut h = heard.lock();
                         if h.len() < 256 || h.contains_key(&b.id) {
@@ -996,6 +1002,25 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     }
 
     Ok(Mesh { port, stop, cfg, sink, dialing, data, upgrades, _own: own })
+}
+
+struct WaitingGuard(Arc<AtomicUsize>);
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct DialingGuard {
+    dialing: Dialing,
+    key: (PeerId, SocketAddr),
+}
+
+impl Drop for DialingGuard {
+    fn drop(&mut self) {
+        self.dialing.lock().remove(&self.key);
+    }
 }
 
 /// Dials under way, by peer and address: one to a peer's LAN address that hangs (a
@@ -1027,26 +1052,34 @@ fn dial(
             return;
         }
     }
-    let (cfg, sink, dialing, data, upgrades) = (cfg.clone(), sink.clone(), dialing.clone(), data.clone(), upgrades.clone());
-    thread::spawn(move || {
-        if lan && !cfg.lan() {
-            sink.log(&format!("lan dial {} dropped: LAN discovery was turned off", crate::redact::lan(addr)));
-            dialing.lock().remove(&(id, addr));
-            return;
-        }
-        let connected = TcpStream::connect_timeout(&addr, cfg.handshake_timeout);
-        // A connect that times out (rather than being refused) is what a firewall that
-        // drops connections looks like; this PC's own loopback never has one.
-        let timed_out = matches!(&connected, Err(e) if e.kind() == io::ErrorKind::TimedOut) && !ip.is_loopback();
-        if connected.is_ok() || timed_out {
-            upgrades.dialed(id, timed_out);
-        }
-        let result = connected.and_then(|s| handshake(s, &cfg, &sink, &data, Some(id), lan));
-        if let Err(e) = result {
-            sink.log(&format!("lan dial {} failed: {e}", crate::redact::lan(addr)));
-        }
-        dialing.lock().remove(&(id, addr));
-    });
+    let guard = DialingGuard {
+        dialing: dialing.clone(),
+        key: (id, addr),
+    };
+    let (cfg_c, sink_c, data_c, upgrades_c) = (cfg.clone(), sink.clone(), data.clone(), upgrades.clone());
+    if let Err(e) = thread::Builder::new()
+        .name("peerparty-dial".into())
+        .spawn(move || {
+            let _guard = guard;
+            if lan && !cfg_c.lan() {
+                sink_c.log(&format!("lan dial {} dropped: LAN discovery was turned off", crate::redact::lan(addr)));
+                return;
+            }
+            let connected = TcpStream::connect_timeout(&addr, cfg_c.handshake_timeout);
+            // A connect that times out (rather than being refused) is what a firewall that
+            // drops connections looks like; this PC's own loopback never has one.
+            let timed_out = matches!(&connected, Err(e) if e.kind() == io::ErrorKind::TimedOut) && !ip.is_loopback();
+            if connected.is_ok() || timed_out {
+                upgrades_c.dialed(id, timed_out);
+            }
+            let result = connected.and_then(|s| handshake(s, &cfg_c, &sink_c, &data_c, Some(id), lan));
+            if let Err(e) = result {
+                sink_c.log(&format!("lan dial {} failed: {e}", crate::redact::lan(addr)));
+            }
+        })
+    {
+        sink.log(&format!("lan dial {} spawn failed: {e}", crate::redact::lan(addr)));
+    }
 }
 
 /// The same-PC peer board (see the module docs).
@@ -1110,7 +1143,9 @@ impl Board {
                 let mut f = line.split(' ');
                 let (Some(id), Some(ip), Some(port)) = (f.next(), f.next(), f.next()) else { continue };
                 if let (Some(id), Ok(ip), Ok(port)) = (PeerId::from_hex(id), ip.parse::<IpAddr>(), port.parse::<u16>())
+                    && port != 0
                     && !ip.is_loopback()
+                    && !ip.is_unspecified()
                 {
                     out.push((id, ip, port));
                 }
@@ -1152,7 +1187,7 @@ impl Board {
             {
                 continue;
             }
-            if let Some(tcp) = tcp.and_then(|t| t.parse::<u16>().ok()) {
+            if let Some(tcp) = tcp.and_then(|t| t.parse::<u16>().ok()).filter(|&p| p != 0) {
                 out.push((id, tcp));
             }
         }
@@ -1217,6 +1252,7 @@ fn handshake(
         nonce,
     };
     let mut writer = stream.try_clone()?;
+    writer.set_write_timeout(Some(cfg.handshake_timeout))?;
     // Whoever dialed says who it is first. The one dialed answers only a caller that
     // turns out to be a copy of this game: its Hello carries this player's name and id,
     // which aren't for whatever connects to the port and waits.
@@ -1269,8 +1305,9 @@ fn handshake(
         sink.log(&format!("lan: a connection from {} said it was {id} and couldn't prove it: dropped", crate::redact::lan(addr)));
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the peer didn't prove its id"));
     }
-    // A cloned handle keeps its own receive timeout; the reader is the one that matters.
+    // A cloned handle keeps its own timeouts; clear both reader and writer after handshake.
     reader.set_read_timeout(None)?;
+    writer.set_write_timeout(None)?;
     stream.set_read_timeout(None)?;
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -1318,25 +1355,28 @@ fn handshake(
     // now and then for as long as the connection lasts (a firewall prompt answered late,
     // a network that wasn't ready), until one gets through.
     if keep && udp != 0 {
-        let conn = conn.clone();
-        thread::Builder::new()
+        let conn_ping = conn.clone();
+        if let Err(e) = thread::Builder::new()
             .name("peerparty-ping".into())
             .spawn(move || {
                 let mut slept = Duration::ZERO;
-                while !conn.udp_ok.load(Ordering::Relaxed) && conn.tx.lock().is_some() {
-                    let early = conn.pings.load(Ordering::Relaxed) < PINGS;
+                while !conn_ping.udp_ok.load(Ordering::Relaxed) && conn_ping.tx.lock().is_some() {
+                    let early = conn_ping.pings.load(Ordering::Relaxed) < PINGS;
                     if early || slept >= PING_LATER {
-                        conn.pings.fetch_add(1, Ordering::Relaxed);
-                        conn.ping();
+                        conn_ping.pings.fetch_add(1, Ordering::Relaxed);
+                        conn_ping.ping();
                         slept = Duration::ZERO;
                     }
                     thread::sleep(Duration::from_millis(500));
                     slept += Duration::from_millis(500);
                 }
-            })?;
+            })
+        {
+            sink.log(&format!("lan: couldn't start udp ping thread for {}: {e}", conn.peer));
+        }
     }
 
-    thread::Builder::new()
+    if let Err(e) = thread::Builder::new()
         .name("peerparty-send".into())
         .spawn(move || {
             let mut failed = false;
@@ -1355,27 +1395,33 @@ fn handshake(
             if failed || ending.load(Ordering::Relaxed) {
                 let _ = writer.shutdown(std::net::Shutdown::Both);
             }
-        })?;
-    let sink = sink.clone();
-    thread::Builder::new()
+        })
+    {
+        conn.close();
+        sink.disconnected(&conn);
+        return Err(e);
+    }
+    let sink_recv = sink.clone();
+    let conn_recv = conn.clone();
+    if let Err(e) = thread::Builder::new()
         .name("peerparty-recv".into())
         .spawn(move || {
             let mut malformed: u64 = 0;
             // Set before this thread starts (`Sink::connected`), and fixed for the
             // connection: a better path is a new connection.
-            let max = conn.frame_max();
+            let max = conn_recv.frame_max();
             let mut reader = io::BufReader::with_capacity(64 * 1024, reader);
             let mut frame = Vec::new();
             while read_frame_into(&mut reader, max, &mut frame).is_ok() {
                 match Msg::decode(&frame) {
-                    Some(msg) => sink.message(&conn, msg, true),
+                    Some(msg) => sink_recv.message(&conn_recv, msg, true),
                     None => {
                         // Throttled: a peer on another wire format would flood the log.
                         malformed += 1;
                         if malformed <= 3 || malformed.is_power_of_two() {
-                            sink.log(&format!(
+                            sink_recv.log(&format!(
                                 "lan dropped a malformed frame from {} ({} bytes, first byte {:#04x}; {malformed} so far)",
-                                conn.peer,
+                                conn_recv.peer,
                                 frame.len(),
                                 frame.first().copied().unwrap_or(0)
                             ));
@@ -1385,18 +1431,23 @@ fn handshake(
             }
             // A retired connection's writer may still be draining its queue: leave it to
             // finish (RETIRE_GRACE cuts it in the end).
-            if !conn.retired() {
-                conn.close();
+            if !conn_recv.retired() {
+                conn_recv.close();
             }
-            if conn.overflowed.load(Ordering::Relaxed) {
-                sink.log(&format!(
+            if conn_recv.overflowed.load(Ordering::Relaxed) {
+                sink_recv.log(&format!(
                     "lan cut {}: it stopped taking data ({} MiB queued)",
-                    conn.peer,
+                    conn_recv.peer,
                     SEND_QUEUE_MAX >> 20
                 ));
             }
-            sink.disconnected(&conn);
-        })?;
+            sink_recv.disconnected(&conn_recv);
+        })
+    {
+        conn.close();
+        sink.disconnected(&conn);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -1775,5 +1826,26 @@ mod tests {
         }
         let mut small = [0u8; 16];
         assert_eq!(encode_unreliable_chan(me, Some(1), "udp", 0, false, payload, &mut small), None);
+    }
+
+    #[test]
+    fn waiting_and_dialing_guards_clean_up_on_unwind() {
+        let waiting = Arc::new(AtomicUsize::new(1));
+        let w = waiting.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = WaitingGuard(w);
+            panic!("boom");
+        }));
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
+
+        let dialing: Dialing = Arc::new(Mutex::new(HashSet::new()));
+        let key = (PeerId([0x11; 16]), SocketAddr::from(([127, 0, 0, 1], 12345)));
+        dialing.lock().insert(key);
+        let d = dialing.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = DialingGuard { dialing: d, key };
+            panic!("boom");
+        }));
+        assert!(dialing.lock().is_empty());
     }
 }

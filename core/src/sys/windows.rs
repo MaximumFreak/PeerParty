@@ -106,6 +106,9 @@ unsafe fn table_rows<R: Copy>(buf: &[u64], len: usize, rows_at: usize) -> Vec<R>
     unsafe { std::slice::from_raw_parts(base.add(rows_at).cast::<R>(), count.min(fits)) }.to_vec()
 }
 
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const MAX_TABLE_BYTES: u32 = 64 << 20;
+
 /// One of the system's tables, as `fill` (given the buffer and its size in bytes, which
 /// it sets to the size needed when the buffer is too small) reads it: the buffer and how
 /// many of its bytes hold the table. Empty when it can't be read.
@@ -114,9 +117,13 @@ fn read_table(fill: impl Fn(*mut core::ffi::c_void, &mut u32) -> u32) -> (Vec<u6
     for _ in 0..4 {
         let mut buf = vec![0u64; size as usize / 8 + 1];
         let mut len = (buf.len() * 8) as u32;
-        if fill(buf.as_mut_ptr().cast(), &mut len) == 0 {
+        let rc = fill(buf.as_mut_ptr().cast(), &mut len);
+        if rc == 0 {
             let len = (len as usize).min(buf.len() * 8);
             return (buf, len);
+        }
+        if rc != ERROR_INSUFFICIENT_BUFFER || len > MAX_TABLE_BYTES {
+            break;
         }
         size = len;
     }
@@ -194,6 +201,10 @@ fn udp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<S
     out
 }
 
+fn keepalive_ms(d: Duration) -> u32 {
+    d.as_millis().clamp(1, u128::from(u32::MAX)) as u32
+}
+
 /// Turns on TCP keepalive with our timings (SIO_KEEPALIVE_VALS: Windows' default waits
 /// two hours before the first probe).
 pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Result<()> {
@@ -204,7 +215,11 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
         time_ms: u32,
         interval_ms: u32,
     }
-    let v = Vals { onoff: 1, time_ms: idle.as_millis() as u32, interval_ms: every.as_millis() as u32 };
+    let v = Vals {
+        onoff: 1,
+        time_ms: keepalive_ms(idle),
+        interval_ms: keepalive_ms(every),
+    };
     let mut ret = 0u32;
     let r = unsafe {
         WSAIoctl(
@@ -376,5 +391,34 @@ mod tests {
     fn this_pc_has_networks() {
         // Loopback at least, which the API lists too.
         assert!(ipv4_networks().iter().any(|(a, _)| Ipv4Addr::from(*a).is_loopback()));
+    }
+
+    #[test]
+    fn read_table_stops_on_permanent_error_or_oversized_hint() {
+        use std::cell::Cell;
+        let calls = Cell::new(0u32);
+        let (buf, len) = read_table(|_, size| {
+            calls.set(calls.get() + 1);
+            *size = 1024;
+            5 // ERROR_ACCESS_DENIED
+        });
+        assert!(buf.is_empty() && len == 0);
+        assert_eq!(calls.get(), 1);
+
+        let calls = Cell::new(0u32);
+        let (buf, len) = read_table(|_, size| {
+            calls.set(calls.get() + 1);
+            *size = MAX_TABLE_BYTES + 8;
+            ERROR_INSUFFICIENT_BUFFER
+        });
+        assert!(buf.is_empty() && len == 0);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn keepalive_ms_clamps_zero_and_overflow() {
+        assert_eq!(keepalive_ms(Duration::ZERO), 1);
+        assert_eq!(keepalive_ms(Duration::from_millis(500)), 500);
+        assert_eq!(keepalive_ms(Duration::from_secs(u64::from(u32::MAX))), u32::MAX);
     }
 }
