@@ -196,6 +196,7 @@ impl LinuxWindow {
         let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || event_loop::run(&s, monitor, bounds, &title, &tx)).ok()?;
         if !rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false) {
             shared.quit.store(true, Ordering::Release);
+            shared.wake();
             let _ = thread.join();
             eprintln!("peerparty: session: no window of its own (no X display, or no Vulkan device that can show one); the copies show themselves");
             return None;

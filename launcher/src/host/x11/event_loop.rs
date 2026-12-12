@@ -886,9 +886,10 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             continue;
         }
         linux_present::build_blit_panes(&wants, &takes, cur_stage, cur_upscale, &mut panes_buf);
-        let (target, rendered) = {
-            let s = swap.as_ref().unwrap();
-            (s.images[index as usize], s.rendered[index as usize])
+        let Some((target, rendered)) = swap.as_ref().and_then(|s| {
+            Some((*s.images.get(index as usize)?, *s.rendered.get(index as usize)?))
+        }) else {
+            continue;
         };
         let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
         let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
