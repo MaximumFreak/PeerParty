@@ -11,7 +11,6 @@ pub use crate::backend::linux::control::close_game;
 pub use peerparty_launcher_rt::os::linux::{
     local_time, logs_dir, process_exe, quiet, user_name,
 };
-pub use crate::backend::linux::scan::{scan_installed_games, steam_dir};
 
 /// Windows' background mode has no match here (a lowered priority can't be raised
 /// again without privileges): nothing changes.

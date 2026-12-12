@@ -19,19 +19,17 @@
 //! started runs with the window behind, the process drops to background priority.
 
 pub use peerparty_launcher_ui_kit::fx;
-mod compat;
+use peerparty_launcher_scan::compat;
 mod game;
 pub use peerparty_launcher_ui_kit::icons;
 pub(crate) mod input_stage;
 mod library;
-mod lnk;
 pub(crate) mod covers;
-pub mod mainexe;
+pub use peerparty_launcher_scan::mainexe;
 pub(crate) use peerparty_launcher_ui_kit::nav;
-pub(crate) use peerparty_launcher_ui_kit::pattern;
 use peerparty_launcher_ui_kit::padgate;
 use peerparty_launcher_ui_kit::pads;
-pub mod scan;
+pub use peerparty_launcher_scan::scan;
 pub mod settings;
 pub use peerparty_launcher_ui_kit::shared;
 pub(crate) mod shell_chrome;

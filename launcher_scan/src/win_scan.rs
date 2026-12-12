@@ -6,8 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::platform::{Hive, reg_string, reg_subkeys};
-use crate::ui::scan::{Game, Source, steam_games, steam_libraries};
+use crate::win_reg::{Hive, reg_string, reg_subkeys};
+use crate::scan::{Game, Source, steam_games, steam_libraries};
 
 /// Steam's folder, from the registry (or where its installer puts it).
 pub fn steam_dir() -> Option<PathBuf> {
@@ -101,7 +101,7 @@ fn gog(send: &dyn Fn(Game)) {
 /// (appxmanifest.xml) whose MicrosoftGame.config names the game's programs (the main one
 /// is listed: packaged::main_program). They start through packaged.rs.
 fn xbox(send: &dyn Fn(Game)) {
-    use super::packaged::{attr, main_program, read_config, tag};
+    use crate::xml_config::{attr, main_program, read_config, tag};
     for drive in b'C'..=b'Z' {
         let root = PathBuf::from(format!(r"{}:\XboxGames", drive as char));
         let Ok(entries) = fs::read_dir(&root) else { continue };

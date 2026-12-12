@@ -73,7 +73,7 @@ impl DetectedSdk {
 pub struct CompatInfo {
     /// Supported multiplayer SDKs found in the game's folder, in deterministic order.
     pub sdks: Vec<DetectedSdk>,
-    /// Anti-cheat starter or beside-exe module name, from `crate::anticheat::refuse`.
+    /// Anti-cheat starter or beside-exe module name, from `peerparty_launcher_sys::anticheat::refuse`.
     pub anticheat: Option<String>,
 }
 
@@ -144,7 +144,7 @@ pub fn classify_filename(name: &str) -> Option<DetectedSdk> {
 
 /// Statically inspects `exe` and its game root `dir` for anti-cheat and multiplayer SDKs.
 pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
-    let anticheat = crate::anticheat::refuse(exe);
+    let anticheat = peerparty_launcher_sys::anticheat::refuse(exe);
     let root = if !dir.as_os_str().is_empty() && dir.is_dir() {
         dir
     } else if let Some(parent) = exe.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {

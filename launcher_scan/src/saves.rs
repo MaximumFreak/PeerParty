@@ -148,7 +148,7 @@ impl GameSaves {
     /// `store::key_of`), in `game_dir` (its folder, else the exe's).
     pub fn for_game(key: &str, exe: Option<&Path>, game_dir: Option<&Path>) -> GameSaves {
         let id = layout::game_id(key);
-        let data = crate::platform::data_dir();
+        let data = peerparty_launcher_rt::os::data_dir();
         let mut roots = known_roots();
         roots.game_dir = game_dir.map(|d| d.to_string_lossy().into_owned()).or_else(|| exe.and_then(|e| e.parent()).map(|d| d.to_string_lossy().into_owned()));
         roots.shared = vec![data.to_string_lossy().into_owned(), std::env::temp_dir().to_string_lossy().into_owned()];
@@ -597,7 +597,7 @@ impl GameSaves {
 
     /// Backs up player `slot`'s saves as `why`; the oldest beyond `KEEP_BACKUPS` go.
     fn backup(&self, slot: u32, why: &str) -> Result<String, SaveError> {
-        let [y, mo, d, h, mi, s] = crate::platform::local_time();
+        let [y, mo, d, h, mi, s] = peerparty_launcher_rt::os::local_time();
         let mut id = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{why}");
         let dir = self.player_dir(slot).join(layout::BACKUPS);
         let mut n = 2;
@@ -796,7 +796,7 @@ impl GameSaves {
     /// Fast check (no game-folder scan or shell-folder lookup) for whether any later
     /// player has saves of its own for `key` (the listed exe, lowercase: `store::key_of`).
     pub fn has_later_players(key: &str) -> bool {
-        let data = crate::platform::data_dir();
+        let data = peerparty_launcher_rt::os::data_dir();
         let id = layout::game_id(key);
         (1..layout::MAX_PLAYERS).any(|s| {
             let dir = layout::player_dir(&data, &id, s);
