@@ -71,7 +71,7 @@ fn kscreen_doctor_args_and_handoff_predicates() {
     assert!(layout_targets_multiple_monitors("horizontal", "", 2, 2, 2));
     assert!(!layout_targets_multiple_monitors("horizontal", "", 0, 2, 2));
     let custom_multi = peerparty_protocol::session::LayoutPreset::format_slots(
-        &crate::launch::SplitScreen::layout_named("monitors").unwrap().to_slots_for(2, 2),
+        &peerparty_launcher_rt::launch_types::SplitScreen::layout_named("monitors").unwrap().to_slots_for(2, 2),
     );
     let custom_single = peerparty_protocol::session::LayoutPreset::format_slots(
         &peerparty_protocol::session::LayoutPreset::Horizontal.to_slots_for(2, 1),

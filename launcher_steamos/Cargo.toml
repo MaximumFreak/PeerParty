@@ -1,0 +1,22 @@
+[package]
+name = "peerparty_launcher_steamos"
+description = "SteamOS Gaming Mode shortcut registration, AppImage installation, and Desktop/Gamescope session handoff for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+peerparty_core = { path = "../core" }
+peerparty_launcher_rt = { path = "../launcher_rt" }
+peerparty_launcher_sys = { path = "../launcher_sys" }
+peerparty_protocol = { path = "../protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+peerparty_launcher_display = { path = "../launcher_display" }
+
+[lints]
+workspace = true

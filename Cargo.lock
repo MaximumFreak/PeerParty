@@ -1907,6 +1907,7 @@ dependencies = [
  "peerparty_launcher_perf",
  "peerparty_launcher_rt",
  "peerparty_launcher_scan",
+ "peerparty_launcher_steamos",
  "peerparty_launcher_sys",
  "peerparty_launcher_ui_kit",
  "peerparty_protocol",
@@ -2217,6 +2218,21 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_steamos"
+version = "1.5.4"
+dependencies = [
+ "image",
+ "libc",
+ "peerparty_core",
+ "peerparty_launcher_display",
+ "peerparty_launcher_rt",
+ "peerparty_launcher_sys",
+ "peerparty_protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

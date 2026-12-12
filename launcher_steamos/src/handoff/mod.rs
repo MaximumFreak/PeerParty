@@ -30,7 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::display::DrmDisplayInfo;
+use peerparty_launcher_rt::linux_display::DrmDisplayInfo;
 
 mod kscreen;
 mod steam;
@@ -82,7 +82,7 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_clien
     if !can_handoff_to_plasma() {
         return Err("neither steamosctl nor steamos-session-select found".into());
     }
-    let drm = super::display::connected_drm_displays();
+    let drm = peerparty_launcher_rt::linux_display::connected_drm_displays();
     if drm.len() < 2 {
         return Err(format!("expected >= 2 physically connected displays, found {}", drm.len()));
     }
@@ -98,7 +98,7 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_clien
     if requires_steam_client {
         // Ensure PeerParty's Non-Steam shortcut has AllowDesktopConfig=0 on disk BEFORE
         // Desktop Steam loads shortcuts.vdf so steam://rungameid/ engages Gamepad mode.
-        let _ = crate::steamos::ensure_peerparty_gamepad_shortcut();
+        let _ = crate::ensure_peerparty_gamepad_shortcut();
     }
     let extra_sup = extra_suppressed_units(requires_steam_client);
     let rt_dir = runtime_dir();
@@ -191,7 +191,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     // Re-apply AllowDesktopConfig=0 early on Plasma startup (before Desktop Steam finishes
     // loading shortcuts.vdf) in case Gaming Mode Steam flushed stale state on shutdown.
     if ticket.requires_steam_client {
-        let _ = crate::steamos::ensure_peerparty_gamepad_shortcut();
+        let _ = crate::ensure_peerparty_gamepad_shortcut();
     }
 
     // RAII guard: removes tmpfs Bare KWin Appliance sentinel/drop-ins/unit files on every
@@ -205,7 +205,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
                 let _ = fs::remove_file(rt.join(STEAM_SESSION_PID_FILENAME));
             }
-            let _ = fs::remove_file(crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME));
+            let _ = fs::remove_file(peerparty_launcher_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME));
             handoff_log("handoff: cleaned up tmpfs appliance files (sentinel/drop-ins/service removed)");
         }
     }
@@ -216,7 +216,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let wl_disp = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     let x_disp = std::env::var("DISPLAY").unwrap_or_default();
     let gs_disp = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").unwrap_or_default();
-    let in_gs = super::display::in_gamescope();
+    let in_gs = peerparty_launcher_rt::linux_display::in_gamescope();
     handoff_log(&format!(
         "handoff: resuming {:?} (desktop={xdg_desktop:?} session={session_type:?} wl={wl_disp:?} x11={x_disp:?} gs_env={gs_disp:?} in_gs={in_gs})",
         ticket.game_name
@@ -301,7 +301,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     // Raise the native Wayland Launching Curtain IMMEDIATELY before kscreen-doctor touches
     // outputs so the screen stays dark and branded from frame 0 through mode-setting.
     let dismiss_path = rt_dir.as_deref().map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
-    let mut launch_curtain = crate::host::wayland_curtain::WaylandCurtain::start(
+    let mut launch_curtain = peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(
         dismiss_path,
         Duration::from_secs(35),
         "launch",
@@ -369,14 +369,14 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
             let settle = Instant::now();
             while settle.elapsed() < Duration::from_secs(4) {
-                if super::display::enumerate_monitors().len() >= 2 {
+                if peerparty_launcher_rt::linux_display::enumerate_monitors().len() >= 2 {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
             handoff_log(&format!(
                 "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
-                super::display::enumerate_monitors().len(),
+                peerparty_launcher_rt::linux_display::enumerate_monitors().len(),
                 settle.elapsed().as_millis(),
             ));
         }
@@ -429,7 +429,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     drop(launch_curtain);
 
     let mut return_curtain = if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
-        crate::host::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(5), "return")
+        peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(5), "return")
     } else {
         None
     };
@@ -451,7 +451,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         if !compositor_exited {
             handoff_log("handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback");
             kde_logout_fallback();
-            compositor_exited = crate::host::wayland_curtain::WaylandCurtain::start(
+            compositor_exited = peerparty_launcher_display::wayland_curtain::WaylandCurtain::start(
                 None,
                 Duration::from_secs(3),
                 "return-fallback",

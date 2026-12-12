@@ -70,11 +70,9 @@ pub(crate) use peerparty_launcher_gfx::ring;
 #[cfg(any(unix, test))]
 pub(crate) use peerparty_launcher_gfx::vkblit;
 #[cfg(unix)]
-pub(crate) use peerparty_launcher_display::wayland_curtain;
-#[cfg(unix)]
 pub(crate) use peerparty_launcher_display::x11;
 #[cfg(unix)]
-pub(crate) use x11::{minimize_steam_windows, set_gamescope_launcher_focus};
+pub(crate) use x11::set_gamescope_launcher_focus;
 pub(crate) use peerparty_launcher_overlay as ui;
 #[cfg(unix)]
 pub(crate) use peerparty_launcher_display::unix;
