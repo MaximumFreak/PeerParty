@@ -57,6 +57,26 @@ pub(super) struct PresentInfo {
     pub(super) results: *mut i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct AcquireNextImageInfo {
+    pub(super) s_type: u32,
+    pub(super) next: usize,
+    pub(super) swapchain: u64,
+    pub(super) timeout: u64,
+    pub(super) semaphore: u64,
+    pub(super) fence: u64,
+    pub(super) device_mask: u32,
+}
+
+#[repr(C)]
+pub(super) struct ImageFormatListInfo {
+    pub(super) s_type: u32,
+    pub(super) next: usize,
+    pub(super) view_format_count: u32,
+    pub(super) view_formats: *const u32,
+}
+
 /// The device functions drawing uses.
 pub(super) struct Funcs {
     pub(super) get_images: unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32,
@@ -604,4 +624,17 @@ pub(super) const RING: usize = 3;
 /// The frame's own format: premultiplied BGRA.
 pub(super) const BGRA_UNORM: u32 = 44;
 pub(super) const BGRA_SRGB: u32 = 50;
+
+pub(super) const VK_SUCCESS: i32 = 0;
+pub(super) const VK_NOT_READY: i32 = 1;
+pub(super) const VK_TIMEOUT: i32 = 2;
+pub(super) const VK_INCOMPLETE: i32 = 5;
+pub(super) const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
+pub(super) const VK_ERROR_OUT_OF_DATE_KHR: i32 = -1000001004;
+
+pub(super) const VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR: u32 = 0x4;
+pub(super) const VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT: u32 = 0x8;
+pub(super) const VK_IMAGE_USAGE_STORAGE_BIT: u32 = 0x8;
+pub(super) const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: u32 = 0x10;
+pub(super) const VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO: u32 = 1000147000;
 

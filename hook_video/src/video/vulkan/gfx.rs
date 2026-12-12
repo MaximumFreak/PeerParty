@@ -726,7 +726,12 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         signal_count: 1,
         signals: &sem,
     };
-    if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
+    let submit_res = if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
+        virtual_swapchain::with_submit_lock(|| unsafe { (fx.submit)(queue, 1, &submit, fence) })
+    } else {
+        unsafe { (fx.submit)(queue, 1, &submit, fence) }
+    };
+    if submit_res != 0 {
         // The fence was reset for this submit and nothing will signal it now: a signalled
         // one takes its place, or every later use of this entry would wait a second on it.
         let fence_info = Flagged { s_type: 8, next: 0, flags: 1, extra: 0 };

@@ -88,8 +88,9 @@ pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
 /// `LD_PRELOAD` of `libpeerparty_vk_layer.so` on Linux split-screen. Unset: on
 /// whenever `PEERPARTY_DMABUF_SOCK` is set.
 pub const GL_LAYER: &str = "PEERPARTY_GL_LAYER";
-/// `0` / `off` / `false`: disable zero-copy virtual DMA-BUF swapchains in the Linux Vulkan
-/// capture layer and fall back to real WSI swapchains + `vkCmdCopyImage`. Unset: on.
+/// `0` / `off` / `false` / `no`: disable zero-copy virtual Vulkan swapchains (Linux
+/// DMA-BUF capture layer and Windows Vulkan split-screen) and fall back to real WSI
+/// swapchains + `vkCmdCopyImage`. Unset: on.
 pub const VK_VIRTUAL_SWAPCHAIN: &str = "PEERPARTY_VK_VIRTUAL_SWAPCHAIN";
 /// `0` / `off` / `false` / `no`: disable zero-copy virtual DXGI swapchains on Windows
 /// split-screen and fall back to real DXGI swapchains + `CopyResource`. Unset: on.
