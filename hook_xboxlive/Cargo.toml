@@ -1,0 +1,19 @@
+[package]
+name = "peerparty_hook_xboxlive"
+description = "Xbox Live friends, profile, presence, privacy, GDK UI, and WinHTTP trace layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+retour = "0.3.1"
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true

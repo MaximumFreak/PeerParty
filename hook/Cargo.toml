@@ -23,6 +23,7 @@ peerparty_hook_steam = { path = "../hook_steam" }
 peerparty_hook_ugs = { path = "../hook_ugs" }
 peerparty_hook_video = { path = "../hook_video" }
 peerparty_hook_voice = { path = "../hook_voice" }
+peerparty_hook_xboxlive = { path = "../hook_xboxlive" }
 peerparty_protocol = { path = "../protocol" }
 retour = "0.3.1"
 # A module's SHA-256, streamed from its file, for the hooks file (config/hooks.rs).

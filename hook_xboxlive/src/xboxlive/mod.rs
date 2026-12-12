@@ -68,20 +68,6 @@ pub fn is_host(host: &str) -> bool {
     service_of(host).is_some()
 }
 
-/// The Xbox Live friends hosts on the local HTTPS server (named one by one: the rest of
-/// xboxlive.com never comes here).
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "xboxlive",
-    cert_names: || HOSTS.iter().map(|(h, _)| *h).collect(),
-    is_host,
-    handle,
-    upgrade: None,
-    reads_root_early: || false,
-};
-
-/// Lookups of the Xbox Live friends hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "xboxlive", is_host, redirect };
-
 /// Whether the stand-in is on for this game (see the module comment).
 pub fn wanted() -> bool {
     net::enabled()
@@ -251,7 +237,7 @@ fn directory() -> api::Directory {
 }
 
 /// A path with its digits folded, for throttling log lines per kind of request.
-pub(crate) fn shape(path: &str) -> String {
+pub fn shape(path: &str) -> String {
     let path = path.split('?').next().unwrap_or_default();
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
