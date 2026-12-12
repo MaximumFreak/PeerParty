@@ -491,7 +491,7 @@ pub(super) fn drain(inner: &Inner, s: &mut State) {
 /// Bytes for a relayed connection that ends here: the far end's answer to our offer, or
 /// sealed bytes of the connection. Anything else, or anything that doesn't open, ends
 /// it (the player in between can end it anyway; it can't make it say anything).
-fn arrived(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
+fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     if !s.relay.ends.contains_key(&key) {
         offered(inner, s, key, data);
         return;
@@ -516,11 +516,14 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
                 None => false,
             }
         }
-        Crypt::Keyed { keys, got, .. } => match data.split_first() {
-            Some((&DATA, sealed)) => match keys.open(*got, &stream.to_le_bytes(), sealed) {
+        Crypt::Keyed { keys, got, .. } => match data.split_first_mut() {
+            Some((&mut DATA, sealed)) => match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
                 Some(plain) => {
+                    let plain_len = plain.len();
+                    data.copy_within(1..1 + plain_len, 0);
+                    data.truncate(plain_len);
                     *got += 1;
-                    let _ = end.tx.send(plain);
+                    let _ = end.tx.send(data);
                     true
                 }
                 None => false,

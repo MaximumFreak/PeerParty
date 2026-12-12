@@ -10,7 +10,7 @@
 //! breaking X25519.
 
 use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -157,6 +157,18 @@ impl Keys {
             .decrypt(&nonce(counter), Payload { msg: sealed, aad: ad })
             .ok()
     }
+
+    /// Like `open`, decrypting `sealed` (`ciphertext || 16-byte tag`) in place with no
+    /// heap allocation and returning the decrypted plaintext prefix on success. On tag
+    /// failure, Poly1305 verification fails before decryption, leaving `sealed` untouched.
+    pub fn open_in_place_slice<'a>(&self, counter: u64, ad: &[u8], sealed: &'a mut [u8]) -> Option<&'a [u8]> {
+        let plain_len = sealed.len().checked_sub(16)?;
+        let (msg, tag) = sealed.split_at_mut(plain_len);
+        self.recv
+            .decrypt_in_place_detached(&nonce(counter), ad, msg, Tag::from_slice(tag))
+            .ok()?;
+        Some(msg)
+    }
 }
 
 /// Overwrites `v`'s bytes with zeros. Only for values with no heap parts or Drop of
@@ -241,6 +253,32 @@ mod tests {
         // A reflected blob or a zero key is refused.
         assert!(Keys::derive(&psk, &a, &a.blob).is_none());
         assert!(Keys::derive(&psk, &a, &[0u8; 48]).is_none());
+    }
+
+    #[test]
+    fn open_in_place_slice_matches_open_and_preserves_buf_on_failure() {
+        let psk = random_array::<32>();
+        let (a, b) = (Ephemeral::new(), Ephemeral::new());
+        let ka = Keys::derive(&psk, &a, &b.blob).unwrap();
+        let kb = Keys::derive(&psk, &b, &a.blob).unwrap();
+        let kx = Keys::derive(&random_array::<32>(), &b, &a.blob).unwrap();
+
+        let sealed = ka.seal(42, b"header", b"payload bytes");
+        let mut buf = sealed.clone();
+
+        // Failed opens must return None and leave `buf` completely unmodified.
+        assert!(kb.open_in_place_slice(43, b"header", &mut buf).is_none());
+        assert_eq!(buf, sealed);
+        assert!(kb.open_in_place_slice(42, b"HEADER", &mut buf).is_none());
+        assert_eq!(buf, sealed);
+        assert!(kx.open_in_place_slice(42, b"header", &mut buf).is_none());
+        assert_eq!(buf, sealed);
+        assert!(kb.open_in_place_slice(42, b"header", &mut buf[..15]).is_none());
+        assert_eq!(buf, sealed);
+
+        // Valid open decrypts in place and matches `open`.
+        let plain = kb.open_in_place_slice(42, b"header", &mut buf).unwrap();
+        assert_eq!(plain, b"payload bytes");
     }
 
     #[test]
