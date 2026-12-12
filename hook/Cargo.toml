@@ -18,6 +18,7 @@ peerparty_hook_playfab = { path = "../hook_playfab" }
 peerparty_hook_rallyhere = { path = "../hook_rallyhere" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_steam = { path = "../hook_steam" }
+peerparty_hook_ugs = { path = "../hook_ugs" }
 peerparty_hook_video = { path = "../hook_video" }
 peerparty_hook_voice = { path = "../hook_voice" }
 peerparty_protocol = { path = "../protocol" }
