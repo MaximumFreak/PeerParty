@@ -177,17 +177,32 @@ struct Arena {
 /// is, which every stub and thunk here doesn't (absolute targets, `[rip+0]`).
 pub fn wx_block(size: usize) -> Option<(usize, usize)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_EXECUTE_READWRITE};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile,
+        PAGE_EXECUTE_READWRITE, UnmapViewOfFile,
+    };
+    if size == 0 {
+        return None;
+    }
     unsafe {
         let section = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_EXECUTE_READWRITE, (size as u64 >> 32) as u32, size as u32, std::ptr::null());
         if section.is_null() {
             return None;
         }
-        let write = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size).Value as usize;
-        let run = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, size).Value as usize;
+        let write = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size);
+        let run = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, size);
         // The views keep the section.
         CloseHandle(section);
-        (write != 0 && run != 0).then_some((write, run))
+        if write.Value.is_null() || run.Value.is_null() {
+            if !write.Value.is_null() {
+                UnmapViewOfFile(write);
+            }
+            if !run.Value.is_null() {
+                UnmapViewOfFile(run);
+            }
+            return None;
+        }
+        Some((write.Value as usize, run.Value as usize))
     }
 }
 
@@ -1030,5 +1045,10 @@ mod tests {
             assert!(!TIMED_OUT.load(Ordering::Acquire), "freeze blocked on the heap lock held by a paused thread");
             assert_eq!(got, 42);
         });
+    }
+
+    #[test]
+    fn wx_block_rejects_zero_size() {
+        assert!(wx_block(0).is_none());
     }
 }

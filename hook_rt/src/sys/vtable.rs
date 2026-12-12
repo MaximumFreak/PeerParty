@@ -134,10 +134,13 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
     }
     for i in 0..n {
         let c = code(i);
-        debug_assert!(c.len() <= each);
+        if c.len() > each {
+            unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+            return 0;
+        }
         unsafe {
             std::ptr::write_bytes(p.add(i * each), 0xCC, each);
-            std::ptr::copy_nonoverlapping(c.as_ptr(), p.add(i * each), c.len().min(each));
+            std::ptr::copy_nonoverlapping(c.as_ptr(), p.add(i * each), c.len());
         }
     }
     let mut old = 0;
@@ -236,11 +239,14 @@ fn note_stubs(note: Note) -> Option<usize> {
     let f = note as usize;
     let mut blocks = BLOCKS.get_or_init(Default::default).lock();
     if let Some(&(_, block)) = blocks.iter().find(|&&(n, _)| n == f) {
-        return (block != 0).then_some(block);
+        return Some(block);
     }
     let block = unsafe { exec_block(MAX_SLOTS, NOTE_STUB, |i| note_code(i, f, base + i * STUB)) };
+    if block == 0 {
+        return None;
+    }
     blocks.push((f, block));
-    (block != 0).then_some(block)
+    Some(block)
 }
 
 /// A noting stub: keeps the argument registers, calls `note(this, i)`, puts them back and
@@ -394,5 +400,12 @@ mod tests {
     fn bool_vmethods_widen_to_full_register() {
         assert_eq!(unsafe { is_nonzero(0, 0) }, 0usize);
         assert_eq!(unsafe { is_nonzero(0, 7) }, 1usize);
+    }
+
+    #[test]
+    fn exec_block_rejects_oversized_stub_and_zero_size() {
+        assert_eq!(unsafe { exec_block(0, 16, |_| vec![0x90]) }, 0);
+        assert_eq!(unsafe { exec_block(1, 0, |_| vec![]) }, 0);
+        assert_eq!(unsafe { exec_block(1, 4, |_| vec![0x90; 5]) }, 0);
     }
 }
