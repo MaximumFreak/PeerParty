@@ -436,7 +436,12 @@ unsafe fn put<T>(out: *mut T, v: T) {
 
 /// Key/value arrays from the game. A null value means "delete this key".
 unsafe fn pairs(count: u32, keys: usize, values: usize) -> Vec<(String, Option<String>)> {
+    const MAX_PAIRS: u32 = 4096;
     if keys == 0 || count == 0 {
+        return Vec::new();
+    }
+    if count > MAX_PAIRS {
+        log!("pfmp-lan ignoring implausible property count {count}");
         return Vec::new();
     }
     (0..count as usize)
@@ -805,7 +810,7 @@ impl Batches {
 
     fn start(&mut self) -> (u32, usize) {
         let batch = std::mem::take(&mut self.queue);
-        self.forget_in_flight = std::mem::take(&mut self.forget);
+        self.forget_in_flight.extend(std::mem::take(&mut self.forget));
         self.in_flight_ptrs = batch.iter().map(|c| c.ptr).collect();
         self.in_flight = batch;
         (self.in_flight_ptrs.len() as u32, ptr_of(&self.in_flight_ptrs))

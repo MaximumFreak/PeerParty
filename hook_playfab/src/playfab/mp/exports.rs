@@ -165,6 +165,7 @@ crate::sys::ffi::ffi_fn! {
             api::cancel_ticket(&t.id);
         }
         *s = State::default();
+        *crate::sys::lock(&JOINED) = None;
         log!("pfmp-lan PFMultiplayerUninitialize");
         S_OK
     }
@@ -211,6 +212,13 @@ crate::sys::ffi::ffi_fn! {
         if n > 0 {
             let kinds = s.lobby_changes.kinds();
             trace("lobby state changes", || format!("{kinds:?}"));
+        } else {
+            for h in s.lobby_changes.finish() {
+                if let Some(l) = s.lobbies.remove(&h) {
+                    s.retired.push(l.view);
+                }
+                s.contexts.remove(&h);
+            }
         }
         unsafe {
             put(count, n);
@@ -241,6 +249,11 @@ crate::sys::ffi::ffi_fn! {
         if n > 0 {
             let kinds = s.ticket_changes.kinds();
             trace("matchmaking state changes", || format!("{kinds:?}"));
+        } else {
+            for h in s.ticket_changes.finish() {
+                s.tickets.remove(&h);
+                s.contexts.remove(&h);
+            }
         }
         unsafe {
             put(count, n);
@@ -511,12 +524,16 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         }
         let arrangement = unsafe { text(arrangement) };
+        if arrangement.is_empty() {
+            return E_INVALIDARG;
+        }
         let c = unsafe { &*config };
         let props = unsafe { pairs(c.member_count, c.member_keys, c.member_values) };
         let mine = member_attrs(&entity, &props);
         // `LBA-<creator>-<match>` names who creates it; any other string, whoever finds
         // nobody there first.
         let (creator, id) = match arrangement.strip_prefix(ARRANGED_PREFIX).and_then(|r| r.split_once('-')) {
+            Some((_, "")) => return E_INVALIDARG,
             Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
             None => (None, format!("arranged-{arrangement}")),
         };

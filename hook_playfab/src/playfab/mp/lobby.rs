@@ -189,7 +189,11 @@ pub(crate) fn rest_join(connection: &str, member: (String, String), data: Vec<(S
 /// copy to find nobody there.
 pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<String, &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
+    if arrangement.is_empty() {
+        return Err("InvalidParams");
+    }
     let (creator, id) = match arrangement.strip_prefix(ARRANGED_PREFIX).and_then(|r| r.split_once('-')) {
+        Some((_, "")) => return Err("InvalidParams"),
         Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
         None => (None, format!("arranged-{arrangement}")),
     };
@@ -324,6 +328,9 @@ crate::sys::ffi::ffi_fn! {
         let who = unsafe { entity_in(user) };
         let mut s = crate::sys::lock(&STATE);
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        if matches!(l.phase, Phase::Gone) {
+            return E_INVALIDARG;
+        }
         let id = l.id.clone();
         let me = who.clone().unwrap_or((l.entity.clone(), l.ty.clone()));
         let member_changes = if member_update.is_null() {
@@ -415,6 +422,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
         let mut s = crate::sys::lock(&STATE);
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        if matches!(l.phase, Phase::Gone) {
+            return E_INVALIDARG;
+        }
         let peer = l.view.member(&target.0).map(|m| m.peer);
         let result = match peer {
             Some(p) if lan.kick(&l.id, p).is_ok() => S_OK,
@@ -452,6 +462,9 @@ crate::sys::ffi::ffi_fn! {
         };
         let mut s = crate::sys::lock(&STATE);
         let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+        if matches!(l.phase, Phase::Gone) {
+            return E_INVALIDARG;
+        }
         let connect = format!("{CONNECT_PREFIX}{}", l.id);
         let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == to.0);
         let result = match peer {

@@ -267,11 +267,24 @@ pub(super) fn pump(s: &mut State) {
         }
     }
     let now = Instant::now();
-    for l in s.lobbies.values_mut() {
-        if let Phase::Joining { first_try, .. } = &mut l.phase {
-            if first_try.is_some_and(|at| at <= now) {
+    let ready: Vec<(usize, String, JoinKind, usize)> = s
+        .lobbies
+        .iter_mut()
+        .filter_map(|(&h, l)| match &mut l.phase {
+            Phase::Joining { kind, ctx, first_try, .. } if first_try.is_some_and(|at| at <= now) => {
                 *first_try = None;
-                let _ = lan.join_by_id(NS, &l.id);
+                Some((h, l.id.clone(), *kind, *ctx))
+            }
+            _ => None,
+        })
+        .collect();
+    for (h, id, kind, ctx) in ready {
+        match lan.join_by_id(NS, &id) {
+            Ok(()) => {}
+            Err(peerparty_core::LobbyError::AlreadyIn) => s.joined(lan, h, kind, ctx),
+            Err(e) => {
+                log!("pfmp-lan join {id}: {e:?}");
+                s.join_failed(h, kind, ctx, E_LOBBY_NOT_FOUND);
             }
         }
     }
@@ -306,7 +319,7 @@ pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinRe
         if let Some(lobby) = create.take() {
             // Nobody made the arranged lobby: we do.
             match lan.create_lobby(lobby) {
-                Ok(_) => s.joined(lan, h, kind, ctx),
+                Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => s.joined(lan, h, kind, ctx),
                 Err(e) => {
                     log!("pfmp-lan could not create arranged lobby: {e:?}");
                     s.join_failed(h, kind, ctx, E_FAIL);
@@ -315,7 +328,14 @@ pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinRe
             return;
         }
         if Instant::now() < until {
-            let _ = lan.join_by_id(NS, lobby);
+            match lan.join_by_id(NS, lobby) {
+                Ok(()) => {}
+                Err(peerparty_core::LobbyError::AlreadyIn) => s.joined(lan, h, kind, ctx),
+                Err(e) => {
+                    log!("pfmp-lan join {lobby}: {e:?}");
+                    s.join_failed(h, kind, ctx, E_LOBBY_NOT_FOUND);
+                }
+            }
             return;
         }
     }

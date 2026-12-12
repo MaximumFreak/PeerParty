@@ -148,3 +148,23 @@ fn arrangement_names_the_creator() {
     assert_eq!((creator, rest), ("AAAA", "t1+t2"));
     assert_eq!(m.details.member_count, 2);
 }
+
+#[test]
+fn batches_preserves_forget_in_flight_across_skipped_finish() {
+    let mut b = Batches::default();
+    b.forget.push(0x100);
+    let (n1, _) = b.start();
+    assert_eq!(n1, 0);
+    b.forget.push(0x200);
+    let (n2, _) = b.start();
+    assert_eq!(n2, 0);
+    assert_eq!(b.finish(), vec![0x100, 0x200]);
+    assert!(b.finish().is_empty());
+}
+
+#[test]
+fn pairs_rejects_implausible_count() {
+    // Must not dereference bogus pointers when count exceeds the sanity bound.
+    let res = unsafe { pairs(u32::MAX, 1, 1) };
+    assert!(res.is_empty());
+}
