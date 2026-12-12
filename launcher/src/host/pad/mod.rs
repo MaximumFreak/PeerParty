@@ -516,6 +516,10 @@ struct IgHid {
     inst_key: u64,
     state: Arc<Mutex<State>>,
     alive: Arc<AtomicBool>,
+    /// True when backed by a live `ReadFile` reader thread; false for metadata-only
+    /// fallbacks opened without `GENERIC_READ` (which must be pruned when absent from
+    /// `hid_paths()` and retried on subsequent scans).
+    readable: bool,
 }
 
 /// One controller as this poll read it.

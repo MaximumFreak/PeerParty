@@ -335,19 +335,38 @@ pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
     crate::backend::linux::pads::scan(list, threads);
 }
 
+/// Whether an `&IG_` HID correlation entry should be retained on a HID rescan.
+/// Metadata-only (`!readable`) entries have no reader thread to clear `alive` on
+/// disconnect, so they must be pruned once their device path disappears from `hid_paths()`.
+#[cfg(any(windows, test))]
+pub(super) fn should_keep_ig(alive: bool, readable: bool, path: &str, present_paths: &[String]) -> bool {
+    alive && (readable || present_paths.iter().any(|p| p == path))
+}
+
 #[cfg(windows)]
 pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, x_ig: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>) {
-    for path in hid_paths() {
+    let paths = hid_paths();
+    {
+        let mut ig = x_ig.lock();
+        ig.retain(|h| {
+            let keep = should_keep_ig(h.alive.load(Ordering::Acquire), h.readable, &h.path, &paths);
+            if !keep {
+                h.alive.store(false, Ordering::Release);
+            }
+            keep
+        });
+    }
+    for path in paths {
         if threads.stopping() {
             return;
         }
         if path.to_ascii_lowercase().contains("ig_") {
-            if !x_ig.lock().iter().any(|h| h.path == path && h.alive.load(Ordering::Relaxed)) {
+            if !x_ig.lock().iter().any(|h| h.path == path && h.alive.load(Ordering::Acquire) && h.readable) {
                 open_ig_hid(x_ig, threads, path);
             }
             continue;
         }
-        if list.lock().iter().any(|h| h.path == path) {
+        if list.lock().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
             continue;
         }
         open_hid(list, threads, path);
@@ -413,7 +432,10 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     if !readable {
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
-        list.lock().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive });
+        let mut ig = list.lock();
+        if !ig.iter().any(|e| e.path == path && e.alive.load(Ordering::Acquire)) {
+            ig.push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive, readable: false });
+        }
         return;
     }
     let ranges = Ranges {
@@ -432,7 +454,11 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     };
     let len = caps.InputReportByteLength as usize;
     let (h_raw, stop, reader_alive, reader_state) = (h as usize, threads.clone(), alive.clone(), state.clone());
-    list.lock().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive: alive.clone() });
+    {
+        let mut ig = list.lock();
+        ig.retain(|e| e.path != path || e.readable);
+        ig.push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive: alive.clone(), readable: true });
+    }
     let read = move || {
         let mut buf = vec![0u8; len.max(64)];
         while !stop.stopping() {
