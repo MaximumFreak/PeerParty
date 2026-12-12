@@ -475,7 +475,7 @@ vmethod! {
             });
             return false;
         };
-        if data.is_null() && len > 0 {
+        if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
             return false;
         }
         let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
@@ -554,6 +554,7 @@ vmethod! {
                 crate::sys::lock(&EXT_INBOX).drop_peer(false, p, Some(recv_socket));
                 lan.close(p, Some(socket));
                 if socket == TO_SERVER {
+                    crate::sys::lock(&CONTACTED).remove(&p);
                     lan.close(p, Some(TO_CLIENT));
                 }
                 true
@@ -638,7 +639,7 @@ vmethod! {
         let (Some(lan), Some(peer)) = (lan(), peer_of(remote)) else {
             return false;
         };
-        if data.is_null() && len > 0 {
+        if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
             return false;
         }
         let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
@@ -992,6 +993,7 @@ pub fn on_event(ev: &Event) {
             }
         }
         Event::PeerLeft(peer) => {
+            crate::sys::lock(&CONTACTED).remove(peer);
             let mut ext = crate::sys::lock(&EXT_INBOX);
             ext.drop_peer(false, *peer, None);
             ext.drop_peer(true, *peer, None);
@@ -1188,5 +1190,14 @@ mod tests {
         assert!(crate::steam::lan::is_synthetic_auth_ticket(0x5050_0001));
         assert!(crate::steam::lan::is_synthetic_auth_ticket(0x5050_0002));
         assert!(!crate::steam::lan::is_synthetic_auth_ticket(0xfa0));
+    }
+
+    #[test]
+    fn peer_left_clears_contacted_state() {
+        let key = peerparty_core::identity_key::IdentityKey::generate();
+        let peer = peerparty_core::PeerId::of_key(&key.public());
+        crate::sys::lock(&CONTACTED).insert(peer);
+        on_event(&Event::PeerLeft(peer));
+        assert!(!crate::sys::lock(&CONTACTED).contains(&peer));
     }
 }

@@ -296,7 +296,9 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn rich_presence_key_by_index(this: usize, id: u64, index: i32) -> *const c_char {
         match presence_of(id) {
             Some(kv) => c_str(
-                kv.get(index.max(0) as usize)
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| kv.get(i))
                     .map_or("", |(k, _)| k.as_str()),
             ),
             None => real_call!(
