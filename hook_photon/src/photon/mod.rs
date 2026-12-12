@@ -280,20 +280,36 @@ pub fn room_view() -> Option<RoomView> {
 }
 
 #[derive(Default)]
-struct State {
-    /// Our own servers, once started.
-    host: Option<host::Host>,
+enum HostState {
+    #[default]
+    Idle,
+    /// Our own servers, kept alive for the process's life.
+    Running(#[allow(dead_code)] host::Host),
+    /// Another copy on this PC (or a local Photon server) already holds the ports.
+    ExistingLocal,
     /// Starting them failed; don't retry on every lookup.
-    failed: bool,
+    Failed,
+}
+
+#[derive(Default)]
+struct State {
+    host: HostState,
     /// The first lookup already waited for discovery.
     waited: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    host: None,
-    failed: false,
+    host: HostState::Idle,
     waited: false,
 });
+
+fn local_target(state: &HostState, ip: Ipv4Addr) -> Option<(IpAddr, String)> {
+    match state {
+        HostState::Running(_) => Some((IpAddr::V4(ip), "PeerParty's Photon servers".into())),
+        HostState::ExistingLocal => Some((IpAddr::V4(ip), "Photon servers already on this PC".into())),
+        HostState::Idle | HostState::Failed => None,
+    }
+}
 
 /// The address a lookup of `host` should resolve to instead, as text, or None to
 /// leave the lookup alone.
@@ -398,14 +414,14 @@ fn target() -> Option<(IpAddr, String)> {
         // new connections. Ours keeps serving whoever is already connected. Never a
         // public player's: a stranger doesn't take over the server friends play on.
         let lower = !public && lan.is_some_and(|l| id < l.me());
-        if st.host.is_none() || lower {
+        if !matches!(st.host, HostState::Running(_)) || lower {
             return Some((ip, format!("Photon servers on {name}")));
         }
     }
-    if st.host.is_some() {
-        return Some((IpAddr::V4(own_ip()), "PeerParty's Photon servers".into()));
+    if let Some(found) = local_target(&st.host, own_ip()) {
+        return Some(found);
     }
-    if st.failed {
+    if matches!(st.host, HostState::Failed) {
         return None;
     }
     let bind = crate::config::HookConfig::global().photon_ip.unwrap_or_else(peerparty_core::bind_ip);
@@ -421,19 +437,19 @@ fn target() -> Option<(IpAddr, String)> {
     );
     match host::Host::start(opts) {
         Ok(h) => {
-            st.host = Some(h);
+            st.host = HostState::Running(h);
             crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
             log!("photon servers started; Photon lookups resolve here (LAN peers come to this PC)");
             Some((IpAddr::V4(own_ip()), "PeerParty's Photon servers".into()))
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Another copy on this PC (or a local Photon server) has the ports.
-            st.failed = true;
+            st.host = HostState::ExistingLocal;
             log!("photon ports already in use on this PC ({e}); using the servers already there");
             Some((IpAddr::V4(own_ip()), "Photon servers already on this PC".into()))
         }
         Err(e) => {
-            st.failed = true;
+            st.host = HostState::Failed;
             log!("photon servers could not start: {e}; Photon lookups are left alone");
             None
         }
@@ -545,5 +561,16 @@ mod glue_tests {
         }
         assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), true));
         assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), false));
+    }
+
+    #[test]
+    fn existing_local_server_keeps_resolving_after_addr_in_use() {
+        let ip = Ipv4Addr::LOCALHOST;
+        assert_eq!(
+            local_target(&HostState::ExistingLocal, ip),
+            Some((IpAddr::V4(ip), "Photon servers already on this PC".into()))
+        );
+        assert_eq!(local_target(&HostState::Failed, ip), None);
+        assert_eq!(local_target(&HostState::Idle, ip), None);
     }
 }

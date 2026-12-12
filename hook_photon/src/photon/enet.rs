@@ -104,6 +104,16 @@ impl Cmd {
         self.flags & FLAG_UNSEQUENCED != 0
     }
 
+    fn flags_match_type(&self) -> bool {
+        match self.ty {
+            ct::RELIABLE | ct::FRAGMENT => self.reliable() && !self.unsequenced(),
+            ct::RELIABLE_UNSEQUENCED | ct::FRAGMENT_UNSEQUENCED => self.reliable() && self.unsequenced(),
+            ct::UNRELIABLE => !self.reliable() && !self.unsequenced(),
+            ct::UNSEQUENCED => !self.reliable() && self.unsequenced(),
+            _ => true,
+        }
+    }
+
     fn write(&self, w: &mut Vec<u8>) {
         w.extend_from_slice(&[self.ty, self.ch, self.flags, self.reserved]);
         w.extend_from_slice(&(self.wire_len() as u32).to_be_bytes());
@@ -573,7 +583,7 @@ impl Peer {
                 if self.state == State::Connecting && !self.is_client {
                     self.state = State::Connected;
                 }
-                if self.state != State::Connected || !self.room_for(c.payload.len()) {
+                if self.state != State::Connected || !c.flags_match_type() || !self.room_for(c.payload.len()) {
                     return;
                 }
                 if c.ty == ct::FRAGMENT || c.ty == ct::FRAGMENT_UNSEQUENCED {
@@ -629,7 +639,7 @@ impl Peer {
         }
         let Some(ch) = self.channel(c.ch) else { return false };
         if reliable && unseq {
-            if c.seq <= ch.unseq_done || ch.unseq_seen.contains(&c.seq) || c.seq > ch.unseq_done + WINDOW {
+            if c.seq <= ch.unseq_done || ch.unseq_seen.contains(&c.seq) || c.seq > ch.unseq_done.saturating_add(WINDOW) {
                 return false;
             }
             if c.seq == ch.unseq_done + 1 {
@@ -649,13 +659,13 @@ impl Peer {
         }
         if reliable {
             let covered = ch.in_reliable.range(..=c.seq).next_back().is_some_and(|(_, prev)| c.seq <= prev.seq);
-            if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq + WINDOW || covered {
+            if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq.saturating_add(WINDOW) || covered {
                 return false;
             }
             ch.in_reliable.insert(c.seq, c);
             return true;
         }
-        if c.seq < ch.in_rel_seq || c.unrel_seq <= ch.in_unrel_seq || c.unrel_seq > ch.in_unrel_seq + WINDOW {
+        if c.seq < ch.in_rel_seq || c.unrel_seq <= ch.in_unrel_seq || c.unrel_seq > ch.in_unrel_seq.saturating_add(WINDOW) {
             return false;
         }
         if ch.in_unreliable.contains_key(&c.unrel_seq) {
@@ -1091,5 +1101,24 @@ mod tests {
         }
         assert_eq!(client2.state, State::Disconnected);
         let _ = &mut client;
+    }
+
+    #[test]
+    fn mismatched_command_flags_are_rejected() {
+        let h = Header { peer_id: 7, crc: false, sent_time: 5, challenge: 0x1234_5678 };
+        let (_c, mut s) = pair();
+
+        let mut bad_frag_unrel = frag(1, (1, 2, 20), 0, 0, 10);
+        bad_frag_unrel.flags = 0;
+        bad_frag_unrel.unrel_seq = 1;
+        let mut bad_frag_unseq = frag(1, (1, 2, 20), 0, 0, 10);
+        bad_frag_unseq.flags = FLAG_RELIABLE | FLAG_UNSEQUENCED;
+        let mut bad_unrel = Cmd::new(ct::UNRELIABLE, 0, FLAG_RELIABLE);
+        bad_unrel.seq = 1;
+        bad_unrel.payload = b"bad".to_vec();
+
+        s.handle(&h, vec![bad_frag_unrel, bad_frag_unseq, bad_unrel], 6);
+        assert_eq!(s.dispatch(), None);
+        assert_eq!(s.holding(), 0);
     }
 }
