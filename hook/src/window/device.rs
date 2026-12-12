@@ -259,7 +259,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
     let message_only = msg_only.len();
     // Order: primary game window first, then message-only device watchers, then other
     // top-level windows so an unpumped helper/IME window never delays the game window.
-    let primary = live_primary();
+    let primary = live_primary() as usize;
     let mut hwnds = Vec::with_capacity(c.hwnds.len() + msg_only.len() + 1);
     if primary != 0 {
         hwnds.push(primary);
