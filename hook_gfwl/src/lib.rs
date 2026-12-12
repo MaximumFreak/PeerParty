@@ -8,5 +8,9 @@ pub(crate) use host::{child, net, saves};
 
 mod gfwl;
 
-pub use gfwl::{active, init, on_module_loaded, state, wanted};
+pub use gfwl::{active, init, on_module_loaded, wanted};
 pub use host::{GfwlHost, set_host};
+
+pub mod state {
+    pub use crate::gfwl::state::peer_xuid;
+}
