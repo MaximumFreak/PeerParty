@@ -41,7 +41,7 @@
 
 pub(crate) use peerparty_launcher_sys::audio;
 pub(crate) mod compositor;
-mod desktop;
+pub(crate) use peerparty_launcher_display::desktop;
 #[cfg(unix)]
 pub(crate) use peerparty_launcher_gfx::dmabuf;
 mod firewall_watch;
@@ -69,21 +69,17 @@ pub(crate) use peerparty_launcher_gfx::ring;
 // The Linux window's drawing (tested on Windows too, where Vulkan is).
 #[cfg(any(unix, test))]
 pub(crate) use peerparty_launcher_gfx::vkblit;
-#[cfg(any(unix, test))]
-mod wayland;
-#[cfg(any(unix, test))]
-pub(crate) mod wayland_curtain;
 #[cfg(unix)]
-mod linux_present;
+pub(crate) use peerparty_launcher_display::wayland_curtain;
 #[cfg(unix)]
-pub(crate) mod x11;
+pub(crate) use peerparty_launcher_display::x11;
 #[cfg(unix)]
 pub(crate) use x11::{minimize_steam_windows, set_gamescope_launcher_focus};
 mod ui;
 #[cfg(unix)]
-mod unix;
+pub(crate) use peerparty_launcher_display::unix;
 #[cfg(windows)]
-mod window;
+use peerparty_launcher_display::window;
 #[cfg(unix)]
 use unix::{gamebar, input, window};
 

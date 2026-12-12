@@ -4,7 +4,7 @@
 use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use peerparty_core::sync::Mutex;
 
-use crate::host::compositor::MonitorBounds;
+use peerparty_launcher_rt::display::MonitorBounds;
 
 pub(super) type Display = c_void;
 pub(super) type Window = c_ulong;
@@ -101,7 +101,7 @@ impl X {
     }
 
     fn load() -> Option<X> {
-        crate::backend::linux::display::init_x11_threads();
+        peerparty_launcher_rt::linux_display::init_x11_threads();
         let lib = [c"libX11.so.6", c"libX11.so"].iter().map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }).find(|h| !h.is_null())?;
         let lib = Lib(lib);
         macro_rules! f {

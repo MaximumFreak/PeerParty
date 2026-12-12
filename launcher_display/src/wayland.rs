@@ -21,7 +21,7 @@
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
-use super::compositor::MonitorBounds;
+use peerparty_launcher_rt::display::MonitorBounds;
 
 /// Linux `input-event-codes.h` mouse button constants delivered by `wl_pointer.button`.
 pub const BTN_LEFT: u32 = 0x110;
@@ -209,11 +209,11 @@ mod imp {
         fullscreen_physical_extent, handheld_swapchain_extent, logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos,
         select_target_output_index, swapchain_scale_120, wayland_axis_to_wheel, wayland_button_to_mouse, wayland_sync_bucket,
     };
-    use crate::backend::linux::display::{scale_to_dpi, wayland_fractional_scale};
-    use crate::host::compositor::MonitorBounds;
-    use crate::host::linux_present;
-    use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
-    use crate::host::x11::{
+    use peerparty_launcher_rt::linux_display::{scale_to_dpi, wayland_fractional_scale};
+    use peerparty_launcher_rt::display::MonitorBounds;
+    use crate::linux_present;
+    use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
+    use crate::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, minimize_steam_windows, present_mode_name,
         push_forwarded, set_wayland_focus, should_hide_x11_cursor, sync_swap_extent,
@@ -552,7 +552,7 @@ mod imp {
                     }
                 }
                 xdg_toplevel::Event::Close => {
-                    crate::launch::shell_note(&format!("wayland: mon {} xdg_toplevel Close received", state.monitor));
+                    peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {} xdg_toplevel Close received", state.monitor));
                     state.shared.close.store(true, Ordering::Release);
                 }
                 _ => {}
@@ -608,7 +608,7 @@ mod imp {
                     }
                     let still_focused = set_wayland_focus(state.monitor, false);
                     if !still_focused || !wayland_any_focused() {
-                        crate::host::unix::input::clear_keys();
+                        crate::unix::input::clear_keys();
                         push_forwarded(ForwardedInput::ReleaseAll);
                     }
                 }
@@ -666,7 +666,7 @@ mod imp {
                     // surface holds wl_keyboard focus (even if couch mode keeps peer_focused
                     // true), so dialogs or overlays can never leave a key stuck down.
                     if !still_focused || !wayland_any_focused() {
-                        crate::host::unix::input::clear_keys();
+                        crate::unix::input::clear_keys();
                         push_forwarded(ForwardedInput::ReleaseAll);
                     }
                 }
@@ -676,8 +676,8 @@ mod imp {
                         WEnum::Value(wl_keyboard::KeyState::Released) => false,
                         _ => return,
                     };
-                    if let Some(vk) = crate::host::input_hub::linux_raw::evdev_key_to_vk(key as u16) {
-                        let captured = crate::host::unix::input::push_key_on(state.monitor, u32::from(vk), down);
+                    if let Some(vk) = peerparty_launcher_input::input_hub::linux_raw::evdev_key_to_vk(key as u16) {
+                        let captured = crate::unix::input::push_key_on(state.monitor, u32::from(vk), down);
                         if !captured {
                             push_forwarded(ForwardedInput::Key { monitor: state.monitor, vk, down });
                         }
@@ -704,7 +704,7 @@ mod imp {
                     state.pointer_pos_phys = (cx, cy);
                     state.last_ptr_phys = Some((cx, cy));
                     let bnd = *lock(&state.shared.bounds);
-                    crate::host::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                    crate::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
                     if state.cur_cursor_hidden {
                         ptr.set_cursor(serial, None, 0, 0);
                     } else if let Some(dev) = &state.cursor_shape_dev {
@@ -725,9 +725,9 @@ mod imp {
                     };
                     let bnd = *lock(&state.shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-                    crate::host::unix::input::record_cursor_pos(abs_x, abs_y);
-                    if crate::host::unix::input::is_captured_on(state.monitor) {
-                        crate::host::unix::input::push_pos(abs_x, abs_y);
+                    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+                    if crate::unix::input::is_captured_on(state.monitor) {
+                        crate::unix::input::push_pos(abs_x, abs_y);
                     } else if state.rel_pointer.is_none() {
                         push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx, dy });
                     } else {
@@ -747,12 +747,12 @@ mod imp {
                     let (cx, cy) = state.pointer_pos_phys;
                     let bnd = *lock(&state.shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
-                    crate::host::unix::input::record_cursor_pos(abs_x, abs_y);
-                    let captured = crate::host::unix::input::is_captured_on(state.monitor);
+                    crate::unix::input::record_cursor_pos(abs_x, abs_y);
+                    let captured = crate::unix::input::is_captured_on(state.monitor);
                     if captured {
-                        crate::host::unix::input::push_pos(abs_x, abs_y);
+                        crate::unix::input::push_pos(abs_x, abs_y);
                         if let Some(left) = shell_btn {
-                            crate::host::unix::input::push_button(left, down);
+                            crate::unix::input::push_button(left, down);
                         }
                     } else {
                         if down && bit == MOUSE_LEFT {
@@ -769,8 +769,8 @@ mod imp {
                     if delta == 0 {
                         return;
                     }
-                    if crate::host::unix::input::is_captured_on(state.monitor) {
-                        crate::host::unix::input::push_wheel(steps);
+                    if crate::unix::input::is_captured_on(state.monitor) {
+                        crate::unix::input::push_wheel(steps);
                     } else {
                         let (cx, cy) = state.pointer_pos_phys;
                         push_forwarded(ForwardedInput::MouseWheel { monitor: state.monitor, cx, cy, delta });
@@ -792,7 +792,7 @@ mod imp {
         ) {
             if let zwp_relative_pointer_v1::Event::RelativeMotion { dx_unaccel, dy_unaccel, .. } = event {
                 state.last_mouse_at = Instant::now();
-                if crate::host::unix::input::is_captured_on(state.monitor) || state.pointer_enter_serial.is_none() {
+                if crate::unix::input::is_captured_on(state.monitor) || state.pointer_enter_serial.is_none() {
                     return;
                 }
                 state.rel_rem_x += dx_unaccel;
@@ -900,7 +900,7 @@ mod imp {
             logical_size: (target_bounds.width.max(1), target_bounds.height.max(1)),
             swap_size: (0, 0),
             has_viewport: false,
-            low_power: crate::steamos::is_steamos(),
+            low_power: peerparty_launcher_rt::steamos::is_steamos(),
             scale_120: init_scale_120,
             scale_changed: false,
             size_changed: false,
@@ -1082,7 +1082,7 @@ mod imp {
             viewport.is_some()
         );
         eprintln!("peerparty: session: {open_msg}");
-        crate::launch::shell_note(&open_msg);
+        peerparty_launcher_rt::logging::shell_note(&open_msg);
         let _ = ready.send(true);
 
         let mut wants: Vec<Want> = Vec::new();
@@ -1112,7 +1112,7 @@ mod imp {
                 w.drain();
             }
             if let Err(e) = queue.dispatch_pending(&mut state) {
-                crate::launch::shell_note(&format!("wayland: mon {monitor} dispatch_pending failed: {e}"));
+                peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} dispatch_pending failed: {e}"));
                 shared.close.store(true, Ordering::Release);
                 break;
             }
@@ -1157,7 +1157,7 @@ mod imp {
                         let mut bnd = lock(&shared.bounds);
                         bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
                     }
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "wayland: mon {monitor} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count})",
                         state.logical_size.0,
                         state.logical_size.1,
@@ -1243,7 +1243,7 @@ mod imp {
                     12
                 };
                 if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
-                    crate::launch::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                    peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
                     shared.close.store(true, Ordering::Release);
                     break;
                 }
@@ -1256,7 +1256,7 @@ mod imp {
                 linux_present::PaceAction::PollMs(timeout_ms) => {
                     dirty = true;
                     if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
-                        crate::launch::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                        peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
                         shared.close.store(true, Ordering::Release);
                         break;
                     }

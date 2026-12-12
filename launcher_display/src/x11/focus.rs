@@ -35,10 +35,10 @@ pub(super) static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
 pub(super) const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
 
 /// RAII guard tracking an active native Wayland compositor window.
-pub(in crate::host) struct WaylandWindowGuard(usize);
+pub struct WaylandWindowGuard(usize);
 
 impl WaylandWindowGuard {
-    pub(in crate::host) fn register(monitor: usize) -> Self {
+    pub fn register(monitor: usize) -> Self {
         WAYLAND_WINDOWS.fetch_add(1, Ordering::AcqRel);
         PEER_FOCUSED.store(true, Ordering::Release);
         Self(monitor)
@@ -89,22 +89,22 @@ fn xwayland_focus_belongs_to_session() -> bool {
 }
 
 /// Returns whether any native Wayland compositor surface currently holds `wl_keyboard` focus.
-pub(in crate::host) fn wayland_any_focused() -> bool {
+pub fn wayland_any_focused() -> bool {
     WAYLAND_FOCUSED_MASK.load(Ordering::Acquire) != 0
 }
 
 /// Updates Desktop Mode focus state from native Wayland `wl_keyboard::Enter` / `Leave` on
 /// `monitor`. Returns the effective `peer_focused` state after the transition.
-pub(in crate::host) fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
+pub fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
     let bit = 1u64 << monitor.min(63);
     let prev_mask = if entered {
         WAYLAND_FOCUSED_MASK.fetch_or(bit, Ordering::AcqRel)
     } else {
         WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
     };
-    let initial_next_mask = crate::host::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
+    let initial_next_mask = crate::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
     let (xw_session, couch) = if initial_next_mask == 0 && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0 {
-        let couch = crate::host::is_couch_session();
+        let couch = peerparty_launcher_rt::shell_state::is_couch_session();
         let xw = xwayland_focus_belongs_to_session();
         if xw {
             demote_xwayland_game_windows();
@@ -117,11 +117,11 @@ pub(in crate::host) fn set_wayland_focus(monitor: usize, entered: bool) -> bool 
     // `wl_keyboard::Enter` on another monitor can never be overwritten with `false`.
     let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
     let live_mask = WAYLAND_FOCUSED_MASK.load(Ordering::Acquire);
-    let next_focused = crate::host::wayland::wayland_effective_focus(live_mask, xw_session, couch);
+    let next_focused = crate::wayland::wayland_effective_focus(live_mask, xw_session, couch);
     let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
     drop(_focus_guard);
     if live_mask != prev_mask || next_focused != prev_focused {
-        crate::launch::shell_note(&format!(
+        peerparty_launcher_rt::logging::shell_note(&format!(
             "wayland: focus mon={monitor} entered={entered} mask={prev_mask:#x}->{live_mask:#x} xw_session={xw_session} couch={couch} peer_focused={prev_focused}->{next_focused}"
         ));
     }
@@ -139,7 +139,7 @@ pub fn set_session_pids(pids: &[u32]) {
 
 /// Whether a PeerParty compositor window currently holds input focus in Desktop Mode.
 pub fn peer_focused() -> bool {
-    if crate::backend::linux::display::in_gamescope()
+    if peerparty_launcher_rt::linux_display::in_gamescope()
         || (lock(&PEER_XIDS).is_empty() && WAYLAND_WINDOWS.load(Ordering::Acquire) == 0)
     {
         return true;
@@ -147,7 +147,7 @@ pub fn peer_focused() -> bool {
     PEER_FOCUSED.load(Ordering::Acquire)
 }
 
-pub(in crate::host) fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
+pub fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
     hide || (idle_hide && idle_elapsed >= IDLE_CURSOR_HIDE)
 }
 

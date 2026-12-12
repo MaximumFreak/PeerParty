@@ -148,6 +148,7 @@ mod win {
 
     /// A standard dialog box (a message box, a game's start-up prompt): Windows' dialog
     /// class. It's answered as it is, never taken for the game's main window.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn is_dialog(h: HWND) -> bool {
         let mut class = [0u16; 16];
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
@@ -313,7 +314,7 @@ mod unix {
 
     /// Reads live keyboard state captured by the Linux X11 compositor window (`unix::input`).
     pub fn key_down(vk: i32) -> bool {
-        crate::host::unix::input::key_down(vk)
+        crate::unix::input::key_down(vk)
     }
 
     pub fn foreground() -> Foreground {
@@ -327,7 +328,7 @@ mod unix {
     }
 
     pub fn in_front(_pid: u32) -> bool {
-        crate::host::x11::peer_focused()
+        crate::x11::peer_focused()
     }
 
     pub fn exclusive_fullscreen() -> bool {
@@ -337,12 +338,12 @@ mod unix {
     /// The frame/input/overlay shared files go in the container-visible shared directory
     /// (`/tmp/peerparty-<uid>`) so Proton's `pressure-vessel` sandbox always reaches them.
     pub fn frame_dir() -> std::path::PathBuf {
-        crate::backend::linux::shared_frame_dir()
+        peerparty_launcher_rt::os::linux::shared_frame_dir()
     }
 
     /// The primary screen size: `PEERPARTY_SCREEN`, else XRandR / X11 / enabled DRM, else 1280x800.
     fn screen() -> (i32, i32) {
-        let b = crate::host::MonitorBounds::primary();
+        let b = peerparty_launcher_rt::display::MonitorBounds::primary();
         (b.width as i32, b.height as i32)
     }
 
