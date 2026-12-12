@@ -959,7 +959,7 @@ fn recv_loop(sh: &Arc<Shared>) {
     let mut buf = vec![0u8; 65536];
     while !sh.stop.load(Ordering::Relaxed) {
         let Ok((n, from)) = sh.sock.recv_from(&mut buf) else { continue };
-        let d = &buf[..n];
+        let d = &mut buf[..n];
         if d.first() == Some(&MAGIC) {
             if d.len() >= HEAD && d[1] == PROTO {
                 let (acts, has_waiters) = {
@@ -1006,10 +1006,19 @@ fn recv_loop(sh: &Arc<Shared>) {
                             && payload[0] == MAGIC
                             && payload[1] == PROTO
                         {
+                            let payload_off = payload.as_ptr() as usize - d.as_ptr() as usize;
+                            let payload_len = payload.len();
                             let synth = relay::synthetic_addr(&src);
                             let acts = {
                                 let mut s = sh.sessions.lock();
-                                on_packet_relayed(sh, &mut s, synth, payload, Instant::now(), Some(src))
+                                on_packet_relayed(
+                                    sh,
+                                    &mut s,
+                                    synth,
+                                    &mut d[payload_off..payload_off + payload_len],
+                                    Instant::now(),
+                                    Some(src),
+                                )
                             };
                             sh.drained.notify_all();
                             run(sh, acts);
@@ -1055,7 +1064,7 @@ fn recv6_loop(sh: &Arc<Shared>) {
     let mut buf = vec![0u8; 65536];
     while !sh.stop.load(Ordering::Relaxed) {
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
-        let d = &buf[..n];
+        let d = &mut buf[..n];
         if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
             let (acts, has_waiters) = {
                 let mut s = sh.sessions.lock();

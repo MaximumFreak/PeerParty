@@ -639,7 +639,7 @@ pub(super) fn cookie_input(from: SocketAddr, blob: &[u8; 48], slot: u64) -> [u8;
     b
 }
 
-pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, from: SocketAddr, d: &[u8], now: Instant) -> Vec<Act> {
+pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>, from: SocketAddr, d: &mut [u8], now: Instant) -> Vec<Act> {
     on_packet_relayed(sh, ss, from, d, now, None)
 }
 
@@ -647,7 +647,7 @@ pub(super) fn on_packet_relayed(
     sh: &Arc<Shared>,
     ss: &mut HashMap<SocketAddr, Session>,
     from: SocketAddr,
-    d: &[u8],
+    d: &mut [u8],
     now: Instant,
     relay_token: Option<[u8; 16]>,
 ) -> Vec<Act> {
@@ -815,20 +815,22 @@ pub(super) fn on_packet_relayed(
             }
             // Verify the AEAD tag before committing `s.handshake` so a forged
             // CONFIRM cannot poison a half-open session or block stale-punch eviction.
-            let (plain, derived) = if s.handshake.peer() == Some(&sender) {
-                let Some(plain) = s.handshake.keys().and_then(|k| k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..])) else {
+            let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
+            let (plain_len, derived) = if s.handshake.peer() == Some(&sender) {
+                let Some(plain) = s.handshake.keys().and_then(|k| k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed)) else {
                     return acts;
                 };
-                (plain, None)
+                (plain.len(), None)
             } else {
                 let Some(k) = Keys::derive(cx.psk, &s.eph, &sender) else {
                     return acts;
                 };
-                let Some(plain) = k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..]) else {
+                let Some(plain) = k.open_in_place_slice(crypto::CONFIRM_COUNTER, ad, sealed) else {
                     return acts;
                 };
-                (plain, Some(k))
+                (plain.len(), Some(k))
             };
+            let plain = &sealed[..plain_len];
             let ban_session = |ss: &mut HashMap<SocketAddr, Session>, acts: &mut Vec<Act>| {
                 ss.remove(&key_addr);
                 acts.push(Act::Ban(from));
@@ -967,28 +969,34 @@ pub(super) fn on_packet_relayed(
                 return acts;
             }
             // From the session's own address, or from an IPv6 address its peer sent us.
-            let (key, plain) = if let Some(s) = ss.get(&from) {
+            let (ad, sealed) = d.split_at_mut(HEAD + 8);
+            let (key, plain_len) = if let Some(s) = ss.get(&from) {
                 if !s.handshake.is_confirmed() || !s.replay.fresh(c) {
                     return acts;
                 }
-                let Some(plain) = s.handshake.keys().and_then(|k| k.open(c, &d[..HEAD + 8], &d[HEAD + 8..])) else {
+                let Some(plain) = s.handshake.keys().and_then(|k| k.open_in_place_slice(c, ad, sealed)) else {
                     return acts;
                 };
-                (from, plain)
+                (from, plain.len())
             } else if from.is_ipv6() {
-                let Some((k, plain)) = ss.iter().find_map(|(k, s)| {
+                let mut found = None;
+                for (k, s) in ss.iter() {
                     if !s.handshake.is_confirmed() || !s.alt.contains(&from) || !s.replay.fresh(c) {
-                        return None;
+                        continue;
                     }
-                    let plain = s.handshake.keys().and_then(|keys| keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]))?;
-                    Some((*k, plain))
-                }) else {
+                    if let Some(plain) = s.handshake.keys().and_then(|keys| keys.open_in_place_slice(c, ad, sealed)) {
+                        found = Some((*k, plain.len()));
+                        break;
+                    }
+                }
+                let Some(matched) = found else {
                     return acts;
                 };
-                (k, plain)
+                matched
             } else {
                 return acts;
             };
+            let plain = &sealed[..plain_len];
             let Some(s) = ss.get_mut(&key) else { return acts };
             s.replay.commit(c);
             s.last_rx = now;
@@ -1001,7 +1009,7 @@ pub(super) fn on_packet_relayed(
                 s.probe_until = None;
                 acts.push(Act::Log(format!("{}: direct over IPv6 now ({})", redact::addr(key), tag())));
             }
-            let r = frames(s, &cx, &plain, now);
+            let r = frames(s, &cx, plain, now);
             // Acknowledgements may have opened the window for data waiting, or asked for a
             // resend: sent now, not at the next tick. (An acknowledgement alone waits for
             // the tick, as a delayed one.)
@@ -1070,11 +1078,12 @@ pub(super) fn frames(s: &mut Session, cx: &Ctx, mut p: &[u8], now: Instant) -> R
                 }
             }
             F_PING => {
-                let t = p.get(..8).ok_or("bad ping")?.to_vec();
+                let t = p.get(..8).ok_or("bad ping")?;
                 p = &p[8..];
                 if !std::mem::replace(&mut ponged, true) {
-                    let mut pong = vec![F_PONG];
-                    pong.extend_from_slice(&t);
+                    let mut pong = [0u8; 9];
+                    pong[0] = F_PONG;
+                    pong[1..9].copy_from_slice(t);
                     s.send_plain(cx, &pong, now);
                 }
             }
@@ -1334,7 +1343,7 @@ mod tests {
         forged.extend_from_slice(&our_blob);
         forged.extend_from_slice(&[0xAA; 32]);
 
-        let acts = on_packet(&sh, &mut ss, from, &forged, now);
+        let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
         assert!(acts.is_empty());
         assert!(ss[&from].handshake.peer().is_none(), "forged CONFIRM must not set handshake peer");
         assert!(ss[&from].handshake.keys().is_none(), "forged CONFIRM must not set handshake keys");
@@ -1344,7 +1353,7 @@ mod tests {
         // sender blob must not overwrite it.
         let real = Ephemeral::new();
         assert!(ss.get_mut(&from).unwrap().set_peer(&sh.cx(), real.blob));
-        let acts = on_packet(&sh, &mut ss, from, &forged, now);
+        let acts = on_packet(&sh, &mut ss, from, &mut forged, now);
         assert!(acts.is_empty());
         assert_eq!(ss[&from].handshake.peer(), Some(&real.blob), "forged CONFIRM must not overwrite handshake peer");
         assert!(!ss[&from].handshake.is_confirmed());
@@ -1366,9 +1375,9 @@ mod tests {
         let peer_key = public::IdentityKey::generate();
         let peer_info = PeerInfo { id: PeerId::of_key(&peer_key.public()), game: "test:other".into(), name: "p".into() };
         let body = public::advert(&peer_key, &sh.room_id, &peer_eph.blob, &our_blob, &peer_info.encode());
-        let confirm = crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
+        let mut confirm = crate::inet::testing::confirm(&sh.cfg.room, &peer_eph, &our_blob, &body).unwrap();
 
-        let acts = on_packet(&sh, &mut ss, predicted, &confirm, now);
+        let acts = on_packet(&sh, &mut ss, predicted, &mut confirm, now);
         assert!(ss.is_empty(), "rejected predicted-port CONFIRM must remove the session stored under orig");
         let banned: Vec<SocketAddr> = acts
             .iter()
