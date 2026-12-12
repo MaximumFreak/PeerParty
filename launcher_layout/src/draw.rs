@@ -5,10 +5,10 @@ use super::controls::*;
 use super::geometry::*;
 use super::pad_nav::ToolbarItem;
 use super::*;
-use crate::t;
-use crate::ui::fx;
-use crate::ui::icons::{Glyph, Icon};
-use crate::ui::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::fx;
+use peerparty_launcher_ui_kit::icons::{Glyph, Icon};
+use peerparty_launcher_ui_kit::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
 
 impl LayoutStudio {
     /// Embedded interactive Layout Studio canvas inside the unified zoom-out shell's
@@ -208,7 +208,7 @@ impl LayoutStudio {
                             }
                             if mon_count > 1 {
                                 if !embedded {
-                                    crate::ui::shell_chrome::top_bar_divider(ui);
+                                    peerparty_launcher_ui_kit::shared::top_bar_divider(ui);
                                 }
                                 if pad_browse && embedded {
                                     inline_glyph(ui, Glyph::Back, style);
@@ -222,7 +222,7 @@ impl LayoutStudio {
                                     }
                                 }
                             }
-                            crate::ui::shell_chrome::top_bar_divider(ui);
+                            peerparty_launcher_ui_kit::shared::top_bar_divider(ui);
                             if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
@@ -257,7 +257,7 @@ impl LayoutStudio {
                                 actions.push(StudioAction::Commit(self.slots.clone()));
                                 self.dirty = true;
                             }
-                            crate::ui::shell_chrome::top_bar_divider(ui);
+                            peerparty_launcher_ui_kit::shared::top_bar_divider(ui);
                             let alt_bypass = self.snap && self.kbm.alt_down;
                             let snap_label = if alt_bypass { t!("studio.snap_alt_off") } else { t!("studio.snap") };
                             let snap_glyph = pad_adjust.then_some(Glyph::North);
@@ -268,7 +268,7 @@ impl LayoutStudio {
                             }
                             let layout_changed = self.slots != self.initial;
                             if layout_changed {
-                                crate::ui::shell_chrome::top_bar_divider(ui);
+                                peerparty_launcher_ui_kit::shared::top_bar_divider(ui);
                             }
                             if layout_changed
                                 && pill_button_focused(
@@ -865,7 +865,7 @@ impl LayoutStudio {
                                         ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
                                     }
                                     if self.pad.connected {
-                                        crate::ui::shell_chrome::top_bar_divider_h(ui, 14.0);
+                                        peerparty_launcher_ui_kit::shared::top_bar_divider_h(ui, 14.0);
                                         pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_available"), style);
                                     }
                                 });
@@ -877,7 +877,7 @@ impl LayoutStudio {
                 });
             14.0 + hints_resp.response.rect.height() + 8.0
         } else {
-            crate::ui::shell_chrome::BOTTOM_BAR_H + 10.0
+            peerparty_launcher_ui_kit::shared::BOTTOM_BAR_H + 10.0
         };
 
         // Notice when any game kept its previous resolution after a pane resize settled

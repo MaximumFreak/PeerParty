@@ -14,12 +14,7 @@ use super::{raster, render, window};
 
 /// The shortest time between two overlay frames (a mouse reports hundreds of moves a
 /// second; each frame takes them all).
-pub const FRAME_GAP: Duration = Duration::from_millis(7);
-
-/// The overlay's scale on a game `height` pixels tall, with the player's own on top.
-pub fn scale_for(height: f32, overlay_scale: f32) -> f32 {
-    (height / 900.0).clamp(0.8, 3.0) * overlay_scale
-}
+pub use peerparty_launcher_ui_kit::shared::{FRAME_GAP, scale_for};
 
 pub struct OverlayRenderer {
     pub ctx: egui::Context,

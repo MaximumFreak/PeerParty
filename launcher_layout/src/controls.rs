@@ -1,13 +1,13 @@
 use eframe::egui::{self, Color32, Rect, Stroke, pos2, vec2};
 use peerparty_protocol::session::{NORM_SCALE, PaneSlot};
 
-use super::super::pad;
+use peerparty_launcher_input::pad;
 use super::geometry::*;
 use super::*;
-use crate::ui::icons::{self, Glyph, Icon};
-use crate::ui::fx;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, WARN};
-use crate::ui::widgets;
+use peerparty_launcher_ui_kit::icons::{self, Glyph, Icon};
+use peerparty_launcher_ui_kit::fx;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, WARN};
+use peerparty_launcher_ui_kit::widgets;
 
 pub(super) fn inline_glyph(ui: &mut egui::Ui, g: Glyph, style: pad::Style) {
     let w = icons::glyph_width(g);

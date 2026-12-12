@@ -1902,6 +1902,7 @@ dependencies = [
  "peerparty_launcher_display",
  "peerparty_launcher_gfx",
  "peerparty_launcher_input",
+ "peerparty_launcher_layout",
  "peerparty_launcher_rt",
  "peerparty_launcher_sys",
  "peerparty_launcher_ui_kit",
@@ -2138,6 +2139,19 @@ dependencies = [
  "peerparty_launcher_rt",
  "peerparty_protocol",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_layout"
+version = "1.5.4"
+dependencies = [
+ "eframe",
+ "peerparty_launcher_display",
+ "peerparty_launcher_gfx",
+ "peerparty_launcher_input",
+ "peerparty_launcher_rt",
+ "peerparty_launcher_ui_kit",
+ "peerparty_protocol",
 ]
 
 [[package]]

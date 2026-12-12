@@ -66,7 +66,7 @@ impl LayoutStudio {
     /// Returns `Some(self.selected)` only when `self.selected` is a valid slot currently
     /// hosted on `self.active_monitor`, preventing controller and keyboard actions from
     /// silently mutating off-screen panes while viewing an empty monitor.
-    pub(crate) fn selected_on_active_monitor(&self, mon_count: usize) -> Option<usize> {
+    pub fn selected_on_active_monitor(&self, mon_count: usize) -> Option<usize> {
         let mc = mon_count.max(1);
         let active = self.active_monitor.min(mc - 1);
         self.slots
@@ -91,7 +91,7 @@ impl LayoutStudio {
 
     /// Ensures `selected` points to a pane on `active_monitor` (when any pane exists there)
     /// so switching monitors never leaves controller/keyboard edits targeting an off-screen pane.
-    pub(crate) fn sync_selected_to_monitor(&mut self, mon_count: usize) {
+    pub fn sync_selected_to_monitor(&mut self, mon_count: usize) {
         let mc = mon_count.max(1);
         self.active_monitor = self.active_monitor.min(mc - 1);
         let on_active = self.slots.get(self.selected).is_some_and(|s| slot_monitor(s, mc) == self.active_monitor);
@@ -104,7 +104,7 @@ impl LayoutStudio {
     }
 
     /// Switches `active_monitor` to `mon` and keeps `selected` synchronized to a pane on it.
-    pub(crate) fn set_active_monitor(&mut self, mon: usize, mon_count: usize) {
+    pub fn set_active_monitor(&mut self, mon: usize, mon_count: usize) {
         let mc = mon_count.max(1);
         self.active_monitor = mon.min(mc - 1);
         self.sync_selected_to_monitor(mc);
@@ -114,7 +114,7 @@ impl LayoutStudio {
 
     /// Processes controller buttons, sticks and triggers for Layout Studio.
     /// Returns `true` if the controller asked to save and close Studio.
-    pub(crate) fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
+    pub fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
         let now = Instant::now();
         let dt = now.saturating_duration_since(self.pad.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
         self.pad.last_move_tick = now;

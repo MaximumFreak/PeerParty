@@ -41,11 +41,11 @@ pub(crate) mod win;
 #[cfg(test)]
 mod tests;
 
-pub use geometry::{compute_fit_rotated_aspect, fit_aspect};
+pub use geometry::compute_fit_rotated_aspect;
 #[cfg(any(windows, test))]
 pub use geometry::effective_source_size;
 #[cfg(test)]
-pub use geometry::{compute_fit, map_point_to_source, map_point_to_source_uv};
+pub use geometry::{compute_fit, fit_aspect, map_point_to_source, map_point_to_source_uv};
 #[cfg(any(windows, unix))]
 pub use geometry::map_point_to_source_uv_rotated;
 pub use peerparty_launcher_rt::display::{MonitorBounds, MonitorInfo};
