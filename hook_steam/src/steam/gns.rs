@@ -30,8 +30,7 @@ use peerparty_core::{CloseReason, Event, Lan, PeerId};
 use crate::log;
 use crate::net;
 use crate::steam::lan::{bytes, my_steam_id, peer_of, steam_id};
-use crate::steam::obj::call_real;
-use crate::sys::vtable::vmethod;
+use crate::steam::obj::{call_real, vtable_group};
 
 const PREFIX: &str = "steam:gns:";
 const MSG_SOCKET: &str = "steam:msg";
@@ -835,47 +834,7 @@ pub fn sockets(version: &str) -> Vec<(&'static str, usize)> {
     if version == "SteamNetworkingSockets001" {
         return Vec::new();
     }
-    vec![
-        ("CreateListenSocketIP", create_listen_ip as *const () as usize),
-        ("CreateListenSocketIP~1", create_listen_ip_1 as *const () as usize),
-        ("ConnectByIPAddress", connect_ip as *const () as usize),
-        ("ConnectByIPAddress~1", connect_ip_1 as *const () as usize),
-        ("CreateListenSocketP2P", create_listen_p2p as *const () as usize),
-        ("CreateListenSocketP2P~1", create_listen_p2p_1 as *const () as usize),
-        ("ConnectP2P", connect_p2p as *const () as usize),
-        ("ConnectP2P~2", connect_p2p_2 as *const () as usize),
-        ("AcceptConnection", accept_connection as *const () as usize),
-        ("CloseConnection", close_connection as *const () as usize),
-        ("CloseListenSocket", close_listen as *const () as usize),
-        ("SetConnectionUserData", set_user_data as *const () as usize),
-        ("GetConnectionUserData", get_user_data as *const () as usize),
-        ("SetConnectionName", set_name as *const () as usize),
-        ("GetConnectionName", get_name as *const () as usize),
-        ("SendMessageToConnection", send_message as *const () as usize),
-        ("SendMessageToConnection~4", send_message_4 as *const () as usize),
-        ("SendMessages", send_messages as *const () as usize),
-        ("SendMessages~3", send_messages_3 as *const () as usize),
-        ("FlushMessagesOnConnection", flush_messages as *const () as usize),
-        ("ReceiveMessagesOnConnection", receive_on_connection as *const () as usize),
-        ("ReceiveMessagesOnListenSocket~3", receive_on_listen as *const () as usize),
-        ("GetConnectionInfo", get_connection_info as *const () as usize),
-        ("GetConnectionRealTimeStatus", get_realtime_status as *const () as usize),
-        ("GetQuickConnectionStatus~2", get_quick_status as *const () as usize),
-        ("GetDetailedConnectionStatus", get_detailed_status as *const () as usize),
-        ("GetListenSocketAddress", get_listen_address as *const () as usize),
-        ("CreateSocketPair", create_socket_pair as *const () as usize),
-        ("CreateSocketPair~5", create_socket_pair as *const () as usize),
-        ("CreateSocketPair~3", create_socket_pair_3 as *const () as usize),
-        ("ConfigureConnectionLanes", configure_lanes as *const () as usize),
-        ("GetIdentity", get_identity as *const () as usize),
-        ("InitAuthentication", init_authentication as *const () as usize),
-        ("GetAuthenticationStatus", get_auth_status as *const () as usize),
-        ("CreatePollGroup", create_poll_group as *const () as usize),
-        ("DestroyPollGroup", destroy_poll_group as *const () as usize),
-        ("SetConnectionPollGroup", set_poll_group as *const () as usize),
-        ("ReceiveMessagesOnPollGroup", receive_on_poll_group as *const () as usize),
-        ("RunCallbacks", run_callbacks as *const () as usize),
-    ]
+    sockets_table()
 }
 
 fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) -> u32 {
@@ -898,120 +857,6 @@ fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) 
         if server { " (game server)" } else { "" }
     );
     h
-}
-
-vmethod! {
-    fn create_listen_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
-        let port = if addr.is_null() { 0 } else { unsafe { std::ptr::read_unaligned(addr) }.port };
-        listen(None, Some(port), unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
-    }
-}
-
-vmethod! {
-    fn create_listen_ip_1(this: usize, addr: *const IpAddr) -> u32 {
-        unsafe { create_listen_ip(this, addr, 0, std::ptr::null()) }
-    }
-}
-
-vmethod! {
-    fn connect_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
-        let a = if addr.is_null() { IpAddr::default() } else { unsafe { std::ptr::read_unaligned(addr) } };
-        let ip = ipv4_of(&a);
-        let port = a.port;
-        let cb = unsafe { option_callback(n, opts, CB_STATUS) };
-        let client_server = server_side(this);
-        let socket = format!("{PREFIX}ip:{port}:{}", nonce());
-        let explicit_loopback = ip.is_none() || ip.is_some_and(|v| v.is_loopback() || v.is_unspecified());
-        if explicit_loopback || ip.is_some_and(is_local_ip) {
-            let mut s = crate::sys::lock(&S);
-            if let Some((lh, lcb, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
-                return connect_loopback(&mut s, socket, cb, a, client_server, 0, lh, lcb, lserver);
-            }
-        }
-        let remote_ip = ip.filter(|ip| !ip.is_loopback() && !ip.is_unspecified());
-        let peer = find_ip_listener(remote_ip, port);
-        let remote = peer.map_or(0, |p| ip_listener_server(p, port));
-        let wait = Some(Wait::Ip(remote_ip, port));
-        connect(peer, socket, cb, a, client_server, remote, wait)
-    }
-}
-
-vmethod! {
-    fn connect_ip_1(this: usize, addr: *const IpAddr) -> u32 {
-        unsafe { connect_ip(this, addr, 0, std::ptr::null()) }
-    }
-}
-
-vmethod! {
-    fn create_listen_p2p(this: usize, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
-        listen(Some(port), None, unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
-    }
-}
-
-vmethod! {
-    fn create_listen_p2p_1(this: usize, port: i32) -> u32 {
-        unsafe { create_listen_p2p(this, port, 0, std::ptr::null()) }
-    }
-}
-
-vmethod! {
-    fn connect_p2p(this: usize, who: *const Identity, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
-        let peer = unsafe { peer_of_identity(who) };
-        let addr = ip_addr(peer.and_then(|p| lan()?.peer_ip(p)), 0);
-        // A game server's SteamID: it, not its host player, is who answers.
-        let remote = unsafe { identity_steam_id(who) }.filter(|id| crate::steam::gs::is_server(*id)).unwrap_or(0);
-        let cb = unsafe { option_callback(n, opts, CB_STATUS) };
-        let client_server = server_side(this);
-        let socket = if remote != 0 {
-            format!("{PREFIX}p2p:{port}:gs:{}", nonce())
-        } else {
-            format!("{PREFIX}p2p:{port}:{}", nonce())
-        };
-        if peer.is_some() && peer == lan().map(|l| l.me()) {
-            let mut s = crate::sys::lock(&S);
-            if let Some((lh, lcb, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
-                return connect_loopback(&mut s, socket, cb, addr, client_server, remote, lh, lcb, lserver);
-            }
-            drop(s);
-            return connect(None, socket, cb, addr, client_server, remote, None);
-        }
-        // A SteamID not known yet (an invite read before its sender's presence came
-        // in) waits for them a few seconds, as Steam would while it found the route.
-        let wait = unsafe { identity_steam_id(who) }.filter(|&id| id != 0).map(Wait::Steam);
-        connect(peer, socket, cb, addr, client_server, remote, wait)
-    }
-}
-
-vmethod! {
-    fn connect_p2p_2(this: usize, who: *const Identity, port: i32) -> u32 {
-        unsafe { connect_p2p(this, who, port, 0, std::ptr::null()) }
-    }
-}
-
-vmethod! {
-    fn accept_connection(_this: usize, h: u32) -> i32 {
-        let mut s = crate::sys::lock(&S);
-        let Some(c) = s.conns.get(&h) else { return INVALID_PARAM };
-        if c.listen == 0 || c.state != CONNECTING {
-            return INVALID_STATE;
-        }
-        if let Some(other) = c.pair {
-            set_state(&mut s, h, CONNECTED);
-            set_state(&mut s, other, CONNECTED);
-            log!("steam-lan gns accepted loopback {h:#x} <-> {other:#x}");
-            return OK;
-        }
-        let (peer, socket) = (c.peer, c.socket.clone());
-        drop(s);
-        match (peer, lan()) {
-            (Some(p), Some(lan)) => {
-                lan.accept(p, &socket);
-                log!("steam-lan gns accepted {h:#x}");
-                OK
-            }
-            _ => NO_CONNECTION,
-        }
-    }
 }
 
 /// Ends a connection from our side: the peer hears why, the handle is gone.
@@ -1038,91 +883,6 @@ fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> bool {
         lan.clear(Some(p), Some(&c.socket));
     }
     true
-}
-
-vmethod! {
-    fn close_connection(_this: usize, h: u32, reason: i32, debug: *const c_char, _linger: bool) -> bool {
-        let debug = crate::sys::read::cstr(debug as usize).unwrap_or_default();
-        let closed = close_conn(&mut crate::sys::lock(&S), h, reason, &debug);
-        log!("steam-lan gns close {h:#x} reason={reason} {debug:?} -> {closed}");
-        closed
-    }
-}
-
-vmethod! {
-    fn close_listen(_this: usize, h: u32) -> bool {
-        let mut s = crate::sys::lock(&S);
-        if s.listens.remove(&h).is_none() {
-            return false;
-        }
-        // Its accepted connections close with it.
-        let mine: Vec<u32> = s.conns.iter().filter(|(_, c)| c.listen == h).map(|(k, _)| *k).collect();
-        for c in mine {
-            close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed");
-        }
-        announce_ports(&s);
-        true
-    }
-}
-
-vmethod! {
-    fn set_user_data(_this: usize, h: u32, data: i64) -> bool {
-        match crate::sys::lock(&S).conns.get_mut(&h) {
-            Some(c) => {
-                c.user_data = data;
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-vmethod! {
-    fn get_user_data(_this: usize, h: u32) -> i64 {
-        crate::sys::lock(&S).conns.get(&h).map_or(-1, |c| c.user_data)
-    }
-}
-
-vmethod! {
-    fn set_name(_this: usize, h: u32, name: *const c_char) {
-        if let Some(c) = crate::sys::lock(&S).conns.get_mut(&h) {
-            c.name = crate::sys::read::cstr(name as usize).unwrap_or_default();
-        }
-    }
-}
-
-vmethod! {
-    fn get_name(_this: usize, h: u32, buf: *mut c_char, len: i32) -> bool {
-        let Some(name) = crate::sys::lock(&S).conns.get(&h).map(|c| c.name.clone()) else { return false };
-        if !buf.is_null() && len > 0 {
-            let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
-            text_into(dst, &name);
-        }
-        true
-    }
-}
-
-vmethod! {
-    fn send_message(_this: usize, h: u32, data: *const u8, len: u32, flags: i32, out: *mut i64) -> i32 {
-        if len > MAX_MESSAGE || (data.is_null() && len > 0) {
-            if !out.is_null() {
-                unsafe { *out = 0 };
-            }
-            return INVALID_PARAM;
-        }
-        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
-        let (r, number) = send(h, body, flags);
-        if !out.is_null() {
-            unsafe { *out = number };
-        }
-        r
-    }
-}
-
-vmethod! {
-    fn send_message_4(this: usize, h: u32, data: *const u8, len: u32, flags: i32) -> i32 {
-        unsafe { send_message(this, h, data, len, flags, std::ptr::null_mut()) }
-    }
 }
 
 /// SendMessages takes ownership of the messages: each is released once sent, and a
@@ -1154,61 +914,6 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
     }
 }
 
-vmethod! {
-    fn send_messages(_this: usize, n: i32, msgs: *const *mut Message, out: *mut i64, delete_failed: bool) {
-        send_many(n, msgs, out, delete_failed);
-    }
-}
-
-vmethod! {
-    fn send_messages_3(_this: usize, n: i32, msgs: *const *mut Message, out: *mut i64) {
-        send_many(n, msgs, out, true);
-    }
-}
-
-vmethod! {
-    fn flush_messages(_this: usize, h: u32) -> i32 {
-        if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM }
-    }
-}
-
-vmethod! {
-    fn receive_on_connection(_this: usize, h: u32, out: *mut *mut Message, max: i32) -> i32 {
-        if !crate::sys::lock(&S).conns.contains_key(&h) {
-            return -1;
-        }
-        receive(out, max, |_, c| c == h)
-    }
-}
-
-vmethod! {
-    fn receive_on_listen(_this: usize, l: u32, out: *mut *mut Message, max: i32) -> i32 {
-        if !crate::sys::lock(&S).listens.contains_key(&l) {
-            return -1;
-        }
-        receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.listen == l))
-    }
-}
-
-vmethod! {
-    fn receive_on_poll_group(_this: usize, g: u32, out: *mut *mut Message, max: i32) -> i32 {
-        if !crate::sys::lock(&S).groups.contains(&g) {
-            return -1;
-        }
-        receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.group == g))
-    }
-}
-
-vmethod! {
-    fn get_connection_info(_this: usize, h: u32, out: *mut ConnInfo) -> bool {
-        let Some(info) = crate::sys::lock(&S).conns.get(&h).map(info_of) else { return false };
-        if !out.is_null() {
-            unsafe { out.write(info) };
-        }
-        true
-    }
-}
-
 fn status_of(state: i32) -> RealTimeStatus {
     RealTimeStatus {
         state,
@@ -1226,66 +931,6 @@ fn status_of(state: i32) -> RealTimeStatus {
         queue_time: 0,
         max_jitter: 0,
         reserved: [0; 15],
-    }
-}
-
-vmethod! {
-    fn get_realtime_status(_this: usize, h: u32, out: *mut RealTimeStatus, lanes: i32, lane_out: *mut u8) -> i32 {
-        let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return INVALID_PARAM };
-        let lane_bytes = if !lane_out.is_null() && lanes > 0 {
-            let Some(bytes) = (lanes as usize).checked_mul(64).filter(|&b| b <= isize::MAX as usize) else {
-                return INVALID_PARAM;
-            };
-            bytes
-        } else {
-            0
-        };
-        if !out.is_null() {
-            unsafe { out.write(status_of(state)) };
-        }
-        // SteamNetConnectionRealTimeLaneStatus_t: 64 bytes each, all quiet.
-        if lane_bytes > 0 {
-            unsafe { std::ptr::write_bytes(lane_out, 0, lane_bytes) };
-        }
-        OK
-    }
-}
-
-vmethod! {
-    /// The older SteamNetworkingQuickConnectionStatus shares the real-time status's
-    /// fields up to the queue time; only that much is written.
-    fn get_quick_status(_this: usize, h: u32, out: *mut u8) -> bool {
-        let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return false };
-        if !out.is_null() {
-            let st = status_of(state);
-            unsafe { std::ptr::copy_nonoverlapping(&st as *const RealTimeStatus as *const u8, out, 56) };
-        }
-        true
-    }
-}
-
-vmethod! {
-    fn get_detailed_status(_this: usize, h: u32, buf: *mut c_char, len: i32) -> i32 {
-        let Some(c) = crate::sys::lock(&S).conns.get(&h).map(|c| format!("PeerParty LAN connection on {} (state {})", c.socket, c.state)) else {
-            return -1;
-        };
-        if buf.is_null() || len <= c.len() as i32 {
-            return c.len() as i32 + 1;
-        }
-        let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
-        text_into(dst, &c);
-        0
-    }
-}
-
-vmethod! {
-    fn get_listen_address(_this: usize, h: u32, out: *mut IpAddr) -> bool {
-        let Some(port) = crate::sys::lock(&S).listens.get(&h).and_then(|l| l.ip_port) else { return false };
-        if !out.is_null() {
-            let ip = std::net::IpAddr::V4(crate::steam::gs::local_ipv4());
-            unsafe { std::ptr::write_unaligned(out, ip_addr(Some(ip), port)) };
-        }
-        true
     }
 }
 
@@ -1313,163 +958,297 @@ fn make_socket_pair(this: usize, a: *mut u32, b: *mut u32, ia: *const Identity, 
     true
 }
 
-vmethod! {
-    fn create_socket_pair(this: usize, a: *mut u32, b: *mut u32, _loopback: bool, ia: *const Identity, ib: *const Identity) -> bool {
-        make_socket_pair(this, a, b, ia, ib)
-    }
-}
-
-vmethod! {
-    fn create_socket_pair_3(this: usize, a: *mut u32, b: *mut u32, _loopback: bool) -> bool {
-        make_socket_pair(this, a, b, std::ptr::null(), std::ptr::null())
-    }
-}
-
-vmethod! { fn configure_lanes(_this: usize, h: u32, _n: i32, _p: *const i32, _w: *const u16) -> i32 { if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM } } }
-
-vmethod! {
-    fn get_identity(this: usize, out: *mut Identity) -> bool {
-        let id = local_id(crate::steam::obj::is_server(this));
-        if !out.is_null() {
-            unsafe { std::ptr::write_unaligned(out, steam_identity(id)) };
+vtable_group! {
+    fn sockets_table() {
+        "CreateListenSocketIP" fn create_listen_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
+            let port = if addr.is_null() { 0 } else { unsafe { std::ptr::read_unaligned(addr) }.port };
+            listen(None, Some(port), unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
         }
-        id != 0
-    }
-}
-
-vmethod! { fn init_authentication(_this: usize) -> i32 { AVAILABLE } }
-
-vmethod! {
-    fn get_auth_status(_this: usize, out: *mut u8) -> i32 {
-        // SteamNetAuthenticationStatus_t: availability, then a 256-byte message.
-        if !out.is_null() {
-            unsafe {
-                std::ptr::write_bytes(out, 0, 260);
-                *(out as *mut i32) = AVAILABLE;
+        "CreateListenSocketIP~1" fn create_listen_ip_1(this: usize, addr: *const IpAddr) -> u32 {
+            unsafe { create_listen_ip(this, addr, 0, std::ptr::null()) }
+        }
+        "ConnectByIPAddress" fn connect_ip(this: usize, addr: *const IpAddr, n: i32, opts: *const ConfigValue) -> u32 {
+            let a = if addr.is_null() { IpAddr::default() } else { unsafe { std::ptr::read_unaligned(addr) } };
+            let ip = ipv4_of(&a);
+            let port = a.port;
+            let cb = unsafe { option_callback(n, opts, CB_STATUS) };
+            let client_server = server_side(this);
+            let socket = format!("{PREFIX}ip:{port}:{}", nonce());
+            let explicit_loopback = ip.is_none() || ip.is_some_and(|v| v.is_loopback() || v.is_unspecified());
+            if explicit_loopback || ip.is_some_and(is_local_ip) {
+                let mut s = crate::sys::lock(&S);
+                if let Some((lh, lcb, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
+                    return connect_loopback(&mut s, socket, cb, a, client_server, 0, lh, lcb, lserver);
+                }
+            }
+            let remote_ip = ip.filter(|ip| !ip.is_loopback() && !ip.is_unspecified());
+            let peer = find_ip_listener(remote_ip, port);
+            let remote = peer.map_or(0, |p| ip_listener_server(p, port));
+            let wait = Some(Wait::Ip(remote_ip, port));
+            connect(peer, socket, cb, a, client_server, remote, wait)
+        }
+        "ConnectByIPAddress~1" fn connect_ip_1(this: usize, addr: *const IpAddr) -> u32 {
+            unsafe { connect_ip(this, addr, 0, std::ptr::null()) }
+        }
+        "CreateListenSocketP2P" fn create_listen_p2p(this: usize, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
+            listen(Some(port), None, unsafe { option_callback(n, opts, CB_STATUS) }, server_side(this))
+        }
+        "CreateListenSocketP2P~1" fn create_listen_p2p_1(this: usize, port: i32) -> u32 {
+            unsafe { create_listen_p2p(this, port, 0, std::ptr::null()) }
+        }
+        "ConnectP2P" fn connect_p2p(this: usize, who: *const Identity, port: i32, n: i32, opts: *const ConfigValue) -> u32 {
+            let peer = unsafe { peer_of_identity(who) };
+            let addr = ip_addr(peer.and_then(|p| lan()?.peer_ip(p)), 0);
+            // A game server's SteamID: it, not its host player, is who answers.
+            let remote = unsafe { identity_steam_id(who) }.filter(|id| crate::steam::gs::is_server(*id)).unwrap_or(0);
+            let cb = unsafe { option_callback(n, opts, CB_STATUS) };
+            let client_server = server_side(this);
+            let socket = if remote != 0 {
+                format!("{PREFIX}p2p:{port}:gs:{}", nonce())
+            } else {
+                format!("{PREFIX}p2p:{port}:{}", nonce())
+            };
+            if peer.is_some() && peer == lan().map(|l| l.me()) {
+                let mut s = crate::sys::lock(&S);
+                if let Some((lh, lcb, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
+                    return connect_loopback(&mut s, socket, cb, addr, client_server, remote, lh, lcb, lserver);
+                }
+                drop(s);
+                return connect(None, socket, cb, addr, client_server, remote, None);
+            }
+            // A SteamID not known yet (an invite read before its sender's presence came
+            // in) waits for them a few seconds, as Steam would while it found the route.
+            let wait = unsafe { identity_steam_id(who) }.filter(|&id| id != 0).map(Wait::Steam);
+            connect(peer, socket, cb, addr, client_server, remote, wait)
+        }
+        "ConnectP2P~2" fn connect_p2p_2(this: usize, who: *const Identity, port: i32) -> u32 {
+            unsafe { connect_p2p(this, who, port, 0, std::ptr::null()) }
+        }
+        "AcceptConnection" fn accept_connection(_this: usize, h: u32) -> i32 {
+            let mut s = crate::sys::lock(&S);
+            let Some(c) = s.conns.get(&h) else { return INVALID_PARAM };
+            if c.listen == 0 || c.state != CONNECTING {
+                return INVALID_STATE;
+            }
+            if let Some(other) = c.pair {
+                set_state(&mut s, h, CONNECTED);
+                set_state(&mut s, other, CONNECTED);
+                log!("steam-lan gns accepted loopback {h:#x} <-> {other:#x}");
+                return OK;
+            }
+            let (peer, socket) = (c.peer, c.socket.clone());
+            drop(s);
+            match (peer, lan()) {
+                (Some(p), Some(lan)) => {
+                    lan.accept(p, &socket);
+                    log!("steam-lan gns accepted {h:#x}");
+                    OK
+                }
+                _ => NO_CONNECTION,
             }
         }
-        AVAILABLE
-    }
-}
-
-vmethod! {
-    fn create_poll_group(_this: usize) -> u32 {
-        let mut s = crate::sys::lock(&S);
-        let g = new_handle(&mut s);
-        s.groups.insert(g);
-        g
-    }
-}
-
-vmethod! {
-    fn destroy_poll_group(_this: usize, g: u32) -> bool {
-        let mut s = crate::sys::lock(&S);
-        if !s.groups.remove(&g) {
-            return false;
+        "CloseConnection" fn close_connection(_this: usize, h: u32, reason: i32, debug: *const c_char, _linger: bool) -> bool {
+            let debug = crate::sys::read::cstr(debug as usize).unwrap_or_default();
+            let closed = close_conn(&mut crate::sys::lock(&S), h, reason, &debug);
+            log!("steam-lan gns close {h:#x} reason={reason} {debug:?} -> {closed}");
+            closed
         }
-        for c in s.conns.values_mut().filter(|c| c.group == g) {
-            c.group = 0;
-        }
-        true
-    }
-}
-
-vmethod! {
-    fn set_poll_group(_this: usize, h: u32, g: u32) -> bool {
-        let mut s = crate::sys::lock(&S);
-        if g != 0 && !s.groups.contains(&g) {
-            return false;
-        }
-        match s.conns.get_mut(&h) {
-            Some(c) => {
-                c.group = g;
-                true
+        "CloseListenSocket" fn close_listen(_this: usize, h: u32) -> bool {
+            let mut s = crate::sys::lock(&S);
+            if s.listens.remove(&h).is_none() {
+                return false;
             }
-            None => false,
+            // Its accepted connections close with it.
+            let mine: Vec<u32> = s.conns.iter().filter(|(_, c)| c.listen == h).map(|(k, _)| *k).collect();
+            for c in mine {
+                close_conn(&mut s, c, END_APP_GENERIC, "Listen socket closed");
+            }
+            announce_ports(&s);
+            true
         }
+        "SetConnectionUserData" fn set_user_data(_this: usize, h: u32, data: i64) -> bool {
+            match crate::sys::lock(&S).conns.get_mut(&h) {
+                Some(c) => {
+                    c.user_data = data;
+                    true
+                }
+                None => false,
+            }
+        }
+        "GetConnectionUserData" fn get_user_data(_this: usize, h: u32) -> i64 {
+            crate::sys::lock(&S).conns.get(&h).map_or(-1, |c| c.user_data)
+        }
+        "SetConnectionName" fn set_name(_this: usize, h: u32, name: *const c_char) {
+            if let Some(c) = crate::sys::lock(&S).conns.get_mut(&h) {
+                c.name = crate::sys::read::cstr(name as usize).unwrap_or_default();
+            }
+        }
+        "GetConnectionName" fn get_name(_this: usize, h: u32, buf: *mut c_char, len: i32) -> bool {
+            let Some(name) = crate::sys::lock(&S).conns.get(&h).map(|c| c.name.clone()) else { return false };
+            if !buf.is_null() && len > 0 {
+                let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+                text_into(dst, &name);
+            }
+            true
+        }
+        "SendMessageToConnection" fn send_message(_this: usize, h: u32, data: *const u8, len: u32, flags: i32, out: *mut i64) -> i32 {
+            if len > MAX_MESSAGE || (data.is_null() && len > 0) {
+                if !out.is_null() {
+                    unsafe { *out = 0 };
+                }
+                return INVALID_PARAM;
+            }
+            let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+            let (r, number) = send(h, body, flags);
+            if !out.is_null() {
+                unsafe { *out = number };
+            }
+            r
+        }
+        "SendMessageToConnection~4" fn send_message_4(this: usize, h: u32, data: *const u8, len: u32, flags: i32) -> i32 {
+            unsafe { send_message(this, h, data, len, flags, std::ptr::null_mut()) }
+        }
+        "SendMessages" fn send_messages(_this: usize, n: i32, msgs: *const *mut Message, out: *mut i64, delete_failed: bool) {
+            send_many(n, msgs, out, delete_failed);
+        }
+        "SendMessages~3" fn send_messages_3(_this: usize, n: i32, msgs: *const *mut Message, out: *mut i64) {
+            send_many(n, msgs, out, true);
+        }
+        "FlushMessagesOnConnection" fn flush_messages(_this: usize, h: u32) -> i32 {
+            if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM }
+        }
+        "ReceiveMessagesOnConnection" fn receive_on_connection(_this: usize, h: u32, out: *mut *mut Message, max: i32) -> i32 {
+            if !crate::sys::lock(&S).conns.contains_key(&h) {
+                return -1;
+            }
+            receive(out, max, |_, c| c == h)
+        }
+        "ReceiveMessagesOnListenSocket~3" fn receive_on_listen(_this: usize, l: u32, out: *mut *mut Message, max: i32) -> i32 {
+            if !crate::sys::lock(&S).listens.contains_key(&l) {
+                return -1;
+            }
+            receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.listen == l))
+        }
+        "ReceiveMessagesOnPollGroup" fn receive_on_poll_group(_this: usize, g: u32, out: *mut *mut Message, max: i32) -> i32 {
+            if !crate::sys::lock(&S).groups.contains(&g) {
+                return -1;
+            }
+            receive(out, max, |s, c| s.conns.get(&c).is_some_and(|c| c.group == g))
+        }
+        "GetConnectionInfo" fn get_connection_info(_this: usize, h: u32, out: *mut ConnInfo) -> bool {
+            let Some(info) = crate::sys::lock(&S).conns.get(&h).map(info_of) else { return false };
+            if !out.is_null() {
+                unsafe { out.write(info) };
+            }
+            true
+        }
+        "GetConnectionRealTimeStatus" fn get_realtime_status(_this: usize, h: u32, out: *mut RealTimeStatus, lanes: i32, lane_out: *mut u8) -> i32 {
+            let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return INVALID_PARAM };
+            let lane_bytes = if !lane_out.is_null() && lanes > 0 {
+                let Some(bytes) = (lanes as usize).checked_mul(64).filter(|&b| b <= isize::MAX as usize) else {
+                    return INVALID_PARAM;
+                };
+                bytes
+            } else {
+                0
+            };
+            if !out.is_null() {
+                unsafe { out.write(status_of(state)) };
+            }
+            // SteamNetConnectionRealTimeLaneStatus_t: 64 bytes each, all quiet.
+            if lane_bytes > 0 {
+                unsafe { std::ptr::write_bytes(lane_out, 0, lane_bytes) };
+            }
+            OK
+        }
+        /// The older SteamNetworkingQuickConnectionStatus shares the real-time status's
+        /// fields up to the queue time; only that much is written.
+        "GetQuickConnectionStatus~2" fn get_quick_status(_this: usize, h: u32, out: *mut u8) -> bool {
+            let Some(state) = crate::sys::lock(&S).conns.get(&h).map(|c| c.state) else { return false };
+            if !out.is_null() {
+                let st = status_of(state);
+                unsafe { std::ptr::copy_nonoverlapping(&st as *const RealTimeStatus as *const u8, out, 56) };
+            }
+            true
+        }
+        "GetDetailedConnectionStatus" fn get_detailed_status(_this: usize, h: u32, buf: *mut c_char, len: i32) -> i32 {
+            let Some(c) = crate::sys::lock(&S).conns.get(&h).map(|c| format!("PeerParty LAN connection on {} (state {})", c.socket, c.state)) else {
+                return -1;
+            };
+            if buf.is_null() || len <= c.len() as i32 {
+                return c.len() as i32 + 1;
+            }
+            let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+            text_into(dst, &c);
+            0
+        }
+        "GetListenSocketAddress" fn get_listen_address(_this: usize, h: u32, out: *mut IpAddr) -> bool {
+            let Some(port) = crate::sys::lock(&S).listens.get(&h).and_then(|l| l.ip_port) else { return false };
+            if !out.is_null() {
+                let ip = std::net::IpAddr::V4(crate::steam::gs::local_ipv4());
+                unsafe { std::ptr::write_unaligned(out, ip_addr(Some(ip), port)) };
+            }
+            true
+        }
+        "CreateSocketPair" | "CreateSocketPair~5" fn create_socket_pair(this: usize, a: *mut u32, b: *mut u32, _loopback: bool, ia: *const Identity, ib: *const Identity) -> bool {
+            make_socket_pair(this, a, b, ia, ib)
+        }
+        "CreateSocketPair~3" fn create_socket_pair_3(this: usize, a: *mut u32, b: *mut u32, _loopback: bool) -> bool {
+            make_socket_pair(this, a, b, std::ptr::null(), std::ptr::null())
+        }
+        "ConfigureConnectionLanes" fn configure_lanes(_this: usize, h: u32, _n: i32, _p: *const i32, _w: *const u16) -> i32 { if crate::sys::lock(&S).conns.contains_key(&h) { OK } else { INVALID_PARAM } }
+        "GetIdentity" fn get_identity(this: usize, out: *mut Identity) -> bool {
+            let id = local_id(crate::steam::obj::is_server(this));
+            if !out.is_null() {
+                unsafe { std::ptr::write_unaligned(out, steam_identity(id)) };
+            }
+            id != 0
+        }
+        "InitAuthentication" fn init_authentication(_this: usize) -> i32 { AVAILABLE }
+        "GetAuthenticationStatus" fn get_auth_status(_this: usize, out: *mut u8) -> i32 {
+            // SteamNetAuthenticationStatus_t: availability, then a 256-byte message.
+            if !out.is_null() {
+                unsafe {
+                    std::ptr::write_bytes(out, 0, 260);
+                    *(out as *mut i32) = AVAILABLE;
+                }
+            }
+            AVAILABLE
+        }
+        "CreatePollGroup" fn create_poll_group(_this: usize) -> u32 {
+            let mut s = crate::sys::lock(&S);
+            let g = new_handle(&mut s);
+            s.groups.insert(g);
+            g
+        }
+        "DestroyPollGroup" fn destroy_poll_group(_this: usize, g: u32) -> bool {
+            let mut s = crate::sys::lock(&S);
+            if !s.groups.remove(&g) {
+                return false;
+            }
+            for c in s.conns.values_mut().filter(|c| c.group == g) {
+                c.group = 0;
+            }
+            true
+        }
+        "SetConnectionPollGroup" fn set_poll_group(_this: usize, h: u32, g: u32) -> bool {
+            let mut s = crate::sys::lock(&S);
+            if g != 0 && !s.groups.contains(&g) {
+                return false;
+            }
+            match s.conns.get_mut(&h) {
+                Some(c) => {
+                    c.group = g;
+                    true
+                }
+                None => false,
+            }
+        }
+        "RunCallbacks" fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::lan::pump); }
     }
 }
-
-vmethod! { fn run_callbacks(_this: usize) { let _ = std::panic::catch_unwind(crate::steam::lan::pump); } }
 
 // ---- ISteamNetworkingMessages ----
-
-pub fn messages() -> Vec<(&'static str, usize)> {
-    vec![
-        ("SendMessageToUser", send_to_user as *const () as usize),
-        ("ReceiveMessagesOnChannel", receive_on_channel as *const () as usize),
-        ("AcceptSessionWithUser", accept_session as *const () as usize),
-        ("CloseSessionWithUser", close_session as *const () as usize),
-        ("CloseChannelWithUser", close_channel as *const () as usize),
-        ("GetSessionConnectionInfo", session_info as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
-        crate::steam::gs::note_join_activity();
-        let (Some(peer), Some(lan)) = (unsafe { peer_of_identity(who) }, lan()) else { return NO_CONNECTION };
-        if len > MAX_MESSAGE {
-            return LIMIT_EXCEEDED;
-        }
-        if data.is_null() && len > 0 {
-            return INVALID_PARAM;
-        }
-        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
-        crate::sys::lock(&S).sessions.insert(peer);
-        let body = crate::steam::lan::ids_out(peer, body);
-        lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
-        OK
-    }
-}
-
-vmethod! {
-    fn receive_on_channel(_this: usize, channel: i32, out: *mut *mut Message, max: i32) -> i32 {
-        let Some(lan) = lan() else { return 0 };
-        if out.is_null() || max <= 0 {
-            return 0;
-        }
-        let mut n = 0;
-        while n < max {
-            let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
-            crate::steam::lan::ids_in(p.peer, &mut p.data);
-            unsafe { *out.add(n as usize) = hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0) };
-            n += 1;
-        }
-        n
-    }
-}
-
-vmethod! {
-    fn accept_session(_this: usize, who: *const Identity) -> bool {
-        match (unsafe { peer_of_identity(who) }, lan()) {
-            (Some(p), Some(lan)) => {
-                crate::sys::lock(&S).sessions.insert(p);
-                lan.accept(p, MSG_SOCKET);
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-vmethod! {
-    fn close_session(_this: usize, who: *const Identity) -> bool {
-        match (unsafe { peer_of_identity(who) }, lan()) {
-            (Some(p), Some(lan)) => {
-                let had = crate::sys::lock(&S).sessions.remove(&p);
-                if had {
-                    log!("steam-lan CloseSessionWithUser {}: the game ends its messages session; the link as it did: {}", steam_id(p), lan.describe_link(p));
-                }
-                lan.close(p, Some(MSG_SOCKET));
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-vmethod! { fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool { unsafe { peer_of_identity(who) }.is_some() } }
 
 fn session_conn_info(p: PeerId, state: i32) -> ConnInfo {
     let mut c = new_conn(Some(p), MSG_SOCKET.into(), 0, 0, ip_addr(lan().and_then(|l| l.peer_ip(p)), 0));
@@ -1477,39 +1256,78 @@ fn session_conn_info(p: PeerId, state: i32) -> ConnInfo {
     info_of(&c)
 }
 
-vmethod! {
-    fn session_info(_this: usize, who: *const Identity, info: *mut ConnInfo, status: *mut RealTimeStatus) -> i32 {
-        let Some(p) = (unsafe { peer_of_identity(who) }) else { return NONE };
-        let state = if crate::sys::lock(&S).sessions.contains(&p) { CONNECTED } else { NONE };
-        unsafe {
-            if !info.is_null() {
-                info.write(session_conn_info(p, state));
+vtable_group! {
+    pub fn messages() {
+        "SendMessageToUser" fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
+            crate::steam::gs::note_join_activity();
+            let (Some(peer), Some(lan)) = (unsafe { peer_of_identity(who) }, lan()) else { return NO_CONNECTION };
+            if len > MAX_MESSAGE {
+                return LIMIT_EXCEEDED;
             }
-            if !status.is_null() {
-                status.write(status_of(state));
+            if data.is_null() && len > 0 {
+                return INVALID_PARAM;
+            }
+            let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+            crate::sys::lock(&S).sessions.insert(peer);
+            let body = crate::steam::lan::ids_out(peer, body);
+            lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
+            OK
+        }
+        "ReceiveMessagesOnChannel" fn receive_on_channel(_this: usize, channel: i32, out: *mut *mut Message, max: i32) -> i32 {
+            let Some(lan) = lan() else { return 0 };
+            if out.is_null() || max <= 0 {
+                return 0;
+            }
+            let mut n = 0;
+            while n < max {
+                let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
+                crate::steam::lan::ids_in(p.peer, &mut p.data);
+                unsafe { *out.add(n as usize) = hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0) };
+                n += 1;
+            }
+            n
+        }
+        "AcceptSessionWithUser" fn accept_session(_this: usize, who: *const Identity) -> bool {
+            match (unsafe { peer_of_identity(who) }, lan()) {
+                (Some(p), Some(lan)) => {
+                    crate::sys::lock(&S).sessions.insert(p);
+                    lan.accept(p, MSG_SOCKET);
+                    true
+                }
+                _ => false,
             }
         }
-        state
+        "CloseSessionWithUser" fn close_session(_this: usize, who: *const Identity) -> bool {
+            match (unsafe { peer_of_identity(who) }, lan()) {
+                (Some(p), Some(lan)) => {
+                    let had = crate::sys::lock(&S).sessions.remove(&p);
+                    if had {
+                        log!("steam-lan CloseSessionWithUser {}: the game ends its messages session; the link as it did: {}", steam_id(p), lan.describe_link(p));
+                    }
+                    lan.close(p, Some(MSG_SOCKET));
+                    true
+                }
+                _ => false,
+            }
+        }
+        "CloseChannelWithUser" fn close_channel(_this: usize, who: *const Identity, _channel: i32) -> bool { unsafe { peer_of_identity(who) }.is_some() }
+        "GetSessionConnectionInfo" fn session_info(_this: usize, who: *const Identity, info: *mut ConnInfo, status: *mut RealTimeStatus) -> i32 {
+            let Some(p) = (unsafe { peer_of_identity(who) }) else { return NONE };
+            let state = if crate::sys::lock(&S).sessions.contains(&p) { CONNECTED } else { NONE };
+            unsafe {
+                if !info.is_null() {
+                    info.write(session_conn_info(p, state));
+                }
+                if !status.is_null() {
+                    status.write(status_of(state));
+                }
+            }
+            state
+        }
     }
 }
 
 // ---- ISteamNetworkingUtils ----
-
-pub fn utils() -> Vec<(&'static str, usize)> {
-    vec![
-        ("GetRelayNetworkStatus", relay_status as *const () as usize),
-        ("GetLocalPingLocation", local_ping_location as *const () as usize),
-        ("EstimatePingTimeBetweenTwoLocations", ping_between as *const () as usize),
-        ("EstimatePingTimeFromLocalHost", ping_from_here as *const () as usize),
-        ("ConvertPingLocationToString", ping_location_string as *const () as usize),
-        ("ParsePingLocationString", parse_ping_location as *const () as usize),
-        ("CheckPingDataUpToDate", ping_up_to_date as *const () as usize),
-        ("GetPingToDataCenter", ping_to_data_center as *const () as usize),
-        ("GetDirectPingToPOP", ping_to_pop as *const () as usize),
-        ("GetLocalTimestamp", local_timestamp as *const () as usize),
-        ("SetConfigValue", set_config_value as *const () as usize),
-    ]
-}
 
 /// SteamRelayNetworkStatus_t, all available.
 fn relay_bytes() -> Vec<u8> {
@@ -1520,92 +1338,76 @@ fn relay_bytes() -> Vec<u8> {
     b
 }
 
-vmethod! {
-    fn relay_status(_this: usize, out: *mut u8) -> i32 {
-        if !out.is_null() {
-            let b = relay_bytes();
-            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+vtable_group! {
+    pub fn utils() {
+        "GetRelayNetworkStatus" fn relay_status(_this: usize, out: *mut u8) -> i32 {
+            if !out.is_null() {
+                let b = relay_bytes();
+                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+            }
+            AVAILABLE
         }
-        AVAILABLE
-    }
-}
-
-vmethod! {
-    fn local_ping_location(_this: usize, out: *mut u8) -> f32 {
-        if !out.is_null() {
-            unsafe { std::ptr::write_bytes(out, 0, 512) };
+        "GetLocalPingLocation" fn local_ping_location(_this: usize, out: *mut u8) -> f32 {
+            if !out.is_null() {
+                unsafe { std::ptr::write_bytes(out, 0, 512) };
+            }
+            1.0
         }
-        1.0
-    }
-}
-
-vmethod! { fn ping_between(_this: usize, _a: *const u8, _b: *const u8) -> i32 { 1 } }
-vmethod! { fn ping_from_here(_this: usize, _a: *const u8) -> i32 { 1 } }
-
-vmethod! {
-    fn ping_location_string(_this: usize, _loc: *const u8, buf: *mut c_char, len: i32) {
-        if !buf.is_null() && len > 0 {
-            let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
-            text_into(dst, "lan");
-        }
-    }
-}
-
-vmethod! {
-    fn parse_ping_location(_this: usize, _s: *const c_char, out: *mut u8) -> bool {
-        if !out.is_null() {
-            unsafe { std::ptr::write_bytes(out, 0, 512) };
-        }
-        true
-    }
-}
-
-vmethod! { fn ping_up_to_date(_this: usize, _age: f32) -> bool { true } }
-
-vmethod! {
-    fn ping_to_data_center(_this: usize, _pop: u32, via: *mut u32) -> i32 {
-        if !via.is_null() {
-            unsafe { *via = 0 };
-        }
-        1
-    }
-}
-
-vmethod! { fn ping_to_pop(_this: usize, _pop: u32) -> i32 { 1 } }
-vmethod! { fn local_timestamp(_this: usize) -> i64 { now_us() } }
-
-vmethod! {
-    /// Callback functions for our objects (or global ones) are kept here; everything
-    /// else, and the global ones too, still goes to Steam.
-    fn set_config_value(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
-        if (CB_STATUS..=CB_SESSION_FAILED).contains(&value) && kind == CONFIG_PTR {
-            let f = if arg.is_null() { 0 } else { unsafe { *(arg as *const usize) } };
-            let mut s = crate::sys::lock(&S);
-            let h = obj as u32;
-            match scope {
-                SCOPE_GLOBAL => {
-                    s.global.insert(value, f);
-                }
-                SCOPE_LISTEN => {
-                    if let Some(l) = s.listens.get_mut(&h) {
-                        if value == CB_STATUS {
-                            l.status_cb = f;
-                        }
-                        return true;
-                    }
-                }
-                SCOPE_CONNECTION => {
-                    if let Some(c) = s.conns.get_mut(&h) {
-                        if value == CB_STATUS {
-                            c.status_cb = f;
-                        }
-                        return true;
-                    }
-                }
-                _ => {}
+        "EstimatePingTimeBetweenTwoLocations" fn ping_between(_this: usize, _a: *const u8, _b: *const u8) -> i32 { 1 }
+        "EstimatePingTimeFromLocalHost" fn ping_from_here(_this: usize, _a: *const u8) -> i32 { 1 }
+        "ConvertPingLocationToString" fn ping_location_string(_this: usize, _loc: *const u8, buf: *mut c_char, len: i32) {
+            if !buf.is_null() && len > 0 {
+                let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+                text_into(dst, "lan");
             }
         }
-        call_real!(this, "SetConfigValue", fn(i32, i32, isize, i32, *const u8) -> bool, true, value, scope, obj, kind, arg)
+        "ParsePingLocationString" fn parse_ping_location(_this: usize, _s: *const c_char, out: *mut u8) -> bool {
+            if !out.is_null() {
+                unsafe { std::ptr::write_bytes(out, 0, 512) };
+            }
+            true
+        }
+        "CheckPingDataUpToDate" fn ping_up_to_date(_this: usize, _age: f32) -> bool { true }
+        "GetPingToDataCenter" fn ping_to_data_center(_this: usize, _pop: u32, via: *mut u32) -> i32 {
+            if !via.is_null() {
+                unsafe { *via = 0 };
+            }
+            1
+        }
+        "GetDirectPingToPOP" fn ping_to_pop(_this: usize, _pop: u32) -> i32 { 1 }
+        "GetLocalTimestamp" fn local_timestamp(_this: usize) -> i64 { now_us() }
+        /// Callback functions for our objects (or global ones) are kept here; everything
+        /// else, and the global ones too, still goes to Steam.
+        "SetConfigValue" fn set_config_value(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
+            if (CB_STATUS..=CB_SESSION_FAILED).contains(&value) && kind == CONFIG_PTR {
+                let f = if arg.is_null() { 0 } else { unsafe { *(arg as *const usize) } };
+                let mut s = crate::sys::lock(&S);
+                let h = obj as u32;
+                match scope {
+                    SCOPE_GLOBAL => {
+                        s.global.insert(value, f);
+                    }
+                    SCOPE_LISTEN => {
+                        if let Some(l) = s.listens.get_mut(&h) {
+                            if value == CB_STATUS {
+                                l.status_cb = f;
+                            }
+                            return true;
+                        }
+                    }
+                    SCOPE_CONNECTION => {
+                        if let Some(c) = s.conns.get_mut(&h) {
+                            if value == CB_STATUS {
+                                c.status_cb = f;
+                            }
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            call_real!(this, "SetConfigValue", fn(i32, i32, isize, i32, *const u8) -> bool, true, value, scope, obj, kind, arg)
+        }
     }
 }
 

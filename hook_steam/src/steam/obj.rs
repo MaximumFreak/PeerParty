@@ -57,6 +57,47 @@ macro_rules! call_real {
 }
 pub(crate) use call_real;
 
+/// Defines a `$vis fn $group() -> Vec<(&'static str, usize)>` registration table alongside
+/// its `vmethod!` definitions, preserving literal `-> bool` for `vmethod!`'s ABI arm.
+macro_rules! vtable_group {
+    ($vis:vis fn $group:ident() { $($body:tt)* }) => {
+        $crate::steam::obj::vtable_group!(@parse [$vis] $group [] $($body)*);
+    };
+    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]) => {
+        $vis fn $group() -> Vec<(&'static str, usize)> {
+            vec![$($entry,)*]
+        }
+    };
+    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
+        $slot:literal => $target:ident; $($rest:tt)*
+    ) => {
+        $crate::steam::obj::vtable_group!(@parse [$vis] $group [$($entry,)* ($slot, $target as *const () as usize),] $($rest)*);
+    };
+    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
+        $(#[$m:meta])*
+        $slot:literal $(| $alias:literal)* fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool $body:block
+        $($rest:tt)*
+    ) => {
+        $crate::sys::vtable::vmethod! { $(#[$m])* fn $name($($a: $t),*) -> bool $body }
+        $crate::steam::obj::vtable_group!(@parse [$vis] $group
+            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
+            $($rest)*
+        );
+    };
+    (@parse [$vis:vis] $group:ident [$($entry:expr,)*]
+        $(#[$m:meta])*
+        $slot:literal $(| $alias:literal)* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block
+        $($rest:tt)*
+    ) => {
+        $crate::sys::vtable::vmethod! { $(#[$m])* fn $name($($a: $t),*) $(-> $r)? $body }
+        $crate::steam::obj::vtable_group!(@parse [$vis] $group
+            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
+            $($rest)*
+        );
+    };
+}
+pub(crate) use vtable_group;
+
 /// Calls steam_api's flat function `$f` that returns a CSteamID, the way this build's
 /// flat API returns one (`flat_id`): through a hidden pointer before `self`, or as a
 /// plain number in a register. Gives the SteamID.

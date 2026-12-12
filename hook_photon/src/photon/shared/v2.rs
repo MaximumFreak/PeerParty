@@ -269,14 +269,14 @@ impl Server {
 
     pub(super) fn joined_v2(&mut self, actor: i32) {
         let Some(rates) = self.v2.as_ref().map(|v| v.rates) else { return };
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         if !self.objects.contains_key(&RUNTIME_CONFIG) {
             let mut c = Object::struct_v2(RUNTIME_CONFIG, rc::WORDS, (0, 0), 0);
             for (i, r) in rates.iter().enumerate() {
                 c.set(rc::TICK_RATES + i, *r as i32, tick);
             }
             c.set(rc::SERVER_MODE, SERVER_MODE_SERVER, tick);
-            c.set(rc::PLAYER_MAX, self.players as i32, tick);
+            c.set(rc::PLAYER_MAX, self.core.players as i32, tick);
             c.set(rc::TOPOLOGY, TOPOLOGY_SHARED, tick);
             self.objects.insert(RUNTIME_CONFIG, c);
             // Their state authority is the master client, whoever that is at the time.
@@ -284,7 +284,7 @@ impl Server {
             self.objects.insert(PHYSICS_INFO, Object::struct_v2(PHYSICS_INFO, 10, (0, 0), MASTER_CLIENT));
             self.log.push(format!(
                 "photon: Fusion 2 Shared: runtime config (tick rates client {} / send {}, server {} / send {}; {} players), scene info and physics info objects up",
-                rates[0], rates[1], rates[2], rates[3], self.players
+                rates[0], rates[1], rates[2], rates[3], self.core.players
             ));
         }
         let Some(mut id) = self.v2.as_ref().map(|v| v.next_id) else { return };
@@ -315,17 +315,12 @@ impl Server {
     /// RuntimeConfig's master client follows the room's.
     pub(super) fn sync_master_v2(&mut self) {
         let raw = self.master_raw();
-        let tick = self.tick + 1;
-        let master = self.master;
+        let tick = self.core.tick + 1;
         let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else { return };
         if o.words[rc::MASTER] != raw {
             o.set(rc::MASTER, raw, tick);
             let actor = self.conns.iter().find(|(_, c)| c.raw_player() == raw).map(|(a, _)| *a);
-            let who = match actor {
-                Some(a) if a == master => format!("player {} (actor {a}, the room's master)", raw - 1),
-                Some(a) => format!("player {} (actor {a}; the room's master, actor {master}, isn't connected to Fusion)", raw - 1),
-                None => "nobody (no player is connected)".into(),
-            };
+            let who = self.core.master_who(raw, actor);
             self.log.push(format!("photon: Fusion 2 Shared: master client is {who}"));
         }
     }
@@ -334,14 +329,12 @@ impl Server {
     /// to Fusion, the one RuntimeConfig names if it still is, else the first player. A
     /// session without one has nobody to write its scene.
     fn master_raw(&self) -> i32 {
-        if let Some(c) = self.conns.get(&self.master) {
-            return c.raw_player();
-        }
         let named = self.objects.get(&RUNTIME_CONFIG).map_or(0, |o| o.words[rc::MASTER]);
-        if named > 0 && self.conns.values().any(|c| c.raw_player() == named) {
-            return named;
-        }
-        self.conns.values().map(|c| c.raw_player()).min().unwrap_or(0)
+        self.core.resolve_master_raw(
+            named,
+            self.conns.get(&self.core.master).map(Conn::raw_player),
+            self.conns.values().map(Conn::raw_player),
+        )
     }
 
     /// The scene info's data words, for the status line.
@@ -397,7 +390,7 @@ impl Server {
 
     /// The client's tick against the session clock, for the time feedback.
     fn timing_v2(&mut self, actor: i32, tick: i32, now: i64) {
-        let started = self.started_ms.unwrap_or(now);
+        let started = self.core.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let Some(c) = self.conns.get_mut(&actor) else { return };
         if tick > c.input_tick {
@@ -424,7 +417,7 @@ impl Server {
         for _ in 0..head.destroys {
             destroys.push(r.varlen(8)? as u32);
         }
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         let mut id: i64 = 0;
         for _ in 0..head.updates {
             id = id.checked_add(unzigzag(r.varlen(6)?))?;
@@ -568,7 +561,7 @@ impl Server {
     pub(super) fn internal_v2(&mut self, actor: i32, k: i32, m: &Message, _master: i32) {
         let raw = self.conns[&actor].raw_player();
         let master_raw = self.master_raw();
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         match k {
             kind::REQUEST_STATE_AUTHORITY => {
                 let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else { return };
@@ -616,7 +609,7 @@ impl Server {
     // -------------------------------------------------------------- what the server sends
 
     pub(super) fn send_state_v2(&mut self, actor: i32, out: &mut Out) {
-        let tick = self.tick;
+        let tick = self.core.tick;
         let Some(c) = self.conns.get_mut(&actor) else { return };
         let mut head = Head { tick, ..Head::default() };
         let mut wr = BitWriter::default();
@@ -863,26 +856,15 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::{Deref, DerefMut};
+
+    use super::super::test_client::{ClientBase, rpc};
     use super::*;
 
-    /// A Fusion 2 client as far as the tests need: the handshake, notify headers, and
-    /// its side of the packet layout.
+    /// A Fusion 2 client as far as the tests need.
     struct Client {
-        actor: i32,
-        id: u64,
-        player: i32,
-        counter: u32,
-        seq: u16,
-        recv: u16,
-        mask: u64,
-        frag: Vec<u8>,
-        objects: BTreeMap<u32, Vec<i32>>,
-        tick: i32,
+        base: ClientBase,
         feedback: Vec<f64>,
-        destroyed: Vec<u32>,
-        rpcs: Vec<Vec<u8>>,
-        msg_seq: u64,
-        delivered_seq: u64,
         reliable_send_seq: u32,
         reliable_send_id: i32,
         reliable_recv_seq: u32,
@@ -893,24 +875,19 @@ mod tests {
         reliable: Vec<(i32, i32, [i32; 4], Vec<u8>)>,
     }
 
+    impl Deref for Client {
+        type Target = ClientBase;
+        fn deref(&self) -> &ClientBase { &self.base }
+    }
+    impl DerefMut for Client {
+        fn deref_mut(&mut self) -> &mut ClientBase { &mut self.base }
+    }
+
     impl Client {
         fn new(actor: i32) -> Client {
             Client {
-                actor,
-                id: 0x1234_0000_0000 + actor as u64,
-                player: 0,
-                counter: 0,
-                seq: 0,
-                recv: 0,
-                mask: 0,
-                frag: Vec::new(),
-                objects: BTreeMap::new(),
-                tick: 0,
+                base: ClientBase::new(actor),
                 feedback: Vec::new(),
-                destroyed: Vec::new(),
-                rpcs: Vec::new(),
-                msg_seq: 0,
-                delivered_seq: 0,
                 reliable_send_seq: 0,
                 reliable_send_id: 0,
                 reliable_recv_seq: 0,
@@ -920,26 +897,11 @@ mod tests {
             }
         }
 
-        fn connect(&mut self, s: &mut Server, now: i64) {
-            let mut b = vec![0u8; 152];
-            b[0] = packet::COMMAND;
-            b[1] = packet::CONNECT;
-            b[8..16].copy_from_slice(&self.id.to_le_bytes());
-            let out = s.packet(self.actor, &b, now, 1);
-            let (_, a) = out.iter().find(|(to, _)| *to == self.actor).unwrap();
-            assert_eq!((a[0], a[1]), (packet::COMMAND, packet::ACCEPTED));
-            self.player = i32::from(i16::from_le_bytes([a[10], a[11]])) + 1;
-            self.counter = u32::from_le_bytes(a[24..28].try_into().unwrap());
-        }
-
         /// Sends the objects this client holds (all words; with the header when `create`),
         /// destroys and messages, in one packet.
         fn send(&mut self, s: &mut Server, now: i64, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Out {
-            let mut out = Out::new();
-            for p in self.packets(objects, destroys, msgs) {
-                out.extend(s.packet(self.actor, &p, now, 1));
-            }
-            out
+            let pkts = self.packets(objects, destroys, msgs);
+            self.base.send_packets(s, now, pkts)
         }
 
         fn packets(&mut self, objects: &[(u32, Vec<i32>, bool)], destroys: &[u32], msgs: Vec<Message>) -> Vec<Vec<u8>> {
@@ -947,10 +909,7 @@ mod tests {
             let head = Head { messages: msgs.len() as u8, cells: 0, updates: objects.len() as u8, destroys: destroys.len() as u8, tick: self.tick + 1 };
             wr.bytes(&head.bytes());
             for mut m in msgs {
-                if m.flags & msg::UNRELIABLE == 0 {
-                    self.msg_seq += 1;
-                    m.seq = self.msg_seq;
-                }
+                self.base.stamp_msg(&mut m);
                 m.write(&mut wr);
             }
             wr.pad();
@@ -993,11 +952,7 @@ mod tests {
                 }
                 wr.varlen(0, 4);
             }
-            self.seq = self.seq.wrapping_add(1);
-            let h = Notify { kind: packet::NOTIFY_DATA, fragment: 0, seq: self.seq, ack: self.recv, mask: self.mask };
-            let mut b = h.bytes().to_vec();
-            b.extend_from_slice(&wr.data);
-            fragments(&b)
+            self.base.wrap_notify(packet::NOTIFY_DATA, &wr.data)
         }
 
         /// Encodes one `NOTIFY_RELIABLE` slice packet as Fusion 2's client sends it.
@@ -1034,35 +989,11 @@ mod tests {
         }
 
         fn recv(&mut self, out: &Out) {
-            for (to, p) in out {
-                if *to != self.actor || (p[0] != packet::NOTIFY_DATA && p[0] != packet::NOTIFY_RELIABLE) {
-                    continue;
-                }
-                let h = Notify::read(p).unwrap();
-                if h.kind == packet::NOTIFY_RELIABLE {
-                    assert_eq!(h.fragment, 0, "Fusion 2 only dispatches unfragmented NOTIFY_RELIABLE packets");
-                }
-                let whole = if h.fragment != 0 {
-                    if h.fragment & 0x7f == 1 {
-                        self.frag = p.clone();
-                    } else {
-                        self.frag.extend_from_slice(&p[packet::HEADER..]);
-                    }
-                    if h.fragment & 0x80 == 0 {
-                        continue;
-                    }
-                    std::mem::take(&mut self.frag)
+            for (kind, body) in self.base.drain_notify(out, true) {
+                if kind == packet::NOTIFY_RELIABLE {
+                    self.read_reliable(&body);
                 } else {
-                    p.clone()
-                };
-                let d = distance(h.seq, self.recv);
-                assert!(d > 0);
-                self.recv = h.seq;
-                self.mask = if d >= 64 { 1 } else { (self.mask << d) | 1 };
-                if h.kind == packet::NOTIFY_RELIABLE {
-                    self.read_reliable(&whole[packet::HEADER..]);
-                } else {
-                    self.read(&whole[packet::HEADER..]);
+                    self.read(&body);
                 }
             }
         }
@@ -1106,11 +1037,8 @@ mod tests {
             r.align();
             for _ in 0..head.messages {
                 let m = Message::read(&mut r).unwrap();
-                if m.flags & msg::UNRELIABLE == 0 {
-                    if m.seq != self.delivered_seq + 1 {
-                        continue;
-                    }
-                    self.delivered_seq += 1;
+                if !self.base.accept_msg(&m) {
+                    continue;
                 }
                 self.rpcs.push(m.data.clone());
             }
@@ -1164,11 +1092,6 @@ mod tests {
             assert!(r.left() < 8, "{} bits left over", r.left());
         }
 
-        fn ack(&mut self, s: &mut Server, now: i64) {
-            let h = Notify { kind: packet::NOTIFY_ACKS, fragment: 0, seq: 0, ack: self.recv, mask: self.mask };
-            s.packet(self.actor, &h.bytes(), now, 1);
-        }
-
         /// The players its PlayerData objects list: (player, player object, actor).
         fn players(&self) -> Vec<(i32, i32, i32)> {
             self.objects
@@ -1194,18 +1117,6 @@ mod tests {
         o
     }
 
-    fn rpc(data: &[u8], target: Option<i32>) -> Message {
-        Message {
-            bits: data.len() as u32 * 8,
-            tick: 5,
-            source: 0,
-            target: target.unwrap_or(0),
-            flags: msg::USER | target.map_or(0, |_| msg::TARGET_PLAYER),
-            seq: 0,
-            data: data.to_vec(),
-        }
-    }
-
     /// The first packet Fusion 2.0.9 got from the Fusion 1 layout started reading a
     /// message 64 bits in: the body starts with the 8-byte header.
     #[test]
@@ -1218,7 +1129,7 @@ mod tests {
         let body = &p[packet::HEADER..];
         let head = Head::read(&mut BitReader::new(body)).unwrap();
         assert_eq!((head.messages, head.cells, head.destroys), (0, 0, 0));
-        assert_eq!(head.tick, s.tick);
+        assert_eq!(head.tick, s.core.tick);
         // The runtime config, scene info, physics info and a's player data.
         assert_eq!(head.updates, 4);
         a.recv(&out);

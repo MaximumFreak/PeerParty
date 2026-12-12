@@ -6,7 +6,27 @@
 //! in 'n', int[] goes out as 'y' 'i', jagged arrays as 'y' 'y', typed arrays of
 //! hashtables / dictionaries / custom types keep their element type).
 
+use super::gp_common::{self, GpCodec, cap};
 use super::value::*;
+
+struct Codec16;
+
+impl GpCodec for Codec16 {
+    const NULL_CODE: u8 = NULL;
+    const STR_CODE: u8 = STR;
+
+    fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> { write_typed(w, v, depth) }
+    fn read_typed(r: &mut Rd, depth: usize) -> R<Value> { read_typed(r, depth) }
+    fn write_count(w: &mut Vec<u8>, n: usize) -> R<()> { len16(w, n) }
+    fn read_count(r: &mut Rd) -> R<usize> { count16(r) }
+    fn write_param_count(w: &mut Vec<u8>, n: usize) -> R<()> { len16(w, n) }
+    fn read_param_count(r: &mut Rd) -> R<usize> { count16(r) }
+    fn write_i16(w: &mut Vec<u8>, v: i16) { w.extend_from_slice(&v.to_be_bytes()); }
+    fn read_i16(r: &mut Rd) -> R<i16> { Ok(i16::from_be_bytes(r.be()?)) }
+    fn write_str(w: &mut Vec<u8>, s: &str) -> R<()> { w_str(w, s) }
+}
+
+gp_common::gp_public_api!(Codec16);
 
 const NULL: u8 = 42; // '*'
 const BOOL: u8 = b'o';
@@ -43,10 +63,6 @@ fn w_str(w: &mut Vec<u8>, s: &str) -> R<()> {
     Ok(())
 }
 
-pub fn write_value(w: &mut Vec<u8>, v: &Value) -> R<()> {
-    write_typed(w, v, 0)
-}
-
 fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
     if depth > MAX_DEPTH {
         return Err("value nested too deep");
@@ -80,16 +96,16 @@ fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
         Value::Event(e) => {
             w.push(EVENT);
             w.push(e.code);
-            write_params_at(w, &e.params, depth + 1)?;
+            gp_common::write_params_at::<Codec16>(w, &e.params, depth + 1)?;
         }
         Value::Request(q) => {
             w.push(REQUEST);
             w.push(q.code);
-            write_params_at(w, &q.params, depth + 1)?;
+            gp_common::write_params_at::<Codec16>(w, &q.params, depth + 1)?;
         }
         Value::Response(r) => {
             w.push(RESPONSE);
-            write_response_at(w, r, depth + 1)?;
+            gp_common::write_response_at::<Codec16>(w, r, depth + 1)?;
         }
         _ => {
             w.push(ARRAY);
@@ -152,22 +168,13 @@ fn payload(w: &mut Vec<u8>, code: u8, v: &Value, depth: usize) -> R<()> {
                 write_typed(w, x, depth + 1)?;
             }
         }
-        (TABLE, Value::Hashtable(t)) => table(w, t, depth)?,
+        (TABLE, Value::Hashtable(t)) => gp_common::write_table::<Codec16>(w, t, depth)?,
         (CUSTOM, Value::Custom(c, d)) => {
             w.push(*c);
             len16(w, d.len())?;
             w.extend_from_slice(d);
         }
         _ => return Err("value doesn't match its declared v1.6 type"),
-    }
-    Ok(())
-}
-
-fn table(w: &mut Vec<u8>, t: &Table, depth: usize) -> R<()> {
-    len16(w, t.len())?;
-    for (k, v) in t {
-        write_typed(w, k, depth + 1)?;
-        write_typed(w, v, depth + 1)?;
     }
     Ok(())
 }
@@ -269,7 +276,7 @@ fn array_payload(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
             len16(w, l.len())?;
             w.push(TABLE);
             for t in l {
-                table(w, t, depth + 1)?;
+                gp_common::write_table::<Codec16>(w, t, depth + 1)?;
             }
         }
         Value::Dicts(ty, l) => {
@@ -317,44 +324,7 @@ fn array_payload(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
     Ok(())
 }
 
-pub fn write_params(w: &mut Vec<u8>, p: &Params) -> R<()> {
-    write_params_at(w, p, 1)
-}
-
-fn write_params_at(w: &mut Vec<u8>, p: &Params, depth: usize) -> R<()> {
-    len16(w, p.len())?;
-    for (k, v) in p {
-        w.push(*k);
-        write_typed(w, v, depth)?;
-    }
-    Ok(())
-}
-
-pub fn write_response_body(w: &mut Vec<u8>, r: &Response) -> R<()> {
-    write_response_at(w, r, 1)
-}
-
-fn write_response_at(w: &mut Vec<u8>, r: &Response, depth: usize) -> R<()> {
-    if depth > MAX_DEPTH {
-        return Err("value nested too deep");
-    }
-    w.push(r.code);
-    w.extend_from_slice(&r.ret.to_be_bytes());
-    match r.debug.as_deref() {
-        Some(s) if !s.is_empty() => {
-            w.push(STR);
-            w_str(w, s)?;
-        }
-        _ => w.push(NULL),
-    }
-    write_params_at(w, &r.params, depth)
-}
-
 // ---- reading ----
-
-pub fn read_value(r: &mut Rd) -> R<Value> {
-    read_typed(r, 0)
-}
 
 fn read_typed(r: &mut Rd, depth: usize) -> R<Value> {
     let tc = r.u8()?;
@@ -370,13 +340,7 @@ fn count16(r: &mut Rd) -> R<usize> {
 }
 
 fn r_str(r: &mut Rd) -> R<String> {
-    let n = count16(r)?;
-    let b = r.take(n)?;
-    String::from_utf8(b.to_vec()).map_err(|_| "string isn't UTF-8")
-}
-
-fn cap(n: usize, r: &Rd) -> usize {
-    n.min(r.left())
+    gp_common::read_str::<Codec16>(r)
 }
 
 fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
@@ -424,7 +388,7 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
             }
             Value::Objects(v)
         }
-        TABLE => Value::Hashtable(read_table(r, depth)?),
+        TABLE => Value::Hashtable(gp_common::read_table::<Codec16>(r, depth)?),
         DICT => {
             let k = r.u8()?;
             let v = r.u8()?;
@@ -439,29 +403,15 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         ARRAY => read_array(r, depth)?,
         EVENT => {
             let code = r.u8()?;
-            Value::Event(Box::new(EventMsg { code, params: params_at(r, depth + 1)? }))
+            Value::Event(Box::new(EventMsg { code, params: gp_common::read_params_at::<Codec16>(r, depth + 1)? }))
         }
         REQUEST => {
             let code = r.u8()?;
-            Value::Request(Box::new(Request { code, params: params_at(r, depth + 1)? }))
+            Value::Request(Box::new(Request { code, params: gp_common::read_params_at::<Codec16>(r, depth + 1)? }))
         }
-        RESPONSE => Value::Response(Box::new(response_at(r, depth + 1)?)),
+        RESPONSE => Value::Response(Box::new(gp_common::read_response_at::<Codec16>(r, depth + 1)?)),
         _ => return Err("unknown v1.6 type code"),
     })
-}
-
-fn read_table(r: &mut Rd, depth: usize) -> R<Table> {
-    let n = count16(r)?;
-    let mut t = TableIn::with_capacity(cap(n, r));
-    for _ in 0..n {
-        let k = read_typed(r, depth + 1)?;
-        let v = read_typed(r, depth + 1)?;
-        // The client drops null keys too.
-        if !k.is_null() {
-            t.set(k, v)?;
-        }
-    }
-    Ok(t.done())
 }
 
 fn read_entries(r: &mut Rd, k: u8, v: u8, depth: usize) -> R<Vec<(Value, Value)>> {
@@ -513,7 +463,7 @@ fn read_array(r: &mut Rd, depth: usize) -> R<Value> {
         TABLE => {
             let mut v = Vec::with_capacity(cap(n, r));
             for _ in 0..n {
-                v.push(read_table(r, depth + 1)?);
+                v.push(gp_common::read_table::<Codec16>(r, depth + 1)?);
             }
             Value::Hashtables(v)
         }
@@ -554,118 +504,12 @@ fn read_array(r: &mut Rd, depth: usize) -> R<Value> {
     })
 }
 
-pub fn read_params(r: &mut Rd) -> R<Params> {
-    params_at(r, 1)
-}
-
-/// A message's parameters, `depth` values down (see `gp18::params_at`).
-fn params_at(r: &mut Rd, depth: usize) -> R<Params> {
-    let n = count16(r)?;
-    let mut p = Vec::with_capacity(cap(n, r));
-    for _ in 0..n {
-        let k = r.u8()?;
-        let v = read_typed(r, depth)?;
-        set_param(&mut p, k, v);
-    }
-    Ok(p)
-}
-
-pub fn read_response_body(r: &mut Rd) -> R<Response> {
-    response_at(r, 1)
-}
-
-fn response_at(r: &mut Rd, depth: usize) -> R<Response> {
-    let code = r.u8()?;
-    let ret = i16::from_be_bytes(r.be()?);
-    let debug = match read_typed(r, depth)? {
-        Value::Str(s) => Some(s),
-        _ => None,
-    };
-    Ok(Response { code, ret, debug, params: params_at(r, depth)? })
-}
-
-/// A disconnect message: code, debug message, parameters (no operation code).
-pub fn read_disconnect_body(r: &mut Rd) -> R<Response> {
-    let ret = i16::from_be_bytes(r.be()?);
-    let debug = match read_typed(r, 1)? {
-        Value::Str(s) => Some(s),
-        _ => None,
-    };
-    Ok(Response { code: 0, ret, debug, params: read_params(r)? })
-}
-
-pub fn write_disconnect_body(w: &mut Vec<u8>, d: &Response) -> R<()> {
-    w.extend_from_slice(&d.ret.to_be_bytes());
-    match d.debug.as_deref() {
-        Some(s) if !s.is_empty() => {
-            w.push(STR);
-            w_str(w, s)?;
-        }
-        _ => w.push(NULL),
-    }
-    write_params(w, &d.params)
-}
-
 #[cfg(test)]
 mod depth_tests {
     use super::*;
 
-    /// One level: a message as a value, holding one parameter whose value comes next.
-    fn level(outer: u8) -> Vec<u8> {
-        match outer {
-            RESPONSE => vec![RESPONSE, 1, 0, 0, NULL, 0, 1, 9],
-            _ => vec![outer, 1, 0, 1, 9],
-        }
-    }
-
-    /// A request inside a parameter inside a request, and so on: each started the depth
-    /// count again, so a few kilobytes from anyone who could connect ran the stack out,
-    /// which ends the game. On a small stack here, so it would end the test run instead.
     #[test]
     fn messages_nested_in_values_count_as_nesting() {
-        std::thread::Builder::new()
-            .stack_size(512 * 1024)
-            .spawn(|| {
-                for outer in [REQUEST, EVENT, RESPONSE] {
-                    let nested = |levels: usize| {
-                        let mut b = Vec::new();
-                        for _ in 0..levels {
-                            b.extend_from_slice(&level(outer));
-                        }
-                        b.push(NULL);
-                        b
-                    };
-                    assert!(read_value(&mut Rd::new(&nested(MAX_DEPTH - 1))).is_ok());
-                    for levels in [MAX_DEPTH + 2, 3000, 100_000] {
-                        assert_eq!(read_value(&mut Rd::new(&nested(levels))), Err("value nested too deep"));
-                        // As the parameter of a message, which is where a client puts it.
-                        let mut params = [0u8, 1, 9].to_vec();
-                        params.extend_from_slice(&nested(levels));
-                        assert_eq!(read_params(&mut Rd::new(&params)), Err("value nested too deep"));
-                    }
-                    let build = |levels: usize, mut v: Value| {
-                        for _ in 0..levels {
-                            let params = vec![(9, v)];
-                            v = match outer {
-                                REQUEST => Value::Request(Box::new(Request { code: 1, params })),
-                                EVENT => Value::Event(Box::new(EventMsg { code: 1, params })),
-                                _ => Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params })),
-                            };
-                        }
-                        v
-                    };
-                    assert!(write_value(&mut Vec::new(), &build(MAX_DEPTH - 1, Value::Null)).is_ok());
-                    let deep = build(MAX_DEPTH + 2, Value::Null);
-                    assert_eq!(write_value(&mut Vec::new(), &deep), Err("value nested too deep"));
-                    assert_eq!(write_params(&mut Vec::new(), &vec![(9, deep)]), Err("value nested too deep"));
-                    if outer == RESPONSE {
-                        let empty_leaf = Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params: vec![] }));
-                        assert_eq!(write_value(&mut Vec::new(), &build(MAX_DEPTH, empty_leaf)), Err("value nested too deep"));
-                    }
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        gp_common::test_nested_messages::<Codec16>(REQUEST, EVENT, RESPONSE, NULL, &[0, 1, 9]);
     }
 }

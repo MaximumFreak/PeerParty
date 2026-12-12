@@ -18,7 +18,7 @@ use peerparty_core::{CloseReason, Event, Lan, SendResult};
 use crate::log;
 use crate::net;
 use crate::steam::lan::{bytes, my_steam_id, peer_of, steam_id};
-use crate::steam::obj::call_real;
+use crate::steam::obj::{call_real, vtable_group};
 use crate::sys::vtable::vmethod;
 
 const SOCKET: &str = "steam:p2p";
@@ -451,103 +451,115 @@ fn sender(p: &peerparty_core::Packet) -> u64 {
     steam_id(p.peer)
 }
 
-// ---- ISteamNetworking ----
+// ---- ISteamNetworking (client and game server) ----
 
-pub fn networking() -> Vec<(&'static str, usize)> {
-    vec![
-        ("SendP2PPacket", send_p2p_packet as *const () as usize),
-        ("IsP2PPacketAvailable", is_p2p_packet_available as *const () as usize),
-        ("ReadP2PPacket", read_p2p_packet as *const () as usize),
-        ("AcceptP2PSessionWithUser", accept_session as *const () as usize),
-        ("CloseP2PSessionWithUser", close_session as *const () as usize),
-        ("CloseP2PChannelWithUser", close_channel as *const () as usize),
-        ("GetP2PSessionState", get_session_state as *const () as usize),
-        ("AllowP2PPacketRelay", allow_relay as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn send_p2p_packet(_this: usize, remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
+fn p2p_send<const SERVER: bool>(remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
+    if !SERVER {
         crate::steam::gs::note_join_activity();
-        let (Some(lan), Some((peer, socket))) = (lan(), route(remote)) else {
+    }
+    let routed = if SERVER {
+        peer_of(remote).map(|p| (p, TO_CLIENT))
+    } else {
+        route(remote)
+    };
+    let (Some(lan), Some((peer, socket))) = (lan(), routed) else {
+        if !SERVER {
             crate::log::throttled_key(("steam-lan p2p unknown", &remote), 2, |_| {
                 log!("steam-lan SendP2PPacket to {remote}, who isn't on the LAN")
             });
-            return false;
-        };
-        if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
-            return false;
         }
-        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
-        // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
-        let reliable = kind >= 2;
-        if socket == TO_SERVER {
-            crate::sys::lock(&CONTACTED).insert(peer);
-        }
-        used(false, remote, chan);
-        let body = crate::steam::lan::ids_out(peer, body);
-        let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
-        let r = lan.send(peer, socket, wire_chan, &wire_body, reliable, true, true);
-        crate::log_throttled!(4, |n| {
+        return false;
+    };
+    if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
+        return false;
+    }
+    let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+    // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
+    let reliable = kind >= 2;
+    if !SERVER && socket == TO_SERVER {
+        crate::sys::lock(&CONTACTED).insert(peer);
+    }
+    used(SERVER, remote, chan);
+    let body = crate::steam::lan::ids_out(peer, body);
+    let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
+    let r = lan.send(peer, socket, wire_chan, &wire_body, reliable, true, true);
+    crate::log_throttled!(4, |n| {
+        if SERVER {
+            log!("steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
+        } else {
             log!("steam-lan SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
-        });
-        !matches!(r, SendResult::Dropped | SendResult::NoChannel)
-    }
+        }
+    });
+    !matches!(r, SendResult::Dropped | SendResult::NoChannel)
 }
 
-vmethod! {
-    fn is_p2p_packet_available(_this: usize, size: *mut u32, chan: i32) -> bool {
-        let Some(n) = lan().and_then(|l| next_packet_size(l, false, chan)) else {
-            return false;
-        };
+fn p2p_available<const SERVER: bool>(size: *mut u32, chan: i32) -> bool {
+    let Some(n) = lan().and_then(|l| next_packet_size(l, SERVER, chan)) else {
+        return false;
+    };
+    if !size.is_null() {
+        unsafe { *size = n as u32 };
+    }
+    true
+}
+
+fn p2p_read<const SERVER: bool>(dest: *mut u8, cap: u32, size: *mut u32, remote: *mut u64, chan: i32) -> bool {
+    let Some(mut p) = lan().and_then(|l| take_packet(l, SERVER, chan)) else {
+        return false;
+    };
+    crate::steam::lan::ids_in(p.peer, &mut p.data);
+    let from = if SERVER { steam_id(p.peer) } else { sender(&p) };
+    used(SERVER, from, chan);
+    // A short buffer truncates; the packet is consumed either way.
+    let n = p.data.len().min(cap as usize);
+    unsafe {
+        if n > 0 && !dest.is_null() {
+            std::ptr::copy_nonoverlapping(p.data.as_ptr(), dest, n);
+        }
         if !size.is_null() {
-            unsafe { *size = n as u32 };
+            *size = n as u32;
         }
-        true
+        if !remote.is_null() {
+            *remote = from;
+        }
     }
+    true
 }
 
-vmethod! {
-    fn read_p2p_packet(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, remote: *mut u64, chan: i32) -> bool {
-        let Some(mut p) = lan().and_then(|l| take_packet(l, false, chan)) else {
-            return false;
-        };
-        crate::steam::lan::ids_in(p.peer, &mut p.data);
-        used(false, sender(&p), chan);
-        // A short buffer truncates; the packet is consumed either way.
-        let n = p.data.len().min(cap as usize);
-        unsafe {
-            if n > 0 && !dest.is_null() {
-                std::ptr::copy_nonoverlapping(p.data.as_ptr(), dest, n);
-            }
-            if !size.is_null() {
-                *size = n as u32;
-            }
-            if !remote.is_null() {
-                *remote = sender(&p);
-            }
-        }
-        true
-    }
-}
-
-vmethod! {
-    fn accept_session(_this: usize, remote: u64) -> bool {
-        let socket = if crate::steam::gs::is_server(remote) { TO_CLIENT } else { SOCKET };
-        match (lan(), route(remote)) {
-            (Some(lan), Some((p, _))) => {
-                lan.accept(p, socket);
+fn p2p_accept<const SERVER: bool>(remote: u64) -> bool {
+    let (peer, socket) = if SERVER {
+        (peer_of(remote), TO_SERVER)
+    } else {
+        let sock = if crate::steam::gs::is_server(remote) { TO_CLIENT } else { SOCKET };
+        (route(remote).map(|(p, _)| p), sock)
+    };
+    match (lan(), peer) {
+        (Some(lan), Some(p)) => {
+            lan.accept(p, socket);
+            if SERVER {
+                log!("steam-lan game server P2P session with {remote} accepted");
+            } else {
                 log!("steam-lan P2P session with {remote} accepted");
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
+    crate::sys::lock(&USED).remove(&(SERVER, remote));
+    if SERVER {
+        match (lan(), peer_of(remote)) {
+            (Some(lan), Some(p)) => {
+                crate::sys::lock(&EXT_INBOX).drop_peer(true, p, Some(TO_SERVER));
+                lan.close(p, Some(TO_SERVER));
+                lan.close(p, Some(TO_CLIENT));
                 true
             }
             _ => false,
         }
-    }
-}
-
-vmethod! {
-    fn close_session(_this: usize, remote: u64) -> bool {
-        crate::sys::lock(&USED).remove(&(false, remote));
+    } else {
         match (lan(), route(remote)) {
             (Some(lan), Some((p, socket))) => {
                 let recv_socket = if socket == TO_SERVER { TO_CLIENT } else { SOCKET };
@@ -564,44 +576,26 @@ vmethod! {
     }
 }
 
-vmethod! {
-    /// Closing the last channel used with a player ends the session, as on Steam.
-    fn close_channel(this: usize, remote: u64, chan: i32) -> bool {
-        let Some((peer, socket)) = route(remote) else {
-            return false;
-        };
-        if !is_direct_channel(chan) {
-            let recv_socket = if socket == TO_SERVER { TO_CLIENT } else { SOCKET };
-            let mut ext = crate::sys::lock(&EXT_INBOX);
-            if let Some(lan) = lan() {
-                ext.drain(lan, false);
-            }
-            ext.drop_channel(false, peer, Some(recv_socket), chan);
+/// Closing the last channel used with a player ends the session, as on Steam.
+fn p2p_close_channel<const SERVER: bool>(remote: u64, chan: i32) -> bool {
+    let (peer, recv_socket) = if SERVER {
+        let Some(p) = peer_of(remote) else { return false };
+        (p, TO_SERVER)
+    } else {
+        let Some((p, socket)) = route(remote) else { return false };
+        (p, if socket == TO_SERVER { TO_CLIENT } else { SOCKET })
+    };
+    if !is_direct_channel(chan) {
+        let mut ext = crate::sys::lock(&EXT_INBOX);
+        if let Some(lan) = lan() {
+            ext.drain(lan, SERVER);
         }
-        if close_used(false, remote, chan) {
-            unsafe { close_session(this, remote) };
-        }
-        true
+        ext.drop_channel(SERVER, peer, Some(recv_socket), chan);
     }
-}
-
-vmethod! {
-    fn gs_close_channel(this: usize, remote: u64, chan: i32) -> bool {
-        let Some(peer) = peer_of(remote) else {
-            return false;
-        };
-        if !is_direct_channel(chan) {
-            let mut ext = crate::sys::lock(&EXT_INBOX);
-            if let Some(lan) = lan() {
-                ext.drain(lan, true);
-            }
-            ext.drop_channel(true, peer, Some(TO_SERVER), chan);
-        }
-        if close_used(true, remote, chan) {
-            unsafe { gs_close(this, remote) };
-        }
-        true
+    if close_used(SERVER, remote, chan) {
+        p2p_close_session::<SERVER>(remote);
     }
+    true
 }
 
 fn write_state(server: bool, remote: u64, out: *mut SessionState) -> bool {
@@ -614,323 +608,204 @@ fn write_state(server: bool, remote: u64, out: *mut SessionState) -> bool {
     true
 }
 
-vmethod! { fn get_session_state(_this: usize, remote: u64, out: *mut SessionState) -> bool { write_state(false, remote, out) } }
-vmethod! { fn gs_session_state(_this: usize, remote: u64, out: *mut SessionState) -> bool { write_state(true, remote, out) } }
-
 vmethod! { fn allow_relay(_this: usize, _allow: bool) -> bool { true } }
 
-// ---- the game server's ISteamNetworking ----
-
-pub fn server_networking() -> Vec<(&'static str, usize)> {
-    vec![
-        ("SendP2PPacket", gs_send as *const () as usize),
-        ("IsP2PPacketAvailable", gs_available as *const () as usize),
-        ("ReadP2PPacket", gs_read as *const () as usize),
-        ("AcceptP2PSessionWithUser", gs_accept as *const () as usize),
-        ("CloseP2PSessionWithUser", gs_close as *const () as usize),
-        ("CloseP2PChannelWithUser", gs_close_channel as *const () as usize),
-        ("GetP2PSessionState", gs_session_state as *const () as usize),
-        ("AllowP2PPacketRelay", allow_relay as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn gs_send(_this: usize, remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
-        let (Some(lan), Some(peer)) = (lan(), peer_of(remote)) else {
-            return false;
-        };
-        if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
-            return false;
-        }
-        let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
-        used(true, remote, chan);
-        let body = crate::steam::lan::ids_out(peer, body);
-        let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
-        let r = lan.send(peer, TO_CLIENT, wire_chan, &wire_body, kind >= 2, true, true);
-        crate::log_throttled!(4, |n| {
-            log!("steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
-        });
-        !matches!(r, SendResult::Dropped | SendResult::NoChannel)
-    }
-}
-
-vmethod! {
-    fn gs_available(_this: usize, size: *mut u32, chan: i32) -> bool {
-        let Some(n) = lan().and_then(|l| next_packet_size(l, true, chan)) else {
-            return false;
-        };
-        if !size.is_null() {
-            unsafe { *size = n as u32 };
-        }
-        true
-    }
-}
-
-vmethod! {
-    fn gs_read(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, remote: *mut u64, chan: i32) -> bool {
-        let Some(mut p) = lan().and_then(|l| take_packet(l, true, chan)) else {
-            return false;
-        };
-        crate::steam::lan::ids_in(p.peer, &mut p.data);
-        used(true, steam_id(p.peer), chan);
-        let n = p.data.len().min(cap as usize);
-        unsafe {
-            if n > 0 && !dest.is_null() {
-                std::ptr::copy_nonoverlapping(p.data.as_ptr(), dest, n);
-            }
-            if !size.is_null() {
-                *size = n as u32;
-            }
-            if !remote.is_null() {
-                *remote = steam_id(p.peer);
+macro_rules! p2p_vtable {
+    ($fn_name:ident, $server:expr, $send:ident, $avail:ident, $read:ident, $accept:ident, $close:ident, $close_ch:ident, $state:ident) => {
+        vtable_group! {
+            pub fn $fn_name() {
+                "SendP2PPacket" fn $send(_this: usize, remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
+                    p2p_send::<$server>(remote, data, len, kind, chan)
+                }
+                "IsP2PPacketAvailable" fn $avail(_this: usize, size: *mut u32, chan: i32) -> bool {
+                    p2p_available::<$server>(size, chan)
+                }
+                "ReadP2PPacket" fn $read(_this: usize, dest: *mut u8, cap: u32, size: *mut u32, remote: *mut u64, chan: i32) -> bool {
+                    p2p_read::<$server>(dest, cap, size, remote, chan)
+                }
+                "AcceptP2PSessionWithUser" fn $accept(_this: usize, remote: u64) -> bool {
+                    p2p_accept::<$server>(remote)
+                }
+                "CloseP2PSessionWithUser" fn $close(_this: usize, remote: u64) -> bool {
+                    p2p_close_session::<$server>(remote)
+                }
+                "CloseP2PChannelWithUser" fn $close_ch(_this: usize, remote: u64, chan: i32) -> bool {
+                    p2p_close_channel::<$server>(remote, chan)
+                }
+                "GetP2PSessionState" fn $state(_this: usize, remote: u64, out: *mut SessionState) -> bool {
+                    write_state($server, remote, out)
+                }
+                "AllowP2PPacketRelay" => allow_relay;
             }
         }
-        true
-    }
+    };
 }
 
-vmethod! {
-    fn gs_accept(_this: usize, remote: u64) -> bool {
-        match (lan(), peer_of(remote)) {
-            (Some(lan), Some(p)) => {
-                lan.accept(p, TO_SERVER);
-                log!("steam-lan game server P2P session with {remote} accepted");
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-vmethod! {
-    fn gs_close(_this: usize, remote: u64) -> bool {
-        crate::sys::lock(&USED).remove(&(true, remote));
-        match (lan(), peer_of(remote)) {
-            (Some(lan), Some(p)) => {
-                crate::sys::lock(&EXT_INBOX).drop_peer(true, p, Some(TO_SERVER));
-                lan.close(p, Some(TO_SERVER));
-                lan.close(p, Some(TO_CLIENT));
-                true
-            }
-            _ => false,
-        }
-    }
-}
+p2p_vtable!(networking, false, send_p2p_packet, is_p2p_packet_available, read_p2p_packet, accept_session, close_session, close_channel, get_session_state);
+p2p_vtable!(server_networking, true, gs_send, gs_available, gs_read, gs_accept, gs_close, gs_close_channel, gs_session_state);
 
 // ---- ISteamUser ----
 
-pub fn user() -> Vec<(&'static str, usize)> {
-    vec![
-        ("GetSteamID", get_steam_id as *const () as usize),
-        ("InitiateGameConnection", initiate_game_connection as *const () as usize),
-        ("TerminateGameConnection", terminate_game_connection as *const () as usize),
-        ("GetAuthSessionTicket", get_auth_session_ticket as *const () as usize),
-        ("GetAuthSessionTicket~3", get_auth_session_ticket_3 as *const () as usize),
-        ("GetAuthTicketForWebApi", get_auth_ticket_for_web_api as *const () as usize),
-        ("BLoggedOn", logged_on as *const () as usize),
-        ("BeginAuthSession", begin_auth_session as *const () as usize),
-        ("EndAuthSession", end_auth_session as *const () as usize),
-        ("CancelAuthTicket", cancel_auth_ticket as *const () as usize),
-        ("UserHasLicenseForApp", user_has_license as *const () as usize),
-        ("RequestEncryptedAppTicket", request_encrypted_app_ticket as *const () as usize),
-        ("GetEncryptedAppTicket", get_encrypted_app_ticket as *const () as usize),
-    ]
-}
-
-vmethod! {
-    /// Legacy game-server auth (`SteamUser010`..`SteamUser023`): writes a signed
-    /// PeerParty blob when connecting to a PeerParty LAN/VLAN/loopback server so client
-    /// and server agree on the exact PeerParty `CSteamID`.
-    fn initiate_game_connection(
-        this: usize,
-        auth_blob: *mut u8,
-        max_auth_blob: i32,
-        server_id: u64,
-        server_ip: u32,
-        server_port: u16,
-        secure: bool,
-    ) -> i32 {
-        if is_peerparty_game_server(server_id, server_ip)
-            && let Some(proof) = lan().and_then(|l| l.auth_ticket())
-        {
-            let id = my_steam_id();
-            let n = write_game_conn_blob(auth_blob, max_auth_blob, id, &proof);
-            if n > 0 {
-                let mut conns = crate::sys::lock(&GAME_CONNS);
-                if conns.len() < MAX_GAME_CONNS {
-                    conns.insert((server_ip, server_port));
+vtable_group! {
+    pub fn user() {
+        /// Legacy game-server auth (`SteamUser010`..`SteamUser023`): writes a signed
+        /// PeerParty blob when connecting to a PeerParty LAN/VLAN/loopback server so client
+        /// and server agree on the exact PeerParty `CSteamID`.
+        "InitiateGameConnection" fn initiate_game_connection(
+            this: usize,
+            auth_blob: *mut u8,
+            max_auth_blob: i32,
+            server_id: u64,
+            server_ip: u32,
+            server_port: u16,
+            secure: bool,
+        ) -> i32 {
+            if is_peerparty_game_server(server_id, server_ip)
+                && let Some(proof) = lan().and_then(|l| l.auth_ticket())
+            {
+                let id = my_steam_id();
+                let n = write_game_conn_blob(auth_blob, max_auth_blob, id, &proof);
+                if n > 0 {
+                    let mut conns = crate::sys::lock(&GAME_CONNS);
+                    if conns.len() < MAX_GAME_CONNS {
+                        conns.insert((server_ip, server_port));
+                    }
+                    drop(conns);
+                    log!("steam-lan InitiateGameConnection: issued {n}-byte PeerParty ticket for {id}");
+                    return n;
                 }
-                drop(conns);
-                log!("steam-lan InitiateGameConnection: issued {n}-byte PeerParty ticket for {id}");
-                return n;
+            }
+            call_real!(
+                this,
+                "InitiateGameConnection",
+                fn(*mut u8, i32, u64, u32, u16, bool) -> i32,
+                0,
+                auth_blob,
+                max_auth_blob,
+                server_id,
+                server_ip,
+                server_port,
+                secure
+            )
+        }
+        "TerminateGameConnection" fn terminate_game_connection(this: usize, server_ip: u32, server_port: u16) {
+            let ours = crate::sys::lock(&GAME_CONNS).remove(&(server_ip, server_port));
+            if ours || (lan().is_some() && is_peerparty_game_server(0, server_ip)) {
+                return;
+            }
+            call_real!(this, "TerminateGameConnection", fn(u32, u16) -> (), (), server_ip, server_port);
+        }
+        /// PeerParty's own ticket for a game whose Demonware it answers (steamlan.rs).
+        "RequestEncryptedAppTicket" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
+            match crate::steam::lan::encrypted_ticket_requested(data, len) {
+                Some(call) => call,
+                None => call_real!(this, "RequestEncryptedAppTicket", fn(*const u8, i32) -> u64, 0, data, len),
             }
         }
-        call_real!(
-            this,
-            "InitiateGameConnection",
-            fn(*mut u8, i32, u64, u32, u16, bool) -> i32,
-            0,
-            auth_blob,
-            max_auth_blob,
-            server_id,
-            server_ip,
-            server_port,
-            secure
-        )
-    }
-}
-
-vmethod! {
-    fn terminate_game_connection(this: usize, server_ip: u32, server_port: u16) {
-        let ours = crate::sys::lock(&GAME_CONNS).remove(&(server_ip, server_port));
-        if ours || (lan().is_some() && is_peerparty_game_server(0, server_ip)) {
-            return;
+        "GetEncryptedAppTicket" fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
+            match unsafe { crate::steam::lan::encrypted_ticket(ticket, max, len) } {
+                Some(ok) => ok,
+                None => call_real!(this, "GetEncryptedAppTicket", fn(*mut u8, i32, *mut u32) -> bool, false, ticket, max, len),
+            }
         }
-        call_real!(this, "TerminateGameConnection", fn(u32, u16) -> (), (), server_ip, server_port);
-    }
-}
-
-vmethod! {
-    /// PeerParty's own ticket for a game whose Demonware it answers (steamlan.rs).
-    fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
-        match crate::steam::lan::encrypted_ticket_requested(data, len) {
-            Some(call) => call,
-            None => call_real!(this, "RequestEncryptedAppTicket", fn(*const u8, i32) -> u64, 0, data, len),
+        /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.
+        "GetSteamID" fn get_steam_id(this: usize, ret: *mut u64) -> *mut u64 {
+            let id = my_steam_id();
+            let id = if id != 0 {
+                id
+            } else {
+                let mut real = 0u64;
+                let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut real);
+                real
+            };
+            crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
+            unsafe { *ret = id };
+            ret
         }
-    }
-}
-
-vmethod! {
-    fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
-        match unsafe { crate::steam::lan::encrypted_ticket(ticket, max, len) } {
-            Some(ok) => ok,
-            None => call_real!(this, "GetEncryptedAppTicket", fn(*mut u8, i32, *mut u32) -> bool, false, ticket, max, len),
+        "GetAuthSessionTicket" fn get_auth_session_ticket(
+            this: usize,
+            ticket: *mut u8,
+            max: i32,
+            len: *mut u32,
+            identity: *const core::ffi::c_void,
+        ) -> u32 {
+            let h = call_real!(
+                this,
+                "GetAuthSessionTicket",
+                fn(*mut u8, i32, *mut u32, *const core::ffi::c_void) -> u32,
+                0,
+                ticket,
+                max,
+                len,
+                identity
+            );
+            if h != 0 {
+                unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
+            }
+            crate::steam::lan::auth_ticket_issued(h)
         }
-    }
-}
-
-vmethod! {
-    /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.
-    fn get_steam_id(this: usize, ret: *mut u64) -> *mut u64 {
-        let id = my_steam_id();
-        let id = if id != 0 {
-            id
-        } else {
-            let mut real = 0u64;
-            let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut real);
-            real
-        };
-        crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
-        unsafe { *ret = id };
-        ret
-    }
-}
-
-vmethod! {
-    fn get_auth_session_ticket(
-        this: usize,
-        ticket: *mut u8,
-        max: i32,
-        len: *mut u32,
-        identity: *const core::ffi::c_void,
-    ) -> u32 {
-        let h = call_real!(
-            this,
-            "GetAuthSessionTicket",
-            fn(*mut u8, i32, *mut u32, *const core::ffi::c_void) -> u32,
-            0,
-            ticket,
-            max,
-            len,
-            identity
-        );
-        if h != 0 {
-            unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
+        /// The shape before SteamUser022 (SDK 1.57), with no identity for the ticket: its
+        /// tickets need PeerParty's proof just the same, or the host refuses them.
+        "GetAuthSessionTicket~3" fn get_auth_session_ticket_3(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> u32 {
+            let h = call_real!(this, "GetAuthSessionTicket~3", fn(*mut u8, i32, *mut u32) -> u32, 0, ticket, max, len);
+            if h != 0 {
+                unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
+            }
+            crate::steam::lan::auth_ticket_issued(h)
         }
-        crate::steam::lan::auth_ticket_issued(h)
-    }
-}
-
-vmethod! {
-    /// The shape before SteamUser022 (SDK 1.57), with no identity for the ticket: its
-    /// tickets need PeerParty's proof just the same, or the host refuses them.
-    fn get_auth_session_ticket_3(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> u32 {
-        let h = call_real!(this, "GetAuthSessionTicket~3", fn(*mut u8, i32, *mut u32) -> u32, 0, ticket, max, len);
-        if h != 0 {
-            unsafe { crate::steam::lan::add_ticket_proof(ticket, max, len) };
+        "GetAuthTicketForWebApi" fn get_auth_ticket_for_web_api(this: usize, identity: *const core::ffi::c_char) -> u32 {
+            let h = call_real!(
+                this,
+                "GetAuthTicketForWebApi",
+                fn(*const core::ffi::c_char) -> u32,
+                0,
+                identity
+            );
+            crate::steam::lan::web_ticket_issued(h)
         }
-        crate::steam::lan::auth_ticket_issued(h)
-    }
-}
-
-vmethod! {
-    fn get_auth_ticket_for_web_api(this: usize, identity: *const core::ffi::c_char) -> u32 {
-        let h = call_real!(
-            this,
-            "GetAuthTicketForWebApi",
-            fn(*const core::ffi::c_char) -> u32,
-            0,
-            identity
-        );
-        crate::steam::lan::web_ticket_issued(h)
-    }
-}
-
-vmethod! {
-    /// Reports signed in (see steamlan's `logged_on`).
-    fn logged_on(_this: usize) -> bool {
-        true
-    }
-}
-
-vmethod! {
-    fn begin_auth_session(this: usize, ticket: *const u8, len: i32, user: u64) -> i32 {
-        let Some(peer) = peer_of(user) else {
-            let r = call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
-            crate::steam::obj::passed_on(this, "BeginAuthSession", || format!("{user} isn't a LAN player; steam_api says {r}, and any ValidateAuthTicketResponse_t is its to send"));
-            return r;
-        };
-        let verdict = crate::steam::lan::auth_verdict(ticket, len, user, peer);
-        if verdict != 0 {
-            return verdict;
+        /// Reports signed in (see steamlan's `logged_on`).
+        "BLoggedOn" fn logged_on(_this: usize) -> bool {
+            true
         }
-        // k_EBeginAuthSessionResultOK, then k_EAuthSessionResponseOK.
-        // Sign-in between PeerParty players (LEGAL.md, "Sign-in is answered locally"): OK
-        // for the player at that address, named as their own owner. Steam isn't asked.
-        crate::steam::inject(
-            VALIDATE_AUTH_TICKET_RESPONSE,
-            bytes(&AuthResponse { steam_id: user, response: 0, owner: user }),
-        );
-        0
-    }
-}
-
-vmethod! {
-    fn end_auth_session(this: usize, user: u64) {
-        if peer_of(user).is_none() {
-            call_real!(this, "EndAuthSession", fn(u64) -> (), (), user);
+        "BeginAuthSession" fn begin_auth_session(this: usize, ticket: *const u8, len: i32, user: u64) -> i32 {
+            let Some(peer) = peer_of(user) else {
+                let r = call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
+                crate::steam::obj::passed_on(this, "BeginAuthSession", || format!("{user} isn't a LAN player; steam_api says {r}, and any ValidateAuthTicketResponse_t is its to send"));
+                return r;
+            };
+            let verdict = crate::steam::lan::auth_verdict(ticket, len, user, peer);
+            if verdict != 0 {
+                return verdict;
+            }
+            // k_EBeginAuthSessionResultOK, then k_EAuthSessionResponseOK.
+            // Sign-in between PeerParty players (LEGAL.md, "Sign-in is answered locally"): OK
+            // for the player at that address, named as their own owner. Steam isn't asked.
+            crate::steam::inject(
+                VALIDATE_AUTH_TICKET_RESPONSE,
+                bytes(&AuthResponse { steam_id: user, response: 0, owner: user }),
+            );
+            0
         }
-    }
-}
-
-vmethod! {
-    /// Synthetic handles issued when no Steam client answered `GetAuthSessionTicket` /
-    /// `GetAuthTicketForWebApi` end locally; real handles go on to `steam_api`.
-    fn cancel_auth_ticket(this: usize, ticket: u32) {
-        if crate::steam::lan::is_synthetic_auth_ticket(ticket) {
-            return;
+        "EndAuthSession" fn end_auth_session(this: usize, user: u64) {
+            if peer_of(user).is_none() {
+                call_real!(this, "EndAuthSession", fn(u64) -> (), (), user);
+            }
         }
-        call_real!(this, "CancelAuthTicket", fn(u32) -> (), (), ticket);
-    }
-}
-
-vmethod! {
-    /// steam_api answers; PeerParty never says "has a licence" itself.
-    /// With nothing to ask, or an answer that isn't one of EUserHasLicenseForAppResult's
-    /// three, it's k_EUserHasLicenseResultNoAuth (2): can't verify.
-    fn user_has_license(this: usize, user: u64, app: u32) -> i32 {
-        let r = call_real!(this, "UserHasLicenseForApp", fn(u64, u32) -> i32, 2, user, app);
-        if (0..=2).contains(&r) { r } else { 2 }
+        /// Synthetic handles issued when no Steam client answered `GetAuthSessionTicket` /
+        /// `GetAuthTicketForWebApi` end locally; real handles go on to `steam_api`.
+        "CancelAuthTicket" fn cancel_auth_ticket(this: usize, ticket: u32) {
+            if crate::steam::lan::is_synthetic_auth_ticket(ticket) {
+                return;
+            }
+            call_real!(this, "CancelAuthTicket", fn(u32) -> (), (), ticket);
+        }
+        /// steam_api answers; PeerParty never says "has a licence" itself.
+        /// With nothing to ask, or an answer that isn't one of EUserHasLicenseForAppResult's
+        /// three, it's k_EUserHasLicenseResultNoAuth (2): can't verify.
+        "UserHasLicenseForApp" fn user_has_license(this: usize, user: u64, app: u32) -> i32 {
+            let r = call_real!(this, "UserHasLicenseForApp", fn(u64, u32) -> i32, 2, user, app);
+            if (0..=2).contains(&r) { r } else { 2 }
+        }
     }
 }
 

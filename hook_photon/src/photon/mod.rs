@@ -49,6 +49,8 @@ pub mod gp16;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod gp18;
 #[cfg_attr(not(test), allow(dead_code))]
+mod gp_common;
+#[cfg_attr(not(test), allow(dead_code))]
 pub mod host;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod message;

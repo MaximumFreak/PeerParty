@@ -423,7 +423,7 @@ fn time_feedback_preserves_sign_aligns_asymmetric_ticks_and_clamps_stalls() {
     let _a = Client::connect(1, &mut s, 1000);
     // At 16 Hz server / 32 Hz client (step = 2), t = 2000 ms is 16 server steps -> tick 33.
     let _ = s.tick(2000);
-    assert_eq!(s.tick, 33);
+    assert_eq!(s.core.tick, 33);
     assert_eq!(s.next_tick(2000), 2063);
     // Client tick 33 arriving at t = 2050 ms is 50 ms late (-0.05 s -> speed up), matching Server::tick.
     s.timing(1, 33, 2050);
@@ -500,9 +500,9 @@ fn reordered_fragments_and_in_flight_creates_and_room_reuse_behave_cleanly() {
     // 3. Room reuse clamps surviving objects' changed ticks when tick resets to 1.
     s.left(1);
     s.left(2);
-    assert!(s.started_ms.is_none());
+    assert!(s.core.started_ms.is_none());
     let _c = Client::connect(3, &mut s, 5000);
-    assert_eq!(s.tick, 1);
+    assert_eq!(s.core.tick, 1);
     for o in s.objects.values() {
         assert!(o.authority_tick <= 2);
         assert!(o.changed.iter().all(|&t| t <= 2));

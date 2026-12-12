@@ -70,173 +70,120 @@ use crate::voice::{self, RoomEvent};
 
 /// Struct layouts and enum values (Vivox core 5.27.1, Unity Vivox 16.11.0's VivoxNative).
 mod abi {
-    // vx_message_base_t
-    pub const MSG_TYPE: usize = 0x00;
-    pub const MSG_CREATE_TIME: usize = 0x08;
-    pub const MSG_REQUEST: i32 = 1;
-    pub const MSG_RESPONSE: i32 = 2;
-    pub const MSG_EVENT: i32 = 3;
-    // vx_req_base_t / vx_resp_base_t / vx_evt_base_t
-    pub const REQ_TYPE: usize = 0x18;
-    pub const RESP_TYPE: usize = 0x18;
-    pub const RESP_RETURN_CODE: usize = 0x1c;
-    pub const RESP_STATUS_CODE: usize = 0x20;
-    pub const RESP_REQUEST: usize = 0x30;
-    pub const EVT_TYPE: usize = 0x18;
-    /// Room for the biggest struct used (set_3d_position ends at 0x130).
-    pub const REQ_SIZE: usize = 0x200;
-    pub const MSG_SIZE: usize = 0x100;
-
-    /// vx_request_type; a response's type is its request's.
-    pub mod req {
-        pub const CONNECTOR_CREATE: i32 = 1;
-        pub const CONNECTOR_INITIATE_SHUTDOWN: i32 = 2;
-        pub const ACCOUNT_LOGOUT: i32 = 4;
-        pub const SESSIONGROUP_ADD_SESSION: i32 = 8;
-        pub const SESSIONGROUP_REMOVE_SESSION: i32 = 9;
-        pub const SESSIONGROUP_SET_TX_SESSION: i32 = 13;
-        pub const SESSIONGROUP_SET_TX_ALL_SESSIONS: i32 = 14;
-        pub const SESSIONGROUP_SET_TX_NO_SESSION: i32 = 15;
-        pub const SESSION_SET_LOCAL_RENDER_VOLUME: i32 = 24;
-        pub const SESSION_SET_PARTICIPANT_VOLUME_FOR_ME: i32 = 26;
-        pub const SESSION_SET_PARTICIPANT_MUTE_FOR_ME: i32 = 27;
-        pub const SESSION_SET_3D_POSITION: i32 = 28;
-        pub const CONNECTOR_MUTE_LOCAL_MIC: i32 = 61;
-        pub const CONNECTOR_MUTE_LOCAL_SPEAKER: i32 = 62;
-        pub const AUX_GET_RENDER_DEVICES: i32 = 87;
-        pub const AUX_GET_CAPTURE_DEVICES: i32 = 88;
-        pub const AUX_SET_RENDER_DEVICE: i32 = 89;
-        pub const AUX_SET_CAPTURE_DEVICE: i32 = 90;
-        pub const AUX_SET_MIC_LEVEL: i32 = 93;
-        pub const AUX_SET_SPEAKER_LEVEL: i32 = 94;
-        pub const ACCOUNT_ANONYMOUS_LOGIN: i32 = 131;
-        pub const ACCOUNT_CONTROL_COMMUNICATIONS: i32 = 136;
+    macro_rules! consts {
+        ($ty:ty: $($(#[$m:meta])* $name:ident = $val:expr),* $(,)?) => { $($(#[$m])* pub const $name: $ty = $val;)* };
     }
+
+    // vx_message_base_t / vx_{req,resp,evt}_base_t
+    consts!(usize: MSG_TYPE = 0x00, MSG_CREATE_TIME = 0x08, REQ_TYPE = 0x18, RESP_TYPE = 0x18,
+        RESP_RETURN_CODE = 0x1c, RESP_STATUS_CODE = 0x20, RESP_REQUEST = 0x30, EVT_TYPE = 0x18,
+        /// Room for the biggest struct used (set_3d_position ends at 0x130).
+        REQ_SIZE = 0x200, MSG_SIZE = 0x100);
+    consts!(i32: MSG_REQUEST = 1, MSG_RESPONSE = 2, MSG_EVENT = 3);
 
     /// vx_event_type.
     pub mod evt {
-        pub const ACCOUNT_LOGIN_STATE_CHANGE: i32 = 2;
-        pub const MEDIA_STREAM_UPDATED: i32 = 20;
-        pub const TEXT_STREAM_UPDATED: i32 = 21;
-        pub const SESSION_REMOVED: i32 = 25;
-        pub const PARTICIPANT_ADDED: i32 = 26;
-        pub const PARTICIPANT_REMOVED: i32 = 27;
-        pub const PARTICIPANT_UPDATED: i32 = 28;
-        pub const AUDIO_DEVICE_HOT_SWAP: i32 = 41;
-        pub const CONNECTION_STATE_CHANGED: i32 = 53;
+        consts!(i32: ACCOUNT_LOGIN_STATE_CHANGE = 2, MEDIA_STREAM_UPDATED = 20,
+            TEXT_STREAM_UPDATED = 21, SESSION_REMOVED = 25, PARTICIPANT_ADDED = 26,
+            PARTICIPANT_REMOVED = 27, PARTICIPANT_UPDATED = 28, AUDIO_DEVICE_HOT_SWAP = 41,
+            CONNECTION_STATE_CHANGED = 53);
     }
 
-    // vx_login_state_change_state, vx_session_media_state, vx_session_text_state,
-    // vx_connection_state
-    pub const LOGGED_OUT: i32 = 0;
-    pub const LOGGED_IN: i32 = 1;
-    pub const LOGGING_IN: i32 = 2;
-    pub const LOGGING_OUT: i32 = 3;
-    pub const MEDIA_DISCONNECTED: i32 = 1;
-    pub const MEDIA_CONNECTED: i32 = 2;
-    pub const MEDIA_CONNECTING: i32 = 6;
-    pub const MEDIA_DISCONNECTING: i32 = 7;
-    pub const TEXT_DISCONNECTED: i32 = 0;
-    pub const TEXT_CONNECTED: i32 = 1;
-    pub const CONNECTION_CONNECTED: i32 = 1;
+    // States, error codes (VX_E_*), vx_get_message results, vx_control_communications_operation
+    consts!(i32: LOGGED_OUT = 0, LOGGED_IN = 1, LOGGING_IN = 2, LOGGING_OUT = 3,
+        MEDIA_DISCONNECTED = 1, MEDIA_CONNECTED = 2, MEDIA_CONNECTING = 6, MEDIA_DISCONNECTING = 7,
+        TEXT_DISCONNECTED = 0, TEXT_CONNECTED = 1, CONNECTION_CONNECTED = 1,
+        E_SUCCESS = 0, E_NO_EXIST = 0x3e9, E_INVALID_ARGUMENT = 0x3f0, E_NOT_INITIALIZED = 0x3f4,
+        E_ALREADY_INITIALIZED = 0x43d, GET_MESSAGE_AVAILABLE = 0, GET_MESSAGE_NO_MESSAGE = -1,
+        COMMS_BLOCK = 0, COMMS_UNBLOCK = 1, COMMS_LIST = 2, COMMS_CLEAR = 3,
+        DEVICE_SPECIFIC = 0, DEVICE_DEFAULT_SYSTEM = 1, DEVICE_DEFAULT_COMMUNICATION = 3);
 
-    // Error codes (VX_E_*), and vx_get_message's results.
-    pub const E_SUCCESS: i32 = 0;
-    pub const E_NO_EXIST: i32 = 0x3e9;
-    pub const E_INVALID_ARGUMENT: i32 = 0x3f0;
-    pub const E_NOT_INITIALIZED: i32 = 0x3f4;
-    pub const E_ALREADY_INITIALIZED: i32 = 0x43d;
-    pub const GET_MESSAGE_AVAILABLE: i32 = 0;
-    pub const GET_MESSAGE_NO_MESSAGE: i32 = -1;
+    // Request fields (grouped by struct).
+    consts!(usize:
+        CONNECTOR_CREATE_HANDLE = 0xa8,
+        LOGIN_DISPLAYNAME = 0x38, LOGIN_ACCOUNT_HANDLE = 0x78, LOGIN_ACCT_NAME = 0x80,
+        LOGOUT_ACCOUNT_HANDLE = 0x30,
+        ADD_GROUP = 0x30, ADD_URI = 0x38, ADD_CONNECT_AUDIO = 0x50, ADD_CONNECT_TEXT = 0x5c, ADD_SESSION = 0x68, ADD_ACCOUNT = 0x78,
+        REMOVE_SESSION = 0x30, TX_SESSION = 0x30, DEVICE_SPECIFIER = 0x30, LEVEL = 0x30,
+        POS_SESSION = 0x30, POS_SPEAKER = 0x38, POS_LISTENER = 0xb0, POS_LISTENER_AT = 0xe0, POS_LISTENER_UP = 0xf8,
+        MUTE_LEVEL = 0x38, RENDER_VOLUME_SESSION = 0x30, RENDER_VOLUME = 0x38,
+        MUTE_FOR_ME_SESSION = 0x30, MUTE_FOR_ME_URI = 0x38, MUTE_FOR_ME_MUTE = 0x40,
+        VOLUME_FOR_ME_SESSION = 0x30, VOLUME_FOR_ME_URI = 0x38, VOLUME_FOR_ME_VOLUME = 0x40,
+        COMMS_OPERATION = 0x38, COMMS_USER_URIS = 0x40);
 
-    // vx_control_communications_operation
-    pub const COMMS_BLOCK: i32 = 0;
-    pub const COMMS_UNBLOCK: i32 = 1;
-    pub const COMMS_LIST: i32 = 2;
-    pub const COMMS_CLEAR: i32 = 3;
+    // Response & vx_device_t fields.
+    consts!(usize:
+        CONNECTOR_RESP_HANDLE = 0x40, CONNECTOR_RESP_VERSION = 0x48,
+        COMMS_RESP_BLOCKED_URIS = 0x40, SET_DEVICE_RESP_OPEN = 0x40,
+        DEVICES_COUNT = 0x40, DEVICES_LIST = 0x48, DEVICES_CURRENT = 0x50,
+        DEVICES_EFFECTIVE = 0x58, DEVICES_DEFAULT = 0x60, DEVICES_DEFAULT_COMMUNICATION = 0x68,
+        DEVICE_ID = 0x00, DEVICE_NAME = 0x08, DEVICE_TYPE = 0x10, DEVICE_SIZE = 0x18);
 
-    // Request fields.
-    pub const CONNECTOR_CREATE_HANDLE: usize = 0xa8;
-    pub const LOGIN_DISPLAYNAME: usize = 0x38;
-    pub const LOGIN_ACCOUNT_HANDLE: usize = 0x78;
-    pub const LOGIN_ACCT_NAME: usize = 0x80;
-    pub const LOGOUT_ACCOUNT_HANDLE: usize = 0x30;
-    pub const ADD_GROUP: usize = 0x30;
-    pub const ADD_URI: usize = 0x38;
-    pub const ADD_CONNECT_AUDIO: usize = 0x50;
-    pub const ADD_CONNECT_TEXT: usize = 0x5c;
-    pub const ADD_SESSION: usize = 0x68;
-    pub const ADD_ACCOUNT: usize = 0x78;
-    pub const REMOVE_SESSION: usize = 0x30;
-    pub const POS_SESSION: usize = 0x30;
-    pub const POS_SPEAKER: usize = 0x38;
-    pub const POS_LISTENER: usize = 0xb0;
-    pub const POS_LISTENER_AT: usize = 0xe0;
-    pub const POS_LISTENER_UP: usize = 0xf8;
-    pub const MUTE_LEVEL: usize = 0x38;
-    pub const RENDER_VOLUME_SESSION: usize = 0x30;
-    pub const RENDER_VOLUME: usize = 0x38;
-    pub const MUTE_FOR_ME_SESSION: usize = 0x30;
-    pub const MUTE_FOR_ME_URI: usize = 0x38;
-    pub const MUTE_FOR_ME_MUTE: usize = 0x40;
-    pub const VOLUME_FOR_ME_SESSION: usize = 0x30;
-    pub const VOLUME_FOR_ME_URI: usize = 0x38;
-    pub const VOLUME_FOR_ME_VOLUME: usize = 0x40;
-    pub const TX_SESSION: usize = 0x30;
-    pub const DEVICE_SPECIFIER: usize = 0x30;
-    pub const LEVEL: usize = 0x30;
-    pub const COMMS_OPERATION: usize = 0x38;
-    pub const COMMS_USER_URIS: usize = 0x40;
-
-    // Response fields.
-    pub const CONNECTOR_RESP_HANDLE: usize = 0x40;
-    pub const CONNECTOR_RESP_VERSION: usize = 0x48;
-    pub const COMMS_RESP_BLOCKED_URIS: usize = 0x40;
-    pub const DEVICES_COUNT: usize = 0x40;
-    pub const DEVICES_LIST: usize = 0x48;
-    pub const DEVICES_CURRENT: usize = 0x50;
-    pub const DEVICES_EFFECTIVE: usize = 0x58;
-    pub const DEVICES_DEFAULT: usize = 0x60;
-    pub const DEVICES_DEFAULT_COMMUNICATION: usize = 0x68;
-    /// vx_resp_aux_set_capture_device_t / _render_: the device opened.
-    pub const SET_DEVICE_RESP_OPEN: usize = 0x40;
-    // vx_device_t
-    pub const DEVICE_ID: usize = 0x00;
-    pub const DEVICE_NAME: usize = 0x08;
-    pub const DEVICE_TYPE: usize = 0x10;
-    pub const DEVICE_SIZE: usize = 0x18;
-    // vx_device_type_t
-    pub const DEVICE_SPECIFIC: i32 = 0;
-    pub const DEVICE_DEFAULT_SYSTEM: i32 = 1;
-    pub const DEVICE_DEFAULT_COMMUNICATION: i32 = 3;
-
-    // Event fields.
-    pub const LOGIN_EVT_STATE: usize = 0x28;
-    pub const LOGIN_EVT_ACCOUNT: usize = 0x30;
-    pub const CONNECTION_EVT_STATE: usize = 0x28;
-    pub const CONNECTION_EVT_ACCOUNT: usize = 0x30;
-    pub const EVT_GROUP: usize = 0x28;
-    pub const EVT_SESSION: usize = 0x30;
-    pub const MEDIA_EVT_STATE: usize = 0x48;
-    pub const TEXT_EVT_ENABLED: usize = 0x38;
-    pub const TEXT_EVT_STATE: usize = 0x3c;
-    pub const REMOVED_EVT_URI: usize = 0x38;
-    pub const PART_URI: usize = 0x38;
-    pub const PART_ADDED_ACCOUNT: usize = 0x40;
-    pub const PART_ADDED_DISPLAY_NAME: usize = 0x48;
-    pub const PART_ADDED_DISPLAYNAME: usize = 0x68;
-    pub const PART_ADDED_CURRENT_USER: usize = 0x80;
-    pub const PART_REMOVED_ACCOUNT: usize = 0x40;
-    pub const PART_REMOVED_CURRENT_USER: usize = 0x60;
-    pub const PART_UPDATED_SPEAKING: usize = 0x44;
-    pub const PART_UPDATED_VOLUME: usize = 0x48;
-    pub const PART_UPDATED_ENERGY: usize = 0x50;
-    pub const PART_UPDATED_ACTIVE_MEDIA: usize = 0x58;
-    pub const PART_UPDATED_MUTED_FOR_ME: usize = 0x5c;
-    pub const PART_UPDATED_CURRENT_USER: usize = 0x90;
+    // Event fields (grouped by struct).
+    consts!(usize:
+        LOGIN_EVT_STATE = 0x28, LOGIN_EVT_ACCOUNT = 0x30,
+        CONNECTION_EVT_STATE = 0x28, CONNECTION_EVT_ACCOUNT = 0x30,
+        EVT_GROUP = 0x28, EVT_SESSION = 0x30, MEDIA_EVT_STATE = 0x48,
+        TEXT_EVT_ENABLED = 0x38, TEXT_EVT_STATE = 0x3c, REMOVED_EVT_URI = 0x38, PART_URI = 0x38,
+        PART_ADDED_ACCOUNT = 0x40, PART_ADDED_DISPLAY_NAME = 0x48, PART_ADDED_DISPLAYNAME = 0x68, PART_ADDED_CURRENT_USER = 0x80,
+        PART_REMOVED_ACCOUNT = 0x40, PART_REMOVED_CURRENT_USER = 0x60,
+        PART_UPDATED_SPEAKING = 0x44, PART_UPDATED_VOLUME = 0x48, PART_UPDATED_ENERGY = 0x50,
+        PART_UPDATED_ACTIVE_MEDIA = 0x58, PART_UPDATED_MUTED_FOR_ME = 0x5c, PART_UPDATED_CURRENT_USER = 0x90);
 }
 
 use abi::*;
+
+/// Single source of truth for Vivox `vx_request_type` IDs, log names, and `vx_req_*_create` hooks.
+macro_rules! vivox_requests {
+    ($($c:ident = $id:expr => $fn:ident : $label:literal),* $(,)?) => {
+        mod req {
+            $(pub const $c: i32 = $id;)*
+        }
+        fn request_name(kind: i32) -> String {
+            match kind {
+                $(req::$c => $label.into(),)*
+                k => format!("type {k}"),
+            }
+        }
+        $(
+            #[allow(non_snake_case)]
+            unsafe extern "C" fn $fn(out: *mut usize) -> i32 {
+                unsafe { create(stringify!($fn), req::$c, out) }
+            }
+        )*
+        fn creator(name: &str) -> Option<usize> {
+            match name {
+                $(stringify!($fn) => Some($fn as *const () as usize),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+vivox_requests! {
+    CONNECTOR_CREATE = 1 => vx_req_connector_create_create : "connector_create",
+    CONNECTOR_INITIATE_SHUTDOWN = 2 => vx_req_connector_initiate_shutdown_create : "connector_initiate_shutdown",
+    ACCOUNT_LOGOUT = 4 => vx_req_account_logout_create : "account_logout",
+    SESSIONGROUP_ADD_SESSION = 8 => vx_req_sessiongroup_add_session_create : "sessiongroup_add_session",
+    SESSIONGROUP_REMOVE_SESSION = 9 => vx_req_sessiongroup_remove_session_create : "sessiongroup_remove_session",
+    SESSIONGROUP_SET_TX_SESSION = 13 => vx_req_sessiongroup_set_tx_session_create : "sessiongroup_set_tx_session",
+    SESSIONGROUP_SET_TX_ALL_SESSIONS = 14 => vx_req_sessiongroup_set_tx_all_sessions_create : "sessiongroup_set_tx_all_sessions",
+    SESSIONGROUP_SET_TX_NO_SESSION = 15 => vx_req_sessiongroup_set_tx_no_session_create : "sessiongroup_set_tx_no_session",
+    SESSION_SET_LOCAL_RENDER_VOLUME = 24 => vx_req_session_set_local_render_volume_create : "session_set_local_render_volume",
+    SESSION_SET_PARTICIPANT_VOLUME_FOR_ME = 26 => vx_req_session_set_participant_volume_for_me_create : "session_set_participant_volume_for_me",
+    SESSION_SET_PARTICIPANT_MUTE_FOR_ME = 27 => vx_req_session_set_participant_mute_for_me_create : "session_set_participant_mute_for_me",
+    SESSION_SET_3D_POSITION = 28 => vx_req_session_set_3d_position_create : "session_set_3d_position",
+    CONNECTOR_MUTE_LOCAL_MIC = 61 => vx_req_connector_mute_local_mic_create : "connector_mute_local_mic",
+    CONNECTOR_MUTE_LOCAL_SPEAKER = 62 => vx_req_connector_mute_local_speaker_create : "connector_mute_local_speaker",
+    AUX_GET_RENDER_DEVICES = 87 => vx_req_aux_get_render_devices_create : "aux_get_render_devices",
+    AUX_GET_CAPTURE_DEVICES = 88 => vx_req_aux_get_capture_devices_create : "aux_get_capture_devices",
+    AUX_SET_RENDER_DEVICE = 89 => vx_req_aux_set_render_device_create : "aux_set_render_device",
+    AUX_SET_CAPTURE_DEVICE = 90 => vx_req_aux_set_capture_device_create : "aux_set_capture_device",
+    AUX_SET_MIC_LEVEL = 93 => vx_req_aux_set_mic_level_create : "aux_set_mic_level",
+    AUX_SET_SPEAKER_LEVEL = 94 => vx_req_aux_set_speaker_level_create : "aux_set_speaker_level",
+    ACCOUNT_ANONYMOUS_LOGIN = 131 => vx_req_account_anonymous_login_create : "account_anonymous_login",
+    ACCOUNT_CONTROL_COMMUNICATIONS = 136 => vx_req_account_control_communications_create : "account_control_communications",
+}
 
 const ROOM_PREFIX: &str = "vivox:";
 /// Room data: an account introduction, and a speaker position.
@@ -681,24 +628,6 @@ pub fn looked_up(module: usize) {
     }
 }
 
-fn resolve(name: &str) -> Option<usize> {
-    let f: usize = match name {
-        "vx_initialize3" => vx_initialize3 as *const () as usize,
-        "vx_uninitialize" => vx_uninitialize as *const () as usize,
-        "vx_is_initialized" => vx_is_initialized as *const () as usize,
-        "vx_issue_request" => vx_issue_request as *const () as usize,
-        "vx_issue_request2" => vx_issue_request2 as *const () as usize,
-        "vx_issue_request3" => vx_issue_request3 as *const () as usize,
-        "vx_get_message" => vx_get_message as *const () as usize,
-        "vx_destroy_message" => vx_destroy_message as *const () as usize,
-        "destroy_req" => destroy_req as *const () as usize,
-        "destroy_resp" => destroy_resp as *const () as usize,
-        "destroy_evt" => destroy_evt as *const () as usize,
-        _ => return creator(name),
-    };
-    Some(f)
-}
-
 // ---- the exports ----
 
 type Fn0 = unsafe extern "C" fn() -> i32;
@@ -726,11 +655,36 @@ unsafe fn call2(name: &str, a: usize, b: usize) -> i32 {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_initialize3(config: usize, size: usize) -> i32 {
-        if !active() {
-            return unsafe { call2("vx_initialize3", config, size) };
+fn free_if_owned(msg: usize) -> i32 {
+    if take_owned_req(msg) {
+        heap_free(msg);
+    }
+    E_SUCCESS
+}
+
+macro_rules! vivox_exports {
+    ($($f:ident($($arg:ident : $ty:ty),*) -> $ret:ty => $call:ident($($fwd:expr),*) $body:block)*) => {
+        $(
+            crate::sys::ffi::ffi_fn! {
+                unsafe extern "C" fn $f($($arg: $ty),*) -> $ret {
+                    if !active() {
+                        return unsafe { $call(stringify!($f) $(, $fwd)*) };
+                    }
+                    $body
+                }
+            }
+        )*
+        fn resolve(name: &str) -> Option<usize> {
+            match name {
+                $(stringify!($f) => Some($f as *const () as usize),)*
+                _ => creator(name),
+            }
         }
+    };
+}
+
+vivox_exports! {
+    vx_initialize3(config: usize, size: usize) -> i32 => call2(config, size) {
         let mut s = crate::sys::lock(&STATE);
         if s.initialized {
             return E_ALREADY_INITIALIZED;
@@ -744,13 +698,7 @@ crate::sys::ffi::ffi_fn! {
         log!("vivox: initialized (PeerParty's)");
         E_SUCCESS
     }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_uninitialize() -> i32 {
-        if !active() {
-            return unsafe { call0("vx_uninitialize") };
-        }
+    vx_uninitialize() -> i32 => call0() {
         let mut s = crate::sys::lock(&STATE);
         if !s.initialized {
             return E_NOT_INITIALIZED;
@@ -770,53 +718,17 @@ crate::sys::ffi::ffi_fn! {
         log!("vivox: uninitialized");
         E_SUCCESS
     }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_is_initialized() -> i32 {
-        if !active() {
-            return unsafe { call0("vx_is_initialized") };
-        }
-        crate::sys::lock(&STATE).initialized as i32
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_issue_request(req: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("vx_issue_request", req) };
-        }
-        issue(req)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_issue_request2(req: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("vx_issue_request2", req) };
-        }
-        issue(req)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_issue_request3(req: usize, count: *mut i32) -> i32 {
-        if !active() {
-            return unsafe { call2("vx_issue_request3", req, count as usize) };
-        }
+    vx_is_initialized() -> i32 => call0() { crate::sys::lock(&STATE).initialized as i32 }
+    vx_issue_request(req: usize) -> i32 => call1(req) { issue(req) }
+    vx_issue_request2(req: usize) -> i32 => call1(req) { issue(req) }
+    vx_issue_request3(req: usize, count: *mut i32) -> i32 => call2(req, count as usize) {
         let r = issue(req);
         if !count.is_null() {
             unsafe { count.write(crate::sys::lock(&STATE).queue.len() as i32) };
         }
         r
     }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn vx_get_message(out: *mut usize) -> i32 {
-        if !active() {
-            return unsafe { call1("vx_get_message", out as usize) };
-        }
+    vx_get_message(out: *mut usize) -> i32 => call1(out as usize) {
         if out.is_null() {
             return E_INVALID_ARGUMENT;
         }
@@ -845,93 +757,12 @@ crate::sys::ffi::ffi_fn! {
             }
         }
     }
-}
-
-crate::sys::ffi::ffi_fn! {
-    /// Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks; an
-    /// unissued request PeerParty allocated is freed here so it doesn't leak.
-    unsafe extern "C" fn vx_destroy_message(msg: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("vx_destroy_message", msg) };
-        }
-        if take_owned_req(msg) {
-            heap_free(msg);
-        }
-        E_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn destroy_req(req: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("destroy_req", req) };
-        }
-        if take_owned_req(req) {
-            heap_free(req);
-        }
-        E_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn destroy_resp(resp: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("destroy_resp", resp) };
-        }
-        E_SUCCESS
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "C" fn destroy_evt(evt: usize) -> i32 {
-        if !active() {
-            return unsafe { call1("destroy_evt", evt) };
-        }
-        E_SUCCESS
-    }
-}
-
-/// `vx_req_<name>_create(vx_req_<name>_t **req)` for every request Unity issues.
-macro_rules! creators {
-    ($($f:ident => $t:expr),* $(,)?) => {
-        $(
-            #[allow(non_snake_case)]
-            unsafe extern "C" fn $f(out: *mut usize) -> i32 {
-                unsafe { create(stringify!($f), $t, out) }
-            }
-        )*
-        fn creator(name: &str) -> Option<usize> {
-            match name {
-                $(stringify!($f) => Some($f as *const () as usize),)*
-                _ => None,
-            }
-        }
-    };
-}
-
-creators! {
-    vx_req_connector_create_create => req::CONNECTOR_CREATE,
-    vx_req_connector_initiate_shutdown_create => req::CONNECTOR_INITIATE_SHUTDOWN,
-    vx_req_account_anonymous_login_create => req::ACCOUNT_ANONYMOUS_LOGIN,
-    vx_req_account_logout_create => req::ACCOUNT_LOGOUT,
-    vx_req_account_control_communications_create => req::ACCOUNT_CONTROL_COMMUNICATIONS,
-    vx_req_aux_get_capture_devices_create => req::AUX_GET_CAPTURE_DEVICES,
-    vx_req_aux_get_render_devices_create => req::AUX_GET_RENDER_DEVICES,
-    vx_req_aux_set_capture_device_create => req::AUX_SET_CAPTURE_DEVICE,
-    vx_req_aux_set_render_device_create => req::AUX_SET_RENDER_DEVICE,
-    vx_req_aux_set_mic_level_create => req::AUX_SET_MIC_LEVEL,
-    vx_req_aux_set_speaker_level_create => req::AUX_SET_SPEAKER_LEVEL,
-    vx_req_connector_mute_local_mic_create => req::CONNECTOR_MUTE_LOCAL_MIC,
-    vx_req_connector_mute_local_speaker_create => req::CONNECTOR_MUTE_LOCAL_SPEAKER,
-    vx_req_session_set_3d_position_create => req::SESSION_SET_3D_POSITION,
-    vx_req_session_set_local_render_volume_create => req::SESSION_SET_LOCAL_RENDER_VOLUME,
-    vx_req_session_set_participant_mute_for_me_create => req::SESSION_SET_PARTICIPANT_MUTE_FOR_ME,
-    vx_req_session_set_participant_volume_for_me_create => req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME,
-    vx_req_sessiongroup_add_session_create => req::SESSIONGROUP_ADD_SESSION,
-    vx_req_sessiongroup_remove_session_create => req::SESSIONGROUP_REMOVE_SESSION,
-    vx_req_sessiongroup_set_tx_all_sessions_create => req::SESSIONGROUP_SET_TX_ALL_SESSIONS,
-    vx_req_sessiongroup_set_tx_no_session_create => req::SESSIONGROUP_SET_TX_NO_SESSION,
-    vx_req_sessiongroup_set_tx_session_create => req::SESSIONGROUP_SET_TX_SESSION,
+    // Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks; an
+    // unissued request PeerParty allocated is freed here so it doesn't leak.
+    vx_destroy_message(msg: usize) -> i32 => call1(msg) { free_if_owned(msg) }
+    destroy_req(req: usize) -> i32 => call1(req) { free_if_owned(req) }
+    destroy_resp(resp: usize) -> i32 => call1(resp) { E_SUCCESS }
+    destroy_evt(evt: usize) -> i32 => call1(evt) { E_SUCCESS }
 }
 
 unsafe fn create(name: &str, kind: i32, out: *mut usize) -> i32 {
@@ -965,34 +796,6 @@ fn issue(req: usize) -> i32 {
     let outs = s.handle(lan, req, kind);
     s.queue.extend(outs);
     E_SUCCESS
-}
-
-fn request_name(kind: i32) -> String {
-    match kind {
-        req::CONNECTOR_CREATE => "connector_create".into(),
-        req::CONNECTOR_INITIATE_SHUTDOWN => "connector_initiate_shutdown".into(),
-        req::ACCOUNT_ANONYMOUS_LOGIN => "account_anonymous_login".into(),
-        req::ACCOUNT_LOGOUT => "account_logout".into(),
-        req::SESSIONGROUP_ADD_SESSION => "sessiongroup_add_session".into(),
-        req::SESSIONGROUP_REMOVE_SESSION => "sessiongroup_remove_session".into(),
-        req::SESSION_SET_3D_POSITION => "session_set_3d_position".into(),
-        req::CONNECTOR_MUTE_LOCAL_MIC => "connector_mute_local_mic".into(),
-        req::CONNECTOR_MUTE_LOCAL_SPEAKER => "connector_mute_local_speaker".into(),
-        req::SESSIONGROUP_SET_TX_ALL_SESSIONS => "sessiongroup_set_tx_all_sessions".into(),
-        req::SESSIONGROUP_SET_TX_NO_SESSION => "sessiongroup_set_tx_no_session".into(),
-        req::SESSIONGROUP_SET_TX_SESSION => "sessiongroup_set_tx_session".into(),
-        req::AUX_GET_CAPTURE_DEVICES => "aux_get_capture_devices".into(),
-        req::AUX_GET_RENDER_DEVICES => "aux_get_render_devices".into(),
-        req::AUX_SET_CAPTURE_DEVICE => "aux_set_capture_device".into(),
-        req::AUX_SET_RENDER_DEVICE => "aux_set_render_device".into(),
-        req::AUX_SET_MIC_LEVEL => "aux_set_mic_level".into(),
-        req::AUX_SET_SPEAKER_LEVEL => "aux_set_speaker_level".into(),
-        req::SESSION_SET_LOCAL_RENDER_VOLUME => "session_set_local_render_volume".into(),
-        req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME => "session_set_participant_volume_for_me".into(),
-        req::SESSION_SET_PARTICIPANT_MUTE_FOR_ME => "session_set_participant_mute_for_me".into(),
-        req::ACCOUNT_CONTROL_COMMUNICATIONS => "account_control_communications".into(),
-        k => format!("type {k}"),
-    }
 }
 
 impl State {
