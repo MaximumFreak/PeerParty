@@ -971,6 +971,12 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         continue;
                     };
                     let Some(conn) = sink.conn(peer) else { continue };
+                    // Direct in-process tunnels deliver authenticated datagrams via
+                    // `deliver_dgram`, never over the OS UDP socket (their synthetic
+                    // `127.128.0.0/9` address is unbound).
+                    if conn.dgram_tx.is_some() {
+                        continue;
+                    }
                     // Only from where the peer's TCP connection comes from, or vouched
                     // for by an epoch (see foreign_ok): a datagram claiming its id from
                     // elsewhere could otherwise redirect our traffic (a ping) or inject
@@ -1476,6 +1482,7 @@ fn handshake(
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let epoch = u32::from_le_bytes(PeerId::random().0[..4].try_into().unwrap_or_default());
+    let os_udp = (dgram_tx.is_none() && udp != 0).then(|| SocketAddr::new(addr.ip(), udp));
     let conn = Arc::new(Conn {
         peer: id,
         initiator: if expect.is_some() { cfg.me } else { id },
@@ -1487,8 +1494,8 @@ fn handshake(
         local: cfg.me,
         data: data.clone(),
         dgram_tx,
-        udp: Mutex::new((udp != 0).then(|| SocketAddr::new(addr.ip(), udp))),
-        udp_said: (udp != 0).then(|| SocketAddr::new(addr.ip(), udp)),
+        udp: Mutex::new(os_udp),
+        udp_said: os_udp,
         udp_ok: AtomicBool::new(false),
         pings: AtomicU32::new(0),
         retired: AtomicBool::new(false),
@@ -2014,5 +2021,98 @@ mod tests {
             panic!("boom");
         }));
         assert!(dialing.lock().is_empty());
+    }
+
+    #[test]
+    fn direct_tunnel_ignores_os_udp_datagrams() {
+        struct DirectSink {
+            conn: Arc<Conn>,
+            msgs: AtomicUsize,
+        }
+        impl Sink for DirectSink {
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {
+                self.msgs.fetch_add(1, Ordering::Relaxed);
+            }
+            fn disconnected(&self, _: &Arc<Conn>) {}
+            fn knows(&self, p: PeerId) -> bool { p == self.conn.peer }
+            fn upgradable(&self, _: PeerId) -> bool { false }
+            fn conn(&self, p: PeerId) -> Option<Arc<Conn>> {
+                (p == self.conn.peer).then(|| self.conn.clone())
+            }
+            fn other_version(&self, _: PeerId, _: u16) {}
+            fn log(&self, _: &str) {}
+        }
+
+        let key = Arc::new(crate::identity_key::IdentityKey::generate());
+        let me = PeerId::of_key(&key.public());
+        let peer = PeerId::random();
+        let addr: SocketAddr = "127.128.0.1:4242".parse().unwrap();
+        let (a, _b) = tcp_pair();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let conn = Arc::new(Conn {
+            peer,
+            initiator: me,
+            addr,
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(a),
+            local: me,
+            data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+            dgram_tx: Some(Arc::new(|_| {})),
+            udp: Mutex::new(None),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 7,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: Arc::new(AtomicUsize::new(0)),
+            overflowed: AtomicBool::new(false),
+            ending: Arc::new(AtomicBool::new(false)),
+            scrub: std::sync::OnceLock::new(),
+        });
+        // Even if the peer's epoch is known (which would satisfy `foreign_ok` for a
+        // LAN peer), an OS UDP socket must never inject datagrams for a direct tunnel.
+        conn.seq_in.lock().set_epoch(99);
+        let sink = Arc::new(DirectSink { conn: conn.clone(), msgs: AtomicUsize::new(0) });
+        let mesh = start(
+            Config {
+                game: "test:direct-udp".into(),
+                me,
+                key,
+                name: "me".into(),
+                discovery_port: 0,
+                extra_targets: Vec::new(),
+                lan_discovery: AtomicBool::new(false),
+                handshake_timeout: HANDSHAKE_TIMEOUT,
+                lan_upgrade_every: LAN_UPGRADE_EVERY,
+            },
+            sink.clone(),
+        )
+        .unwrap();
+
+        let msg = Msg::ChanData {
+            socket: "game".into(),
+            channel: 0,
+            reliable: false,
+            data: b"spoofed".to_vec(),
+        };
+        let pkt = datagram(DGRAM_SEQ, peer, &seq_body(99, 1, &msg.encode()));
+        let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let data_port = mesh.data.local_addr().unwrap().port();
+        attacker.send_to(&pkt, (Ipv4Addr::LOCALHOST, data_port)).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(sink.msgs.load(Ordering::Relaxed), 0, "OS UDP datagrams must be ignored for direct tunnels");
+
+        // Authenticated in-process delivery through `deliver_dgram` still works.
+        mesh.deliver_dgram(addr, &pkt);
+        assert_eq!(sink.msgs.load(Ordering::Relaxed), 1);
+        mesh.stop();
     }
 }

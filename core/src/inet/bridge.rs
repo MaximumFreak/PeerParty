@@ -71,7 +71,7 @@ pub(super) struct PipeHalf {
 }
 
 impl PipeHalf {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(PipeState::default()),
             wake_read: Condvar::new(),
@@ -126,7 +126,7 @@ impl PipeHalf {
 }
 
 pub(super) struct PipeWriter {
-    half: Arc<PipeHalf>,
+    pub(super) half: Arc<PipeHalf>,
 }
 
 impl PipeWriter {
@@ -151,8 +151,8 @@ impl Drop for PipeWriter {
 
 /// Read end of the in-process tunnel pipe, consumed by `mesh`'s handshake and reader thread.
 pub struct PipeReader {
-    half: Arc<PipeHalf>,
-    read_timeout: Option<Duration>,
+    pub(super) half: Arc<PipeHalf>,
+    pub(super) read_timeout: Option<Duration>,
 }
 
 impl PipeReader {
@@ -499,8 +499,8 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             b
         });
         if let Some(b) = bridge {
-            b.shut();
             sh.host.tunnel_down(b.mesh, false);
+            b.shut();
             sh.host.tunnel_closed(b.mesh);
         }
         return;
