@@ -69,7 +69,7 @@ pub fn find_layer_so(self_exe: Option<&Path>) -> Option<PathBuf> {
 /// User-wide Khronos Vulkan implicit layer manifest directory:
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`.
 pub fn default_implicit_layer_dir() -> Option<PathBuf> {
-    super::xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("vulkan").join("implicit_layer.d"))
+    peerparty_launcher_rt::os::linux::xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("vulkan").join("implicit_layer.d"))
 }
 
 fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {

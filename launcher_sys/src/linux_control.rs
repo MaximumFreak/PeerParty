@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::runtime_dir;
+use peerparty_launcher_rt::os::linux::runtime_dir;
 
 const PREFIX: &str = "run-";
 const SUFFIX: &str = ".sock";

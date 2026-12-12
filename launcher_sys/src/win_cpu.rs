@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
-use super::wide;
+use peerparty_launcher_rt::os::windows::wide;
 
 /// Parsed entry from Win32 `SYSTEM_CPU_SET_INFORMATION` (`Type == 0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +135,7 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
 }
 
 /// Applies `ids` as soft preferred CPU Sets on `process` (`SetProcessDefaultCpuSets`).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
     if process.is_null() || ids.is_empty() {
         return false;
@@ -148,6 +149,7 @@ pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
 }
 
 /// Clears any preferred CPU Sets on `process` so Windows schedules threads across all cores.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn clear_cpu_sets(process: HANDLE) -> bool {
     if process.is_null() {
         return false;

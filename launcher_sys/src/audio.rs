@@ -315,8 +315,9 @@ mod unix_audio {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    use crate::backend::linux::audio_map::{
-        self, LiveAudioSnapshot, SinkInput, format_snapshot_diagnostics, short_sink_label,
+    use crate::linux_audio_map::{
+        self as audio_map, LiveAudioSnapshot, SinkInput, format_snapshot_diagnostics,
+        short_sink_label,
     };
 
     use super::{AudioSinkOption, SlotAudioTarget};
@@ -494,7 +495,7 @@ mod unix_audio {
                 }
             }
             if changed {
-                crate::launch::shell_note("[audio-route] monitor assignment changed -> resyncing streams");
+                peerparty_launcher_rt::logging::shell_note("[audio-route] monitor assignment changed -> resyncing streams");
                 self.ensure_started();
                 self.state.1.notify_all();
             }
@@ -517,7 +518,7 @@ mod unix_audio {
                 g.dirty_sinks = true;
                 g.dirty_streams = true;
             }
-            crate::launch::shell_note(&format!("[audio-route] live toggle per_display={on}"));
+            peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] live toggle per_display={on}"));
             self.ensure_started();
             self.state.1.notify_all();
         }
@@ -533,7 +534,7 @@ mod unix_audio {
                 g.slots[slot].pinned_missing_notified = false;
                 g.dirty_streams = true;
             }
-            crate::launch::shell_note(&format!("[audio-route] P{} target set to {:?}", slot + 1, target));
+            peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] P{} target set to {:?}", slot + 1, target));
             self.ensure_started();
             self.state.1.notify_all();
         }
@@ -760,12 +761,12 @@ mod unix_audio {
                     .stderr(Stdio::null())
                     .status()
                     .is_ok_and(|s| s.success());
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "[audio-route] restored default sink to {:?} (ok={ok})",
                     orig
                 ));
             }
-            crate::launch::shell_note("[audio-route] worker & pactl subscribe shut down cleanly");
+            peerparty_launcher_rt::logging::shell_note("[audio-route] worker & pactl subscribe shut down cleanly");
         }
     }
 
@@ -781,7 +782,7 @@ mod unix_audio {
             .stderr(Stdio::null())
             .spawn()
         else {
-            crate::launch::shell_note("[audio-route] pactl subscribe unavailable; using periodic polling");
+            peerparty_launcher_rt::logging::shell_note("[audio-route] pactl subscribe unavailable; using periodic polling");
             return;
         };
         let Some(stdout) = child.stdout.take() else {
@@ -874,7 +875,7 @@ mod unix_audio {
                     if sig != g.last_logged_sig {
                         g.last_logged_sig = sig;
                         for line in format_snapshot_diagnostics(&snap) {
-                            crate::launch::shell_note(&line);
+                            peerparty_launcher_rt::logging::shell_note(&line);
                         }
                     }
                     g.snapshot = snap;
@@ -970,7 +971,7 @@ mod unix_audio {
                     if let Some(msg) = toast {
                         s.pinned_missing_notified = true;
                         g.pending_toast = Some(msg.clone());
-                        crate::launch::shell_note(&format!("[audio-route] {msg}"));
+                        peerparty_launcher_rt::logging::shell_note(&format!("[audio-route] {msg}"));
                     }
                 }
             }
@@ -1007,7 +1008,7 @@ mod unix_audio {
                         g.saved_default_sink = prev.clone();
                     }
                     g.snapshot.default_sink = Some(p1_sink.clone());
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "[audio-route] set default sink to P1's sink {:?} (was {:?}) so hardware volume buttons control Player 1",
                         p1_sink,
                         prev.as_deref().unwrap_or("<none>")
@@ -1076,7 +1077,7 @@ mod unix_audio {
                     if !ok {
                         slot_mute_failed.insert(sl);
                     }
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "[audio-route] mute P{} stream=#{} app={:?} match={how} mute={want_mute} ok={ok}",
                         sl + 1,
                         si.index,
@@ -1095,7 +1096,7 @@ mod unix_audio {
                         Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stderr).trim().to_string()),
                         Err(e) => (false, e.to_string()),
                     };
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "[audio-route] move P{} stream=#{} app={:?} pid={:?} match={how} sink {} -> {} ({target_name}) ok={ok}{}",
                         sl + 1,
                         si.index,
@@ -1116,7 +1117,7 @@ mod unix_audio {
                     let mut g = lock.lock();
                     if g.last_stream_routes.get(&si.index) != Some(&(sl, *target_idx)) {
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
-                        crate::launch::shell_note(&format!(
+                        peerparty_launcher_rt::logging::shell_note(&format!(
                             "[audio-route] verified P{} stream=#{} app={:?} pid={:?} match={how} already on sink {} ({target_name})",
                             sl + 1,
                             si.index,
@@ -1205,12 +1206,12 @@ mod unix_audio {
     }
 
     fn log_unmatched_streams(streams: &[SinkInput], host_pid: u32) {
-        crate::launch::shell_note(&format!(
+        peerparty_launcher_rt::logging::shell_note(&format!(
             "[audio-route] diagnostic: {} active sink-inputs (host_pid={host_pid}):",
             streams.len()
         ));
         for si in streams {
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "[audio-route]   stream #{}: sink={} app={:?} pid={:?} pp_session={:?} pp_slot={:?} muted={}",
                 si.index,
                 si.sink_index,
@@ -1273,7 +1274,7 @@ mod unix_audio {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::host::audio::AudioMixer;
+        use crate::audio::AudioMixer;
 
         #[test]
         fn unix_unmute_and_follow_pid_keep_stream_sync_active() {
