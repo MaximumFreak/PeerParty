@@ -326,8 +326,10 @@ pub fn bypassed() -> bool {
     BYPASS.with(|b| b.get() > 0)
 }
 
+#[cfg(test)]
 pub struct GameCallerGuard;
 
+#[cfg(test)]
 impl GameCallerGuard {
     pub fn enter() -> Self {
         GAME_CALLER.with(|g| g.set(g.get().saturating_add(1)));
@@ -335,10 +337,19 @@ impl GameCallerGuard {
     }
 }
 
+#[cfg(test)]
 impl Drop for GameCallerGuard {
     fn drop(&mut self) {
         GAME_CALLER.with(|g| g.set(g.get().saturating_sub(1)));
     }
+}
+
+pub fn enter_game_caller() {
+    GAME_CALLER.with(|g| g.set(g.get().saturating_add(1)));
+}
+
+pub fn leave_game_caller() {
+    GAME_CALLER.with(|g| g.set(g.get().saturating_sub(1)));
 }
 
 pub fn game_caller() -> bool {

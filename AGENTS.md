@@ -24,6 +24,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `hook_steam`: Steamworks SDK interception, LAN stand-in, lobbies/matchmaking, P2P/GNS networking, game servers, remote storage, and Web API layer extracted from `hook`.
 - `hook_galaxy`: GOG Galaxy SDK interception, matchmaking, friends, P2P networking, and storage layer extracted from `hook`.
 - `hook_ugs`: Unity Gaming Services (UGS) auth, lobby, relay, Wire, and cloud-save layer extracted from `hook`.
+- `hook_gfwl`: In-memory Games for Windows Live (`xlive.dll`) stand-in and ordinal dispatch layer extracted from `hook`.
 - `hook`: the DLL injected into the game. `watch/` sees SDK modules load and hooks them;
   one module or folder per SDK (`steam/`, `eos/`, `playfab/`, `galaxy/`, `photon/`, `ugs/`,
   `demonware/`, `xboxlive/`, `rallyhere/`); `curl/` the game's own libcurl (exported, or found by the
