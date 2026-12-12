@@ -1,12 +1,13 @@
-//! Zero-copy virtual DXGI swapchain for native Windows Direct3D 12 split-screen.
+//! Zero-copy virtual DXGI swapchain for native Windows Direct3D 11 and Direct3D 12 split-screen.
 //!
 //! Instead of creating a hidden DXGI swapchain on the cloaked game window plus a second
 //! shared capture ring and running a full-resolution `CopyResource` on every `Present`,
-//! a virtual swapchain hands the game `SLOTS` shared committed `ID3D12Resource`s directly.
-//! On `Present` / `Present1`, PeerParty draws the in-game overlay if visible, signals the
-//! shared content fence directly on the game's `ID3D12CommandQueue` (zero `CopyResource`,
-//! zero command list submission, zero real DXGI `Present`), publishes `(generation, slot,
-//! fence_value)` to `RingHeader`, paces the frame, and rotates to the next free slot.
+//! a virtual swapchain hands the game `SLOTS` shared textures (`ID3D11Texture2D` or
+//! committed `ID3D12Resource`) directly. On `Present` / `Present1`, PeerParty draws the
+//! in-game overlay if visible, signals the shared content fence directly on the game's
+//! `ID3D11DeviceContext4` or `ID3D12CommandQueue` (zero real DXGI `Present`), publishes
+//! `(generation, slot, fence_value)` to `RingHeader`, paces the frame, and rotates to
+//! the next free slot.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,12 +24,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use super::capture::{self, Kind as CaptureKind, ResourceDesc};
 use super::com::{
-    self, Guid, IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_ID3D12FENCE, IID_ID3D12RESOURCE,
-    IID_IDXGIFACTORY1, IID_IDXGISWAPCHAIN3, release, vcall,
+    self, Guid, IID_ID3D11DEVICE, IID_ID3D11DEVICE5, IID_ID3D11DEVICECONTEXT4, IID_ID3D11FENCE,
+    IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_ID3D12FENCE, IID_ID3D12RESOURCE,
+    IID_IDXGIFACTORY1, IID_IDXGIRESOURCE1, IID_IDXGISWAPCHAIN3, Texture2dDesc, release, vcall,
 };
 use super::dxgi::SwapChainDesc;
 use super::fullscreen::{FullscreenDesc, ModeDesc};
-use super::{d3d12, frame};
+use super::{d3d11, d3d12, frame};
 use crate::log;
 
 const S_OK: i32 = 0;
@@ -51,6 +53,14 @@ const MAX_DIMENSION: u32 = 16_384;
 const GENERIC_ALL: u32 = 0x1000_0000;
 const STATE_COMMON: u32 = 0;
 const SLOT_WAIT_CAP_MS: u64 = 20;
+const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
+const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
+const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
+/// `D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE`.
+const D3D11_RESOURCE_MISC_SHARED_NT: u32 = 0x2 | 0x800;
+/// `DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE`.
+const DXGI_SHARED_RESOURCE_READ_WRITE: u32 = 0x8000_0000 | 1;
+const D3D11_FENCE_FLAG_SHARED: u32 = 0x2;
 
 const IID_IUNKNOWN: Guid = Guid(0x00000000, 0x0000, 0x0000, [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
 const IID_IDXGIOBJECT: Guid = Guid(0xaec22fb8, 0x76f3, 0x4639, [0x9b, 0xe0, 0x28, 0xeb, 0x43, 0xa6, 0x7a, 0x2e]);
@@ -131,8 +141,15 @@ pub(crate) fn is_supported_format(format: u32) -> bool {
     matches!(format, 10 | 24 | 28 | 29 | 87 | 91)
 }
 
-/// Returns `true` when `desc` describes a flip-model D3D12 swapchain eligible for
-/// zero-copy virtual backing.
+/// Returns `true` when `format` is a flip-model D3D11 format whose typed `ID3D11Texture2D`
+/// matches the compositor's SRV view format (`view_format(fmt) == fmt`, excluding `_SRGB`
+/// formats which flip-model DXGI rejects directly).
+pub(crate) fn is_supported_d3d11_format(format: u32) -> bool {
+    matches!(format, 10 | 24 | 28 | 87)
+}
+
+/// Returns `true` when `desc` describes a flip-model swapchain eligible for zero-copy
+/// virtual backing.
 pub(crate) fn is_eligible_desc(desc: &SwapChainDesc1, hwnd: usize, resolved_w: u32, resolved_h: u32) -> bool {
     if hwnd == 0 || desc.stereo != 0 || desc.sample_count != 1 {
         return false;
@@ -149,23 +166,38 @@ pub(crate) fn is_eligible_desc(desc: &SwapChainDesc1, hwnd: usize, resolved_w: u
     is_supported_format(desc.format)
 }
 
-/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`.
-/// Returns `None` only when the compositor is live and every other slot is currently busy.
-pub(crate) fn pick_next_slot(
+/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`,
+/// optionally excluding a slot (e.g. a D3D11 game's cached `GetBuffer(0)` slot).
+/// Returns `None` only when the compositor is live and every candidate slot is busy.
+pub(crate) fn pick_next_slot_excluding(
     current: usize,
     buffer_count: usize,
+    exclude: Option<usize>,
     compositor_live: bool,
     is_busy: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     if buffer_count <= 1 {
         return Some(0);
     }
-    if !compositor_live {
-        return Some((current + 1) % buffer_count);
-    }
-    (1..buffer_count)
+    let mut candidates = (1..buffer_count)
         .map(|off| (current + off) % buffer_count)
-        .find(|&slot| !is_busy(slot))
+        .filter(|&slot| exclude != Some(slot));
+    if !compositor_live {
+        return candidates.next().or(Some((current + 1) % buffer_count));
+    }
+    candidates.find(|&slot| !is_busy(slot))
+}
+
+/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`.
+/// Returns `None` only when the compositor is live and every other slot is currently busy.
+#[cfg(test)]
+pub(crate) fn pick_next_slot(
+    current: usize,
+    buffer_count: usize,
+    compositor_live: bool,
+    is_busy: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    pick_next_slot_excluding(current, buffer_count, None, compositor_live, is_busy)
 }
 
 fn default_color_space(format: u32) -> u32 {
@@ -194,6 +226,31 @@ fn resolve_dimensions(hwnd: usize, req_w: u32, req_h: u32) -> Option<(u32, u32)>
     let w = if req_w > 0 { req_w } else { cw };
     let h = if req_h > 0 { req_h } else { ch };
     (w > 0 && h > 0).then_some((w, h))
+}
+
+/// `GetCompletedValue` is vtable slot 8 on both `ID3D11Fence` and `ID3D12Fence`.
+fn fence_completed(fence: usize) -> u64 {
+    if fence == 0 {
+        return 0;
+    }
+    vcall!(fence, 8, fn() -> u64)
+}
+
+/// Waits up to 1 s for `fence` to reach `target` (`SetEventOnCompletion` is slot 9 on both
+/// `ID3D11Fence` and `ID3D12Fence`).
+fn wait_fence_idle(fence: usize, target: u64) -> bool {
+    if target == 0 || fence == 0 || fence_completed(fence) >= target {
+        return true;
+    }
+    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if !ev.is_null() {
+        vcall!(fence, 9, fn(u64, HANDLE) -> i32, target, ev);
+        unsafe {
+            WaitForSingleObject(ev, 1000);
+            CloseHandle(ev);
+        }
+    }
+    fence_completed(fence) >= target
 }
 
 /// `SLOTS` shared committed D3D12 textures and 2 shared D3D12 fences (`content` + `release`).
@@ -291,32 +348,8 @@ impl SharedD3d12Ring {
         Some(ring)
     }
 
-    fn completed(fence: usize) -> u64 {
-        if fence == 0 {
-            return 0;
-        }
-        // ID3D12Fence::GetCompletedValue is slot 8.
-        vcall!(fence, 8, fn() -> u64)
-    }
-
     fn release_completed(&self) -> u64 {
-        Self::completed(self.release_fence)
-    }
-
-    fn wait_content_idle(&self) -> bool {
-        if self.last_signaled == 0 || self.content == 0 || Self::completed(self.content) >= self.last_signaled {
-            return true;
-        }
-        let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-        if !ev.is_null() {
-            // ID3D12Fence::SetEventOnCompletion is slot 9.
-            vcall!(self.content, 9, fn(u64, HANDLE) -> i32, self.last_signaled, ev);
-            unsafe {
-                WaitForSingleObject(ev, 1000);
-                CloseHandle(ev);
-            }
-        }
-        Self::completed(self.content) >= self.last_signaled
+        fence_completed(self.release_fence)
     }
 
     fn report(&self, color_space: u32) {
@@ -342,7 +375,7 @@ impl SharedD3d12Ring {
 
 impl Drop for SharedD3d12Ring {
     fn drop(&mut self) {
-        if !self.wait_content_idle() {
+        if !wait_fence_idle(self.content, self.last_signaled) {
             log!("video: virtual DXGI swapchain GPU work didn't finish in 1 s; leaving textures alive");
             capture::retire(std::mem::take(&mut self.handles));
             return;
@@ -352,6 +385,167 @@ impl Drop for SharedD3d12Ring {
         }
         release(self.content);
         release(self.release_fence);
+        capture::retire(std::mem::take(&mut self.handles));
+    }
+}
+
+/// `SLOTS` shared D3D11 textures and 2 shared D3D11 fences (`content` + `release`).
+struct SharedD3d11Ring {
+    ctx: usize,
+    ctx4: usize,
+    textures: [usize; SLOTS],
+    overlay_rtvs: [usize; SLOTS],
+    content: usize,
+    release_fence: usize,
+    handles: Vec<HANDLE>,
+    generation: u32,
+    width: u32,
+    height: u32,
+    format: u32,
+    last_signaled: u64,
+}
+
+unsafe impl Send for SharedD3d11Ring {}
+
+impl SharedD3d11Ring {
+    fn new(device: usize, width: u32, height: u32, format: u32, usage: u32) -> Option<Self> {
+        let dev5 = com::query(device, &IID_ID3D11DEVICE5);
+        if dev5 == 0 {
+            log!("video: virtual DXGI swapchain (d3d11) requires ID3D11Device5; falling back");
+            return None;
+        }
+        let mut ctx = 0usize;
+        // ID3D11Device::GetImmediateContext is slot 40.
+        vcall!(device, 40, fn(*mut usize) -> (), &mut ctx);
+        let ctx4 = if ctx != 0 { com::query(ctx, &IID_ID3D11DEVICECONTEXT4) } else { 0 };
+        let mut ring = Self {
+            ctx,
+            ctx4,
+            textures: [0; SLOTS],
+            overlay_rtvs: [0; SLOTS],
+            content: 0,
+            release_fence: 0,
+            handles: Vec::with_capacity(SLOTS + 2),
+            generation: capture::next_generation(),
+            width,
+            height,
+            format,
+            last_signaled: 0,
+        };
+        if ring.ctx == 0 || ring.ctx4 == 0 {
+            release(dev5);
+            log!("video: virtual DXGI swapchain (d3d11) requires ID3D11DeviceContext4; falling back");
+            return None;
+        }
+        let mut bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if usage & DXGI_USAGE_UNORDERED_ACCESS != 0 {
+            bind_flags |= D3D11_BIND_UNORDERED_ACCESS;
+        }
+        let desc = Texture2dDesc {
+            width,
+            height,
+            mip_levels: 1,
+            array_size: 1,
+            format,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0, // D3D11_USAGE_DEFAULT
+            bind_flags,
+            cpu_access: 0,
+            misc: D3D11_RESOURCE_MISC_SHARED_NT,
+        };
+        for i in 0..SLOTS {
+            let mut tex = 0usize;
+            // ID3D11Device::CreateTexture2D is slot 5.
+            let hr = vcall!(device, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex);
+            if hr < 0 || tex == 0 {
+                release(dev5);
+                log!("video: virtual DXGI swapchain (d3d11) shared texture failed ({hr:#x}); falling back");
+                return None;
+            }
+            ring.textures[i] = tex;
+            let res = com::query(tex, &IID_IDXGIRESOURCE1);
+            if res == 0 {
+                release(dev5);
+                return None;
+            }
+            let mut h: HANDLE = std::ptr::null_mut();
+            // IDXGIResource1::CreateSharedHandle is slot 13.
+            let hr = vcall!(res, 13, fn(usize, u32, usize, *mut HANDLE) -> i32, 0, DXGI_SHARED_RESOURCE_READ_WRITE, 0, &mut h);
+            release(res);
+            if hr < 0 || h.is_null() {
+                release(dev5);
+                log!("video: virtual DXGI swapchain (d3d11) shared texture handle failed ({hr:#x}); falling back");
+                return None;
+            }
+            ring.handles.push(h);
+        }
+        for fence in [&mut ring.content, &mut ring.release_fence] {
+            // ID3D11Device5::CreateFence is slot 68.
+            let hr = vcall!(dev5, 68, fn(u64, u32, *const Guid, *mut usize) -> i32, 0, D3D11_FENCE_FLAG_SHARED, &IID_ID3D11FENCE, fence);
+            if hr < 0 || *fence == 0 {
+                release(dev5);
+                log!("video: virtual DXGI swapchain (d3d11) shared fence failed ({hr:#x}); falling back");
+                return None;
+            }
+            let mut h: HANDLE = std::ptr::null_mut();
+            // ID3D11Fence::CreateSharedHandle is slot 7.
+            let hr = vcall!(*fence, 7, fn(usize, u32, usize, *mut HANDLE) -> i32, 0, GENERIC_ALL, 0, &mut h);
+            if hr < 0 || h.is_null() {
+                release(dev5);
+                log!("video: virtual DXGI swapchain (d3d11) shared fence handle failed ({hr:#x}); falling back");
+                return None;
+            }
+            ring.handles.push(h);
+        }
+        release(dev5);
+        Some(ring)
+    }
+
+    fn release_completed(&self) -> u64 {
+        fence_completed(self.release_fence)
+    }
+
+    fn report(&self, color_space: u32) {
+        if self.handles.len() < SLOTS + 2 {
+            return;
+        }
+        let kind = CaptureKind {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            color_space,
+        };
+        capture::report(
+            self.generation,
+            &self.handles[..SLOTS],
+            self.handles[SLOTS],
+            self.handles[SLOTS + 1],
+            kind,
+            "d3d11",
+        );
+    }
+}
+
+impl Drop for SharedD3d11Ring {
+    fn drop(&mut self) {
+        if !wait_fence_idle(self.content, self.last_signaled) {
+            log!("video: virtual DXGI swapchain (d3d11) GPU work didn't finish in 1 s; leaving textures alive");
+            release(self.ctx4);
+            release(self.ctx);
+            capture::retire(std::mem::take(&mut self.handles));
+            return;
+        }
+        for rtv in self.overlay_rtvs {
+            release(rtv);
+        }
+        for t in self.textures {
+            release(t);
+        }
+        release(self.content);
+        release(self.release_fence);
+        release(self.ctx4);
+        release(self.ctx);
         capture::retire(std::mem::take(&mut self.handles));
     }
 }
@@ -369,10 +563,72 @@ impl Drop for PrivateData {
     }
 }
 
+enum Backend {
+    D3d12 {
+        queue: usize,
+        ring: Option<SharedD3d12Ring>,
+        overlay: Option<Option<d3d12::Renderer>>,
+    },
+    D3d11 {
+        ring: Option<SharedD3d11Ring>,
+        overlay: Option<Option<d3d11::Renderer>>,
+        last_returned_slot: usize,
+        get_buffer_called_since_present: bool,
+    },
+}
+
+impl Backend {
+    fn is_d3d12(&self) -> bool {
+        matches!(self, Backend::D3d12 { .. })
+    }
+
+    fn api_name(&self) -> &'static str {
+        match self {
+            Backend::D3d12 { .. } => "d3d12",
+            Backend::D3d11 { .. } => "d3d11",
+        }
+    }
+
+    fn current_generation(&self) -> Option<u32> {
+        match self {
+            Backend::D3d12 { ring, .. } => ring.as_ref().map(|r| r.generation),
+            Backend::D3d11 { ring, .. } => ring.as_ref().map(|r| r.generation),
+        }
+    }
+
+    fn report(&self, color_space: u32) -> bool {
+        match self {
+            Backend::D3d12 { ring: Some(r), .. } => {
+                r.report(color_space);
+                true
+            }
+            Backend::D3d11 { ring: Some(r), .. } => {
+                r.report(color_space);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn bump_generation(&mut self) -> bool {
+        match self {
+            Backend::D3d12 { ring: Some(r), .. } => {
+                r.generation = capture::next_generation();
+                true
+            }
+            Backend::D3d11 { ring: Some(r), .. } => {
+                r.generation = capture::next_generation();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 struct VirtualSwapChainInner {
     factory: usize,
     device: usize,
-    queue: usize,
+    backend: Backend,
     hwnd: usize,
     desc: SwapChainDesc1,
     fs_desc: FullscreenDesc,
@@ -384,12 +640,10 @@ struct VirtualSwapChainInner {
     max_frame_latency: u32,
     matrix: [f32; 6],
     waitable_sem: HANDLE,
-    ring: Option<SharedD3d12Ring>,
     reported_epoch: u64,
     current_slot: usize,
     present_count: u32,
     last_vsync_at: Option<Instant>,
-    overlay: Option<Option<d3d12::Renderer>>,
     private_data: Vec<(Guid, PrivateData)>,
 }
 
@@ -404,18 +658,27 @@ impl VirtualSwapChainInner {
         if self.reported_epoch == ep {
             return;
         }
-        if let Some(ring) = &self.ring {
-            ring.report(self.color_space);
+        if self.backend.report(self.color_space) {
             self.reported_epoch = ep;
         }
     }
 
     fn release_gpu_resources(&mut self) {
-        if let Some(Some(r)) = &mut self.overlay {
-            r.release_buffers();
+        match &mut self.backend {
+            Backend::D3d12 { ring, overlay, .. } => {
+                if let Some(Some(r)) = overlay {
+                    r.release_buffers();
+                }
+                *overlay = None;
+                *ring = None;
+            }
+            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present } => {
+                *overlay = None;
+                *ring = None;
+                *last_returned_slot = 0;
+                *get_buffer_called_since_present = false;
+            }
         }
-        self.overlay = None;
-        self.ring = None;
         self.reported_epoch = 0;
     }
 }
@@ -428,7 +691,10 @@ impl Drop for VirtualSwapChainInner {
             self.waitable_sem = std::ptr::null_mut();
         }
         self.private_data.clear();
-        release(self.queue);
+        if let Backend::D3d12 { queue, .. } = &mut self.backend {
+            release(*queue);
+            *queue = 0;
+        }
         release(self.device);
         release(self.factory);
     }
@@ -483,18 +749,19 @@ pub(super) fn window_destroyed(hwnd: usize) -> bool {
     let mut live_devs = Vec::new();
     for ptr in snapshot {
         let com = unsafe { &*(ptr as *const VirtualSwapChainCom) };
-        let (is_match, dev) = {
+        let (is_match, d3d12_dev) = {
             let inner = crate::sys::lock(&com.inner);
-            (inner.hwnd == hwnd, inner.device)
+            let dev = if inner.backend.is_d3d12() { inner.device } else { 0 };
+            (inner.hwnd == hwnd, dev)
         };
         if is_match {
             matched.push(ptr);
-            if dev != 0 && !matched_devs.contains(&dev) {
-                matched_devs.push(dev);
+            if d3d12_dev != 0 && !matched_devs.contains(&d3d12_dev) {
+                matched_devs.push(d3d12_dev);
             }
         } else {
-            if dev != 0 && !live_devs.contains(&dev) {
-                live_devs.push(dev);
+            if d3d12_dev != 0 && !live_devs.contains(&d3d12_dev) {
+                live_devs.push(d3d12_dev);
             }
             release(ptr);
         }
@@ -565,21 +832,44 @@ pub(super) unsafe fn try_create_for_hwnd(
     if !is_eligible_desc(desc, hwnd, w, h) {
         return None;
     }
-    // D3D12 only: `pDevice` must be an `ID3D12CommandQueue`.
-    let queue = com::query(device_or_queue, &IID_ID3D12COMMANDQUEUE);
-    if queue == 0 {
-        return None;
-    }
-    let mut device = 0usize;
-    // ID3D12DeviceChild::GetDevice is slot 7.
-    if vcall!(queue, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut device) < 0 || device == 0 {
-        release(queue);
-        return None;
-    }
-    let Some(ring) = SharedD3d12Ring::new(device, w, h, desc.format, desc.buffer_usage) else {
-        release(device);
-        release(queue);
-        return None;
+    let (device, backend) = {
+        let queue = com::query(device_or_queue, &IID_ID3D12COMMANDQUEUE);
+        if queue != 0 {
+            let mut device = 0usize;
+            // ID3D12DeviceChild::GetDevice is slot 7.
+            if vcall!(queue, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut device) < 0 || device == 0 {
+                release(queue);
+                return None;
+            }
+            let Some(ring) = SharedD3d12Ring::new(device, w, h, desc.format, desc.buffer_usage) else {
+                release(device);
+                release(queue);
+                return None;
+            };
+            (device, Backend::D3d12 { queue, ring: Some(ring), overlay: None })
+        } else {
+            let d11_dev = com::query(device_or_queue, &IID_ID3D11DEVICE);
+            if d11_dev == 0 {
+                return None;
+            }
+            if !is_supported_d3d11_format(desc.format) {
+                release(d11_dev);
+                return None;
+            }
+            let Some(ring) = SharedD3d11Ring::new(d11_dev, w, h, desc.format, desc.buffer_usage) else {
+                release(d11_dev);
+                return None;
+            };
+            (
+                d11_dev,
+                Backend::D3d11 {
+                    ring: Some(ring),
+                    overlay: None,
+                    last_returned_slot: 0,
+                    get_buffer_called_since_present: false,
+                },
+            )
+        }
     };
 
     if factory != 0 {
@@ -611,15 +901,15 @@ pub(super) unsafe fn try_create_for_hwnd(
 
     let color_space = default_color_space(effective_desc.format);
     let mut reported_epoch = 0u64;
-    if capture::enabled() {
-        ring.report(color_space);
+    if capture::enabled() && backend.report(color_space) {
         reported_epoch = capture::epoch();
     }
+    let api = backend.api_name();
 
     let inner = VirtualSwapChainInner {
         factory,
         device,
-        queue,
+        backend,
         hwnd,
         desc: effective_desc,
         fs_desc,
@@ -631,12 +921,10 @@ pub(super) unsafe fn try_create_for_hwnd(
         max_frame_latency,
         matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         waitable_sem,
-        ring: Some(ring),
         reported_epoch,
         current_slot: 0,
         present_count: 0,
         last_vsync_at: None,
-        overlay: None,
         private_data: Vec::new(),
     };
 
@@ -648,7 +936,7 @@ pub(super) unsafe fn try_create_for_hwnd(
     let ptr = Box::into_raw(boxed) as usize;
     register_active(ptr);
     log!(
-        "video: created zero-copy virtual DXGI swapchain for hwnd 0x{hwnd:x} ({w}x{h}, format {}, {} buffers, effect {})",
+        "video: created zero-copy virtual DXGI swapchain ({api}) for hwnd 0x{hwnd:x} ({w}x{h}, format {}, {} buffers, effect {})",
         effective_desc.format,
         effective_desc.buffer_count,
         effective_desc.swap_effect
@@ -999,72 +1287,141 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 super::fullscreen::note_swapchain_present(this, w, h, hwnd);
             }
         }
-        super::report_viewport(w, h, hwnd, "d3d12");
+        super::report_viewport(w, h, hwnd, inner.backend.api_name());
         inner.ensure_reported();
 
         let cur = inner.current_slot;
         let hdr10 = inner.color_space == COLOR_SPACE_HDR10;
-        if let Some(f) = frame()
-            && let Some(ring) = &inner.ring
-            && cur < SLOTS
-            && ring.textures[cur] != 0
-        {
-            let target_res = ring.textures[cur];
-            let device = inner.device;
-            let queue = inner.queue;
-            let renderer = inner.overlay.get_or_insert_with(|| d3d12::Renderer::new_on_queue(device, queue));
-            if let Some(r) = renderer.as_mut()
-                && r.draw_resource(cur, target_res, w, h, &f, hdr10)
-            {
-                super::drew("Direct3D 12");
-            }
-        }
-
-        let mut ring_info = None;
-        let queue = inner.queue;
         let device = inner.device;
-        if let Some(ring) = &mut inner.ring
-            && cur < SLOTS
-            && ring.content != 0
-            && queue != 0
-        {
-            let val = ring.last_signaled.wrapping_add(1);
-            // ID3D12CommandQueue::Signal is slot 14 (zero CopyResource, zero command list).
-            let hr = vcall!(queue, 14, fn(usize, u64) -> i32, ring.content, val);
-            if hr < 0 {
-                if device != 0 {
-                    // ID3D12Device::GetDeviceRemovedReason is slot 37.
-                    let reason = vcall!(device, 37, fn() -> i32);
-                    if reason < 0 {
-                        return reason;
+        let buf_count = (inner.desc.buffer_count as usize).clamp(1, SLOTS);
+        let mut ring_info = None;
+        let mut pub_slot = cur;
+        let mut slot_pool = buf_count;
+        let mut exclude_slot = None;
+
+        match &mut inner.backend {
+            Backend::D3d12 { queue, ring, overlay } => {
+                if let Some(f) = frame()
+                    && let Some(ring) = ring.as_ref()
+                    && cur < SLOTS
+                    && ring.textures[cur] != 0
+                {
+                    let target_res = ring.textures[cur];
+                    let q = *queue;
+                    let renderer = overlay.get_or_insert_with(|| d3d12::Renderer::new_on_queue(device, q));
+                    if let Some(r) = renderer.as_mut()
+                        && r.draw_resource(cur, target_res, w, h, &f, hdr10)
+                    {
+                        super::drew("Direct3D 12");
                     }
                 }
-                return hr;
+                if let Some(ring) = ring.as_mut()
+                    && cur < SLOTS
+                    && ring.content != 0
+                    && *queue != 0
+                {
+                    let val = ring.last_signaled.wrapping_add(1);
+                    // ID3D12CommandQueue::Signal is slot 14 (zero CopyResource, zero command list).
+                    let hr = vcall!(*queue, 14, fn(usize, u64) -> i32, ring.content, val);
+                    if hr < 0 {
+                        if device != 0 {
+                            // ID3D12Device::GetDeviceRemovedReason is slot 37.
+                            let reason = vcall!(device, 37, fn() -> i32);
+                            if reason < 0 {
+                                return reason;
+                            }
+                        }
+                        return hr;
+                    }
+                    ring.last_signaled = val;
+                    if capture::enabled() {
+                        capture::publish(ring.generation, cur, val);
+                    }
+                    ring_info = Some((ring.generation, ring.release_fence, ring.release_completed()));
+                }
             }
-            ring.last_signaled = val;
-            if capture::enabled() {
-                capture::publish(ring.generation, cur, val);
+            Backend::D3d11 { ring, overlay, last_returned_slot, get_buffer_called_since_present } => {
+                let cached_rtv = !*get_buffer_called_since_present;
+                if cached_rtv {
+                    slot_pool = SLOTS;
+                    exclude_slot = Some(*last_returned_slot);
+                    if cur == *last_returned_slot {
+                        pub_slot = (*last_returned_slot + 1) % SLOTS;
+                    }
+                }
+                if let Some(ring) = ring.as_mut()
+                    && pub_slot < SLOTS
+                {
+                    if cached_rtv {
+                        let src_tex = ring.textures[*last_returned_slot];
+                        let dst_tex = ring.textures[pub_slot];
+                        if src_tex != 0 && dst_tex != 0 && src_tex != dst_tex && ring.ctx != 0 {
+                            // ID3D11DeviceContext::CopyResource is slot 47.
+                            vcall!(ring.ctx, 47, fn(usize, usize) -> (), dst_tex, src_tex);
+                        }
+                    }
+                    if let Some(f) = frame()
+                        && ring.textures[pub_slot] != 0
+                    {
+                        let renderer = overlay.get_or_insert_with(|| d3d11::Renderer::new(device));
+                        if let Some(r) = renderer.as_mut() {
+                            if ring.overlay_rtvs[pub_slot] == 0 {
+                                ring.overlay_rtvs[pub_slot] = r.rtv_for(ring.textures[pub_slot]);
+                            }
+                            let rtv = ring.overlay_rtvs[pub_slot];
+                            if rtv != 0 {
+                                r.hdr10 = hdr10;
+                                r.draw(rtv, w, h, &f);
+                                super::drew("Direct3D 11");
+                            }
+                        }
+                    }
+                    if ring.content != 0 && ring.ctx4 != 0 && ring.ctx != 0 {
+                        let val = ring.last_signaled.wrapping_add(1);
+                        // ID3D11DeviceContext4::Signal is slot 147.
+                        let hr = vcall!(ring.ctx4, 147, fn(usize, u64) -> i32, ring.content, val);
+                        if hr < 0 {
+                            if device != 0 {
+                                // ID3D11Device::GetDeviceRemovedReason is slot 39.
+                                let reason = vcall!(device, 39, fn() -> i32);
+                                if reason < 0 {
+                                    return reason;
+                                }
+                            }
+                            return hr;
+                        }
+                        // ID3D11DeviceContext::Flush is slot 111.
+                        vcall!(ring.ctx, 111, fn() -> ());
+                        ring.last_signaled = val;
+                        if capture::enabled() {
+                            capture::publish(ring.generation, pub_slot, val);
+                        }
+                        ring_info = Some((ring.generation, ring.release_fence, ring.release_completed()));
+                    }
+                }
+                *get_buffer_called_since_present = false;
             }
-            ring_info = Some((ring.generation, ring.release_fence, ring.release_completed()));
         }
 
         inner.present_count = inner.present_count.wrapping_add(1);
-        let buf_count = (inner.desc.buffer_count as usize).clamp(1, SLOTS);
         let mut pending_wait = None;
         if let Some((generation, rel_fence, rel_done)) = ring_info {
             let live = capture::compositor_live();
-            if let Some(next) = pick_next_slot(cur, buf_count, live, |s| capture::is_slot_busy_for(generation, s, rel_done)) {
+            if let Some(next) = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
+                capture::is_slot_busy_for(generation, s, rel_done)
+            }) {
                 inner.current_slot = next;
             } else {
-                // Compositor is live and holding all other slots (typically 2-buffer swapchain):
+                // Compositor is live and holding all other candidate slots (typically 2-buffer swapchain):
                 // wait briefly outside the lock so we never deadlock or tear.
                 if rel_fence != 0 {
                     vcall!(rel_fence, 1, fn() -> u32);
                 }
-                pending_wait = Some((cur, buf_count, generation, rel_fence));
+                pending_wait = Some((pub_slot, slot_pool, exclude_slot, generation, rel_fence));
             }
         } else {
-            inner.current_slot = (cur + 1) % buf_count;
+            inner.current_slot = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
+                .unwrap_or((pub_slot + 1) % slot_pool);
         }
 
         let should_pace = capture::pacing_wanted();
@@ -1087,22 +1444,27 @@ fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         (should_pace, fallback_sleep, inner.waitable_sem, pending_wait)
     };
 
-    if let Some((cur, buf_count, generation, rel_fence)) = pending_wait {
+    if let Some((pub_slot, slot_pool, exclude_slot, generation, rel_fence)) = pending_wait {
         let deadline = Instant::now() + Duration::from_millis(SLOT_WAIT_CAP_MS);
         let mut chosen = None;
         while Instant::now() < deadline {
             let live = capture::compositor_live();
-            let rel_done = SharedD3d12Ring::completed(rel_fence);
-            if let Some(next) = pick_next_slot(cur, buf_count, live, |s| capture::is_slot_busy_for(generation, s, rel_done)) {
+            let rel_done = fence_completed(rel_fence);
+            if let Some(next) = pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, live, |s| {
+                capture::is_slot_busy_for(generation, s, rel_done)
+            }) {
                 chosen = Some(next);
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         release(rel_fence);
-        let next = chosen.unwrap_or((cur + 1) % buf_count);
+        let next = chosen.unwrap_or_else(|| {
+            pick_next_slot_excluding(pub_slot, slot_pool, exclude_slot, false, |_| false)
+                .unwrap_or((pub_slot + 1) % slot_pool)
+        });
         let mut inner = crate::sys::lock(&com.inner);
-        if inner.ring.as_ref().is_some_and(|r| r.generation == generation) {
+        if inner.backend.current_generation() == Some(generation) {
             inner.current_slot = next;
         }
     }
@@ -1141,11 +1503,30 @@ crate::sys::ffi::ffi_fn! {
             return E_INVALIDARG;
         };
         let res = {
-            let inner = crate::sys::lock(&com.inner);
-            if buffer >= inner.desc.buffer_count || (buffer as usize) >= SLOTS {
-                return DXGI_ERROR_INVALID_CALL;
-            }
-            let r = inner.ring.as_ref().map_or(0, |r| r.textures[buffer as usize]);
+            let mut inner = crate::sys::lock(&com.inner);
+            let cur_slot = inner.current_slot;
+            let buf_count = inner.desc.buffer_count;
+            let r = match &mut inner.backend {
+                Backend::D3d12 { ring, .. } => {
+                    if buffer >= buf_count || (buffer as usize) >= SLOTS {
+                        return DXGI_ERROR_INVALID_CALL;
+                    }
+                    ring.as_ref().map_or(0, |r| r.textures[buffer as usize])
+                }
+                Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, .. } => {
+                    // In D3D11 flip-model, only buffer 0 is accessible and it always refers to
+                    // the current back buffer.
+                    if buffer != 0 || cur_slot >= SLOTS {
+                        return DXGI_ERROR_INVALID_CALL;
+                    }
+                    let tex = ring.as_ref().map_or(0, |r| r.textures[cur_slot]);
+                    if tex != 0 {
+                        *last_returned_slot = cur_slot;
+                        *get_buffer_called_since_present = true;
+                    }
+                    tex
+                }
+            };
             if r != 0 {
                 // AddRef inside the lock so a concurrent window_destroyed/ResizeBuffers
                 // cannot free the texture before QueryInterface runs.
@@ -1256,36 +1637,57 @@ fn resize_impl(
             return DXGI_ERROR_INVALID_CALL;
         }
         let fmt = if new_format == 0 { inner.desc.format } else { new_format };
-        if !is_supported_format(fmt) {
+        let fmt_ok = if inner.backend.is_d3d12() {
+            is_supported_format(fmt)
+        } else {
+            is_supported_d3d11_format(fmt)
+        };
+        if !fmt_ok {
             return DXGI_ERROR_INVALID_CALL;
         }
         let keep_win = super::fullscreen::keep_windowed();
         let eff_flags = super::fullscreen::keep_flags(flags, keep_win);
+        let device = inner.device;
+        let usage = inner.desc.buffer_usage;
 
         // Allocate the new ring before mutating queue/overlay state so a failure leaves
         // the existing swapchain intact.
-        let Some(new_ring) = SharedD3d12Ring::new(inner.device, rw, rh, fmt, inner.desc.buffer_usage) else {
-            return E_FAIL;
-        };
-
-        // Release overlay wrappers before dropping the old backbuffers.
-        if let Some(Some(r)) = &mut inner.overlay {
-            r.release_buffers();
-        }
-        if !queues.is_null() {
-            let first_q = unsafe { *queues };
-            if first_q != 0 {
-                let q = com::query(first_q, &IID_ID3D12COMMANDQUEUE);
-                if q != 0 {
-                    if q != inner.queue {
-                        let old_q = std::mem::replace(&mut inner.queue, q);
-                        release(old_q);
-                        inner.overlay = None;
-                        d3d12::note_swap(this, q);
-                    } else {
-                        release(q);
+        match &mut inner.backend {
+            Backend::D3d12 { queue, ring, overlay } => {
+                let Some(new_ring) = SharedD3d12Ring::new(device, rw, rh, fmt, usage) else {
+                    return E_FAIL;
+                };
+                // Release overlay wrappers before dropping the old backbuffers.
+                if let Some(Some(r)) = overlay {
+                    r.release_buffers();
+                }
+                if !queues.is_null() {
+                    let first_q = unsafe { *queues };
+                    if first_q != 0 {
+                        let q = com::query(first_q, &IID_ID3D12COMMANDQUEUE);
+                        if q != 0 {
+                            if q != *queue {
+                                let old_q = std::mem::replace(queue, q);
+                                release(old_q);
+                                *overlay = None;
+                                d3d12::note_swap(this, q);
+                            } else {
+                                release(q);
+                            }
+                        }
                     }
                 }
+                // Drop old ring (waits briefly for GPU idle and retires old NT handles).
+                *ring = Some(new_ring);
+            }
+            Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, .. } => {
+                let Some(new_ring) = SharedD3d11Ring::new(device, rw, rh, fmt, usage) else {
+                    return E_FAIL;
+                };
+                // Drop old ring (waits briefly for GPU idle, releases cached overlay RTVs, retires NT handles).
+                *ring = Some(new_ring);
+                *last_returned_slot = 0;
+                *get_buffer_called_since_present = false;
             }
         }
 
@@ -1295,8 +1697,6 @@ fn resize_impl(
             inner.color_space = default_color_space(fmt);
         }
 
-        // Drop old ring (waits briefly for GPU idle and retires old NT handles).
-        inner.ring = Some(new_ring);
         inner.desc.buffer_count = new_count;
         inner.desc.width = rw;
         inner.desc.height = rh;
@@ -1671,9 +2071,8 @@ crate::sys::ffi::ffi_fn! {
         if inner.color_space != color_space {
             inner.color_space = color_space;
             log!("video: virtual DXGI swapchain colour space set to {color_space}");
-            if let Some(ring) = &mut inner.ring {
+            if inner.backend.bump_generation() {
                 // Bump generation so the compositor re-opens the existing handles with the new colour space.
-                ring.generation = capture::next_generation();
                 inner.reported_epoch = 0;
                 inner.ensure_reported();
             }
@@ -1817,7 +2216,7 @@ mod tests {
         let inner = VirtualSwapChainInner {
             factory: 0,
             device: 0,
-            queue: 0,
+            backend: Backend::D3d12 { queue: 0, ring: None, overlay: None },
             hwnd: 0xDEAD_BEEF,
             desc: sample_desc(),
             fs_desc: FullscreenDesc { refresh_num: 60, refresh_den: 1, scanline: 0, scaling: 0, windowed: 1 },
@@ -1829,12 +2228,10 @@ mod tests {
             max_frame_latency: 1,
             matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             waitable_sem: std::ptr::null_mut(),
-            ring: None,
             reported_epoch: 0,
             current_slot: 0,
             present_count: 0,
             last_vsync_at: None,
-            overlay: None,
             private_data: Vec::new(),
         };
         let ptr = Box::into_raw(Box::new(VirtualSwapChainCom {
@@ -2033,7 +2430,9 @@ mod tests {
         let (tex_handle, fence_handle) = {
             let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
             let inner = crate::sys::lock(&com_ref.inner);
-            let ring = inner.ring.as_ref().unwrap();
+            let Backend::D3d12 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D12 backend");
+            };
             (ring.handles[0], ring.handles[SLOTS])
         };
         let d3d11_mod = com::load("d3d11.dll");
@@ -2101,6 +2500,191 @@ mod tests {
 
         capture::configure(false, None, None);
         for o in [opened_fence, dev5, opened_tex, dev1, d11_ctx, d11, list, alloc, rtv_heap, swap, queue, dev, adapter, f4, factory] {
+            release(o);
+        }
+    }
+
+    #[test]
+    fn eligibility_checks_d3d11_formats_and_cached_slot_rotation() {
+        for fmt in [10, 24, 28, 87] {
+            assert!(is_supported_d3d11_format(fmt), "D3D11 format {fmt} should be eligible");
+        }
+        for fmt in [0, 2, 29, 91] {
+            assert!(!is_supported_d3d11_format(fmt), "D3D11 format {fmt} should fall back");
+        }
+
+        // Excluding cached slot 0 in a 3-slot ring ping-pongs strictly between slots 1 and 2.
+        assert_eq!(pick_next_slot_excluding(0, SLOTS, Some(0), false, |_| false), Some(1));
+        assert_eq!(pick_next_slot_excluding(1, SLOTS, Some(0), false, |_| false), Some(2));
+        assert_eq!(pick_next_slot_excluding(2, SLOTS, Some(0), false, |_| false), Some(1));
+        assert_eq!(pick_next_slot_excluding(1, SLOTS, Some(0), true, |s| s == 2), None);
+        assert_eq!(pick_next_slot_excluding(1, SLOTS, Some(0), true, |s| s == 0), Some(2));
+    }
+
+    #[test]
+    fn d3d11_virtual_swapchain_zero_copy_present_resize_and_cross_device_open() {
+        const IID_ID3D11RESOURCE: Guid = Guid(0xdc8e63f3, 0xd12b, 0x4952, [0xb4, 0x7b, 0x5e, 0x45, 0x02, 0x6a, 0x86, 0x2d]);
+        const IID_IDXGISURFACE: Guid = Guid(0xcafcb56c, 0x6ac3, 0x4889, [0xbf, 0x47, 0x9e, 0x23, 0xbb, 0xd2, 0x60, 0xec]);
+        const IID_IDXGISURFACE1: Guid = Guid(0x4ae63092, 0x6327, 0x4c1b, [0x80, 0xae, 0xbf, 0xe1, 0x2e, 0xa3, 0x2b, 0x86]);
+
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
+        let (_map, name) = capture::tests::session_ring();
+        capture::configure(true, Some(&name), None);
+
+        let dxgi = com::load("dxgi.dll");
+        type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+        let cf: CreateFactory = unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+        let mut factory = 0usize;
+        assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory) } >= 0);
+
+        let d3d11_mod = com::load("d3d11.dll");
+        type Create11 = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+        let c11: Create11 = unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+        let (mut dev, mut ctx, mut fl) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+        let win = com::HiddenWindow::new().unwrap();
+        let hwnd = win.0 as usize;
+
+        // Legacy bitblt DISCARD and MSAA descriptors must fall back cleanly (return None).
+        let legacy_desc = SwapChainDesc {
+            width: 32,
+            height: 16,
+            refresh_num: 60,
+            refresh_den: 1,
+            format: 87,
+            scanline: 0,
+            scaling: 0,
+            sample_count: 1,
+            sample_quality: 0,
+            usage: 0x20,
+            buffer_count: 2,
+            window: hwnd,
+            windowed: 1,
+            effect: 0, // DISCARD
+            flags: 0,
+        };
+        assert!(unsafe { try_create_swap_chain(factory, dev, &legacy_desc, true) }.is_none());
+
+        let (w, h) = (32u32, 16u32);
+        let desc1 = SwapChainDesc1 {
+            width: w,
+            height: h,
+            format: 87,
+            stereo: 0,
+            sample_count: 1,
+            sample_quality: 0,
+            buffer_usage: 0x20 | DXGI_USAGE_UNORDERED_ACCESS,
+            buffer_count: 3,
+            scaling: 0,
+            swap_effect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            alpha_mode: 0,
+            flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+        };
+        let (swap, rw, rh) = unsafe { try_create_for_hwnd(factory, dev, hwnd, &desc1, None, true) }
+            .expect("D3D11 virtual DXGI swapchain created on WARP");
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0, "starts at backbuffer 0");
+
+        // GetDevice returns the underlying ID3D11Device.
+        let mut got_dev = 0usize;
+        assert_eq!(vcall!(swap, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D11DEVICE, &mut got_dev), S_OK);
+        assert_eq!(got_dev, dev);
+        release(got_dev);
+
+        // D3D11 flip-model rejects GetBuffer(i) for i > 0.
+        let mut bad_buf = 0usize;
+        assert_eq!(
+            vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 1, &com::IID_ID3D11TEXTURE2D, &mut bad_buf),
+            DXGI_ERROR_INVALID_CALL
+        );
+        assert_eq!(bad_buf, 0);
+
+        // GetBuffer(0) supports ID3D11Texture2D, ID3D11Resource, IDXGISurface, IDXGISurface1, IUnknown.
+        for iid in [IID_ID3D11RESOURCE, IID_IDXGISURFACE, IID_IDXGISURFACE1, IID_IUNKNOWN] {
+            let mut iface = 0usize;
+            assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &iid, &mut iface), S_OK);
+            assert_ne!(iface, 0);
+            release(iface);
+        }
+
+        // Frame 0 (zero-copy): clear GetBuffer(0) to red and Present(0, 0).
+        let mut buf0 = 0usize;
+        assert_eq!(vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &com::IID_ID3D11TEXTURE2D, &mut buf0), S_OK);
+        assert_ne!(buf0, 0);
+        let mut rtv0 = 0usize;
+        assert!(vcall!(dev, 9, fn(usize, usize, *mut usize) -> i32, buf0, 0, &mut rtv0) >= 0);
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv0, [1.0f32, 0.0, 0.0, 1.0].as_ptr());
+
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 1, "rotated to backbuffer 1");
+        let mut present_cnt = 0u32;
+        assert_eq!(vcall!(swap, 17, fn(*mut u32) -> i32, &mut present_cnt), S_OK);
+        assert_eq!(present_cnt, 1);
+
+        let pub0 = capture::published().expect("zero-copy D3D11 frame published");
+        assert_eq!((pub0.slot, pub0.ready), (0, 1));
+
+        // Open shared textures 0 & 1 and shared content fence on a second WARP D3D11 device.
+        let (h_tex0, h_tex1, h_fence) = {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            let Backend::D3d11 { ring: Some(ring), .. } = &inner.backend else {
+                panic!("expected D3D11 backend");
+            };
+            (ring.handles[0], ring.handles[1], ring.handles[SLOTS])
+        };
+        let (mut d2, mut d2_ctx, mut fl2) = (0usize, 0usize, 0u32);
+        assert!(unsafe { c11(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut d2, &mut fl2, &mut d2_ctx) } >= 0);
+        let dev1 = com::query(d2, &com::IID_ID3D11DEVICE1);
+        let dev5 = com::query(d2, &IID_ID3D11DEVICE5);
+        let (mut opened_tex0, mut opened_tex1, mut opened_fence) = (0usize, 0usize, 0usize);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex0, &com::IID_ID3D11TEXTURE2D, &mut opened_tex0) >= 0);
+        assert!(vcall!(dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, h_tex1, &com::IID_ID3D11TEXTURE2D, &mut opened_tex1) >= 0);
+        assert!(vcall!(dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h_fence, &IID_ID3D11FENCE, &mut opened_fence) >= 0);
+
+        let start = Instant::now();
+        while vcall!(opened_fence, 8, fn() -> u64) < pub0.ready && start.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        assert!(vcall!(opened_fence, 8, fn() -> u64) >= pub0.ready);
+        let px0 = d3d11::read_pixels(d2, d2_ctx, opened_tex0, w, h);
+        assert_eq!(px0[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0xff0000, "zero-copy red pixel arrived");
+
+        // Frame 1 (cached RTV without calling GetBuffer(0) again): clear cached rtv0 to green and Present.
+        vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv0, [0.0f32, 1.0, 0.0, 1.0].as_ptr());
+        assert_eq!(vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0), S_OK);
+        let pub1 = capture::published().expect("cached-RTV D3D11 frame published");
+        assert_eq!((pub1.slot, pub1.ready), (1, 2));
+
+        let start = Instant::now();
+        while vcall!(opened_fence, 8, fn() -> u64) < pub1.ready && start.elapsed().as_secs() < 5 {
+            std::thread::yield_now();
+        }
+        assert!(vcall!(opened_fence, 8, fn() -> u64) >= pub1.ready);
+        let px1 = d3d11::read_pixels(d2, d2_ctx, opened_tex1, w, h);
+        assert_eq!(px1[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff, 0x00ff00, "cached-RTV green pixel arrived");
+
+        // ResizeBuffers rejects unsupported D3D11 sRGB format without disturbing existing state.
+        release(rtv0);
+        release(buf0);
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 91, 0), DXGI_ERROR_INVALID_CALL);
+        // Valid ResizeBuffers updates dimensions/format and resets slot to 0.
+        assert_eq!(vcall!(swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 3, 64, 32, 24, 0), S_OK);
+        assert_eq!(vcall!(swap, 36, fn() -> u32), 0);
+        let mut got_desc = SwapChainDesc1::default();
+        assert_eq!(vcall!(swap, 18, fn(*mut SwapChainDesc1) -> i32, &mut got_desc), S_OK);
+        assert_eq!((got_desc.width, got_desc.height, got_desc.format), (64, 32, 24));
+
+        // window_destroyed cleanly releases D3D11 GPU resources.
+        assert!(window_destroyed(hwnd));
+        {
+            let com_ref = unsafe { &*(swap as *const VirtualSwapChainCom) };
+            let inner = crate::sys::lock(&com_ref.inner);
+            assert!(matches!(inner.backend, Backend::D3d11 { ring: None, overlay: None, .. }));
+        }
+
+        capture::configure(false, None, None);
+        for o in [opened_fence, opened_tex1, opened_tex0, dev5, dev1, d2_ctx, d2, swap, ctx, dev, factory] {
             release(o);
         }
     }
