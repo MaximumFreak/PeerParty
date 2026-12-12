@@ -13,8 +13,8 @@ use std::os::fd::RawFd;
 use std::ptr;
 
 use peerparty_protocol::dmabuf::{
-    DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufMsg, DmabufPlane, DmabufSurface, MAX_DIMENSION,
-    MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
+    DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufPlane, DmabufSurface,
+    MAX_DIMENSION, MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
 };
 use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::SLOTS;
@@ -113,6 +113,7 @@ pub(crate) struct PresentPrep {
     pub done_semaphore: vk::VkSemaphore,
     pub export_fence: vk::VkFence,
     pub queue_family: u32,
+    pub is_concurrent: bool,
     pub has_external_fence_fd: bool,
 }
 
@@ -143,11 +144,13 @@ pub(crate) struct VirtualSwapchain {
     surface: vk::VkSurfaceKHR,
     generation: u32,
     capture_vk_format: u32,
+    is_concurrent: bool,
     can_drm_mod: bool,
     negotiated_with_caps: bool,
     force_linear: bool,
     has_external_fence_fd: bool,
     suboptimal: bool,
+    out_of_date: bool,
     cmd_pool: vk::VkCommandPool,
     cmd_pool_family: Option<u32>,
     present_queue: Option<vk::VkQueue>,
@@ -251,11 +254,13 @@ impl VirtualSwapchain {
             surface: orig.surface,
             generation,
             capture_vk_format,
+            is_concurrent: orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT,
             can_drm_mod,
             negotiated_with_caps,
             force_linear,
             has_external_fence_fd: use_fence_fd,
             suboptimal: false,
+            out_of_date: false,
             cmd_pool: 0,
             cmd_pool_family: None,
             present_queue: None,
@@ -618,6 +623,10 @@ impl VirtualSwapchain {
         self.surface
     }
 
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation
+    }
+
     pub(crate) fn force_linear(&self) -> bool {
         self.force_linear
     }
@@ -628,6 +637,49 @@ impl VirtualSwapchain {
 
     pub(crate) fn present_queue(&self) -> Option<vk::VkQueue> {
         self.present_queue
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.out_of_date = true;
+    }
+
+    pub(crate) fn on_release(&mut self, slot: u8) {
+        if let Some(s) = self.slots.get_mut(usize::from(slot)) {
+            s.host_busy = false;
+        }
+    }
+
+    pub(crate) fn on_surface_reject(&mut self, force_linear: bool) {
+        self.out_of_date = true;
+        if force_linear {
+            self.force_linear = true;
+        }
+    }
+
+    /// Evaluates swapchain health (retired / rejected / late `HostCaps` upgrade) after
+    /// device-wide IPC messages have been drained.
+    pub(crate) fn evaluate_status(
+        &mut self,
+        local_mods: Option<&LocalModifierSupport>,
+        host_caps: Option<&DmabufHostCaps>,
+    ) -> DrainOutcome {
+        if self.out_of_date {
+            return DrainOutcome::OutOfDate { force_linear: self.force_linear };
+        }
+        if !self.negotiated_with_caps && host_caps.is_some() {
+            self.negotiated_with_caps = true;
+            if should_upgrade_on_host_caps(
+                false,
+                self.can_drm_mod,
+                self.force_linear,
+                local_mods,
+                host_caps,
+                self.capture_vk_format,
+            ) {
+                self.suboptimal = true;
+            }
+        }
+        DrainOutcome::Ok
     }
 
     /// Implements `vkGetSwapchainImagesKHR` count/array/`VK_INCOMPLETE` semantics.
@@ -655,51 +707,33 @@ impl VirtualSwapchain {
 
     /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `HostCaps`) and
     /// checks whether this virtual swapchain should report `OUT_OF_DATE` or `SUBOPTIMAL`.
+    #[cfg(test)]
     pub(crate) fn drain_messages(
         &mut self,
         local_mods: Option<&LocalModifierSupport>,
         client: &mut DmabufClient,
     ) -> DrainOutcome {
-        let mut rejected_linear = false;
         let gen_id = self.generation;
+        let mut releases = Vec::new();
+        let mut rejects = Vec::new();
         if client
-            .try_recv_messages(
-                |rel| {
-                    if rel.generation == gen_id
-                        && let Some(slot) = self.slots.get_mut(usize::from(rel.slot))
-                    {
-                        slot.host_busy = false;
-                    }
-                },
-                |rej| {
-                    if rej.generation == gen_id && rej.force_linear {
-                        rejected_linear = true;
-                    }
-                },
-            )
+            .try_recv_messages(|rel| releases.push(rel), |rej| rejects.push(rej))
             .is_err()
             || client.is_dead()
         {
             return DrainOutcome::SocketDead;
         }
-        if rejected_linear {
-            self.force_linear = true;
-            return DrainOutcome::OutOfDate { force_linear: true };
-        }
-        if !self.negotiated_with_caps && client.host_caps().is_some() {
-            self.negotiated_with_caps = true;
-            if should_upgrade_on_host_caps(
-                false,
-                self.can_drm_mod,
-                self.force_linear,
-                local_mods,
-                client.host_caps(),
-                self.capture_vk_format,
-            ) {
-                self.suboptimal = true;
+        for rel in releases {
+            if rel.generation == gen_id {
+                self.on_release(rel.slot);
             }
         }
-        DrainOutcome::Ok
+        for rej in rejects {
+            if rej.generation == gen_id {
+                self.on_surface_reject(rej.force_linear);
+            }
+        }
+        self.evaluate_status(local_mods, client.host_caps())
     }
 
     fn is_slot_gpu_ready(
@@ -831,7 +865,7 @@ impl VirtualSwapchain {
         queue_family: u32,
         queue: vk::VkQueue,
     ) -> Option<PresentPrep> {
-        if slot_idx >= self.slots.len() {
+        if self.out_of_date || slot_idx >= self.slots.len() {
             return None;
         }
         self.present_queue = Some(queue);
@@ -845,6 +879,7 @@ impl VirtualSwapchain {
             done_semaphore: slot.done_semaphore,
             export_fence: slot.export_fence,
             queue_family,
+            is_concurrent: self.is_concurrent,
             has_external_fence_fd: self.has_external_fence_fd,
         })
     }
@@ -962,7 +997,11 @@ pub(crate) unsafe fn record_and_submit_present(
         dst_access_mask: 0,
         old_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         new_layout: vk::VK_IMAGE_LAYOUT_GENERAL,
-        src_queue_family_index: prep.queue_family,
+        src_queue_family_index: if prep.is_concurrent {
+            vk::VK_QUEUE_FAMILY_IGNORED
+        } else {
+            prep.queue_family
+        },
         dst_queue_family_index: vk::VK_QUEUE_FAMILY_EXTERNAL,
         image: prep.image,
         subresource_range: color_range,
@@ -1526,6 +1565,88 @@ mod tests {
             .expect("send host caps");
         assert_eq!(vsc.drain_messages(Some(&local), &mut client), DrainOutcome::Ok);
         assert!(vsc.is_suboptimal());
+
+        unsafe { vsc.destroy(dev, &funcs) };
+    }
+
+    #[test]
+    fn concurrent_sharing_mode_uses_queue_family_ignored_in_release_barrier() {
+        use std::sync::atomic::AtomicU32;
+
+        static LAST_SRC_QF: AtomicU32 = AtomicU32::new(0x1234_5678);
+        unsafe extern "C" fn capture_barrier(
+            _: vk::VkCommandBuffer,
+            _: vk::VkFlags,
+            _: vk::VkFlags,
+            _: vk::VkFlags,
+            _: u32,
+            _: *const c_void,
+            _: u32,
+            _: *const c_void,
+            count: u32,
+            barriers: *const vk::VkImageMemoryBarrier,
+        ) {
+            if count > 0 && !barriers.is_null() {
+                LAST_SRC_QF.store(unsafe { (*barriers).src_queue_family_index }, Ordering::SeqCst);
+            }
+        }
+
+        let (client_stream, _host_stream) = UnixStream::pair().expect("pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let mut funcs = mock_funcs();
+        funcs.cmd_pipeline_barrier = capture_barrier;
+        let mem_props = mock_mem_props();
+        let dev = 0x1000 as vk::VkDevice;
+        let queue = 0x2000 as vk::VkQueue;
+
+        let qf = [0u32, 2u32];
+        let mut info = sample_create_info();
+        info.image_sharing_mode = vk::VK_SHARING_MODE_CONCURRENT;
+        info.queue_family_index_count = qf.len() as u32;
+        info.p_queue_family_indices = qf.as_ptr();
+
+        let mut vsc = unsafe {
+            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 11, false, true, None, false, &mut client)
+        }
+        .expect("concurrent virtual swapchain created");
+
+        let idx = vsc.try_acquire_slot(dev, &funcs).expect("slot");
+        let prep = unsafe { vsc.prepare_present(dev, &funcs, idx, 2, queue) }.expect("prep");
+        assert!(prep.is_concurrent);
+        assert!(
+            unsafe { record_and_submit_present(dev, queue, &funcs, &prep, ptr::null(), 0, false) }
+                .is_some()
+        );
+        assert_eq!(LAST_SRC_QF.load(Ordering::SeqCst), vk::VK_QUEUE_FAMILY_IGNORED);
+
+        unsafe { vsc.destroy(dev, &funcs) };
+    }
+
+    #[test]
+    fn surface_reject_without_force_linear_marks_swapchain_out_of_date() {
+        let (client_stream, host_stream) = UnixStream::pair().expect("pair");
+        client_stream.set_nonblocking(true).expect("nonblocking");
+        let mut client = DmabufClient::from_stream(client_stream);
+        let funcs = mock_funcs();
+        let mem_props = mock_mem_props();
+        let info = sample_create_info();
+        let dev = 0x1000 as vk::VkDevice;
+
+        let mut vsc = unsafe {
+            VirtualSwapchain::new(dev, &funcs, &mem_props, &info, 12, false, true, None, false, &mut client)
+        }
+        .expect("virtual swapchain created");
+
+        let rej =
+            DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 12, force_linear: false })
+                .encode();
+        send_msg_with_fds(host_stream.as_raw_fd(), &rej, &[]).expect("send reject");
+        assert_eq!(
+            vsc.drain_messages(None, &mut client),
+            DrainOutcome::OutOfDate { force_linear: false }
+        );
+        assert!(!vsc.force_linear());
 
         unsafe { vsc.destroy(dev, &funcs) };
     }
