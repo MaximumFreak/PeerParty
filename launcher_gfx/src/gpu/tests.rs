@@ -449,12 +449,22 @@ fn a_pixel_file_pane_is_uploaded_and_drawn() {
 
 #[test]
 fn inputs_follow_colour_space_and_format() {
-
     assert_eq!(input_of(24, 12), 2);
     assert_eq!(input_of(24, 0), 0);
     assert_eq!(input_of(10, 0), 1, "float frames are linear light");
     assert_eq!(input_of(87, 10), 1);
     assert_eq!(input_of(87, 0), 0);
+    assert_eq!(input_of(29, 0), 3, "typed R8G8B8A8_UNORM_SRGB SRV is hardware-decoded to linear SDR");
+    assert_eq!(input_of(91, 0), 3, "typed B8G8R8A8_UNORM_SRGB SRV is hardware-decoded to linear SDR");
+    assert_eq!(input_of(93, 0), 3, "typed B8G8R8X8_UNORM_SRGB SRV is hardware-decoded to linear SDR");
+    // Typeless shared textures still map to UNORM (input 0), while typed _SRGB keeps _SRGB for SRV creation.
+    assert_eq!((shared_srv_format(27), shared_srv_format(90), shared_srv_format(92)), (28, 87, 88));
+    assert_eq!((shared_srv_format(23), shared_srv_format(9)), (24, 10));
+    assert_eq!((shared_srv_format(29), shared_srv_format(91), shared_srv_format(93)), (29, 91, 93));
+    // Pixel-ring dynamic textures always use UNORM so sRGB-encoded bytes stay sRGB-encoded (input 0).
+    assert_eq!((view_format(29), view_format(91), view_format(93)), (28, 87, 88));
+    assert_eq!(input_of(view_format(29), 0), 0);
+    assert_eq!(input_of(view_format(91), 0), 0);
     assert_eq!(Display::SDR.swap_format(), (87, 0));
     assert_eq!(Display { hdr: true, sdr_white: 3.0, refresh_hz: 60 }.swap_format(), (10, 10));
     // CAS sharpening activates only when enabled AND upscaling.
@@ -464,6 +474,53 @@ fn inputs_follow_colour_space_and_format() {
     assert_eq!(p_off.sharpen, 0.0);
     let p_native = Display::SDR.params(0, FULL_UV, (960, 540), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true, 0);
     assert_eq!(p_native.sharpen, 0.0, "1:1 native pane skips CAS");
+}
+
+/// Typed `_SRGB` shared textures (e.g. from a D3D11 virtual swapchain) must open with an
+/// `_SRGB` SRV and composite accurately on both SDR and HDR displays without double-decoding.
+#[test]
+fn typed_srgb_shared_textures_render_without_double_decode() {
+    use peerparty_protocol::frame_ring::COLOR_SPACE_SRGB;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    let class = wide("STATIC");
+    let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 16, 16, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+    let create: Create = unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
+    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
+    assert!(unsafe { create(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+
+    // Linear 0.21586 hardware-encodes to sRGB 0.5 (0x80) when cleared via an _SRGB RTV.
+    let sets = [
+        shared_set(dev, ctx, 29, [0.215_86, 0.215_86, 0.215_86, 1.0], COLOR_SPACE_SRGB),
+        shared_set(dev, ctx, 91, [0.215_86, 0.215_86, 0.215_86, 1.0], COLOR_SPACE_SRGB),
+    ];
+    let mut r = Renderer::new(hwnd, luid_of(surface_again(&sets[0].0).textures[0]).unwrap()).expect("a renderer");
+    let hdr = Display { hdr: true, sdr_white: 2.5, refresh_hz: 60 };
+
+    for (idx, label) in [(0, "R8G8B8A8_UNORM_SRGB"), (1, "B8G8R8A8_UNORM_SRGB")] {
+        // SDR display: linear sample re-encoded to sRGB 0x80 (not dark linear ~0x37).
+        let t_sdr = draw_for(&mut r, &sets, 87, Display::SDR, idx);
+        let px = read(&r, t_sdr, 16, 16)[8 * 16 + 8];
+        let g = (px >> 8) & 0xff;
+        assert!((126..=130).contains(&g), "{label} on SDR display: got {g:#x}, expected ~0x80");
+        release(t_sdr);
+
+        // HDR display: linear sample scaled directly by sdr_white (no double srgb_decode).
+        let t_hdr = draw_for(&mut r, &sets, 10, hdr, idx);
+        let p = read_float(&r, t_hdr, 16, 16, 8, 8);
+        near(p[1], 0.215_86 * 2.5, label);
+        release(t_hdr);
+    }
+
+    drop(r);
+    for (_, objects) in sets {
+        for o in objects {
+            release(o);
+        }
+    }
+    release(ctx);
+    release(dev);
+    unsafe { DestroyWindow(hwnd) };
 }
 
 /// Upscaling a low-res high-contrast pattern with CAS ON sharpens mid-edge contrast

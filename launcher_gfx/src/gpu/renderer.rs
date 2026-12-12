@@ -561,7 +561,7 @@ impl Renderer {
 
     /// A copy's textures and fences, opened here; for pixels, a texture to upload them to.
     pub(super) fn open(&self, s: &Arc<SharedSurface>) -> Option<Opened> {
-        let format = view_format(s.format);
+        let format = if s.pixels.is_some() { view_format(s.format) } else { shared_srv_format(s.format) };
         let input = input_of(format, s.color_space);
         let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, armed_fence: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
         if let Some(p) = &s.pixels {
