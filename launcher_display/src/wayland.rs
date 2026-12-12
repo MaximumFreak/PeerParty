@@ -1109,6 +1109,7 @@ mod imp {
         let mut last_xwayland_demote: Option<Instant> = None;
         let mut dirty = true;
         let mut last_present: Option<Instant> = None;
+        let mut coalescer = linux_present::FrameCoalescer::new();
         state.scale_changed = false;
         state.size_changed = false;
 
@@ -1227,7 +1228,11 @@ mod imp {
                 dirty = true;
             }
 
-            let (fresh, any_visible_source) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+            let poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+            coalescer.note_poll(poll);
+            if poll.any_fresh {
+                last_frame_at = Instant::now();
+            }
             if live_buf != last_live {
                 let newly_live = live_buf.iter().enumerate().any(|(i, &v)| v && !last_live.get(i).copied().unwrap_or(false));
                 let any_live = live_buf.iter().any(|&v| v);
@@ -1242,7 +1247,7 @@ mod imp {
                     last_xwayland_demote = Some(now);
                     xwayland_demote_until = Some(now + Duration::from_secs(15));
                 }
-            } else if any_visible_source
+            } else if poll.any_visible_source
                 && !shared.quit.load(Ordering::Acquire)
                 && xwayland_demote_until.is_some_and(|until| Instant::now() < until)
                 && last_xwayland_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
@@ -1254,14 +1259,12 @@ mod imp {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            if !fresh && !dirty {
-                let timeout_ms = if !any_visible_source {
-                    200
-                } else if last_frame_at.elapsed() < Duration::from_millis(120) {
-                    2
-                } else {
-                    12
-                };
+            if !coalescer.has_pending_frame() && !dirty {
+                let timeout_ms = linux_present::idle_poll_timeout_ms(
+                    poll.any_visible_source,
+                    poll.any_visible_shm,
+                    last_frame_at.elapsed(),
+                );
                 if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
                     peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
                     shared.close.store(true, Ordering::Release);
@@ -1274,7 +1277,6 @@ mod imp {
             match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
                 linux_present::PaceAction::PresentNow => {}
                 linux_present::PaceAction::PollMs(timeout_ms) => {
-                    dirty = true;
                     if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
                         peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
                         shared.close.store(true, Ordering::Release);
@@ -1287,14 +1289,23 @@ mod imp {
                     if shared.quit.load(Ordering::Acquire) {
                         break;
                     }
-                    let (late_fresh, _) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
-                    if late_fresh {
+                    let late_poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+                    coalescer.note_poll(late_poll);
+                    if late_poll.any_fresh {
                         last_frame_at = Instant::now();
                     }
                 }
             }
-            if fresh {
-                last_frame_at = Instant::now();
+            match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
+                linux_present::CoalesceAction::PresentNow => {}
+                linux_present::CoalesceAction::WaitMs(timeout_ms) => {
+                    if let Err(reason) = poll_wayland(&mut queue, shared, timeout_ms) {
+                        peerparty_launcher_rt::logging::shell_note(&format!("wayland: mon {monitor} {reason}; closing window"));
+                        shared.close.store(true, Ordering::Release);
+                        break;
+                    }
+                    continue;
+                }
             }
             if shared.quit.load(Ordering::Acquire) {
                 break;
@@ -1365,6 +1376,7 @@ mod imp {
                 ));
             }
             linux_present::finish_drawn_panes("wayland", monitor, &wants, &takes, &panes_buf, drawn, &mut logged_frame_gen, swap.as_ref());
+            coalescer.on_present(dirty);
             dirty = false;
             if r == OUT_OF_DATE || r == SUBOPTIMAL {
                 b.wait();
