@@ -75,6 +75,27 @@ pub(crate) fn y_flip_blit_rect(width: u32, height: u32) -> Option<(i32, i32, i32
     Some((0, 0, w, h, 0, h, w, 0))
 }
 
+/// Pre-validates plane count and DRM modifier returned by `eglExportDMABUFImageQueryMESA`
+/// BEFORE invoking `eglExportDMABUFImageMESA` into fixed-size `[_; MAX_PLANES]` buffers.
+pub(crate) fn validate_export_query(
+    plane_count: i32,
+    modifier: u64,
+    host_supports_modifiers: bool,
+) -> Option<usize> {
+    let pc = usize::try_from(plane_count).ok()?;
+    if pc == 0 || pc > MAX_PLANES {
+        return None;
+    }
+    let is_linear = modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID;
+    if !is_linear && !host_supports_modifiers {
+        return None;
+    }
+    if is_linear && pc != 1 {
+        return None;
+    }
+    Some(pc)
+}
+
 /// Validates plane count, DRM modifier compatibility, offsets, and row strides exported by
 /// `eglExportDMABUFImageMESA` into a `DmabufPlane` array.
 pub(crate) fn validate_exported_planes(
@@ -84,15 +105,8 @@ pub(crate) fn validate_exported_planes(
     strides: &[i32],
     host_supports_modifiers: bool,
 ) -> Option<(usize, [DmabufPlane; MAX_PLANES])> {
-    let pc = usize::try_from(plane_count).ok()?;
-    if pc == 0 || pc > MAX_PLANES || offsets.len() < pc || strides.len() < pc {
-        return None;
-    }
-    let is_linear = modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID;
-    if !is_linear && !host_supports_modifiers {
-        return None;
-    }
-    if is_linear && pc != 1 {
+    let pc = validate_export_query(plane_count, modifier, host_supports_modifiers)?;
+    if offsets.len() < pc || strides.len() < pc {
         return None;
     }
     let mut planes = [DmabufPlane::default(); MAX_PLANES];
@@ -126,7 +140,7 @@ pub(crate) mod imp {
     use std::os::fd::RawFd;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
@@ -138,7 +152,7 @@ pub(crate) mod imp {
 
     use super::{
         drm_fourcc_to_formats, ext_string_has, is_gl_layer_enabled, select_free_slot,
-        validate_exported_planes, y_flip_blit_rect,
+        validate_export_query, validate_exported_planes, y_flip_blit_rect,
     };
     use crate::capture::{close_fds, find_memory_type, poll_sync_fd_signaled};
     use crate::ipc::DmabufClient;
@@ -162,6 +176,8 @@ pub(crate) mod imp {
     const GL_DRAW_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
     const GL_READ_FRAMEBUFFER_BINDING: u32 = 0x8CAA;
     const GL_TEXTURE_BINDING_2D: u32 = 0x8069;
+    const GL_PIXEL_UNPACK_BUFFER: u32 = 0x88EC;
+    const GL_PIXEL_UNPACK_BUFFER_BINDING: u32 = 0x88EF;
     const GL_READ_BUFFER: u32 = 0x0C02;
     const GL_DOUBLEBUFFER: u32 = 0x0C32;
     const GL_FRONT: u32 = 0x0404;
@@ -251,6 +267,7 @@ pub(crate) mod imp {
     type PfnGlGenTextures = unsafe extern "C" fn(i32, *mut u32);
     type PfnGlDeleteTextures = unsafe extern "C" fn(i32, *const u32);
     type PfnGlBindTexture = unsafe extern "C" fn(u32, u32);
+    type PfnGlBindBuffer = unsafe extern "C" fn(u32, u32);
     type PfnGlTexParameteri = unsafe extern "C" fn(u32, u32, i32);
     type PfnGlTexImage2D = unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
     type PfnGlGenFramebuffers = unsafe extern "C" fn(i32, *mut u32);
@@ -298,73 +315,92 @@ pub(crate) mod imp {
         ptr::null_mut()
     }
 
+    /// Resolves and caches a non-null symbol pointer without permanently caching `None`,
+    /// so a library `dlopen`'d later in the process (e.g. `libEGL.so.1` after GLX init)
+    /// is still discovered on subsequent calls.
+    unsafe fn resolve_cached_next(
+        slot: &AtomicPtr<c_void>,
+        name: &CStr,
+        self_addr: *const (),
+        fallback_libs: &[&CStr],
+    ) -> *mut c_void {
+        let cached = slot.load(Ordering::Acquire);
+        if !cached.is_null() {
+            return cached;
+        }
+        let p = unsafe { dlsym_next_or_lib(name, self_addr, fallback_libs) };
+        if !p.is_null() {
+            slot.store(p, Ordering::Release);
+        }
+        p
+    }
+
     fn next_glx_swap() -> Option<PfnGlxSwapBuffers> {
-        static FN: OnceLock<Option<PfnGlxSwapBuffers>> = OnceLock::new();
-        *FN.get_or_init(|| {
-            let p = unsafe {
-                dlsym_next_or_lib(
-                    c"glXSwapBuffers",
-                    glXSwapBuffers as *const (),
-                    &[c"libGLX.so.0", c"libGL.so.1"],
-                )
-            };
-            (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxSwapBuffers>(p) })
-        })
+        static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+        let p = unsafe {
+            resolve_cached_next(
+                &FN,
+                c"glXSwapBuffers",
+                glXSwapBuffers as *const (),
+                &[c"libGLX.so.0", c"libGL.so.1"],
+            )
+        };
+        (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxSwapBuffers>(p) })
     }
 
     fn next_glx_get_proc() -> Option<PfnGlxGetProcAddress> {
-        static FN: OnceLock<Option<PfnGlxGetProcAddress>> = OnceLock::new();
-        *FN.get_or_init(|| {
-            let p = unsafe {
-                dlsym_next_or_lib(
-                    c"glXGetProcAddress",
-                    glXGetProcAddress as *const (),
-                    &[c"libGLX.so.0", c"libGL.so.1"],
-                )
-            };
-            (!p.is_null())
-                .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
-        })
+        static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+        let p = unsafe {
+            resolve_cached_next(
+                &FN,
+                c"glXGetProcAddress",
+                glXGetProcAddress as *const (),
+                &[c"libGLX.so.0", c"libGL.so.1"],
+            )
+        };
+        (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
     }
 
     fn next_glx_get_proc_arb() -> Option<PfnGlxGetProcAddress> {
-        static FN: OnceLock<Option<PfnGlxGetProcAddress>> = OnceLock::new();
-        *FN.get_or_init(|| {
-            let p = unsafe {
-                dlsym_next_or_lib(
-                    c"glXGetProcAddressARB",
-                    glXGetProcAddressARB as *const (),
-                    &[c"libGLX.so.0", c"libGL.so.1"],
-                )
-            };
-            (!p.is_null())
-                .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
-        })
+        static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+        let p = unsafe {
+            resolve_cached_next(
+                &FN,
+                c"glXGetProcAddressARB",
+                glXGetProcAddressARB as *const (),
+                &[c"libGLX.so.0", c"libGL.so.1"],
+            )
+        };
+        (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
     }
 
     fn next_egl_swap() -> Option<PfnEglSwapBuffers> {
-        static FN: OnceLock<Option<PfnEglSwapBuffers>> = OnceLock::new();
-        *FN.get_or_init(|| {
-            let p = unsafe {
-                dlsym_next_or_lib(c"eglSwapBuffers", eglSwapBuffers as *const (), &[c"libEGL.so.1"])
-            };
-            (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglSwapBuffers>(p) })
-        })
+        static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+        let p = unsafe {
+            resolve_cached_next(
+                &FN,
+                c"eglSwapBuffers",
+                eglSwapBuffers as *const (),
+                &[c"libEGL.so.1"],
+            )
+        };
+        (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglSwapBuffers>(p) })
     }
 
     fn next_egl_get_proc() -> Option<PfnEglGetProcAddress> {
-        static FN: OnceLock<Option<PfnEglGetProcAddress>> = OnceLock::new();
-        *FN.get_or_init(|| {
-            let p = unsafe {
-                dlsym_next_or_lib(
-                    c"eglGetProcAddress",
-                    eglGetProcAddress as *const (),
-                    &[c"libEGL.so.1"],
-                )
-            };
-            (!p.is_null())
-                .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglGetProcAddress>(p) })
-        })
+        static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+        let p = unsafe {
+            resolve_cached_next(
+                &FN,
+                c"eglGetProcAddress",
+                eglGetProcAddress as *const (),
+                &[c"libEGL.so.1"],
+            )
+        };
+        (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglGetProcAddress>(p) })
     }
 
     fn resolve_gl_symbol(name: &CStr, prefer_egl: bool) -> *mut c_void {
@@ -398,6 +434,7 @@ pub(crate) mod imp {
         gen_textures: PfnGlGenTextures,
         delete_textures: PfnGlDeleteTextures,
         bind_texture: PfnGlBindTexture,
+        bind_buffer: Option<PfnGlBindBuffer>,
         tex_parameteri: PfnGlTexParameteri,
         tex_image_2d: PfnGlTexImage2D,
         gen_framebuffers: PfnGlGenFramebuffers,
@@ -459,6 +496,7 @@ pub(crate) mod imp {
                 gen_textures: req!(c"glGenTextures", PfnGlGenTextures),
                 delete_textures: req!(c"glDeleteTextures", PfnGlDeleteTextures),
                 bind_texture: req!(c"glBindTexture", PfnGlBindTexture),
+                bind_buffer: opt!(c"glBindBuffer", PfnGlBindBuffer),
                 tex_parameteri: req!(c"glTexParameteri", PfnGlTexParameteri),
                 tex_image_2d: req!(c"glTexImage2D", PfnGlTexImage2D),
                 gen_framebuffers: req!(c"glGenFramebuffers", PfnGlGenFramebuffers),
@@ -1037,11 +1075,14 @@ pub(crate) mod imp {
         unsafe fn enter(gl: GlFuncs) -> Self {
             let mut prev_read_fbo = 0i32;
             let mut prev_draw_fbo = 0i32;
-            let mut prev_read_buf = GL_BACK as i32;
+            let mut prev_read_buf = -1i32;
             unsafe {
                 (gl.get_integerv)(GL_READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
                 (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
                 (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
+                // Bind default draw FBO as well so `GL_SAMPLE_BUFFERS` queries the default
+                // framebuffer rather than an offscreen FBO left bound by the application.
+                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, 0);
                 (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
             }
             let prev_scissor = unsafe { (gl.is_enabled)(GL_SCISSOR_TEST) } != 0;
@@ -1067,7 +1108,7 @@ pub(crate) mod imp {
                     (self.gl.enable)(GL_SCISSOR_TEST);
                 }
                 (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
-                if self.prev_read_buf > 0 {
+                if self.prev_read_buf >= 0 {
                     (self.gl.read_buffer)(self.prev_read_buf as u32);
                 }
                 (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
@@ -1211,9 +1252,16 @@ pub(crate) mod imp {
             }
             let mut prev_tex = 0i32;
             let mut prev_draw_fbo = 0i32;
+            let mut prev_pbo = 0i32;
             unsafe {
                 (gl.get_integerv)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
                 (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+                if let Some(bind_buf) = gl.bind_buffer {
+                    (gl.get_integerv)(GL_PIXEL_UNPACK_BUFFER_BINDING, &mut prev_pbo);
+                    if prev_pbo != 0 {
+                        bind_buf(GL_PIXEL_UNPACK_BUFFER, 0);
+                    }
+                }
             }
             let mut tex = 0u32;
             let mut fbo = 0u32;
@@ -1248,6 +1296,11 @@ pub(crate) mod imp {
             let complete = unsafe { (gl.check_framebuffer_status)(GL_DRAW_FRAMEBUFFER) }
                 == GL_FRAMEBUFFER_COMPLETE;
             unsafe {
+                if prev_pbo != 0
+                    && let Some(bind_buf) = gl.bind_buffer
+                {
+                    bind_buf(GL_PIXEL_UNPACK_BUFFER, prev_pbo.max(0) as u32);
+                }
                 (gl.bind_texture)(GL_TEXTURE_2D, prev_tex.max(0) as u32);
                 (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, prev_draw_fbo.max(0) as u32);
             }
@@ -1377,9 +1430,16 @@ pub(crate) mod imp {
 
         let mut prev_tex = 0i32;
         let mut prev_draw_fbo = 0i32;
+        let mut prev_pbo = 0i32;
         unsafe {
             (gl.get_integerv)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
             (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
+            if let Some(bind_buf) = gl.bind_buffer {
+                (gl.get_integerv)(GL_PIXEL_UNPACK_BUFFER_BINDING, &mut prev_pbo);
+                if prev_pbo != 0 {
+                    bind_buf(GL_PIXEL_UNPACK_BUFFER, 0);
+                }
+            }
         }
 
         let mut slots = Vec::with_capacity(SLOTS);
@@ -1457,8 +1517,12 @@ pub(crate) mod imp {
             let q_ok = unsafe {
                 export_query(egl_dpy, egl_img, &mut fourcc_val, &mut num_planes, &mut modifier)
             };
-            let Some((vk_fmt, dxgi_fmt)) =
-                (q_ok == EGL_TRUE).then(|| drm_fourcc_to_formats(fourcc_val as u32)).flatten()
+            let Some((vk_fmt, dxgi_fmt)) = (q_ok == EGL_TRUE)
+                .then(|| {
+                    validate_export_query(num_planes, modifier, host_supports_modifiers)?;
+                    drm_fourcc_to_formats(fourcc_val as u32)
+                })
+                .flatten()
             else {
                 unsafe {
                     destroy_image(egl_dpy, egl_img);
@@ -1545,6 +1609,11 @@ pub(crate) mod imp {
         }
 
         unsafe {
+            if prev_pbo != 0
+                && let Some(bind_buf) = gl.bind_buffer
+            {
+                bind_buf(GL_PIXEL_UNPACK_BUFFER, prev_pbo.max(0) as u32);
+            }
             (gl.bind_texture)(GL_TEXTURE_2D, prev_tex.max(0) as u32);
             (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, prev_draw_fbo.max(0) as u32);
         }
@@ -1662,8 +1731,13 @@ pub(crate) mod imp {
             unsafe {
                 create_mem_objs(1, &mut mem_obj);
                 mem_obj_param(mem_obj, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated_val);
-                // Clear any prior GL error before checking import failure.
-                while (gl.get_error)() != 0 {}
+                // Clear any prior GL error before checking import failure (bounded so
+                // `GL_CONTEXT_LOST` can never spin forever).
+                for _ in 0..16 {
+                    if (gl.get_error)() == 0 {
+                        break;
+                    }
+                }
                 import_mem_fd(mem_obj, alloc_size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, opaque_fd);
             }
             if unsafe { (gl.get_error)() } != 0 {
@@ -2004,6 +2078,9 @@ pub(crate) mod imp {
             slot.sync = if poll_fd >= 0 { GlSlotSync::SyncFd(poll_fd) } else { GlSlotSync::Ready };
         } else if let Some(fence_sync) = gl.fence_sync {
             let s = unsafe { fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
+            // Flush after inserting the fence so `glClientWaitSync(..., 0, 0)` observes it
+            // promptly instead of waiting for a later application flush.
+            unsafe { (gl.flush)() };
             slot.sync = if !s.is_null() { GlSlotSync::GlSync(s) } else { GlSlotSync::Ready };
         } else {
             slot.sync = GlSlotSync::Ready;
@@ -2302,5 +2379,31 @@ mod tests {
         assert_eq!(select_free_slot(2, &[true, false, false]), Some(0));
         assert_eq!(select_free_slot(0, &[false, false, false]), None);
         assert_eq!(select_free_slot(0, &[]), None);
+    }
+
+    #[test]
+    fn validate_export_query_bounds_plane_count_before_export() {
+        assert_eq!(validate_export_query(1, DRM_FORMAT_MOD_LINEAR, false), Some(1));
+        assert_eq!(validate_export_query(0, DRM_FORMAT_MOD_LINEAR, true), None);
+        assert_eq!(validate_export_query(-1, DRM_FORMAT_MOD_LINEAR, true), None);
+        assert_eq!(validate_export_query((MAX_PLANES as i32) + 1, 0x0200_0000_0000_0001, true), None);
+        assert_eq!(validate_export_query(2, DRM_FORMAT_MOD_LINEAR, true), None);
+        assert_eq!(validate_export_query(2, 0x0200_0000_0000_0001, false), None);
+        assert_eq!(validate_export_query(2, 0x0200_0000_0000_0001, true), Some(2));
+    }
+
+    #[test]
+    fn vk_capture_active_tracks_live_swapchain_refcount() {
+        assert!(!crate::vk_capture_active());
+        crate::inc_vk_capture_swapchains();
+        assert!(crate::vk_capture_active());
+        crate::inc_vk_capture_swapchains();
+        crate::dec_vk_capture_swapchains(1);
+        assert!(crate::vk_capture_active());
+        crate::dec_vk_capture_swapchains(1);
+        assert!(!crate::vk_capture_active());
+        // Saturating decrement never underflows.
+        crate::dec_vk_capture_swapchains(3);
+        assert!(!crate::vk_capture_active());
     }
 }
