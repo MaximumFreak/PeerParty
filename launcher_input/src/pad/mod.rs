@@ -55,13 +55,68 @@ use hid::xinput_pair;
 pub(crate) use hid::style_of;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::wgi_pads::{WgiPad, WgiPads};
+
+static PAD_INPUT_SEQ: AtomicU64 = AtomicU64::new(0);
+static PAD_HOME_SEQ: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAKE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static TEST_WAKE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Registers a callback invoked immediately whenever an event-driven HID/evdev gamepad
+/// reader publishes a meaningfully changed `State` (e.g. waking `desktop::wait`).
+pub fn set_input_wake(wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *INPUT_WAKE.lock() = wake;
+}
+
+/// Monotonic counter incremented whenever any event-driven HID/evdev gamepad state changes.
+pub fn input_seq() -> u64 {
+    PAD_INPUT_SEQ.load(Ordering::Acquire)
+}
+
+/// Monotonic counter incremented whenever any event-driven HID/evdev gamepad transitions
+/// `HOME` or `QUICK_ACCESS` (forces a full host tick so overlay/shell opens immediately).
+pub fn home_seq() -> u64 {
+    PAD_HOME_SEQ.load(Ordering::Acquire)
+}
+
+/// Quantizes `State` to wire precision (`buttons` exact, `u8` triggers, 12-bit sticks
+/// truncated toward zero) so sub-0.05% analog ADC jitter around center on continuous
+/// 250-1000 Hz Windows HID reports does not spuriously wake the session host loop.
+fn quantized_state(s: State) -> (u32, u8, u8, i16, i16, i16, i16) {
+    let trig = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let axis = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16) / 16;
+    (s.buttons, trig(s.lt), trig(s.rt), axis(s.lx), axis(s.ly), axis(s.rx), axis(s.ry))
+}
+
+/// Writes `next` into `state` and, when the quantized state actually changed, bumps
+/// `PAD_INPUT_SEQ` (plus `PAD_HOME_SEQ` on `HOME`/`QUICK_ACCESS` transitions) and invokes
+/// the registered host wake callback so the session loop publishes `MultiPadsBlock`
+/// without waiting for a periodic 60 Hz tick.
+pub(crate) fn publish_hid_state(state: &Mutex<State>, next: State) -> bool {
+    let mut guard = state.lock();
+    let prev = *guard;
+    if quantized_state(prev) == quantized_state(next) {
+        return false;
+    }
+    *guard = next;
+    drop(guard);
+    PAD_INPUT_SEQ.fetch_add(1, Ordering::AcqRel);
+    if (prev.buttons ^ next.buttons) & (HOME | QUICK_ACCESS) != 0 {
+        PAD_HOME_SEQ.fetch_add(1, Ordering::AcqRel);
+    }
+    let cb = INPUT_WAKE.lock().clone();
+    if let Some(wake) = cb {
+        wake();
+    }
+    true
+}
 
 pub const SOUTH: u32 = 1 << 0;
 pub const EAST: u32 = 1 << 1;
