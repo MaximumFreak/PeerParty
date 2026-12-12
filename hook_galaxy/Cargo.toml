@@ -1,0 +1,20 @@
+[package]
+name = "peerparty_hook_galaxy"
+description = "GOG Galaxy SDK interception, matchmaking, friends, P2P networking, and storage layer for PeerParty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+peerparty_core = { path = "../core" }
+peerparty_hook_rt = { path = "../hook_rt" }
+peerparty_protocol = { path = "../protocol" }
+retour = "0.3.1"
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+peerparty_core = { path = "../core", features = ["test-util"] }
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
+[lints]
+workspace = true
