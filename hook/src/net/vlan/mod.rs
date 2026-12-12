@@ -223,18 +223,30 @@ impl ExtUdp {
         let (asock, alocal, already_connected) = get_or_alloc_ext_alias(&self.aliases, &self.by_local, dest, self.slot, true)?;
         if !already_connected {
             let _bypass = BypassGuard::enter();
-            let tx_ext = self.sock.try_clone().ok()?;
-            let rx_local = asock.try_clone().ok()?;
-            let _ = rx_local.set_read_timeout(Some(Duration::from_millis(100)));
-            let dead = self.dead.clone();
-            let _ = std::thread::Builder::new().name("peerparty-vlan-ext-tx".into()).spawn(move || {
-                let _bypass = BypassGuard::enter();
-                let mut buf = vec![0u8; 65536];
-                while !dead.load(Ordering::Relaxed) {
-                    let Ok(n) = rx_local.recv(&mut buf) else { continue };
-                    let _ = tx_ext.send_to(&buf[..n], dest);
+            let started = (|| -> Option<()> {
+                let tx_ext = self.sock.try_clone().ok()?;
+                let rx_local = asock.try_clone().ok()?;
+                let _ = rx_local.set_read_timeout(Some(Duration::from_millis(100)));
+                let dead = self.dead.clone();
+                std::thread::Builder::new()
+                    .name("peerparty-vlan-ext-tx".into())
+                    .spawn(move || {
+                        let _bypass = BypassGuard::enter();
+                        let mut buf = vec![0u8; 65536];
+                        while !dead.load(Ordering::Relaxed) {
+                            let Ok(n) = rx_local.recv(&mut buf) else { continue };
+                            let _ = tx_ext.send_to(&buf[..n], dest);
+                        }
+                    })
+                    .ok()?;
+                Some(())
+            })();
+            if started.is_none() {
+                if let Some(entry) = crate::sys::lock(&self.aliases).get_mut(&dest) {
+                    entry.connected = false;
                 }
-            });
+                return None;
+            }
         }
         Some(alocal)
     }
