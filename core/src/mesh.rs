@@ -78,6 +78,9 @@ const MAX_HANDSHAKES: usize = 128;
 /// hung game, a broken path) is cut at this point instead of growing our memory without
 /// end: it reconnects and starts again. Four of the largest frames.
 pub(crate) const SEND_QUEUE_MAX: usize = 4 * MAX_FRAME;
+/// Maximum bytes coalesced into one write batch before flushing to the transport.
+/// Matches `inet::bridge::WRITE_CHUNK` so a full batch hits a direct tunnel in one lock.
+const WRITE_BATCH_MAX: usize = 64 * 1024;
 /// TCP keepalive: probe a connection idle this long, then every KEEPALIVE_EVERY. Windows
 /// sends 10 probes, so a peer whose PC vanished (power, Wi-Fi) is noticed in about 20 s
 /// instead of never (a reader waiting on a dead TCP connection otherwise waits forever).
@@ -114,6 +117,19 @@ pub(crate) trait Sink: Send + Sync + 'static {
     fn connected(&self, conn: &Arc<Conn>, name: String) -> bool;
     /// `ordered` is true for a frame off the TCP stream, false for a datagram.
     fn message(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool);
+    /// Borrowed fast path for unreliable `Msg::ChanData` datagrams.
+    fn chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
+        self.message(
+            conn,
+            Msg::ChanData {
+                socket: socket.into(),
+                channel,
+                reliable,
+                data: data.to_vec(),
+            },
+            false,
+        );
+    }
     fn disconnected(&self, conn: &Arc<Conn>);
     fn knows(&self, peer: PeerId) -> bool;
     /// Known, but only through an internet tunnel: a LAN connection would replace it.
@@ -291,12 +307,12 @@ impl Conn {
     /// dropped as too big for this connection (the peer would never get it, connected or
     /// not).
     pub fn send(&self, msg: &Msg) -> bool {
-        self.send_after(Vec::new(), msg)
+        self.send_after(None, msg)
     }
 
     /// `send`, as number `n` of our session with the peer (`Msg::Numbered`, see `link`).
     pub fn send_numbered(&self, n: u64, msg: &Msg) -> bool {
-        self.send_after(Msg::numbered_head(n), msg)
+        self.send_after(Some(n), msg)
     }
 
     /// Bytes we sent this peer that aren't written yet.
@@ -304,14 +320,19 @@ impl Conn {
         self.queued.load(Ordering::Relaxed)
     }
 
-    fn send_after(&self, head: Vec<u8>, msg: &Msg) -> bool {
-        let frame = match self.scrub.get().and_then(|s| (s.f)(msg, s.with)) {
-            Some(m) => m.encode_onto(head),
-            None => msg.encode_onto(head),
+    fn send_after(&self, number: Option<u64>, msg: &Msg) -> bool {
+        let scrubbed = self.scrub.get().and_then(|s| (s.f)(msg, s.with));
+        let msg = scrubbed.as_ref().unwrap_or(msg);
+        let max = self.frame_max();
+        let cap = msg.encode_hint().min(max.saturating_add(16));
+        let head = match number {
+            Some(n) => Msg::numbered_head(n, cap),
+            None => Vec::with_capacity(cap),
         };
+        let frame = msg.encode_onto(head);
         // The peer closes the connection on a frame over its limit (`read_frame_max`),
         // losing everything queued behind it; drop just this one instead.
-        if frame.len() > self.frame_max() {
+        if frame.len() > max {
             return false;
         }
         let guard = self.tx.lock();
@@ -866,8 +887,8 @@ fn handle_datagram(
             }
         }
         DGRAM_MSG => {
-            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
-                sink.message(conn, msg, false);
+            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body) {
+                sink.chan_data(conn, socket, channel, reliable, data);
             }
         }
         DGRAM_SEQ => {
@@ -884,8 +905,8 @@ fn handle_datagram(
                 }
                 return;
             }
-            if let Some(msg @ Msg::ChanData { .. }) = Msg::decode(body) {
-                sink.message(conn, msg, false);
+            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body) {
+                sink.chan_data(conn, socket, channel, reliable, data);
             }
         }
         _ => {}
@@ -1552,20 +1573,12 @@ fn handshake(
     if let Err(e) = thread::Builder::new()
         .name("peerparty-send".into())
         .spawn(move || {
-            let mut failed = false;
-            while let Ok(frame) = rx.recv() {
-                let ok = write_frame(&mut writer, &frame).is_ok();
-                queued.fetch_sub(frame.len(), Ordering::Relaxed);
-                if !ok {
-                    failed = true;
-                    break;
-                }
-            }
+            let clean = run_writer(&mut writer, rx, &queued);
             // The queue closed: a retired connection has sent everything queued and only
             // stops writing (no end sent: see `Conn::retire`), so its reader still gets
             // what the peer sends; a closed one is already shut both ways; one that said
             // goodbye is shut now that the goodbye went out.
-            if failed || ending.load(Ordering::Relaxed) {
+            if !clean || ending.load(Ordering::Relaxed) {
                 conn_send.stream.shutdown();
             }
         })
@@ -1622,6 +1635,103 @@ fn handshake(
         return Err(e);
     }
     Ok(())
+}
+
+/// Appends a length-prefixed frame into a coalesced write buffer.
+fn push_frame(buf: &mut Vec<u8>, body: &[u8]) {
+    buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    buf.extend_from_slice(body);
+}
+
+/// Drains queued frames from `rx` into `writer`, coalescing bursts of small frames that
+/// are already queued into a single write (up to `WRITE_BATCH_MAX`) while preserving
+/// exact framing, ordering, and `queued` byte accounting. Returns `true` when the queue
+/// closes cleanly, `false` on a write error.
+fn run_writer(
+    writer: &mut impl Write,
+    rx: mpsc::Receiver<Vec<u8>>,
+    queued: &AtomicUsize,
+) -> bool {
+    let mut batch = Vec::new();
+    let mut pending: Option<Vec<u8>> = None;
+    loop {
+        let first = match pending.take() {
+            Some(frame) => frame,
+            None => match rx.recv() {
+                Ok(frame) => frame,
+                Err(_) => return true,
+            },
+        };
+        let first_wire = 4 + first.len();
+        if first_wire + 4 > WRITE_BATCH_MAX {
+            let ok = write_frame(writer, &first).is_ok();
+            queued.fetch_sub(first.len(), Ordering::Relaxed);
+            if !ok {
+                return false;
+            }
+            continue;
+        }
+        let next = match rx.try_recv() {
+            Ok(frame) => frame,
+            Err(mpsc::TryRecvError::Empty) => {
+                let ok = write_frame(writer, &first).is_ok();
+                queued.fetch_sub(first.len(), Ordering::Relaxed);
+                if !ok {
+                    return false;
+                }
+                continue;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let ok = write_frame(writer, &first).is_ok();
+                queued.fetch_sub(first.len(), Ordering::Relaxed);
+                return ok;
+            }
+        };
+        if first_wire + 4 + next.len() > WRITE_BATCH_MAX {
+            let ok = write_frame(writer, &first).is_ok();
+            queued.fetch_sub(first.len(), Ordering::Relaxed);
+            if !ok {
+                queued.fetch_sub(next.len(), Ordering::Relaxed);
+                return false;
+            }
+            pending = Some(next);
+            continue;
+        }
+        batch.clear();
+        push_frame(&mut batch, &first);
+        push_frame(&mut batch, &next);
+        let mut batch_queued = first.len() + next.len();
+        let mut disconnected = false;
+        while batch.len() < WRITE_BATCH_MAX {
+            match rx.try_recv() {
+                Ok(frame) => {
+                    if 4 + frame.len() <= WRITE_BATCH_MAX - batch.len() {
+                        push_frame(&mut batch, &frame);
+                        batch_queued += frame.len();
+                    } else {
+                        pending = Some(frame);
+                        break;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        let ok = writer.write_all(&batch).is_ok();
+        queued.fetch_sub(batch_queued, Ordering::Relaxed);
+        if !ok {
+            if let Some(frame) = pending.take() {
+                queued.fetch_sub(frame.len(), Ordering::Relaxed);
+            }
+            return false;
+        }
+        if disconnected {
+            return true;
+        }
+    }
 }
 
 /// Writes the length, then the body, without copying the body (frames run to
@@ -2114,5 +2224,310 @@ mod tests {
         mesh.deliver_dgram(addr, &pkt);
         assert_eq!(sink.msgs.load(Ordering::Relaxed), 1);
         mesh.stop();
+    }
+
+    /// Counts write/write_vectored calls while capturing every written byte.
+    struct CountingWriter {
+        out: Vec<u8>,
+        writes: usize,
+        fail_after: Option<usize>,
+    }
+
+    impl CountingWriter {
+        fn new() -> Self {
+            Self { out: Vec::new(), writes: 0, fail_after: None }
+        }
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail_after.is_some_and(|n| self.writes >= n) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+            }
+            self.writes += 1;
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+            if self.fail_after.is_some_and(|n| self.writes >= n) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+            }
+            self.writes += 1;
+            let mut total = 0;
+            for b in bufs {
+                self.out.extend_from_slice(b);
+                total += b.len();
+            }
+            Ok(total)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_coalesces_queued_frames_and_preserves_order_and_boundaries() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let queued = AtomicUsize::new(0);
+        let frames: Vec<Vec<u8>> = (0..20)
+            .map(|i| {
+                Msg::ChanData {
+                    socket: "udp".into(),
+                    channel: i as u8,
+                    reliable: true,
+                    data: vec![i as u8; 32],
+                }
+                .encode()
+            })
+            .collect();
+        for f in &frames {
+            queued.fetch_add(f.len(), Ordering::Relaxed);
+            tx.send(f.clone()).unwrap();
+        }
+        drop(tx);
+
+        let mut w = CountingWriter::new();
+        assert!(run_writer(&mut w, rx, &queued));
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        assert_eq!(w.writes, 1, "20 small queued frames should coalesce into 1 write");
+
+        let mut r = &w.out[..];
+        for expected in &frames {
+            assert_eq!(&read_frame_max(&mut r, MAX_FRAME).unwrap(), expected);
+        }
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn writer_respects_batch_cap_and_handles_oversized_frames_in_order() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let queued = AtomicUsize::new(0);
+        // Mix small frames, a burst exceeding WRITE_BATCH_MAX, an oversized frame, and trailing small frames.
+        let mut frames = Vec::new();
+        for i in 0..80u8 {
+            frames.push(vec![i; 1000]);
+        }
+        frames.push(vec![0xAA; WRITE_BATCH_MAX + 512]);
+        for i in 0..5u8 {
+            frames.push(vec![0xF0 + i; 200]);
+        }
+        for f in &frames {
+            queued.fetch_add(f.len(), Ordering::Relaxed);
+            tx.send(f.clone()).unwrap();
+        }
+        drop(tx);
+
+        let mut w = CountingWriter::new();
+        assert!(run_writer(&mut w, rx, &queued));
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        // 80*1004 = 80320 bytes -> 2 batches, plus 1 oversized write, plus 1 batch for the 5 trailing frames = 4 writes.
+        assert_eq!(w.writes, 4, "expected 4 writes, got {}", w.writes);
+
+        let mut r = &w.out[..];
+        for expected in &frames {
+            assert_eq!(&read_frame_max(&mut r, MAX_FRAME).unwrap(), expected);
+        }
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn writer_reports_write_errors_and_accounts_for_pending() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let queued = AtomicUsize::new(0);
+        // Queue enough frames to leave a `pending` frame when the first batch fails.
+        for i in 0..70u8 {
+            let f = vec![i; 1000];
+            queued.fetch_add(f.len(), Ordering::Relaxed);
+            tx.send(f).unwrap();
+        }
+        let mut w = CountingWriter { out: Vec::new(), writes: 0, fail_after: Some(0) };
+        assert!(!run_writer(&mut w, rx, &queued));
+        // Every frame popped into the failed batch (plus any pending frame) was subtracted.
+        assert!(queued.load(Ordering::Relaxed) < 70 * 1000);
+    }
+
+    #[test]
+    fn writer_drains_cleanly_on_bye_and_retire() {
+        // Bye: queued messages + Msg::Bye are all delivered before stream shutdown.
+        let (a, mut b) = tcp_pair();
+        let mut writer = a.try_clone().unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let ending = Arc::new(AtomicBool::new(false));
+        let conn = Arc::new(Conn {
+            peer: PeerId::random(),
+            initiator: PeerId::random(),
+            addr: a.peer_addr().unwrap(),
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(a),
+            local: PeerId::random(),
+            data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+            dgram_tx: None,
+            udp: Mutex::new(None),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 1,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: queued.clone(),
+            overflowed: AtomicBool::new(false),
+            ending: ending.clone(),
+            scrub: std::sync::OnceLock::new(),
+        });
+        assert!(conn.send_numbered(1, &Msg::Leave { lobby: "l1".into() }));
+        assert!(conn.send_numbered(2, &Msg::Leave { lobby: "l2".into() }));
+        conn.bye();
+
+        assert!(run_writer(&mut writer, rx, &queued));
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        if ending.load(Ordering::Relaxed) {
+            conn.stream.shutdown();
+        }
+        b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(
+            Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()),
+            Some(Msg::Numbered { n: 1, msg: Box::new(Msg::Leave { lobby: "l1".into() }) })
+        );
+        assert_eq!(
+            Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()),
+            Some(Msg::Numbered { n: 2, msg: Box::new(Msg::Leave { lobby: "l2".into() }) })
+        );
+        assert_eq!(Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()), Some(Msg::Bye));
+        // Stream was shut down after draining Bye, so the peer observes EOF.
+        let mut eof = [0u8; 4];
+        assert_eq!(b.read(&mut eof).unwrap(), 0);
+
+        // Retire: drains queued messages cleanly and leaves stream open for the reader.
+        let (a2, mut b2) = tcp_pair();
+        let mut writer2 = a2.try_clone().unwrap();
+        let (tx2, rx2) = mpsc::channel::<Vec<u8>>();
+        let queued2 = Arc::new(AtomicUsize::new(0));
+        let ending2 = Arc::new(AtomicBool::new(false));
+        let conn2 = Arc::new(Conn {
+            peer: PeerId::random(),
+            initiator: PeerId::random(),
+            addr: a2.peer_addr().unwrap(),
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx2)),
+            stream: TransportHandle::Tcp(a2),
+            local: PeerId::random(),
+            data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+            dgram_tx: None,
+            udp: Mutex::new(None),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 1,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: queued2.clone(),
+            overflowed: AtomicBool::new(false),
+            ending: ending2.clone(),
+            scrub: std::sync::OnceLock::new(),
+        });
+        assert!(conn2.send(&Msg::Moved));
+        conn2.retire();
+        assert!(run_writer(&mut writer2, rx2, &queued2));
+        assert_eq!(queued2.load(Ordering::Relaxed), 0);
+        assert!(!ending2.load(Ordering::Relaxed));
+        b2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(Msg::decode(&read_frame_max(&mut b2, MAX_FRAME).unwrap()), Some(Msg::Moved));
+    }
+
+    #[test]
+    fn handle_datagram_uses_borrowed_chan_data_fast_path() {
+        struct CaptureSink {
+            got: Mutex<Vec<(String, u8, bool, Vec<u8>)>>,
+            fallback_msgs: AtomicUsize,
+        }
+        impl Sink for CaptureSink {
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {
+                self.fallback_msgs.fetch_add(1, Ordering::Relaxed);
+            }
+            fn chan_data(&self, _: &Arc<Conn>, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
+                self.got.lock().push((socket.to_owned(), channel, reliable, data.to_vec()));
+            }
+            fn disconnected(&self, _: &Arc<Conn>) {}
+            fn knows(&self, _: PeerId) -> bool { true }
+            fn upgradable(&self, _: PeerId) -> bool { false }
+            fn conn(&self, _: PeerId) -> Option<Arc<Conn>> { None }
+            fn other_version(&self, _: PeerId, _: u16) {}
+            fn log(&self, _: &str) {}
+        }
+
+        let (a, _b) = tcp_pair();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let peer = PeerId::random();
+        let data_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let conn = Arc::new(Conn {
+            peer,
+            initiator: peer,
+            addr: a.peer_addr().unwrap(),
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(a),
+            local: PeerId::random(),
+            data: data_sock.clone(),
+            dgram_tx: None,
+            udp: Mutex::new(None),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 1,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: Arc::new(AtomicUsize::new(0)),
+            overflowed: AtomicBool::new(false),
+            ending: Arc::new(AtomicBool::new(false)),
+            scrub: std::sync::OnceLock::new(),
+        });
+        conn.seq_in.lock().set_epoch(77);
+        let sink_impl = Arc::new(CaptureSink {
+            got: Mutex::new(Vec::new()),
+            fallback_msgs: AtomicUsize::new(0),
+        });
+        let sink: Arc<dyn Sink> = sink_impl.clone();
+
+        let m1 = Msg::ChanData { socket: "unseq".into(), channel: 1, reliable: false, data: b"abc".to_vec() };
+        handle_datagram(DGRAM_MSG, peer, &m1.encode(), None, false, &conn, &data_sock, &sink);
+
+        let m2 = Msg::ChanData { socket: "seq".into(), channel: 4, reliable: false, data: b"xyz".to_vec() };
+        let seq_b = seq_body(77, 1, &m2.encode());
+        handle_datagram(DGRAM_SEQ, peer, &seq_b, None, false, &conn, &data_sock, &sink);
+
+        // Non-ChanData and malformed bodies are dropped without invoking Sink.
+        handle_datagram(DGRAM_MSG, peer, &Msg::Bye.encode(), None, false, &conn, &data_sock, &sink);
+        handle_datagram(DGRAM_MSG, peer, &[13, 0xff, 0xff, 0xff, 0xff], None, false, &conn, &data_sock, &sink);
+        let non_chan_seq = seq_body(77, 2, &Msg::Ack { recv: 1 }.encode());
+        handle_datagram(DGRAM_SEQ, peer, &non_chan_seq, None, false, &conn, &data_sock, &sink);
+
+        assert_eq!(sink_impl.fallback_msgs.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            *sink_impl.got.lock(),
+            vec![
+                ("unseq".to_string(), 1, false, b"abc".to_vec()),
+                ("seq".to_string(), 4, false, b"xyz".to_vec()),
+            ]
+        );
     }
 }

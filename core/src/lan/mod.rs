@@ -2071,18 +2071,56 @@ impl Inner {
         let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
         s.handle(self.me, conn.peer, msg, ordered);
         relay::drain(self, &mut s);
-        let now = s.inbox.dropped;
-        if now != dropped && (dropped == 0 || now.ilog2() != dropped.ilog2()) {
+        self.log_inbox_drops(conn.peer, dropped, over, s.inbox.dropped, s.inbox.over_share);
+    }
+
+    /// Zero-allocation fast path for unreliable `Msg::ChanData` datagrams (`ordered = false`).
+    /// Mirrors `receive_one` for `Msg::ChanData` without allocating owned `String`/`Vec<u8>`
+    /// fields until a packet is actually queued into the inbox or opens a new channel request.
+    fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
+        let public = self.is_public(conn);
+        if public {
+            if !self.public_voice.load(std::sync::atomic::Ordering::Relaxed) && voice_socket(socket) {
+                self.note_drop(conn.peer, socket, "voice from a public player ignored: voice chat with public players is off");
+                return;
+            }
+            if socket.len() > PUBLIC_SOCKET_BYTES {
+                self.note_drop(conn.peer, "a channel", "ignored: its name is too long to be one of ours");
+                return;
+            }
+        }
+        let mut s = self.state.lock();
+        if public
+            && !s.chans.contains_key(by(&(conn.peer, socket)))
+            && s.chans.keys().filter(|(p, _)| *p == conn.peer).count() >= PUBLIC_CHANNELS
+        {
+            drop(s);
+            self.note_drop(conn.peer, "channels", "a new one ignored: this public player has as many open as one may have");
+            return;
+        }
+        let Some(p) = s.peers.get_mut(&conn.peer) else {
+            return;
+        };
+        let current = Arc::ptr_eq(&p.conn, conn);
+        let prior = p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn));
+        if !current && !prior && (!conn.retired() || self.rank_of(conn) != rank(p.trust, p.relayed)) {
+            return;
+        }
+        let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
+        s.handle_chan_data(conn.peer, socket, channel, data, false);
+        self.log_inbox_drops(conn.peer, dropped, over, s.inbox.dropped, s.inbox.over_share);
+    }
+
+    fn log_inbox_drops(&self, peer: PeerId, dropped: u64, over: u64, now_dropped: u64, now_over: u64) {
+        if now_dropped != dropped && (dropped == 0 || now_dropped.ilog2() != dropped.ilog2()) {
             (self.log)(&format!(
-                "lan inbox full ({INBOX_MAX_PACKETS} packets / {} MiB): dropped the oldest; {now} so far",
+                "lan inbox full ({INBOX_MAX_PACKETS} packets / {} MiB): dropped the oldest; {now_dropped} so far",
                 INBOX_MAX_BYTES >> 20
             ));
         }
-        let now = s.inbox.over_share;
-        if now != over && (over == 0 || now.ilog2() != over.ilog2()) {
+        if now_over != over && (over == 0 || now_over.ilog2() != over.ilog2()) {
             (self.log)(&format!(
-                "lan dropped packets from public player {}: its share of the inbox ({PUBLIC_INBOX_PACKETS} packets / {} MiB) is full; {now} so far",
-                conn.peer,
+                "lan dropped packets from public player {peer}: its share of the inbox ({PUBLIC_INBOX_PACKETS} packets / {} MiB) is full; {now_over} so far",
                 PUBLIC_INBOX_BYTES >> 20
             ));
         }
@@ -2196,6 +2234,10 @@ impl Sink for Inner {
 
     fn message(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool) {
         self.receive(conn, msg, ordered, None);
+    }
+
+    fn chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, _reliable: bool, data: &[u8]) {
+        self.receive_chan_data(conn, socket, channel, data);
     }
 
     fn disconnected(&self, conn: &Arc<Conn>) {
