@@ -7,6 +7,7 @@
 //! (`LOAD_LIBRARY_SEARCH_SYSTEM32`); Linux reads `/proc`, `/sys/class/drm`, `hwmon`,
 //! and optional `libnvidia-ml.so.1`.
 
+pub mod hud;
 #[cfg(any(unix, test))]
 mod linux;
 #[cfg(windows)]
@@ -15,9 +16,26 @@ mod win;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use super::compositor::CompositorWindow;
-use super::instance::InstanceConn;
-use crate::t;
+use peerparty_launcher_rt::t;
+
+/// Lightweight per-copy snapshot passed into [`PerfMonitor::sample`].
+#[derive(Clone, Debug, Default)]
+pub struct PerfInstanceInput {
+    pub name: String,
+    pub pid: u32,
+    pub launch_pid: u32,
+    pub gone: bool,
+    pub generation: u32,
+    pub seq: u32,
+    pub ring_perf: Option<peerparty_protocol::frame_ring::RingPerfSummary>,
+    pub has_surface: bool,
+    pub api: String,
+    pub viewport: (u32, u32),
+    pub gpu_live: bool,
+    pub dwm_fallback: bool,
+    pub monitor: u8,
+    pub render_scale: u8,
+}
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 pub const SAMPLE_SECS: f32 = 0.5;
@@ -372,8 +390,7 @@ impl PerfMonitor {
     /// Refreshes the snapshot if `SAMPLE_INTERVAL` has elapsed (or if never sampled yet).
     pub fn sample(
         &mut self,
-        instances: &[InstanceConn],
-        compositor: Option<&CompositorWindow>,
+        instances: &[PerfInstanceInput],
         target_hz: u32,
         monitor_hz: &[u32],
         diag: DiagContext,
@@ -446,21 +463,14 @@ impl PerfMonitor {
 
         let mut copies = Vec::with_capacity(instances.len());
         for (i, inst) in instances.iter().enumerate() {
-            let name = inst
-                .spec
-                .identity_override
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("Player {}", i + 1));
+            let name = inst.name.clone();
             #[cfg(unix)]
             let stat_pid = if inst.launch_pid != 0 { inst.launch_pid } else { inst.pid };
             #[cfg(not(unix))]
             let stat_pid = inst.pid;
 
-            let ring_hdr = inst.ring.as_ref().map(|r| r.header());
-            let pub_frame = ring_hdr.and_then(|h| h.published());
-            let ring_perf = ring_hdr.and_then(|h| h.perf_summary());
-            let (generation, seq) = pub_frame.map_or((0, 0), |p| (p.generation, p.seq));
+            let ring_perf = inst.ring_perf;
+            let (generation, seq) = (inst.generation, inst.seq);
 
             #[cfg(windows)]
             let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
@@ -541,26 +551,16 @@ impl PerfMonitor {
 
             let capture = classify_capture(
                 inst.gone,
-                compositor.is_some_and(|c| c.is_gpu_live(i)),
-                compositor.is_some_and(|c| c.is_dwm_fallback(i)),
-                inst.surface.is_some(),
+                inst.gpu_live,
+                inst.dwm_fallback,
+                inst.has_surface,
                 cfg!(unix),
             );
-            let api = inst
-                .surface
-                .as_ref()
-                .map(|s| s.api.clone())
-                .or_else(|| inst.viewport.as_ref().map(|v| v.api.clone()))
-                .unwrap_or_default();
-            let viewport = inst
-                .surface
-                .as_ref()
-                .map(|s| (s.width, s.height))
-                .or_else(|| inst.viewport.as_ref().map(|v| (v.width, v.height)))
-                .unwrap_or((0, 0));
-            let monitor = compositor.map_or(0, |c| c.pane_monitor(i) as u8);
+            let api = inst.api.clone();
+            let viewport = inst.viewport;
+            let monitor = inst.monitor;
             let copy_hz = monitor_hz.get(usize::from(monitor)).copied().unwrap_or(target_hz).max(30);
-            let render_scale = compositor.map_or(100, |c| c.pane_render_scale(i));
+            let render_scale = inst.render_scale;
             copies.push(CopyPerf {
                 index: i,
                 name,
@@ -618,50 +618,36 @@ pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Ve
     linux::apply_cpu_affinity_pid(pid, slot, count)
 }
 
-/// Applies or clears live CPU core affinity partitioning across running game processes.
-pub fn apply_cpu_balance_live(instances: &[InstanceConn], enable: bool) -> usize {
+/// Applies or clears live CPU core affinity partitioning across running game PIDs.
+pub fn apply_cpu_balance_live_pids(pids: &[u32], enable: bool) -> usize {
     #[cfg(windows)]
     {
-        let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
-        win::apply_cpu_balance_live(&pids, enable)
+        win::apply_cpu_balance_live(pids, enable)
     }
     #[cfg(unix)]
     {
-        let pids: Vec<u32> = instances
-            .iter()
-            .filter(|i| !i.gone)
-            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
-            .filter(|&p| p != 0)
-            .collect();
-        linux::apply_cpu_balance_live(&pids, enable)
+        linux::apply_cpu_balance_live(pids, enable)
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (instances, enable);
+        let _ = (pids, enable);
         0
     }
 }
 
 /// Raises or restores live process priority (and disables Windows EcoQoS background throttling).
-pub fn apply_priority_boost_live(instances: &[InstanceConn], boost: bool) -> usize {
+pub fn apply_priority_boost_live_pids(pids: &[u32], boost: bool) -> usize {
     #[cfg(windows)]
     {
-        let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
-        win::apply_priority_boost_live(&pids, boost)
+        win::apply_priority_boost_live(pids, boost)
     }
     #[cfg(unix)]
     {
-        let pids: Vec<u32> = instances
-            .iter()
-            .filter(|i| !i.gone)
-            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
-            .filter(|&p| p != 0)
-            .collect();
-        linux::apply_priority_boost_live(&pids, boost)
+        linux::apply_priority_boost_live(pids, boost)
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (instances, boost);
+        let _ = (pids, boost);
         0
     }
 }

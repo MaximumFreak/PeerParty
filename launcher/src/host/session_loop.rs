@@ -847,7 +847,7 @@ impl SessionHost {
         }
         let target_hz = self.cached_monitor_refresh_hz(0);
         let diag = self.diag_context();
-        let snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
+        let snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
         let Some(change) = self.perf.auto_pacer.update(&snap.copies, snap.system.gpu_pct, now) else {
             return;
         };

@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::GpuSystemSample;
-use crate::host::gpu::system_proc_pub;
+use peerparty_launcher_gfx::gpu::system_proc_pub;
 
 // --- D3DKMTQueryStatistics ABI (Windows SDK d3dkmthk.h, x64) --------------------------
 
@@ -118,7 +118,7 @@ impl PlatformGpuSampler {
         }
         self.initialized = true;
         let Some((luid, name, dedicated_mib)) = query_primary_adapter_desc() else {
-            crate::launch::shell_note("perf: DXGI adapter discovery returned no hardware GPU; GPU telemetry unavailable");
+            peerparty_launcher_rt::logging::shell_note("perf: DXGI adapter discovery returned no hardware GPU; GPU telemetry unavailable");
             return;
         };
         self.luid = luid;
@@ -143,7 +143,7 @@ impl PlatformGpuSampler {
                         }
                     }
                 }
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "perf: WDDM GPU telemetry ready (adapter=\"{}\", vram={} MiB, luid=({:#x},{:#x}), nodes={}, dedicated_segs={})",
                     self.gpu_name,
                     self.dedicated_vram_mib,
@@ -156,7 +156,7 @@ impl PlatformGpuSampler {
                 self.node_count = node_count;
                 self.dedicated_segments = dedicated_segments;
             } else {
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "perf: D3DKMTQueryStatistics(QS_ADAPTER) failed with NTSTATUS={:#010x} for \"{}\" luid=({:#x},{:#x})",
                     st as u32, self.gpu_name, luid.0, luid.1
                 ));
@@ -267,7 +267,7 @@ impl PlatformGpuSampler {
             let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
             if h.is_null() {
                 if self.logged_proc_err.insert(pid) {
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "perf: OpenProcess(PROCESS_QUERY_INFORMATION) failed for pid {pid} (err={})",
                         std::io::Error::last_os_error()
                     ));
@@ -332,7 +332,7 @@ impl PlatformGpuSampler {
                     }
                     self.prev_proc_nodes.insert(pid, (now, p_nodes));
                 } else if self.logged_proc_err.insert(pid) {
-                    crate::launch::shell_note(&format!(
+                    peerparty_launcher_rt::logging::shell_note(&format!(
                         "perf: D3DKMTQueryStatistics per-process query failed for pid {pid} (seg_group={:#010x}, node={:#010x})",
                         sg_st as u32, first_node_err as u32
                     ));
@@ -445,7 +445,7 @@ pub fn query_thread_counts() -> HashMap<u32, u32> {
 
 /// Applies or clears topology-aware preferred CPU Sets LIVE across running game copies.
 pub fn apply_cpu_balance_live(pids: &[u32], enable: bool) -> usize {
-    use crate::backend::windows::cpu;
+    use peerparty_launcher_sys::win_cpu as cpu;
     let active: Vec<u32> = pids.iter().copied().filter(|&p| p != 0).collect();
     if active.is_empty() {
         return 0;

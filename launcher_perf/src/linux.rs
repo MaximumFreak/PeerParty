@@ -358,7 +358,7 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
             out.vram_used_mib = eff_u;
             out.vram_budget_mib = eff_t;
             if unified && !APU_LOGGED.swap(true, Ordering::AcqRel) {
-                crate::launch::shell_note(&format!(
+                peerparty_launcher_rt::logging::shell_note(&format!(
                     "perf: AMD APU unified GPU memory detected (vram={}/{} MiB + gtt={}/{} MiB -> {eff_u}/{eff_t} MiB)",
                     u / (1024 * 1024),
                     t / (1024 * 1024),

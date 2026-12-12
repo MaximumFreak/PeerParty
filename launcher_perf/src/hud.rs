@@ -8,10 +8,10 @@
 
 use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-use super::layout_studio::PLAYER_COLORS;
-use super::perf::{CopyPerf, PerfHudMode, SystemPerf};
-use super::raster;
-use crate::ui::theme::{self, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_layout::PLAYER_COLORS;
+use crate::{CopyPerf, PerfHudMode, SystemPerf};
+use peerparty_launcher_gfx::raster;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
 const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
 const COL_VRAM: Color32 = Color32::from_rgb(80, 212, 232);
@@ -44,7 +44,7 @@ fn fmt_mem_compact(mib: u32) -> String {
     }
 }
 
-pub(crate) fn fmt_gpu_pct(pct: f32) -> String {
+pub fn fmt_gpu_pct(pct: f32) -> String {
     if pct >= 0.05 && pct < 1.0 {
         format!("{pct:.1}%")
     } else {
@@ -465,13 +465,13 @@ impl HudRenderer {
         mode: PerfHudMode,
         show_graph: bool,
         upscale: bool,
-    ) -> Option<std::sync::Arc<super::gpu::PaneToast>> {
+    ) -> Option<std::sync::Arc<peerparty_launcher_gfx::gpu::PaneToast>> {
         let (x, y, width, height) = self.rasterize_pane(pane_w, pane_h, scale, time, copy, target_fps, mode, show_graph, upscale)?;
         let mut bgra = Vec::with_capacity(self.canvas.px.len() * 4);
         for &px in &self.canvas.px {
             bgra.extend_from_slice(&px.to_le_bytes());
         }
-        Some(std::sync::Arc::new(super::gpu::PaneToast { x, y, width, height, bgra }))
+        Some(std::sync::Arc::new(peerparty_launcher_gfx::gpu::PaneToast { x, y, width, height, bgra }))
     }
 
     #[cfg(any(unix, test))]
@@ -483,7 +483,7 @@ impl HudRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::perf::CaptureKind;
+    use crate::CaptureKind;
 
     fn sample_copy() -> CopyPerf {
         CopyPerf {

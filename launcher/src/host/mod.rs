@@ -59,7 +59,7 @@ pub(crate) use peerparty_launcher_layout as layout_studio;
 mod overlay_render;
 pub(crate) use peerparty_launcher_input::pad;
 pub(crate) mod perf;
-pub(crate) mod perf_hud;
+pub(crate) use peerparty_launcher_perf::hud as perf_hud;
 pub(crate) mod shell_ui;
 pub mod pipe;
 mod prefs_sync;
