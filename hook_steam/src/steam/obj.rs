@@ -116,6 +116,7 @@ pub(crate) fn layout(version: &str) -> Option<(&'static str, Names)> {
 
 /// The slot of `name` in `version`, when it has the newest signature. An overloaded
 /// method's slots share a name: `name@N` is the Nth of them (from 0, in vtable order).
+#[cfg(feature = "test-util")]
 pub fn layout_len(version: &str) -> Option<usize> {
     layout(version).map(|(_, names)| names.len())
 }
