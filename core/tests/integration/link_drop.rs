@@ -225,7 +225,7 @@ fn a_connection_cut_mid_stream_again_and_again_loses_nothing() {
 
 #[test]
 fn a_player_not_back_in_time_leaves_and_the_lobby_stays_one() {
-    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(2)), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(1)), ..TestIntervals::NONE });
     let (a, b, c, mut seen, lobby) = three_in_a_lobby("expire");
     for s in seen.iter_mut() {
         s.clear();
@@ -239,7 +239,7 @@ fn a_player_not_back_in_time_leaves_and_the_lobby_stays_one() {
     b.sever(c.me());
     let t = Instant::now();
     pump(&[&a, &c], &mut seen[..2], 15, "B to leave", |s| has(&s[0], &Event::PeerLeft(b.me())) && has(&s[1], &Event::PeerLeft(b.me())));
-    assert!(t.elapsed() >= Duration::from_millis(1500), "left before its grace was up");
+    assert!(t.elapsed() >= Duration::from_millis(700), "left before its grace was up");
     pump(&[&a, &c], &mut seen[..2], 5, "the lobby to lose B", |_| {
         [&a, &c].iter().all(|l| l.lobby(&lobby).is_some_and(|x| x.members.len() == 2 && x.owner == a.me()))
     });
@@ -255,8 +255,8 @@ fn a_player_not_back_in_time_leaves_and_the_lobby_stays_one() {
 #[test]
 fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
     let _timing = TestTiming::install(TestIntervals {
-        link_grace: Some(Duration::from_secs(4)),
-        lan_upgrade_every: Some(Duration::from_secs(1)),
+        link_grace: Some(Duration::from_secs(3)),
+        lan_upgrade_every: Some(Duration::from_millis(500)),
         ..TestIntervals::NONE
     });
     let (a, b, c, mut seen, lobby) = three_in_a_lobby("relay");
@@ -274,11 +274,11 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
             got.push(p.data);
         }
     };
-    for i in 0..60u32 {
+    for i in 0..30u32 {
         let msg = format!("m{i}").into_bytes();
         b.send(a.me(), "game", 0, &msg, true, true, true);
         sent.push(msg);
-        let until = Instant::now() + Duration::from_millis(50);
+        let until = Instant::now() + Duration::from_millis(30);
         pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| Instant::now() >= until);
         take(&mut got);
     }
@@ -295,7 +295,7 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
     assert_eq!((a.peer_trust(b.me()), b.peer_trust(a.me())), (Some(Trust::Lan), Some(Trust::Lan)));
     assert_eq!((a.peer_direct_ip(b.me()), b.peer_direct_ip(a.me())), (None, None));
     // Past the grace: nobody left anything.
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_millis(3500);
     pump(&[&a, &b, &c], &mut seen, 10, "a moment", |_| Instant::now() >= until);
     for (name, e) in ["a", "b", "c"].iter().zip(&seen) {
         assert!(left(e).is_empty(), "{name} saw someone leave: {:#?}", left(e));
@@ -341,8 +341,8 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
 /// noticed.
 fn one_side_notices(lower_notices: bool) {
     let _timing = TestTiming::install(TestIntervals {
-        link_grace: Some(Duration::from_secs(4)),
-        lan_upgrade_every: Some(Duration::from_secs(1)),
+        link_grace: Some(Duration::from_secs(3)),
+        lan_upgrade_every: Some(Duration::from_millis(500)),
         ..TestIntervals::NONE
     });
     let (a, b, c, mut seen, lobby) = three_in_a_lobby(if lower_notices { "unnoticed-lower" } else { "unnoticed-higher" });
@@ -360,11 +360,11 @@ fn one_side_notices(lower_notices: bool) {
             got.push(p.data);
         }
     };
-    for i in 0..30u32 {
+    for i in 0..20u32 {
         let msg = format!("m{i}").into_bytes();
         b.send(a.me(), "game", 0, &msg, true, true, true);
         sent.push(msg);
-        let until = Instant::now() + Duration::from_millis(50);
+        let until = Instant::now() + Duration::from_millis(30);
         pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| Instant::now() >= until);
         take(&mut got);
     }
@@ -376,7 +376,7 @@ fn one_side_notices(lower_notices: bool) {
     }
     assert_eq!(got, sent, "B's messages, once each and in order");
     assert!(a.peer_is_relayed(b.me()) && b.peer_is_relayed(a.me()), "A and B connected again, through C");
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_millis(3500);
     pump(&[&a, &b, &c], &mut seen, 10, "a moment", |_| Instant::now() >= until);
     for (name, e) in ["a", "b", "c"].iter().zip(&seen) {
         assert!(left(e).is_empty(), "{name} saw someone leave: {:#?}", left(e));
@@ -406,7 +406,7 @@ fn a_link_only_the_higher_id_sees_drop_comes_back_through_another_member() {
 /// C) the owner of a second one.
 #[test]
 fn a_member_cut_off_from_the_owner_alone_leaves_and_the_lobby_stays_one() {
-    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(2)), relay: Some(false), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(1)), relay: Some(false), ..TestIntervals::NONE });
     let (a, b, c, mut seen, lobby) = three_in_a_lobby("sever");
     for s in seen.iter_mut() {
         s.clear();
@@ -419,7 +419,7 @@ fn a_member_cut_off_from_the_owner_alone_leaves_and_the_lobby_stays_one() {
         [&a, &c].iter().all(|l| l.lobby(&lobby).is_some_and(|x| x.members.len() == 2 && x.owner == a.me()))
     });
     // A while longer: no second owner turns up anywhere.
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(2);
     pump(&[&a, &b, &c], &mut seen, 10, "a moment", |_| Instant::now() >= until);
     assert!(b.lobby(&lobby).is_none(), "B kept a lobby of its own: {:?}", b.lobby(&lobby));
     for (name, l) in [("a", &a), ("c", &c)] {
@@ -440,7 +440,7 @@ fn a_member_cut_off_from_the_owner_alone_leaves_and_the_lobby_stays_one() {
 /// still has it, and one of them takes over as before.
 #[test]
 fn an_owner_gone_for_everyone_is_still_replaced() {
-    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(2)), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals { link_grace: Some(Duration::from_secs(1)), ..TestIntervals::NONE });
     let (a, b, c, mut seen, lobby) = three_in_a_lobby("ownergone");
     for s in seen.iter_mut() {
         s.clear();

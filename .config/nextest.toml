@@ -31,7 +31,9 @@ test-group = 'heavy-io'
 
 [profile.ci]
 # Inherits default fail-fast, failure-output, and test-groups; reports slow tests earlier
-# and surfaces any flaky retry cleanly in CI logs.
+# and surfaces any flaky retry cleanly in CI logs. Keep default num-cpus here so
+# timer-sensitive hook/launcher tests don't starve; core integration tests pass
+# `--test-threads 10` explicitly in CI.
 retries = { backoff = "exponential", count = 1, delay = "1s" }
 slow-timeout = { period = "30s", terminate-after = 4 }
 status-level = "fail"

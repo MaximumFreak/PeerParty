@@ -301,8 +301,11 @@ fn lan_first_needs_no_tunnel_and_the_tunnel_takes_over_when_the_lan_goes() {
     let (mut ea, mut eb) = (Vec::new(), Vec::new());
     pump_until(&a, &mut ea, &b, &mut eb, 30, "the LAN", trust(Trust::Lan));
     // The room session comes up but never carries the mesh.
-    let until = Instant::now() + Duration::from_secs(8);
-    pump_until(&a, &mut ea, &b, &mut eb, 15, "a few seconds", |_, _| Instant::now() >= until);
+    pump_until(&a, &mut ea, &b, &mut eb, 15, "the room session to connect", |a, _| {
+        a.internet_status().is_some_and(|st| st.peers.iter().any(|p| p.connected))
+    });
+    let until = Instant::now() + Duration::from_secs(1);
+    pump_until(&a, &mut ea, &b, &mut eb, 10, "a moment", |_, _| Instant::now() >= until);
     assert!(a.internet_status().unwrap().peers.iter().any(|p| p.connected), "{:#?}", a.internet_status());
     // Under load the room session can finish before LAN discovery finds the peer and
     // carry the mesh until the LAN takes over; it winds down then, as when moving to

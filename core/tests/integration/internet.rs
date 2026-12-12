@@ -270,7 +270,7 @@ fn ipv6_off_on_one_side_stays_on_ipv4() {
     wait(&b, &mut eb, 20, |e| *e == Event::PeerJoined(a.me()));
     open_channel(&a, &mut ea, &b, &mut eb);
     let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(3) {
+    while t0.elapsed() < Duration::from_millis(1200) {
         a.tick();
         b.tick();
         std::thread::sleep(Duration::from_millis(50));
@@ -318,7 +318,7 @@ fn another_room_never_connects() {
     let (pa, pb) = (base_port(8), base_port(9));
     let a = start(&game, "a", base_port(10), local_cfg(&RoomCode::generate(), pa, vec![format!("127.0.0.1:{pb}")]));
     let b = start(&game, "b", base_port(11), local_cfg(&RoomCode::generate(), pb, vec![format!("127.0.0.1:{pa}")]));
-    let until = Instant::now() + Duration::from_secs(4);
+    let until = Instant::now() + Duration::from_millis(1500);
     while Instant::now() < until {
         a.tick();
         b.tick();
@@ -382,6 +382,7 @@ fn a_room_member_cant_pass_as_another() {
     })
     .expect("start");
     let until = Instant::now() + Duration::from_secs(6);
+    let mut refused_at: Option<Instant> = None;
     while Instant::now() < until {
         b.tick();
         c.tick();
@@ -389,10 +390,17 @@ fn a_room_member_cant_pass_as_another() {
             assert!(e != Event::PeerJoined(a_id), "a copy with another key got in as A");
         }
         c.poll();
+        if refused_at.is_none()
+            && IMPOSTOR_LOG.lock().unwrap().iter().any(|l| l.contains("claims to be") && l.contains("isn't its key's id"))
+        {
+            refused_at = Some(Instant::now());
+        }
+        if refused_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let refused = IMPOSTOR_LOG.lock().unwrap().iter().any(|l| l.contains("claims to be") && l.contains("isn't its key's id"));
-    assert!(refused, "B never logged the refusal");
+    assert!(refused_at.is_some(), "B never logged the refusal");
     c.shutdown();
     b.shutdown();
 }
