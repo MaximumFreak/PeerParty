@@ -87,6 +87,9 @@ pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
 /// `0` / `off` / `false`: disable zero-copy virtual DMA-BUF swapchains in the Linux Vulkan
 /// capture layer and fall back to real WSI swapchains + `vkCmdCopyImage`. Unset: on.
 pub const VK_VIRTUAL_SWAPCHAIN: &str = "PEERPARTY_VK_VIRTUAL_SWAPCHAIN";
+/// `0` / `off` / `false` / `no`: disable zero-copy virtual DXGI swapchains on Windows
+/// split-screen and fall back to real DXGI swapchains + `CopyResource`. Unset: on.
+pub const DXGI_VIRTUAL_SWAPCHAIN: &str = "PEERPARTY_DXGI_VIRTUAL_SWAPCHAIN";
 /// Fair-share GPU memory budget divisor for split-screen copies (`2..=16`): clamps the
 /// VRAM budget reported to each copy (`QueryVideoMemoryInfo` / `VK_EXT_memory_budget`) so
 /// engines size their texture streaming pools for sharing one GPU instead of thrashing.

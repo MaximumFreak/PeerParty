@@ -551,6 +551,24 @@ pub fn has_free_slot(generation: u32, release_completed: u64, content_completed:
     with_ring(|r| r.has_free_slot(generation, |v| v <= release_completed, |v| v <= content_completed)).unwrap_or(false)
 }
 
+/// Returns `true` when `slot` of `generation` is currently sampled by the compositor or
+/// still awaiting release-fence completion.
+pub(super) fn is_slot_busy_for(generation: u32, slot: usize, release_completed: u64) -> bool {
+    if slot >= SLOTS {
+        return true;
+    }
+    with_ring(|r| {
+        let reading = r.reading.load(Ordering::SeqCst);
+        let sampled = reading != peerparty_protocol::frame_ring::NONE
+            && (reading >> 32) as u32 == generation
+            && (reading & 0xff) as usize == slot;
+        let unreleased = r.released_gen[slot].load(Ordering::SeqCst) == generation
+            && r.released[slot].load(Ordering::SeqCst) > release_completed;
+        sampled || unreleased
+    })
+    .unwrap_or(false)
+}
+
 /// The set the session draws: the last one reported (0: none yet this setup), and when a
 /// frame of it was last published (`now_ms`).
 static CURRENT: AtomicU32 = AtomicU32::new(0);
@@ -720,7 +738,7 @@ pub fn next_generation() -> u32 {
 static RETIRED: Mutex<Vec<Vec<usize>>> = Mutex::new("video.capture.retired", Vec::new());
 
 /// Lets go of a generation's handles, two generations later.
-fn retire(handles: Vec<HANDLE>) {
+pub(super) fn retire(handles: Vec<HANDLE>) {
     if handles.is_empty() {
         return;
     }
@@ -743,7 +761,7 @@ pub struct Kind {
 }
 
 /// Tells the session about a new set of textures.
-fn report(generation: u32, textures: &[HANDLE], content: HANDLE, release: HANDLE, k: Kind, api: &str) {
+pub(super) fn report(generation: u32, textures: &[HANDLE], content: HANDLE, release: HANDLE, k: Kind, api: &str) {
     let Kind { width, height, format, color_space } = k;
     log!("video: frames for the session's window in {width}x{height} textures (format {format}, colour space {color_space}, {api}, set {generation})");
     send_surface(SurfaceMsg {

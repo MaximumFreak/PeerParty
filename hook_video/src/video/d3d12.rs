@@ -274,7 +274,15 @@ impl Renderer {
     /// game's frame and its present.
     pub fn new(device: usize, swap: usize) -> Option<Renderer> {
         let queue_ref = acquire_queue(device, swap)?;
-        let queue = queue_ref.raw();
+        Self::new_on_queue(device, queue_ref.raw())
+    }
+
+    /// Creates an overlay renderer directly on a known `(device, queue)` pair (used by
+    /// the zero-copy virtual DXGI swapchain without re-querying swap-queue maps).
+    pub fn new_on_queue(device: usize, queue: usize) -> Option<Renderer> {
+        if device == 0 || queue == 0 {
+            return None;
+        }
         type Create = unsafe extern "system" fn(usize, u32, *const u32, u32, *const usize, u32, u32, *mut usize, *mut usize, *mut u32) -> i32;
         let Some(create_ptr) = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice") else {
             return None;
@@ -282,7 +290,6 @@ impl Renderer {
         let create: Create = unsafe { std::mem::transmute(create_ptr) };
         let (mut d11, mut ctx) = (0usize, 0usize);
         let hr = unsafe { create(device, 0x20, std::ptr::null(), 0, &queue, 1, 0, &mut d11, &mut ctx, std::ptr::null_mut()) };
-        drop(queue_ref);
         if hr < 0 || d11 == 0 {
             release(ctx);
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");
@@ -302,19 +309,14 @@ impl Renderer {
         }
     }
 
-    fn buffer(&mut self, swap: usize, i: usize) -> Option<(usize, usize)> {
+    fn wrap_resource(&mut self, i: usize, res: usize) -> Option<(usize, usize)> {
         if let Some(b) = self.buffers.get(i).filter(|b| b.0 != 0) {
             return Some(*b);
-        }
-        let mut res = 0usize;
-        if vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, i as u32, &IID_ID3D12RESOURCE, &mut res) < 0 {
-            return None;
         }
         // D3D11_RESOURCE_FLAGS: bind as a render target.
         let flags = [0x20u32, 0, 0, 0];
         let mut tex = 0usize;
         let hr = vcall!(self.on12, 3, fn(usize, *const u32, u32, u32, *const Guid, *mut usize) -> i32, res, flags.as_ptr(), 0, 0, &IID_ID3D11TEXTURE2D, &mut tex);
-        release(res);
         if hr < 0 {
             return None;
         }
@@ -324,6 +326,34 @@ impl Renderer {
         }
         self.buffers[i] = (tex, rtv);
         Some((tex, rtv))
+    }
+
+    fn buffer(&mut self, swap: usize, i: usize) -> Option<(usize, usize)> {
+        if let Some(b) = self.buffers.get(i).filter(|b| b.0 != 0) {
+            return Some(*b);
+        }
+        let mut res = 0usize;
+        if vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, i as u32, &IID_ID3D12RESOURCE, &mut res) < 0 {
+            return None;
+        }
+        let wrapped = self.wrap_resource(i, res);
+        release(res);
+        wrapped
+    }
+
+    /// Draws `f` directly into backbuffer `resource` at slot `index` (used by the virtual
+    /// DXGI swapchain without re-entering its own COM methods).
+    pub fn draw_resource(&mut self, index: usize, resource: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
+        let Some((tex, rtv)) = self.wrap_resource(index, resource) else { return false };
+        if rtv == 0 {
+            return false;
+        }
+        vcall!(self.on12, 5, fn(*const usize, u32) -> (), &tex, 1);
+        self.d11.hdr10 = hdr10;
+        self.d11.draw(rtv, w, h, f);
+        vcall!(self.on12, 4, fn(*const usize, u32) -> (), &tex, 1);
+        self.d11.flush();
+        true
     }
 
     /// Draws `f` into the buffer `swap` presents next (`hdr10`: in HDR10's colour space).

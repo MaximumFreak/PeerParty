@@ -161,11 +161,11 @@ pub struct ModeDesc1 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FullscreenDesc {
-    refresh_num: u32,
-    refresh_den: u32,
-    scanline: u32,
-    scaling: u32,
-    windowed: i32,
+    pub(super) refresh_num: u32,
+    pub(super) refresh_den: u32,
+    pub(super) scanline: u32,
+    pub(super) scaling: u32,
+    pub(super) windowed: i32,
 }
 
 /// Whether this copy is kept windowed: it's in a split-screen pane.
@@ -1250,6 +1250,17 @@ pub(super) fn note_d3d9_fullscreen(device: usize, fullscreen: bool) {
     }
 }
 
+/// Records a virtual swapchain's fullscreen wish without calling into `dxgi.dll`.
+pub(super) fn note_virtual_fullscreen(swap: usize, on: bool) {
+    if !keep_windowed() {
+        return;
+    }
+    wanted(swap, on);
+    if on {
+        told("SetFullscreenState");
+    }
+}
+
 /// A swap chain was made: what's known of the one before at its address goes (a
 /// fullscreen one's wish too: a windowed one made at the same address isn't it).
 fn made_swap(swap: usize, device: usize) {
@@ -1270,6 +1281,27 @@ fn finish_create(swap: usize, device: usize, want_fs: bool) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc: *mut SwapChainDesc, out: *mut usize) -> i32 {
         let real = CREATE_SWAP_CHAIN.get().unwrap();
+        if !desc.is_null()
+            && !out.is_null()
+            && super::virtual_swapchain::should_try()
+            && !super::lower_layer_presents(|| unsafe { (*desc).window })
+        {
+            let keep_win = keep_windowed();
+            let want_fs = keep_win && unsafe { (*desc).windowed } == 0;
+            if let Some((swap, w, h)) = unsafe { super::virtual_swapchain::try_create_swap_chain(factory, device, &*desc, keep_win) } {
+                if want_fs {
+                    told("a fullscreen swap chain");
+                }
+                unsafe { out.write(swap) };
+                finish_create(swap, device, want_fs);
+                if want_fs {
+                    note_backbuffer_size(swap, w, h);
+                } else {
+                    note_requested(swap, w, h, unsafe { (*desc).window }, "DXGI");
+                }
+                return S_OK;
+            }
+        }
         if !keep_windowed() || desc.is_null() {
             let hr = unsafe { real.call(factory, device, desc, out) };
             if hr >= 0 && !out.is_null() {
@@ -1332,6 +1364,30 @@ crate::sys::ffi::ffi_fn! {
         out: *mut usize,
     ) -> i32 {
         let real = CREATE_FOR_HWND.get().unwrap();
+        if desc != 0
+            && !out.is_null()
+            && output == 0
+            && super::virtual_swapchain::should_try()
+            && !super::lower_layer_presents(|| hwnd)
+        {
+            let keep_win = keep_windowed();
+            let fs_val = (!fs.is_null()).then(|| unsafe { *fs });
+            let want_fs = keep_win && fs_val.is_some_and(|f| f.windowed == 0);
+            let desc_ref = unsafe { &*(desc as *const super::virtual_swapchain::SwapChainDesc1) };
+            if let Some((swap, w, h)) = unsafe { super::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, desc_ref, fs_val, keep_win) } {
+                if want_fs {
+                    told("a fullscreen swap chain");
+                }
+                unsafe { out.write(swap) };
+                finish_create(swap, device, want_fs);
+                if want_fs {
+                    note_backbuffer_size(swap, w, h);
+                } else {
+                    note_requested(swap, w, h, hwnd, "DXGI");
+                }
+                return S_OK;
+            }
+        }
         if !keep_windowed() {
             let hr = unsafe { real.call(factory, device, hwnd, desc, fs, output, out) };
             if hr >= 0 && !out.is_null() {
