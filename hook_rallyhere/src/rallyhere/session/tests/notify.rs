@@ -127,7 +127,7 @@ fn one_copy_tells_its_player_of_its_own_changes() {
     let all = ["session_updated", "session_updated", "session_browser_info_updated", "session_browser_info_updated", "session_instance_updated", "session_updated"];
     assert_eq!(messages(&lan), all);
     // The pump looking again finds nothing more; leaving tells nothing.
-    assert_eq!(on_events(&lan, &[Event::LobbyUpdated { lobby: id.clone() }]), [id.clone()]);
+    assert_eq!(on_events(&lan, &[Event::LobbyUpdated { lobby: id.clone() }]), std::slice::from_ref(&id));
     assert_eq!(req(&world, &mut st, "DELETE", &format!("/session/v1/session/{id}/player/me"), "").status, 204);
     assert_eq!(messages(&lan), all);
 

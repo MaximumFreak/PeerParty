@@ -1788,8 +1788,8 @@ mod tests {
         let ptr_sz = std::mem::size_of::<usize>();
         assert_eq!(std::mem::size_of::<SwapChain4Vtbl>(), 41 * ptr_sz);
         assert_eq!(std::mem::offset_of!(VirtualSwapChainCom, vtable), 0);
-        assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, query_interface), 0 * ptr_sz);
-        assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, add_ref), 1 * ptr_sz);
+        assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, query_interface), 0);
+        assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, add_ref), ptr_sz);
         assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, release), 2 * ptr_sz);
         assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, set_private_data), 3 * ptr_sz);
         assert_eq!(std::mem::offset_of!(SwapChain4Vtbl, get_parent), 6 * ptr_sz);

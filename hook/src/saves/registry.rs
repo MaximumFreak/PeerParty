@@ -717,7 +717,7 @@ mod tests {
         let (mut got, mut len) = (0u32, 4u32);
         let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(&mine).as_ptr(), w("Progress").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut got as *mut u32).cast(), &mut len) };
         assert_eq!((rc, got), (0, 2));
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w(&layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0.to_string()).as_ptr()) };
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr()) };
         let _ = std::fs::remove_dir_all(&base);
     }
 }

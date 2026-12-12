@@ -657,6 +657,7 @@ mod tests {
         assert!(c1.to_string_lossy().ends_with("-p2"));
         assert_eq!(p1, c1.join("pfx"));
         assert!(c2.to_string_lossy().ends_with("-p3"));
+        assert_eq!(p2, c2.join("pfx"));
         assert_ne!(c1, c2);
     }
 

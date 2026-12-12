@@ -843,6 +843,15 @@ fn quote(arg: &OsStr) -> OsString {
     launch::crt_quote(&s).into()
 }
 
+/// Seeds `pane.compositor_hwnd` from the persistent shell window when not already
+/// populated, so Copy 0 knows the compositor HWND from process start before
+/// `host::run_session` publishes session profiles.
+fn seed_compositor_hwnd(snap: &mut peerparty_protocol::input_shm::InputSnapshot, shell_hwnd: usize) {
+    if snap.pane.compositor_hwnd == 0 && shell_hwnd != 0 {
+        snap.pane.compositor_hwnd = shell_hwnd as u64;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,14 +939,5 @@ mod tests {
         // Existing non-zero compositor HWND is preserved.
         seed_compositor_hwnd(&mut snap, 0x5678);
         assert_eq!(snap.pane.compositor_hwnd, 0x1234);
-    }
-}
-
-/// Seeds `pane.compositor_hwnd` from the persistent shell window when not already
-/// populated, so Copy 0 knows the compositor HWND from process start before
-/// `host::run_session` publishes session profiles.
-fn seed_compositor_hwnd(snap: &mut peerparty_protocol::input_shm::InputSnapshot, shell_hwnd: usize) {
-    if snap.pane.compositor_hwnd == 0 && shell_hwnd != 0 {
-        snap.pane.compositor_hwnd = shell_hwnd as u64;
     }
 }

@@ -1314,8 +1314,10 @@ mod tests {
     }
 
     fn mock_mem_props() -> vk::VkPhysicalDeviceMemoryProperties {
-        let mut props = vk::VkPhysicalDeviceMemoryProperties::default();
-        props.memory_type_count = 1;
+        let mut props = vk::VkPhysicalDeviceMemoryProperties {
+            memory_type_count: 1,
+            ..Default::default()
+        };
         props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         props
     }

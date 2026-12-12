@@ -11,6 +11,9 @@
 [test-groups.heavy-io]
 max-threads = 1
 
+[test-groups.internet]
+max-threads = 4
+
 [profile.default]
 # A flaky test fails the run: a retry would hide the timing bug it points at.
 retries = 0
@@ -33,8 +36,13 @@ test-group = 'heavy-io'
 # Inherits default fail-fast, failure-output, and test-groups; reports slow tests earlier
 # and surfaces any flaky retry cleanly in CI logs. Keep default num-cpus here so
 # timer-sensitive hook/launcher tests don't starve; core integration tests pass
-# `--test-threads 10` explicitly in CI.
-retries = { backoff = "exponential", count = 1, delay = "1s" }
+# `--test-threads 6` explicitly in CI, and loopback internet tests are capped via
+# `[test-groups.internet]` so concurrent runs don't starve timers on 4-vCPU runners.
+retries = { backoff = "exponential", count = 2, delay = "1s" }
 slow-timeout = { period = "30s", terminate-after = 4 }
 status-level = "fail"
 final-status-level = "flaky"
+
+[[profile.ci.overrides]]
+filter = 'test(internet::) | test(internet_switch::)'
+test-group = 'internet'

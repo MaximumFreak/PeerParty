@@ -18,7 +18,7 @@
 
 // The parsers are built on Windows too, for their tests; the rest of this module is
 // Linux's alone and unused there.
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 pub use peerparty_launcher_sys::linux_audio_map as audio_map;
 #[cfg(unix)]

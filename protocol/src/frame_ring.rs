@@ -692,8 +692,8 @@ mod tests {
             r.take(1).unwrap();
             r.release(1, slot, value);
         }
-        assert_eq!(r.pick(1, |v| v <= 0), None, "generation 1 still waits on its own fence");
-        assert_eq!(r.pick(2, |v| v <= 0), Some(0), "generation 2 isn't held by generation 1's values");
+        assert_eq!(r.pick(1, |v| v == 0), None, "generation 1 still waits on its own fence");
+        assert_eq!(r.pick(2, |v| v == 0), Some(0), "generation 2 isn't held by generation 1's values");
         r.publish(2, 0, 1);
         r.take(2).unwrap();
         r.release(2, 0, 1);
@@ -702,11 +702,11 @@ mod tests {
         r.release(2, 1, 2);
         // Slot 0 waits on generation 2's fence now (value 1), slot 1 is sampled, slot 2
         // only holds a generation-1 release.
-        assert_eq!(r.pick(2, |v| v <= 0), Some(2));
+        assert_eq!(r.pick(2, |v| v == 0), Some(2));
         r.publish(2, 2, 3);
         r.take(2).unwrap();
         r.release(2, 2, 3);
-        assert_eq!(r.pick(2, |v| v <= 0), None, "both other slots wait on generation 2's fence");
+        assert_eq!(r.pick(2, |v| v == 0), None, "both other slots wait on generation 2's fence");
         assert_eq!(r.pick(2, |v| v <= 1), Some(0));
     }
 
@@ -812,7 +812,7 @@ mod tests {
     fn pipelined_in_flight_frame_does_not_starve_completed_slot() {
         let r = block();
         // Frame 1 in slot 0 completes and is taken by the compositor.
-        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 0, |_| false), Some(0));
+        assert_eq!(r.pick_ready(1, |_| true, |v| v == 0, |_| false), Some(0));
         r.publish(1, 0, 1);
         let f1 = r.take_ready(1, |v| v <= 1).expect("frame 1");
         assert_eq!((f1.slot, f1.seq), (0, 0));
@@ -850,7 +850,7 @@ mod tests {
         let owner = r.take_ready(1, |v| v <= 1).expect("owner took slot 0");
         assert_eq!((owner.slot, owner.seq), (0, 0));
         let pinned = r.reading.load(Ordering::SeqCst);
-        assert_eq!(pinned, (1 << 32) | 0);
+        assert_eq!(pinned, 1 << 32);
 
         // Newer frame published in slot 1 (ready = 2).
         r.publish(1, 1, 2);

@@ -975,6 +975,7 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(500));
         let _ = child.kill();
+        let _ = child.wait();
         let echoed = reader.join().unwrap();
         assert!(open, "handshake with s_client");
         assert!(ems, "OpenSSL offers the extended master secret");

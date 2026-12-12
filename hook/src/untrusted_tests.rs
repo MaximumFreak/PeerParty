@@ -440,8 +440,8 @@ fn https_parsers_reject_hostile_bytes() {
     assert!(feed_chunked(&format!("{:x}\r\nab\r\n", usize::MAX).into_bytes(), 100).is_err());
     assert!(feed_chunked(&format!("{:x}\r\n", usize::MAX).into_bytes(), usize::MAX).is_err());
     assert!(feed_chunked(&format!("{:x}\r\nab\r\n", usize::MAX - 1).into_bytes(), usize::MAX).is_err());
-    assert_eq!(feed_chunked(b"5\r\nab", 100).unwrap(), false);
-    assert_eq!(feed_chunked(b"0\r\n\r\n", 0).unwrap(), true);
+    assert!(!feed_chunked(b"5\r\nab", 100).unwrap());
+    assert!(feed_chunked(b"0\r\n\r\n", 0).unwrap());
     assert!(feed_chunked(b"1\r\na\r\n", 0).is_err());
     let whole = b"3\r\nabc\r\n0\r\n\r\n";
     for i in 0..whole.len() {

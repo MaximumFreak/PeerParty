@@ -63,6 +63,7 @@ pub fn refused() -> bool {
 
 /// `dir`'s config.json; `what` names it in the log. Missing gives an empty config; a file
 /// that is there but unreadable or refused is `Err`, after one log line saying why.
+#[allow(clippy::result_unit_err)]
 pub fn load_from(dir: &Path, what: &str) -> Result<Config, ()> {
     match read(&dir.join("config.json")) {
         Ok(Some(c)) => {

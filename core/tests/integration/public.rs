@@ -1421,7 +1421,7 @@ fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
     let mut by_member = Query::new("steam.lobby");
     by_member.member = Some(ida);
     let found: Vec<String> = search(&lans, &mut seen, 1, by_member.clone()).into_iter().map(|l| l.id).collect();
-    assert_eq!(found, [open.id.clone()]);
+    assert_eq!(found, std::slice::from_ref(&open.id));
     let mut by_id = Query::new("steam.lobby");
     by_id.lobby_id = Some(invite_only.id.clone());
     assert!(search(&lans, &mut seen, 1, by_id).is_empty());

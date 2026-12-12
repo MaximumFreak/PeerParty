@@ -409,8 +409,8 @@ mod tests {
             vptr: 0,
             next: 0,
             registered: 1,
-            name: b"mat_setvideomode\0".as_ptr(),
-            help: b"change video mode\0".as_ptr(),
+            name: c"mat_setvideomode".as_ptr().cast(),
+            help: c"change video mode".as_ptr().cast(),
             flags: 0x0000_0008,
         };
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
@@ -424,11 +424,11 @@ mod tests {
         assert_eq!(cmd.flags, 0x0000_0008);
 
         // Wrong command name or unregistered command is rejected.
-        cmd.name = b"quit\0".as_ptr();
+        cmd.name = c"quit".as_ptr().cast();
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
         assert!(!unsafe { is_mat_setvideomode_cmd(ptr) });
         assert_eq!(unsafe { ensure_cmd_executable(ptr) }, None);
-        cmd.name = b"mat_setvideomode\0".as_ptr();
+        cmd.name = c"mat_setvideomode".as_ptr().cast();
         cmd.registered = 0;
         let ptr = (&mut cmd as *mut MockConCommandBase) as usize;
         assert!(!unsafe { is_mat_setvideomode_cmd(ptr) });

@@ -1669,7 +1669,7 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
                         ids.push(r.id);
                     }
                 });
-                scroll_y = out.state.offset().y;
+                scroll_y = out.state.clamped_offset().y;
             });
         });
         (ids, scroll_y)

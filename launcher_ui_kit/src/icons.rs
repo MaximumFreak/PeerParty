@@ -711,7 +711,7 @@ mod tests {
                 assert_eq!(t.override_text_color.map_or(0, |c| c.a()), 0, "{ctx}: text override alpha non-zero");
                 for row in &t.galley.rows {
                     for g in &row.glyphs {
-                        assert_eq!(g.uv_rect.size.x.is_nan(), false);
+                        assert!(!g.uv_rect.size.x.is_nan());
                     }
                 }
                 for sec in &t.galley.job.sections {

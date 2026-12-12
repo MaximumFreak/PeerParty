@@ -260,6 +260,28 @@ pub fn spawn_firewall_fix(peerparty: PathBuf, exe: PathBuf, public: bool, on_don
     rx
 }
 
+/// Shared height of the compact bottom hint bar across launcher shell and Layout Studio.
+pub const BOTTOM_BAR_H: f32 = 34.0;
+
+/// Minimum gap between overlay/studio repaints (~144 Hz cap).
+pub const FRAME_GAP: Duration = Duration::from_millis(7);
+
+/// The overlay's scale on a game `height` pixels tall, with the player's own on top.
+pub fn scale_for(height: f32, overlay_scale: f32) -> f32 {
+    (height / 900.0).clamp(0.8, 3.0) * overlay_scale
+}
+
+/// Renders a vertical subtle separator of default height (22px) in top bars.
+pub fn top_bar_divider(ui: &mut egui::Ui) {
+    top_bar_divider_h(ui, 22.0);
+}
+
+/// Renders a vertical subtle separator of height `h` for compact horizontal toolbars or text bars.
+pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, h), egui::Sense::hover());
+    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))), 0.0, theme::line_strong());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,26 +357,4 @@ mod tests {
         assert_eq!(h.step_target(None, true, t1 + Duration::from_millis(2250)), HoldStep::Idle);
         assert_eq!(h.progress(t1 + Duration::from_millis(2250)), 0.0);
     }
-}
-
-/// Shared height of the compact bottom hint bar across launcher shell and Layout Studio.
-pub const BOTTOM_BAR_H: f32 = 34.0;
-
-/// Minimum gap between overlay/studio repaints (~144 Hz cap).
-pub const FRAME_GAP: Duration = Duration::from_millis(7);
-
-/// The overlay's scale on a game `height` pixels tall, with the player's own on top.
-pub fn scale_for(height: f32, overlay_scale: f32) -> f32 {
-    (height / 900.0).clamp(0.8, 3.0) * overlay_scale
-}
-
-/// Renders a vertical subtle separator of default height (22px) in top bars.
-pub fn top_bar_divider(ui: &mut egui::Ui) {
-    top_bar_divider_h(ui, 22.0);
-}
-
-/// Renders a vertical subtle separator of height `h` for compact horizontal toolbars or text bars.
-pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, h), egui::Sense::hover());
-    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))), 0.0, theme::line_strong());
 }

@@ -323,10 +323,7 @@ mod tests {
     vmethod! { fn ours(_this: usize, a: u32) -> usize { 1000 + a as usize } }
     vmethod! {
         fn is_nonzero(_this: usize, a: u32) -> bool {
-            if a == 0 {
-                return false;
-            }
-            true
+            a != 0
         }
     }
 
@@ -364,7 +361,7 @@ mod tests {
     }
     vmethod! {
         fn many(this: usize, a: u32, b: f64, c: u32, d: f32, e: u32, f: f64) -> usize {
-            this.wrapping_add(a as usize * 1 + b as usize * 10 + c as usize * 100 + d as usize * 1000 + e as usize * 10000 + f as usize * 100000)
+            this.wrapping_add(a as usize + b as usize * 10 + c as usize * 100 + d as usize * 1000 + e as usize * 10000 + f as usize * 100000)
         }
     }
 

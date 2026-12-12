@@ -1471,12 +1471,12 @@ mod tests {
         assert!(!is_external_physical_pad(0x06, 0x28de, 0x11ff));
 
         // Simultaneous scan: physical opened first, then virtuals reconciled -> open pad 0 only.
-        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone(), pad1.clone()], true, false);
+        let plan = plan_virtual_pads(std::slice::from_ref(&dualsense), &[pad0.clone(), pad1.clone()], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Physical-before-virtual hotplug: pad 0 + DualSense already open, pad 1 arrives -> suppressed.
-        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[pad1.clone()], true, false);
+        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], std::slice::from_ref(&pad1), true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1538,7 +1538,7 @@ mod tests {
         let pad1 = vpad("/dev/input/event11", 1);
 
         // Physical-before-virtual: 1 DualSense + Steam Input pad 0 -> suppress pad 0 (1 controller total).
-        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone()], false, false);
+        let plan = plan_virtual_pads(std::slice::from_ref(&dualsense), std::slice::from_ref(&pad0), false, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1548,7 +1548,7 @@ mod tests {
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
         // No physical pads, 1 standalone virtual pad (e.g. Remote Play) -> keep pad 0.
-        let plan = plan_virtual_pads(&[], &[pad0.clone()], false, false);
+        let plan = plan_virtual_pads(&[], std::slice::from_ref(&pad0), false, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
@@ -1566,12 +1566,12 @@ mod tests {
         let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
 
         // Steam Deck with ONLY built-in controller and no hidraw fallback -> keep pad 0.
-        let plan = plan_virtual_pads(&[], &[pad0.clone()], true, false);
+        let plan = plan_virtual_pads(&[], std::slice::from_ref(&pad0), true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Direct hidraw active + Steam Input 28de:11ff pad 0 arrives -> suppress pad 0 (hidraw owns Deck).
-        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0.clone()], true, false);
+        let plan = plan_virtual_pads(std::slice::from_ref(&hidraw_deck), std::slice::from_ref(&pad0), true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1601,12 +1601,12 @@ mod tests {
 
         // Deck hidraw + attached companion (pad 0 already excluded from virtual list) + Remote Play pad 1
         // -> must open pad 1 rather than double-counting hidraw_deck and dropping it.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad1.clone()], true, true);
+        let plan = plan_virtual_pads(std::slice::from_ref(&hidraw_deck), std::slice::from_ref(&pad1), true, true);
         assert_eq!(plan.open_paths, vec!["/dev/input/event11"]);
         assert!(plan.evict_paths.is_empty());
 
         // Deck hidraw + attached companion + external DualSense + DualSense mirror (pad 1) -> suppress pad 1.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad1.clone()], true, true);
+        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], std::slice::from_ref(&pad1), true, true);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1625,7 +1625,7 @@ mod tests {
 
         // If pad 1 somehow opened first on a lower event node alongside DualSense and pad 0 arrives later,
         // converge to keeping pad 0 and evicting pad 1.
-        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], &[pad0_late.clone()], true, false);
+        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], std::slice::from_ref(&pad0_late), true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event16"]);
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 

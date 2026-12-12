@@ -319,7 +319,7 @@ mod tests {
 
     /// A table as the IP Helper API lays it out: `count`, then `rows` from `rows_at`.
     fn table<R: Copy>(count: u32, rows: &[R], rows_at: usize) -> (Vec<u64>, usize) {
-        let len = rows_at + rows.len() * size_of::<R>();
+        let len = rows_at + std::mem::size_of_val(rows);
         let mut buf = vec![0u64; len.div_ceil(8)];
         unsafe {
             let base = buf.as_mut_ptr().cast::<u8>();
