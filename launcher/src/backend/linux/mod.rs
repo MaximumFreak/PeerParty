@@ -20,20 +20,20 @@
 // Linux's alone and unused there.
 #![cfg_attr(not(unix), allow(dead_code))]
 
-pub mod audio_map;
+pub use peerparty_launcher_sys::linux_audio_map as audio_map;
 #[cfg(unix)]
-pub mod console;
+pub use peerparty_launcher_sys::linux_console as console;
 #[cfg(unix)]
-pub mod control;
+pub use peerparty_launcher_sys::linux_control as control;
 pub use peerparty_launcher_rt::linux_display as display;
 pub mod handoff;
 #[cfg(unix)]
-pub mod http;
+pub use peerparty_launcher_sys::linux_http as http;
 pub mod launch;
 pub use peerparty_launcher_input::linux_pads as pads;
-pub mod proton;
+pub use peerparty_launcher_sys::linux_proton as proton;
 pub mod scan;
-pub mod vk_layer;
+pub use peerparty_launcher_sys::linux_vk_layer as vk_layer;
 
 pub use peerparty_launcher_rt::os::linux::{
     home, processes, runtime_dir, shared_frame_dir, xdg_dir,

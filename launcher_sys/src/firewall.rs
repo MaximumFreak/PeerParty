@@ -34,7 +34,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-use crate::backend::windows::{Guid, owner_and, vcall, wide};
+use peerparty_launcher_rt::os::windows::{Guid, owner_and, wide};
+
+#[cfg(windows)]
+macro_rules! vcall {
+    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)*) => {{
+        let vt = unsafe { *($obj as *const *const usize) };
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
+        unsafe { f($obj $(, $arg)*) }
+    }};
+}
 
 pub const DOMAIN: u32 = 1;
 pub const PRIVATE: u32 = 2;
@@ -183,18 +192,18 @@ impl Verdict {
     /// The warning to show, if any.
     pub fn warning(&self) -> Option<String> {
         if self.block_all {
-            return Some(crate::t!("firewall.blocks_all").into());
+            return Some(peerparty_launcher_rt::t!("firewall.blocks_all").into());
         }
         if self.blocks.is_empty() {
             return None;
         }
-        Some(if self.blocks.iter().all(|r| r.policy) { crate::t!("firewall.blocks_policy", exe = self.exe) } else { crate::t!("firewall.blocks", exe = self.exe) })
+        Some(if self.blocks.iter().all(|r| r.policy) { peerparty_launcher_rt::t!("firewall.blocks_policy", exe = self.exe) } else { peerparty_launcher_rt::t!("firewall.blocks", exe = self.exe) })
     }
 
     /// A gentler note: nothing blocks it, but Windows hasn't been told to let it in yet
     /// (it asks when the game first goes online).
     pub fn note(&self) -> Option<String> {
-        (!self.blocked() && !self.allowed).then(|| crate::t!("firewall.not_allowed", exe = self.exe))
+        (!self.blocked() && !self.allowed).then(|| peerparty_launcher_rt::t!("firewall.not_allowed", exe = self.exe))
     }
 }
 
@@ -320,7 +329,7 @@ impl Checker {
 
     /// A checker that sees every game let in (no firewall on the network in use): for
     /// pictures of the window, which mustn't show this PC's own firewall or network.
-    #[cfg(test)]
+    /// Test helper: a checker that always reports no firewall blocks.
     pub fn letting_everything_in() -> Checker {
         let open = Profiles { current: 0, enabled: 0, block_all: 0, default_block: 0 };
         Checker { seen: Some((Instant::now() + Duration::from_secs(3600), Vec::new(), open)), refresh: RefreshState::Idle }
@@ -614,10 +623,10 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     info.nShow = 0; // SW_HIDE
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let e = unsafe { GetLastError() };
-        return if e == 1223 { Outcome::Declined } else { Outcome::Failed(crate::t!("firewall.fix_not_started", error = e)) };
+        return if e == 1223 { Outcome::Declined } else { Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_not_started", error = e)) };
     }
     if info.hProcess.is_null() {
-        return Outcome::Failed(crate::t!("firewall.fix_not_started", error = unsafe { GetLastError() }));
+        return Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_not_started", error = unsafe { GetLastError() }));
     }
     let mut code = 1u32;
     unsafe {
@@ -627,10 +636,10 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     }
     match (code, report.and_then(|r| r.read())) {
         (0, _) => Outcome::Fixed,
-        (_, Some(why)) => Outcome::Failed(crate::t!("firewall.fix_failed", error = why)),
+        (_, Some(why)) => Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_failed", error = why)),
         // peerparty.exe started from a drive the administrator can't see (a mapped network
         // drive, say) never gets as far as the fix, or saying why.
-        _ => Outcome::Failed(crate::t!("firewall.fix_exit", code = if code > 0xffff { format!("0x{code:08X}") } else { code.to_string() })),
+        _ => Outcome::Failed(peerparty_launcher_rt::t!("firewall.fix_exit", code = if code > 0xffff { format!("0x{code:08X}") } else { code.to_string() })),
     }
 }
 
@@ -662,29 +671,29 @@ pub fn fix_or_open(peerparty: &Path, exe: &Path, public: bool) -> (String, bool)
         Outcome::Fixed => {
             let v = assess(&rules(), exe, profiles());
             if !v.blocked() && v.allowed {
-                return (crate::t!("firewall.fixed", exe = name), true);
+                return (peerparty_launcher_rt::t!("firewall.fixed", exe = name), true);
             }
             if !v.blocked() {
-                return (crate::t!("firewall.still_blocked", exe = name, why = crate::t!("firewall.left_not_allowed")), false);
+                return (peerparty_launcher_rt::t!("firewall.still_blocked", exe = name, why = peerparty_launcher_rt::t!("firewall.left_not_allowed")), false);
             }
             let left = if v.block_all {
-                crate::t!("firewall.left_block_all")
+                peerparty_launcher_rt::t!("firewall.left_block_all")
             } else if v.blocks.iter().all(|r| r.policy) {
-                crate::t!("firewall.left_policy")
+                peerparty_launcher_rt::t!("firewall.left_policy")
             } else if v.public && !public {
-                crate::t!("firewall.left_public")
+                peerparty_launcher_rt::t!("firewall.left_public")
             } else {
-                crate::t!("firewall.left_rules")
+                peerparty_launcher_rt::t!("firewall.left_rules")
             };
-            return (crate::t!("firewall.still_blocked", exe = name, why = left), false);
+            return (peerparty_launcher_rt::t!("firewall.still_blocked", exe = name, why = left), false);
         }
-        Outcome::Declined => return (crate::t!("firewall.not_changed", exe = name, why = crate::t!("firewall.declined")), false),
+        Outcome::Declined => return (peerparty_launcher_rt::t!("firewall.not_changed", exe = name, why = peerparty_launcher_rt::t!("firewall.declined")), false),
         Outcome::Failed(e) => e,
     };
     if open_settings() {
-        (crate::t!("firewall.opened_settings", exe = name, why = why), false)
+        (peerparty_launcher_rt::t!("firewall.opened_settings", exe = name, why = why), false)
     } else {
-        (crate::t!("firewall.open_yourself", exe = name, why = why), false)
+        (peerparty_launcher_rt::t!("firewall.open_yourself", exe = name, why = why), false)
     }
 }
 

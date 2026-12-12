@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::display::DrmDisplayInfo;
+use peerparty_launcher_rt::linux_display::DrmDisplayInfo;
 
 /// One PipeWire / PulseAudio output sink discovered via `pactl list sinks`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -935,7 +935,7 @@ mod live {
         let default_sink = default_sink_name();
         let sinks = enumerate_sinks(default_sink.as_deref());
         let elds = read_alsa_elds();
-        let displays = crate::backend::linux::display::connected_drm_displays();
+        let displays = peerparty_launcher_rt::linux_display::connected_drm_displays();
         let routes = resolve_all_display_sinks(&displays, &sinks, &elds);
         LiveAudioSnapshot {
             default_sink,

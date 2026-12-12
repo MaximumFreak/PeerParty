@@ -8,9 +8,9 @@
 //! process's program, an owner-only security descriptor for pipes, and COM's GUIDs and
 //! method calls.
 
-pub mod console;
-pub mod cpu;
-pub mod http;
+pub use peerparty_launcher_sys::win_console as console;
+pub use peerparty_launcher_sys::win_cpu as cpu;
+pub use peerparty_launcher_sys::win_http as http;
 pub mod invite;
 pub mod launch;
 pub mod packaged;
@@ -20,7 +20,7 @@ pub mod wow64;
 pub mod wrapper;
 
 pub use peerparty_launcher_rt::os::windows::{
-    Guid, os_error, owner_and, owner_only, process_exe, wide, wide_bytes,
+    Guid, os_error, owner_only, process_exe, wide, wide_bytes,
 };
 
 /// Calls method `slot` of a COM object (its address as a usize).

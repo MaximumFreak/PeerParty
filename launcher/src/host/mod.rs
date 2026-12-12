@@ -39,7 +39,7 @@
 //! drawn inside its frames only, worked with controllers (evdev), and the keyboard
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
-pub(crate) mod audio;
+pub(crate) use peerparty_launcher_sys::audio;
 pub(crate) mod compositor;
 mod desktop;
 #[cfg(unix)]

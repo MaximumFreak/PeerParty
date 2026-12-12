@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use super::wide;
+use peerparty_launcher_rt::os::windows::wide;
 
 /// Windows looks for a DLL beside the exe before it looks in System32, and peerparty.exe
 /// is run from wherever it was downloaded to: a file named like a system DLL, dropped

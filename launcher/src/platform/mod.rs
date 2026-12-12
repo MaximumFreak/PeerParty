@@ -14,12 +14,13 @@ mod linux;
 #[cfg(unix)]
 pub use linux::*;
 
-#[cfg(any(unix, test))]
-mod pe_icon;
+#[cfg(unix)]
+use peerparty_launcher_sys::pe_icon;
 
 use std::path::PathBuf;
 
 pub use peerparty_launcher_rt::os::data_dir;
+pub use peerparty_launcher_sys::Rgba;
 
 /// One face in a font file (a `.ttc` holds several).
 #[derive(Clone, Debug)]
@@ -38,11 +39,4 @@ pub struct UiFonts {
     pub mono: Option<FontFile>,
     /// An icon font with the code points `ui::icons` names.
     pub icons: Option<FontFile>,
-}
-
-/// An image's pixels, RGBA, row by row.
-pub struct Rgba {
-    pub width: usize,
-    pub height: usize,
-    pub pixels: Vec<u8>,
 }

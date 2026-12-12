@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::t;
+use peerparty_launcher_rt::t;
 
 /// Maximum bytes read from a single log file (head + tail window).
 const MAX_LOG_BYTES: u64 = 512 * 1024;
