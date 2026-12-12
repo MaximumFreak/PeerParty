@@ -466,7 +466,7 @@ pub(super) unsafe fn acquire(
         start.checked_add(Duration::from_nanos(timeout))
     };
 
-    let (slot_idx, signal_queue, submit_fn) = loop {
+    let (slot_idx, signal_queue, default_family, submit_fn) = loop {
         let attempt = {
             let mut w = crate::sys::lock(&WORLD);
             let world = &mut *w;
@@ -490,7 +490,7 @@ pub(super) unsafe fn acquire(
             let live = capture::compositor_live();
             let generation = vsc.ring.generation;
             let released = vsc.ring.released();
-            let allow_busy_fallback = timeout == u64::MAX && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
+            let allow_busy_fallback = timeout > 0 && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
             if let Some(idx) = pick_virtual_slot(
                 &vsc.slots,
                 vsc.next_idx,
@@ -503,7 +503,7 @@ pub(super) unsafe fn acquire(
                 let queue = vsc.present_queue.or_else(|| {
                     world.queues.iter().find(|(_, (qdev, _))| *qdev == dev).map(|(&q, _)| q)
                 });
-                Some((idx, queue, fx.submit))
+                Some((idx, queue, d.default_queue_family, fx.submit))
             } else {
                 None
             }
@@ -526,10 +526,15 @@ pub(super) unsafe fn acquire(
             Some(q) if q != 0 => q,
             _ => {
                 let mut q = 0usize;
-                let get_q_pfn = real_for(Some(dev), |r| r.get_queue);
-                if get_q_pfn != 0 {
-                    let get_q: GetQueue = unsafe { std::mem::transmute(get_q_pfn) };
-                    unsafe { get_q(dev, 0, 0, &mut q) };
+                if let Some(fam) = default_family {
+                    let get_q_pfn = real_for(Some(dev), |r| r.get_queue);
+                    if get_q_pfn != 0 {
+                        let get_q: GetQueue = unsafe { std::mem::transmute(get_q_pfn) };
+                        unsafe { get_q(dev, fam, 0, &mut q) };
+                        if q != 0 {
+                            note_queue(&mut q, dev, fam);
+                        }
+                    }
                 }
                 q
             }
@@ -574,6 +579,25 @@ pub(super) unsafe fn acquire(
     Some(VK_SUCCESS)
 }
 
+/// Pre-checks whether `swapchain`/`slot_idx` is still active and eligible for virtual
+/// presentation before the overlay draws into it. When retired or pixel mode toggled on,
+/// clears `acquired` so the caller can return `VK_ERROR_OUT_OF_DATE_KHR` without drawing
+/// or consuming the game's wait semaphores.
+pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
+    let mut w = crate::sys::lock(&WORLD);
+    let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) else {
+        return false;
+    };
+    if slot_idx >= SLOTS {
+        return false;
+    }
+    if vsc.retired || capture::pixels() {
+        vsc.slots[slot_idx].acquired = false;
+        return false;
+    }
+    true
+}
+
 struct PresentPrep {
     dev: usize,
     family: u32,
@@ -583,8 +607,10 @@ struct PresentPrep {
     done_sem: u64,
     content_sem: u64,
     is_concurrent: bool,
+    gpu_pending: bool,
     generation: u32,
     ready: u64,
+    wait_fences: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32,
     reset_fences: unsafe extern "system" fn(usize, u32, *const u64) -> i32,
     reset_cmd: unsafe extern "system" fn(usize, u32) -> i32,
     begin: unsafe extern "system" fn(usize, *const BeginInfo) -> i32,
@@ -650,8 +676,10 @@ pub(super) fn present_slot(
             done_sem,
             content_sem: vsc.content_sem,
             is_concurrent: vsc.is_concurrent,
+            gpu_pending: vsc.slots[slot_idx].gpu_pending,
             generation: vsc.ring.generation,
             ready,
+            wait_fences: fx.wait_fences,
             reset_fences: fx.reset_fences,
             reset_cmd: fx.reset_cmd,
             begin: fx.begin,
@@ -660,6 +688,16 @@ pub(super) fn present_slot(
             submit: fx.submit,
         }
     };
+
+    if prep.gpu_pending
+        && unsafe { (prep.wait_fences)(prep.dev, 1, &prep.fence, 1, 1_000_000_000) } != VK_SUCCESS
+    {
+        let mut w = crate::sys::lock(&WORLD);
+        if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
+            vsc.slots[slot_idx].acquired = false;
+        }
+        return (VK_ERROR_OUT_OF_DATE_KHR, None);
+    }
 
     let bar = ImageBarrier {
         s_type: 45,

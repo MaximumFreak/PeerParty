@@ -695,7 +695,7 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         }
     }
     let framebuffer = target.1;
-    let (_, ring, next) = d.pools.get_mut(&family)?;
+    let (_, _, next) = d.pools.get_mut(&family)?;
     *next = (at + 1) % RING;
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
@@ -726,28 +726,45 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         signal_count: 1,
         signals: &sem,
     };
+    let submit_fn = fx.submit;
+    // Release WORLD before acquiring VIRTUAL_SUBMIT_LOCK / calling into the driver so we
+    // never invert lock order with hooked queue submits or block other threads on WORLD.
+    drop(w);
     let submit_res = if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
-        virtual_swapchain::with_submit_lock(|| unsafe { (fx.submit)(queue, 1, &submit, fence) })
+        virtual_swapchain::with_submit_lock(|| unsafe { (submit_fn)(queue, 1, &submit, fence) })
     } else {
-        unsafe { (fx.submit)(queue, 1, &submit, fence) }
+        unsafe { (submit_fn)(queue, 1, &submit, fence) }
     };
     if submit_res != 0 {
         // The fence was reset for this submit and nothing will signal it now: a signalled
         // one takes its place, or every later use of this entry would wait a second on it.
-        let fence_info = Flagged { s_type: 8, next: 0, flags: 1, extra: 0 };
-        let mut fresh = 0u64;
-        unsafe { (fx.destroy_fence)(dev, fence, 0) };
-        ring[at].1 = 0;
-        if made(unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) }, &mut fresh) {
-            ring[at].1 = fresh;
-        } else {
-            // No fence: the ring goes, and is made again at the next frame.
-            if let Some((pool, ring, _)) = d.pools.remove(&family) {
-                let remaining: Vec<u64> = ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
-                if !remaining.is_empty() {
-                    unsafe { (fx.wait_fences)(dev, remaining.len() as u32, remaining.as_ptr(), 1, 1_000_000_000) };
+        let mut w = crate::sys::lock(&WORLD);
+        if let Some(d) = w.devices.get_mut(&dev)
+            && let Some(fx) = d.funcs.as_ref()
+        {
+            let fence_info = Flagged { s_type: 8, next: 0, flags: 1, extra: 0 };
+            let mut fresh = 0u64;
+            unsafe { (fx.destroy_fence)(dev, fence, 0) };
+            let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family) {
+                ring[at].1 = 0;
+                if made(unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) }, &mut fresh) {
+                    ring[at].1 = fresh;
+                    true
+                } else {
+                    false
                 }
-                destroy_ring(fx, dev, pool, ring);
+            } else {
+                true
+            };
+            if !replaced {
+                // No fence: the ring goes, and is made again at the next frame.
+                if let Some((pool, ring, _)) = d.pools.remove(&family) {
+                    let remaining: Vec<u64> = ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
+                    if !remaining.is_empty() {
+                        unsafe { (fx.wait_fences)(dev, remaining.len() as u32, remaining.as_ptr(), 1, 1_000_000_000) };
+                    }
+                    destroy_ring(fx, dev, pool, ring);
+                }
             }
         }
         crate::log_throttled!(3, |n| log!("video: the overlay's Vulkan commands couldn't be submitted (call {n}); the frame is shown without it"));

@@ -311,10 +311,43 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Extracts the first `flags == 0` queue family with `queueCount > 0` from
+/// `VkDeviceCreateInfo::pQueueCreateInfos`, so `vkGetDeviceQueue(dev, fam, 0, ..)` is
+/// guaranteed valid even if the game calls `vkAcquireNextImageKHR` before `vkGetDeviceQueue`.
+pub(super) fn default_queue_family_from_create_info(info: *const u8) -> Option<u32> {
+    if info.is_null() {
+        return None;
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct QueueCreateInfo {
+        s_type: u32,
+        next: usize,
+        flags: u32,
+        family: u32,
+        count: u32,
+        priorities: usize,
+    }
+    let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
+    if given.queues == 0 || given.queue_count == 0 {
+        return None;
+    }
+    let ptr = given.queues as *const QueueCreateInfo;
+    let n = (given.queue_count as usize).min(64);
+    for i in 0..n {
+        let q = unsafe { *ptr.add(i) };
+        if q.flags == 0 && q.count > 0 {
+            return Some(q.family);
+        }
+    }
+    None
+}
+
 /// Makes the device, with what importing shared textures (and, when supported, signalling
 /// the shared content fence via timeline semaphore) takes added for a split-screen copy
 /// whose frames the session draws (falling back to memory-import-only or as the game asked).
 pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize) -> i32, phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+    let default_queue_family = default_queue_family_from_create_info(info);
     let mut can_capture = false;
     let mut can_timeline = false;
     let mut r = None;
@@ -369,7 +402,9 @@ pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize)
         let d = unsafe { *out };
         // Without importing, its frames can still be read back (pixel mode).
         let capture = super::super::capture::wanted().then(|| vkcapture::VkCapture::new(vkcapture::luid(phys), can_capture, can_timeline));
-        crate::sys::lock(&WORLD).devices.insert(d, Dev::new(phys, capture));
+        let mut dev_state = Dev::new(phys, capture);
+        dev_state.default_queue_family = default_queue_family;
+        crate::sys::lock(&WORLD).devices.insert(d, dev_state);
     }
     r
 }
@@ -650,8 +685,7 @@ crate::sys::ffi::ffi_fn! {
         let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
         let real: QueueSubmit = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
-            return unsafe { real(queue, count, submits, fence) };
+            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -660,8 +694,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit_export(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
-            return unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) };
+            return virtual_swapchain::with_submit_lock(|| unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) });
         }
         unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) }
     }
@@ -672,8 +705,7 @@ crate::sys::ffi::ffi_fn! {
         let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
         let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
-            return unsafe { real(queue, count, submits, fence) };
+            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -684,8 +716,7 @@ crate::sys::ffi::ffi_fn! {
         let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
         let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2_khr)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
-            return unsafe { real(queue, count, submits, fence) };
+            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -694,8 +725,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2_export(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            let _g = crate::sys::lock(&virtual_swapchain::VIRTUAL_SUBMIT_LOCK);
-            return unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) };
+            return virtual_swapchain::with_submit_lock(|| unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) });
         }
         unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) }
     }
@@ -852,6 +882,13 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
             let has_real = !real_indices.is_empty();
 
             for (v_pos, &(batch_i, sc, slot_idx)) in virtual_items.iter().enumerate() {
+                if !virtual_swapchain::check_presentable(sc, slot_idx) {
+                    if !i.results.is_null() {
+                        unsafe { *i.results.add(batch_i) = VK_ERROR_OUT_OF_DATE_KHR };
+                    }
+                    overall_res = merge_present_result(overall_res, VK_ERROR_OUT_OF_DATE_KHR);
+                    continue;
+                }
                 let need_signal_sem = has_real || (v_pos + 1 < virtual_items.len());
                 let carried = if orig_waits_consumed { carry_wait_sem.take() } else { None };
                 let (base_wait_count, base_waits) = if !orig_waits_consumed {
@@ -888,6 +925,12 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
                 if item_res >= 0 {
                     orig_waits_consumed = true;
                     carry_wait_sem = next_sem;
+                } else if drew.is_some() {
+                    // Overlay already consumed the wait semaphores and signalled `drew`;
+                    // keep it in the chain for any remaining swapchains in this batch.
+                    carry_wait_sem = drew;
+                } else if carried.is_some() {
+                    carry_wait_sem = carried;
                 }
                 if !i.results.is_null() {
                     unsafe { *i.results.add(batch_i) = item_res };
@@ -917,7 +960,7 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
                     indices: real_img_indices.as_ptr(),
                     results: if i.results.is_null() { std::ptr::null_mut() } else { real_results.as_mut_ptr() },
                 };
-                let real_res = real(queue, &filtered);
+                let real_res = virtual_swapchain::with_submit_lock(|| real(queue, &filtered));
                 if !i.results.is_null() {
                     for (r_pos, &batch_i) in real_indices.iter().enumerate() {
                         unsafe { *i.results.add(batch_i) = real_results[r_pos] };
@@ -935,6 +978,13 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
         super::super::drew("Vulkan");
     }
     let copied = std::panic::catch_unwind(|| vkcapture::capture(queue, i, drew)).ok().flatten();
+    let call_real = |p: *const PresentInfo| {
+        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
+            virtual_swapchain::with_submit_lock(|| real(queue, p))
+        } else {
+            real(queue, p)
+        }
+    };
     let r = match copied.or(drew) {
         Some(sem) => {
             let changed = PresentInfo {
@@ -947,9 +997,9 @@ pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue:
                 indices: i.indices,
                 results: i.results,
             };
-            real(queue, &changed)
+            call_real(&changed)
         }
-        None => real(queue, info),
+        None => call_real(info),
     };
     super::super::capture::pace();
     r
