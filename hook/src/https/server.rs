@@ -10,23 +10,8 @@ use std::time::Duration;
 
 use super::tls::TlsStream;
 use crate::log;
+pub use crate::util::http::Request;
 use crate::util::http::{Dechunk, find, reason};
-
-pub struct Request {
-    pub method: String,
-    pub path: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl Request {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-}
 
 thread_local! {
     /// Headers the service asked for on the answer it is building.

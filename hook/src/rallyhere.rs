@@ -21,32 +21,10 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
 };
 
 fn handle(req: &crate::https::Request) -> (u16, String) {
-    let r = peerparty_hook_rallyhere::Request {
-        method: req.method.clone(),
-        path: req.path.clone(),
-        headers: req.headers.clone(),
-        body: req.body.clone(),
-    };
-    peerparty_hook_rallyhere::handle(&r)
+    peerparty_hook_rallyhere::handle(req)
 }
 
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_rallyhere`.
+/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
 pub(crate) fn register_host() {
-    peerparty_hook_rallyhere::set_host(peerparty_hook_rallyhere::RallyHereHost {
-        config_modes_official: crate::config::modes::official,
-        config_modes_is_official_mode: |l| {
-            crate::config::modes::mode(l) == crate::config::modes::Mode::Official
-        },
-        eos_product_user_id: crate::eos::product_user_id,
-        hub_steam_id: crate::hub::accounts::steam_id,
-        https_server: crate::https::server,
-        https_add_header: crate::https::server::add_header,
-        net_enabled: crate::net::enabled,
-        net_skip: crate::net::skip,
-        net_lan: crate::net::lan,
-        net_lan_if_started: crate::net::lan_if_started,
-        net_set_presence: crate::net::set_presence,
-        net_subscribe_rallyhere: || crate::net::subscribe(crate::net::Front::RallyHere),
-        net_take_rallyhere: || crate::net::take(crate::net::Front::RallyHere),
-    });
+    crate::register_host_services();
 }

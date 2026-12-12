@@ -21,26 +21,11 @@ pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
 };
 
 pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
-    let r = peerparty_hook_demonware::Request {
-        method: req.method.clone(),
-        path: req.path.clone(),
-        headers: req.headers.clone(),
-        body: req.body.clone(),
-    };
-    peerparty_hook_demonware::auth::handle(&r)
+    peerparty_hook_demonware::auth::handle(req)
 }
 
 pub fn register_host() {
-    peerparty_hook_demonware::set_host(peerparty_hook_demonware::DemonwareHost {
-        config_modes_official: crate::config::modes::official,
-        hub_my_steam_id: crate::hub::accounts::my_steam_id,
-        https_server: crate::https::server,
-        net_enabled: crate::net::enabled,
-        net_skip: crate::net::skip,
-        net_lan: crate::net::lan,
-        net_lan_if_started: crate::net::lan_if_started,
-        net_set_presence: crate::net::set_presence,
-    });
+    crate::register_host_services();
 }
 
 #[cfg(test)]
