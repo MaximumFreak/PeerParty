@@ -17,18 +17,25 @@ mod pad_nav;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use geometry::{move_pane_to_monitor, slot_monitor};
+pub use geometry::{move_pane_to_monitor, slot_monitor};
 
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use peerparty_protocol::session::{LayoutPreset, NORM_SCALE, NormRect, PaneFit, PaneSlot};
 
-use super::desktop::{self, Rect as ScreenRect};
-use super::overlay_render::{FRAME_GAP, scale_for};
-use super::{input, pad, render, window};
-use crate::t;
-use crate::ui::theme;
+use peerparty_launcher_display::desktop::{self, Rect as ScreenRect};
+use peerparty_launcher_ui_kit::shared::{FRAME_GAP, scale_for};
+#[cfg(unix)]
+use peerparty_launcher_display::unix::{input, window};
+#[cfg(windows)]
+use peerparty_launcher_display::window;
+use peerparty_launcher_gfx::render;
+#[cfg(windows)]
+use peerparty_launcher_input::input;
+use peerparty_launcher_input::pad;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::theme;
 
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 232);
 const PILL_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 220);
@@ -270,14 +277,14 @@ pub struct LayoutStudio {
     pub active_monitor: usize,
     /// Initial slots when Studio opened (for Reset and Done auto-save).
     initial: Vec<PaneSlot>,
-    pub(crate) selected: usize,
+    pub selected: usize,
     snap: bool,
     drag: Option<DragMode>,
     /// Pointer position in points.
     cursor: Pos2,
     kbm: StudioKbmState,
     pad: StudioPadState,
-    repeat: crate::ui::shared::RepeatTimer,
+    repeat: peerparty_launcher_ui_kit::shared::RepeatTimer,
     ctx: egui::Context,
     render: render::Renderer,
     window: Option<window::Layered>,
@@ -292,7 +299,7 @@ pub struct LayoutStudio {
     notice_due: Option<Instant>,
     /// Cached premultiplied RGBA8 snapshot for the Linux Vulkan compositor overlay.
     #[cfg(unix)]
-    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    overlay_rgba: Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>>,
     /// Set whenever the software canvas is redrawn or invalidated so `take_overlay_pixels`
     /// only triggers a Vulkan upload on actual changes.
     #[cfg(unix)]
@@ -336,19 +343,19 @@ fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, active_monitor: usize,
 }
 
 impl LayoutStudio {
-    pub(crate) fn is_pad_adjusting(&self) -> bool {
+    pub fn is_pad_adjusting(&self) -> bool {
         self.pad.mode == PadMode::Adjust
     }
 
-    pub(crate) fn is_pad_toolbar(&self) -> bool {
+    pub fn is_pad_toolbar(&self) -> bool {
         matches!(self.pad.mode, PadMode::Toolbar { .. })
     }
 
-    pub(crate) fn exit_pad_adjust(&mut self) {
+    pub fn exit_pad_adjust(&mut self) {
         self.pad.mode = PadMode::Browse;
     }
 
-    pub(crate) fn set_using_pad(&mut self, using: bool) {
+    pub fn set_using_pad(&mut self, using: bool) {
         self.pad.using_pad = using;
     }
 
@@ -365,7 +372,7 @@ impl LayoutStudio {
             cursor: Pos2::new(640.0, 360.0),
             kbm: StudioKbmState::default(),
             pad: StudioPadState::new(now),
-            repeat: crate::ui::shared::RepeatTimer::default(),
+            repeat: peerparty_launcher_ui_kit::shared::RepeatTimer::default(),
             ctx: egui::Context::default(),
             render: render::Renderer::transparent(),
             window: None,
@@ -404,7 +411,7 @@ impl LayoutStudio {
         // overlay's Arrange panes pressed with it) or on Steam Deck / couch sessions,
         // else the pointer's (a keyboard shortcut, a click); a controller's first press
         // switches over (`update`).
-        self.pad.using_pad = (pad.connected && pad.buttons != 0) || crate::host::is_couch_session() || crate::steamos::is_steamos();
+        self.pad.using_pad = (pad.connected && pad.buttons != 0) || peerparty_launcher_rt::shell_state::is_couch_session() || peerparty_launcher_rt::steamos::is_steamos();
         self.pad.style = pad.style;
         self.pad.connected = pad.connected;
         self.pad.moving = false;
@@ -506,7 +513,7 @@ impl LayoutStudio {
     /// Premultiplied RGBA8 snapshot built from the software canvas (used by
     /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain).
     #[cfg(unix)]
-    fn build_overlay_rgba(c: &super::raster::Canvas) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+    fn build_overlay_rgba(c: &peerparty_launcher_gfx::raster::Canvas) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
@@ -518,14 +525,14 @@ impl LayoutStudio {
             let a = ((px >> 24) & 0xff) as u8;
             rgba.extend_from_slice(&[r, g, b, a]);
         }
-        Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+        Some(std::sync::Arc::new(peerparty_launcher_gfx::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
     }
 
     /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
     /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
     /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
     #[cfg(unix)]
-    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if !self.overlay_dirty {
             return None;
         }
@@ -558,7 +565,7 @@ impl LayoutStudio {
         time: f64,
         pad: StudioPad,
         info: &StudioInfo,
-    ) -> (Vec<StudioAction>, Option<(super::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
+    ) -> (Vec<StudioAction>, Option<(peerparty_launcher_gfx::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
         self.tick_inner(bounds, overlay_scale, time, pad, info, true)
     }
 
@@ -570,7 +577,7 @@ impl LayoutStudio {
         pad: StudioPad,
         info: &StudioInfo,
         gpu_mode: bool,
-    ) -> (Vec<StudioAction>, Option<(super::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
+    ) -> (Vec<StudioAction>, Option<(peerparty_launcher_gfx::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
         if !self.active {
             return (Vec::new(), None);
         }
@@ -767,7 +774,7 @@ impl LayoutStudio {
                 self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
             }
             let shapes = ctx.tessellate(out.shapes, self.ppp);
-            let layer = super::gpu_egui::EguiLayer { shapes, pixels_per_point: self.ppp };
+            let layer = peerparty_launcher_gfx::gpu_egui::EguiLayer { shapes, pixels_per_point: self.ppp };
             return (actions, Some((layer, out.textures_delta)));
         }
 
@@ -818,4 +825,10 @@ impl LayoutStudio {
     }
 
 
+}
+
+impl Default for LayoutStudio {
+    fn default() -> Self {
+        Self::new()
+    }
 }

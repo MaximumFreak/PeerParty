@@ -208,7 +208,7 @@ fn spatial_selection_navigates_grid_and_wraps() {
 
 #[test]
 fn controller_browse_and_adjust_modes_work_end_to_end() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
     let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
     let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
@@ -341,7 +341,7 @@ fn clamped_monitor_slots_snap_and_swap_on_shared_monitor() {
 
 #[test]
 fn external_info_change_marks_studio_dirty_immediately() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
     let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
     let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
@@ -360,7 +360,7 @@ fn external_info_change_marks_studio_dirty_immediately() {
 
 #[test]
 fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
-    crate::i18n::set("en");
+    peerparty_launcher_rt::i18n::set("en");
     let mut s = LayoutStudio::new();
     let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
     let info = test_info(3);
@@ -583,7 +583,7 @@ fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
     let mut studio = LayoutStudio::new();
     assert!(studio.take_overlay_pixels().is_none());
 
-    let mut canvas = crate::host::raster::Canvas::new(2, 2);
+    let mut canvas = peerparty_launcher_gfx::raster::Canvas::new(2, 2);
     canvas.px.fill(0xFF_11_22_33); // ARGB: A=FF, R=11, G=22, B=33
     let built = LayoutStudio::build_overlay_rgba(&canvas).expect("2x2 overlay");
     assert_eq!((built.width, built.height), (2, 2));

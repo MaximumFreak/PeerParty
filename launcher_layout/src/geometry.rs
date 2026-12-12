@@ -21,13 +21,13 @@ pub(super) fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, L
     list
 }
 
-pub(crate) fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
+pub fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
     usize::from(slot.monitor).min(mon_count.max(1) - 1)
 }
 
 /// Moves `pane` to `target_mon` and cleanly re-tiles panes on both the source and
 /// destination monitors so neither is left with an orphan half-screen gap.
-pub(crate) fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usize, mon_count: usize) {
+pub fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usize, mon_count: usize) {
     if pane >= slots.len() || mon_count <= 1 {
         return;
     }
@@ -334,7 +334,7 @@ pub(super) fn picture_rect(slot: &PaneSlot, picture: Option<(u32, u32)>, screen:
         return None;
     }
     let pane = slot.rect.to_pane_rect(screen.0, screen.1);
-    let drawn = crate::host::compositor::fit_aspect(pane, w, h);
+    let drawn = peerparty_launcher_gfx::geometry::fit_aspect(pane, w, h);
     (drawn != pane).then(|| px_to_norm(drawn, screen)).filter(|r| *r != slot.rect)
 }
 
@@ -448,7 +448,7 @@ pub(super) fn fit_pictures_on(
         for (&idx, cell) in on_mon.iter().zip(cells.iter()) {
             let pane = cell.rect.to_pane_rect(screen.0, screen.1);
             let drawn = match pictures.get(idx).copied().flatten().filter(|&(w, h)| w > 0 && h > 0) {
-                Some((w, h)) => crate::host::compositor::fit_aspect(pane, w, h),
+                Some((w, h)) => peerparty_launcher_gfx::geometry::fit_aspect(pane, w, h),
                 None => pane,
             };
             area += u64::from(drawn.width) * u64::from(drawn.height);

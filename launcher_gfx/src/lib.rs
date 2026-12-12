@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod gpu;
 pub mod gpu_egui;
 pub mod raster;
+pub mod render;
 pub mod ring;
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod tonemap;

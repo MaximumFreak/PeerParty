@@ -12,7 +12,7 @@ use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, FIELD, GOOD,
 use crate::ui::widgets;
 
 pub const TOP_BAR_H: f32 = 52.0;
-pub const BOTTOM_BAR_H: f32 = 34.0;
+pub use crate::ui::shared::{BOTTOM_BAR_H, top_bar_divider, top_bar_divider_h};
 
 /// Paints the unified 52px top bar backdrop with subtle ambient lighting and a bottom hairline.
 pub fn top_bar_backdrop(ui: &egui::Ui, rect: Rect, alpha: u8) {
@@ -195,16 +195,6 @@ fn tab_pill_inner(
 
 /// Renders a vertical subtle separator inside the top bar (separating session tabs from
 /// global launcher tabs).
-pub fn top_bar_divider(ui: &mut egui::Ui) {
-    top_bar_divider_h(ui, 22.0);
-}
-
-/// Renders a vertical subtle separator of height `h` for compact horizontal toolbars or text bars.
-pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
-    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))), 0.0, theme::line_strong());
-}
-
 /// Renders a sleek capsule status pill on the right of the top bar (e.g. `2P · 60 FPS`,
 /// `Room AB12`, or `v1.5.4`).
 pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickable: bool) -> Response {

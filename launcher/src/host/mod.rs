@@ -55,7 +55,7 @@ pub(crate) use peerparty_launcher_gfx::gpu_egui;
 pub(crate) use peerparty_launcher_input::input;
 pub(crate) use peerparty_launcher_input::input_hub;
 mod instance;
-pub(crate) mod layout_studio;
+pub(crate) use peerparty_launcher_layout as layout_studio;
 mod overlay_render;
 pub(crate) use peerparty_launcher_input::pad;
 pub(crate) mod perf;
