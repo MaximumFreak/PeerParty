@@ -27,9 +27,6 @@ pub mod ct {
     pub const UNRELIABLE: u8 = 7;
     pub const FRAGMENT: u8 = 8;
     pub const UNSEQUENCED: u8 = 11;
-    /// Not handled (Photon servers don't send it to clients); kept to document the value.
-    #[allow(dead_code)]
-    pub const SERVER_TIME: u8 = 12;
     pub const RELIABLE_UNSEQUENCED: u8 = 14;
     pub const FRAGMENT_UNSEQUENCED: u8 = 15;
     pub const ACK_UNSEQUENCED: u8 = 16;

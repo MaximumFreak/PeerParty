@@ -263,177 +263,77 @@ fn is_me(user: Gid) -> bool {
     id == 0 || id == my_id()
 }
 
+/// Defines a `pub fn $group() -> Vec<(&'static str, usize)>` registration table alongside
+/// its `vmethod!` definitions, keeping literal `-> bool` intact for `vmethod!`'s ABI arm.
+macro_rules! vtable_group {
+    (pub fn $group:ident() { $($body:tt)* }) => {
+        vtable_group!(@parse $group [] $($body)*);
+    };
+    (@parse $group:ident [$($entry:expr,)*]) => {
+        pub fn $group() -> Vec<(&'static str, usize)> {
+            vec![$($entry,)*]
+        }
+    };
+    (@parse $group:ident [$($entry:expr,)*]
+        $slot:literal => ($target:expr); $($rest:tt)*
+    ) => {
+        vtable_group!(@parse $group [$($entry,)* ($slot, $target),] $($rest)*);
+    };
+    (@parse $group:ident [$($entry:expr,)*]
+        $slot:literal => $target:ident; $($rest:tt)*
+    ) => {
+        vtable_group!(@parse $group [$($entry,)* ($slot, $target as *const () as usize),] $($rest)*);
+    };
+    (@parse $group:ident [$($entry:expr,)*]
+        $(#[$m:meta])*
+        $slot:literal $(| $alias:literal)* fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool $body:block
+        $($rest:tt)*
+    ) => {
+        vmethod! { $(#[$m])* fn $name($($a: $t),*) -> bool $body }
+        vtable_group!(@parse $group
+            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
+            $($rest)*
+        );
+    };
+    (@parse $group:ident [$($entry:expr,)*]
+        $(#[$m:meta])*
+        $slot:literal $(| $alias:literal)* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block
+        $($rest:tt)*
+    ) => {
+        vmethod! { $(#[$m])* fn $name($($a: $t),*) $(-> $r)? $body }
+        vtable_group!(@parse $group
+            [$($entry,)* ($slot, $name as *const () as usize), $(($alias, $name as *const () as usize),)*]
+            $($rest)*
+        );
+    };
+}
+
+/// Defines older-SDK `name~N` forwarding shims via `vmethod!`.
+macro_rules! legacy_forward {
+    () => {};
+    ($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? => $target:ident(..., 0); $($rest:tt)*) => {
+        vmethod! {
+            $(#[$m])*
+            fn $name(this: usize $(, $a: $t)*) $(-> $r)? {
+                unsafe { $target(this $(, $a)*, 0) }
+            }
+        }
+        legacy_forward!($($rest)*);
+    };
+    ($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool => $body:expr; $($rest:tt)*) => {
+        vmethod! { $(#[$m])* fn $name($($a: $t),*) -> bool { unsafe { $body } } }
+        legacy_forward!($($rest)*);
+    };
+    ($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? => $body:expr; $($rest:tt)*) => {
+        vmethod! { $(#[$m])* fn $name($($a: $t),*) $(-> $r)? { unsafe { $body } } }
+        legacy_forward!($($rest)*);
+    };
+}
+
 // ---- IStats ----
-
-pub fn stats() -> Vec<(&'static str, usize)> {
-    vec![
-        ("RequestUserStatsAndAchievements", request_stats as *const () as usize),
-        ("RequestUserStatsAndAchievements~1", request_stats_1 as *const () as usize),
-        ("StoreStatsAndAchievements~0", store_stats_0 as *const () as usize),
-        ("ResetStatsAndAchievements~0", reset_stats_0 as *const () as usize),
-        ("RequestLeaderboards~0", request_leaderboards_0 as *const () as usize),
-        ("RequestLeaderboardEntriesGlobal~3", entries_global_3 as *const () as usize),
-        ("RequestLeaderboardEntriesAroundUser~4", entries_around_4 as *const () as usize),
-        ("RequestLeaderboardEntriesForUsers~3", entries_for_users_3 as *const () as usize),
-        ("SetLeaderboardScore~3", set_score_3 as *const () as usize),
-        ("SetLeaderboardScoreWithDetails~5", set_score_details_5 as *const () as usize),
-        ("FindLeaderboard~1", find_leaderboard_1 as *const () as usize),
-        ("FindOrCreateLeaderboard~4", find_or_create_leaderboard_4 as *const () as usize),
-        ("RequestUserTimePlayed~1", request_time_played_1 as *const () as usize),
-        ("GetStatInt", get_stat_int as *const () as usize),
-        ("GetStatFloat", get_stat_float as *const () as usize),
-        ("SetStatInt", set_stat_int as *const () as usize),
-        ("SetStatFloat", set_stat_float as *const () as usize),
-        ("UpdateAvgRateStat", update_avg_rate as *const () as usize),
-        ("GetAchievementsNumber", achievements_number as *const () as usize),
-        ("GetAchievementName", achievement_name as *const () as usize),
-        ("GetAchievementNameCopy", achievement_name_copy as *const () as usize),
-        ("GetAchievement", get_achievement as *const () as usize),
-        ("SetAchievement", set_achievement as *const () as usize),
-        ("ClearAchievement", clear_achievement as *const () as usize),
-        ("StoreStatsAndAchievements", store_stats as *const () as usize),
-        ("ResetStatsAndAchievements", reset_stats as *const () as usize),
-        ("GetAchievementDisplayName", same_name as *const () as usize),
-        ("GetAchievementDisplayNameCopy", same_name_copy as *const () as usize),
-        ("GetAchievementDescription", empty_for_name as *const () as usize),
-        ("GetAchievementDescriptionCopy", empty_for_name_copy as *const () as usize),
-        ("IsAchievementVisible", yes_for_name as *const () as usize),
-        ("IsAchievementVisibleWhileLocked", yes_for_name as *const () as usize),
-        ("RequestLeaderboards", request_leaderboards as *const () as usize),
-        ("GetLeaderboardDisplayName", same_name as *const () as usize),
-        ("GetLeaderboardDisplayNameCopy", same_name_copy as *const () as usize),
-        ("GetLeaderboardSortMethod", zero_for_name as *const () as usize),
-        ("GetLeaderboardDisplayType", zero_for_name as *const () as usize),
-        ("RequestLeaderboardEntriesGlobal", entries_global as *const () as usize),
-        ("RequestLeaderboardEntriesAroundUser", entries_around as *const () as usize),
-        ("RequestLeaderboardEntriesForUsers", entries_for_users as *const () as usize),
-        ("GetRequestedLeaderboardEntry", requested_entry as *const () as usize),
-        ("GetRequestedLeaderboardEntryWithDetails", requested_entry_details as *const () as usize),
-        ("SetLeaderboardScore", set_score as *const () as usize),
-        ("SetLeaderboardScoreWithDetails", set_score_details as *const () as usize),
-        ("GetLeaderboardEntryCount", zero_for_name as *const () as usize),
-        ("FindLeaderboard", find_leaderboard as *const () as usize),
-        ("FindOrCreateLeaderboard", find_or_create_leaderboard as *const () as usize),
-        ("RequestUserTimePlayed", request_time_played as *const () as usize),
-        ("GetUserTimePlayed", time_played as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn request_stats(_this: usize, user: Gid, listener: usize) {
-        ours();
-        let id = if is_me(user) { my_id() } else { gid(user) };
-        with_stats(|_| ());
-        notify(USER_STATS_AND_ACHIEVEMENTS_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
-    }
-}
-
-vmethod! {
-    fn get_stat_int(_this: usize, name: *const c_char, user: Gid) -> i32 {
-        ours();
-        if !is_me(user) {
-            return 0;
-        }
-        let n = s(name);
-        with_stats(|st| st.ints.get(&n).copied().unwrap_or(0))
-    }
-}
-
-vmethod! {
-    fn get_stat_float(_this: usize, name: *const c_char, user: Gid) -> f32 {
-        ours();
-        if !is_me(user) {
-            return 0.0;
-        }
-        let n = s(name);
-        with_stats(|st| {
-            st.floats.get(&n).copied().or_else(|| st.rates.get(&n).map(|(c, l)| if *l > 0.0 { (c / l) as f32 } else { 0.0 })).unwrap_or(0.0)
-        })
-    }
-}
-
-vmethod! {
-    fn set_stat_int(_this: usize, name: *const c_char, value: i32) {
-        ours();
-        let n = s(name);
-        with_stats(|st| st.ints.insert(n, value));
-    }
-}
-
-vmethod! {
-    fn set_stat_float(_this: usize, name: *const c_char, value: f32) {
-        ours();
-        let n = s(name);
-        with_stats(|st| st.floats.insert(n, value));
-    }
-}
-
-vmethod! {
-    fn update_avg_rate(_this: usize, name: *const c_char, count: f32, length: f64) {
-        ours();
-        let n = s(name);
-        with_stats(|st| {
-            let r = st.rates.entry(n).or_insert((0.0, 0.0));
-            r.0 += count as f64;
-            r.1 += length;
-        });
-    }
-}
-
-vmethod! { fn achievements_number(_this: usize) -> u32 { ours(); with_stats(|st| st.achievements.len() as u32) } }
 
 fn achievement_at(index: u32) -> String {
     with_stats(|st| st.achievements.keys().nth(index as usize).cloned().unwrap_or_default())
-}
-
-vmethod! { fn achievement_name(_this: usize, index: u32) -> *const c_char { ours(); c_str(&achievement_at(index)) } }
-
-vmethod! {
-    fn achievement_name_copy(_this: usize, index: u32, buf: *mut c_char, len: u32) {
-        ours();
-        copy_out(&achievement_at(index), buf, len);
-    }
-}
-
-vmethod! {
-    fn get_achievement(_this: usize, name: *const c_char, unlocked: *mut bool, time: *mut u32, user: Gid) {
-        ours();
-        let n = s(name);
-        let t = if is_me(user) { with_stats(|st| *st.achievements.entry(n).or_insert(0)) } else { 0 };
-        unsafe {
-            if !unlocked.is_null() {
-                *unlocked = t != 0;
-            }
-            if !time.is_null() {
-                *time = t;
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn set_achievement(_this: usize, name: *const c_char) {
-        ours();
-        let n = s(name);
-        with_stats(|st| {
-            let t = st.achievements.entry(n.clone()).or_insert(0);
-            if *t == 0 {
-                *t = now().max(1);
-                st.unlocked.push(n);
-            }
-        });
-    }
-}
-
-vmethod! {
-    fn clear_achievement(_this: usize, name: *const c_char) {
-        ours();
-        let n = s(name);
-        with_stats(|st| {
-            st.achievements.insert(n.clone(), 0);
-            st.unlocked.retain(|u| *u != n);
-        });
-    }
 }
 
 fn stored(listener: usize, reset: bool) {
@@ -465,27 +365,10 @@ fn stored(listener: usize, reset: bool) {
     }
 }
 
-vmethod! { fn store_stats(_this: usize, listener: usize) { ours(); stored(listener, false) } }
-vmethod! { fn reset_stats(_this: usize, listener: usize) { ours(); stored(listener, true) } }
-vmethod! { fn same_name(_this: usize, name: *const c_char) -> *const c_char { ours(); c_str(&s(name)) } }
-vmethod! { fn same_name_copy(_this: usize, name: *const c_char, buf: *mut c_char, len: u32) { ours(); copy_out(&s(name), buf, len) } }
-vmethod! { fn empty_for_name(_this: usize, _name: *const c_char) -> *const c_char { ours(); c_str("") } }
-vmethod! { fn empty_for_name_copy(_this: usize, _name: *const c_char, buf: *mut c_char, len: u32) { ours(); copy_out("", buf, len) } }
-vmethod! { fn yes_for_name(_this: usize, _name: *const c_char) -> bool { ours(); true } }
-vmethod! { fn zero_for_name(_this: usize, _name: *const c_char) -> u32 { ours(); 0 } }
-
 // Leaderboards live on GOG's servers: every request fails as if offline.
 
 fn leaderboard_gap() {
     crate::log_gap!("galaxy", "leaderboards (answered as offline)");
-}
-
-vmethod! {
-    fn request_leaderboards(_this: usize, listener: usize) {
-        ours();
-        leaderboard_gap();
-        notify(LEADERBOARDS_RETRIEVE, listener, |l| virt!(l, 2, fn(u32), STATS_CONNECTION_FAILURE));
-    }
 }
 
 fn entries_failed(name: *const c_char, listener: usize) {
@@ -495,47 +378,11 @@ fn entries_failed(name: *const c_char, listener: usize) {
     notify(LEADERBOARD_ENTRIES_RETRIEVE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), ENTRIES_CONNECTION_FAILURE));
 }
 
-vmethod! { fn entries_global(_this: usize, name: *const c_char, _start: u32, _end: u32, listener: usize) { entries_failed(name, listener) } }
-vmethod! { fn entries_around(_this: usize, name: *const c_char, _before: u32, _after: u32, _user: Gid, listener: usize) { entries_failed(name, listener) } }
-vmethod! { fn entries_for_users(_this: usize, name: *const c_char, _users: *const u64, _count: u32, listener: usize) { entries_failed(name, listener) } }
-
-vmethod! {
-    fn requested_entry(_this: usize, _index: u32, rank: *mut u32, score: *mut i32, user: *mut u64) {
-        ours();
-        unsafe {
-            for p in [rank, score as *mut u32] {
-                if !p.is_null() {
-                    *p = 0;
-                }
-            }
-            if !user.is_null() {
-                *user = 0;
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn requested_entry_details(_this: usize, index: u32, rank: *mut u32, score: *mut i32, _details: *mut u8, _size: u32, out: *mut u32, user: *mut u64) {
-        unsafe { requested_entry(_this, index, rank, score, user) };
-        if !out.is_null() {
-            unsafe { *out = 0 };
-        }
-    }
-}
-
 fn score_failed(name: *const c_char, score: i32, listener: usize) {
     ours();
     leaderboard_gap();
     let n = owned(&s(name));
     notify(LEADERBOARD_SCORE_UPDATE, listener, move |l| virt!(l, 2, fn(*const c_char, i32, u32), n.as_ptr(), score, SCORE_CONNECTION_FAILURE));
-}
-
-vmethod! { fn set_score(_this: usize, name: *const c_char, score: i32, _force: bool, listener: usize) { score_failed(name, score, listener) } }
-vmethod! {
-    fn set_score_details(_this: usize, name: *const c_char, score: i32, _details: *const u8, _size: u32, _force: bool, listener: usize) {
-        score_failed(name, score, listener)
-    }
 }
 
 fn leaderboard_failed(name: *const c_char, listener: usize) {
@@ -545,94 +392,208 @@ fn leaderboard_failed(name: *const c_char, listener: usize) {
     notify(LEADERBOARD_RETRIEVE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), STATS_CONNECTION_FAILURE));
 }
 
-vmethod! { fn find_leaderboard(_this: usize, name: *const c_char, listener: usize) { leaderboard_failed(name, listener) } }
-vmethod! {
-    fn find_or_create_leaderboard(_this: usize, name: *const c_char, _display: *const c_char, _sort: *const u32, _kind: *const u32, listener: usize) {
-        leaderboard_failed(name, listener)
+vtable_group! {
+    pub fn stats() {
+        "RequestUserStatsAndAchievements~1" => request_stats_1;
+        "StoreStatsAndAchievements~0" => store_stats_0;
+        "ResetStatsAndAchievements~0" => reset_stats_0;
+        "RequestLeaderboards~0" => request_leaderboards_0;
+        "RequestLeaderboardEntriesGlobal~3" => entries_global_3;
+        "RequestLeaderboardEntriesAroundUser~4" => entries_around_4;
+        "RequestLeaderboardEntriesForUsers~3" => entries_for_users_3;
+        "SetLeaderboardScore~3" => set_score_3;
+        "SetLeaderboardScoreWithDetails~5" => set_score_details_5;
+        "FindLeaderboard~1" => find_leaderboard_1;
+        "FindOrCreateLeaderboard~4" => find_or_create_leaderboard_4;
+        "RequestUserTimePlayed~1" => request_time_played_1;
+
+        "RequestUserStatsAndAchievements" fn request_stats(_this: usize, user: Gid, listener: usize) {
+            ours();
+            let id = if is_me(user) { my_id() } else { gid(user) };
+            with_stats(|_| ());
+            notify(USER_STATS_AND_ACHIEVEMENTS_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
+        }
+        "GetStatInt" fn get_stat_int(_this: usize, name: *const c_char, user: Gid) -> i32 {
+            ours();
+            if !is_me(user) {
+                return 0;
+            }
+            let n = s(name);
+            with_stats(|st| st.ints.get(&n).copied().unwrap_or(0))
+        }
+        "GetStatFloat" fn get_stat_float(_this: usize, name: *const c_char, user: Gid) -> f32 {
+            ours();
+            if !is_me(user) {
+                return 0.0;
+            }
+            let n = s(name);
+            with_stats(|st| {
+                st.floats.get(&n).copied().or_else(|| st.rates.get(&n).map(|(c, l)| if *l > 0.0 { (c / l) as f32 } else { 0.0 })).unwrap_or(0.0)
+            })
+        }
+        "SetStatInt" fn set_stat_int(_this: usize, name: *const c_char, value: i32) {
+            ours();
+            let n = s(name);
+            with_stats(|st| st.ints.insert(n, value));
+        }
+        "SetStatFloat" fn set_stat_float(_this: usize, name: *const c_char, value: f32) {
+            ours();
+            let n = s(name);
+            with_stats(|st| st.floats.insert(n, value));
+        }
+        "UpdateAvgRateStat" fn update_avg_rate(_this: usize, name: *const c_char, count: f32, length: f64) {
+            ours();
+            let n = s(name);
+            with_stats(|st| {
+                let r = st.rates.entry(n).or_insert((0.0, 0.0));
+                r.0 += count as f64;
+                r.1 += length;
+            });
+        }
+        "GetAchievementsNumber" fn achievements_number(_this: usize) -> u32 { ours(); with_stats(|st| st.achievements.len() as u32) }
+        "GetAchievementName" fn achievement_name(_this: usize, index: u32) -> *const c_char { ours(); c_str(&achievement_at(index)) }
+        "GetAchievementNameCopy" fn achievement_name_copy(_this: usize, index: u32, buf: *mut c_char, len: u32) {
+            ours();
+            copy_out(&achievement_at(index), buf, len);
+        }
+        "GetAchievement" fn get_achievement(_this: usize, name: *const c_char, unlocked: *mut bool, time: *mut u32, user: Gid) {
+            ours();
+            let n = s(name);
+            let t = if is_me(user) { with_stats(|st| *st.achievements.entry(n).or_insert(0)) } else { 0 };
+            unsafe {
+                if !unlocked.is_null() {
+                    *unlocked = t != 0;
+                }
+                if !time.is_null() {
+                    *time = t;
+                }
+            }
+        }
+        "SetAchievement" fn set_achievement(_this: usize, name: *const c_char) {
+            ours();
+            let n = s(name);
+            with_stats(|st| {
+                let t = st.achievements.entry(n.clone()).or_insert(0);
+                if *t == 0 {
+                    *t = now().max(1);
+                    st.unlocked.push(n);
+                }
+            });
+        }
+        "ClearAchievement" fn clear_achievement(_this: usize, name: *const c_char) {
+            ours();
+            let n = s(name);
+            with_stats(|st| {
+                st.achievements.insert(n.clone(), 0);
+                st.unlocked.retain(|u| *u != n);
+            });
+        }
+        "StoreStatsAndAchievements" fn store_stats(_this: usize, listener: usize) { ours(); stored(listener, false) }
+        "ResetStatsAndAchievements" fn reset_stats(_this: usize, listener: usize) { ours(); stored(listener, true) }
+        "GetAchievementDisplayName" | "GetLeaderboardDisplayName" fn same_name(_this: usize, name: *const c_char) -> *const c_char { ours(); c_str(&s(name)) }
+        "GetAchievementDisplayNameCopy" | "GetLeaderboardDisplayNameCopy" fn same_name_copy(_this: usize, name: *const c_char, buf: *mut c_char, len: u32) { ours(); copy_out(&s(name), buf, len) }
+        "GetAchievementDescription" fn empty_for_name(_this: usize, _name: *const c_char) -> *const c_char { ours(); c_str("") }
+        "GetAchievementDescriptionCopy" fn empty_for_name_copy(_this: usize, _name: *const c_char, buf: *mut c_char, len: u32) { ours(); copy_out("", buf, len) }
+        "IsAchievementVisible" | "IsAchievementVisibleWhileLocked" fn yes_for_name(_this: usize, _name: *const c_char) -> bool { ours(); true }
+        "GetLeaderboardSortMethod" | "GetLeaderboardDisplayType" | "GetLeaderboardEntryCount" fn zero_for_name(_this: usize, _name: *const c_char) -> u32 { ours(); 0 }
+        "RequestLeaderboards" fn request_leaderboards(_this: usize, listener: usize) {
+            ours();
+            leaderboard_gap();
+            notify(LEADERBOARDS_RETRIEVE, listener, |l| virt!(l, 2, fn(u32), STATS_CONNECTION_FAILURE));
+        }
+        "RequestLeaderboardEntriesGlobal" fn entries_global(_this: usize, name: *const c_char, _start: u32, _end: u32, listener: usize) { entries_failed(name, listener) }
+        "RequestLeaderboardEntriesAroundUser" fn entries_around(_this: usize, name: *const c_char, _before: u32, _after: u32, _user: Gid, listener: usize) { entries_failed(name, listener) }
+        "RequestLeaderboardEntriesForUsers" fn entries_for_users(_this: usize, name: *const c_char, _users: *const u64, _count: u32, listener: usize) { entries_failed(name, listener) }
+        "GetRequestedLeaderboardEntry" fn requested_entry(_this: usize, _index: u32, rank: *mut u32, score: *mut i32, user: *mut u64) {
+            ours();
+            unsafe {
+                for p in [rank, score as *mut u32] {
+                    if !p.is_null() {
+                        *p = 0;
+                    }
+                }
+                if !user.is_null() {
+                    *user = 0;
+                }
+            }
+        }
+        "GetRequestedLeaderboardEntryWithDetails" fn requested_entry_details(_this: usize, index: u32, rank: *mut u32, score: *mut i32, _details: *mut u8, _size: u32, out: *mut u32, user: *mut u64) {
+            unsafe { requested_entry(_this, index, rank, score, user) };
+            if !out.is_null() {
+                unsafe { *out = 0 };
+            }
+        }
+        "SetLeaderboardScore" fn set_score(_this: usize, name: *const c_char, score: i32, _force: bool, listener: usize) { score_failed(name, score, listener) }
+        "SetLeaderboardScoreWithDetails" fn set_score_details(_this: usize, name: *const c_char, score: i32, _details: *const u8, _size: u32, _force: bool, listener: usize) {
+            score_failed(name, score, listener)
+        }
+        "FindLeaderboard" fn find_leaderboard(_this: usize, name: *const c_char, listener: usize) { leaderboard_failed(name, listener) }
+        "FindOrCreateLeaderboard" fn find_or_create_leaderboard(_this: usize, name: *const c_char, _display: *const c_char, _sort: *const u32, _kind: *const u32, listener: usize) {
+            leaderboard_failed(name, listener)
+        }
+        "RequestUserTimePlayed" fn request_time_played(_this: usize, user: Gid, listener: usize) {
+            ours();
+            let id = if is_me(user) { my_id() } else { gid(user) };
+            notify(USER_TIME_PLAYED_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
+        }
+        "GetUserTimePlayed" fn time_played(_this: usize, _user: Gid) -> u32 { ours(); 0 }
     }
 }
-
-vmethod! {
-    fn request_time_played(_this: usize, user: Gid, listener: usize) {
-        ours();
-        let id = if is_me(user) { my_id() } else { gid(user) };
-        notify(USER_TIME_PLAYED_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
-    }
-}
-
-vmethod! { fn time_played(_this: usize, _user: Gid) -> u32 { ours(); 0 } }
 
 // ---- IUtils ----
 
-pub fn utils() -> Vec<(&'static str, usize)> {
-    // GetNotification's id was a uint32_t before 1.95 and a uint64_t NotificationID after.
-    let notification_5 = if super::sdk() < (1, 95, 0) {
-        get_notification_5_u32 as *const () as usize
-    } else {
-        get_notification_5 as *const () as usize
-    };
-    vec![
-        ("GetImageSize", image_size as *const () as usize),
-        ("GetImageRGBA", image_rgba as *const () as usize),
-        // `unsigned char*` before 1.114.9: the same call.
-        ("GetImageRGBA~3", image_rgba as *const () as usize),
-        ("RegisterForNotification", nothing_for_name as *const () as usize),
-        ("GetNotification", get_notification as *const () as usize),
-        ("GetNotification~5", notification_5),
-        ("ShowOverlayWithWebPage", show_web_page as *const () as usize),
-        ("IsOverlayVisible", overlay_visible as *const () as usize),
-        ("GetOverlayState", overlay_state as *const () as usize),
-        ("DisableOverlayPopups", nothing_for_name as *const () as usize),
-        ("GetGogServicesConnectionState", services_state as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn image_size(_this: usize, _id: u32, w: *mut i32, h: *mut i32) {
-        ours();
-        unsafe {
-            if !w.is_null() {
-                *w = 0;
-            }
-            if !h.is_null() {
-                *h = 0;
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn image_rgba(_this: usize, _id: u32, buf: *mut u8, len: u32) {
-        ours();
-        if !buf.is_null() {
-            unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
-        }
-    }
-}
-
-vmethod! { fn nothing_for_name(_this: usize, _name: *const c_char) { ours(); } }
-
-vmethod! {
-    fn get_notification(_this: usize, _id: u64, consumable: *mut bool, kind: *mut c_char, klen: u32, _content: *mut u8, _size: u32) -> u32 {
-        ours();
-        if !consumable.is_null() {
-            unsafe { *consumable = false };
-        }
-        copy_out("", kind, klen);
-        0
-    }
-}
-
-vmethod! {
-    fn show_web_page(_this: usize, url: *const c_char) {
-        ours();
-        let u = s(url);
-        if web_url(&u) {
-            log!("galaxy: the game opened {u}, in the player's browser");
-            open_in_browser(u);
+vtable_group! {
+    pub fn utils() {
+        // GetNotification's id was a uint32_t before 1.95 and a uint64_t NotificationID after.
+        "GetNotification~5" => (if super::sdk() < (1, 95, 0) {
+            get_notification_5_u32 as *const () as usize
         } else {
-            log!("galaxy: the game asked the overlay for {u:?}, not a web page; ignored");
+            get_notification_5 as *const () as usize
+        });
+
+        "GetImageSize" fn image_size(_this: usize, _id: u32, w: *mut i32, h: *mut i32) {
+            ours();
+            unsafe {
+                if !w.is_null() {
+                    *w = 0;
+                }
+                if !h.is_null() {
+                    *h = 0;
+                }
+            }
         }
+        // `unsigned char*` before 1.114.9: the same call.
+        "GetImageRGBA" | "GetImageRGBA~3" fn image_rgba(_this: usize, _id: u32, buf: *mut u8, len: u32) {
+            ours();
+            if !buf.is_null() {
+                unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
+            }
+        }
+        "RegisterForNotification" | "DisableOverlayPopups" fn nothing_for_name(_this: usize, _name: *const c_char) { ours(); }
+        "GetNotification" fn get_notification(_this: usize, _id: u64, consumable: *mut bool, kind: *mut c_char, klen: u32, _content: *mut u8, _size: u32) -> u32 {
+            ours();
+            if !consumable.is_null() {
+                unsafe { *consumable = false };
+            }
+            copy_out("", kind, klen);
+            0
+        }
+        "ShowOverlayWithWebPage" fn show_web_page(_this: usize, url: *const c_char) {
+            ours();
+            let u = s(url);
+            if web_url(&u) {
+                log!("galaxy: the game opened {u}, in the player's browser");
+                open_in_browser(u);
+            } else {
+                log!("galaxy: the game asked the overlay for {u:?}, not a web page; ignored");
+            }
+        }
+        "IsOverlayVisible" fn overlay_visible(_this: usize) -> bool { ours(); crate::overlay::visible() }
+        "GetOverlayState" fn overlay_state(_this: usize) -> u32 {
+            ours();
+            if crate::ipc::enabled() { OVERLAY_STATE_INITIALIZED } else { OVERLAY_STATE_NOT_SUPPORTED }
+        }
+        "GetGogServicesConnectionState" fn services_state(_this: usize) -> u32 { ours(); GOG_SERVICES_CONNECTED }
     }
 }
 
@@ -677,17 +638,6 @@ fn open_in_browser(url: String) {
     });
 }
 
-vmethod! { fn overlay_visible(_this: usize) -> bool { ours(); crate::overlay::visible() } }
-
-vmethod! {
-    fn overlay_state(_this: usize) -> u32 {
-        ours();
-        if crate::ipc::enabled() { OVERLAY_STATE_INITIALIZED } else { OVERLAY_STATE_NOT_SUPPORTED }
-    }
-}
-
-vmethod! { fn services_state(_this: usize) -> u32 { ours(); GOG_SERVICES_CONNECTED } }
-
 /// PeerParty's overlay showed or hid: Galaxy's overlay visibility listeners hear it.
 pub fn overlay_changed(on: bool) {
     if SIGNED_IN.load(Ordering::Relaxed) {
@@ -704,149 +654,81 @@ pub fn apps() -> Vec<(&'static str, usize)> {
 
 // ---- IStorage ----
 
-pub fn storage() -> Vec<(&'static str, usize)> {
-    vec![
-        ("FileWrite", file_write as *const () as usize),
-        ("FileRead", file_read as *const () as usize),
-        ("FileDelete", file_delete as *const () as usize),
-        ("FileExists", file_exists as *const () as usize),
-        ("GetFileSize", file_size as *const () as usize),
-        ("GetFileTimestamp", file_timestamp as *const () as usize),
-        ("GetFileCount", file_count as *const () as usize),
-        ("GetFileNameByIndex", file_name_at as *const () as usize),
-        ("GetFileNameCopyByIndex", file_name_copy_at as *const () as usize),
-        ("FileShare", file_share as *const () as usize),
-        ("DownloadSharedFile", download_shared as *const () as usize),
-        ("FileShare~1", file_share_1 as *const () as usize),
-        ("DownloadSharedFile~1", download_shared_1 as *const () as usize),
-        ("GetSharedFileName", shared_name as *const () as usize),
-        ("GetSharedFileNameCopy", shared_name_copy as *const () as usize),
-        ("GetSharedFileSize", shared_size as *const () as usize),
-        ("GetSharedFileOwner", shared_owner as *const () as usize),
-        ("SharedFileRead", shared_read as *const () as usize),
-        ("SharedFileClose", shared_close as *const () as usize),
-        ("GetDownloadedSharedFileCount", downloaded_count as *const () as usize),
-        ("GetDownloadedSharedFileByIndex", downloaded_at as *const () as usize),
-    ]
-}
-
 fn storage_files() -> Vec<(String, u32, u32)> {
     listing(root().map(|r| r.join("storage")))
 }
-
-vmethod! {
-    fn file_write(_this: usize, name: *const c_char, data: *const u8, size: u32) {
-        ours();
-        let n = s(name);
-        if !write_file(storage_path(&n), bytes(data, size)) {
-            log!("galaxy FileWrite {n}: couldn't write it");
-        }
-    }
-}
-
-vmethod! {
-    fn file_read(_this: usize, name: *const c_char, data: *mut u8, size: u32) -> u32 {
-        ours();
-        let Some(got) = storage_path(&s(name)).and_then(|p| std::fs::read(p).ok()) else { return 0 };
-        let n = got.len().min(size as usize);
-        if !data.is_null() && n > 0 {
-            unsafe { std::ptr::copy_nonoverlapping(got.as_ptr(), data, n) };
-        }
-        n as u32
-    }
-}
-
-vmethod! {
-    fn file_delete(_this: usize, name: *const c_char) {
-        ours();
-        if let Some(p) = storage_path(&s(name)) {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-vmethod! { fn file_exists(_this: usize, name: *const c_char) -> bool { ours(); storage_path(&s(name)).is_some_and(|p| p.is_file()) } }
 
 fn storage_entry(name: *const c_char) -> Option<(String, u32, u32)> {
     let n = safe(&s(name))?;
     storage_files().into_iter().find(|(f, ..)| *f == n)
 }
 
-vmethod! { fn file_size(_this: usize, name: *const c_char) -> u32 { ours(); storage_entry(name).map_or(0, |e| e.1) } }
-vmethod! { fn file_timestamp(_this: usize, name: *const c_char) -> u32 { ours(); storage_entry(name).map_or(0, |e| e.2) } }
-vmethod! { fn file_count(_this: usize) -> u32 { ours(); storage_files().len() as u32 } }
-
 fn storage_name_at(index: u32) -> String {
     storage_files().into_iter().nth(index as usize).map(|e| e.0).unwrap_or_default()
 }
 
-vmethod! { fn file_name_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&storage_name_at(index)) } }
-vmethod! { fn file_name_copy_at(_this: usize, index: u32, buf: *mut c_char, len: u32) { ours(); copy_out(&storage_name_at(index), buf, len) } }
+vtable_group! {
+    pub fn storage() {
+        "FileShare~1" => file_share_1;
+        "DownloadSharedFile~1" => download_shared_1;
 
-vmethod! {
-    fn file_share(_this: usize, name: *const c_char, listener: usize) {
-        ours();
-        crate::log_gap!("galaxy", "FileShare (shared files answered as offline)");
-        let n = owned(&s(name));
-        notify(FILE_SHARE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), STATS_CONNECTION_FAILURE));
-    }
-}
-
-vmethod! {
-    fn download_shared(_this: usize, id: u64, listener: usize) {
-        ours();
-        crate::log_gap!("galaxy", "DownloadSharedFile (shared files answered as offline)");
-        notify(SHARED_FILE_DOWNLOAD, listener, move |l| virt!(l, 2, fn(u64, u32), id, STATS_CONNECTION_FAILURE));
-    }
-}
-
-vmethod! { fn shared_name(_this: usize, _id: u64) -> *const c_char { ours(); c_str("") } }
-vmethod! { fn shared_name_copy(_this: usize, _id: u64, buf: *mut c_char, len: u32) { ours(); copy_out("", buf, len) } }
-vmethod! { fn shared_size(_this: usize, _id: u64) -> u32 { ours(); 0 } }
-
-vmethod! {
-    fn shared_owner(_this: usize, ret: *mut u64, _id: u64) -> *mut u64 {
-        ours();
-        if !ret.is_null() {
-            unsafe { *ret = 0 };
+        "FileWrite" fn file_write(_this: usize, name: *const c_char, data: *const u8, size: u32) {
+            ours();
+            let n = s(name);
+            if !write_file(storage_path(&n), bytes(data, size)) {
+                log!("galaxy FileWrite {n}: couldn't write it");
+            }
         }
-        ret
+        "FileRead" fn file_read(_this: usize, name: *const c_char, data: *mut u8, size: u32) -> u32 {
+            ours();
+            let Some(got) = storage_path(&s(name)).and_then(|p| std::fs::read(p).ok()) else { return 0 };
+            let n = got.len().min(size as usize);
+            if !data.is_null() && n > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(got.as_ptr(), data, n) };
+            }
+            n as u32
+        }
+        "FileDelete" fn file_delete(_this: usize, name: *const c_char) {
+            ours();
+            if let Some(p) = storage_path(&s(name)) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        "FileExists" fn file_exists(_this: usize, name: *const c_char) -> bool { ours(); storage_path(&s(name)).is_some_and(|p| p.is_file()) }
+        "GetFileSize" fn file_size(_this: usize, name: *const c_char) -> u32 { ours(); storage_entry(name).map_or(0, |e| e.1) }
+        "GetFileTimestamp" fn file_timestamp(_this: usize, name: *const c_char) -> u32 { ours(); storage_entry(name).map_or(0, |e| e.2) }
+        "GetFileCount" fn file_count(_this: usize) -> u32 { ours(); storage_files().len() as u32 }
+        "GetFileNameByIndex" fn file_name_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&storage_name_at(index)) }
+        "GetFileNameCopyByIndex" fn file_name_copy_at(_this: usize, index: u32, buf: *mut c_char, len: u32) { ours(); copy_out(&storage_name_at(index), buf, len) }
+        "FileShare" fn file_share(_this: usize, name: *const c_char, listener: usize) {
+            ours();
+            crate::log_gap!("galaxy", "FileShare (shared files answered as offline)");
+            let n = owned(&s(name));
+            notify(FILE_SHARE, listener, move |l| virt!(l, 2, fn(*const c_char, u32), n.as_ptr(), STATS_CONNECTION_FAILURE));
+        }
+        "DownloadSharedFile" fn download_shared(_this: usize, id: u64, listener: usize) {
+            ours();
+            crate::log_gap!("galaxy", "DownloadSharedFile (shared files answered as offline)");
+            notify(SHARED_FILE_DOWNLOAD, listener, move |l| virt!(l, 2, fn(u64, u32), id, STATS_CONNECTION_FAILURE));
+        }
+        "GetSharedFileName" fn shared_name(_this: usize, _id: u64) -> *const c_char { ours(); c_str("") }
+        "GetSharedFileNameCopy" fn shared_name_copy(_this: usize, _id: u64, buf: *mut c_char, len: u32) { ours(); copy_out("", buf, len) }
+        "GetSharedFileSize" fn shared_size(_this: usize, _id: u64) -> u32 { ours(); 0 }
+        "GetSharedFileOwner" fn shared_owner(_this: usize, ret: *mut u64, _id: u64) -> *mut u64 {
+            ours();
+            if !ret.is_null() {
+                unsafe { *ret = 0 };
+            }
+            ret
+        }
+        "SharedFileRead" fn shared_read(_this: usize, _id: u64, _data: *mut u8, _size: u32, _offset: u32) -> u32 { ours(); 0 }
+        "SharedFileClose" fn shared_close(_this: usize, _id: u64) { ours(); }
+        "GetDownloadedSharedFileCount" fn downloaded_count(_this: usize) -> u32 { ours(); 0 }
+        "GetDownloadedSharedFileByIndex" fn downloaded_at(_this: usize, _index: u32) -> u64 { ours(); 0 }
     }
 }
-
-vmethod! { fn shared_read(_this: usize, _id: u64, _data: *mut u8, _size: u32, _offset: u32) -> u32 { ours(); 0 } }
-vmethod! { fn shared_close(_this: usize, _id: u64) { ours(); } }
-vmethod! { fn downloaded_count(_this: usize) -> u32 { ours(); 0 } }
-vmethod! { fn downloaded_at(_this: usize, _index: u32) -> u64 { ours(); 0 } }
 
 // ---- ICloudStorage ----
-
-pub fn cloud_storage() -> Vec<(&'static str, usize)> {
-    vec![
-        ("GetFileList", cloud_list as *const () as usize),
-        ("GetFileNameByIndex", cloud_name_at as *const () as usize),
-        ("GetFileSizeByIndex", cloud_size_at as *const () as usize),
-        ("GetFileTimestampByIndex", cloud_time_at as *const () as usize),
-        ("GetFileHashByIndex", cloud_hash_at as *const () as usize),
-        // MSVC puts overloads in reverse order: the buffer forms come first.
-        ("GetFile~5@4#1", cloud_get_buffer as *const () as usize),
-        ("GetFile~5@4#2", cloud_get_func as *const () as usize),
-        ("GetFileMetadata", cloud_metadata as *const () as usize),
-        ("PutFile~8@4", cloud_put_buffer as *const () as usize),
-        ("PutFile~9@5", cloud_put_func as *const () as usize),
-        // 1.148.6 (metadata keys and values) and 1.148.14 (savegame type and time): one
-        // argument fewer.
-        ("PutFile~7@4", cloud_put_buffer_7 as *const () as usize),
-        ("PutFile~8@5", cloud_put_func_8 as *const () as usize),
-        // 1.148.x: no expected hash.
-        ("DeleteFile~3@2", cloud_delete_3 as *const () as usize),
-        ("CalculateHash~4", hash_buffer as *const () as usize),
-        ("CalculateHash~5", hash_func as *const () as usize),
-        ("DeleteFile", cloud_delete as *const () as usize),
-        ("OpenSavegame", nothing as *const () as usize),
-        ("CloseSavegame", nothing as *const () as usize),
-    ]
-}
 
 type WriteFunc = unsafe extern "C" fn(usize, *const u8, i32) -> i32;
 type ReadFunc = unsafe extern "C" fn(usize, *mut u8, i32) -> i32;
@@ -854,36 +736,12 @@ type RewindFunc = unsafe extern "C" fn(usize, u32) -> i32;
 /// ICloudStorage::ReadPhase.
 const CHECKSUM_CALCULATING: u32 = 0;
 const UPLOADING: u32 = 1;
-
-vmethod! { fn nothing(_this: usize) { ours(); } }
-
-vmethod! {
-    fn cloud_list(_this: usize, container: *const c_char, listener: usize) {
-        ours();
-        let c = s(container);
-        let files: Vec<(String, u32, u32, String)> = listing(root().zip(safe(&c)).map(|(r, c)| r.join("cloud").join(c)))
-            .into_iter()
-            .map(|(n, size, t)| {
-                let hash = cloud_path(&c, &n).and_then(|p| std::fs::read(p).ok()).map(|d| crate::util::crypto::md5_hex(&d)).unwrap_or_default();
-                (n, size, t, hash)
-            })
-            .collect();
-        let count = files.len() as u32;
-        let used = files.iter().fold(0u32, |a, f| a.saturating_add(f.1));
-        crate::sys::lock(&X).cloud_list = files;
-        // GOG's default quota is 200 MB a game.
-        notify(CLOUD_STORAGE_GET_FILE_LIST, listener, move |l| virt!(l, 1, fn(u32, u32, u32), count, 200 << 20, used));
-    }
-}
+/// The most a cloud file read keeps: past it, the read fails.
+const MAX_CLOUD_FILE: usize = 200 << 20;
 
 fn cloud_at<T>(index: u32, f: impl FnOnce(&(String, u32, u32, String)) -> T) -> Option<T> {
     crate::sys::lock(&X).cloud_list.get(index as usize).map(f)
 }
-
-vmethod! { fn cloud_name_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&cloud_at(index, |e| e.0.clone()).unwrap_or_default()) } }
-vmethod! { fn cloud_size_at(_this: usize, index: u32) -> u32 { ours(); cloud_at(index, |e| e.1).unwrap_or(0) } }
-vmethod! { fn cloud_time_at(_this: usize, index: u32) -> u32 { ours(); cloud_at(index, |e| e.2).unwrap_or(0) } }
-vmethod! { fn cloud_hash_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&cloud_at(index, |e| e.3.clone()).unwrap_or_default()) } }
 
 fn get_succeeded(container: &str, name: &str, size: u32, listener: usize) {
     let (c, n) = (owned(container), owned(name));
@@ -908,51 +766,6 @@ fn cloud_read(container: &str, name: &str) -> Option<Vec<u8>> {
     std::fs::read(cloud_path(container, name)?).ok()
 }
 
-vmethod! {
-    fn cloud_get_buffer(_this: usize, container: *const c_char, name: *const c_char, buf: *mut u8, len: u32, listener: usize) {
-        ours();
-        let (c, n) = (s(container), s(name));
-        match cloud_read(&c, &n) {
-            None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
-            Some(d) if d.len() > len as usize => get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener),
-            Some(d) => {
-                if !buf.is_null() && !d.is_empty() {
-                    unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
-                }
-                get_succeeded(&c, &n, d.len() as u32, listener);
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn cloud_get_func(_this: usize, container: *const c_char, name: *const c_char, param: usize, write: usize, listener: usize) {
-        ours();
-        let (c, n) = (s(container), s(name));
-        let Some(d) = cloud_read(&c, &n) else { return get_failed(&c, &n, CLOUD_NOT_FOUND, listener) };
-        if write != 0 {
-            let write: WriteFunc = unsafe { std::mem::transmute(write) };
-            for chunk in d.chunks(64 << 10) {
-                if unsafe { write(param, chunk.as_ptr(), chunk.len() as i32) } < 0 {
-                    return get_failed(&c, &n, CLOUD_WRITE_FUNC_ERROR, listener);
-                }
-            }
-        }
-        get_succeeded(&c, &n, d.len() as u32, listener);
-    }
-}
-
-vmethod! {
-    fn cloud_metadata(_this: usize, container: *const c_char, name: *const c_char, listener: usize) {
-        ours();
-        let (c, n) = (s(container), s(name));
-        match cloud_path(&c, &n).and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()) {
-            Some(m) => get_succeeded(&c, &n, m.len() as u32, listener),
-            None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
-        }
-    }
-}
-
 fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
     let ok = data.is_some_and(|d| write_file(cloud_path(container, name), d));
     let (c, n) = (owned(container), owned(name));
@@ -965,16 +778,6 @@ fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
         }
     });
 }
-
-vmethod! {
-    fn cloud_put_buffer(_this: usize, container: *const c_char, name: *const c_char, buf: *const u8, len: u32, listener: usize, _kind: u32, _time: u32, _hash: *const c_char) {
-        ours();
-        put_done(&s(container), &s(name), Some(bytes(buf, len)), listener);
-    }
-}
-
-/// The most a cloud file read keeps: past it, the read fails.
-const MAX_CLOUD_FILE: usize = 200 << 20;
 
 /// Everything `read` hands out, or None when it fails.
 fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
@@ -1010,87 +813,114 @@ fn rewind(param: usize, f: usize, phase: u32) -> bool {
     unsafe { f(param, phase) == 0 }
 }
 
-vmethod! {
-    fn cloud_put_func(_this: usize, container: *const c_char, name: *const c_char, param: usize, read: usize, rewind_f: usize, listener: usize, _kind: u32, _time: u32, _hash: *const c_char) {
-        ours();
-        let data = if rewind(param, rewind_f, UPLOADING) { read_all(param, read) } else { None };
-        put_done(&s(container), &s(name), data.as_deref(), listener);
-    }
-}
+vtable_group! {
+    pub fn cloud_storage() {
+        // 1.148.6 (metadata keys and values) and 1.148.14 (savegame type and time): one argument fewer.
+        "PutFile~7@4" => cloud_put_buffer_7;
+        "PutFile~8@5" => cloud_put_func_8;
+        // 1.148.x: no expected hash.
+        "DeleteFile~3@2" => cloud_delete_3;
 
-vmethod! {
-    fn hash_buffer(_this: usize, buf: *const u8, len: u32, out: *mut c_char, size: u32) {
-        ours();
-        copy_out(&crate::util::crypto::md5_hex(bytes(buf, len)), out, size);
-    }
-}
-
-vmethod! {
-    fn hash_func(_this: usize, param: usize, read: usize, rewind_f: usize, out: *mut c_char, size: u32) {
-        ours();
-        if !rewind(param, rewind_f, CHECKSUM_CALCULATING) {
-            copy_out("", out, size);
-            return;
+        "OpenSavegame" | "CloseSavegame" fn nothing(_this: usize) { ours(); }
+        "GetFileList" fn cloud_list(_this: usize, container: *const c_char, listener: usize) {
+            ours();
+            let c = s(container);
+            let files: Vec<(String, u32, u32, String)> = listing(root().zip(safe(&c)).map(|(r, c)| r.join("cloud").join(c)))
+                .into_iter()
+                .map(|(n, size, t)| {
+                    let hash = cloud_path(&c, &n).and_then(|p| std::fs::read(p).ok()).map(|d| crate::util::crypto::md5_hex(&d)).unwrap_or_default();
+                    (n, size, t, hash)
+                })
+                .collect();
+            let count = files.len() as u32;
+            let used = files.iter().fold(0u32, |a, f| a.saturating_add(f.1));
+            crate::sys::lock(&X).cloud_list = files;
+            // GOG's default quota is 200 MB a game.
+            notify(CLOUD_STORAGE_GET_FILE_LIST, listener, move |l| virt!(l, 1, fn(u32, u32, u32), count, 200 << 20, used));
         }
-        let Some(data) = read_all(param, read) else {
-            copy_out("", out, size);
-            return;
-        };
-        copy_out(&crate::util::crypto::md5_hex(&data), out, size);
-    }
-}
-
-vmethod! {
-    fn cloud_delete(_this: usize, container: *const c_char, name: *const c_char, listener: usize, _hash: *const c_char) {
-        ours();
-        let (c, n) = (s(container), s(name));
-        let ok = cloud_path(&c, &n).is_some_and(|p| std::fs::remove_file(p).is_ok());
-        let (cc, nn) = (owned(&c), owned(&n));
-        notify(CLOUD_STORAGE_DELETE_FILE, listener, move |l| {
-            if ok {
-                virt!(l, 1, fn(*const c_char, *const c_char), cc.as_ptr(), nn.as_ptr())
-            } else {
-                virt!(l, 2, fn(*const c_char, *const c_char, u32), cc.as_ptr(), nn.as_ptr(), CLOUD_NOT_FOUND)
+        "GetFileNameByIndex" fn cloud_name_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&cloud_at(index, |e| e.0.clone()).unwrap_or_default()) }
+        "GetFileSizeByIndex" fn cloud_size_at(_this: usize, index: u32) -> u32 { ours(); cloud_at(index, |e| e.1).unwrap_or(0) }
+        "GetFileTimestampByIndex" fn cloud_time_at(_this: usize, index: u32) -> u32 { ours(); cloud_at(index, |e| e.2).unwrap_or(0) }
+        "GetFileHashByIndex" fn cloud_hash_at(_this: usize, index: u32) -> *const c_char { ours(); c_str(&cloud_at(index, |e| e.3.clone()).unwrap_or_default()) }
+        // MSVC puts overloads in reverse order: the buffer forms come first.
+        "GetFile~5@4#1" fn cloud_get_buffer(_this: usize, container: *const c_char, name: *const c_char, buf: *mut u8, len: u32, listener: usize) {
+            ours();
+            let (c, n) = (s(container), s(name));
+            match cloud_read(&c, &n) {
+                None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
+                Some(d) if d.len() > len as usize => get_failed(&c, &n, CLOUD_BUFFER_TOO_SMALL, listener),
+                Some(d) => {
+                    if !buf.is_null() && !d.is_empty() {
+                        unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
+                    }
+                    get_succeeded(&c, &n, d.len() as u32, listener);
+                }
             }
-        });
+        }
+        "GetFile~5@4#2" fn cloud_get_func(_this: usize, container: *const c_char, name: *const c_char, param: usize, write: usize, listener: usize) {
+            ours();
+            let (c, n) = (s(container), s(name));
+            let Some(d) = cloud_read(&c, &n) else { return get_failed(&c, &n, CLOUD_NOT_FOUND, listener) };
+            if write != 0 {
+                let write: WriteFunc = unsafe { std::mem::transmute(write) };
+                for chunk in d.chunks(64 << 10) {
+                    if unsafe { write(param, chunk.as_ptr(), chunk.len() as i32) } < 0 {
+                        return get_failed(&c, &n, CLOUD_WRITE_FUNC_ERROR, listener);
+                    }
+                }
+            }
+            get_succeeded(&c, &n, d.len() as u32, listener);
+        }
+        "GetFileMetadata" fn cloud_metadata(_this: usize, container: *const c_char, name: *const c_char, listener: usize) {
+            ours();
+            let (c, n) = (s(container), s(name));
+            match cloud_path(&c, &n).and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()) {
+                Some(m) => get_succeeded(&c, &n, m.len() as u32, listener),
+                None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
+            }
+        }
+        "PutFile~8@4" fn cloud_put_buffer(_this: usize, container: *const c_char, name: *const c_char, buf: *const u8, len: u32, listener: usize, _kind: u32, _time: u32, _hash: *const c_char) {
+            ours();
+            put_done(&s(container), &s(name), Some(bytes(buf, len)), listener);
+        }
+        "PutFile~9@5" fn cloud_put_func(_this: usize, container: *const c_char, name: *const c_char, param: usize, read: usize, rewind_f: usize, listener: usize, _kind: u32, _time: u32, _hash: *const c_char) {
+            ours();
+            let data = if rewind(param, rewind_f, UPLOADING) { read_all(param, read) } else { None };
+            put_done(&s(container), &s(name), data.as_deref(), listener);
+        }
+        "CalculateHash~4" fn hash_buffer(_this: usize, buf: *const u8, len: u32, out: *mut c_char, size: u32) {
+            ours();
+            copy_out(&crate::util::crypto::md5_hex(bytes(buf, len)), out, size);
+        }
+        "CalculateHash~5" fn hash_func(_this: usize, param: usize, read: usize, rewind_f: usize, out: *mut c_char, size: u32) {
+            ours();
+            if !rewind(param, rewind_f, CHECKSUM_CALCULATING) {
+                copy_out("", out, size);
+                return;
+            }
+            let Some(data) = read_all(param, read) else {
+                copy_out("", out, size);
+                return;
+            };
+            copy_out(&crate::util::crypto::md5_hex(&data), out, size);
+        }
+        "DeleteFile" fn cloud_delete(_this: usize, container: *const c_char, name: *const c_char, listener: usize, _hash: *const c_char) {
+            ours();
+            let (c, n) = (s(container), s(name));
+            let ok = cloud_path(&c, &n).is_some_and(|p| std::fs::remove_file(p).is_ok());
+            let (cc, nn) = (owned(&c), owned(&n));
+            notify(CLOUD_STORAGE_DELETE_FILE, listener, move |l| {
+                if ok {
+                    virt!(l, 1, fn(*const c_char, *const c_char), cc.as_ptr(), nn.as_ptr())
+                } else {
+                    virt!(l, 2, fn(*const c_char, *const c_char, u32), cc.as_ptr(), nn.as_ptr(), CLOUD_NOT_FOUND)
+                }
+            });
+        }
     }
 }
 
 // ---- ITelemetry ----
-
-pub fn telemetry() -> Vec<(&'static str, usize)> {
-    vec![
-        ("AddStringParam", param_2 as *const () as usize),
-        ("AddIntParam", param_int as *const () as usize),
-        ("AddFloatParam", param_float as *const () as usize),
-        ("AddBoolParam", param_bool as *const () as usize),
-        ("AddObjectParam", nothing_for_name as *const () as usize),
-        ("AddArrayParam", nothing_for_name as *const () as usize),
-        ("CloseParam", nothing as *const () as usize),
-        ("ClearParams", nothing as *const () as usize),
-        ("SetSamplingClass", nothing_for_name as *const () as usize),
-        ("SendTelemetryEvent", send_event as *const () as usize),
-        ("SendAnonymousTelemetryEvent", send_event as *const () as usize),
-        ("GetVisitID", visit_id as *const () as usize),
-        ("GetVisitIDCopy", visit_id_copy as *const () as usize),
-        ("ResetVisitID", reset_visit as *const () as usize),
-    ]
-}
-
-vmethod! { fn param_2(_this: usize, _name: *const c_char, _value: *const c_char) { ours(); } }
-vmethod! { fn param_int(_this: usize, _name: *const c_char, _value: i32) { ours(); } }
-vmethod! { fn param_float(_this: usize, _name: *const c_char, _value: f64) { ours(); } }
-vmethod! { fn param_bool(_this: usize, _name: *const c_char, _value: bool) { ours(); } }
-
-vmethod! {
-    fn send_event(_this: usize, kind: *const c_char, listener: usize) -> u32 {
-        ours();
-        let index = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
-        let k = owned(&s(kind));
-        notify(TELEMETRY_EVENT_SEND, listener, move |l| virt!(l, 1, fn(*const c_char, u32), k.as_ptr(), index));
-        index
-    }
-}
 
 fn visit() -> String {
     let mut x = crate::sys::lock(&X);
@@ -1100,29 +930,32 @@ fn visit() -> String {
     x.visit.clone()
 }
 
-vmethod! { fn visit_id(_this: usize) -> *const c_char { ours(); c_str(&visit()) } }
-vmethod! { fn visit_id_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&visit(), buf, len) } }
-vmethod! { fn reset_visit(_this: usize) { ours(); crate::sys::lock(&X).visit.clear(); } }
+vtable_group! {
+    pub fn telemetry() {
+        "AddObjectParam" => nothing_for_name;
+        "AddArrayParam" => nothing_for_name;
+        "CloseParam" => nothing;
+        "ClearParams" => nothing;
+        "SetSamplingClass" => nothing_for_name;
+
+        "AddStringParam" fn param_2(_this: usize, _name: *const c_char, _value: *const c_char) { ours(); }
+        "AddIntParam" fn param_int(_this: usize, _name: *const c_char, _value: i32) { ours(); }
+        "AddFloatParam" fn param_float(_this: usize, _name: *const c_char, _value: f64) { ours(); }
+        "AddBoolParam" fn param_bool(_this: usize, _name: *const c_char, _value: bool) { ours(); }
+        "SendTelemetryEvent" | "SendAnonymousTelemetryEvent" fn send_event(_this: usize, kind: *const c_char, listener: usize) -> u32 {
+            ours();
+            let index = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
+            let k = owned(&s(kind));
+            notify(TELEMETRY_EVENT_SEND, listener, move |l| virt!(l, 1, fn(*const c_char, u32), k.as_ptr(), index));
+            index
+        }
+        "GetVisitID" fn visit_id(_this: usize) -> *const c_char { ours(); c_str(&visit()) }
+        "GetVisitIDCopy" fn visit_id_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&visit(), buf, len) }
+        "ResetVisitID" fn reset_visit(_this: usize) { ours(); crate::sys::lock(&X).visit.clear(); }
+    }
+}
 
 // ---- IChat ----
-
-pub fn chat() -> Vec<(&'static str, usize)> {
-    vec![
-        ("RequestChatRoomWithUser", chat_room_with as *const () as usize),
-        ("RequestChatRoomMessages", chat_messages as *const () as usize),
-        ("SendChatRoomMessage", chat_send as *const () as usize),
-        ("GetChatRoomMessageByIndex", chat_message_at as *const () as usize),
-        ("RequestChatRoomWithUser~1", chat_room_with_1 as *const () as usize),
-        ("RequestChatRoomMessages~3", chat_messages_3 as *const () as usize),
-        ("SendChatRoomMessage~2", chat_send_2 as *const () as usize),
-        ("GetChatRoomMessageByIndex~7", chat_message_at_room as *const () as usize),
-        ("GetChatRoomMessageByIndex~6", chat_message_at_6 as *const () as usize),
-        ("GetChatRoomMemberCount", chat_member_count as *const () as usize),
-        ("GetChatRoomMemberUserIDByIndex", chat_member_at as *const () as usize),
-        ("GetChatRoomUnreadMessageCount", chat_unread as *const () as usize),
-        ("MarkChatRoomAsRead", chat_read as *const () as usize),
-    ]
-}
 
 /// The same room id on both sides: from the pair of GalaxyIDs, in order.
 pub fn room_of(a: u64, b: u64) -> u64 {
@@ -1131,20 +964,6 @@ pub fn room_of(a: u64, b: u64) -> u64 {
     h.write_bytes(&lo.to_le_bytes());
     h.write_bytes(&hi.to_le_bytes());
     h.finish_u64() | 1
-}
-
-vmethod! {
-    fn chat_room_with(_this: usize, user: Gid, listener: usize) {
-        ours();
-        let id = gid(user);
-        if peer_of(id).is_none() || id == my_id() {
-            notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 2, fn(Gid, u32), by_value(&id), CHAT_CONNECTION_FAILURE));
-            return;
-        }
-        let room = room_of(my_id(), id);
-        crate::sys::lock(&X).rooms.insert(room, id);
-        notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid, u64), by_value(&id), room));
-    }
 }
 
 /// The messages GetChatRoomMessageByIndex reads, set as the listener call telling of
@@ -1176,96 +995,104 @@ fn longest(v: &[(u64, u64, u32, String)]) -> u32 {
         .unwrap_or(0)
 }
 
-vmethod! {
-    fn chat_messages(_this: usize, room: u64, limit: u32, before: u64, listener: usize) {
-        ours();
-        let msgs = {
-            let x = crate::sys::lock(&X);
-            let all = x.history.get(&room).cloned().unwrap_or_default();
-            let upto = if before == 0 { all.len() } else { all.iter().position(|m| m.0 == before).unwrap_or(all.len()) };
-            let from = upto.saturating_sub(if limit == 0 { upto } else { limit as usize });
-            all[from..upto].to_vec()
-        };
-        let (count, long) = (msgs.len() as u32, longest(&msgs));
-        notify(CHAT_ROOM_MESSAGES_RETRIEVE, listener, move |l| {
-            showing(room, &msgs);
-            virt!(l, 1, fn(u64, u32, u32), room, count, long)
-        });
-    }
-}
+vtable_group! {
+    pub fn chat() {
+        "RequestChatRoomWithUser~1" => chat_room_with_1;
+        "RequestChatRoomMessages~3" => chat_messages_3;
+        "SendChatRoomMessage~2" => chat_send_2;
+        "GetChatRoomMessageByIndex~7" => chat_message_at_room;
+        "GetChatRoomMessageByIndex~6" => chat_message_at_6;
 
-vmethod! {
-    fn chat_send(_this: usize, room: u64, msg: *const c_char, listener: usize) -> u32 {
-        ours();
-        let index = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
-        let text = s(msg);
-        let to = crate::sys::lock(&X).rooms.get(&room).copied();
-        let sent = match (lan(), to.and_then(peer_of)) {
-            (Some(lan), Some(peer)) => {
-                let mut packet = room.to_le_bytes().to_vec();
-                packet.extend_from_slice(text.as_bytes());
-                let r = lan.send(peer, IM, 0, &packet, true, true, true);
-                crate::log_throttled!(4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
-                !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
+        "RequestChatRoomWithUser" fn chat_room_with(_this: usize, user: Gid, listener: usize) {
+            ours();
+            let id = gid(user);
+            if peer_of(id).is_none() || id == my_id() {
+                notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 2, fn(Gid, u32), by_value(&id), CHAT_CONNECTION_FAILURE));
+                return;
             }
-            _ => false,
-        };
-        if !sent {
-            notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 2, fn(u64, u32, u32), room, index, CHAT_CONNECTION_FAILURE));
-            return index;
+            let room = room_of(my_id(), id);
+            crate::sys::lock(&X).rooms.insert(room, id);
+            notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid, u64), by_value(&id), room));
         }
-        let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
-        let t = now();
-        push_history(&mut crate::sys::lock(&X), room, (id, my_id(), t, text));
-        notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 1, fn(u64, u32, u64, u32), room, index, id, t));
-        index
-    }
-}
-
-vmethod! {
-    fn chat_message_at(_this: usize, index: u32, id: *mut u64, kind: *mut u32, sender: *mut u64, time: *mut u32, buf: *mut c_char, len: u32) -> u32 {
-        ours();
-        let Some(m) = crate::sys::lock(&X).current.get(index as usize).cloned() else { return 0 };
-        unsafe {
-            if !id.is_null() {
-                *id = m.0;
-            }
-            if !kind.is_null() {
-                *kind = 1; // CHAT_MESSAGE_TYPE_CHAT_MESSAGE
-            }
-            if !sender.is_null() {
-                *sender = m.1;
-            }
-            if !time.is_null() {
-                *time = m.2;
-            }
-        }
-        copy_out(&m.3, buf, len);
-        (m.3.len() as u32).min(len.saturating_sub(1))
-    }
-}
-
-vmethod! { fn chat_member_count(_this: usize, room: u64) -> u32 { ours(); if crate::sys::lock(&X).rooms.contains_key(&room) { 2 } else { 0 } } }
-
-vmethod! {
-    fn chat_member_at(_this: usize, ret: *mut u64, room: u64, index: u32) -> *mut u64 {
-        ours();
-        let other = crate::sys::lock(&X).rooms.get(&room).copied();
-        if !ret.is_null() {
-            unsafe {
-                *ret = match (index, other) {
-                    (0, Some(_)) => my_id(),
-                    (1, Some(o)) => o,
-                    _ => 0,
-                }
+        "RequestChatRoomMessages" fn chat_messages(_this: usize, room: u64, limit: u32, before: u64, listener: usize) {
+            ours();
+            let msgs = {
+                let x = crate::sys::lock(&X);
+                let all = x.history.get(&room).cloned().unwrap_or_default();
+                let upto = if before == 0 { all.len() } else { all.iter().position(|m| m.0 == before).unwrap_or(all.len()) };
+                let from = upto.saturating_sub(if limit == 0 { upto } else { limit as usize });
+                all[from..upto].to_vec()
             };
+            let (count, long) = (msgs.len() as u32, longest(&msgs));
+            notify(CHAT_ROOM_MESSAGES_RETRIEVE, listener, move |l| {
+                showing(room, &msgs);
+                virt!(l, 1, fn(u64, u32, u32), room, count, long)
+            });
         }
-        ret
+        "SendChatRoomMessage" fn chat_send(_this: usize, room: u64, msg: *const c_char, listener: usize) -> u32 {
+            ours();
+            let index = NEXT_INDEX.fetch_add(1, Ordering::Relaxed);
+            let text = s(msg);
+            let to = crate::sys::lock(&X).rooms.get(&room).copied();
+            let sent = match (lan(), to.and_then(peer_of)) {
+                (Some(lan), Some(peer)) => {
+                    let mut packet = room.to_le_bytes().to_vec();
+                    packet.extend_from_slice(text.as_bytes());
+                    let r = lan.send(peer, IM, 0, &packet, true, true, true);
+                    crate::log_throttled!(4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
+                    !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
+                }
+                _ => false,
+            };
+            if !sent {
+                notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 2, fn(u64, u32, u32), room, index, CHAT_CONNECTION_FAILURE));
+                return index;
+            }
+            let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
+            let t = now();
+            push_history(&mut crate::sys::lock(&X), room, (id, my_id(), t, text));
+            notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 1, fn(u64, u32, u64, u32), room, index, id, t));
+            index
+        }
+        "GetChatRoomMessageByIndex" fn chat_message_at(_this: usize, index: u32, id: *mut u64, kind: *mut u32, sender: *mut u64, time: *mut u32, buf: *mut c_char, len: u32) -> u32 {
+            ours();
+            let Some(m) = crate::sys::lock(&X).current.get(index as usize).cloned() else { return 0 };
+            unsafe {
+                if !id.is_null() {
+                    *id = m.0;
+                }
+                if !kind.is_null() {
+                    *kind = 1; // CHAT_MESSAGE_TYPE_CHAT_MESSAGE
+                }
+                if !sender.is_null() {
+                    *sender = m.1;
+                }
+                if !time.is_null() {
+                    *time = m.2;
+                }
+            }
+            copy_out(&m.3, buf, len);
+            (m.3.len() as u32).min(len.saturating_sub(1))
+        }
+        "GetChatRoomMemberCount" fn chat_member_count(_this: usize, room: u64) -> u32 { ours(); if crate::sys::lock(&X).rooms.contains_key(&room) { 2 } else { 0 } }
+        "GetChatRoomMemberUserIDByIndex" fn chat_member_at(_this: usize, ret: *mut u64, room: u64, index: u32) -> *mut u64 {
+            ours();
+            let other = crate::sys::lock(&X).rooms.get(&room).copied();
+            if !ret.is_null() {
+                unsafe {
+                    *ret = match (index, other) {
+                        (0, Some(_)) => my_id(),
+                        (1, Some(o)) => o,
+                        _ => 0,
+                    }
+                };
+            }
+            ret
+        }
+        "GetChatRoomUnreadMessageCount" fn chat_unread(_this: usize, room: u64) -> u32 { ours(); crate::sys::lock(&X).unread.get(&room).copied().unwrap_or(0) }
+        "MarkChatRoomAsRead" fn chat_read(_this: usize, room: u64) { ours(); crate::sys::lock(&X).unread.remove(&room); }
     }
 }
-
-vmethod! { fn chat_unread(_this: usize, room: u64) -> u32 { ours(); crate::sys::lock(&X).unread.get(&room).copied().unwrap_or(0) } }
-vmethod! { fn chat_read(_this: usize, room: u64) { ours(); crate::sys::lock(&X).unread.remove(&room); } }
 
 /// From ProcessData: chat messages LAN players sent us.
 pub fn pump() {
@@ -1306,117 +1133,35 @@ pub fn pump() {
 
 // ---- ICustomNetworking ----
 
-pub fn custom_networking() -> Vec<(&'static str, usize)> {
-    vec![
-        ("OpenConnection", open_connection as *const () as usize),
-        ("CloseConnection", close_connection as *const () as usize),
-        ("OpenConnection~1", open_connection_1 as *const () as usize),
-        ("CloseConnection~1", close_connection_1 as *const () as usize),
-        ("SendData", send_data as *const () as usize),
-        ("GetAvailableDataSize", available_data as *const () as usize),
-        ("PeekData", read_data as *const () as usize),
-        ("ReadData", read_data as *const () as usize),
-        ("PopData", pop_data as *const () as usize),
-    ]
-}
+vtable_group! {
+    pub fn custom_networking() {
+        "OpenConnection~1" => open_connection_1;
+        "CloseConnection~1" => close_connection_1;
 
-vmethod! {
-    fn open_connection(_this: usize, connect: *const c_char, listener: usize) {
-        ours();
-        let c = s(connect);
-        crate::log::gap("galaxy", &format!("OpenConnection {c} (custom networking through GOG isn't carried; it fails)"));
-        let cs = owned(&c);
-        notify(CONNECTION_OPEN, listener, move |l| virt!(l, 2, fn(*const c_char, u32), cs.as_ptr(), CUSTOM_CONNECTION_FAILURE));
+        "OpenConnection" fn open_connection(_this: usize, connect: *const c_char, listener: usize) {
+            ours();
+            let c = s(connect);
+            crate::log::gap("galaxy", &format!("OpenConnection {c} (custom networking through GOG isn't carried; it fails)"));
+            let cs = owned(&c);
+            notify(CONNECTION_OPEN, listener, move |l| virt!(l, 2, fn(*const c_char, u32), cs.as_ptr(), CUSTOM_CONNECTION_FAILURE));
+        }
+        "CloseConnection" fn close_connection(_this: usize, id: u64, listener: usize) {
+            ours();
+            notify(CONNECTION_CLOSE, listener, move |l| virt!(l, 1, fn(u64, u32), id, 0));
+        }
+        "SendData" fn send_data(_this: usize, _id: u64, _data: *const u8, _size: u32) { ours(); }
+        "GetAvailableDataSize" fn available_data(_this: usize, _id: u64) -> u32 { ours(); 0 }
+        "PeekData" | "ReadData" fn read_data(_this: usize, _id: u64, _dest: *mut u8, _size: u32) { ours(); }
+        "PopData" fn pop_data(_this: usize, _id: u64, _size: u32) { ours(); }
     }
 }
-
-vmethod! {
-    fn close_connection(_this: usize, id: u64, listener: usize) {
-        ours();
-        notify(CONNECTION_CLOSE, listener, move |l| virt!(l, 1, fn(u64, u32), id, 0));
-    }
-}
-
-vmethod! { fn send_data(_this: usize, _id: u64, _data: *const u8, _size: u32) { ours(); } }
-vmethod! { fn available_data(_this: usize, _id: u64) -> u32 { ours(); 0 } }
-vmethod! { fn read_data(_this: usize, _id: u64, _dest: *mut u8, _size: u32) { ours(); } }
-vmethod! { fn pop_data(_this: usize, _id: u64, _size: u32) { ours(); } }
 
 // ---- IUser: tokens, tickets, session ----
-
-pub fn user() -> Vec<(&'static str, usize)> {
-    vec![
-        ("SignOut", sign_out as *const () as usize),
-        ("RequestEncryptedAppTicket", request_ticket as *const () as usize),
-        ("RequestEncryptedAppTicket~2", request_ticket_2 as *const () as usize),
-        ("ReportInvalidAccessToken~1", report_invalid_token_1 as *const () as usize),
-        ("GetEncryptedAppTicket", get_ticket as *const () as usize),
-        ("CreateOpenIDConnection", create_openid as *const () as usize),
-        ("LoginWithOpenIDConnect", login_openid as *const () as usize),
-        ("GetSessionID", session_id as *const () as usize),
-        ("GetAccessToken", access_token as *const () as usize),
-        ("GetAccessTokenCopy", access_token_copy as *const () as usize),
-        ("GetRefreshToken", refresh_token as *const () as usize),
-        ("GetRefreshTokenCopy", refresh_token_copy as *const () as usize),
-        ("GetIDToken", id_token as *const () as usize),
-        ("GetIDTokenCopy", id_token_copy as *const () as usize),
-        ("ReportInvalidAccessToken", report_invalid_token as *const () as usize),
-    ]
-}
-
-vmethod! {
-    fn sign_out(_this: usize) {
-        ours();
-        if SIGNED_IN.swap(false, Ordering::Relaxed) {
-            log!("galaxy signed out");
-        }
-        notify(OPERATIONAL_STATE_CHANGE, 0, |l| virt!(l, 1, fn(u32), 0));
-    }
-}
 
 /// PeerParty's ticket: a local identity string, not a GOG ticket.
 fn ticket() -> Vec<u8> {
     format!("peerparty-galaxy-ticket:{}", my_id()).into_bytes()
 }
-
-vmethod! {
-    fn request_ticket(_this: usize, _data: *const u8, _size: u32, listener: usize) {
-        ours();
-        notify(ENCRYPTED_APP_TICKET_RETRIEVE, listener, |l| virt!(l, 1, fn()));
-    }
-}
-
-vmethod! {
-    fn get_ticket(_this: usize, buf: *mut u8, max: u32, current: *mut u32) {
-        ours();
-        let t = ticket();
-        if !current.is_null() {
-            unsafe { *current = t.len() as u32 };
-        }
-        if !buf.is_null() {
-            let n = t.len().min(max as usize);
-            if n > 0 {
-                unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), buf, n) };
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn create_openid(_this: usize, _secret: *const c_char, _title: *const c_char, _connection: *const c_char, _ignore_nonce: bool, listener: usize) {
-        ours();
-        notify(PLAYFAB_CREATE_OPENID_CONNECTION, listener, |l| virt!(l, 1, fn(bool), true));
-    }
-}
-
-vmethod! {
-    fn login_openid(_this: usize, _title: *const c_char, _connection: *const c_char, _token: *const c_char, _create: bool, _request: *const c_char, _secret: *const c_char, listener: usize) {
-        ours();
-        notify(PLAYFAB_LOGIN_WITH_OPENID_CONNECT, listener, |l| virt!(l, 1, fn()));
-    }
-}
-
-vmethod! { fn session_id(_this: usize) -> u64 { ours(); *SESSION } }
 
 fn b64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1446,124 +1191,57 @@ fn token(kind: &str) -> String {
     }
 }
 
-vmethod! { fn access_token(_this: usize) -> *const c_char { ours(); c_str(&token("access")) } }
-vmethod! { fn access_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("access"), buf, len) } }
-vmethod! { fn refresh_token(_this: usize) -> *const c_char { ours(); c_str(&token("refresh")) } }
-vmethod! { fn refresh_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("refresh"), buf, len) } }
-vmethod! { fn id_token(_this: usize) -> *const c_char { ours(); c_str(&token("id")) } }
-vmethod! { fn id_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("id"), buf, len) } }
-vmethod! { fn report_invalid_token(_this: usize, _token: *const c_char, _info: *const c_char) -> bool { ours(); false } }
+vtable_group! {
+    pub fn user() {
+        "RequestEncryptedAppTicket~2" => request_ticket_2;
+        "ReportInvalidAccessToken~1" => report_invalid_token_1;
+
+        "SignOut" fn sign_out(_this: usize) {
+            ours();
+            if SIGNED_IN.swap(false, Ordering::Relaxed) {
+                log!("galaxy signed out");
+            }
+            notify(OPERATIONAL_STATE_CHANGE, 0, |l| virt!(l, 1, fn(u32), 0));
+        }
+        "RequestEncryptedAppTicket" fn request_ticket(_this: usize, _data: *const u8, _size: u32, listener: usize) {
+            ours();
+            notify(ENCRYPTED_APP_TICKET_RETRIEVE, listener, |l| virt!(l, 1, fn()));
+        }
+        "GetEncryptedAppTicket" fn get_ticket(_this: usize, buf: *mut u8, max: u32, current: *mut u32) {
+            ours();
+            let t = ticket();
+            if !current.is_null() {
+                unsafe { *current = t.len() as u32 };
+            }
+            if !buf.is_null() {
+                let n = t.len().min(max as usize);
+                if n > 0 {
+                    unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), buf, n) };
+                }
+            }
+        }
+        "CreateOpenIDConnection" fn create_openid(_this: usize, _secret: *const c_char, _title: *const c_char, _connection: *const c_char, _ignore_nonce: bool, listener: usize) {
+            ours();
+            notify(PLAYFAB_CREATE_OPENID_CONNECTION, listener, |l| virt!(l, 1, fn(bool), true));
+        }
+        "LoginWithOpenIDConnect" fn login_openid(_this: usize, _title: *const c_char, _connection: *const c_char, _token: *const c_char, _create: bool, _request: *const c_char, _secret: *const c_char, listener: usize) {
+            ours();
+            notify(PLAYFAB_LOGIN_WITH_OPENID_CONNECT, listener, |l| virt!(l, 1, fn()));
+        }
+        "GetSessionID" fn session_id(_this: usize) -> u64 { ours(); *SESSION }
+        "GetAccessToken" fn access_token(_this: usize) -> *const c_char { ours(); c_str(&token("access")) }
+        "GetAccessTokenCopy" fn access_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("access"), buf, len) }
+        "GetRefreshToken" fn refresh_token(_this: usize) -> *const c_char { ours(); c_str(&token("refresh")) }
+        "GetRefreshTokenCopy" fn refresh_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("refresh"), buf, len) }
+        "GetIDToken" fn id_token(_this: usize) -> *const c_char { ours(); c_str(&token("id")) }
+        "GetIDTokenCopy" fn id_token_copy(_this: usize, buf: *mut c_char, len: u32) { ours(); copy_out(&token("id"), buf, len) }
+        "ReportInvalidAccessToken" fn report_invalid_token(_this: usize, _token: *const c_char, _info: *const c_char) -> bool { ours(); false }
+    }
+}
 
 // ---- IFriends: avatars, friend invitations, FindUser ----
 
-pub fn friends() -> Vec<(&'static str, usize)> {
-    vec![
-        ("GetDefaultAvatarCriteria", default_avatar_criteria as *const () as usize),
-        ("SetDefaultAvatarCriteria", set_default_avatar_criteria as *const () as usize),
-        // A uint32_t before the AvatarCriteria enum: the same call.
-        ("SetDefaultAvatarCriteria~1", set_default_avatar_criteria as *const () as usize),
-        ("GetFriendAvatarImageRGBA~4", avatar_rgba_4 as *const () as usize),
-        ("SendFriendInvitation~1", send_friend_invitation_1 as *const () as usize),
-        ("RequestFriendInvitationList~0", request_invitation_list_0 as *const () as usize),
-        ("RequestSentFriendInvitationList~0", request_sent_invitation_list_0 as *const () as usize),
-        ("RespondToFriendInvitation~2", respond_to_invitation_2 as *const () as usize),
-        ("DeleteFriend~1", delete_friend_1 as *const () as usize),
-        ("FindUser~1", find_user_1 as *const () as usize),
-        ("GetFriendAvatarUrl", avatar_url as *const () as usize),
-        ("GetFriendAvatarUrlCopy", avatar_url_copy as *const () as usize),
-        ("GetFriendAvatarImageRGBA", avatar_rgba as *const () as usize),
-        ("SendFriendInvitation", send_friend_invitation as *const () as usize),
-        ("RequestFriendInvitationList", request_invitation_list as *const () as usize),
-        ("RequestSentFriendInvitationList", request_sent_invitation_list as *const () as usize),
-        ("GetFriendInvitationCount", invitation_count as *const () as usize),
-        ("GetFriendInvitationByIndex", invitation_at as *const () as usize),
-        ("RespondToFriendInvitation", respond_to_invitation as *const () as usize),
-        ("DeleteFriend", delete_friend as *const () as usize),
-        ("FindUser", find_user as *const () as usize),
-    ]
-}
-
 static AVATAR_CRITERIA: AtomicU32 = AtomicU32::new(0);
-
-vmethod! { fn default_avatar_criteria(_this: usize) -> u32 { ours(); AVATAR_CRITERIA.load(Ordering::Relaxed) } }
-vmethod! { fn set_default_avatar_criteria(_this: usize, c: u32) { ours(); AVATAR_CRITERIA.store(c, Ordering::Relaxed) } }
-
-vmethod! {
-    fn avatar_url(this: usize, user: Gid, kind: u32) -> *const c_char {
-        if peer_of(gid(user)).is_some() {
-            ours();
-            return c_str("");
-        }
-        real!(this, "GetFriendAvatarUrl", fn(Gid, u32) -> *const c_char, c_str(""), user, kind)
-    }
-}
-
-vmethod! {
-    fn avatar_url_copy(this: usize, user: Gid, kind: u32, buf: *mut c_char, len: u32) {
-        if peer_of(gid(user)).is_some() {
-            ours();
-            return copy_out("", buf, len);
-        }
-        real!(this, "GetFriendAvatarUrlCopy", fn(Gid, u32, *mut c_char, u32) -> (), (), user, kind, buf, len)
-    }
-}
-
-vmethod! {
-    fn avatar_rgba(this: usize, user: Gid, kind: u32, buf: *mut u8, len: u32) {
-        if peer_of(gid(user)).is_some() {
-            ours();
-            if !buf.is_null() {
-                unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
-            }
-            return;
-        }
-        real!(this, "GetFriendAvatarImageRGBA", fn(Gid, u32, *mut u8, u32) -> (), (), user, kind, buf, len)
-    }
-}
-
-// LAN players are friends already; GOG friend invitations have nothing to do.
-
-vmethod! {
-    fn send_friend_invitation(_this: usize, user: Gid, listener: usize) {
-        ours();
-        let id = gid(user);
-        notify(FRIEND_INVITATION_SEND, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
-    }
-}
-
-vmethod! { fn request_invitation_list(_this: usize, listener: usize) { ours(); notify(FRIEND_INVITATION_LIST_RETRIEVE, listener, |l| virt!(l, 1, fn())) } }
-vmethod! { fn request_sent_invitation_list(_this: usize, listener: usize) { ours(); notify(SENT_FRIEND_INVITATION_LIST_RETRIEVE, listener, |l| virt!(l, 1, fn())) } }
-vmethod! { fn invitation_count(_this: usize) -> u32 { ours(); 0 } }
-
-vmethod! {
-    fn invitation_at(_this: usize, _index: u32, user: *mut u64, time: *mut u32) {
-        ours();
-        unsafe {
-            if !user.is_null() {
-                *user = 0;
-            }
-            if !time.is_null() {
-                *time = 0;
-            }
-        }
-    }
-}
-
-vmethod! {
-    fn respond_to_invitation(_this: usize, user: Gid, accept: bool, listener: usize) {
-        ours();
-        let id = gid(user);
-        notify(FRIEND_INVITATION_RESPOND_TO, listener, move |l| virt!(l, 1, fn(Gid, bool), by_value(&id), accept));
-    }
-}
-
-vmethod! {
-    fn delete_friend(_this: usize, user: Gid, listener: usize) {
-        ours();
-        let id = gid(user);
-        notify(FRIEND_DELETE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
-    }
-}
 
 /// A LAN player by name (any case) or GalaxyID.
 fn find(spec: &str) -> Option<u64> {
@@ -1579,16 +1257,83 @@ fn find(spec: &str) -> Option<u64> {
     friends_list().into_iter().map(|(p, _)| galaxy_id(p)).find(|id| name_of(*id).is_some_and(|n| n.eq_ignore_ascii_case(spec)))
 }
 
-vmethod! {
-    fn find_user(_this: usize, spec: *const c_char, listener: usize) {
-        ours();
-        let sp = s(spec);
-        let found = find(&sp);
-        let cs = owned(&sp);
-        notify(USER_FIND, listener, move |l| match found {
-            Some(id) => virt!(l, 1, fn(*const c_char, Gid), cs.as_ptr(), by_value(&id)),
-            None => virt!(l, 2, fn(*const c_char, u32), cs.as_ptr(), USER_NOT_FOUND),
-        });
+vtable_group! {
+    pub fn friends() {
+        "GetFriendAvatarImageRGBA~4" => avatar_rgba_4;
+        "SendFriendInvitation~1" => send_friend_invitation_1;
+        "RequestFriendInvitationList~0" => request_invitation_list_0;
+        "RequestSentFriendInvitationList~0" => request_sent_invitation_list_0;
+        "RespondToFriendInvitation~2" => respond_to_invitation_2;
+        "DeleteFriend~1" => delete_friend_1;
+        "FindUser~1" => find_user_1;
+
+        "GetDefaultAvatarCriteria" fn default_avatar_criteria(_this: usize) -> u32 { ours(); AVATAR_CRITERIA.load(Ordering::Relaxed) }
+        // A uint32_t before the AvatarCriteria enum: the same call.
+        "SetDefaultAvatarCriteria" | "SetDefaultAvatarCriteria~1" fn set_default_avatar_criteria(_this: usize, c: u32) { ours(); AVATAR_CRITERIA.store(c, Ordering::Relaxed) }
+        "GetFriendAvatarUrl" fn avatar_url(this: usize, user: Gid, kind: u32) -> *const c_char {
+            if peer_of(gid(user)).is_some() {
+                ours();
+                return c_str("");
+            }
+            real!(this, "GetFriendAvatarUrl", fn(Gid, u32) -> *const c_char, c_str(""), user, kind)
+        }
+        "GetFriendAvatarUrlCopy" fn avatar_url_copy(this: usize, user: Gid, kind: u32, buf: *mut c_char, len: u32) {
+            if peer_of(gid(user)).is_some() {
+                ours();
+                return copy_out("", buf, len);
+            }
+            real!(this, "GetFriendAvatarUrlCopy", fn(Gid, u32, *mut c_char, u32) -> (), (), user, kind, buf, len)
+        }
+        "GetFriendAvatarImageRGBA" fn avatar_rgba(this: usize, user: Gid, kind: u32, buf: *mut u8, len: u32) {
+            if peer_of(gid(user)).is_some() {
+                ours();
+                if !buf.is_null() {
+                    unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
+                }
+                return;
+            }
+            real!(this, "GetFriendAvatarImageRGBA", fn(Gid, u32, *mut u8, u32) -> (), (), user, kind, buf, len)
+        }
+        // LAN players are friends already; GOG friend invitations have nothing to do.
+        "SendFriendInvitation" fn send_friend_invitation(_this: usize, user: Gid, listener: usize) {
+            ours();
+            let id = gid(user);
+            notify(FRIEND_INVITATION_SEND, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
+        }
+        "RequestFriendInvitationList" fn request_invitation_list(_this: usize, listener: usize) { ours(); notify(FRIEND_INVITATION_LIST_RETRIEVE, listener, |l| virt!(l, 1, fn())) }
+        "RequestSentFriendInvitationList" fn request_sent_invitation_list(_this: usize, listener: usize) { ours(); notify(SENT_FRIEND_INVITATION_LIST_RETRIEVE, listener, |l| virt!(l, 1, fn())) }
+        "GetFriendInvitationCount" fn invitation_count(_this: usize) -> u32 { ours(); 0 }
+        "GetFriendInvitationByIndex" fn invitation_at(_this: usize, _index: u32, user: *mut u64, time: *mut u32) {
+            ours();
+            unsafe {
+                if !user.is_null() {
+                    *user = 0;
+                }
+                if !time.is_null() {
+                    *time = 0;
+                }
+            }
+        }
+        "RespondToFriendInvitation" fn respond_to_invitation(_this: usize, user: Gid, accept: bool, listener: usize) {
+            ours();
+            let id = gid(user);
+            notify(FRIEND_INVITATION_RESPOND_TO, listener, move |l| virt!(l, 1, fn(Gid, bool), by_value(&id), accept));
+        }
+        "DeleteFriend" fn delete_friend(_this: usize, user: Gid, listener: usize) {
+            ours();
+            let id = gid(user);
+            notify(FRIEND_DELETE, listener, move |l| virt!(l, 1, fn(Gid), by_value(&id)));
+        }
+        "FindUser" fn find_user(_this: usize, spec: *const c_char, listener: usize) {
+            ours();
+            let sp = s(spec);
+            let found = find(&sp);
+            let cs = owned(&sp);
+            notify(USER_FIND, listener, move |l| match found {
+                Some(id) => virt!(l, 1, fn(*const c_char, Gid), cs.as_ptr(), by_value(&id)),
+                None => virt!(l, 2, fn(*const c_char, u32), cs.as_ptr(), USER_NOT_FOUND),
+            });
+        }
     }
 }
 
@@ -1659,64 +1404,54 @@ mod tests {
 // argument, and some had fewer others: the same call, its result going to the global
 // listeners, which were all those SDKs had.
 
-vmethod! { fn request_stats_1(this: usize, user: Gid) { unsafe { request_stats(this, user, 0) } } }
-vmethod! { fn store_stats_0(this: usize) { unsafe { store_stats(this, 0) } } }
-vmethod! { fn reset_stats_0(this: usize) { unsafe { reset_stats(this, 0) } } }
-vmethod! { fn request_leaderboards_0(this: usize) { unsafe { request_leaderboards(this, 0) } } }
-vmethod! {
-    fn entries_global_3(this: usize, name: *const c_char, start: u32, end: u32) {
-        unsafe { entries_global(this, name, start, end, 0) }
-    }
-}
-vmethod! {
-    fn entries_around_4(this: usize, name: *const c_char, before: u32, after: u32, user: Gid) {
-        unsafe { entries_around(this, name, before, after, user, 0) }
-    }
-}
-vmethod! {
-    fn entries_for_users_3(this: usize, name: *const c_char, users: *const u64, count: u32) {
-        unsafe { entries_for_users(this, name, users, count, 0) }
-    }
-}
-vmethod! { fn set_score_3(this: usize, name: *const c_char, score: i32, force: bool) { unsafe { set_score(this, name, score, force, 0) } } }
-vmethod! {
-    fn set_score_details_5(this: usize, name: *const c_char, score: i32, details: *const u8, size: u32, force: bool) {
-        unsafe { set_score_details(this, name, score, details, size, force, 0) }
-    }
-}
-vmethod! { fn find_leaderboard_1(this: usize, name: *const c_char) { unsafe { find_leaderboard(this, name, 0) } } }
-vmethod! {
+legacy_forward! {
+    fn request_stats_1(user: Gid) => request_stats(..., 0);
+    fn store_stats_0() => store_stats(..., 0);
+    fn reset_stats_0() => reset_stats(..., 0);
+    fn request_leaderboards_0() => request_leaderboards(..., 0);
+    fn entries_global_3(name: *const c_char, start: u32, end: u32) => entries_global(..., 0);
+    fn entries_around_4(name: *const c_char, before: u32, after: u32, user: Gid) => entries_around(..., 0);
+    fn entries_for_users_3(name: *const c_char, users: *const u64, count: u32) => entries_for_users(..., 0);
+    fn set_score_3(name: *const c_char, score: i32, force: bool) => set_score(..., 0);
+    fn set_score_details_5(name: *const c_char, score: i32, details: *const u8, size: u32, force: bool) => set_score_details(..., 0);
+    fn find_leaderboard_1(name: *const c_char) => find_leaderboard(..., 0);
     /// The sort method and display type went by reference in 1.70 and by value from
     /// 1.72: pointer-sized either way, and not read.
-    fn find_or_create_leaderboard_4(this: usize, name: *const c_char, display: *const c_char, _sort: usize, _kind: usize) {
-        unsafe { find_or_create_leaderboard(this, name, display, std::ptr::null(), std::ptr::null(), 0) }
-    }
-}
-vmethod! { fn request_time_played_1(this: usize, user: Gid) { unsafe { request_time_played(this, user, 0) } } }
+    fn find_or_create_leaderboard_4(this: usize, name: *const c_char, display: *const c_char, _sort: usize, _kind: usize) => find_or_create_leaderboard(this, name, display, std::ptr::null(), std::ptr::null(), 0);
+    fn request_time_played_1(user: Gid) => request_time_played(..., 0);
 
-vmethod! {
     /// 1.95 to 1.128: no "consumable" flag.
-    fn get_notification_5(this: usize, id: u64, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 {
-        unsafe { get_notification(this, id, std::ptr::null_mut(), kind, klen, content, size) }
-    }
-}
-vmethod! {
+    fn get_notification_5(this: usize, id: u64, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 => get_notification(this, id, std::ptr::null_mut(), kind, klen, content, size);
     /// Before 1.95: a uint32_t id too.
-    fn get_notification_5_u32(this: usize, id: u32, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 {
-        unsafe { get_notification(this, id as u64, std::ptr::null_mut(), kind, klen, content, size) }
-    }
+    fn get_notification_5_u32(this: usize, id: u32, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 => get_notification(this, id as u64, std::ptr::null_mut(), kind, klen, content, size);
+
+    fn file_share_1(name: *const c_char) => file_share(..., 0);
+    fn download_shared_1(id: u64) => download_shared(..., 0);
+
+    fn chat_room_with_1(user: Gid) => chat_room_with(..., 0);
+    fn chat_messages_3(room: u64, limit: u32, before: u64) => chat_messages(..., 0);
+    fn chat_send_2(room: u64, msg: *const c_char) -> u32 => chat_send(..., 0);
+    /// 1.104.4 to 1.109: no message type.
+    fn chat_message_at_6(this: usize, index: u32, id: *mut u64, sender: *mut u64, time: *mut u32, buf: *mut c_char, len: u32) -> u32 => chat_message_at(this, index, id, std::ptr::null_mut(), sender, time, buf, len);
+
+    fn open_connection_1(connect: *const c_char) => open_connection(..., 0);
+    fn close_connection_1(id: u64) => close_connection(..., 0);
+
+    fn request_ticket_2(data: *const u8, size: u32) => request_ticket(..., 0);
+    fn report_invalid_token_1(this: usize, token: *const c_char) -> bool => report_invalid_token(this, token, std::ptr::null()) != 0;
+
+    fn send_friend_invitation_1(user: Gid) => send_friend_invitation(..., 0);
+    fn request_invitation_list_0() => request_invitation_list(..., 0);
+    fn request_sent_invitation_list_0() => request_sent_invitation_list(..., 0);
+    fn respond_to_invitation_2(user: Gid, accept: bool) => respond_to_invitation(..., 0);
+    fn delete_friend_1(user: Gid) => delete_friend(..., 0);
+    fn find_user_1(spec: *const c_char) => find_user(..., 0);
+
+    fn cloud_put_buffer_7(this: usize, container: *const c_char, name: *const c_char, buf: *const u8, len: u32, listener: usize, _a: usize, _b: usize) => cloud_put_buffer(this, container, name, buf, len, listener, 0, 0, std::ptr::null());
+    fn cloud_put_func_8(this: usize, container: *const c_char, name: *const c_char, param: usize, read: usize, rewind_f: usize, listener: usize, _a: usize, _b: usize) => cloud_put_func(this, container, name, param, read, rewind_f, listener, 0, 0, std::ptr::null());
+    fn cloud_delete_3(this: usize, container: *const c_char, name: *const c_char, listener: usize) => cloud_delete(this, container, name, listener, std::ptr::null());
 }
 
-vmethod! { fn file_share_1(this: usize, name: *const c_char) { unsafe { file_share(this, name, 0) } } }
-vmethod! { fn download_shared_1(this: usize, id: u64) { unsafe { download_shared(this, id, 0) } } }
-
-vmethod! { fn chat_room_with_1(this: usize, user: Gid) { unsafe { chat_room_with(this, user, 0) } } }
-vmethod! {
-    fn chat_messages_3(this: usize, room: u64, limit: u32, before: u64) {
-        unsafe { chat_messages(this, room, limit, before, 0) }
-    }
-}
-vmethod! { fn chat_send_2(this: usize, room: u64, msg: *const c_char) -> u32 { unsafe { chat_send(this, room, msg, 0) } } }
 vmethod! {
     /// 1.104.3: the room first, no message type.
     fn chat_message_at_room(
@@ -1735,22 +1470,6 @@ vmethod! {
         unsafe { chat_message_at(this, index, id, std::ptr::null_mut(), sender, time, buf, len) }
     }
 }
-vmethod! {
-    /// 1.104.4 to 1.109: no message type.
-    fn chat_message_at_6(this: usize, index: u32, id: *mut u64, sender: *mut u64, time: *mut u32, buf: *mut c_char, len: u32) -> u32 {
-        unsafe { chat_message_at(this, index, id, std::ptr::null_mut(), sender, time, buf, len) }
-    }
-}
-
-vmethod! { fn open_connection_1(this: usize, connect: *const c_char) { unsafe { open_connection(this, connect, 0) } } }
-vmethod! { fn close_connection_1(this: usize, id: u64) { unsafe { close_connection(this, id, 0) } } }
-
-vmethod! { fn request_ticket_2(this: usize, data: *const u8, size: u32) { unsafe { request_ticket(this, data, size, 0) } } }
-vmethod! {
-    fn report_invalid_token_1(this: usize, token: *const c_char) -> bool {
-        unsafe { report_invalid_token(this, token, std::ptr::null()) != 0 }
-    }
-}
 
 vmethod! {
     /// `unsigned char*` before 1.114.9. A player who isn't on the LAN is Galaxy's, in
@@ -1760,50 +1479,5 @@ vmethod! {
             return real!(this, "GetFriendAvatarImageRGBA~4", fn(Gid, u32, *mut u8, u32) -> (), (), user, kind, buf, len);
         }
         unsafe { avatar_rgba(this, user, kind, buf, len) }
-    }
-}
-vmethod! { fn send_friend_invitation_1(this: usize, user: Gid) { unsafe { send_friend_invitation(this, user, 0) } } }
-vmethod! { fn request_invitation_list_0(this: usize) { unsafe { request_invitation_list(this, 0) } } }
-vmethod! { fn request_sent_invitation_list_0(this: usize) { unsafe { request_sent_invitation_list(this, 0) } } }
-vmethod! {
-    fn respond_to_invitation_2(this: usize, user: Gid, accept: bool) {
-        unsafe { respond_to_invitation(this, user, accept, 0) }
-    }
-}
-vmethod! { fn delete_friend_1(this: usize, user: Gid) { unsafe { delete_friend(this, user, 0) } } }
-vmethod! { fn find_user_1(this: usize, spec: *const c_char) { unsafe { find_user(this, spec, 0) } } }
-
-vmethod! {
-    fn cloud_put_buffer_7(
-        this: usize,
-        container: *const c_char,
-        name: *const c_char,
-        buf: *const u8,
-        len: u32,
-        listener: usize,
-        _a: usize,
-        _b: usize,
-    ) {
-        unsafe { cloud_put_buffer(this, container, name, buf, len, listener, 0, 0, std::ptr::null()) }
-    }
-}
-vmethod! {
-    fn cloud_put_func_8(
-        this: usize,
-        container: *const c_char,
-        name: *const c_char,
-        param: usize,
-        read: usize,
-        rewind_f: usize,
-        listener: usize,
-        _a: usize,
-        _b: usize,
-    ) {
-        unsafe { cloud_put_func(this, container, name, param, read, rewind_f, listener, 0, 0, std::ptr::null()) }
-    }
-}
-vmethod! {
-    fn cloud_delete_3(this: usize, container: *const c_char, name: *const c_char, listener: usize) {
-        unsafe { cloud_delete(this, container, name, listener, std::ptr::null()) }
     }
 }

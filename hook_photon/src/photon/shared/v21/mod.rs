@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Out, accepted, distance};
+use super::{Out, RoomCore, accepted, distance};
 
 mod state;
 mod codec;
@@ -64,26 +64,15 @@ use codec::*;
 pub struct Server {
     /// Resolved tick rates: client, client send, server, server send.
     rates: [u32; 4],
-    players: usize,
-    started_ms: Option<i64>,
-    tick: i32,
+    core: RoomCore,
     conns: HashMap<i32, Conn>,
-    counter: u32,
-    generation: u32,
     objects: BTreeMap<u32, Obj>,
-    /// The room's master client (actor), as the last relayed packet gave it.
-    master: i32,
-    /// Player indices the plugin gave actors in their Join (clients take their PlayerRef
-    /// from it, so their connection here must have the same one).
-    reserved: HashMap<i32, usize>,
     next_id: u32,
     parse_failures: u32,
-    unknown_packets: u32,
     /// The scene info as last logged.
     scene: Vec<i32>,
     /// (player, object) pairs whose refused writes were logged, once each.
     refused: HashSet<(i32, u32)>,
-    last_status_ms: i64,
     pub log: Vec<String>,
 }
 
@@ -91,28 +80,20 @@ impl Server {
     pub fn new(rates: [u32; 4], players: usize) -> Server {
         Server {
             rates: rates.map(|r| r.clamp(1, 1000)),
-            players: players.clamp(1, 255),
-            started_ms: None,
-            tick: 0,
+            core: RoomCore::new(players),
             conns: HashMap::new(),
-            counter: 0,
-            generation: 0x2f3a,
             objects: BTreeMap::new(),
-            master: 0,
-            reserved: HashMap::new(),
             next_id: MAX_RESERVED_ID + 1,
             parse_failures: 0,
-            unknown_packets: 0,
             scene: Vec::new(),
             refused: HashSet::new(),
-            last_status_ms: 0,
             log: Vec::new(),
         }
     }
 
     /// `actor`'s player index, as its Join was given it.
     pub fn reserve(&mut self, actor: i32, player: usize) {
-        self.reserved.insert(actor, player);
+        self.core.reserve(actor, player);
     }
 
     pub fn players(&self) -> usize {
@@ -130,19 +111,13 @@ impl Server {
 
     /// When the next server tick is due.
     pub fn next_tick(&self, now: i64) -> i64 {
-        match self.started_ms {
-            Some(s) if !self.conns.is_empty() => {
-                let next_step = (self.tick - 1) / self.tick_step() + 1;
-                s + (f64::from(next_step) * self.tick_ms()).ceil() as i64
-            }
-            _ => now + 250,
-        }
+        self.core.next_tick(now, !self.conns.is_empty(), self.tick_step(), self.tick_ms())
     }
 
     /// A relayed packet from `actor`.
     pub fn packet(&mut self, actor: i32, data: &[u8], now: i64, master: i32) -> Out {
         let mut out = Out::new();
-        self.master = master;
+        self.core.master = master;
         match data.first().copied() {
             Some(wire::COMMAND) => self.command(actor, data, now, &mut out),
             Some(wire::V2) if self.conns.contains_key(&actor) => {
@@ -158,23 +133,12 @@ impl Server {
 
     /// An actor left the room.
     pub fn left(&mut self, actor: i32) {
-        self.reserved.remove(&actor);
+        self.core.reserved.remove(&actor);
         self.drop_conn(actor);
     }
 
     fn log_unknown(&mut self, actor: i32, why: &str, data: &[u8]) {
-        self.unknown_packets = self.unknown_packets.saturating_add(1);
-        let n = self.unknown_packets;
-        if n <= 8 || n.is_power_of_two() {
-            let kind = data.first().copied().unwrap_or(0);
-            let hex: Vec<String> = data.iter().take(64).map(|x| format!("{x:02x}")).collect();
-            self.log.push(format!(
-                "gap: photon Fusion 2.1 Shared packet from actor {actor} ({why}: type {kind:#04x}/{kind}, {} bytes; #{n}): {}{}",
-                data.len(),
-                hex.join(" "),
-                if data.len() > 64 { " ..." } else { "" }
-            ));
-        }
+        self.core.log_unknown(&mut self.log, "Fusion 2.1 Shared", actor, why, data);
     }
 
     fn parse_failed(&mut self, actor: i32, part: &str, at: usize, len: usize, object: Option<u32>) {
@@ -197,30 +161,16 @@ impl Server {
                     out.push((actor, accepted(c.local_id, c.remote_id, c.counter)));
                     return;
                 }
-                if self.conns.len() >= self.players {
-                    self.log.push(format!("photon: Fusion 2.1 Shared session is full ({}); refusing actor {actor}", self.players));
-                    out.push((actor, vec![wire::COMMAND, wire::REFUSED, wire::SERVER_FULL]));
-                    return;
-                }
                 let remote = u64::from_le_bytes(data[8..16].try_into().unwrap());
                 let used: HashSet<usize> = self.conns.values().map(|c| c.player).collect();
-                let asked = self.reserved.get(&actor).copied();
                 // Fusion 2.1's players start at 1 (its plugin never gives 0).
-                let player = match asked.filter(|p| *p >= 1 && !used.contains(p)) {
-                    Some(p) => p,
-                    None => {
-                        let p = (1..).find(|p| !used.contains(p) && !self.reserved.iter().any(|(a, r)| *a != actor && r == p)).unwrap();
-                        if let Some(r) = asked {
-                            self.log.push(format!("photon: Fusion 2.1 Shared: actor {actor}'s player {r} (from its Join) is taken; it gets {p}"));
-                        }
-                        p
-                    }
+                let Some(player) = self.core.assign_player(actor, &used, true, "Fusion 2.1 Shared", &mut self.log) else {
+                    out.push((actor, vec![wire::COMMAND, wire::REFUSED, wire::SERVER_FULL]));
+                    return;
                 };
-                self.counter += 1;
-                self.generation = self.generation.wrapping_mul(1_103_515_245).wrapping_add(12345) | 1;
-                let local_id = (player as u64) << 16 | u64::from(self.generation) << 32;
-                out.push((actor, accepted(local_id, remote, self.counter)));
-                self.conns.insert(actor, Conn::new(player, local_id, remote, self.counter, now));
+                let (local_id, counter) = self.core.alloc_local_id(player);
+                out.push((actor, accepted(local_id, remote, counter)));
+                self.conns.insert(actor, Conn::new(player, local_id, remote, counter, now));
                 self.joined(actor, now);
             }
             Some(wire::DISCONNECT) => {
@@ -233,9 +183,9 @@ impl Server {
     }
 
     fn joined(&mut self, actor: i32, now: i64) {
-        if self.started_ms.is_none() {
-            self.started_ms = Some(now);
-            self.tick = 1;
+        if self.core.started_ms.is_none() {
+            self.core.started_ms = Some(now);
+            self.core.tick = 1;
             for o in self.objects.values_mut() {
                 for t in &mut o.changed {
                     if *t > 1 {
@@ -247,14 +197,14 @@ impl Server {
                 }
             }
         }
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         if !self.objects.contains_key(&RUNTIME_CONFIG) {
             let mut c = Obj::structure(RUNTIME_CONFIG, rc::WORDS, (0, 0), NONE, tick);
             for (i, r) in self.rates.iter().enumerate() {
                 c.set(rc::TICK_RATES + i, *r as i32, tick);
             }
             c.set(rc::SERVER_MODE, SERVER_MODE_SERVER, tick);
-            c.set(rc::PLAYER_MAX, self.players as i32, tick);
+            c.set(rc::PLAYER_MAX, self.core.players as i32, tick);
             c.set(rc::TOPOLOGY, TOPOLOGY_SHARED, tick);
             self.objects.insert(RUNTIME_CONFIG, c);
             // Their state authority is the master client, whoever that is at the time.
@@ -263,7 +213,7 @@ impl Server {
             let r = self.rates;
             self.log.push(format!(
                 "photon: Fusion 2.1 Shared: runtime config (tick rates client {} / send {}, server {} / send {}; {} players), scene info and physics info objects up",
-                r[0], r[1], r[2], r[3], self.players
+                r[0], r[1], r[2], r[3], self.core.players
             ));
         }
         let mut id = self.next_id;
@@ -287,7 +237,7 @@ impl Server {
         let Some(c) = self.conns.remove(&actor) else { return };
         let raw = c.raw();
         self.log.push(format!("photon: Fusion 2.1 Shared player {} (actor {actor}) left", c.player));
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         let owned: Vec<u32> = self.objects.iter().filter(|(_, o)| o.authority() == raw).map(|(id, _)| *id).collect();
         let (mut gone, mut kept) = (0, 0);
         for id in owned {
@@ -310,29 +260,26 @@ impl Server {
         }
         self.sync_master();
         if self.conns.is_empty() {
-            self.started_ms = None;
+            self.core.started_ms = None;
         }
     }
 
     /// The master client's PlayerRef: the room's master; while that one isn't connected to
     /// Fusion, the one RuntimeConfig names if it still is, else the first player.
     fn master_raw(&self) -> i32 {
-        if let Some(c) = self.conns.get(&self.master) {
-            return c.raw();
-        }
         let named = self.objects.get(&RUNTIME_CONFIG).map_or(NONE, |o| o.words[rc::MASTER]);
-        if named > 0 && self.conns.values().any(|c| c.raw() == named) {
-            return named;
-        }
-        self.conns.values().map(|c| c.raw()).min().unwrap_or(NONE)
+        self.core.resolve_master_raw(
+            named,
+            self.conns.get(&self.core.master).map(Conn::raw),
+            self.conns.values().map(Conn::raw),
+        )
     }
 
     /// RuntimeConfig's master client follows the room's; the new one takes over the master
     /// client's objects as they are.
     fn sync_master(&mut self) {
         let raw = self.master_raw();
-        let tick = self.tick + 1;
-        let master = self.master;
+        let tick = self.core.tick + 1;
         let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else { return };
         if o.words[rc::MASTER] == raw {
             return;
@@ -342,11 +289,7 @@ impl Server {
             o.authority_tick = tick;
         }
         let actor = self.conns.iter().find(|(_, c)| c.raw() == raw).map(|(a, _)| *a);
-        let who = match actor {
-            Some(a) if a == master => format!("player {} (actor {a}, the room's master)", raw - 1),
-            Some(a) => format!("player {} (actor {a}; the room's master, actor {master}, isn't connected to Fusion)", raw - 1),
-            None => "nobody (no player is connected)".into(),
-        };
+        let who = self.core.master_who(raw, actor);
         self.log.push(format!("photon: Fusion 2.1 Shared: master client is {who}"));
     }
 
@@ -567,7 +510,7 @@ impl Server {
         if tick <= 0 {
             return;
         }
-        let started = self.started_ms.unwrap_or(now);
+        let started = self.core.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let c = self.conns.get_mut(&actor).unwrap();
         if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
@@ -622,7 +565,7 @@ impl Server {
     fn take_object(&mut self, actor: i32, id: u32, words: Words) {
         let raw = self.conns[&actor].raw();
         let master_raw = self.master_raw();
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         if !self.objects.contains_key(&id) {
             // A new object: its header gives its size. One never heard of without it can't
             // be kept.
@@ -749,7 +692,7 @@ impl Server {
     fn internal(&mut self, actor: i32, m: &Msg) {
         let raw = self.conns[&actor].raw();
         let master_raw = self.master_raw();
-        let tick = self.tick + 1;
+        let tick = self.core.tick + 1;
         match m.kind {
             internal::REQUEST_STATE_AUTHORITY => {
                 let (Some(id), Some(acquire)) = (m.u32_at(0), m.u32_at(4)) else { return };
@@ -835,20 +778,16 @@ impl Server {
             out.push((a, disconnect(wire::DISCONNECT_REQUESTED)));
             self.drop_conn(a);
         }
-        let Some(started) = self.started_ms else { return out };
-        let steps = ((now - started) as f64 / self.tick_ms()).floor() as i32;
-        let due = 1 + steps * self.tick_step();
-        if due <= self.tick {
+        let (tick_ms, tick_step) = (self.tick_ms(), self.tick_step());
+        if !self.core.advance_tick(now, tick_ms, tick_step) {
             return out;
         }
-        self.tick = due;
         self.sync_master();
-        if now - self.last_status_ms >= 10_000 {
-            self.last_status_ms = now;
+        if self.core.status_due(now) {
             let mut who: Vec<String> = self.conns.iter().map(|(a, c)| format!("{} (actor {a})", c.player)).collect();
             who.sort();
             let scene = self.objects.get(&SCENE_INFO).map_or("-".into(), |o| format!("{:?}", &o.words[w::STRUCT_DATA..]));
-            self.log.push(format!("photon: Fusion 2.1 Shared tick {}: players {}, {} objects, scene {scene}", self.tick, who.join(", "), self.objects.len()));
+            self.log.push(format!("photon: Fusion 2.1 Shared tick {}: players {}, {} objects, scene {scene}", self.core.tick, who.join(", "), self.objects.len()));
         }
         let mut actors: Vec<i32> = self.conns.keys().copied().collect();
         actors.sort();
@@ -860,7 +799,7 @@ impl Server {
     }
 
     fn send_state(&mut self, actor: i32, out: &mut Out) {
-        let tick = self.tick;
+        let tick = self.core.tick;
         let master_raw = self.master_raw();
         let c = self.conns.get_mut(&actor).unwrap();
         if c.window.len() >= WINDOW_LIMIT {
