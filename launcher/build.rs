@@ -146,6 +146,8 @@ fn main() {
         "hook_eos/Cargo.toml",
         "hook_galaxy/src",
         "hook_galaxy/Cargo.toml",
+        "hook_gfwl/src",
+        "hook_gfwl/Cargo.toml",
         "hook_playfab/src",
         "hook_playfab/Cargo.toml",
         "hook_steam/src",
