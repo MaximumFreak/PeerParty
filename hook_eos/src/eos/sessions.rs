@@ -228,6 +228,27 @@ struct Handles {
     registered: HashMap<String, Vec<peerparty_core::PeerId>>,
 }
 
+const MAX_INVITES: usize = 64;
+
+impl Handles {
+    fn record_invite(&mut self, lobby: Lobby, from: peerparty_core::PeerId) -> (String, u64) {
+        self.next_invite += 1;
+        let n = self.next_invite;
+        let id = format!("peerparty-session-invite-{n}");
+        self.ids.insert(lobby.id.clone());
+        while self.invites.len() >= MAX_INVITES {
+            self.invites.remove(0);
+        }
+        self.invites.push((id.clone(), lobby.clone(), from));
+        while self.ui_events.len() >= MAX_INVITES {
+            let Some(&oldest) = self.ui_events.keys().min() else { break };
+            self.ui_events.remove(&oldest);
+        }
+        self.ui_events.insert(n, lobby);
+        (id, n)
+    }
+}
+
 static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.sessions.h", Default::default()));
 
 fn key<T>(b: &T) -> usize {
@@ -574,7 +595,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn mod_remove_attribute(h: usize, o: *const abi::KeyOptions) -> i32 {
-        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten() else {
+        let Some(k) = (!o.is_null()).then(|| unsafe { text((*o).Key) }).flatten().filter(|k| !is_hidden(k)) else {
             return INVALID_PARAMETERS;
         };
         with_mod(h, |m| {
@@ -654,7 +675,14 @@ crate::sys::ffi::ffi_fn! {
         let Some(name) = (unsafe { ptr_text(o) }) else {
             return done(cb, cd, INVALID_PARAMETERS);
         };
-        let s = crate::sys::lock(&H).sessions.remove(&name);
+        let s = {
+            let mut h = crate::sys::lock(&H);
+            let s = h.sessions.remove(&name);
+            if let Some(s) = &s {
+                h.registered.remove(&s.id);
+            }
+            s
+        };
         let Some(s) = s else {
             return done(cb, cd, NOT_FOUND);
         };
@@ -730,10 +758,12 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn players(o: &PlayersOptions) -> Vec<peerparty_core::PeerId> {
-    if o.Players.is_null() {
+    let count = o.Count as usize;
+    let max_players = (isize::MAX as usize) / size_of::<usize>();
+    if o.Players.is_null() || count == 0 || count > max_players {
         return Vec::new();
     }
-    unsafe { std::slice::from_raw_parts(o.Players, o.Count as usize) }
+    unsafe { std::slice::from_raw_parts(o.Players, count) }
         .iter()
         .filter_map(|p| ids::peer_of_puid(*p))
         .collect()
@@ -901,16 +931,7 @@ crate::sys::ffi::ffi_fn! {
 /// A LAN invite to a session: the game hears it was received, then it is accepted once
 /// the player accepts it (as lobby invites are).
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
-    let (invite_id, ui_event) = {
-        let mut h = crate::sys::lock(&H);
-        h.next_invite += 1;
-        let n = h.next_invite;
-        let id = format!("peerparty-session-invite-{n}");
-        h.ids.insert(lobby.id.clone());
-        h.invites.push((id.clone(), lobby.clone(), from));
-        h.ui_events.insert(n, lobby.clone());
-        (id, n)
-    };
+    let (invite_id, ui_event) = crate::sys::lock(&H).record_invite(lobby.clone(), from);
     let Some(me) = lan().map(|l| l.me()) else { return };
     let (local, sender) = (ids::puid(me), ids::puid(from));
     trace("SessionInvite", || format!("{invite_id} session={} from={from}", lobby.id));
@@ -1194,7 +1215,9 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn search_release(h: usize) {
-        crate::sys::lock(&H).searches.remove(&h);
+        let mut hs = crate::sys::lock(&H);
+        hs.searches.remove(&h);
+        hs.finds.retain(|_, (handle, _, _, _)| *handle != h);
     }
 }
 
@@ -1569,7 +1592,9 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             ..
         } => {
             // The host ended it: the session is gone here too.
-            crate::sys::lock(&H).sessions.retain(|_, s| s.id != *lobby);
+            let mut h = crate::sys::lock(&H);
+            h.sessions.retain(|_, s| s.id != *lobby);
+            h.registered.remove(lobby);
         }
         Event::Invite {
             from,
@@ -1603,5 +1628,56 @@ mod tests {
         assert_eq!(registered(&l), vec![a, b]);
         assert!(visible(&l).is_empty(), "hidden from the game");
         assert_eq!(state(&l), STATE_PENDING);
+    }
+
+    #[test]
+    fn hidden_attributes_cannot_be_removed_and_search_release_cancels_pending_finds() {
+        let mut l = Lobby::new(NS);
+        set_hidden(&mut l, KEY_STATE, STATE_IN_PROGRESS.to_string());
+        let m = Box::new(ModObj {
+            name: "test-session".into(),
+            creating: false,
+            edited: l,
+            presence: false,
+        });
+        let mh = key(&*m);
+        crate::sys::lock(&H).mods.insert(mh, m);
+        let opts = abi::KeyOptions {
+            ApiVersion: 1,
+            Key: c"PEERPARTY:state".as_ptr(),
+        };
+        assert_eq!(unsafe { mod_remove_attribute(mh, &opts) }, INVALID_PARAMETERS);
+        assert_eq!(
+            hidden(&crate::sys::lock(&H).mods[&mh].edited, KEY_STATE).as_deref(),
+            Some("4")
+        );
+        unsafe { mod_release(mh) };
+
+        let s = Box::new(SearchObj {
+            query: Query::new(NS),
+            results: Vec::new(),
+        });
+        let sh = key(&*s);
+        {
+            let mut h = crate::sys::lock(&H);
+            h.searches.insert(sh, s);
+            h.finds.insert(99_999, (sh, 1, 2, false));
+        }
+        unsafe { search_release(sh) };
+        assert!(!crate::sys::lock(&H).finds.contains_key(&99_999));
+    }
+
+    #[test]
+    fn invites_and_ui_events_are_bounded() {
+        let mut h = Handles::default();
+        let from = peerparty_core::PeerId([6; 16]);
+        let mut last = (String::new(), 0);
+        for _ in 0..100 {
+            last = h.record_invite(Lobby::new(NS), from);
+        }
+        assert_eq!(h.invites.len(), MAX_INVITES);
+        assert_eq!(h.ui_events.len(), MAX_INVITES);
+        assert!(h.ui_events.contains_key(&last.1));
+        assert!(!h.ui_events.contains_key(&1));
     }
 }

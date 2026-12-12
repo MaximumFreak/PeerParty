@@ -65,6 +65,26 @@ struct Handles {
     next_invite: u64,
 }
 
+const MAX_INVITES: usize = 64;
+
+impl Handles {
+    fn record_invite(&mut self, lobby: Lobby, from: peerparty_core::PeerId) -> (String, u64) {
+        self.next_invite += 1;
+        let n = self.next_invite;
+        let id = format!("peerparty-invite-{n}");
+        while self.invites.len() >= MAX_INVITES {
+            self.invites.remove(0);
+        }
+        self.invites.push((id.clone(), lobby.clone(), from));
+        while self.ui_events.len() >= MAX_INVITES {
+            let Some(&oldest) = self.ui_events.keys().min() else { break };
+            self.ui_events.remove(&oldest);
+        }
+        self.ui_events.insert(n, lobby);
+        (id, n)
+    }
+}
+
 static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.lobby.h", Default::default()));
 
 fn key<T>(b: &T) -> usize {
@@ -692,15 +712,7 @@ fn notify(ev: &Event) {
 /// accepted through whichever event the game listens for: an accepted invite, else a
 /// join accepted from the overlay.
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
-    let (invite_id, ui_event) = {
-        let mut h = crate::sys::lock(&H);
-        h.next_invite += 1;
-        let n = h.next_invite;
-        let id = format!("peerparty-invite-{n}");
-        h.invites.push((id.clone(), lobby.clone(), from));
-        h.ui_events.insert(n, lobby.clone());
-        (id, n)
-    };
+    let (invite_id, ui_event) = crate::sys::lock(&H).record_invite(lobby.clone(), from);
     let Some(me) = lan().map(|l| l.me()) else {
         return;
     };
@@ -1669,5 +1681,19 @@ mod tests {
         drop_join(&id);
         assert!(!crate::sys::lock(&H).joins.contains_key(&id) && !crate::sys::lock(&H).held.contains_key(&id));
         assert!(!hold(&Event::LobbyUpdated { lobby: id }));
+    }
+
+    #[test]
+    fn invites_and_ui_events_are_bounded() {
+        let mut h = Handles::default();
+        let from = peerparty_core::PeerId([5; 16]);
+        let mut last = (String::new(), 0);
+        for _ in 0..100 {
+            last = h.record_invite(Lobby::new(NS), from);
+        }
+        assert_eq!(h.invites.len(), MAX_INVITES);
+        assert_eq!(h.ui_events.len(), MAX_INVITES);
+        assert!(h.ui_events.contains_key(&last.1));
+        assert!(!h.ui_events.contains_key(&1));
     }
 }

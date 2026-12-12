@@ -34,7 +34,8 @@ const WRITE_CANCEL: i32 = 4;
 
 pub fn resolve(name: &str) -> Option<usize> {
     let f: usize = match name {
-        "EOS_TitleStorage_QueryFile" | "EOS_PlayerDataStorage_QueryFile" => query_file as *const () as usize,
+        "EOS_TitleStorage_QueryFile" => title_query_file as *const () as usize,
+        "EOS_PlayerDataStorage_QueryFile" => player_query_file as *const () as usize,
         "EOS_TitleStorage_QueryFileList" => title_query_list as *const () as usize,
         "EOS_PlayerDataStorage_QueryFileList" => player_query_list as *const () as usize,
         "EOS_TitleStorage_GetFileMetadataCount" => title_count as *const () as usize,
@@ -235,14 +236,22 @@ fn complete(cb: usize, info: Done) {
 
 // ---- queries and metadata ----
 
+fn query_file(store: Store, o: *const NameOptions, cd: usize, cb: usize) {
+    let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
+    let found = path(store, &name).is_some_and(|p| p.is_file());
+    trace("EOS_*Storage_QueryFile", || format!("{name} found={found}"));
+    complete(cb, Done { result: if found { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+}
+
 crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn query_file(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
-        // Both stores: the one the game means is told by which function it called, but a
-        // file present in either answers the same (Title Storage is normally empty here).
-        let name = if o.is_null() { String::new() } else { unsafe { text((*o).filename) } };
-        let found = [Store::Player, Store::Title].iter().any(|s| path(*s, &name).is_some_and(|p| p.is_file()));
-        trace("EOS_*Storage_QueryFile", || format!("{name} found={found}"));
-        complete(cb, Done { result: if found { SUCCESS } else { NOT_FOUND }, client_data: cd, local: me_id() });
+    unsafe extern "system" fn title_query_file(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
+        query_file(Store::Title, o, cd, cb);
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn player_query_file(_h: usize, o: *const NameOptions, cd: usize, cb: usize) {
+        query_file(Store::Player, o, cd, cb);
     }
 }
 
@@ -421,7 +430,7 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
                         result = CANCELED;
                         break;
                     }
-                    let end = (at + chunk).min(d.len());
+                    let end = at.saturating_add(chunk).min(d.len());
                     let info = ReadData {
                         client_data: cd,
                         local,
@@ -628,6 +637,14 @@ mod tests {
         // What the running transfer holds outlives the handle.
         req.done.store(true, Ordering::Relaxed);
         assert_eq!(req.filename, "save.dat");
+    }
+
+    #[test]
+    fn title_and_player_query_file_resolve_to_distinct_handlers() {
+        use super::*;
+        let title = resolve("EOS_TitleStorage_QueryFile");
+        let player = resolve("EOS_PlayerDataStorage_QueryFile");
+        assert!(title.is_some() && player.is_some() && title != player);
     }
 
 }
