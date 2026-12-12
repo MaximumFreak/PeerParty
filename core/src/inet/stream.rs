@@ -19,13 +19,15 @@ pub const MAX_QUEUED: usize = 4 << 20;
 const MAX_IN_FLIGHT: usize = 1024;
 /// Segments the receiver holds ahead of a gap.
 const RECV_WINDOW: u32 = 2048;
+/// Reusable out-of-order RX buffers kept per stream.
+const RX_POOL_CAP: usize = 64;
 const MIN_RTO: Duration = Duration::from_millis(150);
 const MAX_RTO: Duration = Duration::from_secs(4);
 const INITIAL_RTO: Duration = Duration::from_millis(500);
 const INITIAL_CWND: f64 = 16.0;
 
 struct Sent {
-    data: Arc<[u8]>,
+    data: Vec<u8>,
     at: Instant,
     tries: u32,
     /// Marked lost by fast retransmit: due on the next poll.
@@ -39,10 +41,19 @@ pub enum Out {
     Ack { next: u32, sack: u64 },
 }
 
+/// Lightweight poll output referencing in-flight segment buffers without cloning or allocating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxItem {
+    Seg { seq: u32 },
+    Ack { next: u32, sack: u64 },
+}
+
 pub struct Stream {
     queued: VecDeque<u8>,
     next_seq: u32,
     in_flight: BTreeMap<u32, Sent>,
+    /// Recycled fixed-capacity TX segment buffers returned on acknowledgement.
+    tx_pool: Vec<Vec<u8>>,
     cwnd: f64,
     ssthresh: f64,
     srtt: Option<Duration>,
@@ -52,6 +63,8 @@ pub struct Stream {
     recovery: Option<u32>,
     expected: u32,
     ahead: BTreeMap<u32, Vec<u8>>,
+    /// Recycled out-of-order RX segment buffers returned once gaps fill.
+    rx_pool: Vec<Vec<u8>>,
     ack_due: bool,
     /// Segments sent again: a measure of the path's loss.
     pub resent: u64,
@@ -63,6 +76,7 @@ impl Default for Stream {
             queued: VecDeque::new(),
             next_seq: 0,
             in_flight: BTreeMap::new(),
+            tx_pool: Vec::new(),
             cwnd: INITIAL_CWND,
             ssthresh: f64::INFINITY,
             srtt: None,
@@ -71,6 +85,7 @@ impl Default for Stream {
             recovery: None,
             expected: 0,
             ahead: BTreeMap::new(),
+            rx_pool: Vec::new(),
             ack_due: false,
             resent: 0,
         }
@@ -101,13 +116,20 @@ impl Stream {
         self.srtt
     }
 
-    /// What to send now: an acknowledgement if one is due, retransmissions whose timer
-    /// ran out, and new segments while the window has room.
-    pub fn poll(&mut self, now: Instant) -> Vec<Out> {
-        let mut out = Vec::new();
+    /// Borrows the payload bytes of an in-flight segment emitted by `poll_into`.
+    pub fn segment_data(&self, seq: u32) -> Option<&[u8]> {
+        self.in_flight.get(&seq).map(|s| s.data.as_slice())
+    }
+
+    /// Populates `out` with what to send now (clearing `out` first): an acknowledgement
+    /// if one is due, retransmissions whose timer ran out, and new segments while the
+    /// window has room. Segment bytes stay in `in_flight` and are borrowed via
+    /// [`Self::segment_data`] with zero per-segment heap allocations in steady state.
+    pub fn poll_into(&mut self, now: Instant, out: &mut Vec<TxItem>) {
+        out.clear();
         if self.ack_due {
             self.ack_due = false;
-            out.push(self.ack());
+            out.push(self.ack_item());
         }
         let mut timed_out = false;
         for (&seq, s) in self.in_flight.iter_mut() {
@@ -117,13 +139,13 @@ impl Stream {
                 s.at = now;
                 s.tries += 1;
                 self.resent += 1;
-                out.push(Out::Seg { seq, data: Arc::clone(&s.data) });
+                out.push(TxItem::Seg { seq });
             } else if now.duration_since(s.at) >= self.rto * (1u32 << s.tries.min(4)) {
                 s.at = now;
                 s.tries += 1;
                 self.resent += 1;
                 timed_out = true;
-                out.push(Out::Seg { seq, data: Arc::clone(&s.data) });
+                out.push(TxItem::Seg { seq });
             }
         }
         if timed_out {
@@ -136,16 +158,38 @@ impl Stream {
             && self.in_flight.len() < MAX_IN_FLIGHT
         {
             let n = self.queued.len().min(MAX_SEG);
-            let data: Arc<[u8]> = self.queued.drain(..n).collect();
+            let mut data = self.tx_pool.pop().unwrap_or_else(|| Vec::with_capacity(MAX_SEG));
+            data.clear();
+            let (a, b) = self.queued.as_slices();
+            if a.len() >= n {
+                data.extend_from_slice(&a[..n]);
+            } else {
+                data.extend_from_slice(a);
+                data.extend_from_slice(&b[..n - a.len()]);
+            }
+            self.queued.drain(..n);
             let seq = self.next_seq;
             self.next_seq = self.next_seq.wrapping_add(1);
-            self.in_flight.insert(seq, Sent { data: Arc::clone(&data), at: now, tries: 0, fast: false });
-            out.push(Out::Seg { seq, data });
+            self.in_flight.insert(seq, Sent { data, at: now, tries: 0, fast: false });
+            out.push(TxItem::Seg { seq });
         }
-        out
     }
 
-    fn ack(&self) -> Out {
+    /// What to send now: an acknowledgement if one is due, retransmissions whose timer
+    /// ran out, and new segments while the window has room.
+    pub fn poll(&mut self, now: Instant) -> Vec<Out> {
+        let mut items = Vec::new();
+        self.poll_into(now, &mut items);
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                TxItem::Seg { seq } => self.segment_data(seq).map(|d| Out::Seg { seq, data: Arc::from(d) }),
+                TxItem::Ack { next, sack } => Some(Out::Ack { next, sack }),
+            })
+            .collect()
+    }
+
+    fn ack_item(&self) -> TxItem {
         let mut sack = 0u64;
         for &s in self.ahead.keys() {
             let off = s.wrapping_sub(self.expected).wrapping_sub(1);
@@ -153,29 +197,54 @@ impl Stream {
                 sack |= 1u64 << off;
             }
         }
-        Out::Ack { next: self.expected, sack }
+        TxItem::Ack { next: self.expected, sack }
+    }
+
+    /// A segment arrived: passes in-order byte slices directly to `deliver` without
+    /// allocating on the common in-order fast path, then drains any contiguous buffered
+    /// out-of-order segments and recycles their buffers.
+    pub fn on_segment_with<E>(
+        &mut self,
+        seq: u32,
+        data: &[u8],
+        mut deliver: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.ack_due = true;
+        let off = seq.wrapping_sub(self.expected);
+        if off >= RECV_WINDOW {
+            return Ok(()); // old (a duplicate) or too far ahead
+        }
+        if off == 0 {
+            self.expected = self.expected.wrapping_add(1);
+            deliver(data)?;
+            while let Some(mut d) = self.ahead.remove(&self.expected) {
+                self.expected = self.expected.wrapping_add(1);
+                let res = deliver(&d);
+                if self.rx_pool.len() < RX_POOL_CAP && d.capacity() <= MAX_SEG_IN {
+                    d.clear();
+                    self.rx_pool.push(d);
+                }
+                res?;
+            }
+        } else if !self.ahead.contains_key(&seq) {
+            let mut buf = self
+                .rx_pool
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(data.len().min(MAX_SEG_IN)));
+            buf.clear();
+            buf.extend_from_slice(data);
+            self.ahead.insert(seq, buf);
+        }
+        Ok(())
     }
 
     /// A segment arrived: returns the bytes that are now in order.
     pub fn on_segment(&mut self, seq: u32, data: &[u8]) -> Vec<u8> {
-        self.ack_due = true;
-        let off = seq.wrapping_sub(self.expected);
-        if off >= RECV_WINDOW {
-            return Vec::new(); // old (a duplicate) or too far ahead
-        }
-        // The one expected next (most segments): copy once into the ready buffer.
-        // `ahead` never holds the expected one (it's drained below).
-        let mut ready = if off == 0 {
-            self.expected = self.expected.wrapping_add(1);
-            data.to_vec()
-        } else {
-            self.ahead.entry(seq).or_insert_with(|| data.to_vec());
-            Vec::new()
-        };
-        while let Some(d) = self.ahead.remove(&self.expected) {
-            ready.extend_from_slice(&d);
-            self.expected = self.expected.wrapping_add(1);
-        }
+        let mut ready = Vec::new();
+        let Ok(()) = self.on_segment_with::<std::convert::Infallible>(seq, data, |chunk| {
+            ready.extend_from_slice(chunk);
+            Ok(())
+        });
         ready
     }
 
@@ -188,6 +257,7 @@ impl Stream {
             let above = s.wrapping_sub(next).wrapping_sub(1);
             next.wrapping_sub(s).wrapping_sub(1) < MAX_IN_FLIGHT as u32 * 4 || (above < 64 && sack & (1u64 << above) != 0)
         };
+        let tx_pool = &mut self.tx_pool;
         self.in_flight.retain(|&s, sent| {
             if !acked(s) {
                 return true;
@@ -195,6 +265,11 @@ impl Stream {
             acked_new += 1;
             if sent.tries == 0 {
                 sample = Some(now.duration_since(sent.at));
+            }
+            let mut buf = std::mem::take(&mut sent.data);
+            if tx_pool.len() < MAX_IN_FLIGHT && buf.capacity() >= MAX_SEG && buf.capacity() <= MAX_SEG * 2 {
+                buf.clear();
+                tx_pool.push(buf);
             }
             false
         });
@@ -398,60 +473,116 @@ mod tests {
     #[test]
     fn retransmits_share_segment_buffer_without_cloning() {
         let mut a = Stream::default();
+        let mut out = Vec::new();
         let t0 = Instant::now();
         a.write(&vec![42u8; MAX_SEG]);
-        let initial0: Vec<(u32, Arc<[u8]>)> = a
-            .poll(t0)
-            .into_iter()
-            .filter_map(|o| match o {
-                Out::Seg { seq, data } => Some((seq, data)),
-                Out::Ack { .. } => None,
-            })
-            .collect();
-        assert_eq!(initial0.len(), 1);
-        assert_eq!(initial0[0].0, 0);
-        let seg0 = Arc::clone(&initial0[0].1);
+        a.poll_into(t0, &mut out);
+        assert_eq!(out, [TxItem::Seg { seq: 0 }]);
+        let seg0_ptr = a.segment_data(0).unwrap().as_ptr();
 
         // Send 3 later segments at t1 so SACKing them at t2 establishes a 20 ms SRTT
         // while seq 0 is 120 ms old (>= 1.25 * 20 ms), triggering fast retransmit.
         let t1 = t0 + Duration::from_millis(100);
         a.write(&vec![43u8; MAX_SEG * 3]);
-        let initial_rest: Vec<(u32, Arc<[u8]>)> = a
-            .poll(t1)
-            .into_iter()
-            .filter_map(|o| match o {
-                Out::Seg { seq, data } => Some((seq, data)),
-                Out::Ack { .. } => None,
-            })
-            .collect();
-        assert_eq!(initial_rest.len(), 3);
+        a.poll_into(t1, &mut out);
+        assert_eq!(out.len(), 3);
 
         let t2 = t1 + Duration::from_millis(20);
         a.on_ack(0, 0b111, t2);
-        let fast: Vec<(u32, Arc<[u8]>)> = a
-            .poll(t2)
-            .into_iter()
-            .filter_map(|o| match o {
-                Out::Seg { seq, data } => Some((seq, data)),
-                Out::Ack { .. } => None,
-            })
-            .collect();
-        assert_eq!(fast.len(), 1);
-        assert_eq!(fast[0].0, 0);
-        assert!(Arc::ptr_eq(&seg0, &fast[0].1), "fast retransmit must reuse the Arc<[u8]> buffer");
+        a.poll_into(t2, &mut out);
+        assert_eq!(out, [TxItem::Seg { seq: 0 }]);
+        assert_eq!(
+            a.segment_data(0).unwrap().as_ptr(),
+            seg0_ptr,
+            "fast retransmit must reuse the in-flight segment buffer"
+        );
 
         // Timeout retransmit of seq 0 after backed-off RTO (2 * rto).
         let t3 = t2 + MAX_RTO * 2;
-        let timeout: Vec<(u32, Arc<[u8]>)> = a
-            .poll(t3)
-            .into_iter()
-            .filter_map(|o| match o {
-                Out::Seg { seq, data } => Some((seq, data)),
-                Out::Ack { .. } => None,
-            })
-            .collect();
-        assert_eq!(timeout.len(), 1);
-        assert_eq!(timeout[0].0, 0);
-        assert!(Arc::ptr_eq(&seg0, &timeout[0].1), "timeout retransmit must reuse the Arc<[u8]> buffer");
+        a.poll_into(t3, &mut out);
+        assert_eq!(out, [TxItem::Seg { seq: 0 }]);
+        assert_eq!(
+            a.segment_data(0).unwrap().as_ptr(),
+            seg0_ptr,
+            "timeout retransmit must reuse the in-flight segment buffer"
+        );
+
+        // Once acknowledged, the buffer returns to the TX pool and is reused for new segments.
+        a.on_ack(4, 0, t3);
+        assert!(a.idle());
+        assert!(!a.tx_pool.is_empty());
+        let pooled_ptrs: Vec<*const u8> = a.tx_pool.iter().map(|b| b.as_ptr()).collect();
+        a.write(&vec![99u8; MAX_SEG]);
+        a.poll_into(t3, &mut out);
+        assert_eq!(out, [TxItem::Seg { seq: 4 }]);
+        let reused_ptr = a.segment_data(4).unwrap().as_ptr();
+        assert!(pooled_ptrs.contains(&reused_ptr), "new segment must reuse a pooled TX buffer");
+    }
+
+    #[test]
+    fn on_segment_with_in_order_fast_path_and_rx_pool_reuse() {
+        let mut s = Stream::default();
+        let payload0 = [10u8, 20, 30, 40];
+        let mut saw_ptr = None;
+        let mut delivered = Vec::new();
+        let Ok(()) = s.on_segment_with::<std::convert::Infallible>(0, &payload0, |chunk| {
+            saw_ptr = Some(chunk.as_ptr());
+            delivered.extend_from_slice(chunk);
+            Ok(())
+        });
+        assert_eq!(saw_ptr, Some(payload0.as_ptr()), "in-order fast path must pass input slice directly");
+        assert_eq!(delivered, payload0);
+
+        // Out-of-order segments (2, 3) buffered, then gap (1) fills and drains both,
+        // recycling their buffers into `rx_pool`.
+        let Ok(()) = s.on_segment_with::<std::convert::Infallible>(2, b"cc", |_| Ok(()));
+        let Ok(()) = s.on_segment_with::<std::convert::Infallible>(3, b"dd", |_| Ok(()));
+        assert_eq!(s.ahead.len(), 2);
+        let mut chunks = Vec::new();
+        let Ok(()) = s.on_segment_with::<std::convert::Infallible>(1, b"bb", |c| {
+            chunks.push(c.to_vec());
+            Ok(())
+        });
+        assert_eq!(chunks, vec![b"bb".to_vec(), b"cc".to_vec(), b"dd".to_vec()]);
+        assert!(s.ahead.is_empty());
+        assert_eq!(s.rx_pool.len(), 2);
+
+        // Next out-of-order segment reuses a pooled buffer without allocating.
+        let pooled_ptr = s.rx_pool.last().unwrap().as_ptr();
+        let Ok(()) = s.on_segment_with::<std::convert::Infallible>(5, b"ff", |_| Ok(()));
+        assert_eq!(s.ahead.get(&5).unwrap().as_ptr(), pooled_ptr);
+    }
+
+    #[test]
+    fn poll_into_respects_max_in_flight_and_wraps_ring_queue() {
+        let mut a = Stream { cwnd: (MAX_IN_FLIGHT * 2) as f64, next_seq: u32::MAX - 2, ..Default::default() };
+        let mut b = Stream { expected: u32::MAX - 2, ..Default::default() };
+        let now = Instant::now();
+        let mut out = Vec::new();
+
+        // Prime and drain the VecDeque so its internal ring buffer wraps across two slices.
+        a.write(&vec![0xAAu8; MAX_SEG * 3]);
+        a.poll_into(now, &mut out);
+        assert_eq!(out.len(), 3);
+        let mut got = Vec::new();
+        for &item in &out {
+            if let TxItem::Seg { seq } = item {
+                let data = a.segment_data(seq).unwrap();
+                let Ok(()) = b.on_segment_with::<std::convert::Infallible>(seq, data, |c| {
+                    got.extend_from_slice(c);
+                    Ok(())
+                });
+            }
+        }
+        assert_eq!(got.len(), MAX_SEG * 3);
+        a.on_ack(b.expected, 0, now);
+        assert!(a.idle());
+
+        // Queue more than MAX_IN_FLIGHT segments; poll_into must cap at MAX_IN_FLIGHT.
+        a.write(&vec![0x55u8; MAX_SEG * (MAX_IN_FLIGHT + 5)]);
+        a.poll_into(now, &mut out);
+        assert_eq!(out.len(), MAX_IN_FLIGHT);
+        assert_eq!(a.in_flight.len(), MAX_IN_FLIGHT);
+        assert_eq!(a.queued.len(), MAX_SEG * 5);
     }
 }

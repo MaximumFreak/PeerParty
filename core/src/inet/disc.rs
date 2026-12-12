@@ -298,7 +298,7 @@ pub(super) fn disc_loop(sh: &Arc<Shared>) {
 pub(super) fn kick_blocked(sh: &Arc<Shared>) {
     let Some(p) = &sh.pubs else { return };
     let now = Instant::now();
-    let mut acts = Vec::new();
+    let mut acts = ActBuf::default();
     {
         let mut ss = sh.sessions.lock();
         let cx = sh.cx();
@@ -313,7 +313,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
             acts.push(Act::Ban(a));
         }
     }
-    run(sh, acts);
+    run(sh, &mut acts);
 }
 
 pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {

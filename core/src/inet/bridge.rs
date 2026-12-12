@@ -58,9 +58,7 @@ pub(super) enum PushError {
 
 #[derive(Default)]
 struct PipeState {
-    chunks: VecDeque<Vec<u8>>,
-    head_off: usize,
-    buffered: usize,
+    buf: VecDeque<u8>,
     write_closed: bool,
     read_closed: bool,
 }
@@ -78,7 +76,7 @@ impl PipeHalf {
         })
     }
 
-    fn push(&self, data: Vec<u8>, max_bytes: usize) -> Result<(), PushError> {
+    fn push_slice(&self, data: &[u8], max_bytes: usize) -> Result<(), PushError> {
         if data.is_empty() {
             return Ok(());
         }
@@ -86,16 +84,15 @@ impl PipeHalf {
         if s.write_closed || s.read_closed {
             return Err(PushError::Closed);
         }
-        if s.buffered.saturating_add(data.len()) > max_bytes {
+        if s.buf.len().saturating_add(data.len()) > max_bytes {
             return Err(PushError::Full);
         }
-        s.buffered += data.len();
-        s.chunks.push_back(data);
+        s.buf.extend(data);
         self.wake_read.notify_one();
         Ok(())
     }
 
-    /// Graceful write-side EOF: already-buffered chunks remain readable before EOF.
+    /// Graceful write-side EOF: already-buffered bytes remain readable before EOF.
     fn close_write(&self) {
         let mut s = self.state.lock();
         if !s.write_closed {
@@ -104,23 +101,19 @@ impl PipeHalf {
         }
     }
 
-    /// Hard close: drops unread chunks and immediately wakes any blocked reader with EOF.
+    /// Hard close: drops unread bytes and immediately wakes any blocked reader with EOF.
     fn close_both(&self) {
         let mut s = self.state.lock();
         s.write_closed = true;
         s.read_closed = true;
-        s.chunks.clear();
-        s.head_off = 0;
-        s.buffered = 0;
+        s.buf.clear();
         self.wake_read.notify_all();
     }
 
     fn close_read(&self) {
         let mut s = self.state.lock();
         s.read_closed = true;
-        s.chunks.clear();
-        s.head_off = 0;
-        s.buffered = 0;
+        s.buf.clear();
         self.wake_read.notify_all();
     }
 }
@@ -130,8 +123,8 @@ pub(super) struct PipeWriter {
 }
 
 impl PipeWriter {
-    pub(super) fn push(&self, data: Vec<u8>, max_bytes: usize) -> Result<(), PushError> {
-        self.half.push(data, max_bytes)
+    pub(super) fn push_slice(&self, data: &[u8], max_bytes: usize) -> Result<(), PushError> {
+        self.half.push_slice(data, max_bytes)
     }
 
     pub(super) fn close_write(&self) {
@@ -173,17 +166,16 @@ impl Read for PipeReader {
         let deadline = self.read_timeout.map(|d| Instant::now() + d);
         let mut s = self.half.state.lock();
         loop {
-            if let Some(front) = s.chunks.front() {
-                let front_len = front.len();
-                let avail = &front[s.head_off..];
-                let n = avail.len().min(buf.len());
-                buf[..n].copy_from_slice(&avail[..n]);
-                s.head_off += n;
-                s.buffered -= n;
-                if s.head_off == front_len {
-                    s.chunks.pop_front();
-                    s.head_off = 0;
+            if !s.buf.is_empty() {
+                let n = s.buf.len().min(buf.len());
+                let (a, b) = s.buf.as_slices();
+                if a.len() >= n {
+                    buf[..n].copy_from_slice(&a[..n]);
+                } else {
+                    buf[..a.len()].copy_from_slice(a);
+                    buf[a.len()..n].copy_from_slice(&b[..n - a.len()]);
                 }
+                s.buf.drain(..n);
                 return Ok(n);
             }
             if s.write_closed || s.read_closed {
@@ -441,7 +433,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             eof: eof.clone(),
         });
         let early = std::mem::take(&mut s.early);
-        if let Err(e) = s.deliver(early) {
+        if let Err(e) = s.deliver(&early) {
             sh.log(&format!("{tag}: {e}"));
             closed.store(true, Ordering::Relaxed);
             true
@@ -518,8 +510,8 @@ mod tests {
         let w = PipeWriter { half: half.clone() };
         let mut r = PipeReader { half, read_timeout: None };
 
-        w.push(b"hello ".to_vec(), 1024).unwrap();
-        w.push(b"world".to_vec(), 1024).unwrap();
+        w.push_slice(b"hello ", 1024).unwrap();
+        w.push_slice(b"world", 1024).unwrap();
         w.close_write();
 
         let mut buf = [0u8; 4];
@@ -540,14 +532,14 @@ mod tests {
         let w = PipeWriter { half: half.clone() };
         let mut r = PipeReader { half, read_timeout: None };
 
-        w.push(vec![1u8; 8], 10).unwrap();
-        assert_eq!(w.push(vec![2u8; 4], 10), Err(PushError::Full));
-        w.push(vec![3u8; 2], 10).unwrap();
+        w.push_slice(&[1u8; 8], 10).unwrap();
+        assert_eq!(w.push_slice(&[2u8; 4], 10), Err(PushError::Full));
+        w.push_slice(&[3u8; 2], 10).unwrap();
 
         w.close_both();
         let mut buf = [0u8; 16];
         assert_eq!(r.read(&mut buf).unwrap(), 0, "hard close drops unread bytes and returns EOF");
-        assert_eq!(w.push(vec![4u8; 1], 10), Err(PushError::Closed));
+        assert_eq!(w.push_slice(&[4u8; 1], 10), Err(PushError::Closed));
     }
 
     #[test]

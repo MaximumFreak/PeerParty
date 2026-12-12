@@ -64,7 +64,7 @@ use crate::hello::HelloRewriter;
 use crate::id::PeerId;
 use crypto::{Ephemeral, Keys, Replay};
 use dht::Dht;
-use stream::{Out, Stream};
+use stream::Stream;
 
 /// A peer that connects again from another address while its old session has been
 /// quiet this long (two keepalives missed: the old copy is gone, e.g. a game restarted)
@@ -957,101 +957,134 @@ impl Inet {
     }
 }
 
+/// Maximum datagrams drained per socket wake and `sessions` lock acquisition during bursts.
+const RECV_BATCH: usize = 16;
+
 fn recv_loop(sh: &Arc<Shared>) {
-    let mut buf = vec![0u8; 65536];
+    let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
+    let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
+    let mut acts = ActBuf::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sh.sock.recv_from(&mut buf) else { continue };
-        let d = &mut buf[..n];
-        if d.first() == Some(&MAGIC) {
-            if d.len() >= HEAD && d[1] == PROTO {
-                let (acts, has_waiters) = {
-                    let mut s = sh.sessions.lock();
-                    (on_packet(sh, &mut s, from, d, Instant::now()), sh.drain_waiters.load(Ordering::Relaxed) > 0)
-                };
-                if has_waiters {
-                    sh.drained.notify_all();
-                }
-                run(sh, acts);
+        let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else { continue };
+        batch.clear();
+        batch.push((0, n, from));
+        crate::sys::recv_batch_nonblocking(&sh.sock, &mut bufs[1..], 1, &mut batch);
+        let now = Instant::now();
+
+        let mut has_relay = false;
+        let mut has_session_pkt = false;
+        for &(idx, len, _) in &batch {
+            let d = &bufs[idx][..len];
+            if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO {
+                has_session_pkt = true;
+            } else if relay::is_relay(d) {
+                has_relay = true;
             }
-        } else if relay::is_relay(d) {
-            if *sh.relay_addr.lock() == Some(from)
-                && let Some(frame) = relay::decode(d)
-            {
-                match frame {
-                    relay::Frame::ChallengeAck { nonce, cookie } => {
-                        let ok = sh.disc.lock().relay.matches_nonce(nonce);
-                        if ok {
-                            let pkt = relay::encode_register(&sh.relay_room_tag, &sh.relay_token, &nonce, &cookie);
-                            let _ = sh.sock.send_to(&pkt, from);
-                        }
-                    }
-                    relay::Frame::Registered { nonce } => {
-                        let now = Instant::now();
-                        let (send_list, first_log) = sh.disc.lock().relay.on_registered(nonce, now);
-                        if first_log {
-                            sh.log("relay: registered");
-                        }
-                        if send_list {
-                            let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
-                            let _ = sh.sock.send_to(&pkt, from);
-                        }
-                    }
-                    relay::Frame::Peers { tokens } => {
-                        let now = Instant::now();
-                        sh.disc.lock().update_relay_peers(sh.relay_token, &tokens, now);
-                    }
-                    relay::Frame::Forward { room_tag, src, dst, payload } => {
-                        if room_tag == sh.relay_room_tag
-                            && dst == sh.relay_token
-                            && src != sh.relay_token
-                            && payload.len() >= HEAD
-                            && payload[0] == MAGIC
-                            && payload[1] == PROTO
-                        {
-                            let payload_off = payload.as_ptr() as usize - d.as_ptr() as usize;
-                            let payload_len = payload.len();
+        }
+        let relay_addr = if has_relay { *sh.relay_addr.lock() } else { None };
+        if !has_session_pkt && relay_addr.is_some() {
+            for &(idx, len, from) in &batch {
+                let d = &bufs[idx][..len];
+                if relay_addr == Some(from) && relay::is_relay(d) && d[3] == relay::OP_FORWARD {
+                    has_session_pkt = true;
+                    break;
+                }
+            }
+        }
+
+        if has_session_pkt {
+            let has_waiters = {
+                let mut s = sh.sessions.lock();
+                for &(idx, len, from) in &batch {
+                    let d = &mut bufs[idx][..len];
+                    if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO {
+                        on_packet_into(sh, &mut s, from, d, now, &mut acts);
+                    } else if relay_addr == Some(from) {
+                        let fwd = relay::decode(d).and_then(|frame| match frame {
+                            relay::Frame::Forward { room_tag, src, dst, payload }
+                                if room_tag == sh.relay_room_tag
+                                    && dst == sh.relay_token
+                                    && src != sh.relay_token
+                                    && payload.len() >= HEAD
+                                    && payload[0] == MAGIC
+                                    && payload[1] == PROTO =>
+                            {
+                                let off = payload.as_ptr() as usize - d.as_ptr() as usize;
+                                Some((src, off, payload.len()))
+                            }
+                            _ => None,
+                        });
+                        if let Some((src, off, plen)) = fwd {
                             let synth = relay::synthetic_addr(&src);
-                            let acts = {
-                                let mut s = sh.sessions.lock();
-                                on_packet_relayed(
-                                    sh,
-                                    &mut s,
-                                    synth,
-                                    &mut d[payload_off..payload_off + payload_len],
-                                    Instant::now(),
-                                    Some(src),
-                                )
-                            };
-                            sh.drained.notify_all();
-                            run(sh, acts);
+                            on_packet_relayed_into(sh, &mut s, synth, &mut d[off..off + plen], now, Some(src), &mut acts);
                         }
                     }
-                    relay::Frame::ChallengeReq { .. }
-                    | relay::Frame::Register { .. }
-                    | relay::Frame::List { .. } => {}
                 }
+                sh.drain_waiters.load(Ordering::Relaxed) > 0
+            };
+            if has_waiters {
+                sh.drained.notify_all();
             }
-        } else if stun::is_stun(d) {
-            if let Some((txid, mapped)) = stun::parse_response(d) {
-                let mut disc = sh.disc.lock();
-                if let Some(server) = disc.stun_tx.remove(&txid) {
-                    if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
-                        sh.log(&format!("stun: {} sees us as {}", redact::addr(server), redact::own(mapped)));
-                        let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
-                        sh.nat_stride.store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
-                    }
-                    disc.selves.insert(mapped);
-                }
-            }
-        } else if dht::is_dht(d) {
-            let mut disc = sh.disc.lock();
-            if let Some(x) = &mut disc.dht {
-                let before = x.external;
-                x.handle(from, d);
-                if let Some(e) = x.external
-                    && before != Some(e)
+            run(sh, &mut acts);
+        }
+
+        for &(idx, len, from) in &batch {
+            let d = &bufs[idx][..len];
+            if d.first() == Some(&MAGIC) {
+                continue;
+            } else if relay::is_relay(d) {
+                if relay_addr == Some(from)
+                    && let Some(frame) = relay::decode(d)
                 {
-                    disc.selves.insert(e);
+                    match frame {
+                        relay::Frame::ChallengeAck { nonce, cookie } => {
+                            let ok = sh.disc.lock().relay.matches_nonce(nonce);
+                            if ok {
+                                let pkt = relay::encode_register(&sh.relay_room_tag, &sh.relay_token, &nonce, &cookie);
+                                let _ = sh.sock.send_to(&pkt, from);
+                            }
+                        }
+                        relay::Frame::Registered { nonce } => {
+                            let (send_list, first_log) = sh.disc.lock().relay.on_registered(nonce, now);
+                            if first_log {
+                                sh.log("relay: registered");
+                            }
+                            if send_list {
+                                let pkt = relay::encode_list(&sh.relay_room_tag, &sh.relay_token);
+                                let _ = sh.sock.send_to(&pkt, from);
+                            }
+                        }
+                        relay::Frame::Peers { tokens } => {
+                            sh.disc.lock().update_relay_peers(sh.relay_token, &tokens, now);
+                        }
+                        relay::Frame::Forward { .. }
+                        | relay::Frame::ChallengeReq { .. }
+                        | relay::Frame::Register { .. }
+                        | relay::Frame::List { .. } => {}
+                    }
+                }
+            } else if stun::is_stun(d) {
+                if let Some((txid, mapped)) = stun::parse_response(d) {
+                    let mut disc = sh.disc.lock();
+                    if let Some(server) = disc.stun_tx.remove(&txid) {
+                        if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
+                            sh.log(&format!("stun: {} sees us as {}", redact::addr(server), redact::own(mapped)));
+                            let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
+                            sh.nat_stride.store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
+                        }
+                        disc.selves.insert(mapped);
+                    }
+                }
+            } else if dht::is_dht(d) {
+                let mut disc = sh.disc.lock();
+                if let Some(x) = &mut disc.dht {
+                    let before = x.external;
+                    x.handle(from, d);
+                    if let Some(e) = x.external
+                        && before != Some(e)
+                    {
+                        disc.selves.insert(e);
+                    }
                 }
             }
         }
@@ -1063,31 +1096,49 @@ fn recv_loop(sh: &Arc<Shared>) {
 /// from the start (an IPv6 address in PEERPARTY_INET_PEERS).
 fn recv6_loop(sh: &Arc<Shared>) {
     let Some(sock) = &sh.sock6 else { return };
-    let mut buf = vec![0u8; 65536];
+    let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
+    let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
+    let mut acts = ActBuf::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
-        let d = &mut buf[..n];
-        if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
-            let (acts, has_waiters) = {
-                let mut s = sh.sessions.lock();
-                (on_packet(sh, &mut s, from, d, Instant::now()), sh.drain_waiters.load(Ordering::Relaxed) > 0)
-            };
-            if has_waiters {
-                sh.drained.notify_all();
-            }
-            run(sh, acts);
+        let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else { continue };
+        batch.clear();
+        batch.push((0, n, from));
+        crate::sys::recv_batch_nonblocking(sock, &mut bufs[1..], 1, &mut batch);
+        let now = Instant::now();
+        let has_pkt = batch.iter().any(|&(idx, len, _)| {
+            let d = &bufs[idx][..len];
+            d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE)
+        });
+        if !has_pkt {
+            continue;
         }
+        let has_waiters = {
+            let mut s = sh.sessions.lock();
+            for &(idx, len, from) in &batch {
+                let d = &mut bufs[idx][..len];
+                if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
+                    on_packet_into(sh, &mut s, from, d, now, &mut acts);
+                }
+            }
+            sh.drain_waiters.load(Ordering::Relaxed) > 0
+        };
+        if has_waiters {
+            sh.drained.notify_all();
+        }
+        run(sh, &mut acts);
     }
 }
 
 fn tick_loop(sh: &Arc<Shared>) {
+    let mut acts = ActBuf::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let (acts, has_waiters) = {
+        let has_waiters = {
             let mut ss = sh.sessions.lock();
-            (tick_sessions(sh, &mut ss, now), sh.drain_waiters.load(Ordering::Relaxed) > 0)
+            tick_sessions_into(sh, &mut ss, now, &mut acts);
+            sh.drain_waiters.load(Ordering::Relaxed) > 0
         };
-        run(sh, acts);
+        run(sh, &mut acts);
         if has_waiters {
             sh.drained.notify_all();
         }
@@ -1097,11 +1148,11 @@ fn tick_loop(sh: &Arc<Shared>) {
     }
 }
 
-fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
-    for a in acts {
+fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
+    for a in acts.acts.drain(..) {
         match a {
             Act::Bridge(addr, epoch, id) => start_bridge(sh, addr, epoch, id),
-            Act::Dgram(mesh, data) => sh.host.tunnel_dgram(mesh, &data),
+            Act::Dgram(mesh, range) => sh.host.tunnel_dgram(mesh, &acts.dgram_bytes[range]),
             Act::Gone(bridge, leaving) => {
                 if let Some(b) = bridge {
                     // Mark the tunnel down (and `leaving`) before closing the pipe so
@@ -1136,6 +1187,7 @@ fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
             }
         }
     }
+    acts.clear_bytes();
 }
 
 /// Builds handshake packets the way a peer (or an attacker who knows the room) would:
@@ -1448,28 +1500,28 @@ mod tests {
         assert_eq!(addrs6_frame(&addrs).len(), 2 + MAX_ALT * 18);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(false, true), &f, now, &mut Vec::new()).is_ok());
+        assert!(frames(&mut s, &cx(false, true), &f, now, &mut ActBuf::default()).is_ok());
         assert_eq!(s.alt, addrs[1..].iter().filter(|a| a.port() != 3).take(MAX_ALT).copied().collect::<Vec<_>>());
         assert!(s.probe_until.is_some() && s.path == v4);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f, now, &mut Vec::new()).is_ok());
+        assert!(frames(&mut s, &cx(true, true), &f, now, &mut ActBuf::default()).is_ok());
         assert_eq!(s.alt[..2], addrs[1..3]);
 
         // No IPv6 socket here: ignored.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, false), &f, now, &mut Vec::new()).is_ok());
+        assert!(frames(&mut s, &cx(true, false), &f, now, &mut ActBuf::default()).is_ok());
         assert!(s.alt.is_empty() && s.probe_until.is_none());
 
         // Cut short: a bad frame ends the session.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f[..f.len() - 1], now, &mut Vec::new()).is_err());
-        assert!(frames(&mut s, &cx(true, true), &[F_ADDRS6], now, &mut Vec::new()).is_err());
+        assert!(frames(&mut s, &cx(true, true), &f[..f.len() - 1], now, &mut ActBuf::default()).is_err());
+        assert!(frames(&mut s, &cx(true, true), &[F_ADDRS6], now, &mut ActBuf::default()).is_err());
 
         // The peer stopped listing the address we use: back to its IPv4 one.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
         s.path = addrs[1];
-        assert!(frames(&mut s, &cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut Vec::new()).is_ok());
+        assert!(frames(&mut s, &cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut ActBuf::default()).is_ok());
         assert_eq!((s.path, s.alt.clone()), (v4, vec![addrs[3]]));
     }
 
@@ -1636,5 +1688,55 @@ mod tests {
         assert!(!d.relay_peers.contains_key(&a));
         assert_eq!(d.relay_peers.get(&b), Some(&t0));
         assert_eq!(d.relay_peers.get(&c), Some(&t1));
+    }
+
+    #[test]
+    fn recv_batch_nonblocking_drains_burst_up_to_cap_without_blocking() {
+        let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let dst = rx.local_addr().unwrap();
+        let src = tx.local_addr().unwrap();
+
+        let total = RECV_BATCH + 4;
+        for i in 0..total {
+            tx.send_to(&[i as u8; 8], dst).unwrap();
+        }
+
+        let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 64]).collect();
+        let mut batch = Vec::with_capacity(RECV_BATCH);
+
+        // First wake drains up to RECV_BATCH packets (1 blocking + up to RECV_BATCH - 1 non-blocking).
+        let (n, from) = rx.recv_from(&mut bufs[0]).unwrap();
+        assert_eq!(from, src);
+        batch.push((0, n, from));
+        crate::sys::recv_batch_nonblocking(&rx, &mut bufs[1..], 1, &mut batch);
+        assert!(batch.len() <= RECV_BATCH);
+
+        let mut seen: Vec<u8> = batch.iter().map(|&(idx, len, _)| {
+            assert_eq!(len, 8);
+            bufs[idx][0]
+        }).collect();
+
+        // Drain the remaining queued datagrams.
+        while seen.len() < total {
+            batch.clear();
+            let (n, from) = rx.recv_from(&mut bufs[0]).unwrap();
+            assert_eq!(from, src);
+            batch.push((0, n, from));
+            crate::sys::recv_batch_nonblocking(&rx, &mut bufs[1..], 1, &mut batch);
+            for &(idx, len, _) in &batch {
+                assert_eq!(len, 8);
+                seen.push(bufs[idx][0]);
+            }
+        }
+        assert_eq!(seen, (0..total as u8).collect::<Vec<_>>());
+
+        // Empty socket must return immediately without blocking.
+        batch.clear();
+        let t0 = Instant::now();
+        crate::sys::recv_batch_nonblocking(&rx, &mut bufs, 0, &mut batch);
+        assert!(batch.is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(100));
     }
 }

@@ -247,6 +247,24 @@ pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
     }
 }
 
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
+/// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
+pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
+    let fd = sock.as_raw_socket() as SOCKET;
+    for (i, buf) in bufs.iter_mut().enumerate() {
+        let mut pfd = WSAPOLLFD { fd, events: POLLRDNORM, revents: 0 };
+        let ready = unsafe { WSAPoll(&mut pfd, 1, 0) };
+        if ready <= 0 || (pfd.revents & POLLRDNORM) == 0 {
+            break;
+        }
+        match sock.recv_from(buf) {
+            Ok((n, from)) => out.push((base_idx + i, n, from)),
+            Err(_) => break,
+        }
+    }
+}
+
 /// with broadcast on. std can't set SO_REUSEADDR before bind, so this builds the socket
 /// with winsock.
 pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
