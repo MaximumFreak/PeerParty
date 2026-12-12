@@ -20,7 +20,7 @@ pub mod gs {
 }
 
 pub mod ids {
-    pub use crate::steam::ids::{find_ids, lan_steam_id, rewrite};
+    pub use crate::steam::ids::{Swapped, find_ids, hex_head, lan_steam_id, rewrite};
 }
 
 pub mod lan {
