@@ -14,8 +14,9 @@ use super::ffi::{
     XConfigureEvent, XFocusChangeEvent, XMotionEvent, XWindowAttributes, match_xinerama_monitor,
 };
 use super::focus::{
-    IDLE_CURSOR_HIDE, PeerXidGuard, is_peer_xid, parse_proc_ppid, pid_in_session_tree,
-    should_hide_x11_cursor, should_ignore_focus_in, should_ignore_focus_out_mode,
+    IDLE_CURSOR_HIDE, PeerXidGuard, WaylandWindowGuard, is_peer_xid, is_session_pid,
+    parse_proc_ppid, pid_in_session_tree, set_session_pids, should_hide_x11_cursor,
+    should_ignore_focus_in, should_ignore_focus_out_mode,
 };
 use super::gamescope::{
     GAMESCOPE_NON_STEAM_GAME_ID, gamescope_launcher_steam_game_cardinal, gamescope_steam_game_id,
@@ -70,6 +71,18 @@ fn peer_xid_guard_registers_and_unregisters() {
         assert!(!is_peer_xid(0));
     }
     assert!(!is_peer_xid(id));
+
+    // Dropping the last X11 PeerXidGuard while a native Wayland window is still active
+    // must not wipe SESSION_PIDS; clearing happens only once both backends have closed.
+    let fake_pid = u32::MAX - 7;
+    let wl = WaylandWindowGuard::register(0);
+    let x11 = PeerXidGuard::register(0xCAFE_BABE);
+    set_session_pids(&[fake_pid]);
+    assert!(is_session_pid(fake_pid));
+    drop(x11);
+    assert!(is_session_pid(fake_pid), "SESSION_PIDS must survive while WaylandWindowGuard is active");
+    drop(wl);
+    assert!(!is_session_pid(fake_pid), "SESSION_PIDS must clear once all compositor windows close");
 }
 
 #[test]

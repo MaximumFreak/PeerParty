@@ -150,25 +150,50 @@ pub(in crate::host) fn make_swap_for(
     surface: u64,
     size: (u32, u32),
     sync_interval: u8,
-    old: Option<Swap>,
+    mut old: Option<Swap>,
     prefer_mailbox_vsync: bool,
 ) -> Option<Swap> {
+    let cleanup_old = |b: &mut Blitter, old: &mut Option<Swap>| {
+        if let Some(o) = old.take() {
+            drop_swap(b, f, o);
+        }
+    };
     let mut caps = [0u32; 13];
-    unsafe { (f.caps)(b.phys, surface, &mut caps) };
+    if unsafe { (f.caps)(b.phys, surface, &mut caps) } != 0 {
+        cleanup_old(b, &mut old);
+        return None;
+    }
     let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
     let can_transfer_dst = caps[12] & 0x2 != 0;
     if !can_render_target && !can_transfer_dst {
         eprintln!("peerparty: session: the window's swap chain supports neither render target nor transfer");
+        cleanup_old(b, &mut old);
         return None;
     }
     let mut n = 0u32;
-    unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) };
+    if unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) } < 0 || n == 0 {
+        cleanup_old(b, &mut old);
+        return None;
+    }
     let mut formats = vec![[0u32; 2]; n as usize];
-    unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) };
+    if unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) } < 0 || n == 0 {
+        cleanup_old(b, &mut old);
+        return None;
+    }
+    formats.truncate(n as usize);
     // BGRA or RGBA, UNORM, sRGB-encoded.
-    let format = formats.iter().take(n as usize).find(|f| f[0] == 44 && f[1] == 0).or_else(|| formats.iter().find(|f| f[0] == 37 && f[1] == 0)).copied()?;
+    let Some(format) = formats
+        .iter()
+        .find(|f| f[0] == 44 && f[1] == 0)
+        .or_else(|| formats.iter().find(|f| f[0] == 37 && f[1] == 0))
+        .copied()
+    else {
+        cleanup_old(b, &mut old);
+        return None;
+    };
     let extent = if caps[2] != u32::MAX { (caps[2], caps[3]) } else { (size.0.clamp(caps[4], caps[6].max(1)), size.1.clamp(caps[5], caps[7].max(1))) };
     if extent.0 == 0 || extent.1 == 0 {
+        cleanup_old(b, &mut old);
         return None;
     }
     let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
@@ -177,11 +202,14 @@ pub(in crate::host) fn make_swap_for(
         && let Some(get_modes) = f.present_modes
     {
         let mut mc = 0u32;
-        unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) };
-        let mut modes = vec![0u32; mc as usize];
-        if mc > 0 {
-            unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) };
-            modes.truncate(mc as usize);
+        let mut modes = Vec::new();
+        if unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) } >= 0 && mc > 0 {
+            modes.resize(mc as usize, 0);
+            if unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) } >= 0 {
+                modes.truncate(mc as usize);
+            } else {
+                modes.clear();
+            }
         }
         choose_present_mode_for(sync_interval, &modes, prefer_mailbox_vsync)
     } else {
@@ -219,24 +247,55 @@ pub(in crate::host) fn make_swap_for(
         old: old_swap,
     };
     let mut swap = 0u64;
-    let made = unsafe { (f.create)(b.dev, &info, 0, &mut swap) } == 0;
-    if let Some(o) = old {
-        drop_swap(b, f, o);
-    }
+    let made = unsafe { (f.create)(b.dev, &info, 0, &mut swap) } == 0 && swap != 0;
+    cleanup_old(b, &mut old);
     if !made {
         return None;
     }
     let mut count = 0u32;
-    unsafe { (f.images)(b.dev, swap, &mut count, std::ptr::null_mut()) };
+    if unsafe { (f.images)(b.dev, swap, &mut count, std::ptr::null_mut()) } < 0 || count == 0 {
+        unsafe { (f.destroy)(b.dev, swap, 0) };
+        return None;
+    }
     let mut images = vec![0u64; count as usize];
-    unsafe { (f.images)(b.dev, swap, &mut count, images.as_mut_ptr()) };
-    let sem = || {
+    if unsafe { (f.images)(b.dev, swap, &mut count, images.as_mut_ptr()) } < 0 || count == 0 {
+        unsafe { (f.destroy)(b.dev, swap, 0) };
+        return None;
+    }
+    images.truncate(count as usize);
+    let sem = || -> Option<u64> {
         let mut s = 0u64;
-        unsafe { (b.fx.create_semaphore)(b.dev, &[9, 0, 0], 0, &mut s) };
-        s
+        let ok = unsafe { (b.fx.create_semaphore)(b.dev, &[9, 0, 0], 0, &mut s) } == 0 && s != 0;
+        ok.then_some(s)
     };
-    let rendered = images.iter().map(|_| sem()).collect();
-    let acquired = [sem(), sem()];
+    let mut rendered = Vec::with_capacity(images.len());
+    for _ in 0..images.len() {
+        let Some(s) = sem() else {
+            unsafe {
+                for r in rendered {
+                    (b.fx.destroy_semaphore)(b.dev, r, 0);
+                }
+                (f.destroy)(b.dev, swap, 0);
+            }
+            return None;
+        };
+        rendered.push(s);
+    }
+    let mut acquired = [0u64; FRAMES];
+    let mut built_acq = 0usize;
+    while built_acq < FRAMES {
+        let Some(s) = sem() else {
+            unsafe {
+                for r in rendered.into_iter().chain(acquired[..built_acq].iter().copied()) {
+                    (b.fx.destroy_semaphore)(b.dev, r, 0);
+                }
+                (f.destroy)(b.dev, swap, 0);
+            }
+            return None;
+        };
+        acquired[built_acq] = s;
+        built_acq += 1;
+    }
     Some(Swap { swap, images, rendered, acquired, format: format[0], present_mode: mode, can_render_target, size: extent })
 }
 
