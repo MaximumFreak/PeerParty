@@ -37,7 +37,9 @@
 //! its copy has a whole snapshot.
 
 
-use std::sync::atomic::{AtomicU32, Ordering, fence};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::shm::{SeqLock, map_at};
 
 mod cursor;
 mod fast_path;
@@ -242,6 +244,40 @@ fn get(word: &AtomicU32) -> u32 {
     word.load(Ordering::Relaxed)
 }
 
+impl PadWords {
+    pub(crate) fn write(&self, p: &VirtualPad) {
+        put(&self.connected, u32::from(p.connected));
+        put(&self.buttons, p.buttons);
+        put(&self.left_trigger, p.left_trigger.into());
+        put(&self.right_trigger, p.right_trigger.into());
+        put(&self.thumb_lx, i32::from(p.thumb_lx) as u32);
+        put(&self.thumb_ly, i32::from(p.thumb_ly) as u32);
+        put(&self.thumb_rx, i32::from(p.thumb_rx) as u32);
+        put(&self.thumb_ry, i32::from(p.thumb_ry) as u32);
+        put(&self.packet_number, p.packet_number);
+        put(&self.xinput_slot, p.xinput_slot.map_or(0, |k| u32::from(k) + 1));
+        put(&self.hid_key_lo, p.hid_key as u32);
+        put(&self.hid_key_hi, (p.hid_key >> 32) as u32);
+    }
+
+    pub(crate) fn read(&self, wgi_id: u64) -> VirtualPad {
+        VirtualPad {
+            connected: get(&self.connected) != 0,
+            buttons: get(&self.buttons),
+            left_trigger: get(&self.left_trigger) as u8,
+            right_trigger: get(&self.right_trigger) as u8,
+            thumb_lx: get(&self.thumb_lx) as i16,
+            thumb_ly: get(&self.thumb_ly) as i16,
+            thumb_rx: get(&self.thumb_rx) as i16,
+            thumb_ry: get(&self.thumb_ry) as i16,
+            packet_number: get(&self.packet_number),
+            xinput_slot: get(&self.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
+            hid_key: u64::from(get(&self.hid_key_lo)) | (u64::from(get(&self.hid_key_hi)) << 32),
+            wgi_id,
+        }
+    }
+}
+
 impl InputHeader {
     /// A zeroed block, for one that isn't shared memory (tests, one process).
     pub fn new() -> InputHeader {
@@ -256,11 +292,7 @@ impl InputHeader {
     /// writer) writable for `'a`, and that other processes touch only through atomic
     /// word accesses (this layout). None when `len` is too short or `base` misaligned.
     pub unsafe fn from_raw<'a>(base: *const u8, len: usize) -> Option<&'a InputHeader> {
-        if base.is_null() || len < INPUT_BLOCK_SIZE || base.align_offset(std::mem::align_of::<InputHeader>()) != 0 {
-            return None;
-        }
-        // SAFETY: the caller's promise, and the checks above.
-        Some(unsafe { &*(base as *const InputHeader) })
+        unsafe { map_at(base, len, 0) }
     }
 
     /// The writer's start on a new block: its magic, after everything else is zero.
@@ -285,37 +317,10 @@ impl InputHeader {
         InputMode::from_u32(get(&self.mode)).unwrap_or_default()
     }
 
-    /// Marks a snapshot as being written; returns the odd sequence to give `end_write`.
-    /// A sequence left odd by a writer that died mid-write moves on to the next odd one.
-    fn begin_write(&self) -> u32 {
-        let odd = self.seq.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.seq.store(odd, Ordering::Release);
-        fence(Ordering::Release);
-        odd
-    }
-
-    /// Marks the snapshot begun at `odd` as complete.
-    fn end_write(&self, odd: u32) {
-        self.seq.store(odd.wrapping_add(1), Ordering::Release);
-    }
-
-    /// Writes a snapshot's words (its `seq` aside). Call between `begin_write` and
-    /// `end_write`.
+    /// Writes a snapshot's words (its `seq` aside). Call inside `SeqLock::write`.
     fn set_words(&self, s: &InputSnapshot) {
         put(&self.flags, s.flags);
-        let (p, w) = (&s.pad, &self.pad);
-        put(&w.connected, u32::from(p.connected));
-        put(&w.buttons, p.buttons);
-        put(&w.left_trigger, p.left_trigger.into());
-        put(&w.right_trigger, p.right_trigger.into());
-        put(&w.thumb_lx, i32::from(p.thumb_lx) as u32);
-        put(&w.thumb_ly, i32::from(p.thumb_ly) as u32);
-        put(&w.thumb_rx, i32::from(p.thumb_rx) as u32);
-        put(&w.thumb_ry, i32::from(p.thumb_ry) as u32);
-        put(&w.packet_number, p.packet_number);
-        put(&w.xinput_slot, p.xinput_slot.map_or(0, |k| u32::from(k) + 1));
-        put(&w.hid_key_lo, p.hid_key as u32);
-        put(&w.hid_key_hi, (p.hid_key >> 32) as u32);
+        self.pad.write(&s.pad);
         let (m, w) = (&s.mouse, &self.mouse);
         put(&w.active, u32::from(m.active));
         put(&w.cursor_x, m.cursor_x as u32);
@@ -351,33 +356,18 @@ impl InputHeader {
         put(&self.mode, s.mode.as_u32());
     }
 
-    /// The words now, whether or not they're mid-change.
-    fn read(&self) -> InputSnapshot {
-        let seq = self.seq.load(Ordering::Acquire);
-        let (p, m, k, r, pn) = (&self.pad, &self.mouse, &self.keyboard, &self.wheel, &self.pane);
+    /// Reads the snapshot words for `seq`. Call inside `SeqLock::read_once`.
+    fn read_words(&self, seq: u32) -> InputSnapshot {
+        let (m, k, r, pn) = (&self.mouse, &self.keyboard, &self.wheel, &self.pane);
         let mut keys = [0u32; KEY_WORDS];
         for (v, word) in keys.iter_mut().zip(&k.keys) {
             *v = get(word);
         }
-        let pad = VirtualPad {
-            connected: get(&p.connected) != 0,
-            buttons: get(&p.buttons),
-            left_trigger: get(&p.left_trigger) as u8,
-            right_trigger: get(&p.right_trigger) as u8,
-            thumb_lx: get(&p.thumb_lx) as i16,
-            thumb_ly: get(&p.thumb_ly) as i16,
-            thumb_rx: get(&p.thumb_rx) as i16,
-            thumb_ry: get(&p.thumb_ry) as i16,
-            packet_number: get(&p.packet_number),
-            xinput_slot: get(&p.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
-            hid_key: u64::from(get(&p.hid_key_lo)) | (u64::from(get(&p.hid_key_hi)) << 32),
-            wgi_id: 0,
-        };
         InputSnapshot {
             seq,
             mode: InputMode::from_u32(get(&self.mode)).unwrap_or_default(),
             flags: get(&self.flags),
-            pad,
+            pad: self.pad.read(0),
             pads: [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
             pad_count: 0,
             pad_claim_mask: 0,
@@ -416,23 +406,33 @@ impl InputHeader {
     /// Publishes a snapshot (its `seq` is ignored: the block keeps its own). One writer
     /// at a time.
     pub fn publish(&self, snapshot: &InputSnapshot) {
-        let odd = self.begin_write();
-        self.set_words(snapshot);
-        self.end_write(odd);
+        SeqLock(&self.seq).write(|| self.set_words(snapshot));
     }
 
     /// A whole snapshot, or None while one is being written or when one was written
     /// during the copy (keep the last, or try again).
     pub fn read_stable(&self) -> Option<InputSnapshot> {
-        let snapshot = self.read();
-        self.unchanged_since(&snapshot).then_some(snapshot)
+        SeqLock(&self.seq).read_once(false, |seq| self.read_words(seq))
     }
 
-    /// Whether `snapshot` was read whole: its sequence was even, and nothing was
-    /// written since.
-    fn unchanged_since(&self, snapshot: &InputSnapshot) -> bool {
-        fence(Ordering::Acquire);
-        snapshot.seq & 1 == 0 && self.seq.load(Ordering::Acquire) == snapshot.seq
+    #[cfg(test)]
+    pub(super) fn begin_write(&self) -> u32 {
+        SeqLock(&self.seq).begin_write()
+    }
+
+    #[cfg(test)]
+    pub(super) fn end_write(&self, odd: u32) {
+        SeqLock(&self.seq).end_write(odd);
+    }
+
+    #[cfg(test)]
+    pub(super) fn read(&self) -> InputSnapshot {
+        self.read_words(self.seq.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    pub(super) fn unchanged_since(&self, snap: &InputSnapshot) -> bool {
+        SeqLock(&self.seq).unchanged(snap.seq)
     }
 }
 

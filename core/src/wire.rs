@@ -470,6 +470,161 @@ fn join_result(v: u8) -> Option<JoinResult> {
     })
 }
 
+trait WireField: Sized {
+    fn enc(&self, w: &mut W);
+    fn dec(r: &mut R<'_>) -> Option<Self>;
+}
+
+impl WireField for u8 {
+    fn enc(&self, w: &mut W) { w.u8(*self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.u8() }
+}
+impl WireField for u16 {
+    fn enc(&self, w: &mut W) { w.u16(*self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.u16() }
+}
+impl WireField for u64 {
+    fn enc(&self, w: &mut W) { w.u64(*self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.u64() }
+}
+impl WireField for bool {
+    fn enc(&self, w: &mut W) { w.u8(*self as u8); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { Some(r.u8()? != 0) }
+}
+impl WireField for String {
+    fn enc(&self, w: &mut W) { w.str(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.str() }
+}
+impl WireField for PeerId {
+    fn enc(&self, w: &mut W) { w.id(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.id() }
+}
+impl WireField for Query {
+    fn enc(&self, w: &mut W) { w.query(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.query() }
+}
+impl WireField for Lobby {
+    fn enc(&self, w: &mut W) { w.lobby(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.lobby() }
+}
+impl WireField for Claim {
+    fn enc(&self, w: &mut W) { w.claim(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.claim() }
+}
+impl WireField for JoinResult {
+    fn enc(&self, w: &mut W) { w.u8(*self as u8); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { join_result(r.u8()?) }
+}
+impl<const N: usize> WireField for [u8; N] {
+    fn enc(&self, w: &mut W) { w.0.extend_from_slice(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.take(N)?.try_into().ok() }
+}
+impl WireField for Vec<u8> {
+    fn enc(&self, w: &mut W) { w.bytes(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.bytes() }
+}
+impl WireField for Vec<Lobby> {
+    fn enc(&self, w: &mut W) {
+        w.u32(self.len() as u32);
+        for l in self {
+            w.lobby(l);
+        }
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        let n = r.count()?;
+        let mut out = Vec::with_capacity(n.min(PREALLOC));
+        for _ in 0..n {
+            out.push(r.lobby()?);
+        }
+        Some(out)
+    }
+}
+impl WireField for Vec<Attr> {
+    fn enc(&self, w: &mut W) { w.attrs(self); }
+    fn dec(r: &mut R<'_>) -> Option<Self> { r.attrs() }
+}
+impl WireField for Vec<(String, String)> {
+    fn enc(&self, w: &mut W) {
+        w.u32(self.len() as u32);
+        for (k, v) in self {
+            w.str(k);
+            w.str(v);
+        }
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        let n = r.count()?;
+        let mut out = Vec::with_capacity(n.min(PREALLOC));
+        for _ in 0..n {
+            out.push((r.str()?, r.str()?));
+        }
+        Some(out)
+    }
+}
+impl WireField for Option<Lobby> {
+    fn enc(&self, w: &mut W) {
+        w.u8(self.is_some() as u8);
+        if let Some(l) = self {
+            w.lobby(l);
+        }
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        if r.u8()? != 0 { Some(Some(r.lobby()?)) } else { Some(None) }
+    }
+}
+
+macro_rules! define_wire_msgs {
+    (
+        $( $tag:literal => $var:ident $( { $($field:ident),* $(,)? } )? ),* $(,)?
+    ) => {
+        /// `encode`, appended to `buf` (a header the caller already wrote), so a datagram is
+        /// built in one buffer.
+        pub fn encode_onto(&self, buf: Vec<u8>) -> Vec<u8> {
+            let mut w = W(buf);
+            match self {
+                $(
+                    Msg::$var $( { $($field),* } )? => {
+                        w.u8($tag);
+                        $( $( WireField::enc($field, &mut w); )* )?
+                    }
+                )*
+                Msg::Numbered { n, msg } => {
+                    w.u8(25);
+                    w.u64(*n);
+                    let head = std::mem::take(&mut w.0);
+                    w.0 = msg.encode_onto(head);
+                }
+            }
+            w.0
+        }
+
+        pub fn decode(b: &[u8]) -> Option<Msg> {
+            let mut r = R::new(b);
+            let msg = match r.u8()? {
+                $(
+                    $tag => Msg::$var $( { $( $field: WireField::dec(&mut r)? ),* } )?,
+                )*
+                25 => {
+                    let n = r.u64()?;
+                    // Exactly one message that counts: never a number around a number. That is
+                    // checked before decoding what is inside, so a frame of numbers nested a
+                    // million deep is turned away at once instead of recursing off the stack.
+                    let inner = &b[r.p..];
+                    if inner.first() == Some(&25) {
+                        return None;
+                    }
+                    let msg = Msg::decode(inner)?;
+                    if !msg.is_counted() {
+                        return None;
+                    }
+                    return Some(Msg::Numbered { n, msg: Box::new(msg) });
+                }
+                _ => return None,
+            };
+            (r.p == b.len()).then_some(msg)
+        }
+    };
+}
+
 impl Msg {
     /// Whether a message is numbered in a session (see `link`): everything on the
     /// ordered stream except what is about the stream itself, and unreliable channel
@@ -494,170 +649,34 @@ impl Msg {
         self.encode_onto(Vec::new())
     }
 
-    /// `encode`, appended to `buf` (a header the caller already wrote), so a datagram is
-    /// built in one buffer.
-    pub fn encode_onto(&self, buf: Vec<u8>) -> Vec<u8> {
-        let mut w = W(buf);
-        match self {
-            Msg::Hello {
-                version,
-                game,
-                id,
-                name,
-                udp,
-                key,
-                nonce,
-            } => {
-                w.u8(1);
-                w.u16(*version);
-                w.str(game);
-                w.id(id);
-                w.str(name);
-                w.u16(*udp);
-                w.0.extend_from_slice(key);
-                w.0.extend_from_slice(nonce);
-            }
-            Msg::Proof { sig } => {
-                w.u8(18);
-                w.0.extend_from_slice(sig);
-            }
-            Msg::Search { search, query } => {
-                w.u8(2);
-                w.u64(*search);
-                w.query(query);
-            }
-            Msg::SearchReply { search, lobbies } => {
-                w.u8(3);
-                w.u64(*search);
-                w.u32(lobbies.len() as u32);
-                for l in lobbies {
-                    w.lobby(l);
-                }
-            }
-            Msg::Join { lobby, secret } => {
-                w.u8(4);
-                w.str(lobby);
-                w.str(secret);
-            }
-            Msg::JoinReply { lobby, result, claim } => {
-                w.u8(5);
-                w.str(lobby);
-                w.u8(*result as u8);
-                w.claim(claim);
-            }
-            Msg::State { lobby, secret } => {
-                w.u8(6);
-                w.lobby(lobby);
-                w.0.extend_from_slice(secret);
-            }
-            Msg::Leave { lobby } => {
-                w.u8(7);
-                w.str(lobby);
-            }
-            Msg::MemberAttrs { lobby, attrs } => {
-                w.u8(8);
-                w.str(lobby);
-                w.attrs(attrs);
-            }
-            Msg::Closed { lobby } => {
-                w.u8(9);
-                w.str(lobby);
-            }
-            Msg::Kicked { lobby } => {
-                w.u8(10);
-                w.str(lobby);
-            }
-            Msg::ChanRequest { socket } => {
-                w.u8(11);
-                w.str(socket);
-            }
-            Msg::ChanAccept { socket } => {
-                w.u8(12);
-                w.str(socket);
-            }
-            Msg::ChanData {
-                socket,
-                channel,
-                reliable,
-                data,
-            } => {
-                w.u8(13);
-                w.str(socket);
-                w.u8(*channel);
-                w.u8(*reliable as u8);
-                w.bytes(data);
-            }
-            Msg::ChanClose { socket } => {
-                w.u8(14);
-                w.str(socket);
-            }
-            Msg::Presence { kv } => {
-                w.u8(15);
-                w.u32(kv.len() as u32);
-                for (k, v) in kv {
-                    w.str(k);
-                    w.str(v);
-                }
-            }
-            Msg::Invite { connect, lobby } => {
-                w.u8(16);
-                w.str(connect);
-                w.u8(lobby.is_some() as u8);
-                if let Some(l) = lobby {
-                    w.lobby(l);
-                }
-            }
-            Msg::Moved => w.u8(17),
-            Msg::Session { mine, yours, sent, recv, first } => {
-                w.u8(19);
-                for v in [mine, yours, sent, recv, first] {
-                    w.u64(*v);
-                }
-            }
-            Msg::Ack { recv } => {
-                w.u8(20);
-                w.u64(*recv);
-            }
-            Msg::Bye => w.u8(21),
-            Msg::JoinElsewhere { lobby, owner } => {
-                w.u8(22);
-                w.str(lobby);
-                w.id(owner);
-            }
-            Msg::OwnerCheck { lobby, owner } => {
-                w.u8(23);
-                w.str(lobby);
-                w.id(owner);
-            }
-            Msg::OwnerHere { lobby } => {
-                w.u8(24);
-                w.str(lobby);
-            }
-            Msg::Numbered { n, msg } => {
-                w.u8(25);
-                w.u64(*n);
-                let head = std::mem::take(&mut w.0);
-                w.0 = msg.encode_onto(head);
-            }
-            Msg::Resend { from } => {
-                w.u8(26);
-                w.u64(*from);
-            }
-            Msg::Relay { stream, from, to, data } => {
-                w.u8(27);
-                w.u64(*stream);
-                w.id(from);
-                w.id(to);
-                w.bytes(data);
-            }
-            Msg::RelayEnd { stream, from, to } => {
-                w.u8(28);
-                w.u64(*stream);
-                w.id(from);
-                w.id(to);
-            }
-        }
-        w.0
+    define_wire_msgs! {
+        1  => Hello { version, game, id, name, udp, key, nonce },
+        18 => Proof { sig },
+        2  => Search { search, query },
+        3  => SearchReply { search, lobbies },
+        4  => Join { lobby, secret },
+        5  => JoinReply { lobby, result, claim },
+        6  => State { lobby, secret },
+        7  => Leave { lobby },
+        8  => MemberAttrs { lobby, attrs },
+        9  => Closed { lobby },
+        10 => Kicked { lobby },
+        11 => ChanRequest { socket },
+        12 => ChanAccept { socket },
+        13 => ChanData { socket, channel, reliable, data },
+        14 => ChanClose { socket },
+        15 => Presence { kv },
+        16 => Invite { connect, lobby },
+        17 => Moved,
+        19 => Session { mine, yours, sent, recv, first },
+        20 => Ack { recv },
+        21 => Bye,
+        22 => JoinElsewhere { lobby, owner },
+        23 => OwnerCheck { lobby, owner },
+        24 => OwnerHere { lobby },
+        26 => Resend { from },
+        27 => Relay { stream, from, to, data },
+        28 => RelayEnd { stream, from, to },
     }
 
     /// What goes before a message sent as number `n` of a session (`Msg::Numbered`), so
@@ -667,98 +686,6 @@ impl Msg {
         h.push(25);
         h.extend_from_slice(&n.to_le_bytes());
         h
-    }
-
-    pub fn decode(b: &[u8]) -> Option<Msg> {
-        let mut r = R::new(b);
-        let msg = match r.u8()? {
-            1 => Msg::Hello {
-                version: r.u16()?,
-                game: r.str()?,
-                id: r.id()?,
-                name: r.str()?,
-                udp: r.u16()?,
-                key: r.take(32)?.try_into().ok()?,
-                nonce: r.take(16)?.try_into().ok()?,
-            },
-            18 => Msg::Proof { sig: r.take(64)?.try_into().ok()? },
-            2 => Msg::Search {
-                search: r.u64()?,
-                query: r.query()?,
-            },
-            3 => {
-                let search = r.u64()?;
-                let n = r.count()?;
-                let mut lobbies = Vec::with_capacity(n.min(PREALLOC));
-                for _ in 0..n {
-                    lobbies.push(r.lobby()?);
-                }
-                Msg::SearchReply { search, lobbies }
-            }
-            4 => Msg::Join { lobby: r.str()?, secret: r.str()? },
-            5 => Msg::JoinReply {
-                lobby: r.str()?,
-                result: join_result(r.u8()?)?,
-                claim: r.claim()?,
-            },
-            6 => Msg::State { lobby: r.lobby()?, secret: r.take(32)?.try_into().ok()? },
-            7 => Msg::Leave { lobby: r.str()? },
-            8 => Msg::MemberAttrs {
-                lobby: r.str()?,
-                attrs: r.attrs()?,
-            },
-            9 => Msg::Closed { lobby: r.str()? },
-            10 => Msg::Kicked { lobby: r.str()? },
-            11 => Msg::ChanRequest { socket: r.str()? },
-            12 => Msg::ChanAccept { socket: r.str()? },
-            13 => Msg::ChanData {
-                socket: r.str()?,
-                channel: r.u8()?,
-                reliable: r.u8()? != 0,
-                data: r.bytes()?,
-            },
-            14 => Msg::ChanClose { socket: r.str()? },
-            15 => {
-                let n = r.count()?;
-                let mut kv = Vec::with_capacity(n.min(PREALLOC));
-                for _ in 0..n {
-                    kv.push((r.str()?, r.str()?));
-                }
-                Msg::Presence { kv }
-            }
-            16 => {
-                let connect = r.str()?;
-                let lobby = if r.u8()? != 0 { Some(r.lobby()?) } else { None };
-                Msg::Invite { connect, lobby }
-            }
-            17 => Msg::Moved,
-            19 => Msg::Session { mine: r.u64()?, yours: r.u64()?, sent: r.u64()?, recv: r.u64()?, first: r.u64()? },
-            20 => Msg::Ack { recv: r.u64()? },
-            21 => Msg::Bye,
-            22 => Msg::JoinElsewhere { lobby: r.str()?, owner: r.id()? },
-            23 => Msg::OwnerCheck { lobby: r.str()?, owner: r.id()? },
-            24 => Msg::OwnerHere { lobby: r.str()? },
-            25 => {
-                let n = r.u64()?;
-                // Exactly one message that counts: never a number around a number. That is
-                // checked before decoding what is inside, so a frame of numbers nested a
-                // million deep is turned away at once instead of recursing off the stack.
-                let inner = &b[r.p..];
-                if inner.first() == Some(&25) {
-                    return None;
-                }
-                let msg = Msg::decode(inner)?;
-                if !msg.is_counted() {
-                    return None;
-                }
-                return Some(Msg::Numbered { n, msg: Box::new(msg) });
-            }
-            26 => Msg::Resend { from: r.u64()? },
-            27 => Msg::Relay { stream: r.u64()?, from: r.id()?, to: r.id()?, data: r.bytes()? },
-            28 => Msg::RelayEnd { stream: r.u64()?, from: r.id()?, to: r.id()? },
-            _ => return None,
-        };
-        (r.p == b.len()).then_some(msg)
     }
 }
 

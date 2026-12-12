@@ -76,6 +76,49 @@ pub fn wide_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// A setting from the environment: trimmed, `None` when unset or empty.
+pub(crate) fn env_var(k: &str) -> Option<String> {
+    std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Splits a comma/semicolon/whitespace-separated env list; `"0"` means an empty list.
+pub(crate) fn env_list(v: &str) -> Vec<String> {
+    if v == "0" {
+        return Vec::new();
+    }
+    v.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// Whether an env switch is explicitly enabled (`1`/`on`/`yes`/`true`).
+pub(crate) fn env_on(v: &str) -> bool {
+    matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "yes" | "true")
+}
+
+/// Whether an env switch is explicitly disabled (`0`/`off`/`false`/`no`).
+pub(crate) fn env_off(v: &str) -> bool {
+    matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+}
+
+/// Polls a loopback `listener` for one incoming TCP stream until `wait` elapses,
+/// switching the accepted stream back to blocking mode.
+pub(crate) fn accept_with_deadline(
+    listener: &std::net::TcpListener,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+) -> Option<std::net::TcpStream> {
+    listener.set_nonblocking(true).ok()?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream.set_nonblocking(false).ok().map(|()| stream),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(poll);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod wide_tests {
     use super::wide_str;

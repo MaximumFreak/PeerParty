@@ -156,17 +156,11 @@ pub const PAD_STANDBY: &str = "PEERPARTY_PAD_STANDBY";
 
 // --- Read by the LAN core ----------------------------------------------------------------
 
-/// Sockets bind 127.0.0.1 only (set for tests by .cargo/config.toml).
-pub const LOOPBACK: &str = "PEERPARTY_LOOPBACK";
 /// PeerParty's folder for its files (identity slots, the same-PC peer board, settings,
 /// the stand-ins' stores), instead of `%LOCALAPPDATA%\peerparty` (`~/.local/share/peerparty`).
 /// Tests give every run and job one of its own, so they never meet the player's files or
 /// each other's. Read by core, the hook and the launcher alike (each checks the name).
 pub const DATA_DIR: &str = "PEERPARTY_DATA_DIR";
-/// LAN discovery on or off.
-pub const LAN_DISCOVERY: &str = "PEERPARTY_LAN_DISCOVERY";
-/// Fixed LAN peers' addresses.
-pub const PEERS: &str = "PEERPARTY_PEERS";
 /// The internet switch: off keeps a room code or public sessions from starting.
 pub const INTERNET: &str = "PEERPARTY_INTERNET";
 /// A room code for internet play.
@@ -174,55 +168,29 @@ pub const ROOM: &str = "PEERPARTY_ROOM";
 /// Public sessions on (`parse_bool`), and their settings.
 pub const PUBLIC: &str = "PEERPARTY_PUBLIC";
 pub const PUBLIC_NAME: &str = "PEERPARTY_PUBLIC_NAME";
-pub const PUBLIC_PORT: &str = "PEERPARTY_PUBLIC_PORT";
 pub const PUBLIC_VOICE: &str = "PEERPARTY_PUBLIC_VOICE";
-pub const PUBLIC_FRIENDS_ONLY: &str = "PEERPARTY_PUBLIC_FRIENDS_ONLY";
-/// Internet play's tuning and diagnostics.
-pub const INET_PEERS: &str = "PEERPARTY_INET_PEERS";
-pub const INET_PORT: &str = "PEERPARTY_INET_PORT";
-pub const INET_PORTMAP: &str = "PEERPARTY_INET_PORTMAP";
-pub const INET_STUN: &str = "PEERPARTY_INET_STUN";
-pub const INET_DHT: &str = "PEERPARTY_INET_DHT";
-pub const INET_BOOTSTRAP: &str = "PEERPARTY_INET_BOOTSTRAP";
+/// Internet play's relay setting.
 pub const INET_RELAY: &str = "PEERPARTY_INET_RELAY";
-pub const INET_DEBUG: &str = "PEERPARTY_INET_DEBUG";
-pub const IPV6: &str = "PEERPARTY_IPV6";
 
 // --- The launcher's own --------------------------------------------------------------------
 
 /// The window's language.
 pub const LANG: &str = "PEERPARTY_LANG";
-/// Where the launcher's icon art is written (a developer's tool).
-pub const ICON_DIR: &str = "PEERPARTY_ICON_DIR";
-/// Screenshots of the window and overlay for the docs (`PREVIEW_DIR`, `PREVIEW_SIZE`).
-pub const PREVIEW_DIR: &str = "PEERPARTY_PREVIEW_DIR";
-pub const PREVIEW_SIZE: &str = "PEERPARTY_PREVIEW_SIZE";
 /// A folder laid out like Steam's (`steamapps\appmanifest_*.acf`, `appcache\librarycache`):
 /// the window's library is only the Steam games in it, none of the PC's own, for
 /// recordings and screenshots that mustn't show them.
 pub const LIBRARY: &str = "PEERPARTY_LIBRARY";
-/// Arguments for the window's own tests.
-pub const TEST_ARGV: &str = "PEERPARTY_TEST_ARGV";
 /// `1`: a split-screen session's window is made but never shown or put in front (the
 /// split-screen smoke test, tests/sdk/split_screen_test.py, which mustn't cover the screen).
 pub const SESSION_HIDDEN: &str = "PEERPARTY_SESSION_HIDDEN";
-/// Where the core's integration tests log.
-pub const TEST_LOG: &str = "PEERPARTY_TEST_LOG";
 
 // --- Build time (launcher/build.rs, tools/) ----------------------------------------------
 
 /// `x64`: only the 64-bit hook is built; `none`: no hook is built (empty stand-ins).
 pub const HOOKS: &str = "PEERPARTY_HOOKS";
-/// A folder of hook DLLs built elsewhere (`peerparty_hook64.dll`, `peerparty_hook32.dll`):
-/// embedded as they are, for a build that can't compile them (Linux).
-pub const HOOK_DIR: &str = "PEERPARTY_HOOK_DIR";
-/// The release build's flags for the nested hook build.
-pub const HOOK_RUSTFLAGS: &str = "PEERPARTY_HOOK_RUSTFLAGS";
 /// The embedded hooks' paths, for `include_bytes!`.
 pub const HOOK64: &str = "PEERPARTY_HOOK64";
 pub const HOOK32: &str = "PEERPARTY_HOOK32";
-/// The build's `git describe`.
-pub const DESCRIBE: &str = "PEERPARTY_DESCRIBE";
 
 // --- Not read by anything yet: the transports and instance layouts to come ---------------
 
@@ -235,8 +203,6 @@ pub const FRAME: &str = "PEERPARTY_FRAME";
 pub const INSTANCE: &str = "PEERPARTY_INSTANCE";
 /// This copy's virtual input block (input_shm.rs), as a `ShmBacking` string.
 pub const INPUT_SHM: &str = "PEERPARTY_INPUT_SHM";
-/// Where this copy's frames go for a compositor, as a `ShmBacking` string (optional).
-pub const CAPTURE_SHM: &str = "PEERPARTY_CAPTURE_SHM";
 
 /// A yes or no: `1`, `on`, `yes`, `true` or `0`, `off`, `no`, `false`, any case, spaces
 /// around ignored. Anything else (empty included) is None: the caller's default.
@@ -329,12 +295,6 @@ pub fn path_list(v: &str) -> Vec<&str> {
 /// Whether a list (`parse_list`) holds `item`, ignoring ASCII case.
 pub fn list_contains_ci(list: &str, item: &str) -> bool {
     parse_list(list).iter().any(|s| s.eq_ignore_ascii_case(item.trim()))
-}
-
-/// A list variable's items, lowercased (`SKIP`'s layer ids): empty when unset.
-pub fn env_list_lower(key: &str) -> Vec<String> {
-    let v = std::env::var(key).unwrap_or_default();
-    parse_list(&v).into_iter().map(str::to_ascii_lowercase).collect()
 }
 
 #[cfg(test)]

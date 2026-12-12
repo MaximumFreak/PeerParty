@@ -186,17 +186,16 @@ impl Config {
     /// `PEERPARTY_PUBLIC_PORT` picks their UDP port; `PEERPARTY_PUBLIC_NAME` the name
     /// shown; the DHT and STUN settings are shared with rooms.
     pub fn public_from_env() -> Result<Option<Config>, String> {
-        if !env_var("PEERPARTY_PUBLIC").is_some_and(|v| env_on(&v)) {
+        if !crate::env_var("PEERPARTY_PUBLIC").is_some_and(|v| crate::env_on(&v)) {
             return Ok(None);
         }
         let mut p = public::PublicCfg::standard();
         // `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`: only keys on the friends list connect.
-        p.friends_only = env_var("PEERPARTY_PUBLIC_FRIENDS_ONLY").is_some_and(|v| env_on(&v));
+        p.friends_only = crate::env_var("PEERPARTY_PUBLIC_FRIENDS_ONLY").is_some_and(|v| crate::env_on(&v));
         // The name public players see: chosen for them, else the one chosen in Settings.
-        p.name = env_var("PEERPARTY_PUBLIC_NAME").or_else(|| env_var("PEERPARTY_NAME"));
+        p.name = crate::env_var("PEERPARTY_PUBLIC_NAME").or_else(|| crate::env_var("PEERPARTY_NAME"));
         let mut c = Config::public(p);
-        let var = env_var;
-        if let Some(p) = var("PEERPARTY_PUBLIC_PORT") {
+        if let Some(p) = crate::env_var("PEERPARTY_PUBLIC_PORT") {
             c.port = p.parse().map_err(|_| format!("PEERPARTY_PUBLIC_PORT={p} isn't a port"))?;
         }
         c.apply_shared_env();
@@ -204,23 +203,22 @@ impl Config {
     }
 
     fn apply_shared_env(&mut self) {
-        let (var, list) = (env_var, env_list);
-        if var("PEERPARTY_INET_DHT").as_deref() == Some("0") {
+        if crate::env_var("PEERPARTY_INET_DHT").as_deref() == Some("0") {
             self.dht = false;
         }
-        if let Some(b) = var("PEERPARTY_INET_BOOTSTRAP") {
-            self.bootstrap = list(b);
+        if let Some(b) = crate::env_var("PEERPARTY_INET_BOOTSTRAP") {
+            self.bootstrap = crate::env_list(&b);
         }
-        if let Some(s) = var("PEERPARTY_INET_STUN") {
-            self.stun = list(s);
+        if let Some(s) = crate::env_var("PEERPARTY_INET_STUN") {
+            self.stun = crate::env_list(&s);
         }
-        if let Some(r) = var("PEERPARTY_INET_RELAY") {
+        if let Some(r) = crate::env_var("PEERPARTY_INET_RELAY") {
             self.relay = if r == "0" || r.eq_ignore_ascii_case("off") { None } else { Some(r) };
         }
-        if var("PEERPARTY_INET_PORTMAP").as_deref() == Some("0") {
+        if crate::env_var("PEERPARTY_INET_PORTMAP").as_deref() == Some("0") {
             self.portmap = false;
         }
-        if var("PEERPARTY_IPV6").as_deref() == Some("0") {
+        if crate::env_var("PEERPARTY_IPV6").as_deref() == Some("0") {
             self.ipv6 = false;
         }
     }
@@ -233,41 +231,21 @@ impl Config {
     /// - `PEERPARTY_INET_DHT=0`: no DHT (only `PEERPARTY_INET_PEERS`)
     /// - `PEERPARTY_INET_BOOTSTRAP`, `PEERPARTY_INET_STUN`: other servers (`0`: none)
     pub fn from_env() -> Result<Option<Config>, String> {
-        let (var, list) = (env_var, env_list);
-        let Some(code) = var("PEERPARTY_ROOM") else { return Ok(None) };
+        let Some(code) = crate::env_var("PEERPARTY_ROOM") else { return Ok(None) };
         if code == "0" || code.eq_ignore_ascii_case("off") {
             return Ok(None);
         }
         let room = RoomCode::parse(&code).ok_or("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")?;
         let mut c = Config::new(room);
-        if let Some(p) = var("PEERPARTY_INET_PORT") {
+        if let Some(p) = crate::env_var("PEERPARTY_INET_PORT") {
             c.port = p.parse().map_err(|_| format!("PEERPARTY_INET_PORT={p} isn't a port"))?;
         }
-        if let Some(p) = var("PEERPARTY_INET_PEERS") {
-            c.peers = list(p);
+        if let Some(p) = crate::env_var("PEERPARTY_INET_PEERS") {
+            c.peers = crate::env_list(&p);
         }
         c.apply_shared_env();
         Ok(Some(c))
     }
-}
-
-/// A setting from the environment: trimmed, `None` when unset or empty. The internet
-/// layer's settings are read here alone (`Config::from_env`, `Config::public_from_env`).
-fn env_var(k: &str) -> Option<String> {
-    std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-}
-
-/// A list setting ("a, b; c"); "0" is an empty list.
-fn env_list(v: String) -> Vec<String> {
-    if v == "0" {
-        return Vec::new();
-    }
-    v.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
-}
-
-/// A switch that's on: 1/on/yes/true.
-fn env_on(v: &str) -> bool {
-    matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "yes" | "true")
 }
 
 /// What the internet layer needs from the engine.
@@ -404,10 +382,9 @@ struct Shared {
     /// Our sockets' ports are ours, not the game's: the typed-IP forwarder never delivers
     /// a peer's traffic to them (see `own`).
     _own: Vec<crate::own::Held>,
-    /// Public sessions' cookies (COOKIE_FOR): the key, the time they count from, and
-    /// how many go out (one bucket for all addresses).
-    cookie_key: [u8; 32],
-    cookie_t0: Instant,
+    /// Public sessions' cookies (COOKIE_FOR): the rotating MAC jar and how many go out
+    /// (one bucket for all addresses).
+    cookie_jar: CookieJar,
     cookies: Mutex<public::RateLimit>,
     /// Resolved address of the configured UDP relay (leaf lock, readable inside `cx()`).
     relay_addr: Mutex<Option<SocketAddr>>,
@@ -616,20 +593,53 @@ impl Shared {
         *g += 1;
         *g
     }
+}
 
-    /// The cookie for an INIT with `blob` from `from`, in time slot `slot`.
-    fn cookie(&self, from: SocketAddr, blob: &[u8; 48], slot: u64) -> [u8; 16] {
-        crypto::mac16(&self.cookie_key, &[&cookie_input(from, blob, slot)])
+/// Rotating stateless HMAC cookie issuer/verifier (accepting the current and previous
+/// `ttl` time slots).
+pub(super) struct CookieJar {
+    secret: [u8; 32],
+    t0: Instant,
+    ttl: Duration,
+}
+
+impl CookieJar {
+    pub(super) fn new(now: Instant, ttl: Duration) -> Self {
+        Self { secret: crypto::random_array(), t0: now, ttl }
     }
 
-    fn cookie_slot(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.cookie_t0).as_secs() / COOKIE_FOR.as_secs()
+    fn slot(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.t0).as_secs() / self.ttl.as_secs().max(1)
     }
 
-    /// Whether `c` is the cookie we gave `from` for `blob`, this time slot or the last.
-    fn cookie_ok(&self, from: SocketAddr, blob: &[u8; 48], c: &[u8], now: Instant) -> bool {
-        let slot = self.cookie_slot(now);
-        [Some(slot), slot.checked_sub(1)].into_iter().flatten().any(|s| crypto::mac16_ok(&self.cookie_key, &[&cookie_input(from, blob, s)], c))
+    fn mac_parts(from: SocketAddr) -> ([u8; 16], [u8; 2]) {
+        let ip = match from.ip() {
+            IpAddr::V4(v) => v.to_ipv6_mapped().octets(),
+            IpAddr::V6(v) => v.octets(),
+        };
+        (ip, from.port().to_le_bytes())
+    }
+
+    pub(super) fn make(&self, from: SocketAddr, tag: &[u8], now: Instant) -> [u8; 16] {
+        let (ip, port) = Self::mac_parts(from);
+        let slot = self.slot(now).to_le_bytes();
+        crypto::mac16(&self.secret, &[&ip, &port, tag, &slot])
+    }
+
+    pub(super) fn verify(&self, from: SocketAddr, tag: &[u8], cookie: &[u8], now: Instant) -> bool {
+        let (ip, port) = Self::mac_parts(from);
+        let slot = self.slot(now);
+        [Some(slot), slot.checked_sub(1)].into_iter().flatten().any(|s| {
+            let s = s.to_le_bytes();
+            crypto::mac16_ok(&self.secret, &[&ip, &port, tag, &s], cookie)
+        })
+    }
+}
+
+impl Drop for CookieJar {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
     }
 }
 
@@ -638,7 +648,6 @@ impl Drop for Shared {
         use zeroize::Zeroize;
         self.psk.zeroize();
         self.init_key.zeroize();
-        self.cookie_key.zeroize();
     }
 }
 
@@ -754,8 +763,7 @@ impl Inet {
             stop_mapping: AtomicBool::new(false),
             full_logged: Mutex::new(HashSet::new()),
             room_sig,
-            cookie_key: crypto::random_array(),
-            cookie_t0: now,
+            cookie_jar: CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
             relay_room_tag,
@@ -893,14 +901,6 @@ impl Inet {
         Ok(removed)
     }
 
-    /// Adds a player to the friends list (friends-only public sessions). Whether it's new.
-    pub fn befriend(&self, fp: &str, note: &str) -> io::Result<bool> {
-        let Some(p) = &self.sh.pubs else {
-            return Err(io::Error::other("not in public sessions"));
-        };
-        p.friends.add(fp, note)
-    }
-
     /// Ends the sessions of players on the block list (after it changed).
     pub fn kick_blocked(&self) {
         kick_blocked(&self.sh);
@@ -961,6 +961,22 @@ impl Inet {
 /// Maximum datagrams drained per socket wake and `sessions` lock acquisition during bursts.
 const RECV_BATCH: usize = 16;
 
+fn is_tunnel_pkt(d: &[u8]) -> bool {
+    d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO
+}
+
+fn dispatch_session_batch(sh: &Arc<Shared>, acts: &mut ActBuf, f: impl FnOnce(&mut HashMap<SocketAddr, Session>, &mut ActBuf)) {
+    let has_waiters = {
+        let mut s = sh.sessions.lock();
+        f(&mut s, acts);
+        sh.drain_waiters.load(Ordering::Relaxed) > 0
+    };
+    if has_waiters {
+        sh.drained.notify_all();
+    }
+    run(sh, acts);
+}
+
 fn recv_loop(sh: &Arc<Shared>) {
     let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
     let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
@@ -976,7 +992,7 @@ fn recv_loop(sh: &Arc<Shared>) {
         let mut has_session_pkt = false;
         for &(idx, len, _) in &batch {
             let d = &bufs[idx][..len];
-            if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO {
+            if is_tunnel_pkt(d) {
                 has_session_pkt = true;
             } else if relay::is_relay(d) {
                 has_relay = true;
@@ -994,21 +1010,18 @@ fn recv_loop(sh: &Arc<Shared>) {
         }
 
         if has_session_pkt {
-            let has_waiters = {
-                let mut s = sh.sessions.lock();
+            dispatch_session_batch(sh, &mut acts, |s, acts| {
                 for &(idx, len, from) in &batch {
                     let d = &mut bufs[idx][..len];
-                    if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO {
-                        on_packet_into(sh, &mut s, from, d, now, &mut acts);
+                    if is_tunnel_pkt(d) {
+                        on_packet_into(sh, s, from, d, now, acts);
                     } else if relay_addr == Some(from) {
                         let fwd = relay::decode(d).and_then(|frame| match frame {
                             relay::Frame::Forward { room_tag, src, dst, payload }
                                 if room_tag == sh.relay_room_tag
                                     && dst == sh.relay_token
                                     && src != sh.relay_token
-                                    && payload.len() >= HEAD
-                                    && payload[0] == MAGIC
-                                    && payload[1] == PROTO =>
+                                    && is_tunnel_pkt(payload) =>
                             {
                                 let off = payload.as_ptr() as usize - d.as_ptr() as usize;
                                 Some((src, off, payload.len()))
@@ -1017,16 +1030,11 @@ fn recv_loop(sh: &Arc<Shared>) {
                         });
                         if let Some((src, off, plen)) = fwd {
                             let synth = relay::synthetic_addr(&src);
-                            on_packet_relayed_into(sh, &mut s, synth, &mut d[off..off + plen], now, Some(src), &mut acts);
+                            on_packet_relayed_into(sh, s, synth, &mut d[off..off + plen], now, Some(src), acts);
                         }
                     }
                 }
-                sh.drain_waiters.load(Ordering::Relaxed) > 0
-            };
-            if has_waiters {
-                sh.drained.notify_all();
-            }
-            run(sh, &mut acts);
+            });
         }
 
         for &(idx, len, from) in &batch {
@@ -1106,27 +1114,18 @@ fn recv6_loop(sh: &Arc<Shared>) {
         batch.push((0, n, from));
         crate::sys::recv_batch_nonblocking(sock, &mut bufs[1..], 1, &mut batch);
         let now = Instant::now();
-        let has_pkt = batch.iter().any(|&(idx, len, _)| {
-            let d = &bufs[idx][..len];
-            d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE)
-        });
-        if !has_pkt {
+        let is_v6_pkt = |d: &[u8]| is_tunnel_pkt(d) && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE);
+        if !batch.iter().any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len])) {
             continue;
         }
-        let has_waiters = {
-            let mut s = sh.sessions.lock();
+        dispatch_session_batch(sh, &mut acts, |s, acts| {
             for &(idx, len, from) in &batch {
                 let d = &mut bufs[idx][..len];
-                if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
-                    on_packet_into(sh, &mut s, from, d, now, &mut acts);
+                if is_v6_pkt(d) {
+                    on_packet_into(sh, s, from, d, now, acts);
                 }
             }
-            sh.drain_waiters.load(Ordering::Relaxed) > 0
-        };
-        if has_waiters {
-            sh.drained.notify_all();
-        }
-        run(sh, &mut acts);
+        });
     }
 }
 

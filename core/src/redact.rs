@@ -680,36 +680,46 @@ fn is_path_token_end(s: &str, end: usize) -> bool {
     )
 }
 
+fn rewrite_matches(
+    s: &str,
+    repl: &str,
+    mut find_next: impl FnMut(&str, usize) -> Option<(usize, usize)>,
+) -> Option<String> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    while last < s.len() {
+        let Some((start, end)) = find_next(s, last) else { break };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+        buf.push_str(&s[last..start]);
+        buf.push_str(repl);
+        last = end;
+    }
+    out.map(|mut buf| {
+        buf.push_str(&s[last..]);
+        buf
+    })
+}
+
 fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
     if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
         return None;
     }
     // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
     let drive_prefix = needle.len() >= 2 && needle.as_bytes()[0].is_ascii_alphabetic() && needle.as_bytes()[1] == b':';
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    for (i, _) in s.char_indices() {
-        if i < last {
-            continue;
+    rewrite_matches(s, repl, |s, from| {
+        for (off, _) in s[from..].char_indices() {
+            let i = from + off;
+            let file_uri_start = i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://") && (needle.starts_with('/') || drive_prefix);
+            let file_uri_drive = drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
+            if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
+                && let Some(len) = match_ci_at(s, i, needle)
+                && is_path_token_end(s, i + len)
+            {
+                return Some((i, i + len));
+            }
         }
-        let file_uri_start = i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://") && (needle.starts_with('/') || drive_prefix);
-        let file_uri_drive = drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
-        if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
-            && let Some(len) = match_ci_at(s, i, needle)
-            && is_path_token_end(s, i + len)
-        {
-            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-            buf.push_str(&s[last..i]);
-            buf.push_str(repl);
-            last = i + len;
-        }
-    }
-    if let Some(mut buf) = out {
-        buf.push_str(&s[last..]);
-        Some(buf)
-    } else {
         None
-    }
+    })
 }
 
 /// Replaces the username segment after user-directory markers (`\Users\`, `C:/Users/`,
@@ -719,34 +729,33 @@ fn scrub_user_paths(s: &str) -> Option<String> {
     if !s.as_bytes().iter().any(|&b| b == b'\\' || b == b'/') {
         return None;
     }
-    let b = s.as_bytes();
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'\\' && b[i] != b'/' {
-            i += 1;
-            continue;
-        }
-        if let Some((seg_start, seg_end)) = match_user_path_at(s, i) {
-            let seg = &s[seg_start..seg_end];
-            if !seg.is_empty() && seg != "<user>" && !is_non_personal_user_dir(seg) {
-                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-                buf.push_str(&s[last..seg_start]);
-                buf.push_str("<user>");
-                last = seg_end;
+    rewrite_matches(s, "<user>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i < b.len() {
+            if b[i] != b'\\' && b[i] != b'/' {
+                i += 1;
+                continue;
             }
-            i = seg_end;
-            continue;
+            if let Some((seg_start, seg_end)) = match_user_path_at(s, i) {
+                let seg = &s[seg_start..seg_end];
+                if !seg.is_empty() && seg != "<user>" && !is_non_personal_user_dir(seg) {
+                    return Some((seg_start, seg_end));
+                }
+                i = seg_end;
+                continue;
+            }
+            i += 1;
         }
-        i += 1;
-    }
-    if let Some(mut buf) = out {
-        buf.push_str(&s[last..]);
-        Some(buf)
-    } else {
         None
-    }
+    })
+}
+
+fn match_user_marker_ci(b: &[u8], at: usize) -> Option<usize> {
+    [b"users".as_slice(), b"documents and settings", b"home"]
+        .into_iter()
+        .find(|m| starts_ci(b, at, m))
+        .map(|m| m.len())
 }
 
 fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
@@ -762,15 +771,7 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
     let (marker_len, is_home_slash) = if sep == b'\\' {
         // Backslash paths never appear in HTTP URLs: accept drive, NT device
         // (`\Device\HarddiskVolume3\Users\`), Volume GUID, and UNC paths alike.
-        if starts_ci(b, after_lead, b"users") {
-            (5, false)
-        } else if starts_ci(b, after_lead, b"documents and settings") {
-            (22, false)
-        } else if starts_ci(b, after_lead, b"home") {
-            (4, false)
-        } else {
-            return None;
-        }
+        (match_user_marker_ci(b, after_lead)?, false)
     } else {
         // Forward-slash paths: with a Windows drive (`C:/Users/`, `Z:/home/`) or WSL mount
         // (`/mnt/c/Users/`) any case is a path; otherwise accept `/Users/`, `/home/`,
@@ -783,15 +784,7 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
         let preceded_by_var_or_host = (i >= 4 && &b[i - 4..i] == b"/var" && is_path_token_start(s, i - 4, false))
             || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_token_start(s, i - 9, false));
         if preceded_by_drive || preceded_by_wsl_mnt {
-            if starts_ci(b, after_lead, b"users") {
-                (5, false)
-            } else if starts_ci(b, after_lead, b"documents and settings") {
-                (22, false)
-            } else if starts_ci(b, after_lead, b"home") {
-                (4, false)
-            } else {
-                return None;
-            }
+            (match_user_marker_ci(b, after_lead)?, false)
         } else if preceded_by_var_or_host {
             if b[after_lead..].starts_with(b"home") {
                 (4, false)
@@ -886,47 +879,37 @@ fn scrub_emails(s: &str) -> Option<String> {
     if !s.as_bytes().contains(&b'@') {
         return None;
     }
-    let b = s.as_bytes();
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'@' {
+    rewrite_matches(s, "<email>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i < b.len() {
+            if b[i] != b'@' {
+                i += 1;
+                continue;
+            }
+            let mut start = i;
+            while start > from && is_email_local(b[start - 1]) {
+                start -= 1;
+            }
+            while start < i && b[start] == b'.' {
+                start += 1;
+            }
+            let mut end = i + 1;
+            while end < b.len() && is_email_domain(b[end]) {
+                end += 1;
+            }
+            while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
+                end -= 1;
+            }
+            let local = &s[start..i];
+            let domain = &s[i + 1..end];
+            if !local.is_empty() && !local.ends_with('.') && is_valid_email_domain(domain) {
+                return Some((start, end));
+            }
             i += 1;
-            continue;
         }
-        let mut start = i;
-        while start > last && is_email_local(b[start - 1]) {
-            start -= 1;
-        }
-        while start < i && b[start] == b'.' {
-            start += 1;
-        }
-        let mut end = i + 1;
-        while end < b.len() && is_email_domain(b[end]) {
-            end += 1;
-        }
-        while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
-            end -= 1;
-        }
-        let local = &s[start..i];
-        let domain = &s[i + 1..end];
-        if !local.is_empty() && !local.ends_with('.') && is_valid_email_domain(domain) {
-            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-            buf.push_str(&s[last..start]);
-            buf.push_str("<email>");
-            last = end;
-            i = end;
-            continue;
-        }
-        i += 1;
-    }
-    if let Some(mut buf) = out {
-        buf.push_str(&s[last..]);
-        Some(buf)
-    } else {
         None
-    }
+    })
 }
 
 fn is_email_local(c: u8) -> bool {
@@ -960,83 +943,60 @@ fn scrub_sids(s: &str) -> Option<String> {
     if s.len() < 14 {
         return None;
     }
-    let b = s.as_bytes();
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    let mut i = 0;
-    while i < b.len() {
-        let matched = PREFIXES.iter().find(|p| starts_ci(b, i, p));
-        if let Some(prefix) = matched
-            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
-        {
-            let mut j = i + prefix.len();
-            let mut groups = 0;
-            loop {
-                let g_start = j;
-                while j < b.len() && b[j].is_ascii_digit() {
-                    j += 1;
+    rewrite_matches(s, "<sid>", |s, from| {
+        let b = s.as_bytes();
+        let mut i = from;
+        while i < b.len() {
+            if let Some(prefix) = PREFIXES.iter().find(|p| starts_ci(b, i, p))
+                && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            {
+                let mut j = i + prefix.len();
+                let mut groups = 0;
+                loop {
+                    let g_start = j;
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j == g_start {
+                        groups = 0;
+                        break;
+                    }
+                    groups += 1;
+                    if b.get(j) == Some(&b'-') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+                        j += 1;
+                    } else {
+                        break;
+                    }
                 }
-                if j == g_start {
-                    groups = 0;
-                    break;
-                }
-                groups += 1;
-                if b.get(j) == Some(&b'-') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
-                    j += 1;
-                } else {
-                    break;
+                if groups >= 3 && (j >= b.len() || !b[j].is_ascii_alphanumeric()) {
+                    return Some((i, j));
                 }
             }
-            if groups >= 3 && (j >= b.len() || !b[j].is_ascii_alphanumeric()) {
-                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-                buf.push_str(&s[last..i]);
-                buf.push_str("<sid>");
-                last = j;
-                i = j;
-                continue;
-            }
+            i += 1;
         }
-        i += 1;
-    }
-    if let Some(mut buf) = out {
-        buf.push_str(&s[last..]);
-        Some(buf)
-    } else {
         None
-    }
+    })
 }
 
 fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
     if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
         return None;
     }
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    for (i, _) in s.char_indices() {
-        if i < last {
-            continue;
-        }
-        let before_ok = s[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        if !before_ok {
-            continue;
-        }
-        if let Some(len) = match_ci_at(s, i, needle) {
-            let end = i + len;
-            let after_ok = s[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
-            if after_ok {
-                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-                buf.push_str(&s[last..i]);
-                buf.push_str(repl);
-                last = end;
+    rewrite_matches(s, repl, |s, from| {
+        for (off, _) in s[from..].char_indices() {
+            let i = from + off;
+            if s[..i].chars().next_back().is_some_and(char::is_alphanumeric) {
+                continue;
+            }
+            if let Some(len) = match_ci_at(s, i, needle) {
+                let end = i + len;
+                if s[end..].chars().next().is_none_or(|c| !c.is_alphanumeric()) {
+                    return Some((i, end));
+                }
             }
         }
-    }
-    if let Some(mut buf) = out {
-        buf.push_str(&s[last..]);
-        Some(buf)
-    } else {
         None
-    }
+    })
 }
 
 #[cfg(test)]

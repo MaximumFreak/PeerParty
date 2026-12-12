@@ -1,4 +1,6 @@
-use std::sync::atomic::{AtomicU32, Ordering, fence};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::shm::{SeqLock, map_at};
 
 use super::{
     CURSOR_BITMAP_MAX_DIM, CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_PIXELS, CURSOR_BITMAP_SLOT_SIZE,
@@ -93,14 +95,7 @@ impl CursorChannel {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorChannel> {
-        if base.is_null() || len < CURSOR_CHANNEL_OFFSET + CURSOR_CHANNEL_SIZE {
-            return None;
-        }
-        let ptr = unsafe { base.add(CURSOR_CHANNEL_OFFSET) };
-        if ptr.align_offset(std::mem::align_of::<CursorChannel>()) != 0 {
-            return None;
-        }
-        Some(unsafe { &*(ptr as *const CursorChannel) })
+        unsafe { map_at(base, len, CURSOR_CHANNEL_OFFSET) }
     }
 
     /// Host: records the latest `WM_MOUSEMOVE` and bumps `move_seq`, returning the new
@@ -141,31 +136,21 @@ impl CursorChannel {
     /// Hook: publishes cursor state (`handle`, `flags`, `clip_bits`, `shape_gen`) via
     /// seqlock on `cursor_seq`. Single writer (serialized by the hook's cursor mutex).
     pub fn publish_feedback(&self, fb: &CursorFeedback, shape_gen: u32) {
-        let odd = self.cursor_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.cursor_seq.store(odd, Ordering::Release);
-        fence(Ordering::Release);
-        put(&self.cursor_handle_lo, fb.handle as u32);
-        put(&self.cursor_handle_hi, (fb.handle >> 32) as u32);
-        put(&self.cursor_flags, fb.flags);
-        for (dst, src) in self.clip_bits.iter().zip(fb.clip_bits) {
-            put(dst, src);
-        }
-        put(&self.shape_gen, shape_gen);
-        self.cursor_seq.store(odd.wrapping_add(1), Ordering::Release);
+        SeqLock(&self.cursor_seq).write(|| {
+            put(&self.cursor_handle_lo, fb.handle as u32);
+            put(&self.cursor_handle_hi, (fb.handle >> 32) as u32);
+            put(&self.cursor_flags, fb.flags);
+            for (dst, src) in self.clip_bits.iter().zip(fb.clip_bits) {
+                put(dst, src);
+            }
+            put(&self.shape_gen, shape_gen);
+        });
     }
 
     /// Host: reads a tear-free cursor feedback snapshot and its shape generation, or
     /// `None` if never published (`seq == 0`) or torn mid-write.
     pub fn read_feedback(&self) -> Option<(CursorFeedback, u32)> {
-        for _ in 0..8 {
-            let seq = self.cursor_seq.load(Ordering::Acquire);
-            if seq == 0 {
-                return None;
-            }
-            if seq & 1 != 0 {
-                std::hint::spin_loop();
-                continue;
-            }
+        SeqLock(&self.cursor_seq).read_retry(8, |seq| {
             let handle = u64::from(get(&self.cursor_handle_lo)) | (u64::from(get(&self.cursor_handle_hi)) << 32);
             let mut flags = get(&self.cursor_flags);
             if self.coalescing.load(Ordering::Relaxed) != 0 {
@@ -173,12 +158,8 @@ impl CursorChannel {
             }
             let clip_bits = [get(&self.clip_bits[0]), get(&self.clip_bits[1]), get(&self.clip_bits[2]), get(&self.clip_bits[3])];
             let shape_gen = get(&self.shape_gen);
-            fence(Ordering::Acquire);
-            if self.cursor_seq.load(Ordering::Acquire) == seq {
-                return Some((CursorFeedback { seq, handle, flags, clip_bits }, shape_gen));
-            }
-        }
-        None
+            Some((CursorFeedback { seq, handle, flags, clip_bits }, shape_gen))
+        })
     }
 }
 
@@ -239,14 +220,7 @@ impl CursorBitmapSlot {
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorBitmapSlot> {
-        if base.is_null() || len < CURSOR_BITMAP_OFFSET + CURSOR_BITMAP_SLOT_SIZE {
-            return None;
-        }
-        let ptr = unsafe { base.add(CURSOR_BITMAP_OFFSET) };
-        if ptr.align_offset(std::mem::align_of::<CursorBitmapSlot>()) != 0 {
-            return None;
-        }
-        Some(unsafe { &*(ptr as *const CursorBitmapSlot) })
+        unsafe { map_at(base, len, CURSOR_BITMAP_OFFSET) }
     }
 
     /// Fast lock-free check of the last published `shape_gen` (0 when none/cleared).
@@ -267,50 +241,36 @@ impl CursorBitmapSlot {
             self.clear(shape_gen);
             return;
         }
-        let odd = self.bmp_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.bmp_seq.store(odd, Ordering::Release);
-        fence(Ordering::Release);
-        put(&self.width, width);
-        put(&self.height, height);
-        put(&self.hotspot_x, hotspot_x as u32);
-        put(&self.hotspot_y, hotspot_y as u32);
-        put(&self.flags, CURSOR_BMP_VALID);
-        for (dst, chunk) in self.pixels[..count].iter().zip(bgra.chunks_exact(4)) {
-            let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            dst.store(word, Ordering::Relaxed);
-        }
-        put(&self.shape_gen, shape_gen);
-        fence(Ordering::Release);
-        self.bmp_seq.store(odd.wrapping_add(1), Ordering::Release);
+        SeqLock(&self.bmp_seq).write(|| {
+            put(&self.width, width);
+            put(&self.height, height);
+            put(&self.hotspot_x, hotspot_x as u32);
+            put(&self.hotspot_y, hotspot_y as u32);
+            put(&self.flags, CURSOR_BMP_VALID);
+            for (dst, chunk) in self.pixels[..count].iter().zip(bgra.chunks_exact(4)) {
+                let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                dst.store(word, Ordering::Relaxed);
+            }
+            put(&self.shape_gen, shape_gen);
+        });
     }
 
     /// Hook: marks the bitmap slot empty (e.g., `SetCursor(NULL)`).
     pub fn clear(&self, shape_gen: u32) {
-        let odd = self.bmp_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
-        self.bmp_seq.store(odd, Ordering::Release);
-        fence(Ordering::Release);
-        put(&self.width, 0);
-        put(&self.height, 0);
-        put(&self.hotspot_x, 0);
-        put(&self.hotspot_y, 0);
-        put(&self.flags, 0);
-        put(&self.shape_gen, shape_gen);
-        fence(Ordering::Release);
-        self.bmp_seq.store(odd.wrapping_add(1), Ordering::Release);
+        SeqLock(&self.bmp_seq).write(|| {
+            put(&self.width, 0);
+            put(&self.height, 0);
+            put(&self.hotspot_x, 0);
+            put(&self.hotspot_y, 0);
+            put(&self.flags, 0);
+            put(&self.shape_gen, shape_gen);
+        });
     }
 
     /// Host: reads a tear-free cursor bitmap into `out` (BGRA8 bytes, `width * height * 4`).
     /// Returns `None` if never published, cleared/invalid, or mid-write.
     pub fn read_into(&self, out: &mut Vec<u8>) -> Option<CursorBitmapMeta> {
-        for _ in 0..8 {
-            let seq = self.bmp_seq.load(Ordering::Acquire);
-            if seq == 0 {
-                return None;
-            }
-            if seq & 1 != 0 {
-                std::hint::spin_loop();
-                continue;
-            }
+        SeqLock(&self.bmp_seq).read_retry(8, |_| {
             let meta = CursorBitmapMeta {
                 shape_gen: get(&self.shape_gen),
                 width: get(&self.width),
@@ -320,12 +280,8 @@ impl CursorBitmapSlot {
                 flags: get(&self.flags),
             };
             if !meta.valid() {
-                fence(Ordering::Acquire);
-                if self.bmp_seq.load(Ordering::Acquire) == seq {
-                    out.clear();
-                    return None;
-                }
-                continue;
+                out.clear();
+                return None;
             }
             let count = (meta.width as usize) * (meta.height as usize);
             out.clear();
@@ -333,11 +289,7 @@ impl CursorBitmapSlot {
             for src in &self.pixels[..count] {
                 out.extend_from_slice(&src.load(Ordering::Relaxed).to_le_bytes());
             }
-            fence(Ordering::Acquire);
-            if self.bmp_seq.load(Ordering::Acquire) == seq {
-                return Some(meta);
-            }
-        }
-        None
+            Some(meta)
+        })
     }
 }

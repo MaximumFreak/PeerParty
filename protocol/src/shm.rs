@@ -114,6 +114,86 @@ pub struct FrameWrite<'a> {
     pub flags: u32,
 }
 
+/// Borrows `T` at `offset` bytes from `base` inside a mapped region of `len` bytes.
+///
+/// # Safety
+/// Same requirements as `FrameHeader::from_raw`.
+pub(crate) unsafe fn map_at<'a, T>(base: *const u8, len: usize, offset: usize) -> Option<&'a T> {
+    let end = offset.checked_add(std::mem::size_of::<T>())?;
+    if base.is_null() || len < end {
+        return None;
+    }
+    // SAFETY: `offset <= end <= len` and `base` is valid for `len` bytes.
+    let ptr = unsafe { base.add(offset) };
+    if ptr.align_offset(std::mem::align_of::<T>()) != 0 {
+        return None;
+    }
+    // SAFETY: caller guarantees `base..base+len` is mapped for `'a` with atomic-only access.
+    Some(unsafe { &*(ptr as *const T) })
+}
+
+/// Lightweight single-writer / lock-free-reader sequence lock over an `AtomicU32`
+/// (odd while being written, even when stable).
+pub(crate) struct SeqLock<'a>(pub &'a AtomicU32);
+
+impl SeqLock<'_> {
+    pub(crate) fn begin_write(&self) -> u32 {
+        let odd = self.0.load(Ordering::Acquire).wrapping_add(1) | 1;
+        self.0.store(odd, Ordering::Release);
+        fence(Ordering::Release);
+        odd
+    }
+
+    pub(crate) fn end_write(&self, odd: u32) {
+        fence(Ordering::Release);
+        self.0.store(odd.wrapping_add(1), Ordering::Release);
+    }
+
+    pub(crate) fn write(&self, f: impl FnOnce()) {
+        let odd = self.begin_write();
+        f();
+        self.end_write(odd);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unchanged(&self, seq: u32) -> bool {
+        fence(Ordering::Acquire);
+        seq & 1 == 0 && self.0.load(Ordering::Acquire) == seq
+    }
+
+    /// Reads once, returning `Some` if `seq` was even (and non-zero when `require_nonzero`)
+    /// and unchanged across `f`.
+    pub(crate) fn read_once<T>(&self, require_nonzero: bool, f: impl FnOnce(u32) -> T) -> Option<T> {
+        let seq = self.0.load(Ordering::Acquire);
+        if (require_nonzero && seq == 0) || seq & 1 != 0 {
+            return None;
+        }
+        let out = f(seq);
+        fence(Ordering::Acquire);
+        (self.0.load(Ordering::Acquire) == seq).then_some(out)
+    }
+
+    /// Spins up to `attempts` times while a writer is active or tears a read.
+    pub(crate) fn read_retry<T>(&self, attempts: usize, mut f: impl FnMut(u32) -> Option<T>) -> Option<T> {
+        for _ in 0..attempts {
+            let seq = self.0.load(Ordering::Acquire);
+            if seq == 0 {
+                return None;
+            }
+            if seq & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let out = f(seq);
+            fence(Ordering::Acquire);
+            if self.0.load(Ordering::Acquire) == seq {
+                return out;
+            }
+        }
+        None
+    }
+}
+
 impl FrameHeader {
     /// A zeroed header, for a block that isn't shared memory (tests, one process).
     pub fn new() -> FrameHeader {
@@ -128,11 +208,7 @@ impl FrameHeader {
     /// writer) writable for `'a`, and that other processes touch only through atomic
     /// word accesses (this layout). None when `len` is too short or `base` misaligned.
     pub unsafe fn from_raw<'a>(base: *const u8, len: usize) -> Option<&'a FrameHeader> {
-        if base.is_null() || len < HEADER_SIZE || base.align_offset(std::mem::align_of::<FrameHeader>()) != 0 {
-            return None;
-        }
-        // SAFETY: the caller's promise, and the checks above.
-        Some(unsafe { &*(base as *const FrameHeader) })
+        unsafe { map_at(base, len, 0) }
     }
 
     /// The writer's start on a new block: its magic and capacity.

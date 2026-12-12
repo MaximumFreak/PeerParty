@@ -136,11 +136,37 @@ pub fn our_name(chosen: Option<&str>, fp: &str) -> String {
 }
 
 #[derive(Default)]
+struct FilePoll {
+    stamp: Option<SystemTime>,
+    checked: Option<Instant>,
+}
+
+impl FilePoll {
+    fn due(&mut self) -> bool {
+        if self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return false;
+        }
+        self.checked = Some(Instant::now());
+        true
+    }
+
+    fn changed(&self, p: &Path) -> bool {
+        mtime(p) != self.stamp
+    }
+}
+
+fn ensure_parent_dir(p: &Path) -> io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
 struct BlockState {
     /// Fingerprint -> a note (the name it had when blocked).
     set: HashMap<String, String>,
-    stamp: Option<SystemTime>,
-    checked: Option<Instant>,
+    poll: FilePoll,
 }
 
 /// Players we never connect to in public sessions, by key fingerprint. Kept in a text
@@ -202,7 +228,7 @@ impl Blocklist {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(_) => return,
         };
-        st.stamp = stamp;
+        st.poll.stamp = stamp;
         st.set.clear();
         for line in text.lines() {
             let (fp, note) = line.split_once('#').unwrap_or((line, ""));
@@ -218,11 +244,7 @@ impl Blocklist {
     pub fn refresh(&self) -> bool {
         let Some(p) = &self.path else { return false };
         let mut st = self.st.lock();
-        if st.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-            return false;
-        }
-        st.checked = Some(Instant::now());
-        if mtime(p) == st.stamp {
+        if !st.poll.due() || !st.poll.changed(p) {
             return false;
         }
         self.reload(&mut st);
@@ -242,11 +264,9 @@ impl Blocklist {
             let note: String = note.chars().filter(|c| !c.is_control()).collect();
             text.push_str(&if note.is_empty() { format!("{fp}\n") } else { format!("{fp}  # {note}\n") });
         }
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
+        ensure_parent_dir(p)?;
         std::fs::write(p, text)?;
-        st.stamp = mtime(p);
+        st.poll.stamp = mtime(p);
         Ok(())
     }
 
@@ -377,8 +397,7 @@ struct PinState {
     keys: HashSet<[u8; KEY_LEN]>,
     /// Pins the file holds, as far as we know: what it had when read, and what we added.
     in_file: usize,
-    stamp: Option<SystemTime>,
-    checked: Option<Instant>,
+    poll: FilePoll,
 }
 
 impl PinState {
@@ -432,7 +451,7 @@ impl Pins {
         let stamp = mtime(p);
         let read = read_pins(p);
         let mut st = self.st.lock();
-        st.stamp = stamp;
+        st.poll.stamp = stamp;
         st.in_file = st.in_file.max(read.len());
         for (id, key) in read {
             st.add(id, key);
@@ -443,15 +462,11 @@ impl Pins {
     /// It touches the disk: never under the sessions' lock.
     pub fn refresh(&self) -> bool {
         let Some(p) = &self.path else { return false };
-        {
-            let mut st = self.st.lock();
-            if st.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                return false;
-            }
-            st.checked = Some(Instant::now());
+        if !self.st.lock().poll.due() {
+            return false;
         }
         let stamp = mtime(p);
-        if stamp == self.st.lock().stamp {
+        if stamp == self.st.lock().poll.stamp {
             return false;
         }
         self.reload();
@@ -478,9 +493,7 @@ impl Pins {
         };
         let Some(p) = &self.path else { return };
         use std::io::Write;
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
+        let _ = ensure_parent_dir(p);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let _ = writeln!(f, "{line}");
         }
@@ -708,7 +721,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let _ = std::fs::write(&p, format!("garbage\n{fp} # hand-edited\n"));
         // As if the 2 s between looks at the file had passed.
-        b.st.lock().checked = None;
+        b.st.lock().poll.checked = None;
         assert!(b.refresh(), "the edit was seen");
         assert!(b.is_blocked(&fp), "{:?}", b.list());
         let _ = std::fs::remove_dir_all(&dir);

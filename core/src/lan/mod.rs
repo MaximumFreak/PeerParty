@@ -547,6 +547,26 @@ impl Inner {
         self.tunnels.lock().get(&conn.addr).map(|e| e.tunnel.clone())
     }
 
+    /// Registers a tunnel entry at loopback `mesh`, pruning stale/oldest down entries
+    /// once the table reaches 1024 entries.
+    pub(super) fn register_tunnel(&self, mesh: SocketAddr, tunnel: inet::Tunnel, relayed: Option<Trust>) {
+        let mut m = self.tunnels.lock();
+        if m.len() >= 1024 {
+            // Down long enough that whatever ran on them is long cut (RETIRE_GRACE).
+            m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
+        }
+        if m.len() >= 1024
+            && let Some(oldest) = m
+                .iter()
+                .filter_map(|(a, e)| e.down.map(|d| (*a, d)))
+                .min_by_key(|(_, d)| *d)
+                .map(|(a, _)| a)
+        {
+            m.remove(&oldest);
+        }
+        m.insert(mesh, TunnelEntry { tunnel, down: None, closed: None, relayed });
+    }
+
     /// The address games are told a peer on this connection is at (see `Lan::peer_ip`).
     fn shown_ip(&self, conn: &Conn) -> IpAddr {
         if conn.addr.ip().is_loopback() && self.tunnels.lock().contains_key(&conn.addr) {
@@ -797,38 +817,32 @@ impl NetSide {
 struct Env;
 
 impl Env {
-    fn var(k: &str) -> Option<String> {
-        std::env::var(k).ok().map(|v| v.trim().to_string())
-    }
-
     /// `PEERPARTY_INTERNET`: internet play starts switched on unless it's 0/off/false/no
     /// (the launcher's "Internet play" switch). A room code or public sessions still has
     /// to be set for there to be anything to switch.
     fn internet() -> bool {
-        Self::var("PEERPARTY_INTERNET").is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        crate::env_var("PEERPARTY_INTERNET").is_none_or(|v| !crate::env_off(&v))
     }
 
     /// `PEERPARTY_PUBLIC_VOICE`: voice with public players is off unless it's set, and to
     /// something other than 0/off/false/no. A microphone isn't opened to strangers by a
     /// variable that's missing.
     fn public_voice() -> bool {
-        Self::var("PEERPARTY_PUBLIC_VOICE").is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
+        crate::env_var("PEERPARTY_PUBLIC_VOICE").is_some_and(|v| !crate::env_off(&v))
     }
 
     /// `PEERPARTY_LAN_DISCOVERY=0`: no beacons or same-PC board.
     fn lan_discovery() -> bool {
-        Self::var("PEERPARTY_LAN_DISCOVERY").is_none_or(|v| v != "0")
+        crate::env_var("PEERPARTY_LAN_DISCOVERY").as_deref() != Some("0")
     }
 
     /// `PEERPARTY_PEERS`: extra beacon targets ("host[:port]", comma-separated).
     fn peers() -> Vec<SocketAddr> {
-        Self::var("PEERPARTY_PEERS")
+        crate::env_var("PEERPARTY_PEERS")
+            .map(|v| crate::env_list(&v))
             .unwrap_or_default()
-            .split([',', ';', ' '])
-            .filter_map(|s| {
-                let s = s.trim();
-                s.parse::<SocketAddr>().ok().or_else(|| format!("{s}:{}", mesh::DISCOVERY_PORT).parse().ok())
-            })
+            .into_iter()
+            .filter_map(|s| s.parse::<SocketAddr>().ok().or_else(|| format!("{s}:{}", mesh::DISCOVERY_PORT).parse().ok()))
             .collect()
     }
 }
@@ -1004,21 +1018,7 @@ impl inet::Host for InetHost {
         self.mesh.deliver_dgram(mesh, data);
     }
     fn tunnel_up(&self, mesh: SocketAddr, t: inet::Tunnel) {
-        let mut m = self.inner.tunnels.lock();
-        if m.len() >= 1024 {
-            // Down long enough that whatever ran on them is long cut (RETIRE_GRACE).
-            m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
-        }
-        if m.len() >= 1024
-            && let Some(oldest) = m
-                .iter()
-                .filter_map(|(a, e)| e.down.map(|d| (*a, d)))
-                .min_by_key(|(_, d)| *d)
-                .map(|(a, _)| a)
-        {
-            m.remove(&oldest);
-        }
-        m.insert(mesh, TunnelEntry { tunnel: t, down: None, closed: None, relayed: None });
+        self.inner.register_tunnel(mesh, t, None);
     }
     fn tunnel_down(&self, mesh: SocketAddr, leaving: bool) {
         // Kept until the mesh connection on it is gone (`Sink::disconnected`).

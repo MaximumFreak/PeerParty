@@ -25,7 +25,7 @@
 //! when no member can carry the connection.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Weak;
@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::{Inner, Role, State, Trust, TunnelEntry, rank};
+use super::{Inner, Role, State, Trust, rank};
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
 use crate::inet;
@@ -321,21 +321,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
 /// Tells the engine what a relayed connection's loopback end is before the mesh
 /// handshakes on it.
 fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: Trust, key: Option<String>) {
-    let tunnel = inet::Tunnel { id: far, public: trust == Trust::Public, key, name };
-    let mut m = inner.tunnels.lock();
-    if m.len() >= 1024 {
-        m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
-    }
-    if m.len() >= 1024
-        && let Some(oldest) = m
-            .iter()
-            .filter_map(|(a, e)| e.down.map(|d| (*a, d)))
-            .min_by_key(|(_, d)| *d)
-            .map(|(a, _)| a)
-    {
-        m.remove(&oldest);
-    }
-    m.insert(mesh, TunnelEntry { tunnel, down: None, closed: None, relayed: Some(trust) });
+    inner.register_tunnel(mesh, inet::Tunnel { id: far, public: trust == Trust::Public, key, name }, Some(trust));
 }
 
 fn unregister(inner: &Inner, mesh: SocketAddr) {
@@ -350,21 +336,10 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
     let Ok(addr) = st.listener.local_addr() else { return };
     // Only our own mesh may come to this listener (see `own`).
     let own = crate::own::tcp(addr.port());
-    if st.listener.set_nonblocking(true).is_err() {
-        return;
-    }
     mesh.dial_local(addr.port(), st.far);
     let _ = thread::Builder::new().name("peerparty-relay".into()).spawn(move || {
         let _own = own;
-        let deadline = Instant::now() + RELAY_TRY;
-        let tcp = loop {
-            match st.listener.accept() {
-                Ok((t, _)) => break Some(t),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-                Err(_) => break None,
-            }
-        };
-        match tcp.and_then(|t| t.set_nonblocking(false).ok().map(|_| t)) {
+        match crate::accept_with_deadline(&st.listener, RELAY_TRY, Duration::from_millis(10)) {
             Some(tcp) => pump(this, st.key, addr, tcp, st.rx),
             None => closed(&this, st.key, addr),
         }
