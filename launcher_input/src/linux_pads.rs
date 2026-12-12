@@ -10,6 +10,44 @@
 
 use crate::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
+#[cfg(any(unix, test))]
+static PAD_INPUT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(any(unix, test))]
+static INPUT_WAKE: peerparty_core::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
+    peerparty_core::sync::Mutex::new(None);
+
+/// Registers a callback invoked immediately whenever any Linux evdev/hidraw gamepad
+/// reader publishes a changed `State` (e.g. waking the session host condvar).
+#[cfg(any(unix, test))]
+pub fn set_input_wake(wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+    *INPUT_WAKE.lock() = wake;
+}
+
+/// Monotonic counter incremented whenever any Linux evdev/hidraw gamepad state changes.
+#[cfg(any(unix, test))]
+pub fn input_seq() -> u64 {
+    PAD_INPUT_SEQ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Writes `next` into `state` and, when the state actually changed, bumps `PAD_INPUT_SEQ`
+/// and invokes the registered host wake callback so the session loop pushes the new state
+/// to `input_shm` without waiting for a periodic poll tick.
+#[cfg(any(unix, test))]
+pub(crate) fn publish_state(state: &peerparty_core::sync::Mutex<State>, next: State) -> bool {
+    let mut guard = state.lock();
+    if *guard == next {
+        return false;
+    }
+    *guard = next;
+    drop(guard);
+    PAD_INPUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let cb = INPUT_WAKE.lock().clone();
+    if let Some(wake) = cb {
+        wake();
+    }
+    true
+}
+
 /// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
 #[cfg(unix)]
 pub const EVENT_SIZE: usize = std::mem::size_of::<libc::input_event>();
@@ -1164,13 +1202,13 @@ mod device {
                 }
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
-                        *state.lock() = s;
+                        super::publish_state(&state, s);
                     }
                 }
             }
             // Clear any held buttons/axes before marking dead so sleep/wake or sudden
             // disconnects never leave a ghost button stuck in the UI or overlay.
-            *state.lock() = crate::pad::State::default();
+            super::publish_state(&state, crate::pad::State::default());
             alive.store(false, Ordering::Release);
         };
         if !threads.spawn("peerparty-pad-evdev", read) {
@@ -1267,7 +1305,7 @@ mod device {
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
                         let out = blender.lock().on_steam(s);
-                        *state.lock() = out;
+                        super::publish_state(&state, out);
                     }
                 }
             }
@@ -1612,5 +1650,39 @@ mod tests {
         let plan = plan_virtual_pads(&[pad0_late], &[pad1_early], true, false);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn publish_state_wakes_only_on_actual_state_change() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        set_input_wake(Some(Arc::new(move || {
+            wakes_cb.fetch_add(1, Ordering::Relaxed);
+        })));
+
+        let state = peerparty_core::sync::Mutex::new(State::default());
+        let seq0 = input_seq();
+
+        // Identical state must not bump seq or fire the wake callback.
+        assert!(!publish_state(&state, State::default()));
+        assert_eq!(input_seq(), seq0);
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+
+        // Actual state transition must bump seq and fire the wake callback once.
+        let pressed = State { buttons: SOUTH, ..State::default() };
+        assert!(publish_state(&state, pressed));
+        assert!(input_seq() > seq0);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+
+        // Repeating the same pressed state must not wake again.
+        let seq1 = input_seq();
+        assert!(!publish_state(&state, pressed));
+        assert_eq!(input_seq(), seq1);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+
+        set_input_wake(None);
     }
 }
