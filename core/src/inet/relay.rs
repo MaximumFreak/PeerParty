@@ -187,16 +187,28 @@ pub fn encode_registered(nonce: &[u8; 8]) -> Vec<u8> {
     b
 }
 
+pub fn encode_forward_into(room_tag: &[u8; 16], src: &[u8; 16], dst: &[u8; 16], payload: &[u8], out: &mut [u8]) -> Option<usize> {
+    if payload.is_empty() || payload.len() > MAX_RELAY_PAYLOAD {
+        return None;
+    }
+    let total = FORWARD_HEAD_LEN + payload.len();
+    if out.len() < total {
+        return None;
+    }
+    out[..HEAD_LEN].copy_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_FORWARD]);
+    out[HEAD_LEN..HEAD_LEN + 16].copy_from_slice(room_tag);
+    out[HEAD_LEN + 16..HEAD_LEN + 32].copy_from_slice(src);
+    out[HEAD_LEN + 32..FORWARD_HEAD_LEN].copy_from_slice(dst);
+    out[FORWARD_HEAD_LEN..total].copy_from_slice(payload);
+    Some(total)
+}
+
 pub fn encode_forward(room_tag: &[u8; 16], src: &[u8; 16], dst: &[u8; 16], payload: &[u8]) -> Option<Vec<u8>> {
     if payload.is_empty() || payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
-    let mut b = Vec::with_capacity(FORWARD_HEAD_LEN + payload.len());
-    b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_FORWARD]);
-    b.extend_from_slice(room_tag);
-    b.extend_from_slice(src);
-    b.extend_from_slice(dst);
-    b.extend_from_slice(payload);
+    let mut b = vec![0u8; FORWARD_HEAD_LEN + payload.len()];
+    encode_forward_into(room_tag, src, dst, payload, &mut b)?;
     Some(b)
 }
 

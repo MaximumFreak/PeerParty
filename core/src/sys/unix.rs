@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -162,6 +162,98 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
 pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
     for opt in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
         let _ = set_int(sock.as_raw_fd(), libc::SOL_SOCKET, opt, bytes);
+    }
+}
+
+fn sockaddr_from_storage(storage: &libc::sockaddr_storage, len: libc::socklen_t) -> Option<SocketAddr> {
+    match libc::c_int::from(storage.ss_family) {
+        libc::AF_INET => {
+            if (len as usize) < size_of::<libc::sockaddr_in>() {
+                return None;
+            }
+            let sin = unsafe { (storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in>().read_unaligned() };
+            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+            let port = u16::from_be(sin.sin_port);
+            Some(SocketAddr::from((ip, port)))
+        }
+        libc::AF_INET6 => {
+            if (len as usize) < size_of::<libc::sockaddr_in6>() {
+                return None;
+            }
+            let sin6 = unsafe { (storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in6>().read_unaligned() };
+            let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+            let port = u16::from_be(sin6.sin6_port);
+            Some(SocketAddr::V6(SocketAddrV6::new(ip, port, sin6.sin6_flowinfo, sin6.sin6_scope_id)))
+        }
+        _ => None,
+    }
+}
+
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
+/// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
+#[cfg(target_os = "linux")]
+pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+    const MAX_BATCH: usize = 32;
+    let cap = bufs.len().min(MAX_BATCH);
+    if cap == 0 {
+        return;
+    }
+    let mut addrs: [libc::sockaddr_storage; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    for i in 0..cap {
+        iovs[i].iov_base = bufs[i].as_mut_ptr().cast();
+        iovs[i].iov_len = bufs[i].len();
+        msgs[i].msg_hdr.msg_name = (&mut addrs[i] as *mut libc::sockaddr_storage).cast();
+        msgs[i].msg_hdr.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        msgs[i].msg_hdr.msg_iov = &mut iovs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1 as _;
+    }
+    let n = unsafe {
+        libc::recvmmsg(
+            sock.as_raw_fd(),
+            msgs.as_mut_ptr(),
+            cap as libc::c_uint,
+            libc::MSG_DONTWAIT as _,
+            std::ptr::null_mut(),
+        )
+    };
+    if n <= 0 {
+        return;
+    }
+    for i in 0..(n as usize).min(cap) {
+        let len = (msgs[i].msg_len as usize).min(bufs[i].len());
+        if let Some(addr) = sockaddr_from_storage(&addrs[i], msgs[i].msg_hdr.msg_namelen) {
+            out.push((base_idx + i, len, addr));
+        }
+    }
+}
+
+/// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
+/// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
+#[cfg(not(target_os = "linux"))]
+pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+    let fd = sock.as_raw_fd();
+    for (i, buf) in bufs.iter_mut().enumerate() {
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut addrlen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let n = unsafe {
+            libc::recvfrom(
+                fd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                libc::MSG_DONTWAIT,
+                (&mut storage as *mut libc::sockaddr_storage).cast(),
+                &mut addrlen,
+            )
+        };
+        if n < 0 {
+            break;
+        }
+        let len = (n as usize).min(buf.len());
+        if let Some(addr) = sockaddr_from_storage(&storage, addrlen) {
+            out.push((base_idx + i, len, addr));
+        }
     }
 }
 
