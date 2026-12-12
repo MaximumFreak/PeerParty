@@ -869,7 +869,7 @@ impl SessionHost {
         let diag = self.diag_context();
         // Sample telemetry when on the Performance tab or every ~500ms while shell is open
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
-        let perf_snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
+        let perf_snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
         let studio_info = self.build_studio_info();
         let mut players = Vec::with_capacity(self.instances.len());
         for (i, inst) in self.instances.iter().enumerate() {

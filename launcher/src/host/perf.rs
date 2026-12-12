@@ -1,0 +1,95 @@
+//! Thin host adapter over [`peerparty_launcher_perf`], projecting `InstanceConn`
+//! and `CompositorWindow` state into the crate's decoupled telemetry inputs.
+
+pub use peerparty_launcher_perf::*;
+
+use super::compositor::CompositorWindow;
+use super::instance::InstanceConn;
+
+/// Refreshes the performance snapshot from live `InstanceConn` and `CompositorWindow` state.
+pub fn sample_instances<'a>(
+    monitor: &'a mut PerfMonitor,
+    instances: &[InstanceConn],
+    compositor: Option<&CompositorWindow>,
+    target_hz: u32,
+    monitor_hz: &[u32],
+    diag: DiagContext,
+) -> &'a PerfSnapshot {
+    let inputs: Vec<PerfInstanceInput> = instances
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| {
+            let name = inst
+                .spec
+                .identity_override
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Player {}", i + 1));
+            let ring_hdr = inst.ring.as_ref().map(|r| r.header());
+            let pub_frame = ring_hdr.and_then(|h| h.published());
+            let ring_perf = ring_hdr.and_then(|h| h.perf_summary());
+            let (generation, seq) = pub_frame.map_or((0, 0), |p| (p.generation, p.seq));
+            let api = inst
+                .surface
+                .as_ref()
+                .map(|s| s.api.clone())
+                .or_else(|| inst.viewport.as_ref().map(|v| v.api.clone()))
+                .unwrap_or_default();
+            let viewport = inst
+                .surface
+                .as_ref()
+                .map(|s| (s.width, s.height))
+                .or_else(|| inst.viewport.as_ref().map(|v| (v.width, v.height)))
+                .unwrap_or((0, 0));
+            #[cfg(unix)]
+            let launch_pid = inst.launch_pid;
+            #[cfg(not(unix))]
+            let launch_pid = 0;
+            PerfInstanceInput {
+                name,
+                pid: inst.pid,
+                launch_pid,
+                gone: inst.gone,
+                generation,
+                seq,
+                ring_perf,
+                has_surface: inst.surface.is_some(),
+                api,
+                viewport,
+                gpu_live: compositor.is_some_and(|c| c.is_gpu_live(i)),
+                dwm_fallback: compositor.is_some_and(|c| c.is_dwm_fallback(i)),
+                monitor: compositor.map_or(0, |c| c.pane_monitor(i) as u8),
+                render_scale: compositor.map_or(100, |c| c.pane_render_scale(i)),
+            }
+        })
+        .collect();
+    monitor.sample(&inputs, target_hz, monitor_hz, diag)
+}
+
+/// Applies or clears live CPU core affinity partitioning across running game processes.
+pub fn apply_cpu_balance_live(instances: &[InstanceConn], enable: bool) -> usize {
+    let pids = active_pids(instances);
+    peerparty_launcher_perf::apply_cpu_balance_live_pids(&pids, enable)
+}
+
+/// Raises or restores live process priority (and disables Windows EcoQoS background throttling).
+pub fn apply_priority_boost_live(instances: &[InstanceConn], boost: bool) -> usize {
+    let pids = active_pids(instances);
+    peerparty_launcher_perf::apply_priority_boost_live_pids(&pids, boost)
+}
+
+fn active_pids(instances: &[InstanceConn]) -> Vec<u32> {
+    #[cfg(unix)]
+    {
+        instances
+            .iter()
+            .filter(|i| !i.gone)
+            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+            .filter(|&p| p != 0)
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect()
+    }
+}

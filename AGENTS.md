@@ -42,6 +42,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `launcher_display`: X11/Gamescope compositor and focus management, native Wayland surface and curtain windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry, and Unix overlay input/window shims extracted from `launcher`.
 - `launcher_layout`: split-screen Layout Studio editor, pane geometry, pad navigation, and live drawing extracted from `launcher`.
 - `launcher_scan`: game library discovery, shortcut/LNK parsing, main executable detection, Steam AppID lookup, compatibility inspection, and per-slot save isolation extracted from `launcher`.
+- `launcher_perf`: live performance telemetry (CPU/GPU/VRAM/RAM/FPS/frametime), bottleneck diagnostics, live CPU affinity/priority controls, and in-game HUD rendering extracted from `launcher`.
 - `launcher`: `peerparty.exe`. `main.rs` and `launch.rs` start a game (or a split-screen
   session) with the hook; `ui/` is the launcher window; `host/` runs beside the game,
   draws the overlay and composites split-screen frames. `build.rs` builds the hook for

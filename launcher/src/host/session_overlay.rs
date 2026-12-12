@@ -706,7 +706,7 @@ impl SessionHost {
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let diag = self.diag_context();
         let (fps, frame_ms) = {
-            let snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
+            let snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)
@@ -1175,7 +1175,7 @@ impl SessionHost {
             self.perf.hud_at = Some(Instant::now());
             let target_hz = self.cached_monitor_refresh_hz(0);
             let diag = self.diag_context();
-            let snap = self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
+            let snap = perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag).clone();
             let scale = self.prefs.overlay_scale;
             let time = self.started.elapsed().as_secs_f64();
             let show_graph = self.prefs.perf_hud_graph;
@@ -1242,7 +1242,7 @@ impl SessionHost {
                 self.perf.hud_at = Some(Instant::now());
                 let target_hz = self.cached_monitor_refresh_hz(0);
                 let diag = self.diag_context();
-                self.perf.monitor.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
+                perf::sample_instances(&mut self.perf.monitor, &self.instances, self.compositor.as_ref(), target_hz, &self.perf.monitor_refresh_hz, diag);
             }
             // Bucket into 500ms ticks so toast_key only invalidates at 2 Hz!
             Some((time * 2.0) as u64)
