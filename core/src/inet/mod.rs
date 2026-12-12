@@ -934,8 +934,8 @@ impl Inet {
         };
         for v in gone {
             if let Some(b) = v.bridge.bridge() {
-                b.shut();
                 self.sh.host.tunnel_down(b.mesh, true);
+                b.shut();
                 self.sh.host.tunnel_closed(b.mesh);
             }
         }
@@ -1104,10 +1104,12 @@ fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
             Act::Dgram(mesh, data) => sh.host.tunnel_dgram(mesh, &data),
             Act::Gone(bridge, leaving) => {
                 if let Some(b) = bridge {
+                    // Mark the tunnel down (and `leaving`) before closing the pipe so
+                    // `mesh`'s reader cannot observe EOF and run `disconnected()` first.
+                    sh.host.tunnel_down(b.mesh, leaving);
                     // Not cut: the mesh reader still drains what already came from the
                     // peer before seeing EOF.
                     b.finish();
-                    sh.host.tunnel_down(b.mesh, leaving);
                     sh.host.tunnel_closed(b.mesh);
                 }
             }

@@ -605,7 +605,11 @@ impl Session {
                     return Err("our mesh stopped taking the peer's data (send queue full)".into());
                 }
                 Err(PushError::Closed) => {
-                    b.closed.store(true, Ordering::Relaxed);
+                    // When our mesh already closed gracefully (`eof`), keep draining
+                    // outbound stream bytes up to `FINISH_FOR` instead of aborting.
+                    if !b.eof.load(Ordering::Relaxed) {
+                        b.closed.store(true, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -1263,10 +1267,14 @@ mod tests {
     }
 
     fn test_shared(now: Instant) -> Arc<Shared> {
+        let me_id = PeerId::random();
+        test_shared_with_host(now, me_id, Arc::new(DummyHost(me_id)))
+    }
+
+    fn test_shared_with_host(now: Instant, me_id: PeerId, host: Arc<dyn Host>) -> Arc<Shared> {
         let cfg = Config::new(RoomCode::generate());
         let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let local_port = sock.local_addr().unwrap().port();
-        let me_id = PeerId::random();
         Arc::new(Shared {
             _own: Vec::new(),
             room_id: cfg.room.room_id(),
@@ -1291,7 +1299,7 @@ mod tests {
                 relay_peers: HashMap::new(),
             }),
             cfg,
-            host: Arc::new(DummyHost(me_id)),
+            host,
             sock,
             sock6: None,
             own6: Mutex::new((None, Vec::new())),
@@ -1387,5 +1395,95 @@ mod tests {
             .collect();
         assert!(banned.contains(&predicted), "must ban predicted address");
         assert!(banned.contains(&orig), "must also ban original candidate address");
+    }
+
+    #[test]
+    fn deliver_after_eof_preserves_finish_for_drain() {
+        let now = Instant::now();
+        let from: SocketAddr = "127.0.0.1:45680".parse().unwrap();
+        let peer_id = PeerId::random();
+        let mut sess = Session::new(from, 1, now, false, Mode::Room);
+        sess.info = Some(PeerInfo { id: peer_id, game: "test:g".into(), name: "peer".into() });
+        let half = PipeHalf::new();
+        let w = PipeWriter { half };
+        w.close_both();
+        let closed = Arc::new(AtomicBool::new(false));
+        let eof = Arc::new(AtomicBool::new(true));
+        sess.bridge = BridgeState::Attached(Bridge {
+            mesh: "127.128.0.1:2".parse().unwrap(),
+            in_pipe: w,
+            closed: closed.clone(),
+            eof: eof.clone(),
+        });
+        let hello = crate::wire::Msg::Hello {
+            version: crate::wire::VERSION,
+            game: "test:g".into(),
+            id: peer_id,
+            name: "peer".into(),
+            udp: 0,
+            key: [0; 32],
+            nonce: [0; 16],
+        }
+        .encode();
+        let mut frame = (hello.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(&hello);
+
+        assert!(sess.deliver(frame).is_ok());
+        assert!(!closed.load(Ordering::Relaxed), "incoming data after graceful eof must not abort FINISH_FOR drain");
+
+        // Without graceful eof, a closed pipe marks the bridge closed so tick_sessions tears it down.
+        eof.store(false, Ordering::Relaxed);
+        assert!(sess.deliver(b"more".to_vec()).is_ok());
+        assert!(closed.load(Ordering::Relaxed), "closed pipe without eof must mark bridge closed");
+    }
+
+    #[test]
+    fn act_gone_marks_tunnel_down_before_closing_pipe() {
+        use std::io::Read;
+
+        struct OrderingHost {
+            id: PeerId,
+            down: Arc<AtomicBool>,
+        }
+        impl Host for OrderingHost {
+            fn me(&self) -> PeerId { self.id }
+            fn name(&self) -> String { "me".into() }
+            fn game(&self) -> String { "test:g".into() }
+            fn knows(&self, _: PeerId) -> bool { false }
+            fn attach_tunnel(&self, _: DirectTunnel, _: Option<PeerId>) -> io::Result<()> { Ok(()) }
+            fn tunnel_dgram(&self, _: SocketAddr, _: &[u8]) {}
+            fn tunnel_up(&self, _: SocketAddr, _: Tunnel) {}
+            fn tunnel_down(&self, _: SocketAddr, leaving: bool) {
+                assert!(leaving);
+                thread::sleep(Duration::from_millis(20));
+                self.down.store(true, Ordering::Release);
+            }
+            fn tunnel_closed(&self, _: SocketAddr) {}
+            fn log(&self, _: &str) {}
+        }
+
+        let now = Instant::now();
+        let me_id = PeerId::random();
+        let down = Arc::new(AtomicBool::new(false));
+        let sh = test_shared_with_host(now, me_id, Arc::new(OrderingHost { id: me_id, down: down.clone() }));
+        let half = PipeHalf::new();
+        let bridge = Bridge {
+            mesh: "127.128.0.1:3".parse().unwrap(),
+            in_pipe: PipeWriter { half: half.clone() },
+            closed: Arc::new(AtomicBool::new(false)),
+            eof: Arc::new(AtomicBool::new(false)),
+        };
+        let mut reader = PipeReader { half, read_timeout: Some(Duration::from_secs(2)) };
+        let down_r = down.clone();
+        let t = thread::spawn(move || {
+            let mut buf = [0u8; 8];
+            let n = reader.read(&mut buf).unwrap();
+            (n, down_r.load(Ordering::Acquire))
+        });
+        thread::sleep(Duration::from_millis(10));
+        super::run(&sh, vec![Act::Gone(Some(bridge), true)]);
+        let (n, saw_down) = t.join().unwrap();
+        assert_eq!(n, 0);
+        assert!(saw_down, "reader must not observe EOF before tunnel_down(leaving=true) completes");
     }
 }
