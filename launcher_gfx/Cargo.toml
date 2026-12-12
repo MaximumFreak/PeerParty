@@ -13,10 +13,7 @@ peerparty_protocol = { path = "../protocol" }
 
 [target.'cfg(windows)'.dependencies]
 peerparty_launcher_input = { path = "../launcher_input" }
-windows-sys = { workspace = true, features = [
-    "Win32_Devices_Display",
-    "Win32_Graphics_Gdi",
-] }
+windows-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -34,7 +34,7 @@ sha2 = "0.10"
 
 # The Win32 side (backend/windows, platform/windows.rs, host's windows and hooks).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_IO", "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_DeviceAndDriverInstallation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_Devices_Display", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_Security_Authorization", "Win32_Networking_WinHttp"] }
+windows-sys = { workspace = true }
 
 # Linux and other Unix systems: mmap for the overlay's frame file, evdev controllers,
 # process checks (backend/linux, platform/linux.rs); the window through X11 or Wayland.

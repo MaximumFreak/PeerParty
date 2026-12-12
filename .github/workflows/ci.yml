@@ -490,8 +490,13 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Build and verify x64 hook DLL
         shell: pwsh
+        env:
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $workspace = (Get-Location).Path
@@ -520,6 +525,11 @@ jobs:
           }
           New-Item -ItemType Directory -Force "hook-out" | Out-Null
           Copy-Item $dll "hook-out/peerparty_hook64.dll"
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
       - name: Upload x64 hook DLL
         uses: actions/upload-artifact@v6
@@ -552,8 +562,13 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Build and verify x86 hook DLL
         shell: pwsh
+        env:
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $workspace = (Get-Location).Path
@@ -582,6 +597,11 @@ jobs:
           }
           New-Item -ItemType Directory -Force "hook-out" | Out-Null
           Copy-Item $dll "hook-out/peerparty_hook32.dll"
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
       - name: Upload x86 hook DLL
         uses: actions/upload-artifact@v6
@@ -685,11 +705,15 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Build launcher (with non-test warning check)
         shell: pwsh
         env:
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
+          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $workspace = (Get-Location).Path
@@ -712,6 +736,11 @@ jobs:
 
           cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "cargo rustc --profile testexe failed" }
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         shell: pwsh
@@ -845,6 +874,9 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Build Linux / SteamOS launcher and Vulkan capture layer (with non-test warning check)
         shell: bash
         env:
@@ -852,12 +884,18 @@ jobs:
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
+          RUSTC_WRAPPER: sccache
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
           cargo build --locked --release -p peerparty_vk_layer
+
+      - name: Show sccache stats
+        if: always()
+        shell: bash
+        run: sccache --show-stats
 
       - name: Verify Linux ELF binaries
         run: |

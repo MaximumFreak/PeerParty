@@ -13,9 +13,7 @@ peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_launcher_sys = { path = "../launcher_sys" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
-    "Win32_UI_WindowsAndMessaging",
-] }
+windows-sys = { workspace = true }
 
 [dev-dependencies]
 regex = "1"
