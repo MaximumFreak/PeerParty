@@ -620,9 +620,10 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
                 Some(s)
             });
             if let Some(s) = parsed {
-                *state.lock() = s;
+                super::publish_hid_state(&state, s);
             }
         }
+        super::publish_hid_state(&state, State::default());
         alive.store(false, Ordering::Relaxed);
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { windows_sys::Win32::Foundation::CloseHandle(h as _) };

@@ -989,3 +989,43 @@ fn should_keep_ig_prunes_unplugged_metadata_only_entries() {
     // Metadata-only (!readable) entry is pruned once unplugged (absent from hid_paths()).
     assert!(!hid::should_keep_ig(true, false, "\\\\?\\hid#vid_045e&pid_028e&ig_01#2", &present));
 }
+
+#[test]
+fn publish_hid_state_quantizes_jitter_and_tracks_home_transitions() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _lock = TEST_WAKE_LOCK.lock();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_cb = Arc::clone(&wakes);
+    set_input_wake(Some(Arc::new(move || {
+        wakes_cb.fetch_add(1, Ordering::Relaxed);
+    })));
+
+    let state = Mutex::new(State::default());
+    let seq0 = input_seq();
+    let home0 = home_seq();
+
+    // Sub-LSB analog jitter (< 16/32767) must not wake the session host.
+    let jitter = State { lx: 0.0001, ly: -0.0001, ..State::default() };
+    assert!(!publish_hid_state(&state, jitter));
+    assert_eq!(input_seq(), seq0);
+    assert_eq!(home_seq(), home0);
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
+
+    // Real button press wakes and bumps input_seq without bumping home_seq.
+    let pressed = State { buttons: SOUTH, ..State::default() };
+    assert!(publish_hid_state(&state, pressed));
+    assert!(input_seq() > seq0);
+    assert_eq!(home_seq(), home0);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+
+    // HOME transition bumps both input_seq and home_seq so a full tick runs immediately.
+    let seq1 = input_seq();
+    let home_down = State { buttons: SOUTH | HOME, ..State::default() };
+    assert!(publish_hid_state(&state, home_down));
+    assert!(input_seq() > seq1);
+    assert!(home_seq() > home0);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
+
+    set_input_wake(None);
+}

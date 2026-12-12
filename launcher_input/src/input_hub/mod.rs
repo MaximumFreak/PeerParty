@@ -268,18 +268,9 @@ impl InputHub {
         self.with_kbm(|k| k.key_presses)
     }
 
-    /// Key and button events so far (`Kbm::others`, plus Linux pad state transitions so
-    /// event-driven pad wakeups run a full `tick()` immediately instead of `kbm_tick()`).
+    /// Key and button events so far (`Kbm::others`).
     pub fn kbm_others(&mut self) -> u64 {
-        let kbm = self.with_kbm(|k| k.others);
-        #[cfg(unix)]
-        {
-            kbm.wrapping_add(crate::linux_pads::input_seq())
-        }
-        #[cfg(not(unix))]
-        {
-            kbm
-        }
+        self.with_kbm(|k| k.others)
     }
 
     /// The pane the last whole publish gave the combined keyboard and mouse, if any.
@@ -441,6 +432,65 @@ impl InputHub {
                     }
                 }
             }
+            block.publish(&s);
+        }
+    }
+
+    /// Fast controller-only publish for composable `InstanceInputs` profiles (runs between
+    /// full ticks when an event-driven HID/evdev reader wakes the session host).
+    /// Updates only `MultiPadsBlock` (and `VirtualWheel`) for copies already in
+    /// `InputMode::Virtual` that are not blocked by an open overlay or `pads_held`.
+    pub fn publish_pads_profiles<I: InputInstance>(
+        &mut self,
+        instances: &mut [I],
+        profiles: &[InstanceInputs],
+        seat_map: &[Vec<usize>],
+        open: &[bool],
+        pads_held: &[bool],
+    ) {
+        if !instances.iter().any(|i| i.has_input_block()) {
+            return;
+        }
+        self.refresh_pad_scratch();
+        for (idx, inst) in instances.iter_mut().enumerate() {
+            if inst.is_gone()
+                || open.get(idx).copied().unwrap_or(false)
+                || pads_held.get(idx).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(prof) = profiles.get(idx) else { continue };
+            if prof.mode == InstanceInputMode::WatchOnly {
+                continue;
+            }
+            let Some(block) = inst.input_block_mut() else { continue };
+            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
+            let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let mut pads = [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+            let mut pad_count = 0usize;
+            let mut claim_mask = 0u32;
+            let mut wheel = VirtualWheel::default();
+            for (port, &flat) in flat_seats.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE).enumerate() {
+                let p = self.scratch_pads.get(flat).copied().unwrap_or_default();
+                if self.scratch_pad_claim_press.get(flat).copied().unwrap_or(false) {
+                    claim_mask |= 1u32 << port;
+                }
+                if !wheel.connected
+                    && let Some(w) = self.scratch_pad_wheels.get(flat).and_then(|w| *w)
+                {
+                    wheel = w;
+                }
+                pads[port] = p;
+                pad_count = port + 1;
+            }
+            if claim_mask & 1 != 0 {
+                s.flags |= INPUT_FLAG_CLAIM_PRESS;
+            } else {
+                s.flags &= !INPUT_FLAG_CLAIM_PRESS;
+            }
+            s = s.with_pads(&pads[..pad_count]);
+            s.pad_claim_mask = claim_mask;
+            s.wheel = wheel;
             block.publish(&s);
         }
     }

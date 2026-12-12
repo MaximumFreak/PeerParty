@@ -56,10 +56,43 @@ mod win {
         unsafe { windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
-    /// Waits up to `ms` for the game to end, handing the host's windows their messages
-    /// meanwhile. True once it has ended.
+    fn input_wake_event() -> HANDLE {
+        use std::sync::OnceLock;
+        static EVENT: OnceLock<usize> = OnceLock::new();
+        *EVENT.get_or_init(|| {
+            let h = unsafe {
+                windows_sys::Win32::System::Threading::CreateEventW(
+                    std::ptr::null(),
+                    0, // auto-reset: stays signaled until one wait consumes it
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            h as usize
+        }) as HANDLE
+    }
+
+    /// Wakes `wait()` immediately when a Windows HID gamepad reader observes a state change,
+    /// cutting virtualized HID-to-SHM latency from 0-16.7 ms down to ~1-2 ms without
+    /// raising the 60 Hz idle tick rate.
+    pub fn notify_input() {
+        let ev = input_wake_event();
+        if !ev.is_null() {
+            unsafe { windows_sys::Win32::System::Threading::SetEvent(ev) };
+        }
+    }
+
+    /// Waits up to `ms` for the game to end or fresh gamepad input to arrive, handing the
+    /// host's windows their messages meanwhile. True once it has ended.
     pub fn wait(process: &Ended, ms: u32) -> bool {
-        if unsafe { MsgWaitForMultipleObjects(1, process, 0, ms, QS_ALLINPUT) } == WAIT_OBJECT_0 {
+        let wake = input_wake_event();
+        let rc = if !wake.is_null() {
+            let handles = [*process, wake];
+            unsafe { MsgWaitForMultipleObjects(2, handles.as_ptr(), 0, ms, QS_ALLINPUT) }
+        } else {
+            unsafe { MsgWaitForMultipleObjects(1, process, 0, ms, QS_ALLINPUT) }
+        };
+        if rc == WAIT_OBJECT_0 {
             return true;
         }
         unsafe {
@@ -422,6 +455,30 @@ mod tests {
         assert!(!wait(&ended, 1000));
         let elapsed = start.elapsed();
         handle.join().unwrap();
+        assert!(elapsed < Duration::from_millis(250), "wait() should wake on notify_input(), took {elapsed:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_wait_wakes_immediately_on_notify_input() {
+        use std::time::{Duration, Instant};
+
+        let ended = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null())
+        };
+        assert!(!ended.is_null());
+        // Clear any leftover wake signal from another test.
+        let _ = wait(&ended, 0);
+
+        let start = Instant::now();
+        let handle = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            notify_input();
+        });
+        assert!(!wait(&ended, 1000));
+        let elapsed = start.elapsed();
+        handle.join().unwrap();
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(ended) };
         assert!(elapsed < Duration::from_millis(250), "wait() should wake on notify_input(), took {elapsed:?}");
     }
 }

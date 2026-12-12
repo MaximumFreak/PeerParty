@@ -13,22 +13,78 @@ fn next_step_due(due: Instant, now: Instant, open: bool, wait_ms: u32) -> Instan
     if now >= due || (open && target < due) { target } else { due }
 }
 
+/// Which lightweight path `SessionHost::step()` can take on an early wakeup before `due`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepFastPath {
+    FullTick,
+    KbmOnly,
+    PadOnly,
+    PadAndKbm,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_step(
+    closing: bool,
+    panes_stale: bool,
+    open: bool,
+    has_unblocked_kbm: bool,
+    kbm_others_changed: bool,
+    pad_changed: bool,
+    home_changed: bool,
+    due_elapsed: bool,
+    open_input_pending: bool,
+) -> StepFastPath {
+    if closing
+        || panes_stale
+        || home_changed
+        || kbm_others_changed
+        || due_elapsed
+        || open_input_pending
+    {
+        return StepFastPath::FullTick;
+    }
+    if open {
+        return if !pad_changed && has_unblocked_kbm {
+            StepFastPath::KbmOnly
+        } else {
+            StepFastPath::FullTick
+        };
+    }
+    if pad_changed {
+        if has_unblocked_kbm {
+            StepFastPath::PadAndKbm
+        } else {
+            StepFastPath::PadOnly
+        }
+    } else {
+        StepFastPath::KbmOnly
+    }
+}
+
 impl SessionHost {
     pub(super) fn run(mut self) {
-        #[cfg(unix)]
-        peerparty_launcher_input::linux_pads::set_input_wake(Some(std::sync::Arc::new(desktop::notify_input)));
-        // When the next whole tick is due. The raw input of a moving mouse wakes the wait
-        // up to a thousand times a second: before then, with no overlay open and no key
-        // or button changed, only the keyboards and mice are published (`kbm_tick`).
+        peerparty_launcher_input::pad::set_input_wake(Some(std::sync::Arc::new(desktop::notify_input)));
+        // When the next whole tick is due. Raw input from a moving mouse or an event-driven
+        // HID/evdev controller wakes the wait between 60 Hz ticks: before `due`, with no
+        // overlay open and no key/button/home transition needing a full tick, only the
+        // lightweight `kbm_tick` / `pad_tick` path runs.
         let mut due = Instant::now();
         let mut others = self.input.kbm_others();
-        while self.step(&mut due, &mut others) {}
+        let mut pad_seq = peerparty_launcher_input::pad::input_seq();
+        let mut pad_home = peerparty_launcher_input::pad::home_seq();
+        while self.step(&mut due, &mut others, &mut pad_seq, &mut pad_home) {}
         self.finish();
     }
 
     /// Runs one non-blocking/bounded-wait step of the session host loop. Returns `false`
     /// once every game copy in the session has exited.
-    pub(crate) fn step(&mut self, due: &mut Instant, others: &mut u64) -> bool {
+    pub(crate) fn step(
+        &mut self,
+        due: &mut Instant,
+        others: &mut u64,
+        pad_seq: &mut u64,
+        pad_home: &mut u64,
+    ) -> bool {
         let open = self.any_open() || self.shell_active();
         let now = Instant::now();
         *due = next_step_due(*due, now, open, self.tick_wait(open));
@@ -42,19 +98,48 @@ impl SessionHost {
             return false;
         }
         let o = self.input.kbm_others();
-        if !self.close.is_closing()
-            && !self.panes_stale
-            && (!open || self.has_unblocked_kbm_instance())
-            && o == *others
-            && Instant::now() < *due
-            && !(open && input::pending())
-        {
-            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
-                self.tick_failed(e);
+        let ps = peerparty_launcher_input::pad::input_seq();
+        let ph = peerparty_launcher_input::pad::home_seq();
+        let fast = classify_step(
+            self.close.is_closing(),
+            self.panes_stale,
+            open,
+            self.has_unblocked_kbm_instance(),
+            o != *others,
+            ps != *pad_seq,
+            ph != *pad_home,
+            Instant::now() >= *due,
+            open && input::pending(),
+        );
+        match fast {
+            StepFastPath::KbmOnly => {
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
+                    self.tick_failed(e);
+                }
+                return true;
             }
-            return true;
+            StepFastPath::PadOnly => {
+                *pad_seq = ps;
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pad_tick())) {
+                    self.tick_failed(e);
+                }
+                return true;
+            }
+            StepFastPath::PadAndKbm => {
+                *pad_seq = ps;
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.pad_tick();
+                    self.kbm_tick();
+                })) {
+                    self.tick_failed(e);
+                }
+                return true;
+            }
+            StepFastPath::FullTick => {}
         }
         *others = o;
+        *pad_seq = ps;
+        *pad_home = ph;
         // The next wait starts over from its full length, as after any tick.
         *due = Instant::now();
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
@@ -70,8 +155,7 @@ impl SessionHost {
             crate::launch::shell_note("session: all copies exited; finishing host");
         }
         self.input.set_direct_routing(input_hub::DirectRouting::default());
-        #[cfg(unix)]
-        peerparty_launcher_input::linux_pads::set_input_wake(None);
+        peerparty_launcher_input::pad::set_input_wake(None);
         #[cfg(windows)]
         input::set_local_fallback_monitor(None);
         input::capture(false);
@@ -156,6 +240,25 @@ impl SessionHost {
         }
     }
 
+    /// Between ticks: publish updated event-driven HID/evdev controller states directly to
+    /// `MultiPadsBlock` for unblocked `Virtual` copies without running the full 60 Hz host
+    /// tick (`session_tick`, `gamebar`, `compositor.maintain`, etc.).
+    pub(super) fn pad_tick(&mut self) {
+        self.scratch.open.clear();
+        for i in 0..self.panes.len() {
+            self.scratch.open.push(self.pane_blocked_by_ui(i));
+        }
+        self.scratch.pads_held.clear();
+        self.scratch.pads_held.extend(self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()));
+        self.input.publish_pads_profiles(
+            &mut self.instances,
+            &self.routing.profiles,
+            &self.routing.seat_map,
+            &self.scratch.open,
+            &self.scratch.pads_held,
+        );
+    }
+
     /// How long the loop waits before its next tick (ms).
     pub(super) fn tick_wait(&self, open: bool) -> u32 {
         let last_frame = if self.shell.ui.is_visible() {
@@ -184,8 +287,9 @@ impl SessionHost {
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
             16
         } else if self.compositor.is_some() && self.in_front() {
-            // Event-driven pad wakeups (`linux_pads::set_input_wake`) wake `desktop::wait`
-            // immediately on evdev/hidraw state changes, so 60 Hz idle pacing is plenty.
+            // Event-driven pad wakeups (`pad::set_input_wake`) wake `desktop::wait`
+            // immediately on Windows HID and Linux evdev/hidraw state changes, so 60 Hz
+            // idle pacing is plenty.
             16
         } else if self.in_front() {
             33
@@ -1342,5 +1446,44 @@ mod tests {
         assert_eq!(next_step_due(due, expired, true, 33), expired + Duration::from_millis(33));
         // When closed, unexpired deadlines remain untouched even for shorter waits.
         assert_eq!(next_step_due(due, early_wake, false, 4), due);
+    }
+
+    #[test]
+    fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
+        // Closed, early wake on HID/evdev pad change, controller-only -> PadOnly.
+        assert_eq!(
+            classify_step(false, false, false, false, false, true, false, false, false),
+            StepFastPath::PadOnly
+        );
+        // Closed, early wake on HID/evdev pad change, KBM also active -> PadAndKbm.
+        assert_eq!(
+            classify_step(false, false, false, true, false, true, false, false, false),
+            StepFastPath::PadAndKbm
+        );
+        // Closed, mouse move only -> KbmOnly.
+        assert_eq!(
+            classify_step(false, false, false, true, false, false, false, false, false),
+            StepFastPath::KbmOnly
+        );
+        // Home/Guide transition -> FullTick so overlay/shell opens immediately.
+        assert_eq!(
+            classify_step(false, false, false, false, false, true, true, false, false),
+            StepFastPath::FullTick
+        );
+        // Overlay open + pad changed -> FullTick so overlay/shell responds immediately.
+        assert_eq!(
+            classify_step(false, false, true, true, false, true, false, false, false),
+            StepFastPath::FullTick
+        );
+        // Overlay open + no pad change + unblocked KBM on another monitor -> KbmOnly.
+        assert_eq!(
+            classify_step(false, false, true, true, false, false, false, false, false),
+            StepFastPath::KbmOnly
+        );
+        // Due elapsed -> FullTick.
+        assert_eq!(
+            classify_step(false, false, false, false, false, true, false, true, false),
+            StepFastPath::FullTick
+        );
     }
 }

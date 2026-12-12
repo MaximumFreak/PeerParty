@@ -753,3 +753,62 @@ fn block_all_overlay_preserves_standby_flag_for_non_watch_only_copies() {
     assert_eq!(p1.mode, InputMode::BlockAll);
     assert_eq!(p1.flags & INPUT_FLAG_PAD_STANDBY, 0, "WatchOnly copy must not get standby flag");
 }
+
+#[test]
+fn publish_pads_profiles_updates_virtual_pads_without_clobbering_kbm_or_blocked() {
+    use peerparty_launcher_rt::launch_types::PadPortBinding;
+
+    let mut hub = InputHub::new();
+    let dir = std::env::temp_dir();
+    let mut instances: Vec<InstanceConn> = (0..2)
+        .map(|i| {
+            let spec = InstanceSpec::solo(InstanceId(i as u32), i as u32);
+            let mut inst = InstanceConn::detached(spec);
+            inst.input = InputBlock::create_file(&dir, std::process::id());
+            inst
+        })
+        .collect();
+    let profiles = vec![
+        InstanceInputs {
+            mode: InstanceInputMode::default(),
+            keyboard: KbmDeviceBinding::Shared,
+            mouse: KbmDeviceBinding::Shared,
+            pads: vec![PadPortBinding::Auto],
+        },
+        InstanceInputs {
+            mode: InstanceInputMode::default(),
+            keyboard: KbmDeviceBinding::None,
+            mouse: KbmDeviceBinding::None,
+            pads: vec![PadPortBinding::Auto],
+        },
+    ];
+    let seat_map = vec![vec![0], vec![1]];
+    let pane_hwnds = [0x1001u64, 0x2002];
+
+    // Establish initial Virtual snapshots (instance 0 open=false, instance 1 open=true -> BlockAll).
+    hub.publish_session_profiles(
+        &mut instances,
+        &profiles,
+        &seat_map,
+        &[false, true],
+        &[false, false],
+        Some(0),
+        false,
+        None,
+        PaneProjection { compositor_hwnd: 0x1001, ..Default::default() },
+        &pane_hwnds,
+    );
+    let p0_before = instances[0].input.as_ref().unwrap().header().read_stable().unwrap();
+    let p1_before = instances[1].input.as_ref().unwrap().header().read_stable().unwrap();
+    assert_eq!(p0_before.mode, InputMode::Virtual);
+    assert_eq!(p1_before.mode, InputMode::BlockAll);
+
+    // Fast pad-only publish must preserve existing pane/KBM metadata on Virtual copies
+    // and never touch BlockAll / open / pads_held copies.
+    hub.publish_pads_profiles(&mut instances, &profiles, &seat_map, &[false, true], &[false, false]);
+    let p0_after = instances[0].input.as_ref().unwrap().header().read_stable().unwrap();
+    let p1_after = instances[1].input.as_ref().unwrap().header().read_stable().unwrap();
+    assert_eq!(p0_after.mode, InputMode::Virtual);
+    assert_eq!(p0_after.pane, p0_before.pane);
+    assert_eq!(p1_after.mode, InputMode::BlockAll);
+}

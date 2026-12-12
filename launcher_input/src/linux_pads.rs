@@ -10,23 +10,17 @@
 
 use crate::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
-#[cfg(any(unix, test))]
-static PAD_INPUT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(any(unix, test))]
-static INPUT_WAKE: peerparty_core::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
-    peerparty_core::sync::Mutex::new(None);
-
 /// Registers a callback invoked immediately whenever any Linux evdev/hidraw gamepad
 /// reader publishes a changed `State` (e.g. waking the session host condvar).
 #[cfg(any(unix, test))]
 pub fn set_input_wake(wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
-    *INPUT_WAKE.lock() = wake;
+    crate::pad::set_input_wake(wake);
 }
 
 /// Monotonic counter incremented whenever any Linux evdev/hidraw gamepad state changes.
 #[cfg(any(unix, test))]
 pub fn input_seq() -> u64 {
-    PAD_INPUT_SEQ.load(std::sync::atomic::Ordering::Acquire)
+    crate::pad::input_seq()
 }
 
 /// Writes `next` into `state` and, when the state actually changed, bumps `PAD_INPUT_SEQ`
@@ -34,18 +28,7 @@ pub fn input_seq() -> u64 {
 /// to `input_shm` without waiting for a periodic poll tick.
 #[cfg(any(unix, test))]
 pub(crate) fn publish_state(state: &peerparty_core::sync::Mutex<State>, next: State) -> bool {
-    let mut guard = state.lock();
-    if *guard == next {
-        return false;
-    }
-    *guard = next;
-    drop(guard);
-    PAD_INPUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let cb = INPUT_WAKE.lock().clone();
-    if let Some(wake) = cb {
-        wake();
-    }
-    true
+    crate::pad::publish_hid_state(state, next)
 }
 
 /// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
@@ -1657,6 +1640,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        let _lock = crate::pad::TEST_WAKE_LOCK.lock();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
         set_input_wake(Some(Arc::new(move || {
