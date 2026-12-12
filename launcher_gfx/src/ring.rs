@@ -35,7 +35,7 @@ enum Keep {
     #[cfg(windows)]
     File(Option<FileShm>, windows_sys::Win32::Foundation::HANDLE),
     #[cfg(unix)]
-    File(Option<FileShm>, crate::backend::linux::overlay::Mmap),
+    File(Option<FileShm>, peerparty_launcher_rt::mmap::Mmap),
 }
 
 /// One copy's ring block.
@@ -125,7 +125,7 @@ impl RingBlock {
         };
         #[cfg(unix)]
         let (view, keep) = {
-            let Ok(m) = crate::backend::linux::overlay::Mmap::shared(&file.file, 4096) else {
+            let Ok(m) = peerparty_launcher_rt::mmap::Mmap::shared(&file.file, 4096) else {
                 let _ = file.remove();
                 return None;
             };

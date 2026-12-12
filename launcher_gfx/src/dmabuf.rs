@@ -24,7 +24,7 @@ mod imp {
     };
     use peerparty_protocol::frame_ring::{FLAG_DMABUF_ACTIVE, SLOTS};
 
-    use crate::host::ring::RingBlock;
+    use crate::ring::RingBlock;
 
     const MAX_WIRE_PAYLOAD: usize = 4096;
     const MAX_WIRE_FDS: usize = 16;

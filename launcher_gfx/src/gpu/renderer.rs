@@ -61,7 +61,7 @@ pub(super) struct Renderer {
     pub(super) monitor: usize,
     pub(super) probe: Arc<DisplayProbe>,
     /// GPU `egui` mesh/texture painter for Layer 0 (underlay) and Layer 2 (overlay).
-    pub(super) egui: Option<crate::host::gpu_egui::D3d11Egui>,
+    pub(super) egui: Option<crate::gpu_egui::D3d11Egui>,
 }
 
 /// What a monitor shows, looked at again once a second on a thread of its own: building
@@ -272,7 +272,7 @@ impl Renderer {
             return false;
         }
         note_external_osd();
-        self.egui = crate::host::gpu_egui::D3d11Egui::new(self.dev);
+        self.egui = crate::gpu_egui::D3d11Egui::new(self.dev);
         if !self.attach_swap_chain(f2, use_composition, true) {
             return false;
         }

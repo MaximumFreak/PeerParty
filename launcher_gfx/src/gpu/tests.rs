@@ -837,7 +837,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
         left_running: false,
     };
     gpu.set_underlay_with_size_override(
-        Some(crate::host::gpu_egui::EguiLayer { shapes: Vec::new(), pixels_per_point: 1.25 }),
+        Some(crate::gpu_egui::EguiLayer { shapes: Vec::new(), pixels_per_point: 1.25 }),
         eframe::egui::TexturesDelta::default(),
         Some((3440, 1440)),
     );
@@ -859,7 +859,7 @@ fn project_cursor_pos_matches_rotated_input_mapping() {
     let uv = [0.1, 0.2, 0.9, 0.8];
     for rot in 0..4u8 {
         let (cx, cy) = (340, 210);
-        let (gx, gy) = crate::host::compositor::map_point_to_source_uv_rotated(cx, cy, dest, uv, src.0, src.1, rot).expect("mapped");
+        let (gx, gy) = crate::geometry::map_point_to_source_uv_rotated(cx, cy, dest, uv, src.0, src.1, rot).expect("mapped");
         let (sx, sy) = super::draw::project_cursor_pos(gx, gy, src, dest, uv, rot);
         assert!(
             (sx - cx as f32).abs() <= 2.0 && (sy - cy as f32).abs() <= 2.0,

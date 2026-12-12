@@ -42,14 +42,15 @@
 pub(crate) mod audio;
 pub(crate) mod compositor;
 mod desktop;
-pub(crate) mod dmabuf;
+#[cfg(unix)]
+pub(crate) use peerparty_launcher_gfx::dmabuf;
 mod firewall_watch;
-mod frame;
+pub(crate) use peerparty_launcher_gfx::frame;
 #[cfg(windows)]
 mod gamebar;
 #[cfg(windows)]
-pub(crate) mod gpu;
-pub(crate) mod gpu_egui;
+pub(crate) use peerparty_launcher_gfx::gpu;
+pub(crate) use peerparty_launcher_gfx::gpu_egui;
 #[cfg(windows)]
 pub(crate) use peerparty_launcher_input::input;
 pub(crate) use peerparty_launcher_input::input_hub;
@@ -62,16 +63,12 @@ pub(crate) mod perf_hud;
 pub(crate) mod shell_ui;
 pub mod pipe;
 mod prefs_sync;
-pub(crate) mod raster;
+pub(crate) use peerparty_launcher_gfx::raster;
 mod render;
-mod ring;
+pub(crate) use peerparty_launcher_gfx::ring;
 // The Linux window's drawing (tested on Windows too, where Vulkan is).
 #[cfg(any(unix, test))]
-mod tonemap;
-#[cfg(any(unix, test))]
-mod vkblit;
-#[cfg(any(unix, test))]
-mod vkblit_shaders;
+pub(crate) use peerparty_launcher_gfx::vkblit;
 #[cfg(any(unix, test))]
 mod wayland;
 #[cfg(any(unix, test))]

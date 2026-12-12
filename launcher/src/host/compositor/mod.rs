@@ -33,7 +33,7 @@ use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
 use crate::host::instance::InstanceConn;
 
 
-mod geometry;
+use peerparty_launcher_gfx::geometry;
 mod input_sync;
 mod overlay;
 #[cfg(windows)]
