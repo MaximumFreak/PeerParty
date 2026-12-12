@@ -23,12 +23,6 @@ impl CompositorWindow {
         None
     }
 
-    /// Where the player last clicked on monitor 0 (backward-compatible helper).
-    #[allow(dead_code)]
-    pub fn take_click(&mut self) -> Option<(i32, i32)> {
-        self.take_click_with_monitor().map(|(_, x, y)| (x, y))
-    }
-
     /// Picks up any output window's resize/move/DPI changes and runtime monitor hotplug
     /// or dock/undock topology changes. Returns whether panes or monitors changed.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -620,13 +614,6 @@ impl CompositorWindow {
         }
         #[cfg(not(windows))]
         let _ = (m, icon);
-    }
-
-    /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
-    /// overlay is active on monitor 0.
-    #[allow(dead_code)]
-    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
-        self.set_shell_cursor_on(0, icon);
     }
 
     /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.

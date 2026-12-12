@@ -714,11 +714,6 @@ impl HostWindow {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn has_window(&self, i: usize) -> bool {
-        self.shown.get(i).is_some_and(Option::is_some)
-    }
-
     /// Updates local stage state and DWM thumbnail suppression without waking `Gpu`
     /// separately (used by `swap_underlay_to_overlay` for an atomic single-Present handoff).
     pub fn apply_stage_local(&mut self, stage: Option<crate::host::gpu::StageTransform>) {

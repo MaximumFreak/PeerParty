@@ -168,28 +168,6 @@ pub(crate) fn evdev_mouse_button(code: u16) -> Option<u32> {
     })
 }
 
-/// Short human-readable label for Touch-to-Identify activity readouts.
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) fn vk_short_label(vk: u8) -> String {
-    match vk {
-        0x30..=0x39 | 0x41..=0x5A => (vk as char).to_string(),
-        0x20 => "Space".into(),
-        0x0D => "Enter".into(),
-        0x1B => "Esc".into(),
-        0x09 => "Tab".into(),
-        0x08 => "Bksp".into(),
-        0x25 => "Left".into(),
-        0x26 => "Up".into(),
-        0x27 => "Right".into(),
-        0x28 => "Down".into(),
-        0xA0 | 0xA1 | 0x10 => "Shift".into(),
-        0xA2 | 0xA3 | 0x11 => "Ctrl".into(),
-        0xA4 | 0xA5 | 0x12 => "Alt".into(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        _ => format!("Key {vk:#04X}"),
-    }
-}
-
 /// Accumulates evdev mouse/keyboard events until `SYN_REPORT`, coalescing relative motion
 /// and preventing `REL_WHEEL` + `REL_WHEEL_HI_RES` double-counting within the same packet.
 #[derive(Default)]
@@ -302,19 +280,21 @@ impl EvdevPacket {
 
 #[cfg(unix)]
 mod runtime {
-    use std::collections::HashMap;
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use peerparty_core::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
-    use super::{EvdevPacket, PacketStep, kbm_device_keys, vk_short_label};
+    use super::{EvdevPacket, PacketStep, kbm_device_keys};
     use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
+    use crate::input_hub::direct::{
+        self, DirectEngine, KbStep, mono_ms, mouse_button_label, note_activity, vk_short_label,
+    };
     use crate::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
 
     /// Synthetic device keys used for X11 fallback events when `/dev/input/event*` is
@@ -322,10 +302,6 @@ mod runtime {
     const X11_FALLBACK_KB_KEY: u64 = 0x5831_314B_4200_0001;
     const X11_FALLBACK_MS_KEY: u64 = 0x5831_314D_5300_0002;
 
-    static ROUTING_VER: AtomicU64 = AtomicU64::new(0);
-    static ROUTING: OnceLock<Mutex<Arc<DirectRouting>>> = OnceLock::new();
-    /// Pending per-keyboard overlay open request (`instance_idx + 1`, `0` = none).
-    static OVERLAY_REQ: AtomicU32 = AtomicU32::new(0);
     static EVDEV_HAS_KB: AtomicBool = AtomicBool::new(false);
     static EVDEV_HAS_MOUSE: AtomicBool = AtomicBool::new(false);
     static EVDEV_READABLE: AtomicBool = AtomicBool::new(false);
@@ -336,71 +312,13 @@ mod runtime {
     static PHYSICAL_KB_LAST_MS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
     static PHYSICAL_MS_BTN_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
-    struct ActivityMap {
-        entries: HashMap<u64, (u64, String)>,
-    }
-
-    fn activity_store() -> &'static Mutex<ActivityMap> {
-        static ACT: OnceLock<Mutex<ActivityMap>> = OnceLock::new();
-        ACT.get_or_init(|| Mutex::new(ActivityMap { entries: HashMap::new() }))
-    }
-
-    fn mono_ms() -> u64 {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
-    }
-
-    fn note_activity(key: u64, label: &str) {
-        if key == 0 {
-            return;
-        }
-        let now = mono_ms();
-        if label == "Moving" {
-            thread_local! {
-                static LAST_MOVE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-            }
-            let (prev_key, prev_ms) = LAST_MOVE.get();
-            if prev_key == key && now.saturating_sub(prev_ms) < 32 {
-                return;
-            }
-            LAST_MOVE.set((key, now));
-        }
-        if let Some(mut map) = activity_store().try_lock() {
-            if let Some(entry) = map.entries.get_mut(&key) {
-                entry.0 = now;
-                if entry.1 != label {
-                    entry.1.clear();
-                    entry.1.push_str(label);
-                }
-                return;
-            }
-            if map.entries.len() > 64 {
-                map.entries.retain(|_, (t, _)| now.saturating_sub(*t) < 5_000);
-            }
-            map.entries.insert(key, (now, label.to_string()));
-        }
-    }
-
     /// Returns `(active_within_700ms, last_activity_label)` for Touch-to-Identify on Linux.
     pub fn activity_for(key: u64) -> (bool, String) {
-        let now = mono_ms();
-        let map = activity_store().lock();
-        match map.entries.get(&key) {
-            Some((t, lbl)) if now.saturating_sub(*t) < 700 => (true, lbl.clone()),
-            _ => (false, String::new()),
-        }
-    }
-
-    fn routing_store() -> &'static Mutex<Arc<DirectRouting>> {
-        ROUTING.get_or_init(|| Mutex::new(Arc::new(DirectRouting::default())))
+        direct::activity_for(key)
     }
 
     struct DirectState {
-        routing_ver: u64,
-        routing: Arc<DirectRouting>,
-        kb_states: HashMap<u64, [u8; 256]>,
-        mouse_pos: HashMap<u64, (i32, i32)>,
-        mouse_buttons: HashMap<u64, u32>,
+        engine: DirectEngine,
         x11_held_keys: [bool; 256],
         x11_held_buttons: u32,
     }
@@ -408,11 +326,7 @@ mod runtime {
     impl Default for DirectState {
         fn default() -> Self {
             Self {
-                routing_ver: 0,
-                routing: Arc::new(DirectRouting::default()),
-                kb_states: HashMap::new(),
-                mouse_pos: HashMap::new(),
-                mouse_buttons: HashMap::new(),
+                engine: DirectEngine::default(),
                 x11_held_keys: [false; 256],
                 x11_held_buttons: 0,
             }
@@ -424,11 +338,10 @@ mod runtime {
         STATE.get_or_init(|| Mutex::new(DirectState::default()))
     }
 
-    fn release_held_keys(st: &mut DirectState, device: u64, target: &DirectKbTarget) {
-        let Some(state) = st.kb_states.get_mut(&device) else { return };
+    fn release_held_keys_state(state: &mut [u8; 256], target: &DirectKbTarget) {
         if let Some(fk) = target.mapping.fast_keyboard() {
-            for vk in 0..256usize {
-                if state[vk] != 0 {
+            for (vk, &pressed) in state.iter().enumerate() {
+                if pressed != 0 {
                     fk.set_key(vk as u8, false);
                 }
             }
@@ -437,83 +350,21 @@ mod runtime {
     }
 
     fn refresh_routing(st: &mut DirectState) {
-        let ver = ROUTING_VER.load(Ordering::Acquire);
-        if st.routing_ver == ver {
-            return;
-        }
-        let next = routing_store().lock().clone();
-        let old_paused = st.routing.paused;
-        let old_routing = std::mem::replace(&mut st.routing, next);
-        for (&dev, old_target) in &old_routing.keyboards {
-            if !old_paused && old_target.active {
-                let still_same = !st.routing.paused
-                    && st.routing.keyboards.get(&dev).is_some_and(|t| t.active && t.instance_idx == old_target.instance_idx);
-                if !still_same {
-                    release_held_keys(st, dev, old_target);
-                }
-            }
-        }
-        for (&dev, old_target) in &old_routing.mice {
-            if !old_paused && old_target.active {
-                let still_same = !st.routing.paused
-                    && st.routing.mice.get(&dev).is_some_and(|t| t.active && Arc::ptr_eq(&t.mapping, &old_target.mapping));
-                if !still_same
-                    && let Some(held) = st.mouse_buttons.remove(&dev).filter(|&b| b != 0)
-                    && let Some(fm) = old_target.mapping.fast_mouse()
-                {
-                    fm.record_buttons(0, held);
-                }
-            }
-        }
-        if let Some(old_shared) = old_routing.shared_mouse.as_ref()
-            && !old_paused
-            && old_shared.active
-        {
-            let still_same = !st.routing.paused
-                && st.routing.shared_mouse.as_ref().is_some_and(|t| t.active && Arc::ptr_eq(&t.mapping, &old_shared.mapping));
-            if !still_same
-                && let Some(held) = st.mouse_buttons.remove(&0).filter(|&b| b != 0)
-                && let Some(fm) = old_shared.mapping.fast_mouse()
-            {
-                fm.record_buttons(0, held);
-            }
-        }
-        if !st.routing.paused {
-            let mut init_vc = |key: u64, target: &crate::input_hub::DirectMouseTarget, was_vc: bool| {
-                if target.active && target.virtual_cursor && !was_vc {
-                    let w = target.client_w.max(1) as i32;
-                    let h = target.client_h.max(1) as i32;
-                    let pos = st.mouse_pos.entry(key).or_insert((w / 2, h / 2));
-                    pos.0 = pos.0.clamp(0, w - 1);
-                    pos.1 = pos.1.clamp(0, h - 1);
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_motion(0, 0, pos.0, pos.1);
-                    }
-                }
-            };
-            for (&dev, target) in &st.routing.mice {
-                let was_vc = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active && t.virtual_cursor);
-                init_vc(dev, target, was_vc);
-            }
-            if let Some(target) = st.routing.shared_mouse.as_ref() {
-                let was_vc = !old_paused && old_routing.shared_mouse.as_ref().is_some_and(|t| t.active && t.virtual_cursor);
-                init_vc(0, target, was_vc);
-            }
-        }
-        st.routing_ver = ver;
+        st.engine.refresh_routing(
+            |cur, old| cur.instance_idx == old.instance_idx,
+            release_held_keys_state,
+        );
     }
 
     pub fn set_routing(r: DirectRouting) {
-        *routing_store().lock() = Arc::new(r);
-        ROUTING_VER.fetch_add(1, Ordering::Release);
+        direct::store_routing(r);
         // Apply pause/deactivation key releases immediately rather than waiting for the next event.
         let mut st = direct_state().lock();
         refresh_routing(&mut st);
     }
 
     pub fn take_overlay_instance() -> Option<usize> {
-        let v = OVERLAY_REQ.swap(0, Ordering::AcqRel);
-        v.checked_sub(1).map(|i| i as usize)
+        direct::take_overlay_instance()
     }
 
     pub fn evdev_has_keyboard() -> bool {
@@ -522,106 +373,6 @@ mod runtime {
 
     pub fn evdev_has_mouse() -> bool {
         EVDEV_HAS_MOUSE.load(Ordering::Acquire)
-    }
-
-    /// Routes a pinned keyboard key event directly into `FastKeyboardBlock`. Returns `true`
-    /// when `Shift+Tab` triggered the per-keyboard overlay hotkey and cleared held keys.
-    fn direct_keyboard(st: &mut DirectState, device: u64, vk: u8, down: bool) -> bool {
-        let Some(target) = st.routing.keyboards.get(&device).cloned() else { return false };
-        if st.routing.paused || !target.active {
-            if !down && let Some(state) = st.kb_states.get_mut(&device) {
-                state[vk as usize] = 0;
-                if let 0xA0..=0xA5 = vk {
-                    let left = (vk & !1) as usize;
-                    let generic = (0x10 + (vk - 0xA0) / 2) as usize;
-                    state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
-                }
-            }
-            return false;
-        }
-        let state = st.kb_states.entry(device).or_insert([0u8; 256]);
-        state[vk as usize] = if down { 0x80 } else { 0 };
-        if let 0xA0..=0xA5 = vk {
-            let left = (vk & !1) as usize;
-            let generic = (0x10 + (vk - 0xA0) / 2) as usize;
-            state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
-        }
-        // Per-keyboard Shift+Tab opens THAT keyboard's instance overlay without interrupting others.
-        if down && vk == 0x09 && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
-            state[0x09] = 0;
-            OVERLAY_REQ.store(target.instance_idx as u32 + 1, Ordering::Release);
-            release_held_keys(st, device, &target);
-            return true;
-        }
-        if let Some(fk) = target.mapping.fast_keyboard() {
-            fk.set_key(vk, down);
-            if let 0xA0..=0xA5 = vk {
-                let generic = 0x10 + (vk - 0xA0) / 2;
-                fk.set_key(generic, state[generic as usize] != 0);
-            }
-        }
-        false
-    }
-
-    fn direct_mouse(st: &mut DirectState, device: u64, events: &[RawEvent]) {
-        let (target, pos_key) = match st.routing.mice.get(&device) {
-            Some(t) => (t.clone(), device),
-            None => match st.routing.shared_mouse.as_ref() {
-                Some(t) => (t.clone(), 0u64),
-                None => return,
-            },
-        };
-        if st.routing.paused || !target.active {
-            if let Some(fm) = target.mapping.fast_mouse() {
-                for &ev in events {
-                    if let RawEvent::Buttons { up, .. } = ev
-                        && up != 0
-                    {
-                        fm.record_buttons(0, up);
-                    }
-                }
-            }
-            return;
-        }
-        let w = target.client_w.max(1);
-        let h = target.client_h.max(1);
-        let pos = st.mouse_pos.entry(pos_key).or_insert((w as i32 / 2, h as i32 / 2));
-        if target.virtual_cursor
-            && let Some(fm) = target.mapping.fast_mouse()
-        {
-            let shm_pos = fm.cursor_xy();
-            if shm_pos != *pos {
-                *pos = shm_pos;
-            }
-        }
-        for &ev in events {
-            match ev {
-                RawEvent::Motion { dx, dy, .. } => {
-                    if target.virtual_cursor {
-                        pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
-                        pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
-                        if let Some(fm) = target.mapping.fast_mouse() {
-                            fm.record_motion(dx, dy, pos.0, pos.1);
-                        }
-                    } else if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_delta(dx, dy);
-                    }
-                }
-                RawEvent::Buttons { down, up, .. } => {
-                    let held = st.mouse_buttons.entry(pos_key).or_insert(0);
-                    *held = (*held | down) & !up;
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_buttons(down, up);
-                    }
-                }
-                RawEvent::Wheel { delta, .. } => {
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_wheel(delta);
-                    }
-                }
-                RawEvent::Key { .. } => {}
-            }
-        }
     }
 
     fn dispatch_events(events: &[RawEvent], record_activity: bool) {
@@ -644,7 +395,11 @@ mod runtime {
                                 note_activity(device, &vk_short_label(vk));
                             }
                         }
-                        if direct_keyboard(&mut st, device, vk, down) && !cleared_kbs.contains(&device) {
+                        if matches!(
+                            st.engine.apply_keyboard(device, vk, down, |v| v == 0x09, release_held_keys_state),
+                            KbStep::HotkeyTriggered
+                        ) && !cleared_kbs.contains(&device)
+                        {
                             cleared_kbs.push(device);
                         }
                     }
@@ -653,20 +408,7 @@ mod runtime {
                             match ev {
                                 RawEvent::Buttons { down, .. } if down != 0 => {
                                     PHYSICAL_MS_BTN_LAST_MS.store(mono_ms(), Ordering::Release);
-                                    let lbl = if down & MOUSE_LEFT != 0 {
-                                        "L-Click"
-                                    } else if down & MOUSE_RIGHT != 0 {
-                                        "R-Click"
-                                    } else if down & MOUSE_MIDDLE != 0 {
-                                        "M-Click"
-                                    } else if down & MOUSE_X1 != 0 {
-                                        "Back"
-                                    } else if down & MOUSE_X2 != 0 {
-                                        "Forward"
-                                    } else {
-                                        "Click"
-                                    };
-                                    note_activity(device, lbl);
+                                    note_activity(device, mouse_button_label(down));
                                 }
                                 RawEvent::Wheel { .. } => note_activity(device, "Scroll"),
                                 RawEvent::Motion { .. } => note_activity(device, "Moving"),
@@ -675,7 +417,7 @@ mod runtime {
                         }
                         if mouse_dev.is_some_and(|d| d != device) {
                             if let Some(prev) = mouse_dev {
-                                direct_mouse(&mut st, prev, &mouse_batch);
+                                st.engine.apply_mouse(prev, &mouse_batch);
                                 mouse_batch.clear();
                             }
                         }
@@ -687,7 +429,7 @@ mod runtime {
             if let Some(dev) = mouse_dev
                 && !mouse_batch.is_empty()
             {
-                direct_mouse(&mut st, dev, &mouse_batch);
+                st.engine.apply_mouse(dev, &mouse_batch);
             }
         }
         let mut kbm = raw_kbm().lock();
@@ -711,10 +453,12 @@ mod runtime {
         if let Some(kb) = kb_key {
             let mut st = direct_state().lock();
             refresh_routing(&mut st);
-            if let Some(target) = st.routing.keyboards.get(&kb).cloned() {
-                release_held_keys(&mut st, kb, &target);
+            if let Some(target) = st.engine.routing.keyboards.get(&kb).cloned() {
+                if let Some(state) = st.engine.kb_states.get_mut(&kb) {
+                    release_held_keys_state(state, &target);
+                }
             } else {
-                st.kb_states.remove(&kb);
+                st.engine.kb_states.remove(&kb);
             }
             let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.keyboards.get_mut(&kb) {
@@ -725,7 +469,7 @@ mod runtime {
             let mut st = direct_state().lock();
             refresh_routing(&mut st);
             let clear = [RawEvent::Buttons { device: ms, down: 0, up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2 }];
-            direct_mouse(&mut st, ms, &clear);
+            st.engine.apply_mouse(ms, &clear);
             let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.mice.get_mut(&ms) {
                 state.buttons = 0;

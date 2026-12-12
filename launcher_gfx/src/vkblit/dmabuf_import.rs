@@ -353,8 +353,8 @@ pub(super) struct DmabufPane {
 
 
 impl Blitter {
-    pub(super) fn drop_dmabuf_pane(&self, p: DmabufPane) {
-        for slot in p.slots {
+    fn drop_dmabuf_slots(&self, slots: Vec<ImportedSlot>) {
+        for slot in slots {
             if let Some(g) = self.gfx.as_ref() {
                 g.free_image_set(self.dev, slot.view, slot.set);
             }
@@ -363,6 +363,10 @@ impl Blitter {
                 (self.fx.free_mem)(self.dev, slot.mem, 0);
             }
         }
+    }
+
+    pub(super) fn drop_dmabuf_pane(&self, p: DmabufPane) {
+        self.drop_dmabuf_slots(p.slots);
     }
 
     pub(super) fn finish_slot_dmabuf(&mut self, s: usize) {
@@ -402,21 +406,22 @@ impl Blitter {
             dst.row_pitch = u64::from(src.stride);
         }
 
-        let mut slots = Vec::with_capacity(set.fds.len());
+        struct SlotGuard<'a> {
+            blitter: &'a Blitter,
+            slots: Vec<ImportedSlot>,
+        }
+        impl Drop for SlotGuard<'_> {
+            fn drop(&mut self) {
+                if !self.slots.is_empty() {
+                    self.blitter.drop_dmabuf_slots(std::mem::take(&mut self.slots));
+                }
+            }
+        }
+
+        let mut guard = SlotGuard { blitter: self, slots: Vec::with_capacity(set.fds.len()) };
         for fd in &set.fds {
             let dup_raw = unsafe { libc::dup(fd.as_raw_fd()) };
             if dup_raw < 0 {
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             }
             let dup_fd = unsafe { OwnedFd::from_raw_fd(dup_raw) };
@@ -452,17 +457,6 @@ impl Blitter {
             };
             let mut image = 0u64;
             if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 || image == 0 {
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             }
             let mut reqs = [0u64; 3];
@@ -476,17 +470,6 @@ impl Blitter {
             }
             let Some(type_index) = self.memory_type(type_bits, 0x1).or_else(|| self.memory_type(type_bits, 0)) else {
                 unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             };
             let dedicated = MemoryDedicatedAllocateInfo { s_type: 1_000_127_001, next: 0, image, buffer: 0 };
@@ -506,17 +489,6 @@ impl Blitter {
             if unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } != 0 || mem == 0 {
                 unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
                 // dup_fd drops here and closes cleanly on failure.
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             }
             // Vulkan took ownership of dup_fd on successful vkAllocateMemory.
@@ -527,17 +499,6 @@ impl Blitter {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, mem, 0);
                 }
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             }
             let Some((view, desc_set)) = gfx.alloc_image_set(self.dev, image, vk_fmt) else {
@@ -545,22 +506,12 @@ impl Blitter {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, mem, 0);
                 }
-                self.drop_dmabuf_pane(DmabufPane {
-                    receiver: dmabuf.clone(),
-                    generation: s.generation,
-                    width: s.width,
-                    height: s.height,
-                    shader_mode,
-                    slots,
-                    current_slot: None,
-                    last_seq: 0,
-                    needs_barrier: false,
-                });
                 return None;
             };
-            slots.push(ImportedSlot { image, mem, view, set: desc_set });
+            guard.slots.push(ImportedSlot { image, mem, view, set: desc_set });
         }
 
+        let slots = std::mem::take(&mut guard.slots);
         eprintln!(
             "peerparty: vkblit: pane {pane_idx} imported zero-copy DMA-BUF surface ({}x{}, gen {}, mod {:#x}, planes {})",
             s.width, s.height, s.generation, s.drm_modifier, s.plane_count

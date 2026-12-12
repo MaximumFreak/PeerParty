@@ -101,6 +101,55 @@ pub(super) fn gamescope_launcher_steam_game_cardinal(
         .unwrap_or(GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
+unsafe fn with_root_children<R>(x: &X, dpy: *mut Display, root_win: Window, f: impl FnOnce(&[Window]) -> R) -> Option<R> {
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return None;
+    };
+    let mut root: Window = 0;
+    let mut parent: Window = 0;
+    let mut children: *mut Window = std::ptr::null_mut();
+    let mut nchildren: c_uint = 0;
+    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } == 0 {
+        return None;
+    }
+    let slice = if !children.is_null() && nchildren > 0 {
+        unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
+    } else {
+        &[]
+    };
+    let out = f(slice);
+    if !children.is_null() {
+        unsafe { xfree(children.cast()) };
+    }
+    Some(out)
+}
+
+unsafe fn viewable_window_attrs(x: &X, dpy: *mut Display, win: Window) -> Option<XWindowAttributes> {
+    let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+    let ok = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, win, &mut attrs) != 0 });
+    (ok && attrs.map_state == IS_VIEWABLE && attrs.width > 1 && attrs.height > 1).then_some(attrs)
+}
+
+fn with_default_x11_display(require_display_env: bool, f: impl FnOnce(&X, *mut Display, c_int, Window) -> usize) -> usize {
+    if require_display_env && std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+        return 0;
+    }
+    let _guard = lock(&X11_HELPER_LOCK);
+    let Some(x) = X::get() else {
+        return 0;
+    };
+    ensure_nonfatal_x11_errors(x);
+    let dpy = unsafe { (x.open)(std::ptr::null()) };
+    if dpy.is_null() {
+        return 0;
+    }
+    let screen = unsafe { (x.default_screen)(dpy) };
+    let root_win = unsafe { (x.root)(dpy, screen) };
+    let out = f(x, dpy, screen, root_win);
+    unsafe { (x.close)(dpy) };
+    out
+}
+
 /// Updates `STEAM_GAME` and stacking/focus on every viewable normal top-level X11 window
 /// owned by `target_pid` inside Gamescope. Used to yield focus from the launcher to a child
 /// session without unmapping the launcher window (`active = false`), and to hand
@@ -120,60 +169,47 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
     if gs.steam_game == 0 || gs.net_wm_pid == 0 || target_pid <= 1 {
         return 0;
     }
-    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
-        return 0;
-    };
-    let mut root: Window = 0;
-    let mut parent: Window = 0;
-    let mut children: *mut Window = std::ptr::null_mut();
-    let mut nchildren: c_uint = 0;
-    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } == 0 {
-        return 0;
-    }
-    let slice = if !children.is_null() && nchildren > 0 {
-        unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
-    } else {
-        &[]
-    };
-    let mut updated = 0usize;
     let val: c_ulong = if active { app_id as c_ulong } else { 0 };
-    for &child in slice {
-        if child == 0 || is_peer_xid(child) {
-            continue;
-        }
-        if window_net_wm_pid(x, dpy, child, gs.net_wm_pid) != Some(target_pid) {
-            continue;
-        }
-        let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-        let has_attrs = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
-        if !has_attrs || attrs.map_state != IS_VIEWABLE || attrs.override_redirect != 0 || attrs.width <= 1 || attrs.height <= 1 {
-            continue;
-        }
-        unsafe {
-            (x.change_property)(dpy, child, gs.steam_game, XA_CARDINAL, 32, 0, (&val as *const c_ulong).cast(), 1);
-            if active {
-                if let Some(raise) = x.raise_window {
-                    raise(dpy, child);
+    let updated = unsafe {
+        with_root_children(x, dpy, root_win, |slice| {
+            let mut updated = 0usize;
+            for &child in slice {
+                if child == 0 || is_peer_xid(child) {
+                    continue;
                 }
-                if net_active_window != 0 {
-                    send_ewmh_client_message(x, dpy, root_win, child, net_active_window, [1, 0, 0, 0, 0]);
+                if window_net_wm_pid(x, dpy, child, gs.net_wm_pid) != Some(target_pid) {
+                    continue;
                 }
-                if let Some(set_focus) = x.set_input_focus {
-                    set_focus(dpy, child, 2, 0);
+                let Some(attrs) = viewable_window_attrs(x, dpy, child) else {
+                    continue;
+                };
+                if attrs.override_redirect != 0 {
+                    continue;
                 }
-            } else if let Some(lower) = x.lower_window {
-                lower(dpy, child);
+                (x.change_property)(dpy, child, gs.steam_game, XA_CARDINAL, 32, 0, (&val as *const c_ulong).cast(), 1);
+                if active {
+                    if let Some(raise) = x.raise_window {
+                        raise(dpy, child);
+                    }
+                    if net_active_window != 0 {
+                        send_ewmh_client_message(x, dpy, root_win, child, net_active_window, [1, 0, 0, 0, 0]);
+                    }
+                    if let Some(set_focus) = x.set_input_focus {
+                        set_focus(dpy, child, 2, 0);
+                    }
+                } else if let Some(lower) = x.lower_window {
+                    lower(dpy, child);
+                }
+                eprintln!(
+                    "peerparty: gamescope: launcher focus {} (pid={target_pid} xid={child:#x} STEAM_GAME={val})",
+                    if active { "restored" } else { "yielded" }
+                );
+                updated += 1;
             }
-        }
-        eprintln!(
-            "peerparty: gamescope: launcher focus {} (pid={target_pid} xid={child:#x} STEAM_GAME={val})",
-            if active { "restored" } else { "yielded" }
-        );
-        updated += 1;
+            updated
+        })
     }
-    if !children.is_null() {
-        unsafe { xfree(children.cast()) };
-    }
+    .unwrap_or(0);
     if updated > 0 {
         unsafe { (x.flush)(dpy) };
     }
@@ -188,45 +224,34 @@ pub fn set_gamescope_launcher_focus(active: bool) -> usize {
     if !peerparty_launcher_rt::linux_display::in_gamescope() {
         return 0;
     }
-    let _guard = lock(&X11_HELPER_LOCK);
-    let Some(x) = X::get() else {
-        return 0;
-    };
-    ensure_nonfatal_x11_errors(x);
-    let dpy = unsafe { (x.open)(std::ptr::null()) };
-    if dpy.is_null() {
-        return 0;
-    }
-    let screen = unsafe { (x.default_screen)(dpy) };
-    let root_win = unsafe { (x.root)(dpy, screen) };
-    let gs = GamescopeAtoms::intern(&x, dpy);
-    let net_active_window = unsafe { (x.intern)(dpy, c"_NET_ACTIVE_WINDOW".as_ptr(), 0) };
-    let focused_app = read_cardinal_property(&x, dpy, root_win, gs.focused_app);
-    let steam_app = std::env::var("SteamAppId").ok();
-    let steam_game = std::env::var("SteamGameId").ok();
-    if !active && LAUNCHER_STEAM_GAME.load(Ordering::Acquire) == 0 {
-        let resolved = gamescope_launcher_steam_game_cardinal(
-            true,
-            0,
+    with_default_x11_display(false, |x, dpy, _screen, root_win| {
+        let gs = GamescopeAtoms::intern(x, dpy);
+        let net_active_window = unsafe { (x.intern)(dpy, c"_NET_ACTIVE_WINDOW".as_ptr(), 0) };
+        let focused_app = read_cardinal_property(x, dpy, root_win, gs.focused_app);
+        let steam_app = std::env::var("SteamAppId").ok();
+        let steam_game = std::env::var("SteamGameId").ok();
+        if !active && LAUNCHER_STEAM_GAME.load(Ordering::Acquire) == 0 {
+            let resolved = gamescope_launcher_steam_game_cardinal(
+                true,
+                0,
+                focused_app,
+                steam_app.as_deref(),
+                steam_game.as_deref(),
+            );
+            LAUNCHER_STEAM_GAME.store(resolved, Ordering::Release);
+        }
+        let cached = LAUNCHER_STEAM_GAME.load(Ordering::Acquire);
+        let app_id = gamescope_launcher_steam_game_cardinal(
+            active,
+            cached,
             focused_app,
             steam_app.as_deref(),
             steam_game.as_deref(),
         );
-        LAUNCHER_STEAM_GAME.store(resolved, Ordering::Release);
-    }
-    let cached = LAUNCHER_STEAM_GAME.load(Ordering::Acquire);
-    let app_id = gamescope_launcher_steam_game_cardinal(
-        active,
-        cached,
-        focused_app,
-        steam_app.as_deref(),
-        steam_game.as_deref(),
-    );
-    let updated = unsafe {
-        set_gamescope_pid_window_focus(&x, dpy, root_win, &gs, net_active_window, std::process::id(), active, app_id)
-    };
-    unsafe { (x.close)(dpy) };
-    updated
+        unsafe {
+            set_gamescope_pid_window_focus(x, dpy, root_win, &gs, net_active_window, std::process::id(), active, app_id)
+        }
+    })
 }
 
 static GAMESCOPE_STEAM_OVERLAY: AtomicBool = AtomicBool::new(false);
@@ -388,168 +413,104 @@ fn watch_gamescope_overlay() {
 /// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
 /// stacking) without iconifying them so DXVK/Vulkan swapchains keep presenting smoothly.
 pub fn demote_xwayland_game_windows() -> usize {
-    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
-        return 0;
-    }
-    let _guard = lock(&X11_HELPER_LOCK);
-    let Some(x) = X::get() else {
-        return 0;
-    };
-    ensure_nonfatal_x11_errors(x);
-    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
-        return 0;
-    };
-    let dpy = unsafe { (x.open)(std::ptr::null()) };
-    if dpy.is_null() {
-        return 0;
-    }
-    let screen = unsafe { (x.default_screen)(dpy) };
-    let root_win = unsafe { (x.root)(dpy, screen) };
-    let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
-    let wine_style = a(c"_WINE_HWND_STYLE");
-    let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
-    let net_wm_pid = a(c"_NET_WM_PID");
-    let net_wm_state = a(c"_NET_WM_STATE");
-    let below = a(c"_NET_WM_STATE_BELOW");
-    let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
-    let skip_pager = a(c"_NET_WM_STATE_SKIP_PAGER");
-    let mut root: Window = 0;
-    let mut parent: Window = 0;
-    let mut children: *mut Window = std::ptr::null_mut();
-    let mut nchildren: c_uint = 0;
-    let mut demoted = 0usize;
-    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } != 0 {
+    with_default_x11_display(true, |x, dpy, _screen, root_win| {
+        let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+        let wine_style = a(c"_WINE_HWND_STYLE");
+        let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
+        let net_wm_pid = a(c"_NET_WM_PID");
+        let net_wm_state = a(c"_NET_WM_STATE");
+        let below = a(c"_NET_WM_STATE_BELOW");
+        let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
+        let skip_pager = a(c"_NET_WM_STATE_SKIP_PAGER");
         let self_pid = std::process::id();
-        let slice = if children.is_null() {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
-        };
-        for &child in slice {
-            if child == 0 || is_peer_xid(child) {
-                continue;
-            }
-            let pid = window_net_wm_pid(&x, dpy, child, net_wm_pid);
-            if pid == Some(self_pid) || pid.is_some_and(is_steam_process) {
-                continue;
-            }
-            let has_wine = read_cardinal_property_raw(&x, dpy, child, wine_style).is_some()
-                || read_cardinal_property_raw(&x, dpy, child, wine_exstyle).is_some();
-            let is_session = pid.is_some_and(is_session_pid);
-            if !has_wine && !is_session {
-                continue;
-            }
-            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-            let viewable = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 })
-                && attrs.map_state == IS_VIEWABLE
-                && attrs.width > 1
-                && attrs.height > 1;
-            if !viewable {
-                continue;
-            }
-            if net_wm_state != 0 {
-                if below != 0 && skip_taskbar != 0 {
-                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
-                } else if below != 0 {
-                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, 0, 1, 0]);
-                } else if skip_taskbar != 0 {
-                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, skip_taskbar as c_long, 0, 1, 0]);
+        let demoted = unsafe {
+            with_root_children(x, dpy, root_win, |slice| {
+                let mut demoted = 0usize;
+                for &child in slice {
+                    if child == 0 || is_peer_xid(child) {
+                        continue;
+                    }
+                    let pid = window_net_wm_pid(x, dpy, child, net_wm_pid);
+                    if pid == Some(self_pid) || pid.is_some_and(is_steam_process) {
+                        continue;
+                    }
+                    let has_wine = read_cardinal_property_raw(x, dpy, child, wine_style).is_some()
+                        || read_cardinal_property_raw(x, dpy, child, wine_exstyle).is_some();
+                    let is_session = pid.is_some_and(is_session_pid);
+                    if (!has_wine && !is_session) || viewable_window_attrs(x, dpy, child).is_none() {
+                        continue;
+                    }
+                    if net_wm_state != 0 {
+                        if below != 0 && skip_taskbar != 0 {
+                            send_ewmh_client_message(x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
+                        } else if below != 0 {
+                            send_ewmh_client_message(x, dpy, root_win, child, net_wm_state, [1, below as c_long, 0, 1, 0]);
+                        } else if skip_taskbar != 0 {
+                            send_ewmh_client_message(x, dpy, root_win, child, net_wm_state, [1, skip_taskbar as c_long, 0, 1, 0]);
+                        }
+                        if skip_pager != 0 {
+                            send_ewmh_client_message(x, dpy, root_win, child, net_wm_state, [1, skip_pager as c_long, 0, 1, 0]);
+                        }
+                    }
+                    if let Some(lower) = x.lower_window {
+                        lower(dpy, child);
+                    }
+                    demoted += 1;
                 }
-                if skip_pager != 0 {
-                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, skip_pager as c_long, 0, 1, 0]);
-                }
-            }
-            if let Some(lower) = x.lower_window {
-                unsafe { lower(dpy, child) };
-            }
-            demoted += 1;
+                demoted
+            })
         }
-        if !children.is_null() {
-            unsafe { xfree(children.cast()) };
+        .unwrap_or(0);
+        if demoted > 0 {
+            unsafe { (x.flush)(dpy) };
         }
-    }
-    if demoted > 0 {
-        unsafe { (x.flush)(dpy) };
-    }
-    unsafe { (x.close)(dpy) };
-    demoted
+        demoted
+    })
 }
 
 /// Iconifies and lowers any viewable Steam X11 windows during an automated SteamOS
 /// appliance handoff so Steam's login/splash/library window never pops up over the
 /// loading curtain or Monitor 0.
 pub fn minimize_steam_windows() -> usize {
-    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
-        return 0;
-    }
-    let _guard = lock(&X11_HELPER_LOCK);
-    let Some(x) = X::get() else {
-        return 0;
-    };
-    ensure_nonfatal_x11_errors(x);
-    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
-        return 0;
-    };
-    let dpy = unsafe { (x.open)(std::ptr::null()) };
-    if dpy.is_null() {
-        return 0;
-    }
-    let screen = unsafe { (x.default_screen)(dpy) };
-    let root_win = unsafe { (x.root)(dpy, screen) };
-    let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
-    let net_wm_pid = a(c"_NET_WM_PID");
-    let net_wm_state = a(c"_NET_WM_STATE");
-    let below = a(c"_NET_WM_STATE_BELOW");
-    let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
-    let mut root: Window = 0;
-    let mut parent: Window = 0;
-    let mut children: *mut Window = std::ptr::null_mut();
-    let mut nchildren: c_uint = 0;
-    let mut minimized = 0usize;
-    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } != 0 {
-        let slice = if children.is_null() {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
-        };
-        for &child in slice {
-            if child == 0 || is_peer_xid(child) {
-                continue;
-            }
-            let Some(pid) = window_net_wm_pid(&x, dpy, child, net_wm_pid) else {
-                continue;
-            };
-            if !is_steam_process(pid) {
-                continue;
-            }
-            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-            let viewable = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 })
-                && attrs.map_state == IS_VIEWABLE
-                && attrs.width > 1
-                && attrs.height > 1;
-            if !viewable {
-                continue;
-            }
-            if net_wm_state != 0 && below != 0 && skip_taskbar != 0 {
-                send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
-            }
-            if let Some(lower) = x.lower_window {
-                unsafe { lower(dpy, child) };
-            }
-            if let Some(iconify) = x.iconify_window {
-                unsafe { iconify(dpy, child, screen) };
-            }
-            minimized += 1;
+    with_default_x11_display(true, |x, dpy, screen, root_win| {
+        let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+        let net_wm_pid = a(c"_NET_WM_PID");
+        let net_wm_state = a(c"_NET_WM_STATE");
+        let below = a(c"_NET_WM_STATE_BELOW");
+        let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
+        let minimized = unsafe {
+            with_root_children(x, dpy, root_win, |slice| {
+                let mut minimized = 0usize;
+                for &child in slice {
+                    if child == 0 || is_peer_xid(child) {
+                        continue;
+                    }
+                    let Some(pid) = window_net_wm_pid(x, dpy, child, net_wm_pid) else {
+                        continue;
+                    };
+                    if !is_steam_process(pid) || viewable_window_attrs(x, dpy, child).is_none() {
+                        continue;
+                    }
+                    if net_wm_state != 0 && below != 0 && skip_taskbar != 0 {
+                        send_ewmh_client_message(x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
+                    }
+                    if let Some(lower) = x.lower_window {
+                        lower(dpy, child);
+                    }
+                    if let Some(iconify) = x.iconify_window {
+                        iconify(dpy, child, screen);
+                    }
+                    minimized += 1;
+                }
+                minimized
+            })
         }
-        if !children.is_null() {
-            unsafe { xfree(children.cast()) };
+        .unwrap_or(0);
+        if minimized > 0 {
+            unsafe { (x.flush)(dpy) };
         }
-    }
-    if minimized > 0 {
-        unsafe { (x.flush)(dpy) };
-    }
-    unsafe { (x.close)(dpy) };
-    minimized
+        minimized
+    })
 }
 
 pub(super) struct GamescopeAtoms {
@@ -719,82 +680,68 @@ pub(super) unsafe fn sweep_gamescope_windows(
     force_rewrite: bool,
     dump_reason: Option<&str>,
 ) {
-    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
-        return;
-    };
-    let mut root: Window = 0;
-    let mut parent: Window = 0;
-    let mut children: *mut Window = std::ptr::null_mut();
-    let mut nchildren: c_uint = 0;
-    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } == 0 {
-        return;
-    }
-    let slice = if !children.is_null() && nchildren > 0 {
-        unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
-    } else {
-        &[]
-    };
-    let mut demoted_any = false;
-    for &child in slice {
-        if unsafe { demote_gamescope_child_window(x, dpy, child, comp_win, gs, self_pid, force_rewrite) } {
-            demoted_any = true;
-        }
-    }
-    if demoted_any {
-        unsafe { (x.flush)(dpy) };
-    }
-    if let Some(reason) = dump_reason {
-        let f_app = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app);
-        let f_gfx = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app_gfx);
-        let f_win = read_cardinal_property_raw(x, dpy, root_win, gs.focused_window);
-        let mut x_focus: Window = 0;
-        let mut revert: c_int = 0;
-        if let Some(get_focus) = x.get_input_focus {
-            unsafe { get_focus(dpy, &mut x_focus, &mut revert) };
-        }
-        let mut items = Vec::new();
-        for &child in slice {
-            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
-            let ok = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
-            if !ok || attrs.map_state != IS_VIEWABLE {
-                continue;
+    unsafe {
+        with_root_children(x, dpy, root_win, |slice| {
+            let mut demoted_any = false;
+            for &child in slice {
+                if demote_gamescope_child_window(x, dpy, child, comp_win, gs, self_pid, force_rewrite) {
+                    demoted_any = true;
+                }
             }
-            if items.len() >= 12 {
-                items.push("...".to_string());
-                break;
+            if demoted_any {
+                (x.flush)(dpy);
             }
-            let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
-            let app = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
-            let wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
-                || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
-            let skip = window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_taskbar)
-                || window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_pager);
-            let tag = if child == comp_win {
-                "comp"
-            } else if is_peer_xid(child) || pid == Some(self_pid) {
-                "peer"
-            } else if wine {
-                "wine"
-            } else {
-                "win"
-            };
-            items.push(format!(
-                "{tag}({child:#x} {}x{}@{},{} or={} app={app:?} skip={} pid={pid:?})",
-                attrs.width,
-                attrs.height,
-                attrs.x,
-                attrs.y,
-                attrs.override_redirect,
-                u8::from(skip),
-            ));
-        }
-        peerparty_launcher_rt::logging::shell_note(&format!(
-            "gamescope[{reason}]: focus_app={f_app:?} focus_gfx={f_gfx:?} focus_win={f_win:#x?} x_focus={x_focus:#x} tree=[{}]",
-            items.join(", "),
-        ));
-    }
-    if !children.is_null() {
-        unsafe { xfree(children.cast()) };
+            if let Some(reason) = dump_reason {
+                let f_app = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app);
+                let f_gfx = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app_gfx);
+                let f_win = read_cardinal_property_raw(x, dpy, root_win, gs.focused_window);
+                let mut x_focus: Window = 0;
+                let mut revert: c_int = 0;
+                if let Some(get_focus) = x.get_input_focus {
+                    get_focus(dpy, &mut x_focus, &mut revert);
+                }
+                let mut items = Vec::new();
+                for &child in slice {
+                    let mut attrs: XWindowAttributes = std::mem::zeroed();
+                    let ok = x.get_window_attributes.is_some_and(|f| f(dpy, child, &mut attrs) != 0);
+                    if !ok || attrs.map_state != IS_VIEWABLE {
+                        continue;
+                    }
+                    if items.len() >= 12 {
+                        items.push("...".to_string());
+                        break;
+                    }
+                    let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
+                    let app = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
+                    let wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
+                        || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
+                    let skip = window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_taskbar)
+                        || window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_pager);
+                    let tag = if child == comp_win {
+                        "comp"
+                    } else if is_peer_xid(child) || pid == Some(self_pid) {
+                        "peer"
+                    } else if wine {
+                        "wine"
+                    } else {
+                        "win"
+                    };
+                    items.push(format!(
+                        "{tag}({child:#x} {}x{}@{},{} or={} app={app:?} skip={} pid={pid:?})",
+                        attrs.width,
+                        attrs.height,
+                        attrs.x,
+                        attrs.y,
+                        attrs.override_redirect,
+                        u8::from(skip),
+                    ));
+                }
+                peerparty_launcher_rt::logging::shell_note(&format!(
+                    "gamescope[{reason}]: focus_app={f_app:?} focus_gfx={f_gfx:?} focus_win={f_win:#x?} x_focus={x_focus:#x} tree=[{}]",
+                    items.join(", "),
+                ));
+            }
+        });
     }
 }
 
@@ -811,7 +758,7 @@ pub(super) fn should_reclaim_stacking(in_gs: bool, overlay_open: bool, peer_focu
 
 /// True if any pane slot transitioned from not-live to live (a newly mapped game window
 /// just delivered its first frame and may have stacked above the compositor in X11).
-pub(super) fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
+pub(crate) fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
     now.iter().enumerate().any(|(i, &live)| live && !prev.get(i).copied().unwrap_or(false))
 }
 

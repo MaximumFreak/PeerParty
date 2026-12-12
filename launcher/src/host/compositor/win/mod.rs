@@ -354,47 +354,9 @@ impl HostWindow {
             return None;
         }
         let gpu = params.out_gpu.take().or_else(|| Gpu::start(hwnd));
-        Some(HostWindow {
-            hwnd,
-            borrowed: true,
-            is_secondary: false,
-            parent_minimized: false,
-            wdata,
-            shown: Vec::new(),
-            gpu,
-            dwm_mode: false,
-            surface_failed: Vec::new(),
-            surfaces: Vec::new(),
-            pane_inputs: Vec::new(),
-            pane_toasts: Vec::new(),
-            pane_huds: Vec::new(),
-            hidden_for_minimize: false,
-            // Ownership of game icons transferred to `shell_win` so they are destroyed
-            // safely only after PeerParty's own icons are restored.
-            icon_big: std::ptr::null_mut(),
-            icon_small: std::ptr::null_mut(),
-            cursor_screen: Vec::new(),
-            last_move_posted: Vec::new(),
-            last_move_at: Vec::new(),
-            confined: None,
-            display: Vec::new(),
-            pressed: Vec::new(),
-            notes: Vec::new(),
-            upscale: true,
-            dialogs_checked: None,
-            dialogs: Vec::new(),
-            dialogs_sunk: 0,
-            copy_front: None,
-            docked_at: None,
-            docked: 0,
-            reclaimed: 0,
-            stage_transform: None,
-            panes_dirty: true,
-            last_gpu_state_rev: u64::MAX,
-            last_label_sig: u64::MAX,
-            last_fg: 0,
-            zorder_checked_at: None,
-        })
+        // Ownership of game icons transferred to `shell_win` so they are destroyed
+        // safely only after PeerParty's own icons are restored.
+        Some(HostWindow::new_with_handles(hwnd, true, false, wdata, gpu, std::ptr::null_mut(), std::ptr::null_mut()))
     }
 
     /// A borderless fullscreen top-level window over `bounds` for `monitor` (secondary
@@ -468,10 +430,22 @@ impl HostWindow {
             }
         }
         let gpu = Gpu::start(hwnd);
-        Some(HostWindow {
+        Some(HostWindow::new_with_handles(hwnd, false, secondary, wdata, gpu, icon_big, icon_small))
+    }
+
+    fn new_with_handles(
+        hwnd: HWND,
+        borrowed: bool,
+        is_secondary: bool,
+        wdata: *mut WindowData,
+        gpu: Option<Gpu>,
+        icon_big: HICON,
+        icon_small: HICON,
+    ) -> HostWindow {
+        HostWindow {
             hwnd,
-            borrowed: false,
-            is_secondary: secondary,
+            borrowed,
+            is_secondary,
             parent_minimized: false,
             wdata,
             shown: Vec::new(),
@@ -506,7 +480,37 @@ impl HostWindow {
             last_label_sig: u64::MAX,
             last_fg: 0,
             zorder_checked_at: None,
-        })
+        }
+    }
+
+    fn restore_shown_windows(&mut self) {
+        for s in self.shown.drain(..).flatten() {
+            if s.thumbnail != 0
+                && let Some(dwm) = dwm()
+            {
+                unsafe { (dwm.unregister)(s.thumbnail) };
+            }
+            // A game still running gets its window back as it was: its frame, its
+            // taskbar button, shown (it ends up on its own if the session's window
+            // goes first).
+            let src = s.source as HWND;
+            if unsafe { IsWindow(src) } != 0 && unsafe { IsHungAppWindow(src) } == 0 {
+                unsafe {
+                    // `s.style.1` may already carry `WS_EX_TOOLWINDOW` from the hook's
+                    // `CreateWindowEx` containment: always clear it and toggle visibility
+                    // so Windows Shell restores the game's taskbar button.
+                    let want_ex = (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
+                    let visible = IsWindowVisible(src) != 0;
+                    if visible {
+                        ShowWindowAsync(src, SW_HIDE);
+                    }
+                    SetWindowLongW(src, GWL_STYLE, s.style.0 as i32);
+                    SetWindowLongW(src, GWL_EXSTYLE, want_ex as i32);
+                    SetWindowPos(src, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+                    ShowWindowAsync(src, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
     }
 
     fn data(&self) -> &WindowData {
@@ -640,27 +644,7 @@ impl Drop for HostWindow {
             if let Some(g) = self.gpu.as_ref() {
                 g.reset_for_launcher();
             }
-            for s in self.shown.drain(..).flatten() {
-                if s.thumbnail != 0
-                    && let Some(dwm) = dwm()
-                {
-                    unsafe { (dwm.unregister)(s.thumbnail) };
-                }
-                let src = s.source as HWND;
-                if unsafe { IsWindow(src) } != 0 && unsafe { IsHungAppWindow(src) } == 0 {
-                    unsafe {
-                        let want_ex = (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
-                        let visible = IsWindowVisible(src) != 0;
-                        if visible {
-                            ShowWindowAsync(src, SW_HIDE);
-                        }
-                        SetWindowLongW(src, GWL_STYLE, s.style.0 as i32);
-                        SetWindowLongW(src, GWL_EXSTYLE, want_ex as i32);
-                        SetWindowPos(src, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                        ShowWindowAsync(src, SW_SHOWNOACTIVATE);
-                    }
-                }
-            }
+            self.restore_shown_windows();
             self.data().shell_cursor.store(0, Ordering::Relaxed);
             self.data().overlay_owns_pointer.store(false, Ordering::Relaxed);
             self.data().idle_hide_pointer.store(false, Ordering::Relaxed);
@@ -695,33 +679,7 @@ impl Drop for HostWindow {
         // keeps the window (hidden), rather than presenting to a destroyed one.
         let stopped = self.gpu.as_mut().is_none_or(|g| g.stop());
         self.gpu = None;
-        for s in self.shown.drain(..).flatten() {
-            if s.thumbnail != 0
-                && let Some(dwm) = dwm()
-            {
-                unsafe { (dwm.unregister)(s.thumbnail) };
-            }
-            // A game still running gets its window back as it was: its frame, its
-            // taskbar button, shown (it ends up on its own if the session's window
-            // goes first).
-            let src = s.source as HWND;
-            if unsafe { IsWindow(src) } != 0 && unsafe { IsHungAppWindow(src) } == 0 {
-                unsafe {
-                    // `s.style.1` may already carry `WS_EX_TOOLWINDOW` from the hook's
-                    // `CreateWindowEx` containment: always clear it and toggle visibility
-                    // so Windows Shell restores the game's taskbar button.
-                    let want_ex = (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
-                    let visible = IsWindowVisible(src) != 0;
-                    if visible {
-                        ShowWindowAsync(src, SW_HIDE);
-                    }
-                    SetWindowLongW(src, GWL_STYLE, s.style.0 as i32);
-                    SetWindowLongW(src, GWL_EXSTYLE, want_ex as i32);
-                    SetWindowPos(src, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                    ShowWindowAsync(src, SW_SHOWNOACTIVATE);
-                }
-            }
-        }
+        self.restore_shown_windows();
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if stopped {

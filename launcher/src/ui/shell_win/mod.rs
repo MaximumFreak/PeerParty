@@ -14,7 +14,7 @@ use std::sync::Arc;
 use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
+use eframe::egui::{self, CursorIcon, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
@@ -38,7 +38,8 @@ mod wnd_proc;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dwm::{open_url, read_clipboard_text, vk_to_egui_key, write_clipboard_text};
+pub(crate) use crate::host::shell_ui::vk_to_key as vk_to_egui_key;
+pub(crate) use dwm::{open_url, read_clipboard_text, write_clipboard_text};
 use dwm::*;
 pub(crate) use morph::{
     MorphParams, RestoreParams, finish_session_morph_transition, launch_elapsed_ms,

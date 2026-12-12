@@ -1,17 +1,16 @@
 //! X11 compositor window thread: window creation, Vulkan surface setup, event pumping,
 //! and frame blitting loop.
 
-use std::ffi::{CStr, c_char, c_int, c_long, c_ulong};
+use std::ffi::{CStr, c_int, c_long, c_ulong};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 
 use peerparty_launcher_rt::display::MonitorBounds;
 use crate::linux_present;
-use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
-use peerparty_launcher_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
+use peerparty_launcher_gfx::vkblit::{Blitter, vkfn};
 
 use super::ffi::{
     Atom, BUTTON_PRESS, BUTTON_PRESS_MASK, BUTTON_RELEASE, BUTTON_RELEASE_MASK, CLIENT_MESSAGE,
@@ -29,15 +28,15 @@ use super::focus::{
     should_ignore_focus_in, should_ignore_focus_out_mode,
 };
 use super::gamescope::{
-    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, demote_gamescope_child_window, pane_became_live,
+    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, demote_gamescope_child_window,
     parse_launcher_pid, raise_compositor_window, resolve_gamescope_steam_game_id,
     set_gamescope_pid_window_focus, should_reclaim_stacking, sweep_gamescope_windows,
 };
 use super::input::{ForwardedInput, keysym_to_vk, push_forwarded};
-use super::swapchain::{OUT_OF_DATE, PresentInfo, SUBOPTIMAL, SwapFns, drop_swap, make_swap};
+use super::swapchain::{SwapFns, drop_swap, make_swap};
 use super::{
-    Shared, Want, apply_pending_bounds_update, effective_egui_layer, effective_overlay, lock,
-    pending_bounds_moves_window, sync_swap_extent, update_bounds_origin,
+    Shared, apply_pending_bounds_update, lock, pending_bounds_moves_window, sync_swap_extent,
+    update_bounds_origin,
 };
 
 struct X11Win {
@@ -347,7 +346,6 @@ impl X11Win {
 fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
     type CreateXlib = unsafe extern "system" fn(usize, *const [usize; 5], usize, *mut u64) -> i32;
     type Support = unsafe extern "system" fn(usize, u32, u64, *mut u32) -> i32;
-    type Gdpa = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
 
     let (b, surface) = Blitter::new(
         &[c"VK_KHR_surface", c"VK_KHR_xlib_surface"],
@@ -366,23 +364,7 @@ fn init_vulkan(xwin: &X11Win) -> Option<(Blitter, u64, SwapFns)> {
             surface != 0 && unsafe { support(phys, family, surface, &mut yes) } == 0 && yes != 0
         },
     )?;
-    let gdpa = b.vk.instance_fn(b.instance, c"vkGetDeviceProcAddr");
-    let fns = (|| {
-        let gdpa = vkfn!(gdpa, Gdpa)?;
-        let d = |n: &CStr| unsafe { gdpa(b.dev, n.as_ptr()) };
-        let i = |n: &CStr| b.vk.instance_fn(b.instance, n);
-        Some(SwapFns {
-            caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), _)?,
-            formats: vkfn!(i(c"vkGetPhysicalDeviceSurfaceFormatsKHR"), _)?,
-            present_modes: vkfn!(i(c"vkGetPhysicalDeviceSurfacePresentModesKHR"), _),
-            destroy_surface: vkfn!(i(c"vkDestroySurfaceKHR"), _)?,
-            create: vkfn!(d(c"vkCreateSwapchainKHR"), _)?,
-            destroy: vkfn!(d(c"vkDestroySwapchainKHR"), _)?,
-            images: vkfn!(d(c"vkGetSwapchainImagesKHR"), _)?,
-            acquire: vkfn!(d(c"vkAcquireNextImageKHR"), _)?,
-            present: vkfn!(d(c"vkQueuePresentKHR"), _)?,
-        })
-    })()?;
+    let fns = SwapFns::load(&b)?;
     Some((b, surface, fns))
 }
 
@@ -685,33 +667,9 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         bnd.height = s.size.1;
     }
 
-    let mut wants: Vec<Want> = Vec::new();
-    let mut seen = u64::MAX;
-    let mut ov_seen = 0u64;
-    let mut egui_seen = 0u64;
-    let mut egui_toast_seen = 0u64;
-    let mut toast_seen = 0u64;
-    let mut stage_seen = 0u64;
-    let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
-    let mut cur_egui: Option<EguiLayer> = None;
-    let mut egui_tex_cache = EguiTextureCache::default();
-    let mut cur_egui_toast: Option<EguiLayer> = None;
-    let mut egui_toast_tex_cache = EguiTextureCache::default();
-    let mut cur_toast: Option<Arc<OverlayPixels>> = None;
-    let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
-    let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
-    let mut dmabuf_seqs: Vec<u64> = Vec::new();
-    let mut live_buf: Vec<bool> = Vec::new();
-    let mut last_live: Vec<bool> = Vec::new();
-    let mut logged_frame_gen: Vec<Option<u32>> = Vec::new();
-    let mut panes_buf: Vec<BlitPane> = Vec::new();
-    let mut last_frame_at = Instant::now();
-    let mut dirty = true;
+    let mut pl = linux_present::PresentLoop::new();
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
-    let mut last_present: Option<Instant> = None;
-    let mut coalescer = linux_present::FrameCoalescer::new();
-    let pace_timer = linux_present::PaceTimer::new();
     let mut track = InputTrack { last_mouse_at: Instant::now(), last_ptr: None, last_raise: None };
     let mut event = [0 as c_long; 24];
 
@@ -719,7 +677,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         if let Some(w) = &shared.wake {
             w.drain();
         }
-        let resize = pump_events(&xwin, shared, monitor, cur_overlay.is_some() || cur_egui.is_some(), &mut event, &mut track);
+        let resize = pump_events(&xwin, shared, monitor, pl.overlay_open(), &mut event, &mut track);
         if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
             track.last_ptr = Some((wx, wy));
             if let Some(warp) = xwin.x.warp_pointer {
@@ -731,7 +689,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }
         if let Some(nb) = lock(&shared.pending_bounds).take() {
             xwin.apply_pending_bounds(shared, nb);
-            dirty = true;
+            pl.dirty = true;
         }
         let want_cursor_hidden = should_hide_x11_cursor(
             shared.hide_cursor.load(Ordering::Acquire),
@@ -756,8 +714,8 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 bnd.height = new_size.1;
             }
             shared.resized.store(true, Ordering::Release);
-            last_present = None;
-            dirty = true;
+            pl.last_present = None;
+            pl.dirty = true;
         } else if sync_mode_changed {
             let size = swap.as_ref().map_or_else(
                 || {
@@ -769,231 +727,52 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             b.wait();
             swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
             shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
-            last_present = None;
-            dirty = true;
+            pl.last_present = None;
+            pl.dirty = true;
         }
 
-        // Check for updated Layout Studio / Overlay pixels, GPU egui overlay, corner-toast fallback, and stage zoom transform.
-        {
-            let ov = lock(&shared.overlay);
-            if ov.0 != ov_seen {
-                ov_seen = ov.0;
-                let opened = cur_overlay.is_none() && cur_egui.is_none() && ov.1.is_some();
-                cur_overlay = ov.1.clone();
-                if opened {
-                    xwin.reclaim_stacking(true, Some("shell_open"), true);
-                    track.last_raise = Some(Instant::now());
-                }
-                dirty = true;
-            }
-        }
-        {
-            let mut eg = lock(&shared.egui_overlay);
-            let had_deltas = !eg.deltas.is_empty();
-            for d in eg.deltas.drain(..) {
-                egui_tex_cache.apply_delta(d);
-            }
-            if eg.rev != egui_seen {
-                egui_seen = eg.rev;
-                let opened = cur_overlay.is_none() && cur_egui.is_none() && eg.layer.is_some();
-                cur_egui = eg.layer.clone();
-                if opened {
-                    xwin.reclaim_stacking(true, Some("shell_open"), true);
-                    track.last_raise = Some(Instant::now());
-                }
-                dirty = true;
-            } else if had_deltas && cur_egui.is_some() {
-                dirty = true;
-            }
-        }
-        {
-            let mut et = lock(&shared.egui_toast);
-            let had_deltas = !et.deltas.is_empty();
-            for d in et.deltas.drain(..) {
-                egui_toast_tex_cache.apply_delta(d);
-            }
-            if et.rev != egui_toast_seen {
-                egui_toast_seen = et.rev;
-                cur_egui_toast = et.layer.clone();
-                if cur_overlay.is_none() && cur_egui.is_none() {
-                    dirty = true;
-                }
-            } else if had_deltas && cur_egui_toast.is_some() && cur_overlay.is_none() && cur_egui.is_none() {
-                dirty = true;
-            }
-        }
-        {
-            let t = lock(&shared.toast);
-            if t.0 != toast_seen {
-                toast_seen = t.0;
-                cur_toast = t.1.clone();
-                if cur_overlay.is_none() && cur_egui.is_none() {
-                    dirty = true;
-                }
-            }
-        }
-        {
-            let st = lock(&shared.stage);
-            if st.0 != stage_seen {
-                stage_seen = st.0;
-                cur_stage = st.1;
-                dirty = true;
-            }
-        }
-
-        // What the session wants.
-        if linux_present::sync_wants(shared, &mut seen, &mut wants, &mut takes, &mut dmabuf_seqs, &mut b) {
-            dirty = true;
+        if pl.sync_overlays(shared) {
+            xwin.reclaim_stacking(true, Some("shell_open"), true);
+            track.last_raise = Some(Instant::now());
         }
         let want_upscale = shared.upscale.load(Ordering::Acquire);
         if want_upscale != cur_upscale {
             cur_upscale = want_upscale;
-            dirty = true;
+            pl.dirty = true;
         }
-
-        // Each copy's newest frame & RingHeader pacing flags.
-        let poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
-        coalescer.note_poll(poll);
-        if poll.any_fresh {
-            last_frame_at = Instant::now();
-        }
-        if live_buf != last_live {
-            let newly_live = pane_became_live(&last_live, &live_buf);
-            last_live.clone_from(&live_buf);
-            lock(&shared.live).clone_from(&live_buf);
-            let overlay_active = cur_overlay.is_some() || cur_egui.is_some();
+        let (poll, live_change) = pl.sync_wants_and_poll(shared, &mut b);
+        if let Some((newly_live, _)) = live_change {
+            let overlay_active = pl.overlay_open();
             if newly_live && should_reclaim_stacking(xwin.in_gs, overlay_active, PEER_FOCUSED.load(Ordering::Acquire)) {
                 xwin.reclaim_stacking(true, Some("pane_live"), xwin.in_gs || overlay_active);
                 track.last_raise = Some(Instant::now());
             }
         }
-        if swap.is_none() {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-        if !coalescer.has_pending_frame() && !dirty {
-            // Event-driven wait on X11 socket + host wake pipe: instant wakeup on input,
-            // DMA-BUF frame arrival, resize, overlay, or layout changes; adaptive timeout
-            // for mmap frame polling only when an SHM fallback pane is active.
-            let timeout_ms = linux_present::idle_poll_timeout_ms(
-                poll.any_visible_source,
-                poll.any_visible_shm,
-                last_frame_at.elapsed(),
-            );
-            poll_wait(xwin.x11_fd, shared, timeout_ms);
-            continue;
-        }
-        let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
-        let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
-        let mut paced_finish = false;
-        match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
-            linux_present::PaceAction::PresentNow => {}
-            linux_present::PaceAction::PollMs(timeout_ms) => {
+        if !pl.step_present(
+            "x11",
+            monitor,
+            shared,
+            cur_sync,
+            cur_upscale,
+            poll,
+            &mut b,
+            &f,
+            &mut swap,
+            |timeout_ms| {
                 poll_wait(xwin.x11_fd, shared, timeout_ms);
-                continue;
-            }
-            linux_present::PaceAction::FinishAt(deadline) => {
-                paced_finish = true;
-                pace_timer.finish_deadline(deadline, &shared.quit);
-                if shared.quit.load(Ordering::Acquire) {
-                    break;
-                }
-                let late_poll = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
-                coalescer.note_poll(late_poll);
-                if late_poll.any_fresh {
-                    last_frame_at = Instant::now();
-                }
-            }
-        }
-        if !paced_finish {
-            match coalescer.action(cur_sync, refresh_hz, dirty, last_present, poll.any_visible_shm) {
-                linux_present::CoalesceAction::PresentNow => {}
-                linux_present::CoalesceAction::WaitMs(timeout_ms) => {
-                    poll_wait(xwin.x11_fd, shared, timeout_ms);
-                    continue;
-                }
-            }
-        }
-        if shared.quit.load(Ordering::Acquire) {
+                true
+            },
+            |b, swap| {
+                let bnd = *lock(&shared.bounds);
+                *swap = make_swap(b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
+                shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
+                swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size))
+            },
+        ) {
             break;
-        }
-        if !b.wait_slot() {
-            continue;
-        }
-        if shared.quit.load(Ordering::Acquire) {
-            break;
-        }
-        let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
-        let (swap_handle, swap_size, swap_format, can_render_target) = {
-            let s = swap.as_ref().unwrap();
-            (s.swap, s.size, s.format, s.can_render_target)
-        };
-        let mut index = 0u32;
-        let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
-        if r == OUT_OF_DATE {
-            swap = make_swap(&mut b, &f, surface, swap_size, cur_sync, swap.take());
-            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
-            if let Some(ns) = swap.as_ref() {
-                sync_swap_extent(shared, ns.size);
-            }
-            last_present = None;
-            dirty = true;
-            continue;
-        }
-        if r != 0 && r != SUBOPTIMAL {
-            continue;
-        }
-        linux_present::build_blit_panes(&wants, &takes, cur_stage, cur_upscale, &mut panes_buf);
-        let Some((target, rendered)) = swap.as_ref().and_then(|s| {
-            Some((*s.images.get(index as usize)?, *s.rendered.get(index as usize)?))
-        }) else {
-            continue;
-        };
-        let active_egui = effective_egui_layer(
-            cur_egui.as_ref().map(|layer| (layer, egui_seen, &egui_tex_cache)),
-            cur_overlay.is_some(),
-            cur_egui_toast.as_ref().map(|layer| (layer, egui_toast_seen, &egui_toast_tex_cache)),
-        );
-        let active_overlay = if active_egui.is_some() {
-            None
-        } else {
-            effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref())
-        };
-        let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
-        let drawn = b.record_with_egui_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev, active_egui);
-        if !b.submit(acq_sem, rendered) {
-            continue;
-        }
-        if shared.quit.load(Ordering::Acquire) {
-            break;
-        }
-        let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
-        let r = unsafe { (f.present)(b.queue, &pi) };
-        if r == 0 || r == SUBOPTIMAL {
-            last_present = Some(linux_present::next_present_timestamp(
-                is_mailbox,
-                cur_sync,
-                shared.refresh_hz.load(Ordering::Acquire),
-                last_present,
-                Instant::now(),
-            ));
-        }
-        linux_present::finish_drawn_panes("x11", monitor, &wants, &takes, &panes_buf, drawn, &mut logged_frame_gen, swap.as_ref());
-        coalescer.on_present(dirty);
-        dirty = false;
-        if r == OUT_OF_DATE || r == SUBOPTIMAL {
-            b.wait();
-            let bnd = *lock(&shared.bounds);
-            swap = make_swap(&mut b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
-            shared.supports_gpu_egui.store(b.has_gpu_egui() && swap.as_ref().is_some_and(|s| s.can_render_target), Ordering::Release);
-            let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
-            if r == OUT_OF_DATE || resized {
-                last_present = None;
-                dirty = true;
-            }
         }
     }
-    linux_present::detach_all_rings(&wants);
+    pl.detach_all_rings();
     b.wait();
     if let Some(s) = swap.take() {
         drop_swap(&mut b, &f, s);

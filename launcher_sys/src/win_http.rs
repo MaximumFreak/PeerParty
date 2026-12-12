@@ -39,12 +39,29 @@ fn format_headers(headers: &[(&str, &str)]) -> Result<String, String> {
     Ok(hdr_text)
 }
 
-pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
+struct HttpsRequest {
+    req: H,
+    _conn: H,
+    _session: H,
+}
+
+fn open_https_request(
+    url: &str,
+    method: &str,
+    hdr_text: &str,
+    body: Option<&[u8]>,
+    timeouts: (i32, i32, i32, i32),
+    redirect_policy: u32,
+    ok_status: impl FnOnce(u32) -> bool,
+) -> Result<HttpsRequest, String> {
     let rest = url.strip_prefix("https://").ok_or("only https")?;
-    let hdr_text = format_headers(&[("Accept", accept)])?;
     let (host, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
+    };
+    let body_len = match body {
+        Some(b) => u32::try_from(b.len()).map_err(|_| "request body too large".to_string())?,
+        None => 0,
     };
     unsafe {
         let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
@@ -52,46 +69,67 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
         if session.0.is_null() {
             return Err(err("WinHttpOpen"));
         }
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
+        WinHttpSetTimeouts(session.0, timeouts.0, timeouts.1, timeouts.2, timeouts.3);
         let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
-        let req = H(WinHttpOpenRequest(conn.0, w("GET").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        let req = H(WinHttpOpenRequest(conn.0, w(method).as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
         if req.0.is_null() {
             return Err(err("WinHttpOpenRequest"));
         }
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
+        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&redirect_policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
             return Err(err("WinHttpSetOption"));
         }
-        let headers = w(&hdr_text);
-        if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+        let headers = w(hdr_text);
+        let body_ptr = match body {
+            Some(b) if !b.is_empty() => b.as_ptr().cast(),
+            _ => std::ptr::null(),
+        };
+        if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, body_ptr, body_len, body_len, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
             return Err(err("the request failed"));
         }
         let mut code = 0u32;
         let mut len = 4u32;
         WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
-        if code != 200 {
+        if !ok_status(code) {
             return Err(format!("HTTP {code}"));
         }
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            let mut n = 0u32;
-            if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
-                return Err(err("reading the answer"));
-            }
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n as usize]);
-            if out.len() > max {
-                return Err("the answer is too long".into());
-            }
-        }
-        Ok(out)
+        Ok(HttpsRequest { req, _conn: conn, _session: session })
     }
+}
+
+fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let mut n = 0u32;
+        if unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) } == 0 {
+            return Err(err("reading the answer"));
+        }
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() > max {
+            return Err("the answer is too long".into());
+        }
+    }
+    Ok(out)
+}
+
+pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
+    let hdr_text = format_headers(&[("Accept", accept)])?;
+    let http = open_https_request(
+        url,
+        "GET",
+        &hdr_text,
+        None,
+        (10_000, 10_000, 15_000, 15_000),
+        WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        |code| code == 200,
+    )?;
+    read_response_bytes(&http.req, max)
 }
 
 /// Streams an HTTPS GET response directly to `dest`, reporting `(downloaded, total)` bytes
@@ -103,44 +141,20 @@ pub fn download_to_file(
     on_progress: &mut dyn FnMut(u64, Option<u64>),
     cancelled: &AtomicBool,
 ) -> Result<u64, String> {
-    let rest = url.strip_prefix("https://").ok_or("only https")?;
-    let (host, path) = match rest.split_once('/') {
-        Some((h, p)) => (h, format!("/{p}")),
-        None => (rest, "/".to_string()),
-    };
+    let http = open_https_request(
+        url,
+        "GET",
+        "Accept: application/octet-stream\r\nCache-Control: no-cache\r\n",
+        None,
+        (15_000, 15_000, 30_000, 60_000),
+        WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        |code| code == 200,
+    )?;
     unsafe {
-        let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
-        let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
-        if session.0.is_null() {
-            return Err(err("WinHttpOpen"));
-        }
-        WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
-        if conn.0.is_null() {
-            return Err(err("WinHttpConnect"));
-        }
-        let req = H(WinHttpOpenRequest(conn.0, w("GET").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
-        if req.0.is_null() {
-            return Err(err("WinHttpOpenRequest"));
-        }
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
-            return Err(err("WinHttpSetOption"));
-        }
-        let headers = w("Accept: application/octet-stream\r\nCache-Control: no-cache\r\n");
-        if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
-            return Err(err("the request failed"));
-        }
-        let mut code = 0u32;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
-        if code != 200 {
-            return Err(format!("HTTP {code}"));
-        }
         let mut content_len = 0u32;
         let mut cl_len = 4u32;
         let total = (WinHttpQueryHeaders(
-            req.0,
+            http.req.0,
             WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
             std::ptr::null(),
             (&mut content_len as *mut u32).cast(),
@@ -161,7 +175,7 @@ pub fn download_to_file(
                 return Err("cancelled".into());
             }
             let mut n = 0u32;
-            if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
+            if WinHttpReadData(http.req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
                 return Err(err("reading the download"));
             }
             if n == 0 {
@@ -180,60 +194,17 @@ pub fn download_to_file(
 }
 
 pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Result<Vec<u8>, String> {
-    let rest = url.strip_prefix("https://").ok_or("only https")?;
-    let (host, path) = match rest.split_once('/') {
-        Some((h, p)) => (h, format!("/{p}")),
-        None => (rest, "/".to_string()),
-    };
     let hdr_text = format_headers(headers)?;
-    let body_len = u32::try_from(body.len()).map_err(|_| "request body too large".to_string())?;
-    unsafe {
-        let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
-        let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
-        if session.0.is_null() {
-            return Err(err("WinHttpOpen"));
-        }
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
-        if conn.0.is_null() {
-            return Err(err("WinHttpConnect"));
-        }
-        let req = H(WinHttpOpenRequest(conn.0, w("POST").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
-        if req.0.is_null() {
-            return Err(err("WinHttpOpenRequest"));
-        }
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
-            return Err(err("WinHttpSetOption"));
-        }
-        let hdrs = w(&hdr_text);
-        let body_ptr = if body.is_empty() { std::ptr::null() } else { body.as_ptr().cast() };
-        if WinHttpSendRequest(req.0, hdrs.as_ptr(), u32::MAX, body_ptr, body_len, body_len, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
-            return Err(err("the request failed"));
-        }
-        let mut code = 0u32;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
-        if !(200..300).contains(&code) {
-            return Err(format!("HTTP {code}"));
-        }
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            let mut n = 0u32;
-            if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
-                return Err(err("reading the answer"));
-            }
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n as usize]);
-            if out.len() > max {
-                return Err("the answer is too long".into());
-            }
-        }
-        Ok(out)
-    }
+    let http = open_https_request(
+        url,
+        "POST",
+        &hdr_text,
+        Some(body),
+        (10_000, 10_000, 15_000, 15_000),
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+        |code| (200..300).contains(&code),
+    )?;
+    read_response_bytes(&http.req, max)
 }
 
 #[cfg(test)]

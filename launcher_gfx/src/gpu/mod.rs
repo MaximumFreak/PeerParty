@@ -56,9 +56,8 @@ use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 
 use render_loop::{pack_size_override, run};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Guid(u32, u16, u16, [u8; 8]);
+use peerparty_core::wide_str as wide;
+use peerparty_launcher_rt::os::windows::{Guid, com_release as release};
 
 const IID_IDXGIFACTORY1: Guid = Guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
 const IID_IDXGIFACTORY2: Guid = Guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
@@ -73,19 +72,9 @@ const IID_ID3D11TEXTURE2D: Guid = Guid(0x6f15aaf2, 0xd208, 0x4e89, [0x9a, 0xb4, 
 const IID_IDXGIDEVICE: Guid = Guid(0x54ec77fa, 0x1377, 0x44e6, [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c]);
 const IID_IDCOMPOSITIONDEVICE: Guid = Guid(0xc37ea93a, 0xe7aa, 0x450d, [0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3]);
 
-fn release(obj: usize) {
-    if obj != 0 {
-        vcall!(obj, 2, fn() -> u32);
-    }
-}
-
 fn query(obj: usize, iid: &Guid) -> usize {
     let mut out = 0usize;
     if obj == 0 || vcall!(obj, 0, fn(*const Guid, *mut usize) -> i32, iid, &mut out) < 0 { 0 } else { out }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    peerparty_core::wide_str(s)
 }
 
 pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
@@ -644,21 +633,6 @@ impl Gpu {
         }
         ui.rev = ui.rev.wrapping_add(1);
         self.shared.hold_frame.store(false, Ordering::Release);
-        drop(ui);
-        unsafe { SetEvent(self.wake.0) };
-    }
-
-    /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its CPU/GPU texture caches
-    /// so launcher cover art does not consume RAM/VRAM during gameplay and DWM/GDI fallbacks
-    /// can show through once the overlay closes.
-    pub fn clear_underlay_and_evict(&self) {
-        let mut ui = self.shared.ui.lock();
-        ui.underlay = None;
-        for mut d in ui.underlay_deltas.drain(..) {
-            d.clear();
-        }
-        ui.evict_underlay = true;
-        ui.rev = ui.rev.wrapping_add(1);
         drop(ui);
         unsafe { SetEvent(self.wake.0) };
     }

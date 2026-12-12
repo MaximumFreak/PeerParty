@@ -1426,10 +1426,19 @@ fn map_desktop_pos_to_pane(x: i32, y: i32, r: Rect, canvas: (usize, usize), ppp:
     egui::pos2(px.clamp(0.0, (screen.x - 1.0).max(0.0)), py.clamp(0.0, (screen.y - 1.0).max(0.0)))
 }
 
-/// Blits a pane's premultiplied BGRA software overlay `canvas` into a monitor-sized
-/// premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely to `(mon_w, mon_h)`.
+/// Copies or premultiplied source-over blends a pane's BGRA software `canvas` into a
+/// monitor-sized premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely
+/// to `(mon_w, mon_h)`.
 #[cfg(any(unix, test))]
-fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+fn composite_canvas_into_monitor_rgba(
+    dst: &mut [u8],
+    mon_w: usize,
+    mon_h: usize,
+    canvas: &super::raster::Canvas,
+    pane_x: i32,
+    pane_y: i32,
+    blend: bool,
+) {
     if mon_w == 0 || mon_h == 0 || canvas.w == 0 || canvas.h == 0 || canvas.px.len() != canvas.w * canvas.h || dst.len() < mon_w * mon_h * 4 {
         return;
     }
@@ -1449,17 +1458,35 @@ fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, can
         let dst_row = (dy * mon_w + dx_start) * 4;
         for k in 0..copy_w {
             let px = canvas.px[src_row + k];
-            let b = (px & 0xff) as u8;
-            let g = ((px >> 8) & 0xff) as u8;
-            let r = ((px >> 16) & 0xff) as u8;
-            let a = ((px >> 24) & 0xff) as u8;
+            let sa = ((px >> 24) & 0xff) as u8;
+            if blend && sa == 0 {
+                continue;
+            }
+            let sb = (px & 0xff) as u8;
+            let sg = ((px >> 8) & 0xff) as u8;
+            let sr = ((px >> 16) & 0xff) as u8;
             let o = dst_row + k * 4;
-            dst[o] = r;
-            dst[o + 1] = g;
-            dst[o + 2] = b;
-            dst[o + 3] = a;
+            if !blend || sa == 255 || dst[o + 3] == 0 {
+                dst[o] = sr;
+                dst[o + 1] = sg;
+                dst[o + 2] = sb;
+                dst[o + 3] = sa;
+            } else {
+                let inv = 255u16 - u16::from(sa);
+                dst[o] = u16::from(sr).saturating_add((u16::from(dst[o]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 1] = u16::from(sg).saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 2] = u16::from(sb).saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 3] = u16::from(sa).saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255).min(255) as u8;
+            }
         }
     }
+}
+
+/// Blits a pane's premultiplied BGRA software overlay `canvas` into a monitor-sized
+/// premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely to `(mon_w, mon_h)`.
+#[cfg(any(unix, test))]
+fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+    composite_canvas_into_monitor_rgba(dst, mon_w, mon_h, canvas, pane_x, pane_y, false);
 }
 
 /// Whether monitor `mon` may composite lightweight corner toasts on its Linux Vulkan
@@ -1659,47 +1686,7 @@ fn unix_monitor_toast_key_with_hud(
 /// to `(mon_w, mon_h)` and preserving any underlying pane's non-transparent pixels.
 #[cfg(any(unix, test))]
 fn blend_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
-    if mon_w == 0 || mon_h == 0 || canvas.w == 0 || canvas.h == 0 || canvas.px.len() != canvas.w * canvas.h || dst.len() < mon_w * mon_h * 4 {
-        return;
-    }
-    let sx_start = (-pane_x).max(0) as usize;
-    let dx_start = pane_x.max(0) as usize;
-    let copy_w = canvas.w.saturating_sub(sx_start).min(mon_w.saturating_sub(dx_start));
-    if copy_w == 0 {
-        return;
-    }
-    for sy in 0..canvas.h {
-        let dy = pane_y.saturating_add(sy as i32);
-        if dy < 0 || dy as usize >= mon_h {
-            continue;
-        }
-        let dy = dy as usize;
-        let src_row = sy * canvas.w + sx_start;
-        let dst_row = (dy * mon_w + dx_start) * 4;
-        for k in 0..copy_w {
-            let px = canvas.px[src_row + k];
-            let sa = ((px >> 24) & 0xff) as u8;
-            if sa == 0 {
-                continue;
-            }
-            let sb = (px & 0xff) as u8;
-            let sg = ((px >> 8) & 0xff) as u8;
-            let sr = ((px >> 16) & 0xff) as u8;
-            let o = dst_row + k * 4;
-            if sa == 255 || dst[o + 3] == 0 {
-                dst[o] = sr;
-                dst[o + 1] = sg;
-                dst[o + 2] = sb;
-                dst[o + 3] = sa;
-            } else {
-                let inv = 255u16 - u16::from(sa);
-                dst[o] = u16::from(sr).saturating_add((u16::from(dst[o]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 1] = u16::from(sg).saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 2] = u16::from(sb).saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255).min(255) as u8;
-                dst[o + 3] = u16::from(sa).saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255).min(255) as u8;
-            }
-        }
-    }
+    composite_canvas_into_monitor_rgba(dst, mon_w, mon_h, canvas, pane_x, pane_y, true);
 }
 
 #[cfg(test)]

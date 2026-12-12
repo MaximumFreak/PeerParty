@@ -588,45 +588,31 @@ impl ShellUi {
                 }
             }
             ShellTab::Players => {
-                let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
-                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
-                let panel_rect = Rect::from_min_max(
-                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
-                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
-                );
-                let mut updated_prefs = None;
-                egui::Area::new(egui::Id::unique("shell-players-panel"))
-                    .order(egui::Order::Middle)
-                    .fade_in(false)
-                    .interactable(self.is_opening())
-                    .fixed_pos(panel_rect.min)
-                    .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(panel_alpha);
-                        ui.set_min_size(panel_rect.size());
-                        ui.set_max_size(panel_rect.size());
-                        let p = ui.painter();
-                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 248))
-                            .stroke(Stroke::new(1.0, theme::line_strong()))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(egui::Margin::same(16))
-                            .show(ui, |ui| {
-                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
-                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                crate::ui::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                                    if self.input.pad_scroll_y.abs() > 1.0 {
-                                        let dy = self.input.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
-                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
-                                    }
-                                    updated_prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
-                                        self.draw_players_panel(ui, view, pad_style, actions, ask_close_shell)
-                                    });
+                let updated_prefs = self
+                    .draw_floating_side_panel(
+                        ui,
+                        egui::Id::unique("shell-players-panel"),
+                        ShellTab::Players,
+                        screen,
+                        ease,
+                        panel_alpha,
+                        tab_slide_x,
+                        panel_w,
+                        248,
+                        egui::Margin::same(16),
+                        |this, ui| {
+                            let mut prefs = None;
+                            crate::ui::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                                Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
+                                prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
+                                    this.draw_players_panel(ui, view, pad_style, actions, ask_close_shell)
                                 });
                             });
-                    });
-                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Players as u8));
+                            prefs
+                        },
+                    )
+                    .flatten();
                 if self.is_opening() && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     self.haptics = after.haptics;
@@ -634,39 +620,26 @@ impl ShellUi {
                 }
             }
             ShellTab::Settings => {
-                let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
-                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
-                let panel_rect = Rect::from_min_max(
-                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
-                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
-                );
-                let mut updated_prefs = None;
-                egui::Area::new(egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)))
-                    .order(egui::Order::Middle)
-                    .fade_in(false)
-                    .interactable(self.is_opening())
-                    .fixed_pos(panel_rect.min)
-                    .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(panel_alpha);
-                        ui.set_min_size(panel_rect.size());
-                        ui.set_max_size(panel_rect.size());
-                        let p = ui.painter();
-                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 248))
-                            .stroke(Stroke::new(1.0, theme::line_strong()))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(egui::Margin::symmetric(16, 10))
-                            .show(ui, |ui| {
-                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
-                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                updated_prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Settings as u8), |ui| {
-                                    self.ensure_app().draw_settings_embedded(ui)
-                                });
-                            });
-                    });
-                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Settings as u8));
+                let updated_prefs = self
+                    .draw_floating_side_panel(
+                        ui,
+                        egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)),
+                        ShellTab::Settings,
+                        screen,
+                        ease,
+                        panel_alpha,
+                        tab_slide_x,
+                        panel_w,
+                        248,
+                        egui::Margin::symmetric(16, 10),
+                        |this, ui| {
+                            crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Settings as u8), |ui| {
+                                this.ensure_app().draw_settings_embedded(ui)
+                            })
+                        },
+                    )
+                    .flatten();
                 if self.is_opening() && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     let enabled_haptics = !self.haptics && after.haptics;
@@ -678,59 +651,96 @@ impl ShellUi {
                 }
             }
             _ => {
-                let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+                let tab = self.tab;
                 let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
-                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
-                let panel_rect = Rect::from_min_max(
-                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
-                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
-                );
-                egui::Area::new(egui::Id::unique(("shell-side-panel", self.tab as u8)))
-                    .order(egui::Order::Middle)
-                    .fade_in(false)
-                    .interactable(self.is_opening())
-                    .fixed_pos(panel_rect.min)
-                    .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(panel_alpha);
-                        ui.set_min_size(panel_rect.size());
-                        ui.set_max_size(panel_rect.size());
-                        let p = ui.painter();
-                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 246))
-                            .stroke(Stroke::new(1.0, theme::line_strong()))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(egui::Margin::same(16))
-                            .show(ui, |ui| {
-                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
-                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                let mut scroll = crate::ui::widgets::vscroll().auto_shrink([false, false]);
-                                if self.tab == ShellTab::Inputs {
-                                    // Disable drag-to-scroll on Inputs so dragging device cards vertically
-                                    // never fights the list scroll.
-                                    scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
-                                        drag: egui::scroll_area::DragScroll::Never,
-                                        ..egui::scroll_area::ScrollSource::ALL
-                                    });
-                                }
-                                scroll.show(ui, |ui| {
-                                    if self.input.pad_scroll_y.abs() > 1.0 {
-                                        let dy = self.input.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
-                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
-                                    }
-                                    crate::ui::nav::scope_trapped(ui, ("shell-panel", self.tab as u8), |ui| {
-                                        match self.tab {
-                                            ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
-                                            ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
-                                            _ => {}
-                                        }
-                                    });
-                                });
+                self.draw_floating_side_panel(
+                    ui,
+                    egui::Id::unique(("shell-side-panel", tab as u8)),
+                    tab,
+                    screen,
+                    ease,
+                    panel_alpha,
+                    tab_slide_x,
+                    panel_w,
+                    246,
+                    egui::Margin::same(16),
+                    |this, ui| {
+                        let mut scroll = crate::ui::widgets::vscroll().auto_shrink([false, false]);
+                        if tab == ShellTab::Inputs {
+                            // Disable drag-to-scroll on Inputs so dragging device cards vertically
+                            // never fights the list scroll.
+                            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
+                                drag: egui::scroll_area::DragScroll::Never,
+                                ..egui::scroll_area::ScrollSource::ALL
                             });
-                    });
-                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", self.tab as u8));
+                        }
+                        scroll.show(ui, |ui| {
+                            Self::apply_pad_scroll(this.input.pad_scroll_y, ui);
+                            crate::ui::nav::scope_trapped(ui, ("shell-panel", tab as u8), |ui| match tab {
+                                ShellTab::Inputs => this.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
+                                ShellTab::Performance => this.draw_performance_panel(ui, view, perf, actions),
+                                _ => {}
+                            });
+                        });
+                    },
+                );
             }
         }
+    }
+
+    fn apply_pad_scroll(pad_scroll_y: f32, ui: &mut egui::Ui) {
+        if pad_scroll_y.abs() > 1.0 {
+            let dy = pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+            ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_floating_side_panel<R>(
+        &mut self,
+        ui: &egui::Ui,
+        area_id: egui::Id,
+        tab: ShellTab,
+        screen: Vec2,
+        ease: f32,
+        panel_alpha: f32,
+        tab_slide_x: f32,
+        panel_w: f32,
+        fill_alpha: u8,
+        inner_margin: egui::Margin,
+        body: impl FnOnce(&mut Self, &mut egui::Ui) -> R,
+    ) -> Option<R> {
+        let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+        let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
+        let panel_rect = Rect::from_min_max(
+            pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
+            pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
+        );
+        let mut out = None;
+        egui::Area::new(area_id)
+            .order(egui::Order::Middle)
+            .fade_in(false)
+            .interactable(self.is_opening())
+            .fixed_pos(panel_rect.min)
+            .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(panel_alpha);
+                ui.set_min_size(panel_rect.size());
+                ui.set_max_size(panel_rect.size());
+                let p = ui.painter();
+                crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), fill_alpha))
+                    .stroke(Stroke::new(1.0, theme::line_strong()))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(inner_margin)
+                    .show(ui, |ui| {
+                        let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
+                        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+                        out = Some(body(self, ui));
+                    });
+            });
+        crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", tab as u8));
+        out
     }
 
     fn draw_bottom_hint_bar(
