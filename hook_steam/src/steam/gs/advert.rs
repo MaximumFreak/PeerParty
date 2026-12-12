@@ -239,7 +239,7 @@ pub(crate) fn note_join_activity() {
 
 /// Notes an outbound Winsock connect/send; clears a pending synthesized `+connect` watch
 /// when the destination matches the target server.
-pub(crate) fn note_join_socket(ip: std::net::Ipv4Addr, port: u16) {
+pub fn note_join_socket(ip: std::net::Ipv4Addr, port: u16) {
     if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
         return;
     }
