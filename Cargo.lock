@@ -1935,6 +1935,7 @@ version = "1.5.4"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_eos",
+ "peerparty_hook_galaxy",
  "peerparty_hook_input",
  "peerparty_hook_photon",
  "peerparty_hook_playfab",
@@ -1958,6 +1959,17 @@ dependencies = [
  "peerparty_hook_rt",
  "peerparty_hook_voice",
  "retour",
+]
+
+[[package]]
+name = "peerparty_hook_galaxy"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+ "retour",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

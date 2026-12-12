@@ -22,6 +22,7 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 - `hook_eos`: Epic Online Services (EOS) SDK interception layer (auth/connect, lobbies, sessions, P2P, presence, custom invites, storage, UI, RTC voice bridge) extracted from `hook`.
 - `hook_playfab`: PlayFab web API, Multiplayer (Lobby & Matchmaking), and Party (networks, voice chat, Xbox Live chat permissions) interception layer extracted from `hook`.
 - `hook_steam`: Steamworks SDK interception, LAN stand-in, lobbies/matchmaking, P2P/GNS networking, game servers, remote storage, and Web API layer extracted from `hook`.
+- `hook_galaxy`: GOG Galaxy SDK interception, matchmaking, friends, P2P networking, and storage layer extracted from `hook`.
 - `hook`: the DLL injected into the game. `watch/` sees SDK modules load and hooks them;
   one module or folder per SDK (`steam/`, `eos/`, `playfab/`, `galaxy/`, `photon/`, `ugs/`,
   `demonware/`, `xboxlive/`, `rallyhere/`); `curl/` the game's own libcurl (exported, or found by the

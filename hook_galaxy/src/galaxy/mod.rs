@@ -524,27 +524,12 @@ mod user;
 #[cfg(test)]
 mod tests;
 
+pub use ext::overlay_changed;
 pub use networking::attach;
 use friends::{friends, name_of};
 use matchmaking::matchmaking;
 use networking::{networking, targets_locked};
 use user::{old_shape, registrar, user};
-
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
-    front: Front::Galaxy,
-    namespaces: &[NS],
-    current_lobby: || None,
-    my_connect,
-    in_our_session: |_| false,
-    accept_invite: |connect, ns| {
-        if ns.is_none() && !connect.is_empty() && takes_joins() { crate::invite::Claim::Takes } else { crate::invite::Claim::No }
-    },
-    join_requests: None,
-    diagnosis: || None,
-};
-
-/// The game hears PeerParty's overlay as Galaxy's (`IOverlayVisibilityChangeListener`).
-pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener { on_overlay_visible: ext::overlay_changed };
 
 // ---- state ----
 

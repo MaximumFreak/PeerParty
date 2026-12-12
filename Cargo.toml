@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["launcher", "hook", "hook_rt", "hook_eos", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_steam", "hook_video", "hook_voice", "core", "protocol", "vk_layer"]
+members = ["launcher", "hook", "hook_rt", "hook_eos", "hook_galaxy", "hook_input", "hook_photon", "hook_playfab", "hook_rallyhere", "hook_steam", "hook_video", "hook_voice", "core", "protocol", "vk_layer"]
 
 [workspace.package]
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (launcher/build.rs).
