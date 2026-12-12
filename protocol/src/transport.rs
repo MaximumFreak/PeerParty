@@ -206,8 +206,14 @@ impl TcpIpcServer {
         if !ct_eq(given.as_bytes(), self.token.as_bytes()) {
             return Err(refused("an IPC connection without the token"));
         }
-        s.write_all(b"OK\n")?;
-        IpcStreams::new(s)
+        // Duplicate the socket and enable TCP_NODELAY before sending "OK\n" so the peer
+        // cannot send its first message + FIN while WSADuplicateSocketW is still in flight
+        // on Windows.
+        let mut streams = IpcStreams::new(s)?;
+        streams.write.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        streams.write.write_all(b"OK\n")?;
+        streams.write.set_write_timeout(None)?;
+        Ok(streams)
     }
 }
 
@@ -225,6 +231,7 @@ impl TcpIpcClient {
         let mut s = TcpStream::connect_timeout(&addr, timeout)?;
         s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         s.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        let _ = s.set_nodelay(true);
         s.write_all(format!("AUTH {token}\n").as_bytes())?;
         if handshake_line(&mut s).as_deref() != Some("OK") {
             return Err(refused("the launcher didn't take the IPC token"));
