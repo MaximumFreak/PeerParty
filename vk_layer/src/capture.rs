@@ -140,7 +140,7 @@ pub(crate) struct SwapchainMeta {
 }
 
 /// Tracks how to poll non-blocking GPU completion for a capture slot.
-enum SlotSync {
+pub(crate) enum SlotSync {
     /// Ready to record immediately (initial state or already-signaled sync fd).
     Ready,
     /// Poll `export_fence` via `vkGetFenceStatus`.
@@ -175,7 +175,7 @@ pub(crate) struct SwapchainCapture {
     seq: u32,
 }
 
-fn close_fds(fds: &[RawFd]) {
+pub(crate) fn close_fds(fds: &[RawFd]) {
     for &fd in fds {
         if fd >= 0 {
             unsafe { libc::close(fd) };
@@ -183,7 +183,7 @@ fn close_fds(fds: &[RawFd]) {
     }
 }
 
-fn find_memory_type(
+pub(crate) fn find_memory_type(
     mem_props: &vk::VkPhysicalDeviceMemoryProperties,
     type_bits: u32,
 ) -> Option<u32> {
@@ -203,7 +203,7 @@ fn find_memory_type(
 
 /// Checks whether a Linux `sync_file` fd has signaled without blocking.
 /// Returns `true` if signaled (or invalid/error so we don't stall permanently).
-fn poll_sync_fd_signaled(fd: RawFd) -> bool {
+pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc != 0

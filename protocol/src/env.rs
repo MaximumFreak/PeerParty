@@ -84,6 +84,9 @@ pub const D3D9ON12: &str = "PEERPARTY_D3D9ON12";
 pub const DMABUF_SOCK: &str = "PEERPARTY_DMABUF_SOCK";
 /// Set to `1` to enable PeerParty's native Linux Vulkan implicit capture layer.
 pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
+/// `0` / `off` / `false`: disable zero-copy virtual DMA-BUF swapchains in the Linux Vulkan
+/// capture layer and fall back to real WSI swapchains + `vkCmdCopyImage`. Unset: on.
+pub const VK_VIRTUAL_SWAPCHAIN: &str = "PEERPARTY_VK_VIRTUAL_SWAPCHAIN";
 /// Fair-share GPU memory budget divisor for split-screen copies (`2..=16`): clamps the
 /// VRAM budget reported to each copy (`QueryVideoMemoryInfo` / `VK_EXT_memory_budget`) so
 /// engines size their texture streaming pools for sharing one GPU instead of thrashing.

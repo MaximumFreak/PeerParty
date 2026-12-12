@@ -156,6 +156,24 @@ impl DmabufClient {
         self.pace_ring.clone()
     }
 
+    pub(crate) fn raw_fd(&self) -> RawFd {
+        self.stream.as_raw_fd()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_stream(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            recv_buf: Vec::new(),
+            pending_fds: VecDeque::new(),
+            send_buf: Vec::new(),
+            pending_send: Vec::new(),
+            pending_off: 0,
+            state: ClientState::Connecting,
+            pace_ring: None,
+        }
+    }
+
     /// Briefly waits (bounded to `timeout_ms`, one-time during first swapchain setup) for
     /// the host's `DmabufMsg::HostCaps` reply so tiled DRM modifiers can be negotiated.
     pub(crate) fn wait_for_host_caps(&mut self, timeout_ms: u64) {

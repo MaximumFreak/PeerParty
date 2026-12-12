@@ -33,7 +33,10 @@ pub type VkSemaphore = u64;
 
 pub const VK_SUCCESS: VkResult = 0;
 pub const VK_NOT_READY: VkResult = 1;
+pub const VK_TIMEOUT: VkResult = 2;
+pub const VK_INCOMPLETE: VkResult = 5;
 pub const VK_SUBOPTIMAL_KHR: VkResult = 1000001003;
+pub const VK_ERROR_OUT_OF_DATE_KHR: VkResult = -1000001004;
 pub const VK_ERROR_INITIALIZATION_FAILED: VkResult = -3;
 
 pub const VK_FALSE: VkBool32 = 0;
@@ -59,6 +62,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2: VkStructureType = 1000
 pub const VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2: VkStructureType = 1000059002;
 pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2: VkStructureType = 1000059003;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2: VkStructureType = 1000059004;
+pub const VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR: VkStructureType = 1000060010;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStructureType = 1000071000;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 1000071001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
@@ -68,6 +72,7 @@ pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002
 pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
 pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
 pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: VkStructureType = 1000127001;
+pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO: VkStructureType = 1000147000;
 pub const VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: VkStructureType = 1000158000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: VkStructureType = 1000158002;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType = 1000158003;
@@ -85,9 +90,16 @@ pub const VK_IMAGE_TYPE_2D: u32 = 1;
 pub const VK_IMAGE_TILING_LINEAR: u32 = 1;
 pub const VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: u32 = 1000158000;
 
+pub const VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT: VkFlags = 0x0000_0008;
+
+pub const VK_SWAPCHAIN_CREATE_SPLIT_INSTANCE_BIND_REGIONS_BIT_KHR: VkFlags = 0x0000_0001;
+pub const VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR: VkFlags = 0x0000_0002;
+pub const VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR: VkFlags = 0x0000_0004;
+
 pub const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
 pub const VK_IMAGE_USAGE_SAMPLED_BIT: VkFlags = 0x0000_0004;
+pub const VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0010;
 
 pub const VK_IMAGE_LAYOUT_UNDEFINED: u32 = 0;
 pub const VK_IMAGE_LAYOUT_GENERAL: u32 = 1;
@@ -97,6 +109,7 @@ pub const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1000001002;
 
 pub const VK_SAMPLE_COUNT_1_BIT: VkFlags = 0x0000_0001;
 pub const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
+pub const VK_SHARING_MODE_CONCURRENT: u32 = 1;
 
 pub const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
 pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
@@ -121,10 +134,12 @@ pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFlags = 0x0000_0001;
 pub const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: VkFlags = 0x0000_0001;
 pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkFlags = 0x0000_1000;
 pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: VkFlags = 0x0000_2000;
+pub const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkFlags = 0x0001_0000;
 
 pub const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
 pub const VK_ACCESS_MEMORY_READ_BIT: VkFlags = 0x0000_8000;
+pub const VK_ACCESS_MEMORY_WRITE_BIT: VkFlags = 0x0001_0000;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
 
@@ -154,7 +169,10 @@ pub type PfnVkGetDeviceQueue2 = unsafe extern "C" fn(VkDevice, *const VkDeviceQu
 pub type PfnVkCreateSwapchainKHR = unsafe extern "C" fn(VkDevice, *const VkSwapchainCreateInfoKHR, *const c_void, *mut VkSwapchainKHR) -> VkResult;
 pub type PfnVkDestroySwapchainKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
 pub type PfnVkGetSwapchainImagesKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut u32, *mut VkImage) -> VkResult;
+pub type PfnVkAcquireNextImageKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u64, VkSemaphore, VkFence, *mut u32) -> VkResult;
+pub type PfnVkAcquireNextImage2KHR = unsafe extern "C" fn(VkDevice, *const VkAcquireNextImageInfoKHR, *mut u32) -> VkResult;
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
+pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 
 pub type PfnVkCreateImage = unsafe extern "C" fn(VkDevice, *const VkImageCreateInfo, *const c_void, *mut VkImage) -> VkResult;
 pub type PfnVkDestroyImage = unsafe extern "C" fn(VkDevice, VkImage, *const c_void);
@@ -356,6 +374,27 @@ pub struct VkPresentInfoKHR {
     pub p_swapchains: *const VkSwapchainKHR,
     pub p_image_indices: *const u32,
     pub p_results: *mut VkResult,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkAcquireNextImageInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub swapchain: VkSwapchainKHR,
+    pub timeout: u64,
+    pub semaphore: VkSemaphore,
+    pub fence: VkFence,
+    pub device_mask: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkImageFormatListCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub view_format_count: u32,
+    pub p_view_formats: *const VkFormat,
 }
 
 #[repr(C)]
@@ -733,6 +772,11 @@ mod tests {
         assert_eq!(VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO, 48);
         assert_eq!(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, 1000001000);
         assert_eq!(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 1000001001);
+        assert_eq!(VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR, 1000060010);
+        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, 1000147000);
+        assert_eq!(VK_TIMEOUT, 2);
+        assert_eq!(VK_INCOMPLETE, 5);
+        assert_eq!(VK_ERROR_OUT_OF_DATE_KHR, -1000001004);
         assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 1000072001);
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, 1000072002);
         assert_eq!(VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 1000074002);
@@ -773,5 +817,8 @@ mod tests {
         assert_eq!(offset_of!(VkPhysicalDeviceImageDrmFormatModifierInfoEXT, drm_format_modifier), size_of::<usize>() * 2);
         assert_eq!(size_of::<VkImageFormatProperties>(), 32);
         assert_eq!(size_of::<VkExternalMemoryProperties>(), 12);
+        assert_eq!(offset_of!(VkAcquireNextImageInfoKHR, swapchain), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkAcquireNextImageInfoKHR, device_mask), size_of::<usize>() * 2 + 32);
+        assert_eq!(offset_of!(VkImageFormatListCreateInfo, view_format_count), size_of::<usize>() * 2);
     }
 }
