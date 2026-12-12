@@ -831,7 +831,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     let gpu = Gpu {
         shared: shared.clone(),
         wake: Arc::new(WakeHandle(wake_evt)),
-        frames: Arc::new(Handle(frames_evt)),
+        _frames: Arc::new(Handle(frames_evt)),
         event_name: String::new(),
         thread: None,
         left_running: false,
@@ -850,4 +850,117 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     gpu.clear_target_size_override();
     assert_eq!(shared.target_size_override.load(Ordering::Acquire), 0);
     assert_eq!(shared.ui.lock().rev, 1);
+}
+
+#[test]
+fn project_cursor_pos_matches_rotated_input_mapping() {
+    let dest = PaneRect { x: 100, y: 50, width: 800, height: 600 };
+    let src = (1280u32, 720u32);
+    let uv = [0.1, 0.2, 0.9, 0.8];
+    for rot in 0..4u8 {
+        let (cx, cy) = (340, 210);
+        let (gx, gy) = crate::host::compositor::map_point_to_source_uv_rotated(cx, cy, dest, uv, src.0, src.1, rot).expect("mapped");
+        let (sx, sy) = super::draw::project_cursor_pos(gx, gy, src, dest, uv, rot);
+        assert!(
+            (sx - cx as f32).abs() <= 2.0 && (sy - cy as f32).abs() <= 2.0,
+            "rot={rot}: expected ({cx}, {cy}), got ({sx}, {sy}) via game ({gx}, {gy})"
+        );
+    }
+}
+
+#[test]
+fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
+    use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN, FLAG_SYNC_WANTED};
+
+    let shared = Shared {
+        want: Mutex::new((0, Vec::new())),
+        live: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        device_failed: AtomicBool::new(false),
+        ui: Mutex::new(UiLayers::default()),
+        stage: Mutex::new((0, None)),
+        sync_interval: AtomicU32::new(1),
+        need_transparency: AtomicBool::new(true),
+        session_any_visible: AtomicBool::new(false),
+        presented_rev: std::sync::atomic::AtomicU64::new(0),
+        presented_size: std::sync::atomic::AtomicU64::new(0),
+        target_size_override: std::sync::atomic::AtomicU64::new(0),
+        composition_active: AtomicBool::new(false),
+        state_rev: std::sync::atomic::AtomicU64::new(0),
+        hold_frame: AtomicBool::new(false),
+        instant_present: AtomicBool::new(false),
+        quit: AtomicBool::new(false),
+    };
+    let ring_a = Arc::new(RingBlock::create(std::process::id()).expect("ring a"));
+    let ring_b = Arc::new(RingBlock::create(std::process::id()).expect("ring b"));
+    let ring_c = Arc::new(RingBlock::create(std::process::id()).expect("ring c"));
+    for r in [&ring_a, &ring_b, &ring_c] {
+        r.header().set_flag(FLAG_SYNC_WANTED, true);
+        r.header().set_flag(FLAG_COMPOSITOR_LIVE, true);
+    }
+    ring_a.header().set_flag(FLAG_HIDDEN, true);
+
+    let dummy_surface = |generation: u32| {
+        Arc::new(SharedSurface {
+            generation,
+            pid: 1,
+            textures: [std::ptr::null_mut(); SLOTS],
+            content: std::ptr::null_mut(),
+            release: std::ptr::null_mut(),
+            format: 87,
+            color_space: 0,
+            size: (64, 64),
+            pixels: None,
+        })
+    };
+    let make_draw = |ring: &Arc<RingBlock>, surf: Arc<SharedSurface>| PaneDraw {
+        dest: PaneRect { x: 0, y: 0, width: 64, height: 64 },
+        pane: PaneRect { x: 0, y: 0, width: 64, height: 64 },
+        uv: FULL_UV,
+        z: 0,
+        rotation: 0,
+        sharpen: false,
+        ring: Some(Arc::clone(ring)),
+        surface: Some(surf),
+        input: None,
+        accent: [0xff, 0xff, 0xff, 0xff],
+        toast: None,
+        hud: None,
+        preview: false,
+    };
+
+    let mut panes = Vec::new();
+    let mut seen = u64::MAX;
+    let mut dirty = false;
+
+    // Install ring_a in slot 0 with a recorded frame count.
+    {
+        let mut w = shared.want.lock();
+        w.0 = 1;
+        w.1 = vec![make_draw(&ring_a, dummy_surface(1))];
+    }
+    sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
+    panes[0].shown.presented(Some(1));
+    assert_eq!(panes[0].shown.presents, 1);
+
+    // Replace slot 0 with ring_b and add slot 1 with ring_c: ring_a must be released and stats reset.
+    {
+        let mut w = shared.want.lock();
+        w.0 = 2;
+        w.1 = vec![make_draw(&ring_b, dummy_surface(2)), make_draw(&ring_c, dummy_surface(3))];
+    }
+    sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
+    assert!(!ring_a.header().sync_active(), "replaced ring must clear FLAG_COMPOSITOR_LIVE");
+    assert!(!ring_a.header().hidden(), "replaced ring must clear FLAG_HIDDEN");
+    assert_eq!(panes[0].shown.presents, 0, "replacing ring must reset pane frame stats");
+
+    // Swap slots 0 and 1 (ring_b <-> ring_c): neither active ring should be cleared.
+    {
+        let mut w = shared.want.lock();
+        w.0 = 3;
+        w.1 = vec![make_draw(&ring_c, dummy_surface(3)), make_draw(&ring_b, dummy_surface(2))];
+    }
+    sync_shared_want(&shared, &mut panes, &mut seen, &mut dirty);
+    assert!(ring_b.header().sync_active(), "swapped ring_b must stay live");
+    assert!(ring_c.header().sync_active(), "swapped ring_c must stay live");
 }

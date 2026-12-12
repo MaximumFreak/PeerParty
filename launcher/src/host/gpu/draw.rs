@@ -237,7 +237,9 @@ impl Renderer {
 
     /// Uploads a BGRA8 cursor image (`w x h`) into a dynamic D3D11 texture + SRV.
     pub(super) fn upload_cursor_tex(&self, w: u32, h: u32, bgra: &[u8]) -> Option<(usize, usize)> {
-        if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        let pitch = w.checked_mul(4)?;
+        let need = (pitch as usize).checked_mul(h as usize)?;
+        if w == 0 || h == 0 || bgra.len() < need {
             return None;
         }
         // D3D11_TEXTURE2D_DESC: BGRA8_UNORM (87), IMMUTABLE (1), SHADER_RESOURCE (0x8).
@@ -248,7 +250,7 @@ impl Renderer {
             pitch: u32,
             slice_pitch: u32,
         }
-        let init = SubData { mem: bgra.as_ptr(), pitch: w * 4, slice_pitch: 0 };
+        let init = SubData { mem: bgra.as_ptr(), pitch, slice_pitch: 0 };
         let (mut tex, mut srv) = (0usize, 0usize);
         if vcall!(self.dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) < 0
             || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) < 0
@@ -366,22 +368,19 @@ impl Renderer {
                 continue;
             }
             let (gx, gy) = fm.cursor_xy();
-            let (src_w, src_h) = p
+            let src_size = p
                 .shown()
                 .map(|o| o.surface.size)
                 .filter(|&(w, h)| w > 0 && h > 0)
                 .unwrap_or((d.width, d.height));
-            let uv = p.draw.uv;
-            let u = (gx as f32 / src_w.max(1) as f32).clamp(0.0, 1.0);
-            let v = (gy as f32 / src_h.max(1) as f32).clamp(0.0, 1.0);
-            let du = (uv[2] - uv[0]).max(1e-5);
-            let dv = (uv[3] - uv[1]).max(1e-5);
-            let rx = ((u - uv[0]) / du).clamp(0.0, 1.0);
-            let ry = ((v - uv[1]) / dv).clamp(0.0, 1.0);
-            let sx = d.x as f32 + rx * d.width as f32;
-            let sy = d.y as f32 + ry * d.height as f32;
+            let (sx, sy) = project_cursor_pos(gx, gy, src_size, d, p.draw.uv, p.draw.rotation);
             let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else { continue };
-            let scissor: [i32; 4] = [d.x, d.y, d.x.saturating_add(d.width as i32), d.y.saturating_add(d.height as i32)];
+            let scissor: [i32; 4] = [
+                d.x.max(0),
+                d.y.max(0),
+                d.x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX)).max(0),
+                d.y.saturating_add(i32::try_from(d.height).unwrap_or(i32::MAX)).max(0),
+            ];
             vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &scissor);
             let vp: [f32; 6] = [sx - hx as f32, sy - hy as f32, cw as f32, ch as f32, 0.0, 1.0];
             vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
@@ -392,6 +391,33 @@ impl Renderer {
         vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
     }
 
+}
+
+/// Projects a game-space virtual cursor `(gx, gy)` inside `src_size` into compositor
+/// target pixels inside `dest`, applying the inverse of `uv` cropping and clockwise 90°
+/// pane `rotation` (`0` = 0°, `1` = 90° CW, `2` = 180°, `3` = 270° CW).
+pub(super) fn project_cursor_pos(
+    gx: i32,
+    gy: i32,
+    src_size: (u32, u32),
+    dest: PaneRect,
+    uv: [f32; 4],
+    rotation: u8,
+) -> (f32, f32) {
+    let (src_w, src_h) = (src_size.0.max(1) as f32, src_size.1.max(1) as f32);
+    let u = (gx as f32 / src_w).clamp(0.0, 1.0);
+    let v = (gy as f32 / src_h).clamp(0.0, 1.0);
+    let du = (uv[2] - uv[0]).max(1e-5);
+    let dv = (uv[3] - uv[1]).max(1e-5);
+    let ru = ((u - uv[0]) / du).clamp(0.0, 1.0);
+    let rv = ((v - uv[1]) / dv).clamp(0.0, 1.0);
+    let (px, py) = match rotation & 3 {
+        1 => (1.0 - rv, ru),
+        2 => (1.0 - ru, 1.0 - rv),
+        3 => (rv, 1.0 - ru),
+        _ => (ru, rv),
+    };
+    (dest.x as f32 + px * dest.width as f32, dest.y as f32 + py * dest.height as f32)
 }
 
 pub(super) struct CursorTex {
