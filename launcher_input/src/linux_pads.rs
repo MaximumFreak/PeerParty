@@ -1654,7 +1654,8 @@ mod tests {
 
     #[test]
     fn publish_state_wakes_only_on_actual_state_change() {
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
@@ -1662,17 +1663,16 @@ mod tests {
             wakes_cb.fetch_add(1, Ordering::Relaxed);
         })));
 
-        let state = Mutex::new(pad::State::default());
+        let state = peerparty_core::sync::Mutex::new(State::default());
         let seq0 = input_seq();
 
         // Identical state must not bump seq or fire the wake callback.
-        assert!(!publish_state(&state, pad::State::default()));
+        assert!(!publish_state(&state, State::default()));
         assert_eq!(input_seq(), seq0);
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
 
         // Actual state transition must bump seq and fire the wake callback once.
-        let mut pressed = pad::State::default();
-        pressed.buttons = pad::A;
+        let pressed = State { buttons: SOUTH, ..State::default() };
         assert!(publish_state(&state, pressed));
         assert!(input_seq() > seq0);
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
