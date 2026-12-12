@@ -14,7 +14,7 @@ pub struct InputMapping {
     pub(super) map: windows_sys::Win32::Foundation::HANDLE,
     #[cfg(unix)]
     #[allow(dead_code)]
-    pub(super) map: crate::backend::linux::overlay::Mmap,
+    pub(super) map: peerparty_launcher_rt::mmap::Mmap,
     pub(super) view: *mut u8,
     pub(super) file: Option<FileShm>,
 }
@@ -186,7 +186,7 @@ impl InputBlock {
     #[cfg(unix)]
     pub(super) fn create_file_tagged(dir: &Path, tag: &str, initial: InputMode) -> Option<InputBlock> {
         let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
-        let map = match crate::backend::linux::overlay::Mmap::shared(&file.file, MAPPED) {
+        let map = match peerparty_launcher_rt::mmap::Mmap::shared(&file.file, MAPPED) {
             Ok(m) => m,
             Err(_) => {
                 let _ = file.remove();

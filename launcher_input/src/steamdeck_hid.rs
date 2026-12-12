@@ -21,7 +21,7 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
-use crate::host::pad::{
+use crate::pad::{
     BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST,
 };
 
@@ -260,7 +260,7 @@ mod imp {
         build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report, parse_hidraw_uevent,
         parse_usb_interface_num,
     };
-    use crate::host::pad::{DeviceKind, Hid, State, Style, Threads};
+    use crate::pad::{DeviceKind, Hid, State, Style, Threads};
 
     struct DeckBridge {
         blender: Arc<Mutex<DeckInputBlender>>,
@@ -338,7 +338,7 @@ mod imp {
 
     fn log_probe_once(msg: &str) {
         if !PROBE_LOGGED.swap(true, Ordering::AcqRel) {
-            crate::launch::shell_note(msg);
+            peerparty_launcher_rt::logging::shell_note(msg);
         }
     }
 
@@ -370,7 +370,7 @@ mod imp {
 
     /// Best-effort check for whether the desktop Steam client is currently running.
     pub fn is_steam_client_running() -> bool {
-        if let Some(home) = crate::backend::linux::home() {
+        if let Some(home) = peerparty_launcher_rt::os::linux::home() {
             let pid_file = home.join(".steam").join("steam.pid");
             if let Ok(raw) = fs::read_to_string(&pid_file)
                 && let Ok(pid) = raw.trim().parse::<u32>()
@@ -453,7 +453,7 @@ mod imp {
             let reports = build_lizard_restore_reports();
             let r0 = send_feature_65(self.file.as_raw_fd(), &reports[0]);
             let r1 = send_feature_65(self.file.as_raw_fd(), &reports[1]);
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "steamdeck_hid: restored lizard mode on drop (0x85={r0:?}, 0x8e={r1:?})"
             ));
         }
@@ -463,7 +463,7 @@ mod imp {
     /// reader unconditionally (active `O_RDWR` + lizard-mode disable when Steam is absent,
     /// or non-intrusive `O_RDONLY` when Steam is running so the Deck works regardless of
     /// Steam Input Desktop Config vs Gamepad Action Set).
-    pub fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
+    pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
         if threads.stopping() {
             return;
         }
@@ -526,12 +526,12 @@ mod imp {
             let r0 = send_feature_65(file.as_raw_fd(), &reports[0]);
             let r1 = send_feature_65(file.as_raw_fd(), &reports[1]);
             lizard_disabled = r0.is_ok() && r1.is_ok();
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "steamdeck_hid: opened {} O_RDWR steam_running=false lizard_disable={lizard_disabled} (0x81={r0:?}, 0x87={r1:?})",
                 dev_path.display()
             ));
         } else {
-            crate::launch::shell_note(&format!(
+            peerparty_launcher_rt::logging::shell_note(&format!(
                 "steamdeck_hid: opened {} O_RDONLY passive fallback (steam_running={steam_running})",
                 dev_path.display()
             ));
@@ -603,7 +603,7 @@ mod imp {
                     continue;
                 }
                 if let Some(s) = parse_deck_report(&buf[..n]) {
-                    let steam_overlay = crate::host::x11::gamescope_steam_overlay_active();
+                    let steam_overlay = peerparty_launcher_rt::shell_state::gamescope_steam_overlay_active();
                     let out = blender
                         .lock()
                         .on_hidraw_with_overlay(s, std::time::Instant::now(), steam_overlay);
@@ -621,8 +621,10 @@ mod imp {
 #[cfg(target_os = "linux")]
 pub use imp::{
     claim_steam_companion, has_deck_hardware, has_steam_companion, is_steam_companion_path, needs_steam_companion,
-    release_steam_companion, scan,
+    release_steam_companion,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use imp::scan;
 
 #[cfg(test)]
 mod tests {

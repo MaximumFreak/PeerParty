@@ -479,6 +479,33 @@ impl InstanceConn {
     }
 }
 
+
+impl peerparty_launcher_input::input_hub::InputInstance for InstanceConn {
+    fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    fn has_input_block(&self) -> bool {
+        self.input.is_some()
+    }
+
+    fn input_block_mut(&mut self) -> Option<&mut InputBlock> {
+        self.input.as_mut()
+    }
+
+    fn screen_size(&self) -> Option<(u32, u32)> {
+        InstanceConn::screen_size(self)
+    }
+
+    fn input_assignment(&self) -> peerparty_protocol::session::InputAssignment {
+        self.spec.input_assignment
+    }
+
+    fn send_host_msg(&mut self, msg: &HostMsg) {
+        self.send(msg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

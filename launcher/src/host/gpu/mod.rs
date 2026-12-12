@@ -415,31 +415,7 @@ impl Drop for Handle {
     }
 }
 
-/// Ref-counted Win32 auto-reset event handle waking the GPU compositor thread.
-/// Closes the handle only once the GPU thread, `Gpu`, and any `DirectRouting` targets drop it.
-pub struct WakeHandle(HANDLE);
-unsafe impl Send for WakeHandle {}
-unsafe impl Sync for WakeHandle {}
-
-impl WakeHandle {
-    pub fn signal(&self) {
-        if !self.0.is_null() {
-            unsafe { SetEvent(self.0) };
-        }
-    }
-
-    pub fn raw(&self) -> usize {
-        self.0 as usize
-    }
-}
-
-impl Drop for WakeHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-}
+pub use peerparty_launcher_input::wake::WakeHandle;
 
 /// The drawing thread of one session window.
 pub struct Gpu {
@@ -497,7 +473,7 @@ impl Gpu {
             instant_present: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
-        let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
+        let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle::new(wake)));
         let (s, f, w, h) = (shared.clone(), frames.clone(), wake.clone(), hwnd as usize);
         let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(h, &s, f.0, w.0, pause_on_occluded)).ok()?;
         Some(Gpu { shared, wake, _frames: frames, event_name, thread: Some(thread), left_running: false })

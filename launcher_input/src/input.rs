@@ -48,7 +48,7 @@ static LOCAL_FALLBACK_MON: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Left/right mouse buttons currently held through the local compositor `WM_*` fallback.
 static LOCAL_BUTTONS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 #[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 static HW_CURSOR: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_SET: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_L: AtomicI32 = AtomicI32::new(0);
@@ -170,7 +170,7 @@ pub fn set_local_fallback_monitor(mon: Option<usize>) {
 
 /// Returns the monitor index currently receiving local `WM_*` fallback input, or `None`
 /// whenever global low-level hook capture is active or fallback is disabled.
-pub(crate) fn local_fallback_monitor() -> Option<usize> {
+pub fn local_fallback_monitor() -> Option<usize> {
     if ON.load(Ordering::Relaxed) {
         return None;
     }
@@ -182,37 +182,37 @@ pub(crate) fn local_fallback_monitor() -> Option<usize> {
 /// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
 /// so keys pressed on another monitor's keyboard never leak into `ShellUi`, `LayoutStudio`,
 /// or a Compact Overlay.
-pub(crate) fn allow_global_key_poll() -> bool {
+pub fn allow_global_key_poll() -> bool {
     local_fallback_monitor().is_none()
 }
 
 /// Whether `Esc` should be polled globally via `GetAsyncKeyState` alongside the hook queue.
 /// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
 /// so pressing `Esc` on another monitor's keyboard never dismisses `ShellUi` or `LayoutStudio`.
-pub(crate) fn global_esc_down() -> bool {
-    allow_global_key_poll() && super::desktop::key_down(0x1B)
+pub fn global_esc_down() -> bool {
+    allow_global_key_poll() && (unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } as u16 & 0x8000 != 0)
 }
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
-pub(crate) fn push_local(i: Input) {
+pub fn push_local(i: Input) {
     push(i);
 }
 
 /// Enqueues a left/right mouse button transition from the local `WM_*` fallback path and
 /// tracks held state so `ReleaseCapture` / `WM_CAPTURECHANGED` never leave a drag stuck.
-pub(crate) fn push_local_button(left: bool, down: bool) {
+pub fn push_local_button(left: bool, down: bool) {
     LOCAL_BUTTONS[usize::from(!left)].store(down, Ordering::Relaxed);
     push(Input::Button { left, down });
 }
 
 /// Whether either left or right mouse button is currently held in the local `WM_*` fallback.
-pub(crate) fn local_buttons_held() -> bool {
+pub fn local_buttons_held() -> bool {
     LOCAL_BUTTONS[0].load(Ordering::Relaxed) || LOCAL_BUTTONS[1].load(Ordering::Relaxed)
 }
 
 /// Releases any held Alt/mouse-button state in the local `WM_*` fallback (called on
 /// `WM_CAPTURECHANGED`, `WM_CANCELMODE`, or `WM_KILLFOCUS`).
-pub(crate) fn release_local_state() {
+pub fn release_local_state() {
     if ALT.swap(false, Ordering::Relaxed) {
         push(Input::Key { vk: VK_MENU, down: false });
     }
@@ -228,7 +228,7 @@ pub(crate) fn release_local_state() {
 /// matching the system/gamepad key filtering of the low-level keyboard hook while
 /// forwarding Alt transitions so monitor-scoped UI consumers (`ShellUi`, `LayoutStudio`,
 /// Compact Overlay) track Alt without global key polling.
-pub(crate) fn push_local_key(vk: u32, down: bool) {
+pub fn push_local_key(vk: u32, down: bool) {
     if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
         ALT.store(down, Ordering::Relaxed);
         push(Input::Key { vk, down });

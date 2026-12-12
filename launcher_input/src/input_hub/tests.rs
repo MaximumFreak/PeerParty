@@ -7,6 +7,37 @@ use super::*;
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_RIGHT};
 use peerparty_protocol::session::{InstanceId, InstanceSpec};
 
+struct InstanceConn {
+    spec: InstanceSpec,
+    input: Option<InputBlock>,
+    gone: bool,
+}
+
+impl InstanceConn {
+    fn detached(spec: InstanceSpec) -> Self {
+        Self { spec, input: None, gone: false }
+    }
+}
+
+impl InputInstance for InstanceConn {
+    fn gone(&self) -> bool {
+        self.gone
+    }
+    fn input_block(&self) -> Option<&InputBlock> {
+        self.input.as_ref()
+    }
+    fn input_block_mut(&mut self) -> Option<&mut InputBlock> {
+        self.input.as_mut()
+    }
+    fn screen_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn input_assignment(&self) -> InputAssignment {
+        self.spec.input_assignment
+    }
+    fn send_host_msg(&mut self, _msg: &peerparty_protocol::ipc::HostMsg) {}
+}
+
 fn devices() -> Devices {
     let mut d = Devices::default();
     d.pads.push(virtual_pad(&pad::State { buttons: pad::SOUTH, lx: 1.0, ly: -1.0, ..Default::default() }, 3));
@@ -332,7 +363,7 @@ fn claim_press_and_pad_held_flags_propagate_cleanly() {
 
 #[test]
 fn route_profile_supports_split_kbm_multi_pad_and_wgi_overflow() {
-    use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
+    use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
 
     let mut d = devices();
     // Add a 3rd pad representing Xbox #5 WGI overflow (`xinput_slot: None, wgi_id != 0`).
@@ -471,8 +502,8 @@ fn shared_direct_mouse_updates_deltas_without_publish_stepping_them_back() {
 #[test]
 fn compute_pad_standby_rules_and_latching() {
     let auto = InstanceInputs::auto();
-    let kbm = crate::launch::SlotInput::KeyboardMouse.to_profile();
-    let any_pad = crate::launch::SlotInput::Controller.to_profile();
+    let kbm = peerparty_launcher_rt::launch_types::SlotInput::KeyboardMouse.to_profile();
+    let any_pad = peerparty_launcher_rt::launch_types::SlotInput::Controller.to_profile();
     let watch = InstanceInputs { mode: InstanceInputMode::WatchOnly, ..InstanceInputs::auto() };
 
     // 0 physical pads: Auto stays OFF, AnyPad turns ON, KB/M and WatchOnly stay OFF.
@@ -674,7 +705,7 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
 
 #[test]
 fn block_all_overlay_preserves_standby_flag_for_non_watch_only_copies() {
-    use crate::launch::PadPortBinding;
+    use peerparty_launcher_rt::launch_types::PadPortBinding;
 
     let mut hub = InputHub::new();
     let dir = std::env::temp_dir();

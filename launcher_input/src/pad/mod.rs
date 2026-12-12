@@ -61,7 +61,7 @@ use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::wgi_pads::{WgiPad, WgiPads};
+use crate::wgi_pads::{WgiPad, WgiPads};
 
 pub const SOUTH: u32 = 1 << 0;
 pub const EAST: u32 = 1 << 1;
@@ -266,7 +266,7 @@ pub(crate) struct Hid {
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) alive: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
-    pub(crate) ff: Option<Arc<Mutex<crate::backend::linux::pads::FfHandle>>>,
+    pub(crate) ff: Option<Arc<Mutex<crate::linux_pads::FfHandle>>>,
     /// Home was down at the last poll, or hasn't been seen up yet.
     pub(crate) home: bool,
     /// The direction its stick gave at the last poll (`State::stick`).
@@ -621,13 +621,19 @@ pub struct Pads {
     ig_snap: Vec<(u16, u16, Option<u8>, u64, State)>,
 }
 
+impl Default for Pads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Pads {
     pub fn new() -> Pads {
         let threads = Threads::new();
         #[cfg(target_os = "linux")]
         let hotplug_dirty = {
             let dirty = Arc::new(AtomicBool::new(false));
-            crate::backend::linux::pads::watch_hotplug(dirty.clone(), &threads);
+            crate::linux_pads::watch_hotplug(dirty.clone(), &threads);
             dirty
         };
         #[cfg(windows)]
@@ -766,7 +772,7 @@ impl Pads {
     }
 
     /// Stops any expired Windows XInput micro-haptic pulse (called every `Pads::poll`).
-    pub(crate) fn tick_rumble(&mut self) {
+    pub fn tick_rumble(&mut self) {
         #[cfg(windows)]
         if let Some((slot, until)) = self.x_rumble_until {
             if !self.connected[slot as usize] {

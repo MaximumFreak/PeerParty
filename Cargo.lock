@@ -1899,6 +1899,7 @@ dependencies = [
  "image",
  "libc",
  "peerparty_core",
+ "peerparty_launcher_input",
  "peerparty_launcher_rt",
  "peerparty_protocol",
  "png",
@@ -2095,6 +2096,17 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "retour",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_input"
+version = "1.5.4"
+dependencies = [
+ "libc",
+ "peerparty_core",
+ "peerparty_launcher_rt",
+ "peerparty_protocol",
  "windows-sys 0.61.2",
 ]
 
