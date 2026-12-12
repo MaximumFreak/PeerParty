@@ -7,6 +7,7 @@
 use std::ffi::{c_int, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
+use std::time::Duration;
 
 use peerparty_protocol::dmabuf::{
     DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg,
@@ -273,7 +274,7 @@ impl SwapchainCapture {
         if can_drm_mod && !force_linear {
             // One-time bounded wait so HostCaps sent in response to Hello arrives before
             // the first swapchain allocates its DMA-BUF ring.
-            client.wait_for_host_caps(10);
+            client.wait_for_host_caps(Duration::from_millis(10));
         }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
