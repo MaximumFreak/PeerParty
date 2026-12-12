@@ -33,8 +33,10 @@
 //! trust most, and of those the one here longest (`Lan::peers_by_standing`): a public
 //! player can't take over the address a friend or a LAN player already answers at.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::hash::{Hash, Hasher};
+use std::io::{IoSlice, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -66,6 +68,10 @@ const WINDOW: u64 = 1 << 20;
 const RECV_QUEUE_MAX: usize = (2 * WINDOW) as usize;
 const ACK_EVERY: u64 = 64 << 10;
 const CHUNK: usize = 16 << 10;
+/// Maximum queued TCP chunks coalesced into one `write_vectored` call.
+const TCP_WRITE_BATCH: usize = 32;
+/// Maximum UDP datagrams drained per wake on an alias socket (1 blocking + non-blocking tail).
+const UDP_RECV_BATCH: usize = 8;
 const UDP_IDLE: Duration = Duration::from_secs(120);
 const MAX_UDP_PER_PEER: usize = 64;
 const MAX_TCP_PER_PEER: usize = 32;
@@ -103,12 +109,237 @@ const BROADCAST_EVERY: Duration = Duration::from_millis(100);
 /// How often local adapter subnet-broadcast addresses are refreshed.
 const SUBNETS_FRESH: Duration = Duration::from_secs(30);
 
-fn frame_udp(dst: u16, src: u16, payload: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(4 + payload.len());
-    buf.extend_from_slice(&dst.to_be_bytes());
-    buf.extend_from_slice(&src.to_be_bytes());
-    buf.extend_from_slice(payload);
-    buf
+/// Encodes a forwarded UDP frame (`[dst_be16, src_be16, payload...]`) into `out` without
+/// heap allocation, returning the populated slice.
+fn frame_udp_into<'a>(dst: u16, src: u16, payload: &[u8], out: &'a mut [u8]) -> Option<&'a [u8]> {
+    let total = 4 + payload.len();
+    if total > out.len() {
+        return None;
+    }
+    out[0..2].copy_from_slice(&dst.to_be_bytes());
+    out[2..4].copy_from_slice(&src.to_be_bytes());
+    out[4..total].copy_from_slice(payload);
+    Some(&out[..total])
+}
+
+/// Encodes a TCP flow-control `ACK` frame on the stack (`[ACK, done_be64]`).
+fn ack_frame(done: u64) -> [u8; 9] {
+    let mut m = [0u8; 9];
+    m[0] = ACK;
+    m[1..9].copy_from_slice(&done.to_be_bytes());
+    m
+}
+
+/// A `(PeerId, String)` map/set key looked up as `(PeerId, &str)` (`tcp_key`) without
+/// allocating a `String` on every inbound TCP packet.
+trait TcpKey {
+    fn parts(&self) -> (PeerId, &str);
+}
+
+impl TcpKey for (PeerId, String) {
+    fn parts(&self) -> (PeerId, &str) {
+        (self.0, &self.1)
+    }
+}
+
+impl TcpKey for (PeerId, &str) {
+    fn parts(&self) -> (PeerId, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> Borrow<dyn TcpKey + 'a> for (PeerId, String) {
+    fn borrow(&self) -> &(dyn TcpKey + 'a) {
+        self
+    }
+}
+
+impl Hash for dyn TcpKey + '_ {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+
+impl PartialEq for dyn TcpKey + '_ {
+    fn eq(&self, o: &Self) -> bool {
+        self.parts() == o.parts()
+    }
+}
+
+impl Eq for dyn TcpKey + '_ {}
+
+fn tcp_key<'a>(k: &'a (PeerId, &'a str)) -> &'a (dyn TcpKey + 'a) {
+    k
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TcpWriteOutcome {
+    /// Clean EOF sentinel received and all preceding data written.
+    Eof,
+    /// Queue disconnected (stream killed or dropped).
+    Disconnected,
+    /// Write error on the local TCP socket.
+    WriteErr,
+}
+
+/// Writes every chunk in `bufs` (at most `TCP_WRITE_BATCH` chunks) using `write_vectored`,
+/// advancing across partial writes and `Interrupted` errors without heap allocation.
+fn write_all_vectored(w: &mut impl Write, bufs: &[Vec<u8>]) -> std::io::Result<()> {
+    if bufs.len() == 1 {
+        return w.write_all(&bufs[0]);
+    }
+    let mut idx = 0usize;
+    let mut off = 0usize;
+    while idx < bufs.len() {
+        let mut slices = [IoSlice::new(&[]); TCP_WRITE_BATCH];
+        let count = (bufs.len() - idx).min(TCP_WRITE_BATCH);
+        slices[0] = IoSlice::new(&bufs[idx][off..]);
+        for (dst, src) in slices[1..count].iter_mut().zip(&bufs[idx + 1..idx + count]) {
+            *dst = IoSlice::new(src);
+        }
+        match w.write_vectored(&slices[..count]) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(mut n) => {
+                while n > 0 && idx < bufs.len() {
+                    let avail = bufs[idx].len() - off;
+                    if n >= avail {
+                        n -= avail;
+                        idx += 1;
+                        off = 0;
+                    } else {
+                        off += n;
+                        n = 0;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Drains queued chunks from `rx` into `w` using batched vectored writes, preserving
+/// exact ordering, `queued` byte accounting, stack `ACK` framing, and empty-`Vec` EOF
+/// sentinel handling.
+fn run_tcp_writer<W: Write>(
+    w: &mut W,
+    rx: &mpsc::Receiver<Vec<u8>>,
+    queued: &AtomicUsize,
+    mut on_ack: impl FnMut([u8; 9]),
+) -> TcpWriteOutcome {
+    let mut batch: Vec<Vec<u8>> = Vec::with_capacity(TCP_WRITE_BATCH);
+    let (mut done, mut acked) = (0u64, 0u64);
+    loop {
+        batch.clear();
+        let first = match rx.recv() {
+            Ok(buf) => buf,
+            Err(_) => return TcpWriteOutcome::Disconnected,
+        };
+        if first.is_empty() {
+            return TcpWriteOutcome::Eof;
+        }
+        let mut batch_bytes = first.len();
+        batch.push(first);
+        let mut eof = false;
+        let mut disconnected = false;
+        while batch.len() < TCP_WRITE_BATCH {
+            match rx.try_recv() {
+                Ok(buf) if buf.is_empty() => {
+                    eof = true;
+                    break;
+                }
+                Ok(buf) => {
+                    batch_bytes += buf.len();
+                    batch.push(buf);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        let res = write_all_vectored(w, &batch);
+        queued.fetch_sub(batch_bytes, Ordering::Relaxed);
+        if res.is_err() {
+            return TcpWriteOutcome::WriteErr;
+        }
+        done += batch_bytes as u64;
+        if eof {
+            return TcpWriteOutcome::Eof;
+        }
+        if done - acked >= ACK_EVERY {
+            acked = done;
+            on_ack(ack_frame(done));
+        }
+        if disconnected {
+            return TcpWriteOutcome::Disconnected;
+        }
+    }
+}
+
+/// Reusable receive buffers for one UDP alias thread (`frame` carries the pre-populated
+/// 4-byte `[remote, local]` header so single-datagram receives need zero copies).
+struct UdpAliasBuf {
+    frame: Vec<u8>,
+    extra: Vec<Vec<u8>>,
+    batch: Vec<(usize, usize, SocketAddr)>,
+}
+
+impl UdpAliasBuf {
+    fn new(remote: u16, local: u16) -> Self {
+        let mut frame = vec![0u8; 65536 + 4];
+        frame[0..2].copy_from_slice(&remote.to_be_bytes());
+        frame[2..4].copy_from_slice(&local.to_be_bytes());
+        Self {
+            frame,
+            extra: (1..UDP_RECV_BATCH).map(|_| vec![0u8; 65536]).collect(),
+            batch: Vec::with_capacity(UDP_RECV_BATCH - 1),
+        }
+    }
+}
+
+/// Receives one blocking datagram into `bufs.frame[4..]` and drains any immediately
+/// queued burst via `recv_batch_nonblocking`, invoking `on_frame` for each datagram from
+/// our game's socket. Returns `true` if at least one datagram was forwarded.
+fn pump_udp_alias_once(
+    sock: &UdpSocket,
+    target_ip: IpAddr,
+    local_port: u16,
+    bufs: &mut UdpAliasBuf,
+    mut on_frame: impl FnMut(&[u8]),
+) -> bool {
+    let Ok((n, from)) = sock.recv_from(&mut bufs.frame[4..]) else {
+        return false;
+    };
+    let mut forwarded = false;
+    if from.port() == local_port && (from.ip() == target_ip || from.ip().is_loopback()) {
+        forwarded = true;
+        on_frame(&bufs.frame[..n + 4]);
+    }
+    bufs.batch.clear();
+    crate::sys::recv_batch_nonblocking(sock, &mut bufs.extra, 0, &mut bufs.batch);
+    for &(idx, len, from) in &bufs.batch {
+        if from.port() != local_port || (from.ip() != target_ip && !from.ip().is_loopback()) {
+            continue;
+        }
+        forwarded = true;
+        bufs.frame[4..4 + len].copy_from_slice(&bufs.extra[idx][..len]);
+        on_frame(&bufs.frame[..len + 4]);
+    }
+    forwarded
+}
+
+#[derive(Default)]
+struct PacketCache {
+    udp: Option<((PeerId, u16, u16), Arc<Alias>)>,
+    tcp: Option<Arc<Tcp>>,
 }
 
 /// Parses a forwarded UDP frame (`[dst_be16, src_be16, payload...]`), rejecting empty
@@ -216,6 +447,10 @@ struct Tcp {
     local_addr: Option<SocketAddr>,
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     queued: AtomicUsize,
+    /// Mirror of `flow.acked` for lock-free window checks on the TCP reader fast path.
+    acked: AtomicU64,
+    /// Mirror of `flow.state == FlowState::Closed` for lock-free reader checks.
+    closed: AtomicBool,
     flow: Mutex<Flow>,
     cv: Condvar,
 }
@@ -435,20 +670,23 @@ impl Forwarder {
         }
         let vlan = self.vlan_mode.load(Ordering::Relaxed);
         let standing = self.lan.peers_by_standing();
-        let peers: Vec<PeerId> = {
-            let st = self.st.lock();
-            standing
-                .into_iter()
-                .filter(|p| self.should_relay_to(*p, &st.local_peers, vlan))
-                .take(MAX_BROADCAST_PEERS)
-                .collect()
-        };
-        self.has_relay.store(!peers.is_empty(), Ordering::Relaxed);
-        if peers.is_empty() {
-            return;
-        }
+        let mut peers = [PeerId([0; 16]); MAX_BROADCAST_PEERS];
+        let mut n_peers = 0usize;
         {
             let mut st = self.st.lock();
+            for p in standing {
+                if self.should_relay_to(p, &st.local_peers, vlan) {
+                    peers[n_peers] = p;
+                    n_peers += 1;
+                    if n_peers == MAX_BROADCAST_PEERS {
+                        break;
+                    }
+                }
+            }
+            self.has_relay.store(n_peers > 0, Ordering::Relaxed);
+            if n_peers == 0 {
+                return;
+            }
             let now = Instant::now();
             let prev = st.bcast_at.unwrap_or(now);
             let tokens = if st.bcast_at.is_none() {
@@ -470,9 +708,12 @@ impl Forwarder {
             }
         }
         self.ensure_pump();
-        let framed = frame_udp(dest.port(), local, payload);
-        for peer in peers {
-            self.lan.send(peer, UDP_SOCKET, DATA, &framed, false, true, true);
+        let mut stack_buf = [0u8; 4 + MAX_BROADCAST_PAYLOAD];
+        let Some(framed) = frame_udp_into(dest.port(), local, payload, &mut stack_buf) else {
+            return;
+        };
+        for &peer in &peers[..n_peers] {
+            self.lan.send(peer, UDP_SOCKET, DATA, framed, false, true, true);
         }
     }
 
@@ -638,7 +879,7 @@ impl Forwarder {
             Event::ChanClosed { peer, socket, .. } => {
                 {
                     let mut st = self.st.lock();
-                    if st.connecting.remove(&(*peer, socket.clone())) {
+                    if st.connecting.remove(tcp_key(&(*peer, socket.as_str()))) {
                         self.sync_incoming_tcp(&st);
                         self.tcp_cv.notify_all();
                     }
@@ -737,7 +978,7 @@ impl Forwarder {
         if !socket.starts_with(TCP_PREFIX) {
             return None;
         }
-        self.st.lock().tcp.get(&(peer, socket.to_string())).cloned()
+        self.st.lock().tcp.get(tcp_key(&(peer, socket))).cloned()
     }
 
     fn request(&self, peer: PeerId, socket: &str) {
@@ -857,6 +1098,8 @@ impl Forwarder {
             local_addr,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
+            acked: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             flow: Mutex::new(Flow {
                 sent: 0,
                 acked: 0,
@@ -892,26 +1135,15 @@ impl Forwarder {
             let (t, lan) = (t.clone(), self.lan.clone());
             thread::Builder::new().name("peerparty-ipfwd-write".into()).spawn(move || {
                 let mut w = write_half;
-                let (mut done, mut acked) = (0u64, 0u64);
-                while let Ok(buf) = rx.recv() {
-                    if buf.is_empty() {
+                match run_tcp_writer(&mut w, &rx, &t.queued, |m| {
+                    lan.send(t.peer, &t.socket, CONTROL, &m, true, true, false);
+                }) {
+                    TcpWriteOutcome::Eof => {
                         let _ = w.shutdown(Shutdown::Write);
                         lan.send(t.peer, &t.socket, CONTROL, &[DONE], true, true, false);
-                        break;
                     }
-                    let res = w.write_all(&buf);
-                    t.queued.fetch_sub(buf.len(), Ordering::Relaxed);
-                    if res.is_err() {
-                        t.kill();
-                        break;
-                    }
-                    done += buf.len() as u64;
-                    if done - acked >= ACK_EVERY {
-                        acked = done;
-                        let mut m = vec![ACK];
-                        m.extend_from_slice(&done.to_be_bytes());
-                        lan.send(t.peer, &t.socket, CONTROL, &m, true, true, false);
-                    }
+                    TcpWriteOutcome::WriteErr => t.kill(),
+                    TcpWriteOutcome::Disconnected => {}
                 }
                 t.flow.lock().writing = false;
                 t.cv.notify_all();
@@ -926,12 +1158,14 @@ impl Forwarder {
             }
             if f.state != FlowState::Open {
                 f.state = FlowState::Closed;
+                t.closed.store(true, Ordering::Release);
             }
         }
         let mut r = read_half;
         let mut buf = vec![0u8; CHUNK];
+        let mut sent = 0u64;
         loop {
-            {
+            if t.closed.load(Ordering::Acquire) || sent.saturating_sub(t.acked.load(Ordering::Acquire)) >= WINDOW {
                 let mut f = t.flow.lock();
                 while f.state != FlowState::Closed && f.sent - f.acked >= WINDOW {
                     f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
@@ -948,7 +1182,10 @@ impl Forwarder {
                 Ok(n) => n,
             };
             match self.lan.send(peer, &socket, DATA, &buf[..n], true, true, false) {
-                SendResult::Sent | SendResult::Held => t.flow.lock().sent += n as u64,
+                SendResult::Sent | SendResult::Held => {
+                    sent += n as u64;
+                    t.flow.lock().sent = sent;
+                }
                 _ => {
                     t.kill();
                     break;
@@ -1040,21 +1277,16 @@ impl Forwarder {
         drop(st);
         let a2 = a.clone();
         let spawned = thread::Builder::new().name("peerparty-ipfwd-udp".into()).spawn(move || {
-            let mut buf = vec![0u8; 65536 + 4];
+            let mut bufs = UdpAliasBuf::new(a2.remote, a2.local);
             loop {
                 if a2.dead.load(Ordering::Relaxed) || a2.idle() > UDP_IDLE {
                     break;
                 }
-                let Ok((n, from)) = a2.sock.recv_from(&mut buf[4..]) else { continue };
-                // Only our game's socket may use the alias.
-                let ours = from.ip() == a2.target.ip() || from.ip().is_loopback();
-                if from.port() != a2.local || !ours {
-                    continue;
+                if pump_udp_alias_once(&a2.sock, a2.target.ip(), a2.local, &mut bufs, |pkt| {
+                    me.lan.send(a2.peer, UDP_SOCKET, DATA, pkt, false, true, true);
+                }) {
+                    a2.touch();
                 }
-                a2.touch();
-                buf[0..2].copy_from_slice(&a2.remote.to_be_bytes());
-                buf[2..4].copy_from_slice(&a2.local.to_be_bytes());
-                me.lan.send(a2.peer, UDP_SOCKET, DATA, &buf[..n + 4], false, true, true);
             }
             a2.dead.store(true, Ordering::Relaxed);
             let mut st = me.st.lock();
@@ -1145,7 +1377,7 @@ impl Forwarder {
         true
     }
 
-    fn packet(&self, p: Packet) {
+    fn packet(&self, p: Packet, cache: &mut PacketCache) {
         if p.socket == UDP_SOCKET {
             if p.channel != DATA {
                 return;
@@ -1153,46 +1385,58 @@ impl Forwarder {
             let Some((dst, src, payload)) = parse_udp_frame(&p.data) else {
                 return;
             };
-            // An answer to what our game sent this peer from that port: the game has
-            // the port, as it just used it. Only a port a peer is first to name is
-            // looked up. (Looked up always, a socket opened since the tables were last
-            // read lost the answer to its first datagram.)
-            let existing = self
-                .st
-                .lock()
-                .udp
-                .get(&(p.peer, src, dst))
-                .filter(|a| !a.dead.load(Ordering::Relaxed))
-                .cloned();
-            let a = match existing {
-                Some(a) => a,
-                None => {
-                    if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
-                        return;
-                    }
-                    if self.lan.peer_trust(p.peer).is_none_or(|t| t == Trust::Public) && !self.take_public_udp_budget(p.peer) {
-                        self.log_refused("ipfwd: rate-limited unsolicited UDP from a public peer");
-                        return;
-                    }
-                    if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
-                        if r == Refused::LoopbackOnly {
-                            self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+            let key = (p.peer, src, dst);
+            let hit = cache.udp.as_ref().is_some_and(|(k, a)| *k == key && !a.dead.load(Ordering::Relaxed));
+            if !hit {
+                // An answer to what our game sent this peer from that port: the game has
+                // the port, as it just used it. Only a port a peer is first to name is
+                // looked up. (Looked up always, a socket opened since the tables were last
+                // read lost the answer to its first datagram.)
+                let existing = self
+                    .st
+                    .lock()
+                    .udp
+                    .get(&key)
+                    .filter(|a| !a.dead.load(Ordering::Relaxed))
+                    .cloned();
+                let a = match existing {
+                    Some(a) => a,
+                    None => {
+                        if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
+                            return;
                         }
-                        return;
+                        if self.lan.peer_trust(p.peer).is_none_or(|t| t == Trust::Public) && !self.take_public_udp_budget(p.peer) {
+                            self.log_refused("ipfwd: rate-limited unsolicited UDP from a public peer");
+                            return;
+                        }
+                        if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
+                            if r == Refused::LoopbackOnly {
+                                self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+                            }
+                            return;
+                        }
+                        let shown = self.display_address_of(p.peer);
+                        let Some(a) = self.alias(p.peer, src, dst, shown) else { return };
+                        a
                     }
-                    let shown = self.display_address_of(p.peer);
-                    let Some(a) = self.alias(p.peer, src, dst, shown) else { return };
-                    a
-                }
-            };
+                };
+                cache.udp = Some((key, a));
+            }
+            let Some((_, a)) = &cache.udp else { return };
             a.touch();
             let _ = a.sock.send_to(payload, a.target);
             return;
         }
-        let Some(t) = self.find_tcp(p.peer, &p.socket) else { return };
+        let hit = cache.tcp.as_ref().is_some_and(|t| t.peer == p.peer && t.socket == p.socket);
+        if !hit {
+            let Some(t) = self.find_tcp(p.peer, &p.socket) else { return };
+            cache.tcp = Some(t);
+        }
+        let Some(t) = cache.tcp.as_ref() else { return };
         match (p.channel, p.data.first()) {
             (DATA, _) => {
                 if !p.data.is_empty() && !t.enqueue(p.data) {
+                    cache.tcp = None;
                     self.log_refused("ipfwd: cut a TCP stream that ignored the receive window");
                     self.lan.close(p.peer, Some(&p.socket));
                 }
@@ -1201,6 +1445,7 @@ impl Forwarder {
                 if let Some(tx) = t.out.lock().take() {
                     let _ = tx.send(Vec::new());
                 }
+                cache.tcp = None;
             }
             (CONTROL, Some(&DONE)) => {
                 t.flow.lock().peer_done = true;
@@ -1211,6 +1456,7 @@ impl Forwarder {
                 let mut f = t.flow.lock();
                 if n <= f.sent && n > f.acked {
                     f.acked = n;
+                    t.acked.store(n, Ordering::Release);
                 }
                 drop(f);
                 t.cv.notify_all();
@@ -1246,11 +1492,13 @@ impl Forwarder {
                 // at a time, so a peer that never stops sending can't keep the engine's
                 // tick and events waiting.
                 let mut busy = false;
+                let mut cache = PacketCache::default();
                 for _ in 0..PUMP_BATCH {
                     let Some(p) = me.lan.receive_where(None, |s| s.starts_with(PREFIX)) else { break };
                     busy = true;
-                    me.packet(p);
+                    me.packet(p, &mut cache);
                 }
+                drop(cache);
                 for ev in &events {
                     me.event(ev);
                 }
@@ -1305,6 +1553,7 @@ impl Tcp {
     }
 
     fn kill(&self) {
+        self.closed.store(true, Ordering::Release);
         self.flow.lock().state = FlowState::Closed;
         self.out.lock().take();
         let _ = self.stream.shutdown(Shutdown::Both);
@@ -1557,6 +1806,8 @@ mod tests {
             local_addr: None,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
+            acked: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             flow: Mutex::new(Flow { sent: 0, acked: 0, state: FlowState::Open, reading: true, writing: true, peer_done: false }),
             cv: Condvar::new(),
         };
@@ -1626,9 +1877,198 @@ mod tests {
         assert_eq!(parse_udp_frame(&[]), None);
         assert_eq!(parse_udp_frame(&[0, 1, 2]), None);
         assert_eq!(parse_udp_frame(&[0, 0, 0x1e, 0x61, 1]), None, "zero dst port rejected");
-        let framed = frame_udp(7777, 12345, b"hello");
-        assert_eq!(parse_udp_frame(&framed), Some((7777, 12345, &b"hello"[..])));
+        let mut stack = [0u8; 64];
+        let framed = frame_udp_into(7777, 12345, b"hello", &mut stack).unwrap();
+        assert_eq!(parse_udp_frame(framed), Some((7777, 12345, &b"hello"[..])));
+        let mut short = [0u8; 8];
+        assert_eq!(frame_udp_into(7777, 12345, b"hello", &mut short), None, "short buffer rejected");
         let oversized = vec![0x1e; 4 + MAX_UDP_PAYLOAD + 1];
         assert_eq!(parse_udp_frame(&oversized), None);
+    }
+
+    #[test]
+    fn ack_frame_encodes_tag_and_big_endian_count() {
+        assert_eq!(ack_frame(0), [ACK, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(ack_frame(ACK_EVERY), [ACK, 0, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(
+            ack_frame(0x0102_0304_0506_0708),
+            [ACK, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        );
+    }
+
+    struct CountingWriter {
+        out: Vec<u8>,
+        writes: usize,
+        vectored_calls: usize,
+        max_per_write: Option<usize>,
+        fail_after: Option<usize>,
+    }
+
+    impl CountingWriter {
+        fn new() -> Self {
+            Self {
+                out: Vec::new(),
+                writes: 0,
+                vectored_calls: 0,
+                max_per_write: None,
+                fail_after: None,
+            }
+        }
+    }
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_after.is_some_and(|n| self.writes >= n) {
+                return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"));
+            }
+            self.writes += 1;
+            let n = self.max_per_write.map_or(buf.len(), |cap| cap.min(buf.len()));
+            self.out.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> std::io::Result<usize> {
+            if self.fail_after.is_some_and(|n| self.writes >= n) {
+                return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"));
+            }
+            self.writes += 1;
+            self.vectored_calls += 1;
+            let mut budget = self.max_per_write.unwrap_or(usize::MAX);
+            let mut total = 0usize;
+            for b in bufs {
+                if budget == 0 {
+                    break;
+                }
+                let take = b.len().min(budget);
+                self.out.extend_from_slice(&b[..take]);
+                total += take;
+                budget -= take;
+            }
+            Ok(total)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn tcp_writer_batches_vectored_writes_and_handles_eof_sentinel() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let chunks = [
+            b"alpha-".to_vec(),
+            b"bravo-".to_vec(),
+            b"charlie-".to_vec(),
+            b"delta".to_vec(),
+        ];
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        let queued = AtomicUsize::new(total);
+        for c in chunks {
+            tx.send(c).unwrap();
+        }
+        // Empty Vec is the EOF sentinel right after queued data chunks.
+        tx.send(Vec::new()).unwrap();
+
+        let mut w = CountingWriter::new();
+        let mut acks = Vec::new();
+        let outcome = run_tcp_writer(&mut w, &rx, &queued, |m| acks.push(m));
+        assert_eq!(outcome, TcpWriteOutcome::Eof);
+        assert_eq!(w.out, b"alpha-bravo-charlie-delta");
+        assert_eq!(w.writes, 1, "all 4 chunks coalesced into one vectored write");
+        assert_eq!(w.vectored_calls, 1);
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        assert!(acks.is_empty());
+
+        // Partial vectored writes across IoSlice boundaries must preserve every byte.
+        let (tx2, rx2) = mpsc::channel::<Vec<u8>>();
+        let c1 = b"0123456789".to_vec();
+        let c2 = b"abcdefghij".to_vec();
+        let c3 = b"KLMNOPQRST".to_vec();
+        let queued2 = AtomicUsize::new(c1.len() + c2.len() + c3.len());
+        tx2.send(c1).unwrap();
+        tx2.send(c2).unwrap();
+        tx2.send(c3).unwrap();
+        tx2.send(Vec::new()).unwrap();
+
+        let mut w2 = CountingWriter::new();
+        w2.max_per_write = Some(7);
+        let outcome2 = run_tcp_writer(&mut w2, &rx2, &queued2, |_| {});
+        assert_eq!(outcome2, TcpWriteOutcome::Eof);
+        assert_eq!(w2.out, b"0123456789abcdefghijKLMNOPQRST");
+        assert_eq!(queued2.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn tcp_writer_emits_stack_acks_and_accounts_queued_on_error() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let part = 32 << 10;
+        let queued = AtomicUsize::new(part * 3);
+        for b in [1u8, 2, 3] {
+            tx.send(vec![b; part]).unwrap();
+        }
+        drop(tx);
+
+        let mut w = CountingWriter::new();
+        let mut acks = Vec::new();
+        let outcome = run_tcp_writer(&mut w, &rx, &queued, |m| acks.push(m));
+        assert_eq!(outcome, TcpWriteOutcome::Disconnected);
+        assert_eq!(w.out.len(), part * 3);
+        assert_eq!(w.writes, 1);
+        assert_eq!(queued.load(Ordering::Relaxed), 0);
+        assert_eq!(acks, vec![ack_frame((part * 3) as u64)]);
+
+        // Write error must still subtract all dequeued batch bytes from `queued`.
+        let (tx_err, rx_err) = mpsc::channel::<Vec<u8>>();
+        let queued_err = AtomicUsize::new(30);
+        tx_err.send(vec![0u8; 10]).unwrap();
+        tx_err.send(vec![0u8; 20]).unwrap();
+        let mut w_err = CountingWriter::new();
+        w_err.fail_after = Some(0);
+        let outcome_err = run_tcp_writer(&mut w_err, &rx_err, &queued_err, |_| {});
+        assert_eq!(outcome_err, TcpWriteOutcome::WriteErr);
+        assert_eq!(queued_err.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn tcp_key_borrows_without_string_allocation() {
+        let p = PeerId([7; 16]);
+        let mut set: HashSet<(PeerId, String)> = HashSet::new();
+        set.insert((p, "peerparty-ip:t:7777:1".into()));
+        assert!(set.contains(tcp_key(&(p, "peerparty-ip:t:7777:1"))));
+        assert!(!set.contains(tcp_key(&(p, "peerparty-ip:t:7777:2"))));
+        assert!(set.remove(tcp_key(&(p, "peerparty-ip:t:7777:1"))));
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn udp_alias_batch_drains_burst_and_filters_foreign_ports() {
+        let alias = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        alias.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let foreign = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+        let alias_addr = alias.local_addr().unwrap();
+        let local_port = game.local_addr().unwrap().port();
+        let remote_port = 27015u16;
+
+        for i in 0..5u8 {
+            game.send_to(&[b'g', i], alias_addr).unwrap();
+        }
+        foreign.send_to(b"bad", alias_addr).unwrap();
+        game.send_to(&[b'g', 5], alias_addr).unwrap();
+
+        let mut bufs = UdpAliasBuf::new(remote_port, local_port);
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while got.len() < 6 && Instant::now() < deadline {
+            pump_udp_alias_once(&alias, IpAddr::V4(Ipv4Addr::LOCALHOST), local_port, &mut bufs, |pkt| {
+                let (dst, src, payload) = parse_udp_frame(pkt).expect("valid udp frame");
+                assert_eq!(dst, remote_port);
+                assert_eq!(src, local_port);
+                got.push(payload.to_vec());
+            });
+        }
+        let expected: Vec<Vec<u8>> = (0..6u8).map(|i| vec![b'g', i]).collect();
+        assert_eq!(got, expected);
     }
 }
