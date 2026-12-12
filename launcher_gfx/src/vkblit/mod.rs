@@ -34,6 +34,7 @@ use super::vkblit_shaders::{COMPOSITOR_FRAG, COMPOSITOR_VERT};
 mod cpu;
 #[cfg(unix)]
 mod dmabuf_import;
+mod egui;
 mod ffi;
 mod gfx;
 mod render;
@@ -145,6 +146,7 @@ pub struct Blitter {
     #[cfg(unix)]
     wait_stages_scratch: Vec<u32>,
     gfx: Option<Gfx>,
+    egui: Option<egui::VulkanEgui>,
     overlay_stage: [Option<OverlayStage>; FRAMES],
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
@@ -362,6 +364,7 @@ impl Blitter {
             dmabuf_ext.external_memory_fd && dmabuf_ext.external_memory_dma_buf,
             dmabuf_ext.image_drm_format_modifier,
         );
+        let egui = gfx.as_ref().and_then(|g| egui::VulkanEgui::new(dev, g));
         let mut b = Blitter {
             vk,
             instance,
@@ -398,6 +401,7 @@ impl Blitter {
             #[cfg(unix)]
             wait_stages_scratch: Vec::with_capacity(8),
             gfx,
+            egui,
             overlay_stage: [const { None }; FRAMES],
             barriers_scratch: Vec::with_capacity(8),
             destroy_instance,
@@ -422,6 +426,11 @@ impl Blitter {
     /// Whether the full-GPU shader compositor pipeline initialized cleanly.
     pub fn has_gpu_compositor(&self) -> bool {
         self.gfx.is_some()
+    }
+
+    /// Whether the native Vulkan `egui` UI pipeline initialized cleanly.
+    pub fn has_gpu_egui(&self) -> bool {
+        self.gfx.is_some() && self.egui.is_some()
     }
 
     /// Host GPU identity and importable DRM format modifiers for zero-copy DMA-BUF
@@ -530,6 +539,12 @@ impl Blitter {
         }
     }
 
+    fn finish_slot_egui(&mut self, slot: usize) {
+        if let (Some(egui), Some(g)) = (self.egui.as_mut(), self.gfx.as_ref()) {
+            egui.finish_slot(slot, self.dev, &self.fx, g);
+        }
+    }
+
     /// Waits only for the current frame-in-flight slot (`self.slot`) so CPU staging and
     /// command recording overlap the other slot's GPU execution. Returns `false` if the
     /// fence did not signal within 1 s so callers can re-check shutdown flags instead of
@@ -545,6 +560,7 @@ impl Blitter {
             self.in_flight[s] = false;
             #[cfg(unix)]
             self.finish_slot_dmabuf(s);
+            self.finish_slot_egui(s);
         }
         true
     }
@@ -560,6 +576,7 @@ impl Blitter {
                     self.in_flight[s] = false;
                     #[cfg(unix)]
                     self.finish_slot_dmabuf(s);
+                    self.finish_slot_egui(s);
                 }
             }
         }
@@ -627,6 +644,11 @@ impl Drop for Blitter {
             for sem in self.free_temp_sems.drain(..) {
                 unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
+        }
+        if let Some(egui) = self.egui.take()
+            && let Some(g) = self.gfx.as_ref()
+        {
+            egui.destroy(self.dev, Some(&self.fx), g);
         }
         if let Some(g) = self.gfx.take() {
             g.destroy(self.dev, Some(&self.fx));

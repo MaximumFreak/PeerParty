@@ -271,3 +271,170 @@ fn dmabuf_acquire_barrier_matches_external_general_export() {
     assert_eq!(b.src_access, 0);
     assert_eq!(b.dst_access, 0x20);
 }
+
+#[test]
+fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
+    use eframe::egui::epaint::{ClippedPrimitive, Mesh, Primitive, Vertex};
+    use eframe::egui::{Color32, Pos2, Rect, TextureId};
+
+    let make_quad = |x0: f32, y0: f32, x1: f32, y1: f32, tex: TextureId, c: Color32| {
+        let mut m = Mesh::with_texture(tex);
+        m.vertices = vec![
+            Vertex { pos: Pos2::new(x0, y0), uv: Pos2::new(0.0, 0.0), color: c },
+            Vertex { pos: Pos2::new(x1, y0), uv: Pos2::new(1.0, 0.0), color: c },
+            Vertex { pos: Pos2::new(x1, y1), uv: Pos2::new(1.0, 1.0), color: c },
+            Vertex { pos: Pos2::new(x0, y1), uv: Pos2::new(0.0, 1.0), color: c },
+        ];
+        m.indices = vec![0, 1, 2, 0, 2, 3];
+        m
+    };
+
+    let tex0 = TextureId::Managed(0);
+    let tex1 = TextureId::Managed(1);
+    let full = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 100.0));
+    let offscreen = Rect::from_min_max(Pos2::new(200.0, 200.0), Pos2::new(250.0, 250.0));
+    let layer = super::super::gpu_egui::EguiLayer {
+        shapes: vec![
+            // Two adjacent meshes with identical scissor + texture -> coalesced into 1 batch (12 indices).
+            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::WHITE)) },
+            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(10.0, 0.0, 20.0, 10.0, tex0, Color32::RED)) },
+            // Offscreen clip rect -> dropped completely.
+            ClippedPrimitive { clip_rect: offscreen, primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::BLUE)) },
+            // Different texture -> new batch (6 indices).
+            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(0.0, 10.0, 10.0, 20.0, tex1, Color32::GREEN)) },
+        ],
+        pixels_per_point: 2.0,
+    };
+
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    let mut batches = Vec::new();
+    super::egui::build_batches(&layer, (128, 128), &mut verts, &mut indices, &mut batches);
+
+    assert_eq!(verts.len(), 12, "3 visible quads * 4 vertices");
+    assert_eq!(indices.len(), 18, "3 visible quads * 6 indices");
+    assert_eq!(batches.len(), 2, "first two quads coalesced, third split by texture");
+    assert_eq!(batches[0].tex_id, tex0);
+    assert_eq!(batches[0].index_start, 0);
+    assert_eq!(batches[0].index_count, 12);
+    assert_eq!(batches[0].scissor, [0, 0, 128, 128]);
+    assert_eq!(batches[1].tex_id, tex1);
+    assert_eq!(batches[1].index_start, 12);
+    assert_eq!(batches[1].index_count, 6);
+    // Verify 2.0x pixels_per_point scaling on vertex positions.
+    assert_eq!(verts[1].pos, [20.0, 0.0]);
+    assert_eq!(verts[5].pos, [40.0, 0.0]);
+}
+
+/// Verifies native `VulkanEgui` rendering on a real Vulkan device (skipped without one):
+/// premultiplied alpha blending, hardware scissor clipping, double-buffered frame slots,
+/// and live `TexturesDelta` texture updates + retirement.
+#[test]
+fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
+    use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+    use eframe::egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta};
+
+    let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {
+        eprintln!("no Vulkan device: skipped");
+        return;
+    };
+    assert!(b.has_gpu_egui(), "VulkanEgui should initialize on Vulkan 1.0+");
+
+    let (w, h) = (32u32, 32u32);
+    let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("target");
+    let tex_id = TextureId::Managed(0);
+
+    let mut cache = super::super::gpu_egui::EguiTextureCache::default();
+    let white_2x2 = [255u8; 16];
+    let mut delta = TexturesDelta::default();
+    delta.push(
+        tex_id,
+        ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &white_2x2))), TextureOptions::NEAREST),
+    );
+    cache.apply_delta(delta);
+
+    let quad = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| {
+        let mut m = Mesh::with_texture(tex_id);
+        m.vertices = vec![
+            Vertex { pos: Pos2::new(x0, y0), uv: Pos2::new(0.0, 0.0), color: c },
+            Vertex { pos: Pos2::new(x1, y0), uv: Pos2::new(1.0, 0.0), color: c },
+            Vertex { pos: Pos2::new(x1, y1), uv: Pos2::new(1.0, 1.0), color: c },
+            Vertex { pos: Pos2::new(x0, y1), uv: Pos2::new(0.0, 1.0), color: c },
+        ];
+        m.indices = vec![0, 1, 2, 0, 2, 3];
+        m
+    };
+
+    // Frame 1 (slot 0): opaque red quad clipped to x=[0..16), plus 50% premultiplied green over y=[0..16).
+    let layer1 = super::super::gpu_egui::EguiLayer {
+        shapes: vec![
+            ClippedPrimitive {
+                clip_rect: Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(16.0, 32.0)),
+                primitive: Primitive::Mesh(quad(0.0, 0.0, 32.0, 32.0, Color32::from_rgba_premultiplied(255, 0, 0, 255))),
+            },
+            ClippedPrimitive {
+                clip_rect: Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(32.0, 16.0)),
+                primitive: Primitive::Mesh(quad(0.0, 0.0, 32.0, 16.0, Color32::from_rgba_premultiplied(0, 128, 0, 128))),
+            },
+        ],
+        pixels_per_point: 1.0,
+    };
+
+    b.wait_slot();
+    b.record_with_egui_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &[], None, 0, Some((&layer1, 1, &cache)));
+    assert!(b.submit(0, 0));
+    b.wait();
+
+    let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("readback");
+    b.read_back(target, w, h, buf);
+    let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
+
+    // Target format is B8G8R8A8_UNORM -> bytes are [B, G, R, A].
+    // Bottom-left (4, 24): pure red -> [0, 0, 255, 255].
+    let bl = px(4, 24);
+    assert!(bl[0] < 5 && bl[1] < 5 && bl[2] > 250, "bottom-left red: {bl:?}");
+    // Bottom-right (24, 24): scissor-clipped red + outside green -> black [0, 0, 0, 255].
+    let br = px(24, 24);
+    assert!(br[0] < 5 && br[1] < 5 && br[2] < 5, "bottom-right clipped black: {br:?}");
+    // Top-left (4, 4): 50% premultiplied green over red -> B=0, G~128, R~127.
+    let tl = px(4, 4);
+    assert!(tl[0] < 5 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]), "top-left blended: {tl:?}");
+    // Top-right (24, 4): 50% premultiplied green over black -> B=0, G~128, R=0.
+    let tr = px(24, 4);
+    assert!(tr[0] < 5 && (120..=136).contains(&tr[1]) && tr[2] < 5, "top-right green over black: {tr:?}");
+
+    // Frame 2 (slot 1): replace texture contents with solid blue via TexturesDelta and redraw white quad.
+    let blue_2x2 = [0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+    let mut delta2 = TexturesDelta::default();
+    delta2.push(
+        tex_id,
+        ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &blue_2x2))), TextureOptions::LINEAR),
+    );
+    cache.apply_delta(delta2);
+    let layer2 = super::super::gpu_egui::EguiLayer {
+        shapes: vec![ClippedPrimitive {
+            clip_rect: Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(32.0, 32.0)),
+            primitive: Primitive::Mesh(quad(0.0, 0.0, 32.0, 32.0, Color32::WHITE)),
+        }],
+        pixels_per_point: 1.0,
+    };
+    b.wait_slot();
+    assert_eq!(b.frame_slot(), 1);
+    b.record_with_egui_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &[], None, 0, Some((&layer2, 2, &cache)));
+    assert!(b.submit(0, 0));
+    b.wait();
+
+    b.read_back(target, w, h, buf);
+    // Solid blue in B8G8R8A8_UNORM -> [255, 0, 0, 255].
+    let center = px(16, 16);
+    assert!(center[0] > 250 && center[1] < 5 && center[2] < 5, "updated blue texture: {center:?}");
+
+    b.clear_targets();
+    unsafe {
+        (b.fx.destroy_buffer)(b.dev, buf, 0);
+        (b.fx.free_mem)(b.dev, buf_mem, 0);
+        (b.fx.destroy_image)(b.dev, target, 0);
+        (b.fx.free_mem)(b.dev, target_mem, 0);
+    }
+    drop(b);
+}

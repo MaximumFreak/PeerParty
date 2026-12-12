@@ -66,9 +66,13 @@ impl Gfx {
             bind_pipeline: f!(c"vkCmdBindPipeline"),
             bind_sets: f!(c"vkCmdBindDescriptorSets"),
             push: f!(c"vkCmdPushConstants"),
+            push_raw: f!(c"vkCmdPushConstants"),
             set_viewport: f!(c"vkCmdSetViewport"),
             set_scissor: f!(c"vkCmdSetScissor"),
             draw: f!(c"vkCmdDraw"),
+            bind_vertex_buffers: f!(c"vkCmdBindVertexBuffers"),
+            bind_index_buffer: f!(c"vkCmdBindIndexBuffer"),
+            draw_indexed: f!(c"vkCmdDrawIndexed"),
         };
         let mut g = Gfx {
             f,

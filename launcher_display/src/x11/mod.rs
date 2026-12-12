@@ -27,6 +27,7 @@ use peerparty_protocol::session::PaneRect;
 
 use peerparty_launcher_rt::display::MonitorBounds;
 use peerparty_launcher_gfx::dmabuf::DmabufReceiver;
+use peerparty_launcher_gfx::gpu_egui::{EguiLayer, TexturesDelta};
 use peerparty_launcher_gfx::ring::{PixelFrames, RingBlock};
 use peerparty_launcher_gfx::vkblit::OverlayPixels;
 
@@ -98,10 +99,19 @@ pub(super) struct Want {
     pub(super) preview: bool,
 }
 
+#[derive(Default)]
+pub(super) struct EguiOverlayState {
+    pub(super) rev: u64,
+    pub(super) layer: Option<EguiLayer>,
+    pub(super) deltas: Vec<TexturesDelta>,
+}
+
 pub(super) struct Shared {
     pub(super) want: Mutex<(u64, Vec<Want>)>,
     pub(super) live: Mutex<Vec<bool>>,
     pub(super) overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    pub(super) egui_overlay: Mutex<EguiOverlayState>,
+    pub(super) supports_gpu_egui: AtomicBool,
     pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     pub(super) stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
     pub(super) bounds: Mutex<MonitorBounds>,
@@ -150,6 +160,8 @@ impl LinuxWindow {
                 want: Mutex::new((0, Vec::new())),
                 live: Mutex::new(Vec::new()),
                 overlay: Mutex::new((0, None)),
+                egui_overlay: Mutex::new(EguiOverlayState::default()),
+                supports_gpu_egui: AtomicBool::new(false),
                 toast: Mutex::new((0, None)),
                 stage: Mutex::new((0, None)),
                 bounds: Mutex::new(bounds),
@@ -274,9 +286,106 @@ impl LinuxWindow {
         self.shared.close.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether this window's Vulkan swap chain supports native GPU `egui` compositing.
+    pub fn supports_gpu_overlay(&self) -> bool {
+        self.shared.supports_gpu_egui.load(Ordering::Acquire)
+    }
+
+    /// Sets or clears the native GPU `egui` UI overlay layer (`ShellUi`, `LayoutStudio`,
+    /// or Compact Overlay) and queues any associated texture deltas.
+    pub fn set_overlay_ui(&self, layer: Option<EguiLayer>, delta: TexturesDelta) {
+        if layer.is_some() {
+            let mut ov = lock(&self.shared.overlay);
+            if ov.1.is_some() {
+                ov.0 = ov.0.wrapping_add(1);
+                ov.1 = None;
+            }
+        }
+        {
+            let mut eg = lock(&self.shared.egui_overlay);
+            if !delta.is_empty() {
+                eg.deltas.push(delta);
+            }
+            eg.rev = eg.rev.wrapping_add(1);
+            eg.layer = layer;
+        }
+        self.shared.wake();
+    }
+
+    /// Atomically updates both the native GPU `egui` overlay layer and the stage zoom
+    /// transform before a single wake so zoomed game panes and `ShellUi` never tear by a frame.
+    pub fn set_overlay_ui_and_stage(
+        &self,
+        layer: Option<EguiLayer>,
+        delta: TexturesDelta,
+        stage: Option<((u32, u32), [f32; 4])>,
+    ) {
+        {
+            let mut s = lock(&self.shared.stage);
+            if s.1 != stage {
+                s.0 = s.0.wrapping_add(1);
+                s.1 = stage;
+            }
+        }
+        if layer.is_some() {
+            let mut ov = lock(&self.shared.overlay);
+            if ov.1.is_some() {
+                ov.0 = ov.0.wrapping_add(1);
+                ov.1 = None;
+            }
+        }
+        {
+            let mut eg = lock(&self.shared.egui_overlay);
+            if !delta.is_empty() {
+                eg.deltas.push(delta);
+            }
+            eg.rev = eg.rev.wrapping_add(1);
+            eg.layer = layer;
+        }
+        self.shared.wake();
+    }
+
+    /// Queues an `egui` texture delta without waking the render thread (offscreen warmup).
+    pub fn queue_overlay_delta(&self, delta: TexturesDelta) {
+        if !delta.is_empty() {
+            lock(&self.shared.egui_overlay).deltas.push(delta);
+        }
+    }
+
+    /// Clears both the native GPU `egui` overlay and any CPU pixel overlay fallback.
+    pub fn clear_overlay_ui(&self) {
+        let mut changed = false;
+        {
+            let mut ov = lock(&self.shared.overlay);
+            if ov.1.is_some() {
+                ov.0 = ov.0.wrapping_add(1);
+                ov.1 = None;
+                changed = true;
+            }
+        }
+        {
+            let mut eg = lock(&self.shared.egui_overlay);
+            if eg.layer.is_some() {
+                eg.rev = eg.rev.wrapping_add(1);
+                eg.layer = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.shared.wake();
+        }
+    }
+
     /// Sets or clears the alpha-blended UI overlay (Layout Studio / Overlay) drawn on top
     /// of all panes on this window's Vulkan swap chain.
     pub fn set_overlay_pixels(&self, overlay: Option<Arc<OverlayPixels>>) {
+        if overlay.is_some() {
+            let mut eg = lock(&self.shared.egui_overlay);
+            if eg.layer.is_some() {
+                eg.rev = eg.rev.wrapping_add(1);
+                eg.layer = None;
+            }
+        }
         let mut ov = lock(&self.shared.overlay);
         ov.0 = ov.0.wrapping_add(1);
         ov.1 = overlay;
@@ -310,6 +419,13 @@ impl LinuxWindow {
             if s.1 != stage {
                 s.0 = s.0.wrapping_add(1);
                 s.1 = stage;
+            }
+        }
+        if overlay.is_some() {
+            let mut eg = lock(&self.shared.egui_overlay);
+            if eg.layer.is_some() {
+                eg.rev = eg.rev.wrapping_add(1);
+                eg.layer = None;
             }
         }
         {

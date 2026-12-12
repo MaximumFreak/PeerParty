@@ -179,9 +179,9 @@ impl Blitter {
         self.record_with_overlay_fmt(target, size, fmt, true, layout, final_layout, panes, overlay, 0)
     }
 
-    /// Full-control entry point used by `x11.rs`: specifies the swapchain's `target_format`,
-    /// whether the target supports `COLOR_ATTACHMENT`, and the monotonic `overlay_rev` so
-    /// static overlays never re-upload across game frames.
+    /// Full-control entry point used by `x11.rs` / `wayland.rs`: specifies the swapchain's
+    /// `target_format`, whether the target supports `COLOR_ATTACHMENT`, and the monotonic
+    /// `overlay_rev` so static overlays never re-upload across game frames.
     #[allow(clippy::too_many_arguments)]
     pub fn record_with_overlay_fmt(
         &mut self,
@@ -195,11 +195,31 @@ impl Blitter {
         overlay: Option<&OverlayPixels>,
         overlay_rev: u64,
     ) -> Vec<usize> {
+        self.record_with_egui_fmt(target, size, target_format, can_render_target, layout, final_layout, panes, overlay, overlay_rev, None)
+    }
+
+    /// Same as `record_with_overlay_fmt`, plus an optional native GPU `egui` UI layer
+    /// `(layer, layer_rev, tex_cache)` rendered directly inside the Vulkan render pass
+    /// without CPU software rasterization or full-screen texture uploads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_egui_fmt(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        target_format: u32,
+        can_render_target: bool,
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+        overlay: Option<&OverlayPixels>,
+        overlay_rev: u64,
+        egui_layer: Option<(&super::super::gpu_egui::EguiLayer, u64, &super::super::gpu_egui::EguiTextureCache)>,
+    ) -> Vec<usize> {
         let valid_ov = overlay.filter(|ov| ov.width > 0 && ov.height > 0 && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4));
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 
         if use_gpu {
-            if let Some(drawn) = self.record_gpu(target, size, target_format, layout, final_layout, panes, valid_ov, overlay_rev) {
+            if let Some(drawn) = self.record_gpu(target, size, target_format, layout, final_layout, panes, valid_ov, overlay_rev, egui_layer) {
                 return drawn;
             }
         }
@@ -217,6 +237,7 @@ impl Blitter {
         panes: &[BlitPane],
         valid_ov: Option<&OverlayPixels>,
         overlay_rev: u64,
+        egui_layer: Option<(&super::super::gpu_egui::EguiLayer, u64, &super::super::gpu_egui::EguiTextureCache)>,
     ) -> Option<Vec<usize>> {
         #[cfg(unix)]
         self.pending_wait_sems.clear();
@@ -226,7 +247,14 @@ impl Blitter {
         // Stage the GPU overlay before mutating any pane or DMA-BUF sync/release state so
         // an overlay allocation failure falls back to `record_fallback` cleanly without
         // leaving dangling DMA-BUF wait semaphores or slot releases queued on this slot.
-        let ov_staged = if let Some(ov) = valid_ov {
+        let egui_ready = if let Some((layer, rev, cache)) = egui_layer {
+            self.prepare_egui(layer, rev, cache, size)
+        } else {
+            false
+        };
+        let ov_staged = if !egui_ready
+            && let Some(ov) = valid_ov
+        {
             let key = (overlay_rev, ov.rgba.as_ptr() as usize);
             Some(self.stage_overlay_gpu(ov, key)?)
         } else {
@@ -337,7 +365,11 @@ impl Blitter {
             if !self.barriers_scratch.is_empty() {
                 (self.fx.barrier)(cmd, 0x1000 | 0x80 | 0x1, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
             }
-
+        }
+        if egui_ready {
+            self.record_egui_uploads(cmd, slot);
+        }
+        unsafe {
             // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
             let to_att = bar(target, layout, COLOR_ATTACHMENT, 0, 0x100); // COLOR_ATTACHMENT_WRITE
             (self.fx.barrier)(cmd, 0x400 | 0x1, 0x400, 0, 0, 0, 0, 0, 1, &to_att);
@@ -418,6 +450,12 @@ impl Blitter {
                 (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
                 (g.f.draw)(cmd, 4, 1, 0, 0);
             }
+        }
+        if egui_ready {
+            self.record_egui_draw(cmd, slot, target_format, pass, size);
+        }
+        unsafe {
+            let g = self.gfx.as_ref().expect("gfx checked");
             (g.f.end_pass)(cmd);
 
             // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).

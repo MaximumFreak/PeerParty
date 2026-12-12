@@ -6,12 +6,13 @@
 //! to re-emit its atlas. On Windows, `D3d11Egui` renders premultiplied-alpha tessellated
 //! triangles directly onto the compositor's D3D11 swap chain (both SDR `BGRA8` and HDR scRGB
 //! `RGBA16F` at Windows' SDR white level) using only System32 `d3d11.dll` and `d3dcompiler_47.dll`.
-
-#![cfg_attr(not(windows), allow(dead_code))]
+//! On Linux/SteamOS, `vkblit::egui::VulkanEgui` renders the same `EguiLayer` meshes directly
+//! onto the Vulkan compositor swap chain.
 
 use std::collections::HashMap;
 
 use eframe::egui;
+pub use eframe::egui::TexturesDelta;
 
 /// One tessellated `egui` frame ready for GPU composition.
 #[derive(Clone)]
