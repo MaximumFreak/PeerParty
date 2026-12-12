@@ -122,7 +122,15 @@ fn wire_messages_survive_mutation_and_noise() {
     let mut accepted = 0;
     for i in 0..ROUNDS {
         let d = if i % 4 == 0 { r.noise(300) } else { let k = r.below(seeds.len()); r.mutate(&seeds[k]) };
-        if let Some(m) = Msg::decode(&d) {
+        let decoded = Msg::decode(&d);
+        let borrowed = crate::wire::decode_chan_data_ref(&d);
+        match &decoded {
+            Some(Msg::ChanData { socket, channel, reliable, data }) => {
+                assert_eq!(borrowed, Some((socket.as_str(), *channel, *reliable, data.as_slice())), "{d:?}");
+            }
+            _ => assert_eq!(borrowed, None, "{d:?}"),
+        }
+        if let Some(m) = decoded {
             accepted += 1;
             // Whatever we accept re-encodes to something we read back the same (compared
             // as bytes: a flipped bit can make a double NaN, which isn't equal to itself).

@@ -224,6 +224,13 @@ impl Inbox {
         self.push_capped(p, INBOX_MAX_PACKETS, INBOX_MAX_BYTES);
     }
 
+    /// Whether a public player has room for another packet of `data_len` bytes within
+    /// its inbox share.
+    pub(super) fn stranger_fits(&self, peer: PeerId, data_len: usize) -> bool {
+        let (n, bytes) = self.per_peer.get(&peer).copied().unwrap_or_default();
+        !(n + 1 > PUBLIC_INBOX_PACKETS || (n > 0 && bytes + data_len > PUBLIC_INBOX_BYTES))
+    }
+
     /// A public player's packet: dropped if its packets already hold their share.
     pub(super) fn push_stranger(&mut self, p: Packet) {
         self.push_shared(p, PUBLIC_INBOX_PACKETS, PUBLIC_INBOX_BYTES);
@@ -790,6 +797,38 @@ impl State {
             }
             Msg::ChanClose { socket } => self.close_chan((from, socket), false),
             _ => {}
+        }
+    }
+
+    /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
+    /// when the channel isn't open or a public player's inbox share is full.
+    pub(super) fn handle_chan_data(&mut self, from: PeerId, socket: &str, channel: u8, data: &[u8], ordered: bool) {
+        match self.chans.get_mut(by(&(from, socket))) {
+            Some(c) if c.state == ChanState::Open => {
+                c.traffic.note_got(data.len());
+                if self.peers.get(&from).is_some_and(|p| p.stranger) && !self.inbox.stranger_fits(from, data.len()) {
+                    self.inbox.over_share += 1;
+                    return;
+                }
+                let p = Packet {
+                    peer: from,
+                    socket: socket.to_owned(),
+                    channel,
+                    data: data.to_vec(),
+                    ordered,
+                };
+                self.inbox.push(p);
+            }
+            None => {
+                let socket = socket.to_owned();
+                self.chans.insert(
+                    (from, socket.clone()),
+                    Chan::new(ChanState::Requested),
+                );
+                self.events
+                    .push_back(Event::ChanRequest { peer: from, socket });
+            }
+            Some(_) => {}
         }
     }
 }

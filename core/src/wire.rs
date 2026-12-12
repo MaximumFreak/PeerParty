@@ -679,14 +679,40 @@ impl Msg {
         28 => RelayEnd { stream, from, to },
     }
 
+    /// Approximate encoded byte length so callers can size the output buffer once.
+    pub fn encode_hint(&self) -> usize {
+        match self {
+            Msg::ChanData { socket, data, .. } => 11usize.saturating_add(socket.len()).saturating_add(data.len()),
+            Msg::Relay { data, .. } => 45usize.saturating_add(data.len()),
+            _ => 64,
+        }
+    }
+
     /// What goes before a message sent as number `n` of a session (`Msg::Numbered`), so
-    /// the message itself is encoded straight after it, not cloned into one.
-    pub fn numbered_head(n: u64) -> Vec<u8> {
-        let mut h = Vec::with_capacity(9);
+    /// the message itself is encoded straight after it, not cloned into one. `extra_cap`
+    /// sets aside room for the encoded message so `encode_onto` doesn't reallocate.
+    pub fn numbered_head(n: u64, extra_cap: usize) -> Vec<u8> {
+        let mut h = Vec::with_capacity(9usize.saturating_add(extra_cap));
         h.push(25);
         h.extend_from_slice(&n.to_le_bytes());
         h
     }
+}
+
+/// Zero-allocation decode for `Msg::ChanData`, borrowing `socket` and `data` directly
+/// from `b`. Accepts the exact same byte sequences as `Msg::decode` for `ChanData`.
+pub fn decode_chan_data_ref(b: &[u8]) -> Option<(&str, u8, bool, &[u8])> {
+    let mut r = R::new(b);
+    if r.u8()? != 13 {
+        return None;
+    }
+    let socket_len = r.u32()? as usize;
+    let socket = std::str::from_utf8(r.take(socket_len)?).ok()?;
+    let channel = r.u8()?;
+    let reliable = r.u8()? != 0;
+    let data_len = r.u32()? as usize;
+    let data = r.take(data_len)?;
+    (r.p == b.len()).then_some((socket, channel, reliable, data))
 }
 
 /// The discovery beacon: who is here, for which game, and where to connect.
@@ -834,7 +860,7 @@ mod tests {
     #[test]
     fn numbers_wrap_one_counted_message() {
         let wrap = |inner: &Msg| {
-            let mut b = Msg::numbered_head(4);
+            let mut b = Msg::numbered_head(4, 0);
             b.extend_from_slice(&inner.encode());
             b
         };
@@ -846,7 +872,7 @@ mod tests {
         }
         // Numbers nested as deep as a stranger's largest frame allows are refused, not
         // decoded one level at a time until the stack runs out.
-        let deep = Msg::numbered_head(1).repeat(2 * 1024 * 1024 / 9);
+        let deep = Msg::numbered_head(1, 0).repeat(2 * 1024 * 1024 / 9);
         assert!(Msg::decode(&deep).is_none());
     }
 
@@ -953,5 +979,78 @@ mod tests {
         other[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
         assert!(Beacon::decode(&other).is_none());
         assert_eq!(Beacon::peek(&other), Some((VERSION - 1, b.game, b.id)));
+    }
+
+    #[test]
+    fn decode_chan_data_ref_matches_msg_decode() {
+        let valid = [
+            Msg::ChanData { socket: String::new(), channel: 0, reliable: false, data: Vec::new() },
+            Msg::ChanData { socket: "steam:p2p".into(), channel: 7, reliable: false, data: b"hello".to_vec() },
+            Msg::ChanData { socket: "rtc:room-1".into(), channel: 255, reliable: true, data: vec![0, 1, 2, 255] },
+        ];
+        for msg in valid {
+            let encoded = msg.encode();
+            let Msg::ChanData { socket, channel, reliable, data } = &msg else { unreachable!() };
+            assert_eq!(
+                decode_chan_data_ref(&encoded),
+                Some((socket.as_str(), *channel, *reliable, data.as_slice()))
+            );
+            // Every strict prefix is rejected by both decoders.
+            for cut in 0..encoded.len() {
+                assert_eq!(decode_chan_data_ref(&encoded[..cut]), None);
+                assert_eq!(Msg::decode(&encoded[..cut]), None);
+            }
+            // Trailing bytes are rejected by both decoders.
+            let mut padded = encoded.clone();
+            padded.push(0);
+            assert_eq!(decode_chan_data_ref(&padded), None);
+            assert_eq!(Msg::decode(&padded), None);
+        }
+
+        // Any non-zero reliable byte decodes as true, matching Msg::decode.
+        let mut nonzero_reliable = Msg::ChanData {
+            socket: "s".into(),
+            channel: 2,
+            reliable: true,
+            data: vec![9, 8],
+        }
+        .encode();
+        // tag(1) + socket_len(4) + socket(1) + channel(1) = index 7 is reliable.
+        nonzero_reliable[7] = 0x42;
+        assert_eq!(decode_chan_data_ref(&nonzero_reliable), Some(("s", 2, true, &[9, 8][..])));
+        assert_eq!(
+            Msg::decode(&nonzero_reliable),
+            Some(Msg::ChanData { socket: "s".into(), channel: 2, reliable: true, data: vec![9, 8] })
+        );
+
+        // Invalid UTF-8 in socket name is rejected by both decoders.
+        let mut bad_utf8 = Msg::ChanData {
+            socket: "ab".into(),
+            channel: 0,
+            reliable: false,
+            data: vec![1],
+        }
+        .encode();
+        bad_utf8[5] = 0xff;
+        bad_utf8[6] = 0xfe;
+        assert_eq!(decode_chan_data_ref(&bad_utf8), None);
+        assert_eq!(Msg::decode(&bad_utf8), None);
+
+        // Lying lengths (huge u32) are rejected without panicking.
+        assert_eq!(decode_chan_data_ref(&[13, 0xff, 0xff, 0xff, 0xff]), None);
+        assert_eq!(decode_chan_data_ref(&[13, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]), None);
+
+        // Non-ChanData messages return None.
+        for other in [
+            Msg::Bye,
+            Msg::Ack { recv: 42 },
+            Msg::ChanRequest { socket: "s".into() },
+            Msg::Numbered {
+                n: 1,
+                msg: Box::new(Msg::ChanData { socket: "s".into(), channel: 0, reliable: true, data: vec![1] }),
+            },
+        ] {
+            assert_eq!(decode_chan_data_ref(&other.encode()), None);
+        }
     }
 }
