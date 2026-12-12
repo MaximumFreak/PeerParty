@@ -12,6 +12,7 @@ peerparty_launcher_gfx = { path = "../launcher_gfx" }
 peerparty_launcher_input = { path = "../launcher_input" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
 peerparty_launcher_sys = { path = "../launcher_sys" }
+peerparty_launcher_ui_kit = { path = "../launcher_ui_kit" }
 # What the launcher and the hook agree on: messages, the frame block, the catalog.
 peerparty_protocol = { path = "../protocol" }
 # The launcher window (src/ui), shown when peerparty.exe starts with no arguments.

@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::host::pad;
+use peerparty_launcher_input::pad;
 
 /// How long the window must be in front before a press counts.
 pub const SETTLE: Duration = Duration::from_millis(400);

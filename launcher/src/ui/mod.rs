@@ -18,32 +18,32 @@
 //! is in front), it minimizes once a game starts (by default), and while a game it
 //! started runs with the window behind, the process drops to background priority.
 
-pub mod fx;
+pub use peerparty_launcher_ui_kit::fx;
 mod compat;
 mod game;
-pub mod icons;
+pub use peerparty_launcher_ui_kit::icons;
 pub(crate) mod input_stage;
 mod library;
 mod lnk;
 pub(crate) mod covers;
 pub mod mainexe;
-pub(crate) mod nav;
-mod pattern;
-mod padgate;
-mod pads;
+pub(crate) use peerparty_launcher_ui_kit::nav;
+pub(crate) use peerparty_launcher_ui_kit::pattern;
+use peerparty_launcher_ui_kit::padgate;
+use peerparty_launcher_ui_kit::pads;
 pub mod scan;
 pub mod settings;
-pub mod shared;
+pub use peerparty_launcher_ui_kit::shared;
 pub(crate) mod shell_chrome;
 #[cfg(windows)]
 pub(crate) mod shell_win;
 mod saves;
 pub use peerparty_launcher_rt::store;
-pub mod theme;
+pub use peerparty_launcher_ui_kit::theme;
 mod together;
 mod updates;
 mod welcome;
-pub(crate) mod widgets;
+pub(crate) use peerparty_launcher_ui_kit::widgets;
 
 mod app_actions;
 mod app_chrome;

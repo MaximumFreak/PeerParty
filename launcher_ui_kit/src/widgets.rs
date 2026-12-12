@@ -14,7 +14,7 @@ use super::fx;
 use super::icons::{self, Glyph, Icon};
 use super::nav::{self, NavFlags};
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, FIELD, TEXT, TEXT2, TEXT3, VIOLET};
-use crate::host::pad;
+use peerparty_launcher_input::pad;
 
 static NAV: AtomicBool = AtomicBool::new(false);
 

@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
 
-use crate::firewall;
-use crate::host::pad;
-use crate::t;
-use crate::ui::fx;
-use crate::ui::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
+use peerparty_launcher_sys::firewall;
+use peerparty_launcher_input::pad;
+use peerparty_launcher_rt::t;
+use crate::fx;
+use crate::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
 
 /// Controller glyph style values, in display/cycle order.
 pub const GLYPH_VALUES: [&str; 4] = ["auto", "xbox", "playstation", "nintendo"];
@@ -74,7 +74,7 @@ pub fn brand_mark(p: &egui::Painter, r: Rect) {
     let n = (r.width() * ppp).round().max(16.0) as usize;
     let id = egui::Id::unique(("brand_mark", n));
     let tex = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-        let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &crate::icon_art::icon_rgba(n));
+        let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &peerparty_launcher_rt::icon_art::icon_rgba(n));
         let tex = p.ctx().load_texture(format!("brand_mark_{n}"), img, TextureOptions::LINEAR);
         p.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
         tex
