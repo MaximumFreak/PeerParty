@@ -379,7 +379,13 @@ fn forget_window(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
+    VIRTUAL_CAPTURE.with(|c| {
+        if c.get() == hwnd as isize {
+            c.set(0);
+        }
+    });
     crate::sys::lock(&CONTAINED_AT_CREATE).retain(|&x| x != hwnd);
+    RAW_DEVNOTIFY_HWNDS.lock().retain(|&x| x != hwnd);
     if PRIMARY_HWND.compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
         PRIMARY_DRAWN.store(false, Ordering::Release);
     }

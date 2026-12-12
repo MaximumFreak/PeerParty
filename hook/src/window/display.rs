@@ -240,12 +240,16 @@ pub(super) static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::n
 /// Monitor handle `MODE_LISTS` was built for; invalidated whenever a copy moves across monitors.
 pub(super) static MODE_LISTS_MONITOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+pub(super) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
+    format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
+}
+
 /// `EnumDisplaySettings*`'s numbered modes (`mode` 0, 1, ...) in a pane (`modes`): the
 /// pane's size at each refresh rate the monitor has at its current resolution, and no
 /// other size, as DXGI's and Direct3D 9's lists are. A game that checks its saved
 /// resolution against the list (or picks the largest) finds the pane's. `call(i, buf)`
 /// is the real call for mode `i`; `key` names the display. None: not answered here.
-pub(super) fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: impl Fn(u32, *mut u8) -> i32) -> Option<i32> {
+pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut u8, call: impl Fn(u32, *mut u8) -> i32) -> Option<i32> {
     if dm.is_null() || mode == ENUM_CURRENT_SETTINGS || mode == ENUM_REGISTRY_SETTINGS {
         return None;
     }
@@ -263,7 +267,7 @@ pub(super) fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: i
     if dm_size < off_h + 4 {
         return None;
     }
-    let key = format!("{}{key}", if wide { "w:" } else { "a:" });
+    let key = mode_list_key(wide, flags, &key);
     let cached = crate::sys::lock(&MODE_LISTS).iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone());
     let list = match cached {
         Some(l) => l,
@@ -290,7 +294,13 @@ pub(super) fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: i
                     l.push(i);
                 }
             }
-            crate::sys::lock(&MODE_LISTS).push((key, l.clone()));
+            let mut lists = crate::sys::lock(&MODE_LISTS);
+            if !lists.iter().any(|(k, _)| *k == key) {
+                if lists.len() >= 64 {
+                    lists.remove(0);
+                }
+                lists.push((key, l.clone()));
+            }
             l
         }
     };
@@ -337,7 +347,7 @@ pub(super) fn display_key_a(dev: *const u8) -> String {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_W.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+        if let Some(r) = pane_mode(display_key_w(dev), true, 0, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
             return r;
         }
         let ok = unsafe { h.call(dev, mode, dm) };
@@ -351,7 +361,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
         let Some(h) = ENUM_DISP_A.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+        if let Some(r) = pane_mode(display_key_a(dev), false, 0, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
             return r;
         }
         let ok = unsafe { h.call(dev, mode, dm) };
@@ -367,7 +377,7 @@ crate::sys::ffi::ffi_fn! {
     /// process's.
     pub(super) unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+        if let Some(r) = pane_mode(display_key_w(dev), true, flags, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
             return r;
         }
         let ok = unsafe { h.call(dev, mode, dm, flags) };
@@ -381,7 +391,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
         let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
-        if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+        if let Some(r) = pane_mode(display_key_a(dev), false, flags, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
             return r;
         }
         let ok = unsafe { h.call(dev, mode, dm, flags) };
