@@ -649,7 +649,10 @@ impl Blitter {
         if egui.slot_batches[slot].is_empty() {
             return;
         }
-        let (Some(vb), Some(ib)) = (egui.vb[slot].as_ref(), egui.ib[slot].as_ref()) else {
+        let (Some(vb_buf), Some(ib_buf)) = (
+            egui.vb[slot].as_ref().map(|b| b.buffer),
+            egui.ib[slot].as_ref().map(|b| b.buffer),
+        ) else {
             return;
         };
         let Some(pipe) = egui.pipeline_for(self.dev, g, target_format, pass) else {
@@ -660,8 +663,8 @@ impl Blitter {
         unsafe {
             (g.f.bind_pipeline)(cmd, 0, pipe);
             (g.f.push_raw)(cmd, egui.pipeline_layout, 0x1, 0, 8, screen_size.as_ptr().cast::<c_void>());
-            (g.f.bind_vertex_buffers)(cmd, 0, 1, &vb.buffer, &zero_off);
-            (g.f.bind_index_buffer)(cmd, ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+            (g.f.bind_vertex_buffers)(cmd, 0, 1, &vb_buf, &zero_off);
+            (g.f.bind_index_buffer)(cmd, ib_buf, 0, VK_INDEX_TYPE_UINT32);
             let mut last_scissor: Option<[u32; 4]> = None;
             let mut last_tex: Option<egui::TextureId> = None;
             for batch in &egui.slot_batches[slot] {
