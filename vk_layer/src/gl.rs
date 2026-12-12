@@ -93,6 +93,28 @@ pub(crate) fn should_skip_real_swap(
     skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
 }
 
+/// Tracks drawable/surface changes on a GL context entry. Returns `true` when the
+/// drawable changed, invalidating cached default-framebuffer properties and forcing a
+/// real swap on the new drawable's first frame.
+pub(crate) fn on_drawable_change(
+    last_drawable: &mut Option<usize>,
+    drawable_key: usize,
+    last_real_swap_size: &mut Option<(u32, u32)>,
+    skipped_since_real: &mut u32,
+    default_fb_props: Option<&mut Option<(bool, bool)>>,
+) -> bool {
+    if *last_drawable == Some(drawable_key) {
+        return false;
+    }
+    *last_drawable = Some(drawable_key);
+    *last_real_swap_size = None;
+    *skipped_since_real = 0;
+    if let Some(props) = default_fb_props {
+        *props = None;
+    }
+    true
+}
+
 /// Maps a DRM fourcc returned by `eglExportDMABUFImageQueryMESA` to `(vk_format, dxgi_format)`
 /// accepted by the Linux Vulkan compositor (`protocol::dmabuf`).
 pub(crate) fn drm_fourcc_to_formats(code: u32) -> Option<(u32, u32)> {
@@ -199,8 +221,8 @@ pub(crate) mod imp {
 
     use super::{
         check_gl_skip_swap, drm_fourcc_to_formats, ext_string_has, is_gl_layer_enabled,
-        select_free_slot, should_skip_real_swap, validate_export_query, validate_exported_planes,
-        y_flip_blit_rect,
+        on_drawable_change, select_free_slot, should_skip_real_swap, validate_export_query,
+        validate_exported_planes, y_flip_blit_rect,
     };
 
     fn gl_layer_enabled() -> bool {
@@ -1407,6 +1429,7 @@ pub(crate) mod imp {
         capture: Option<GlSurfaceCapture>,
         force_linear: bool,
         failed_dims: Option<(u32, u32)>,
+        last_drawable: Option<usize>,
         last_real_swap_size: Option<(u32, u32)>,
         skipped_since_real: u32,
     }
@@ -1951,6 +1974,7 @@ pub(crate) mod imp {
 
     unsafe fn capture_current_frame(
         ctx_key: usize,
+        drawable_key: usize,
         width: u32,
         height: u32,
         egl_ctx_info: Option<(*mut c_void, *mut c_void)>,
@@ -1997,6 +2021,7 @@ pub(crate) mod imp {
                     capture: None,
                     force_linear: false,
                     failed_dims: None,
+                    last_drawable: None,
                     last_real_swap_size: None,
                     skipped_since_real: 0,
                 },
@@ -2011,6 +2036,13 @@ pub(crate) mod imp {
         let Some(entry) = contexts.get_mut(&ctx_key) else {
             return GlCaptureResult::default();
         };
+        on_drawable_change(
+            &mut entry.last_drawable,
+            drawable_key,
+            &mut entry.last_real_swap_size,
+            &mut entry.skipped_since_real,
+            entry.capture.as_mut().map(|c| &mut c.default_fb_props),
+        );
         let gl = entry.gl;
 
         // Drain host replies (`Release`, `SurfaceReject`, `PaceRing`) without blocking.
@@ -2343,7 +2375,7 @@ pub(crate) mod imp {
                 if !ctx.is_null()
                     && let Some((w, h)) = query_glx_size(dpy, drawable, glx)
                 {
-                    result = capture_current_frame(ctx as usize, w, h, None);
+                    result = capture_current_frame(ctx as usize, drawable, w, h, None);
                 }
             }
             if !result.skip_real_swap
@@ -2418,8 +2450,13 @@ pub(crate) mod imp {
                         && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
                         && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
                     {
-                        result =
-                            capture_current_frame(ctx as usize, wu, hu, Some((dpy, ctx)));
+                        result = capture_current_frame(
+                            ctx as usize,
+                            surface as usize,
+                            wu,
+                            hu,
+                            Some((dpy, ctx)),
+                        );
                     }
                 }
             }
@@ -2643,6 +2680,67 @@ mod tests {
             dims,
             Some(dims),
             KEEPALIVE_SWAP_INTERVAL - 1
+        ));
+    }
+
+    #[test]
+    fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
+        let mut last_drawable = None;
+        let mut last_real_swap_size = Some((1280, 720));
+        let mut skipped_since_real = 12;
+        let mut fb_props = Some((false, true));
+
+        // First binding to drawable 0x1001 invalidates initial state.
+        assert!(on_drawable_change(
+            &mut last_drawable,
+            0x1001,
+            &mut last_real_swap_size,
+            &mut skipped_since_real,
+            Some(&mut fb_props),
+        ));
+        assert_eq!(last_drawable, Some(0x1001));
+        assert_eq!(last_real_swap_size, None);
+        assert_eq!(skipped_since_real, 0);
+        assert_eq!(fb_props, None);
+
+        // Steady-state frames on the same drawable preserve cached props and skip counters.
+        last_real_swap_size = Some((1280, 720));
+        skipped_since_real = 5;
+        fb_props = Some((true, true));
+        assert!(!on_drawable_change(
+            &mut last_drawable,
+            0x1001,
+            &mut last_real_swap_size,
+            &mut skipped_since_real,
+            Some(&mut fb_props),
+        ));
+        assert_eq!(last_real_swap_size, Some((1280, 720)));
+        assert_eq!(skipped_since_real, 5);
+        assert_eq!(fb_props, Some((true, true)));
+
+        // Switching to a different drawable/surface (even at the same resolution) forces
+        // re-querying GL_SAMPLE_BUFFERS/GL_DOUBLEBUFFER and a real first swap.
+        assert!(on_drawable_change(
+            &mut last_drawable,
+            0x2002,
+            &mut last_real_swap_size,
+            &mut skipped_since_real,
+            Some(&mut fb_props),
+        ));
+        assert_eq!(last_drawable, Some(0x2002));
+        assert_eq!(last_real_swap_size, None);
+        assert_eq!(skipped_since_real, 0);
+        assert_eq!(fb_props, None);
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            (1280, 720),
+            last_real_swap_size,
+            skipped_since_real,
         ));
     }
 }
