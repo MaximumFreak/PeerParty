@@ -37,8 +37,9 @@ pub(super) fn keep_focus(hwnd: usize) {
     }
     let unicode = unsafe { IsWindowUnicode(h) } != 0;
     // The procedure is known before the window can call the wrapper.
+    let wrap = wrapper();
     let old = unsafe { real_proc(h, unicode) };
-    if old == 0 {
+    if old == 0 || old == wrap {
         return;
     }
     {
@@ -53,10 +54,10 @@ pub(super) fn keep_focus(hwnd: usize) {
         }
         w.push(Wrapped { hwnd, old: old as usize, unicode, owed_active: false });
     }
-    let was = unsafe { set_real_proc(h, unicode, wrapper()) };
+    let was = unsafe { set_real_proc(h, unicode, wrap) };
     {
         let mut w = crate::sys::lock(&WRAPPED);
-        if was == 0 {
+        if was == 0 || was == wrap {
             w.retain(|x| x.hwnd != hwnd);
             return;
         }

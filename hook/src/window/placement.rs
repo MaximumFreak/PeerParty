@@ -661,7 +661,11 @@ crate::sys::ffi::ffi_fn! {
         // HWND_NOTOPMOST only takes it down: that one goes through (unless also showing).
         const HWND_NOTOPMOST: isize = -2;
         if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
-            return unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
+            let rc = unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
+            if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+                tell_true_place(h, (x, y));
+            }
+            return rc;
         }
         if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
             told_kept("SetWindowPos");

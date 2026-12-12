@@ -248,8 +248,15 @@ crate::sys::ffi::ffi_fn! {
     /// Win32's thread-local capture semantics) while focus-spoofing is active.
     pub(super) unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
         let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
-        if !FOCUS_SPOOF.load(Ordering::Relaxed) || hwnd == 0 {
+        if !FOCUS_SPOOF.load(Ordering::Relaxed) {
             return real;
+        }
+        if hwnd == 0 {
+            let prev = VIRTUAL_CAPTURE.with(|c| c.replace(0));
+            return if real != 0 { real } else { prev };
+        }
+        if real == 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd as HWND) } == 0 {
+            return 0;
         }
         let prev = VIRTUAL_CAPTURE.with(|c| c.replace(hwnd));
         if real != 0 { real } else { prev }

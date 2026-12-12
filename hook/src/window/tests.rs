@@ -678,3 +678,28 @@ fn forwarded_win_input_helpers_pack_mouse_and_key_messages() {
     // Extended navigation key (Left Arrow = 0x25) sets bit 24.
     assert_ne!(key_lparam(0x25, 0x4B, true) & (1isize << 24), 0);
 }
+
+#[test]
+fn mode_list_key_distinguishes_wide_flags_and_device() {
+    let base = mode_list_key(true, 0, r"\\.\display1");
+    assert_ne!(base, mode_list_key(false, 0, r"\\.\display1"));
+    assert_ne!(base, mode_list_key(true, 2, r"\\.\display1"));
+    assert_ne!(base, mode_list_key(true, 4, r"\\.\display1"));
+    assert_ne!(base, mode_list_key(true, 0, r"\\.\display2"));
+}
+
+#[test]
+fn forget_window_clears_raw_devnotify_and_virtual_capture() {
+    let hwnd: usize = 0xDEAD_BEEF;
+    record_raw_devnotify(
+        &[RawInputDevice { usage_page: 1, usage: 5, flags: RIDEV_DEVNOTIFY_FLAG, hwnd_target: hwnd as isize }],
+        0,
+    );
+    assert!(RAW_DEVNOTIFY_HWNDS.lock().contains(&hwnd));
+    VIRTUAL_CAPTURE.with(|c| c.set(hwnd as isize));
+
+    forget_window(hwnd);
+
+    assert!(!RAW_DEVNOTIFY_HWNDS.lock().contains(&hwnd));
+    assert_eq!(VIRTUAL_CAPTURE.with(|c| c.get()), 0);
+}
