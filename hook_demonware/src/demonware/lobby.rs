@@ -43,7 +43,7 @@ pub fn remember_session_key(key: [u8; 24]) {
 
 /// The session key in a client auth message: the 24 bytes before PeerParty's mark in
 /// the server ticket it carries, else the latest sign-in's.
-pub(crate) fn session_key_in(auth: &[u8]) -> Option<[u8; 24]> {
+pub fn session_key_in(auth: &[u8]) -> Option<[u8; 24]> {
     let at = auth.windows(4).position(|w| w == SERVER_TICKET_MARK);
     if let Some(i) = at.filter(|i| *i >= 24) {
         return auth[i - 24..i].try_into().ok();

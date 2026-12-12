@@ -496,7 +496,7 @@ static SWEEP_PENDING: AtomicBool = AtomicBool::new(false);
 /// Whether the Demonware layer is running against official servers and should snapshot
 /// verified files the game writes into its `LPC\` folder into PeerParty's publisher cache.
 pub fn harvest_wanted() -> bool {
-    crate::net::enabled() && !crate::net::skip("demonware") && crate::config::modes::official("demonware")
+    crate::net::enabled() && !crate::net::skip("demonware") && crate::host::modes::official("demonware")
 }
 
 /// Whether `path` is a file directly inside `<game_dir>\LPC\`.

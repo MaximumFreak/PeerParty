@@ -1934,6 +1934,7 @@ name = "peerparty_hook"
 version = "1.5.4"
 dependencies = [
  "peerparty_core",
+ "peerparty_hook_demonware",
  "peerparty_hook_eos",
  "peerparty_hook_galaxy",
  "peerparty_hook_gfwl",
@@ -1951,6 +1952,17 @@ dependencies = [
  "sha2",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "peerparty_hook_demonware"
+version = "1.5.4"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+ "retour",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

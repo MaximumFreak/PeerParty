@@ -26,8 +26,8 @@ pub struct Reader<'a> {
     pub at: usize,
 }
 
-pub(crate) const STRING: u8 = 0x10;
-pub(crate) const BLOB: u8 = 0x13;
+pub const STRING: u8 = 0x10;
+pub const BLOB: u8 = 0x13;
 
 impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8]) -> Self {

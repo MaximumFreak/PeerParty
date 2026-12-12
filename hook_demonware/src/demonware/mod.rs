@@ -52,25 +52,12 @@ pub fn is_host(host: &str) -> bool {
     h.ends_with(HOST_SUFFIX)
 }
 
-/// Demonware's sign-in hosts on the local HTTPS server.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
-    name: "demonware",
-    cert_names: || vec!["*.prod.demonware.net", "*.demonware.net"],
-    is_host,
-    handle: auth::handle,
-    upgrade: None,
-    reads_root_early: || false,
-};
-
-/// Lookups of Demonware's hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService { layer: "demonware", is_host, redirect };
-
 /// Whether the stand-in is on for this game (see the module comment).
 pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("demonware")
         && crate::config::HookConfig::global().demonware != Some(false)
-        && !crate::config::modes::official("demonware")
+        && !crate::host::modes::official("demonware")
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -81,7 +68,7 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn set_active() {
     ACTIVE.store(true, Ordering::Relaxed);
 }

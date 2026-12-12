@@ -142,6 +142,8 @@ fn main() {
         "hook_video/Cargo.toml",
         "hook_voice/src",
         "hook_voice/Cargo.toml",
+        "hook_demonware/src",
+        "hook_demonware/Cargo.toml",
         "hook_eos/src",
         "hook_eos/Cargo.toml",
         "hook_galaxy/src",
