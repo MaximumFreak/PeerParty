@@ -265,6 +265,20 @@ pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: 
     }
 }
 
+/// Sends `pkts` (`(payload, destination)`) over `sock`. Returns the number of datagrams
+/// accepted by the OS.
+pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
+    let mut sent = 0usize;
+    for &(data, dst) in pkts {
+        match sock.send_to(data, dst) {
+            Ok(_) => sent += 1,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => {}
+        }
+    }
+    sent
+}
+
 /// with broadcast on. std can't set SO_REUSEADDR before bind, so this builds the socket
 /// with winsock.
 pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {

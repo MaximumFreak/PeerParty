@@ -280,7 +280,7 @@ pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> 
     }
     let mut s = Session::new(addr, sh.epoch(), now, false, sh.mode());
     s.punch_for = punch_for;
-    s.send_init(&sh.cx(), now);
+    s.send_init(&mut sh.cx(), now);
     ss.insert(addr, s);
     true
 }
@@ -299,20 +299,22 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
     let Some(p) = &sh.pubs else { return };
     let now = Instant::now();
     let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
     {
         let mut ss = sh.sessions.lock();
-        let cx = sh.cx();
+        let mut cx = sh.cx_batched(&mut tx);
         let gone: Vec<SocketAddr> =
             ss.values().filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f))).map(|s| s.addr).collect();
         for a in gone {
             let Some(mut s) = ss.remove(&a) else { continue };
-            s.send_close(&cx, now, true);
+            s.send_close(&mut cx, now, true);
             sh.block_addr(a, s.fp.as_deref(), now);
             acts.push(Act::Log(format!("{} ({}) is on the block list: dropped", redact::addr(a), s.fp.as_deref().unwrap_or("?"))));
             acts.push(Act::Gone(s.bridge.take_bridge(), true));
             acts.push(Act::Ban(a));
         }
     }
+    tx.flush(&sh.sock, sh.sock6.as_ref());
     run(sh, &mut acts);
 }
 
@@ -580,7 +582,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
                 s.punch_for = PUNCH_FOR;
                 s.relay_token = Some(token);
-                s.send_init(&sh.cx(), now);
+                s.send_init(&mut sh.cx(), now);
                 ss.insert(synth, s);
                 sh.log(&format!("relay: initiating encrypted tunnel to {}", redact::addr(synth)));
             }

@@ -257,6 +257,124 @@ pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: 
     }
 }
 
+#[cfg(target_os = "linux")]
+fn sockaddr_into_storage(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    match addr {
+        SocketAddr::V4(v4) => {
+            let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = v4.port().to_be();
+            sin.sin_addr.s_addr = u32::from(*v4.ip()).to_be();
+            unsafe {
+                (&mut storage as *mut libc::sockaddr_storage)
+                    .cast::<libc::sockaddr_in>()
+                    .write_unaligned(sin);
+            }
+            (storage, size_of::<libc::sockaddr_in>() as libc::socklen_t)
+        }
+        SocketAddr::V6(v6) => {
+            let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = v6.port().to_be();
+            sin6.sin6_flowinfo = v6.flowinfo().to_be();
+            sin6.sin6_addr.s6_addr = v6.ip().octets();
+            sin6.sin6_scope_id = v6.scope_id();
+            unsafe {
+                (&mut storage as *mut libc::sockaddr_storage)
+                    .cast::<libc::sockaddr_in6>()
+                    .write_unaligned(sin6);
+            }
+            (storage, size_of::<libc::sockaddr_in6>() as libc::socklen_t)
+        }
+    }
+}
+
+/// Sends `pkts` (`(payload, destination)`) over `sock`, batching up to 64 datagrams per
+/// `sendmmsg` syscall on Linux. Returns the number of datagrams accepted by the OS.
+#[cfg(target_os = "linux")]
+pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
+    if pkts.is_empty() {
+        return 0;
+    }
+    if pkts.len() == 1 {
+        return usize::from(sock.send_to(pkts[0].0, pkts[0].1).is_ok());
+    }
+    const MAX_BATCH: usize = 64;
+    let fd = sock.as_raw_fd();
+    let mut addrs: [libc::sockaddr_storage; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    let mut iovs: [libc::iovec; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    let mut msgs: [libc::mmsghdr; MAX_BATCH] = unsafe { std::mem::zeroed() };
+    let mut total_sent = 0usize;
+
+    for chunk in pkts.chunks(MAX_BATCH) {
+        let len = chunk.len();
+        for (i, &(data, dst)) in chunk.iter().enumerate() {
+            let (storage, addr_len) = sockaddr_into_storage(dst);
+            addrs[i] = storage;
+            iovs[i].iov_base = data.as_ptr() as *mut libc::c_void;
+            iovs[i].iov_len = data.len();
+            msgs[i].msg_hdr = unsafe { std::mem::zeroed() };
+            msgs[i].msg_hdr.msg_namelen = addr_len;
+            msgs[i].msg_hdr.msg_iovlen = 1 as _;
+            msgs[i].msg_len = 0;
+        }
+        let addrs_ptr = addrs.as_mut_ptr();
+        let iovs_ptr = iovs.as_mut_ptr();
+        for (i, msg) in msgs[..len].iter_mut().enumerate() {
+            msg.msg_hdr.msg_name = unsafe { addrs_ptr.add(i).cast() };
+            msg.msg_hdr.msg_iov = unsafe { iovs_ptr.add(i) };
+        }
+        let mut offset = 0usize;
+        while offset < len {
+            let n = unsafe {
+                libc::sendmmsg(
+                    fd,
+                    msgs.as_mut_ptr().add(offset),
+                    (len - offset) as libc::c_uint,
+                    0,
+                )
+            };
+            if n > 0 {
+                let sent = (n as usize).min(len - offset);
+                offset += sent;
+                total_sent += sent;
+            } else if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == io::ErrorKind::WouldBlock
+                    || matches!(err.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK | libc::ENOBUFS | libc::ENOMEM))
+                {
+                    return total_sent;
+                }
+                // Destination-specific failure (e.g. ENETUNREACH/EMSGSIZE): skip this
+                // packet and continue so other peers in the batch are unaffected.
+                offset += 1;
+            } else {
+                return total_sent;
+            }
+        }
+    }
+    total_sent
+}
+
+/// Sends `pkts` (`(payload, destination)`) over `sock`. Returns the number of datagrams
+/// accepted by the OS.
+#[cfg(not(target_os = "linux"))]
+pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
+    let mut sent = 0usize;
+    for &(data, dst) in pkts {
+        match sock.send_to(data, dst) {
+            Ok(_) => sent += 1,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => {}
+        }
+    }
+    sent
+}
+
 fn set_int(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: libc::c_int) -> io::Result<()> {
     let r = unsafe {
         libc::setsockopt(fd, level, opt, (&v as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t)

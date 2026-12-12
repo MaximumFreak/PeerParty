@@ -548,7 +548,14 @@ impl Shared {
                 (None, None) => unreachable!("a room always has a key"),
             }),
             relay: self.relay_addr.lock().map(|a| (a, self.relay_room_tag, self.relay_token)),
+            tx: None,
         }
+    }
+
+    fn cx_batched<'a>(&'a self, tx: &'a mut TxBatch) -> Ctx<'a> {
+        let mut cx = self.cx();
+        cx.tx = Some(tx);
+        cx
     }
 
     pub(super) fn nat_stride(&self) -> Option<i32> {
@@ -925,14 +932,16 @@ impl Inet {
         self.sh.naps.stop();
         self.release_port_map();
         let now = Instant::now();
+        let mut tx = TxBatch::default();
         let gone: Vec<Session> = {
             let mut s = self.sh.sessions.lock();
-            let cx = self.sh.cx();
+            let mut cx = self.sh.cx_batched(&mut tx);
             for v in s.values_mut().filter(|v| v.handshake.is_confirmed()) {
-                v.send_close(&cx, now, true);
+                v.send_close(&mut cx, now, true);
             }
             s.drain().map(|(_, v)| v).collect()
         };
+        tx.flush(&self.sh.sock, self.sh.sock6.as_ref());
         for v in gone {
             if let Some(b) = v.bridge.bridge() {
                 self.sh.host.tunnel_down(b.mesh, true);
@@ -965,12 +974,18 @@ fn is_tunnel_pkt(d: &[u8]) -> bool {
     d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO
 }
 
-fn dispatch_session_batch(sh: &Arc<Shared>, acts: &mut ActBuf, f: impl FnOnce(&mut HashMap<SocketAddr, Session>, &mut ActBuf)) {
+fn dispatch_session_batch(
+    sh: &Arc<Shared>,
+    acts: &mut ActBuf,
+    tx: &mut TxBatch,
+    f: impl FnOnce(&mut HashMap<SocketAddr, Session>, &mut ActBuf, &mut TxBatch),
+) {
     let has_waiters = {
         let mut s = sh.sessions.lock();
-        f(&mut s, acts);
+        f(&mut s, acts, tx);
         sh.drain_waiters.load(Ordering::Relaxed) > 0
     };
+    tx.flush(&sh.sock, sh.sock6.as_ref());
     if has_waiters {
         sh.drained.notify_all();
     }
@@ -981,6 +996,7 @@ fn recv_loop(sh: &Arc<Shared>) {
     let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
     let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
     let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else { continue };
         batch.clear();
@@ -1010,11 +1026,11 @@ fn recv_loop(sh: &Arc<Shared>) {
         }
 
         if has_session_pkt {
-            dispatch_session_batch(sh, &mut acts, |s, acts| {
+            dispatch_session_batch(sh, &mut acts, &mut tx, |s, acts, tx| {
                 for &(idx, len, from) in &batch {
                     let d = &mut bufs[idx][..len];
                     if is_tunnel_pkt(d) {
-                        on_packet_into(sh, s, from, d, now, acts);
+                        on_packet_into(sh, s, from, d, now, acts, tx);
                     } else if relay_addr == Some(from) {
                         let fwd = relay::decode(d).and_then(|frame| match frame {
                             relay::Frame::Forward { room_tag, src, dst, payload }
@@ -1030,7 +1046,7 @@ fn recv_loop(sh: &Arc<Shared>) {
                         });
                         if let Some((src, off, plen)) = fwd {
                             let synth = relay::synthetic_addr(&src);
-                            on_packet_relayed_into(sh, s, synth, &mut d[off..off + plen], now, Some(src), acts);
+                            on_packet_relayed_into(sh, s, synth, &mut d[off..off + plen], now, Some(src), acts, tx);
                         }
                     }
                 }
@@ -1108,6 +1124,7 @@ fn recv6_loop(sh: &Arc<Shared>) {
     let mut bufs: Vec<Vec<u8>> = (0..RECV_BATCH).map(|_| vec![0u8; 65536]).collect();
     let mut batch: Vec<(usize, usize, SocketAddr)> = Vec::with_capacity(RECV_BATCH);
     let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else { continue };
         batch.clear();
@@ -1118,11 +1135,11 @@ fn recv6_loop(sh: &Arc<Shared>) {
         if !batch.iter().any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len])) {
             continue;
         }
-        dispatch_session_batch(sh, &mut acts, |s, acts| {
+        dispatch_session_batch(sh, &mut acts, &mut tx, |s, acts, tx| {
             for &(idx, len, from) in &batch {
                 let d = &mut bufs[idx][..len];
                 if is_v6_pkt(d) {
-                    on_packet_into(sh, s, from, d, now, acts);
+                    on_packet_into(sh, s, from, d, now, acts, tx);
                 }
             }
         });
@@ -1131,13 +1148,15 @@ fn recv6_loop(sh: &Arc<Shared>) {
 
 fn tick_loop(sh: &Arc<Shared>) {
     let mut acts = ActBuf::default();
+    let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         let has_waiters = {
             let mut ss = sh.sessions.lock();
-            tick_sessions_into(sh, &mut ss, now, &mut acts);
+            tick_sessions_into(sh, &mut ss, now, &mut acts, &mut tx);
             sh.drain_waiters.load(Ordering::Relaxed) > 0
         };
+        tx.flush(&sh.sock, sh.sock6.as_ref());
         run(sh, &mut acts);
         if has_waiters {
             sh.drained.notify_all();
@@ -1483,6 +1502,7 @@ mod tests {
             loss: 0,
             signer: None,
             relay: None,
+            tx: None,
         };
         let now = Instant::now();
         let v4: SocketAddr = "203.0.113.5:4000".parse().unwrap();
@@ -1500,28 +1520,28 @@ mod tests {
         assert_eq!(addrs6_frame(&addrs).len(), 2 + MAX_ALT * 18);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(false, true), &f, now, &mut ActBuf::default()).is_ok());
+        assert!(frames(&mut s, &mut cx(false, true), &f, now, &mut ActBuf::default()).is_ok());
         assert_eq!(s.alt, addrs[1..].iter().filter(|a| a.port() != 3).take(MAX_ALT).copied().collect::<Vec<_>>());
         assert!(s.probe_until.is_some() && s.path == v4);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f, now, &mut ActBuf::default()).is_ok());
+        assert!(frames(&mut s, &mut cx(true, true), &f, now, &mut ActBuf::default()).is_ok());
         assert_eq!(s.alt[..2], addrs[1..3]);
 
         // No IPv6 socket here: ignored.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, false), &f, now, &mut ActBuf::default()).is_ok());
+        assert!(frames(&mut s, &mut cx(true, false), &f, now, &mut ActBuf::default()).is_ok());
         assert!(s.alt.is_empty() && s.probe_until.is_none());
 
         // Cut short: a bad frame ends the session.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &cx(true, true), &f[..f.len() - 1], now, &mut ActBuf::default()).is_err());
-        assert!(frames(&mut s, &cx(true, true), &[F_ADDRS6], now, &mut ActBuf::default()).is_err());
+        assert!(frames(&mut s, &mut cx(true, true), &f[..f.len() - 1], now, &mut ActBuf::default()).is_err());
+        assert!(frames(&mut s, &mut cx(true, true), &[F_ADDRS6], now, &mut ActBuf::default()).is_err());
 
         // The peer stopped listing the address we use: back to its IPv4 one.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
         s.path = addrs[1];
-        assert!(frames(&mut s, &cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut ActBuf::default()).is_ok());
+        assert!(frames(&mut s, &mut cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut ActBuf::default()).is_ok());
         assert_eq!((s.path, s.alt.clone()), (v4, vec![addrs[3]]));
     }
 

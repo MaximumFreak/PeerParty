@@ -237,6 +237,9 @@ pub struct DirectWriter {
     /// Public sessions: our Hello carries our public name, not the LAN one.
     ours: Option<HelloRewriter>,
     write_timeout: Option<Duration>,
+    /// Reusable TX batch queue for flushing multi-segment stream bursts after releasing
+    /// `Shared::sessions`. Boxed to keep `DirectTunnel` compact.
+    tx: Box<TxBatch>,
 }
 
 impl DirectWriter {
@@ -244,7 +247,7 @@ impl DirectWriter {
         self.write_timeout = timeout;
     }
 
-    fn write_slices_atomic(&self, slices: &[&[u8]]) -> io::Result<()> {
+    fn write_slices_atomic(&mut self, slices: &[&[u8]]) -> io::Result<()> {
         let Some(sh) = self.sh.upgrade() else {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel stopped"));
         };
@@ -265,7 +268,10 @@ impl DirectWriter {
                 }
                 // Sent now, not at the next tick (up to a timer tick, 15.6 ms on
                 // Windows, on every message's way).
-                s.flush(&sh.cx(), Instant::now());
+                let mut cx = sh.cx_batched(&mut self.tx);
+                s.flush(&mut cx, Instant::now());
+                drop(ss);
+                self.tx.flush(&sh.sock, sh.sock6.as_ref());
                 return Ok(());
             }
             let wait_for = match deadline {
@@ -290,7 +296,7 @@ impl DirectWriter {
         }
     }
 
-    fn write_chunked(&self, data: &[u8]) -> io::Result<()> {
+    fn write_chunked(&mut self, data: &[u8]) -> io::Result<()> {
         for chunk in data.chunks(WRITE_CHUNK) {
             self.write_slices_atomic(&[chunk])?;
         }
@@ -457,6 +463,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         closed: closed.clone(),
         ours: (sh.mode() == Mode::Public).then(HelloRewriter::default),
         write_timeout: None,
+        tx: Box::default(),
     };
     let dgram_tx: Arc<dyn Fn(&[u8]) + Send + Sync> = {
         let sh = Arc::downgrade(sh);
@@ -471,7 +478,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             }
             let mut ss = sh.sessions.lock();
             let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
-            s.send_dgram(&sh.cx(), data, Instant::now());
+            s.send_dgram(&mut sh.cx(), data, Instant::now());
         })
     };
     let direct = DirectTunnel {
