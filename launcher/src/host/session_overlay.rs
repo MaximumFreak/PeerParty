@@ -1727,7 +1727,7 @@ mod overlay_unit_tests {
         let mut dst = vec![0u8; 4 * 3 * 4];
         // Blit at (3, 1) so right column clips cleanly against mon_w=4.
         blit_canvas_into_monitor_rgba(&mut dst, 4, 3, &canvas, 3, 1);
-        let p0 = (1 * 4 + 3) * 4;
+        let p0 = (4 + 3) * 4;
         assert_eq!(&dst[p0..p0 + 4], &[0x11, 0x22, 0x33, 0xFF]);
         let p1 = (2 * 4 + 3) * 4;
         assert_eq!(&dst[p1..p1 + 4], &[0x77, 0x88, 0x99, 0xCC]);
@@ -1934,7 +1934,7 @@ mod overlay_unit_tests {
         blend_canvas_into_monitor_rgba(&mut dst, 2, 2, &half, 0, 0);
         assert_eq!(dst[0], 0x80);
         assert_eq!(dst[1], 0x80);
-        assert!(dst[2] > 200 && dst[2] <= 255);
+        assert!(dst[2] > 200);
         assert_eq!(dst[3], 255);
     }
 }

@@ -186,6 +186,7 @@ static TICKET_DATA: Mutex<Vec<u8>> = Mutex::new("steam.lan.user.ticket_data", Ve
 /// its own, which carries the data the game put in it for PeerParty's sign-in to read:
 /// Some(the call's handle). None for any other game, whose request goes to Steam. Both
 /// the flat function and the C++ stand-in (steamp2p.rs) come here.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn encrypted_ticket_requested(data: *const u8, len: i32) -> Option<u64> {
     if !crate::demonware::active() {
         return None;

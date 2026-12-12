@@ -574,7 +574,7 @@
 
         host.reconcile_pane_overlay_monitors();
         assert!(!host.panes[1].visible, "Compact Overlay landing on shell_monitor must be hidden");
-        assert_eq!(host.shell.monitor_overlay_owner.get(0).copied().flatten(), Some(OverlayOwner::Shell), "ShellUi owner on Monitor 0 must stay intact");
+        assert_eq!(host.shell.monitor_overlay_owner.first().copied().flatten(), Some(OverlayOwner::Shell), "ShellUi owner on Monitor 0 must stay intact");
         assert_eq!(host.shell.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
     }
 

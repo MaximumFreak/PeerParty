@@ -1457,6 +1457,13 @@ fn rumble(i: usize, this: usize, params: *const u8) {
     unsafe { h.call(this, params) }
 }
 
+/// How many `GetCurrentReading` and `GetNextReading` methods are hooked.
+#[cfg(test)]
+pub(super) fn reads_hooked() -> usize {
+    let n = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0 && **a != usize::MAX).count();
+    n(&CURRENT.addrs) + n(&NEXT.addrs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1796,11 +1803,4 @@ mod tests {
         }
         unsafe { release(gi) };
     }
-}
-
-/// How many `GetCurrentReading` and `GetNextReading` methods are hooked.
-#[cfg(test)]
-pub(super) fn reads_hooked() -> usize {
-    let n = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0 && **a != usize::MAX).count();
-    n(&CURRENT.addrs) + n(&NEXT.addrs)
 }

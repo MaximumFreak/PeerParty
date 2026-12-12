@@ -70,7 +70,7 @@ pub use ticket::{
     parse_running_sentinel_pid, signal_curtain_dismiss, ticket_path, write_handoff_exec,
     write_handoff_files,
 };
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 use ticket::*;
 
 /// Initiates a seamless Gaming Mode -> Plasma multi-display handoff: writes the one-shot

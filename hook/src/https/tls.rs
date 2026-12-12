@@ -1112,8 +1112,8 @@ mod tests {
             s
         };
         assert_eq!(count_ours(real), (before, 0), "Windows' ROOT store itself is unchanged");
-        assert!(opens_root(b"System\0".as_ptr(), 0x0001_0000, wide("Root").as_ptr() as *const _));
-        assert!(!opens_root(b"System\0".as_ptr(), 0x0001_0000, wide("ROOTS").as_ptr() as *const _));
+        assert!(opens_root(c"System".as_ptr().cast(), 0x0001_0000, wide("Root").as_ptr() as *const _));
+        assert!(!opens_root(c"System".as_ptr().cast(), 0x0001_0000, wide("ROOTS").as_ptr() as *const _));
         assert!(!opens_root(CERT_STORE_PROV_MEMORY as _, 0, ptr::null()));
     }
 }

@@ -515,8 +515,7 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
     let mut rtv = 0usize;
     assert!(vcall!(r.dev, 9, fn(usize, usize, *mut usize) -> i32, target, 0, &mut rtv) >= 0);
 
-    let mut pane = Pane::default();
-    pane.opened = r.open(&s);
+    let mut pane = Pane { opened: r.open(&s), ..Default::default() };
     r.upload(pane.opened.as_mut().unwrap(), 0, 1);
 
     // Draw with CAS OFF (plain bilinear).

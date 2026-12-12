@@ -1481,7 +1481,7 @@ mod tests {
         assert!(!reg::exists(&key));
         assert_eq!(reg::import(&file, "Software\\", true).unwrap(), 2);
         assert!(reg::exists(&format!(r"{key}\Sub")));
-        reg::delete(&key.rsplit_once('\\').unwrap().0.to_string());
+        reg::delete(key.rsplit_once('\\').unwrap().0);
         let _ = std::fs::remove_dir_all(&b);
     }
 

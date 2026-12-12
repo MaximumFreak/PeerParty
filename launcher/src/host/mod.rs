@@ -68,6 +68,7 @@ mod render;
 pub(crate) use peerparty_launcher_gfx::ring;
 // The Linux window's drawing (tested on Windows too, where Vulkan is).
 #[cfg(any(unix, test))]
+#[cfg_attr(not(unix), allow(unused_imports))]
 pub(crate) use peerparty_launcher_gfx::vkblit;
 #[cfg(unix)]
 pub(crate) use peerparty_launcher_display::x11;

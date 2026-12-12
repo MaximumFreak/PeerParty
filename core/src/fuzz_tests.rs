@@ -312,7 +312,7 @@ fn relay_frames_survive_mutation_and_noise() {
     let dst = [3u8; 16];
     let nonce = [4u8; 8];
     let cookie = [5u8; 16];
-    let seeds = vec![
+    let seeds = [
         relay::encode_challenge_req(&nonce),
         relay::encode_challenge_ack(&nonce, &cookie),
         relay::encode_register(&room, &src, &nonce, &cookie),

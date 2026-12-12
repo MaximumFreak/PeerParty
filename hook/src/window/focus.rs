@@ -287,11 +287,6 @@ pub fn spoof_raw_input_wparam(msg: u32, wparam: usize, focus_spoof: bool) -> usi
 }
 
 #[cfg(test)]
-pub(crate) fn wrap_window_for_test(hwnd: usize) {
-    keep_focus(hwnd);
-}
-
-#[cfg(test)]
 pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
     crate::sys::lock(&WRAPPED).iter().any(|x| x.hwnd == hwnd)
 }

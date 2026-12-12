@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn reads_unaligned_wstr_and_sockaddr() {
-        let mut buf = vec![0u8; 1 + 10];
+        let mut buf = [0u8; 1 + 10];
         for (i, ch) in "test\0".encode_utf16().enumerate() {
             buf[1 + i * 2..1 + i * 2 + 2].copy_from_slice(&ch.to_le_bytes());
         }

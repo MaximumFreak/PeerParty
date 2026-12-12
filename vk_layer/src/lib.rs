@@ -2276,8 +2276,10 @@ mod linux {
             let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
             let fake_queue = (&mut fake_queue_obj as *mut usize).cast::<c_void>();
 
-            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
-            mem_props.memory_type_count = 1;
+            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties {
+                memory_type_count: 1,
+                ..Default::default()
+            };
             mem_props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
             let mut inner = DeviceInner {
@@ -2481,8 +2483,10 @@ mod linux {
             let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
             let fake_queue = (&mut fake_queue_obj as *mut usize).cast::<c_void>();
 
-            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
-            mem_props.memory_type_count = 1;
+            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties {
+                memory_type_count: 1,
+                ..Default::default()
+            };
             mem_props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
             let mut inner = DeviceInner {
@@ -2655,8 +2659,10 @@ mod linux {
             let fake_dev = (&mut fake_dev_obj as *mut usize).cast::<c_void>();
             let fake_queue = (&mut fake_queue_obj as *mut usize).cast::<c_void>();
 
-            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
-            mem_props.memory_type_count = 1;
+            let mut mem_props = vk::VkPhysicalDeviceMemoryProperties {
+                memory_type_count: 1,
+                ..Default::default()
+            };
             mem_props.memory_types[0].property_flags = vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
             let mut inner = DeviceInner {

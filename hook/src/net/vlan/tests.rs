@@ -178,7 +178,7 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
 
     // Ensure WinSock is initialized via std::net.
     let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM as i32, IPPROTO_TCP) };
+    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
     assert_ne!(s, INVALID_SOCKET);
     struct Guard(usize);
     impl Drop for Guard {
@@ -212,7 +212,7 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
     use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, listen, socket};
 
     let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM as i32, IPPROTO_TCP) };
+    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
     assert_ne!(s, INVALID_SOCKET);
     struct Guard(usize);
     impl Drop for Guard {

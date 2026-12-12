@@ -74,10 +74,10 @@ fn dialog_class_recognizes_atom_and_string_safely() {
     assert!(!is_dialog_class_w(wide("#3277").as_ptr()));
     assert!(!is_dialog_class_w(wide("#327701").as_ptr()));
     assert!(!is_dialog_class_w(wide("A").as_ptr()));
-    assert!(is_dialog_class_a(b"#32770\0".as_ptr()));
-    assert!(!is_dialog_class_a(b"#3277\0".as_ptr()));
-    assert!(!is_dialog_class_a(b"#327701\0".as_ptr()));
-    assert!(!is_dialog_class_a(b"A\0".as_ptr()));
+    assert!(is_dialog_class_a(c"#32770".as_ptr().cast()));
+    assert!(!is_dialog_class_a(c"#3277".as_ptr().cast()));
+    assert!(!is_dialog_class_a(c"#327701".as_ptr().cast()));
+    assert!(!is_dialog_class_a(c"A".as_ptr().cast()));
 }
 
 #[test]
@@ -541,7 +541,7 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
     wcw.lpfnWndProc = Some(proc_w);
     wcw.lpszClassName = cls_w.as_ptr();
     unsafe { RegisterClassW(&wcw) };
-    let ha = unsafe { CreateWindowExA(0, cls_a.as_ptr(), b"\0".as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    let ha = unsafe { CreateWindowExA(0, cls_a.as_ptr(), c"".as_ptr().cast(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
     let hw = unsafe { CreateWindowExW(0, cls_w.as_ptr(), [0u16].as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
     assert!(!ha.is_null() && !hw.is_null());
 

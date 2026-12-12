@@ -128,7 +128,7 @@ fn two_copies_meet_lobby_and_talk() {
         value: Value::Bool(true),
         public: true,
     };
-    b.update(&hosted.id, None, &[ready.clone()], &[]).unwrap();
+    b.update(&hosted.id, None, std::slice::from_ref(&ready), &[]).unwrap();
     wait(&a, &mut ea, |e| {
         *e == Event::MemberUpdated {
             lobby: hosted.id.clone(),

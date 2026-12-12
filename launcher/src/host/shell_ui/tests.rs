@@ -895,7 +895,7 @@
     #[cfg(unix)]
     #[test]
     fn off_monitor_esc_does_not_dismiss_shell_ui() {
-        struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+        struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
         impl Drop for UnixInputGuard {
             fn drop(&mut self) {
                 input::capture(false);
@@ -963,7 +963,7 @@
     #[cfg(unix)]
     #[test]
     fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
-        struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+        struct UnixInputGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
         impl Drop for UnixInputGuard {
             fn drop(&mut self) {
                 input::capture(false);
@@ -1259,7 +1259,7 @@
 
     #[test]
     fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
-        struct CleanupGuard(std::sync::MutexGuard<'static, ()>);
+        struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
         impl Drop for CleanupGuard {
             fn drop(&mut self) {
                 #[cfg(unix)]
@@ -1329,7 +1329,7 @@
 
     #[test]
     fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter() {
-        struct CleanupGuard(std::sync::MutexGuard<'static, ()>);
+        struct CleanupGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
         impl Drop for CleanupGuard {
             fn drop(&mut self) {
                 #[cfg(unix)]

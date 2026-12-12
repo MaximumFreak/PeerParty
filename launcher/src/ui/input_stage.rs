@@ -1753,8 +1753,8 @@ mod tests {
         let mut o = GameOptions { players: 4, split_screen: true, ..Default::default() };
         let names = vec!["Player 1".into(), "Player 2".into(), "Player 3".into(), "Player 4".into()];
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
-        let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
-        let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
+        let modal_w = (screen.width() - 32.0).clamp(320.0, 1080.0);
+        let modal_h = (screen.height() - 32.0).clamp(320.0, 720.0);
         let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
         for _ in 0..2 {
             let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };

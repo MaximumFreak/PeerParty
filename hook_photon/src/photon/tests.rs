@@ -322,7 +322,7 @@ pub(super) fn rounds() -> usize {
 #[test]
 fn fuzz_messages_and_hellos() {
     let aes = Aes256::new(&[7u8; 32]);
-    let msgs = vec![
+    let msgs = [
         Msg::Request(Request { code: 230, params: vec![(220, s("1.0")), (224, s("app")), (1, every_shape())] }),
         Msg::Response(Response { code: 226, ret: -2, debug: Some("no".into()), params: vec![(249, every_shape())] }),
         Msg::Event(EventMsg { code: 253, params: vec![(251, every_shape())] }),
