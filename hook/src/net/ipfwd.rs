@@ -206,8 +206,9 @@ fn completed_by_events(handles: &[usize]) {
         return;
     }
     let candidates: Vec<usize> = {
-        let m = crate::sys::lock(&PENDING);
-        m.iter()
+        let t = crate::sys::lock(&PENDING);
+        t.map
+            .iter()
             .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))
             .map(|(ov, _)| *ov)
             .collect()
@@ -274,9 +275,14 @@ fn waits_matter() -> bool {
 }
 
 #[inline]
-fn event_bit(h: usize) -> u64 {
+fn event_bit_index(h: usize) -> usize {
     let x = (h as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    1u64 << (x >> 58)
+    (x >> 58) as usize
+}
+
+#[inline]
+fn event_bit(h: usize) -> u64 {
+    1u64 << event_bit_index(h)
 }
 
 #[inline]
@@ -718,30 +724,127 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+struct PendingTable {
+    map: HashMap<usize, Pending>,
+    /// Per-bit refcount for `EVENT_MASK` (one bucket per bit of the 64-bit bloom filter).
+    event_buckets: [u16; 64],
+    /// Total entries in `map` with `event != 0`.
+    event_count: usize,
+    /// Cached 64-bit mask matching non-zero entries of `event_buckets`.
+    event_mask: u64,
+}
+
+impl PendingTable {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            event_buckets: [0; 64],
+            event_count: 0,
+            event_mask: 0,
+        }
+    }
+
+    fn inc_event(&mut self, event: usize) {
+        if event == 0 {
+            return;
+        }
+        let idx = event_bit_index(event);
+        let prev = self.event_buckets[idx];
+        self.event_buckets[idx] = prev.saturating_add(1);
+        self.event_count += 1;
+        if prev == 0 {
+            self.event_mask |= 1u64 << idx;
+        }
+    }
+
+    fn dec_event(&mut self, event: usize) {
+        if event == 0 {
+            return;
+        }
+        let idx = event_bit_index(event);
+        let next = self.event_buckets[idx].saturating_sub(1);
+        self.event_buckets[idx] = next;
+        self.event_count = self.event_count.saturating_sub(1);
+        if next == 0 {
+            self.event_mask &= !(1u64 << idx);
+        }
+    }
+
+    fn publish_counts(&self) {
+        EVENT_MASK.store(self.event_mask, Ordering::Release);
+        EVENT_PENDING.store(self.event_count, Ordering::Release);
+        ANY_PENDING.store(!self.map.is_empty(), Ordering::Relaxed);
+    }
+
+    fn insert(&mut self, ov: usize, p: Pending) {
+        let new_event = p.event;
+        let old_event = self.map.insert(ov, p).map_or(0, |o| o.event);
+        if old_event != new_event {
+            self.dec_event(old_event);
+            self.inc_event(new_event);
+            self.publish_counts();
+        } else {
+            ANY_PENDING.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(&mut self, ov: usize) -> Option<Pending> {
+        let p = self.map.remove(&ov)?;
+        if p.event != 0 {
+            self.dec_event(p.event);
+            self.publish_counts();
+        } else if self.map.is_empty() {
+            ANY_PENDING.store(false, Ordering::Relaxed);
+        }
+        Some(p)
+    }
+
+    fn retain_routines(&mut self) {
+        let mut dropped_events = false;
+        let buckets = &mut self.event_buckets;
+        let count = &mut self.event_count;
+        let mask = &mut self.event_mask;
+        self.map.retain(|_, p| {
+            if p.routine.is_some() {
+                true
+            } else {
+                if p.event != 0 {
+                    let idx = event_bit_index(p.event);
+                    let next = buckets[idx].saturating_sub(1);
+                    buckets[idx] = next;
+                    *count = count.saturating_sub(1);
+                    if next == 0 {
+                        *mask &= !(1u64 << idx);
+                    }
+                    dropped_events = true;
+                }
+                false
+            }
+        });
+        if dropped_events || self.map.is_empty() {
+            self.publish_counts();
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.map.clear();
+        self.event_buckets = [0; 64];
+        self.event_count = 0;
+        self.event_mask = 0;
+        self.publish_counts();
+    }
+}
+
 /// Receives in flight, by their OVERLAPPED. ANY_PENDING spares the completion hooks a
 /// lock when there are none.
-static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> =
-    LazyLock::new(|| Mutex::new("net.ipfwd.pending", HashMap::new()));
+static PENDING: LazyLock<Mutex<PendingTable>> =
+    LazyLock::new(|| Mutex::new("net.ipfwd.pending", PendingTable::new()));
 static ANY_PENDING: AtomicBool = AtomicBool::new(false);
 /// How many of those name an event (`Pending::event`): only then can a wait finish one.
 static EVENT_PENDING: AtomicUsize = AtomicUsize::new(0);
 /// 64-bit bloom filter over active `Pending::event` handles so unrelated waits skip `PENDING`.
 static EVENT_MASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// PENDING changed (`m` is it, locked): the counts the hooks read without the lock.
-fn counted(m: &HashMap<usize, Pending>) {
-    let mut cnt = 0usize;
-    let mut mask = 0u64;
-    for p in m.values() {
-        if p.event != 0 {
-            cnt += 1;
-            mask |= event_bit(p.event);
-        }
-    }
-    EVENT_MASK.store(mask, Ordering::Release);
-    EVENT_PENDING.store(cnt, Ordering::Release);
-    ANY_PENDING.store(!m.is_empty(), Ordering::Relaxed);
-}
 /// More than this many in flight: the game collects them some way that isn't hooked,
 /// so the table is cleared rather than grown.
 const MAX_PENDING: usize = 4096;
@@ -1809,60 +1912,158 @@ crate::sys::ffi::ffi_fn! {
 static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> =
     LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new()));
 
+const PAGE_SIZE: usize = 4096;
+const PAGE_MASK: usize = !(PAGE_SIZE - 1);
+const PAGE_CACHE_SLOTS: usize = 8;
+/// Short TTL for recently-validated 4 KiB pages on the overlapped completion hot path.
+/// Steady-state ring-buffer / socket-pool `from` addresses skip per-packet `VirtualQuery`
+/// transitions once promoted, while one-shot buffers and page-crossing spans always probe.
+const PAGE_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Clone, Copy)]
+struct PageCacheSlot {
+    page: usize,
+    validated_at: Option<std::time::Instant>,
+    promoted: bool,
+}
+
+struct ReadablePageCache {
+    slots: [PageCacheSlot; PAGE_CACHE_SLOTS],
+    next: usize,
+}
+
+impl ReadablePageCache {
+    const fn new() -> Self {
+        Self {
+            slots: [PageCacheSlot {
+                page: 0,
+                validated_at: None,
+                promoted: false,
+            }; PAGE_CACHE_SLOTS],
+            next: 0,
+        }
+    }
+
+    fn is_readable(
+        &mut self,
+        addr: usize,
+        len: usize,
+        now: std::time::Instant,
+        probe: impl FnOnce(usize, usize) -> bool,
+    ) -> bool {
+        if len == 0 || addr < 0x1_0000 {
+            return false;
+        }
+        let Some(end_inclusive) = addr.checked_add(len - 1) else {
+            return false;
+        };
+        let page = addr & PAGE_MASK;
+        if (end_inclusive & PAGE_MASK) != page {
+            return probe(addr, len);
+        }
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.page == page) {
+            if slot.promoted
+                && slot
+                    .validated_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < PAGE_CACHE_TTL)
+            {
+                return true;
+            }
+            if probe(addr, len) {
+                slot.promoted = true;
+                slot.validated_at = Some(now);
+                return true;
+            }
+            slot.page = 0;
+            slot.validated_at = None;
+            slot.promoted = false;
+            return false;
+        }
+        if !probe(addr, len) {
+            return false;
+        }
+        let idx = self.next;
+        self.next = (self.next + 1) % PAGE_CACHE_SLOTS;
+        self.slots[idx] = PageCacheSlot {
+            page,
+            validated_at: Some(now),
+            promoted: false,
+        };
+        true
+    }
+}
+
+thread_local! {
+    static FROM_PAGE_CACHE: std::cell::RefCell<ReadablePageCache> =
+        const { std::cell::RefCell::new(ReadablePageCache::new()) };
+}
+
+fn from_readable(addr: usize, len: usize) -> bool {
+    FROM_PAGE_CACHE.with(|cache| {
+        if let Ok(mut c) = cache.try_borrow_mut() {
+            c.is_readable(
+                addr,
+                len,
+                std::time::Instant::now(),
+                crate::sys::read::readable,
+            )
+        } else {
+            crate::sys::read::readable(addr, len)
+        }
+    })
+}
+
 fn note_pending(ov: usize, p: Pending) {
-    let mut m = crate::sys::lock(&PENDING);
-    if m.len() >= MAX_PENDING && !m.contains_key(&ov) {
+    let mut t = crate::sys::lock(&PENDING);
+    if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
         log!(
             "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
         );
         // Not the ones with a completion routine: ours has to find the game's to call.
-        m.retain(|_, p| p.routine.is_some());
-        counted(&m);
+        t.retain_routines();
     }
-    let new_event = p.event;
-    let old = m.insert(ov, p);
-    if old.is_some_and(|o| o.event != 0 && o.event != new_event) {
-        counted(&m);
-    } else {
-        if old.is_some_and(|o| o.event != 0) {
-            // Same event handle replaced: count and mask unchanged.
-        } else if new_event != 0 {
-            EVENT_MASK.fetch_or(event_bit(new_event), Ordering::Release);
-            EVENT_PENDING.fetch_add(1, Ordering::Release);
-        }
-        ANY_PENDING.store(true, Ordering::Relaxed);
-    }
+    t.insert(ov, p);
 }
 
 fn take_pending(ov: usize) -> Option<Pending> {
     if ov == 0 || !ANY_PENDING.load(Ordering::Relaxed) {
         return None;
     }
-    let mut m = crate::sys::lock(&PENDING);
-    let p = m.remove(&ov);
-    if p.as_ref().is_some_and(|p| p.event != 0) {
-        counted(&m);
-    } else if m.is_empty() {
-        ANY_PENDING.store(false, Ordering::Relaxed);
+    crate::sys::lock(&PENDING).remove(ov)
+}
+
+fn take_pending_on(s: usize, ov: usize) -> Option<Pending> {
+    if ov == 0 || !ANY_PENDING.load(Ordering::Relaxed) {
+        return None;
     }
-    p
+    let mut t = crate::sys::lock(&PENDING);
+    if t.map.get(&ov).is_some_and(|p| p.socket == s) {
+        t.remove(ov)
+    } else {
+        None
+    }
 }
 
 /// An OVERLAPPED starts another operation: a receive noted for it was collected some
 /// way we didn't see, and is forgotten (one with a routine of ours ran it already).
 fn overlapped_reused(ov: usize) {
     if ov != 0 && ANY_PENDING.load(Ordering::Relaxed) {
-        let mut m = crate::sys::lock(&PENDING);
-        if m.get(&ov).is_some_and(|p| p.routine.is_none())
-            && let Some(p) = m.remove(&ov)
-        {
-            if p.event != 0 {
-                counted(&m);
-            } else if m.is_empty() {
-                ANY_PENDING.store(false, Ordering::Relaxed);
-            }
+        let mut t = crate::sys::lock(&PENDING);
+        if t.map.get(&ov).is_some_and(|p| p.routine.is_none()) {
+            t.remove(ov);
         }
     }
+}
+
+fn finish_pending(p: Pending, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i32)) -> Pending {
+    // fix_from checks the buffer still holds one of the forwarder's loopback aliases
+    // or a virtual LAN backing address, so one the game has reused since is left alone;
+    // one no longer there isn't read.
+    if ok && p.cap > 0 && from_readable(p.from, p.cap as usize) {
+        let mut len = p.cap;
+        fix(p.socket, p.from as *mut u8, &mut len);
+    }
+    p
 }
 
 /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
@@ -1878,28 +2079,15 @@ fn completed_with(
     fix: impl FnOnce(usize, *mut u8, *mut i32),
 ) -> Option<Pending> {
     let p = take_pending(ov)?;
-    // fix_from checks the buffer still holds one of the forwarder's loopback aliases
-    // or a virtual LAN backing address, so one the game has reused since is left alone;
-    // one no longer there isn't read.
-    if ok && p.cap > 0 && crate::sys::read::readable(p.from, p.cap as usize) {
-        let mut len = p.cap;
-        fix(p.socket, p.from as *mut u8, &mut len);
-    }
-    Some(p)
+    Some(finish_pending(p, ok, fix))
 }
 
 /// A completion on socket `s`: only a receive noted on that socket is taken.
 fn completed_on(s: usize, ov: usize, ok: bool) -> Option<Pending> {
-    if ov == 0 || !ANY_PENDING.load(Ordering::Relaxed) {
-        return None;
-    }
-    if crate::sys::lock(&PENDING)
-        .get(&ov)
-        .is_some_and(|p| p.socket != s)
-    {
-        return None;
-    }
-    completed(ov, ok)
+    let p = take_pending_on(s, ov)?;
+    Some(finish_pending(p, ok, |sock, from, fromlen| unsafe {
+        fix_from(sock, from, fromlen)
+    }))
 }
 
 /// GetOverlappedResult(Ex) returned `ok` (padblock's detours call this): a receive
@@ -2194,10 +2382,7 @@ mod tests {
         assert!(take_pending(100).is_none());
         assert!(take_pending(9).is_some());
         assert!(take_pending(100 + MAX_PENDING - 1).is_some());
-        let mut m = crate::sys::lock(&PENDING);
-        m.clear();
-        counted(&m);
-        drop(m);
+        crate::sys::lock(&PENDING).clear();
 
         // Left behind (collected unseen), then the OVERLAPPED reused: forgotten, unless
         // a routine of ours still has to run.
@@ -2214,10 +2399,7 @@ mod tests {
         // A sender buffer no longer there isn't read (address 0x1000 is never mapped).
         note_pending(8, plain);
         assert!(completed(8, true).is_some());
-        let mut m = crate::sys::lock(&PENDING);
-        m.clear();
-        counted(&m);
-        drop(m);
+        crate::sys::lock(&PENDING).clear();
     }
 
     /// A receive the game collects by waiting on its OVERLAPPED's event is taken once the
@@ -2244,18 +2426,18 @@ mod tests {
         assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 1);
         completed_by_events(&[0x1234]);
         assert!(
-            crate::sys::lock(&PENDING).contains_key(&at),
+            crate::sys::lock(&PENDING).map.contains_key(&at),
             "still running"
         );
         ov[0] = 0;
         completed_by_events(&[0x9999]);
         assert!(
-            crate::sys::lock(&PENDING).contains_key(&at),
+            crate::sys::lock(&PENDING).map.contains_key(&at),
             "another event"
         );
         completed_by_events(&[0x1234]);
         assert!(
-            !crate::sys::lock(&PENDING).contains_key(&at),
+            !crate::sys::lock(&PENDING).map.contains_key(&at),
             "finished and waited for"
         );
         let hs = [7usize, 8, 9];
@@ -2479,5 +2661,209 @@ mod tests {
             },
         );
         assert!(completed(13, true).is_some());
+    }
+
+    #[test]
+    fn event_mask_bucket_refcounts_handle_collisions_and_replacements() {
+        let _one = crate::sys::lock(&SERIAL);
+        crate::sys::lock(&PENDING).clear();
+
+        let h1 = 0x100usize;
+        let b1 = event_bit_index(h1);
+        let mut h2 = 0usize;
+        let mut h3 = 0usize;
+        for cand in 0x101usize..0x2000 {
+            let idx = event_bit_index(cand);
+            if h2 == 0 && idx == b1 {
+                h2 = cand;
+            } else if h3 == 0 && idx != b1 {
+                h3 = cand;
+            }
+            if h2 != 0 && h3 != 0 {
+                break;
+            }
+        }
+        assert_ne!(h2, 0);
+        assert_ne!(h3, 0);
+        assert_eq!(event_bit_index(h1), event_bit_index(h2));
+        assert_ne!(event_bit_index(h1), event_bit_index(h3));
+
+        let make = |event| Pending {
+            socket: 5,
+            from: 0x1000,
+            cap: 16,
+            routine: None,
+            event,
+        };
+
+        note_pending(1, make(h1));
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 1);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), event_bit(h1));
+        assert!(handles_may_match(&[h1]));
+        assert!(handles_may_match(&[h2]));
+        assert!(!handles_may_match(&[h3]));
+
+        // Second handle colliding on the same bit increments the bucket refcount.
+        note_pending(2, make(h2));
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 2);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), event_bit(h1));
+        assert_eq!(crate::sys::lock(&PENDING).event_buckets[b1], 2);
+
+        // Distinct bit sets its own bucket.
+        note_pending(3, make(h3));
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            EVENT_MASK.load(Ordering::Acquire),
+            event_bit(h1) | event_bit(h3)
+        );
+
+        // Removing h1 must keep the shared bit set because h2 is still pending.
+        assert!(take_pending(1).is_some());
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 2);
+        assert_eq!(crate::sys::lock(&PENDING).event_buckets[b1], 1);
+        assert_eq!(
+            EVENT_MASK.load(Ordering::Acquire),
+            event_bit(h1) | event_bit(h3)
+        );
+        assert!(handles_may_match(&[h2]));
+
+        // Replacing ov=2's event from h2 -> h3 drops b1 to 0 and clears its bit.
+        note_pending(2, make(h3));
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 2);
+        assert_eq!(crate::sys::lock(&PENDING).event_buckets[b1], 0);
+        assert_eq!(
+            crate::sys::lock(&PENDING).event_buckets[event_bit_index(h3)],
+            2
+        );
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), event_bit(h3));
+        assert!(!handles_may_match(&[h1]));
+        assert!(handles_may_match(&[h3]));
+
+        assert!(take_pending(2).is_some());
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 1);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), event_bit(h3));
+
+        assert!(take_pending(3).is_some());
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 0);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), 0);
+        assert!(!ANY_PENDING.load(Ordering::Relaxed));
+
+        crate::sys::lock(&PENDING).clear();
+    }
+
+    #[test]
+    fn take_pending_on_matches_only_target_socket() {
+        let _one = crate::sys::lock(&SERIAL);
+        crate::sys::lock(&PENDING).clear();
+
+        let ev = 0x4444usize;
+        note_pending(
+            10,
+            Pending {
+                socket: 5,
+                from: 0x1000,
+                cap: 16,
+                routine: None,
+                event: ev,
+            },
+        );
+        note_pending(
+            11,
+            Pending {
+                socket: 6,
+                from: 0x2000,
+                cap: 16,
+                routine: None,
+                event: 0,
+            },
+        );
+
+        assert!(take_pending_on(5, 0).is_none());
+        // Mismatched socket leaves entry and event counts untouched.
+        assert!(take_pending_on(6, 10).is_none());
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 1);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), event_bit(ev));
+
+        // Matching socket removes entry and updates event mask in one lock.
+        assert!(take_pending_on(5, 10).is_some_and(|p| p.socket == 5 && p.from == 0x1000));
+        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 0);
+        assert_eq!(EVENT_MASK.load(Ordering::Acquire), 0);
+        assert!(ANY_PENDING.load(Ordering::Relaxed));
+        assert!(take_pending_on(5, 10).is_none());
+
+        assert!(take_pending_on(6, 11).is_some_and(|p| p.socket == 6 && p.from == 0x2000));
+        assert!(!ANY_PENDING.load(Ordering::Relaxed));
+
+        crate::sys::lock(&PENDING).clear();
+    }
+
+    #[test]
+    fn readable_page_cache_promotes_reused_pages_and_respects_ttl_and_boundaries() {
+        let mut cache = ReadablePageCache::new();
+        let t0 = std::time::Instant::now();
+        let mut probes = 0usize;
+
+        // First two accesses on the same 4 KiB page both probe; the second promotes.
+        assert!(cache.is_readable(0x20_0010, 16, t0, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 1);
+        assert!(cache.is_readable(0x20_0040, 16, t0, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 2);
+
+        // Steady-state hits within TTL skip VirtualQuery.
+        let within = t0 + std::time::Duration::from_millis(10);
+        assert!(cache.is_readable(0x20_0080, 28, within, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 2);
+
+        // After TTL expiry, re-probes and refreshes when still readable.
+        let expired = t0 + PAGE_CACHE_TTL + std::time::Duration::from_millis(1);
+        assert!(cache.is_readable(0x20_0080, 28, expired, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 3);
+
+        // If a subsequent re-probe fails (page freed), evicts the slot and returns false.
+        let expired2 = expired + PAGE_CACHE_TTL + std::time::Duration::from_millis(1);
+        assert!(!cache.is_readable(0x20_0080, 28, expired2, |_, _| {
+            probes += 1;
+            false
+        }));
+        assert_eq!(probes, 4);
+        assert!(cache.is_readable(0x20_0080, 28, expired2, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 5);
+
+        // Page-crossing span always bypasses the single-page cache.
+        assert!(cache.is_readable(0x20_0ff8, 16, within, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 6);
+
+        // Null/low addresses, zero len, and overflow return false without probing.
+        assert!(!cache.is_readable(0x1000, 16, within, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert!(!cache.is_readable(0x20_0010, 0, within, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert!(!cache.is_readable(usize::MAX - 4, 16, within, |_, _| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 6);
     }
 }
