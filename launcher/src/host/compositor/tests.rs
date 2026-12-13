@@ -1577,3 +1577,91 @@ fn compute_fit_rotated_aspect_crops_internal_letterbox_and_zooms_on_fill() {
     assert!((uv_native[2] - 0.725).abs() < 1e-4);
     assert!((uv_native[3] - 1.0).abs() < 1e-4);
 }
+
+#[test]
+fn shared_stage_preview_routing_tracks_host_and_target_across_monitors() {
+    let mon0 = HD;
+    let mon1 = MonitorBounds { x: 1920, ..HD };
+    let mon2 = MonitorBounds { x: 3840, ..HD };
+    let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![mon0, mon1, mon2], 3);
+    let instances: Vec<InstanceConn> = (0..3)
+        .map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i)))
+        .collect();
+
+    // Initially no monitor is previewing another.
+    for m in 0..3 {
+        assert!(!c.is_previewing_other_monitor(m));
+        assert_eq!(c.stage_target_monitor(m), m);
+        assert_eq!(c.preview_host_for(m), None);
+    }
+
+    // Monitor 0 previews Monitor 2.
+    c.set_stage_monitor_on(0, Some(2), &instances);
+    assert!(c.is_previewing_other_monitor(0));
+    assert!(!c.is_previewing_other_monitor(1));
+    assert!(!c.is_previewing_other_monitor(2));
+    assert_eq!(c.stage_target_monitor(0), 2);
+    assert_eq!(c.stage_target_monitor(1), 1);
+    assert_eq!(c.stage_target_monitor(2), 2);
+    assert_eq!(c.preview_host_for(2), Some(0));
+    assert_eq!(c.preview_host_for(0), None);
+    assert_eq!(c.preview_host_for(1), None);
+
+    // Switching preview host from Monitor 0 to Monitor 1 previewing Monitor 0 updates both.
+    c.set_stage_monitor_on(1, Some(0), &instances);
+    assert!(!c.is_previewing_other_monitor(0));
+    assert!(c.is_previewing_other_monitor(1));
+    assert_eq!(c.stage_target_monitor(0), 0);
+    assert_eq!(c.stage_target_monitor(1), 0);
+    assert_eq!(c.preview_host_for(0), Some(1));
+    assert_eq!(c.preview_host_for(2), None);
+
+    // Selecting self (Some(1) on host 1) or None clears the stage preview cleanly.
+    c.set_stage_monitor_on(1, Some(1), &instances);
+    assert_eq!(c.stage_monitor(), None);
+    for m in 0..3 {
+        assert!(!c.is_previewing_other_monitor(m));
+        assert_eq!(c.stage_target_monitor(m), m);
+        assert_eq!(c.preview_host_for(m), None);
+    }
+}
+
+#[test]
+fn shared_click_focus_respects_monitor_permissions_and_live_state() {
+    let mon0 = HD;
+    let mon1 = MonitorBounds { x: 1920, ..HD };
+    let c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![mon0, mon1], 2);
+    let mut instances: Vec<InstanceConn> = (0..2)
+        .map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i)))
+        .collect();
+
+    // Clicking P2 on Monitor 1 switches focus from P1 when mouse forwarding and click-focus allow it.
+    assert_eq!(
+        c.try_click_focus(1, 500, 500, 0, true, &[true, true], &instances),
+        Some(1)
+    );
+    // Clicking already-focused pane is a no-op.
+    assert_eq!(
+        c.try_click_focus(0, 500, 500, 0, true, &[true, true], &instances),
+        None
+    );
+    // Disabled mouse forwarding or disallowed click-focus blocks the switch.
+    assert_eq!(
+        c.try_click_focus(1, 500, 500, 0, false, &[true, true], &instances),
+        None
+    );
+    assert_eq!(
+        c.try_click_focus(1, 500, 500, 0, true, &[true, false], &instances),
+        None
+    );
+    // Out-of-bounds monitor or dead instance never takes focus.
+    assert_eq!(
+        c.try_click_focus(2, 500, 500, 0, true, &[true, true], &instances),
+        None
+    );
+    instances[1].mark_gone();
+    assert_eq!(
+        c.try_click_focus(1, 500, 500, 0, true, &[true, true], &instances),
+        None
+    );
+}
