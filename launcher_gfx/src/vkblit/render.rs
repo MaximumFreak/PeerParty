@@ -559,7 +559,7 @@ impl Blitter {
                 (g.f.bind_pipeline)(cmd, 0, opaque_pipe);
                 for &(i, is_dmabuf) in &drawn {
                     #[cfg(unix)]
-                    let (desc_set, src_size, shader_mode) = if is_dmabuf {
+                    let (desc_set, src_size, shader_mode, y_flip) = if is_dmabuf {
                         let Some(dp) = self.dmabuf_panes[i].as_ref() else {
                             continue;
                         };
@@ -567,20 +567,35 @@ impl Blitter {
                         let Some(slot_img) = dp.slots.get(cur) else {
                             continue;
                         };
-                        (slot_img.set, (dp.width, dp.height), dp.shader_mode)
+                        (
+                            slot_img.set,
+                            (dp.width, dp.height),
+                            dp.shader_mode,
+                            dp.y_flip,
+                        )
                     } else {
                         let Some(p) = self.panes[i].as_ref() else {
                             continue;
                         };
-                        (p.set, (p.frames.width, p.frames.height), p.shader_mode)
+                        (
+                            p.set,
+                            (p.frames.width, p.frames.height),
+                            p.shader_mode,
+                            false,
+                        )
                     };
                     #[cfg(not(unix))]
-                    let (desc_set, src_size, shader_mode) = {
+                    let (desc_set, src_size, shader_mode, y_flip) = {
                         let _ = is_dmabuf;
                         let Some(p) = self.panes[i].as_ref() else {
                             continue;
                         };
-                        (p.set, (p.frames.width, p.frames.height), p.shader_mode)
+                        (
+                            p.set,
+                            (p.frames.width, p.frames.height),
+                            p.shader_mode,
+                            false,
+                        )
                     };
                     let d = panes[i].dest;
                     let x0 = d.x as f32 * inv_w - 1.0;
@@ -588,10 +603,8 @@ impl Blitter {
                     let x1 = (d.x + d.width as i32) as f32 * inv_w - 1.0;
                     let y1 = (d.y + d.height as i32) as f32 * inv_h - 1.0;
                     let uv = panes[i].uv;
-                    let u0 = uv[0].clamp(0.0, 1.0);
-                    let v0 = uv[1].clamp(0.0, 1.0);
-                    let du = (uv[2] - uv[0]).clamp(0.0, 1.0);
-                    let dv = (uv[3] - uv[1]).clamp(0.0, 1.0);
+                    let (dest_ndc, uv_rect) =
+                        pane_quad_push_rects([x0, y0, x1, y1], uv, panes[i].rotation, y_flip);
                     let src_inv = [
                         if src_size.0 > 0 {
                             1.0 / src_size.0 as f32
@@ -607,8 +620,8 @@ impl Blitter {
                     let sharpen =
                         cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
                     let push = Push {
-                        dest_ndc: [x0, y0, x1, y1],
-                        uv_rect: [u0, v0, du, dv],
+                        dest_ndc,
+                        uv_rect,
                         src_inv,
                         sharpen,
                         mode: shader_mode,
@@ -1034,4 +1047,37 @@ impl Blitter {
         self.slot = (s + 1) % FRAMES;
         ok
     }
+}
+
+/// Computes `(dest_ndc, uv_rect)` push constants for `compositor.vert`.
+///
+/// When `y_flip` is `true` (bottom-up OpenGL DMA-BUF surface), vertically mirrors the
+/// sampled source image without modifying the precompiled SPIR-V shaders by remapping
+/// `uv_rect` to `[u0, 1 - v1, du, dv]` (keeping `du >= 0` and `dv >= 0` so `sample_cas`
+/// neighbor clamping stays valid) and swapping the destination NDC axis corresponding
+/// to source Y (`cull` is `VK_CULL_MODE_NONE`).
+pub(super) fn pane_quad_push_rects(
+    dest_ndc: [f32; 4],
+    uv: [f32; 4],
+    rotation: u8,
+    y_flip: bool,
+) -> ([f32; 4], [f32; 4]) {
+    let u0 = uv[0].clamp(0.0, 1.0);
+    let v0 = uv[1].clamp(0.0, 1.0);
+    let u1 = uv[2].clamp(0.0, 1.0);
+    let v1 = uv[3].clamp(0.0, 1.0);
+    let du = (u1 - u0).clamp(0.0, 1.0);
+    let dv = (v1 - v0).clamp(0.0, 1.0);
+    if !y_flip {
+        return (dest_ndc, [u0, v0, du, dv]);
+    }
+    let uv_rect = [u0, (1.0 - v1).clamp(0.0, 1.0), du, dv];
+    let flipped_ndc = if (rotation & 3) % 2 == 1 {
+        // 90° / 270° rotation: source vertical axis maps to screen X.
+        [dest_ndc[2], dest_ndc[1], dest_ndc[0], dest_ndc[3]]
+    } else {
+        // 0° / 180° rotation: source vertical axis maps to screen Y.
+        [dest_ndc[0], dest_ndc[3], dest_ndc[2], dest_ndc[1]]
+    };
+    (flipped_ndc, uv_rect)
 }

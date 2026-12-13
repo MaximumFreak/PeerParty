@@ -134,19 +134,60 @@ pub(crate) fn drm_fourcc_to_formats(code: u32) -> Option<(u32, u32)> {
     }
 }
 
-/// Computes `glBlitFramebuffer` coordinates `(src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0,
-/// dst_x1, dst_y1)` to copy a `width x height` OpenGL backbuffer (bottom-left origin) into a
-/// top-down Vulkan/compositor texture (top-left origin).
-pub(crate) fn y_flip_blit_rect(
-    width: u32,
-    height: u32,
-) -> Option<(i32, i32, i32, i32, i32, i32, i32, i32)> {
+/// Computes upright `glBlitFramebuffer` coordinates `(x0, y0, x1, y1)` for a `width x height`
+/// OpenGL backbuffer. The host compositor flips Y in its shader (`DmabufSurface::y_flip = true`),
+/// allowing both MSAA resolves and non-MSAA copies to complete in a single upright blit pass.
+pub(crate) fn upright_blit_rect(width: u32, height: u32) -> Option<(i32, i32, i32, i32)> {
     if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
         return None;
     }
     let w = i32::try_from(width).ok()?;
     let h = i32::try_from(height).ok()?;
-    Some((0, 0, w, h, 0, h, w, 0))
+    Some((0, 0, w, h))
+}
+
+/// Number of frames between synchronous `glXQueryDrawable` size refreshes on the same
+/// `(dpy, drawable)` pair (~0.5s at 60 FPS), avoiding per-frame X11 round-trips while
+/// still picking up window resizes promptly.
+pub(crate) const GLX_SIZE_REQUERY_INTERVAL: u32 = 30;
+
+/// Per-thread cache for `query_glx_size` results to avoid per-frame synchronous X11
+/// `glXQueryDrawable` round-trips during steady-state gameplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlxSizeCache {
+    pub dpy: usize,
+    pub drawable: usize,
+    pub size: (u32, u32),
+    pub frames_since_query: u32,
+}
+
+impl GlxSizeCache {
+    /// Returns the cached `(width, height)` for `(dpy, drawable)` when fresh, or invokes
+    /// `query` when the cache is empty, `(dpy, drawable)` changed, or the refresh interval
+    /// has elapsed.
+    pub(crate) fn lookup_or_query(
+        cache: &mut Option<Self>,
+        dpy: usize,
+        drawable: usize,
+        query: impl FnOnce() -> Option<(u32, u32)>,
+    ) -> Option<(u32, u32)> {
+        if let Some(entry) = cache.as_mut()
+            && entry.dpy == dpy
+            && entry.drawable == drawable
+            && entry.frames_since_query + 1 < GLX_SIZE_REQUERY_INTERVAL
+        {
+            entry.frames_since_query += 1;
+            return Some(entry.size);
+        }
+        let queried = query();
+        *cache = queried.map(|size| Self {
+            dpy,
+            drawable,
+            size,
+            frames_since_query: 0,
+        });
+        queried
+    }
 }
 
 /// Pre-validates plane count and DRM modifier returned by `eglExportDMABUFImageQueryMESA`
@@ -272,10 +313,10 @@ pub(crate) mod imp {
     use peerparty_protocol::frame_ring::{self, FLAG_COMPOSITOR_LIVE, SLOTS};
 
     use super::{
-        SyncRelayOutcome, check_gl_skip_swap, classify_sync_fd_export, drm_fourcc_to_formats,
-        ext_string_has, has_gl_semaphore_fd_exts, is_gl_layer_enabled, on_drawable_change,
-        select_free_slot, should_skip_real_swap, validate_export_query, validate_exported_planes,
-        vk_supports_sync_relay, y_flip_blit_rect,
+        GlxSizeCache, SyncRelayOutcome, check_gl_skip_swap, classify_sync_fd_export,
+        drm_fourcc_to_formats, ext_string_has, has_gl_semaphore_fd_exts, is_gl_layer_enabled,
+        on_drawable_change, select_free_slot, should_skip_real_swap, upright_blit_rect,
+        validate_export_query, validate_exported_planes, vk_supports_sync_relay,
     };
 
     fn gl_layer_enabled() -> bool {
@@ -306,6 +347,7 @@ pub(crate) mod imp {
     const GL_TEXTURE_WRAP_S: u32 = 0x2802;
     const GL_TEXTURE_WRAP_T: u32 = 0x2803;
     const GL_NEAREST: i32 = 0x2600;
+    const GL_LINEAR: i32 = 0x2601;
     const GL_CLAMP_TO_EDGE: i32 = 0x812F;
     const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
     const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
@@ -316,14 +358,16 @@ pub(crate) mod imp {
     const GL_PIXEL_UNPACK_BUFFER_BINDING: u32 = 0x88EF;
     const GL_READ_BUFFER: u32 = 0x0C02;
     const GL_DOUBLEBUFFER: u32 = 0x0C32;
+    const GL_FRONT_LEFT: u32 = 0x0400;
+    const GL_BACK_LEFT: u32 = 0x0402;
     const GL_FRONT: u32 = 0x0404;
     const GL_BACK: u32 = 0x0405;
     const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+    const GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING: u32 = 0x8210;
     const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
     const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
     const GL_SCISSOR_TEST: u32 = 0x0C11;
     const GL_FRAMEBUFFER_SRGB: u32 = 0x8DB9;
-    const GL_SAMPLE_BUFFERS: u32 = 0x80A8;
     const GL_VIEWPORT: u32 = 0x0BA2;
     const GL_VERSION: u32 = 0x1F02;
     const GL_EXTENSIONS: u32 = 0x1F03;
@@ -408,6 +452,7 @@ pub(crate) mod imp {
         unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
     type PfnGlReadBuffer = unsafe extern "C" fn(u32);
     type PfnGlGetIntegerv = unsafe extern "C" fn(u32, *mut i32);
+    type PfnGlGetFramebufferAttachmentParameteriv = unsafe extern "C" fn(u32, u32, u32, *mut i32);
     type PfnGlIsEnabled = unsafe extern "C" fn(u32) -> u8;
     type PfnGlEnable = unsafe extern "C" fn(u32);
     type PfnGlDisable = unsafe extern "C" fn(u32);
@@ -580,6 +625,7 @@ pub(crate) mod imp {
         blit_framebuffer: PfnGlBlitFramebuffer,
         read_buffer: PfnGlReadBuffer,
         get_integerv: PfnGlGetIntegerv,
+        get_framebuffer_attachment_parameteriv: Option<PfnGlGetFramebufferAttachmentParameteriv>,
         is_enabled: PfnGlIsEnabled,
         enable: PfnGlEnable,
         disable: PfnGlDisable,
@@ -650,6 +696,10 @@ pub(crate) mod imp {
                 blit_framebuffer: req!(c"glBlitFramebuffer", PfnGlBlitFramebuffer),
                 read_buffer: req!(c"glReadBuffer", PfnGlReadBuffer),
                 get_integerv,
+                get_framebuffer_attachment_parameteriv: opt!(
+                    c"glGetFramebufferAttachmentParameteriv",
+                    PfnGlGetFramebufferAttachmentParameteriv
+                ),
                 is_enabled: req!(c"glIsEnabled", PfnGlIsEnabled),
                 enable: req!(c"glEnable", PfnGlEnable),
                 disable: req!(c"glDisable", PfnGlDisable),
@@ -1610,32 +1660,36 @@ pub(crate) mod imp {
     }
 
     impl GlBlitStateGuard {
-        unsafe fn enter(gl: GlFuncs, bind_default_draw_fbo: bool) -> Self {
+        unsafe fn enter(gl: GlFuncs, check_srgb: bool) -> Self {
             let mut prev_read_fbo = 0i32;
             let mut prev_draw_fbo = 0i32;
             let mut prev_read_buf = -1i32;
+            // Batch all state queries back-to-back BEFORE issuing any mutating GL calls
+            // (`glBindFramebuffer`, `glDisable`) so Mesa `glthread` drains at most once
+            // in the common `prev_read_fbo == 0` path instead of stalling multiple times.
             unsafe {
                 (gl.get_integerv)(GL_READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
                 (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-                if prev_read_fbo != 0 {
-                    (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
+                if prev_read_fbo == 0 {
+                    (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
                 }
-                // Bind default draw FBO only when querying `GL_SAMPLE_BUFFERS` for the
-                // first time on this surface so it queries the default framebuffer rather
-                // than an offscreen FBO left bound by the application.
-                if bind_default_draw_fbo && prev_draw_fbo != 0 {
-                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, 0);
-                }
-                (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
             }
             let prev_scissor = unsafe { (gl.is_enabled)(GL_SCISSOR_TEST) } != 0;
-            if prev_scissor {
-                unsafe { (gl.disable)(GL_SCISSOR_TEST) };
-            }
-            let prev_srgb =
-                gl.has_framebuffer_srgb && unsafe { (gl.is_enabled)(GL_FRAMEBUFFER_SRGB) } != 0;
-            if prev_srgb {
-                unsafe { (gl.disable)(GL_FRAMEBUFFER_SRGB) };
+            let prev_srgb = check_srgb
+                && gl.has_framebuffer_srgb
+                && unsafe { (gl.is_enabled)(GL_FRAMEBUFFER_SRGB) } != 0;
+
+            unsafe {
+                if prev_read_fbo != 0 {
+                    (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
+                    (gl.get_integerv)(GL_READ_BUFFER, &mut prev_read_buf);
+                }
+                if prev_scissor {
+                    (gl.disable)(GL_SCISSOR_TEST);
+                }
+                if prev_srgb {
+                    (gl.disable)(GL_FRAMEBUFFER_SRGB);
+                }
             }
             Self {
                 gl,
@@ -1666,10 +1720,14 @@ pub(crate) mod imp {
                     (self.gl.enable)(GL_SCISSOR_TEST);
                 }
                 if self.changed_read_buf && self.prev_read_buf >= 0 {
-                    (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, 0);
                     (self.gl.read_buffer)(self.prev_read_buf as u32);
                 }
-                (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
+                if self.prev_read_fbo != 0 {
+                    (self.gl.bind_framebuffer)(
+                        GL_READ_FRAMEBUFFER,
+                        self.prev_read_fbo.max(0) as u32,
+                    );
+                }
                 (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.prev_draw_fbo.max(0) as u32);
             }
         }
@@ -1719,9 +1777,7 @@ pub(crate) mod imp {
         has_native_fence: bool,
         egl_dpy: *mut c_void,
         slots: Vec<GlSlot>,
-        resolve_tex: u32,
-        resolve_fbo: u32,
-        /// Cached `(is_multisampled, is_double_buffered)` of the default framebuffer,
+        /// Cached `(is_double_buffered, needs_srgb_disable)` of the default framebuffer,
         /// queried once on first blit for this surface.
         default_fb_props: Option<(bool, bool)>,
         seq: u32,
@@ -1731,14 +1787,6 @@ pub(crate) mod imp {
 
     impl GlSurfaceCapture {
         unsafe fn destroy(&mut self, gl: &GlFuncs, vk_alloc: Option<&GlxVkAllocator>) {
-            if self.resolve_fbo != 0 {
-                unsafe { (gl.delete_framebuffers)(1, &self.resolve_fbo) };
-                self.resolve_fbo = 0;
-            }
-            if self.resolve_tex != 0 {
-                unsafe { (gl.delete_textures)(1, &self.resolve_tex) };
-                self.resolve_tex = 0;
-            }
             let egl = egl_funcs();
             if let Some(alloc) = vk_alloc
                 && self.slots.iter().any(|s| {
@@ -1853,76 +1901,6 @@ pub(crate) mod imp {
                     true
                 }
             }
-        }
-
-        unsafe fn ensure_resolve_fbo(&mut self, gl: &GlFuncs) -> Option<u32> {
-            if self.resolve_fbo != 0 {
-                return Some(self.resolve_fbo);
-            }
-            let mut prev_tex = 0i32;
-            let mut prev_draw_fbo = 0i32;
-            let mut prev_pbo = 0i32;
-            unsafe {
-                (gl.get_integerv)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
-                (gl.get_integerv)(GL_DRAW_FRAMEBUFFER_BINDING, &mut prev_draw_fbo);
-                if let Some(bind_buf) = gl.bind_buffer {
-                    (gl.get_integerv)(GL_PIXEL_UNPACK_BUFFER_BINDING, &mut prev_pbo);
-                    if prev_pbo != 0 {
-                        bind_buf(GL_PIXEL_UNPACK_BUFFER, 0);
-                    }
-                }
-            }
-            let mut tex = 0u32;
-            let mut fbo = 0u32;
-            unsafe {
-                (gl.gen_textures)(1, &mut tex);
-                (gl.bind_texture)(GL_TEXTURE_2D, tex);
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                (gl.tex_image_2d)(
-                    GL_TEXTURE_2D,
-                    0,
-                    GL_RGBA8,
-                    self.width as i32,
-                    self.height as i32,
-                    0,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    ptr::null(),
-                );
-                (gl.gen_framebuffers)(1, &mut fbo);
-                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, fbo);
-                (gl.framebuffer_texture_2d)(
-                    GL_DRAW_FRAMEBUFFER,
-                    GL_COLOR_ATTACHMENT0,
-                    GL_TEXTURE_2D,
-                    tex,
-                    0,
-                );
-            }
-            let complete = unsafe { (gl.check_framebuffer_status)(GL_DRAW_FRAMEBUFFER) }
-                == GL_FRAMEBUFFER_COMPLETE;
-            unsafe {
-                if prev_pbo != 0
-                    && let Some(bind_buf) = gl.bind_buffer
-                {
-                    bind_buf(GL_PIXEL_UNPACK_BUFFER, prev_pbo.max(0) as u32);
-                }
-                (gl.bind_texture)(GL_TEXTURE_2D, prev_tex.max(0) as u32);
-                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, prev_draw_fbo.max(0) as u32);
-            }
-            if !complete {
-                unsafe {
-                    (gl.delete_framebuffers)(1, &fbo);
-                    (gl.delete_textures)(1, &tex);
-                }
-                return None;
-            }
-            self.resolve_tex = tex;
-            self.resolve_fbo = fbo;
-            Some(fbo)
         }
     }
 
@@ -2251,8 +2229,6 @@ pub(crate) mod imp {
             has_native_fence,
             egl_dpy,
             slots,
-            resolve_tex: 0,
-            resolve_fbo: 0,
             default_fb_props: None,
             seq: 0,
         };
@@ -2274,6 +2250,7 @@ pub(crate) mod imp {
             plane_count: surface_plane_count as u8,
             slot_count: SLOTS as u8,
             planes: surface_planes,
+            y_flip: true,
         };
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
         close_fds(&export_fds);
@@ -2490,8 +2467,6 @@ pub(crate) mod imp {
             has_native_fence: false,
             egl_dpy: ptr::null_mut(),
             slots,
-            resolve_tex: 0,
-            resolve_fbo: 0,
             default_fb_props: None,
             seq: 0,
         };
@@ -2515,6 +2490,7 @@ pub(crate) mod imp {
             plane_count: 1,
             slot_count: SLOTS as u8,
             planes,
+            y_flip: true,
         };
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
         close_fds(&export_fds);
@@ -2544,7 +2520,7 @@ pub(crate) mod imp {
         if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
             return GlCaptureResult::default();
         }
-        let Some((sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1)) = y_flip_blit_rect(width, height) else {
+        let Some((sx0, sy0, sx1, sy1)) = upright_blit_rect(width, height) else {
             return GlCaptureResult::default();
         };
 
@@ -2714,86 +2690,70 @@ pub(crate) mod imp {
 
         let slot_fbo = cap.slots[slot_idx].fbo;
         {
-            let need_fb_props = cap.default_fb_props.is_none();
-            let mut guard = unsafe { GlBlitStateGuard::enter(gl, need_fb_props) };
-            let (is_multisampled, is_double_buffered) = match cap.default_fb_props {
-                Some(props) => props,
+            let check_srgb = cap.default_fb_props.is_none_or(|(_, srgb)| srgb);
+            let mut guard = unsafe { GlBlitStateGuard::enter(gl, check_srgb) };
+            let is_double_buffered = match cap.default_fb_props {
+                Some((double_buf, _)) => double_buf,
                 None => {
-                    let mut sample_buffers = 0i32;
                     let mut double_buf = 1i32;
-                    unsafe {
-                        (gl.get_integerv)(GL_SAMPLE_BUFFERS, &mut sample_buffers);
-                        if !gl.is_gles {
-                            (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf);
-                        }
+                    if !gl.is_gles {
+                        unsafe { (gl.get_integerv)(GL_DOUBLEBUFFER, &mut double_buf) };
                     }
-                    let props = (sample_buffers > 0, double_buf != 0);
-                    cap.default_fb_props = Some(props);
-                    props
+                    let is_double = double_buf != 0;
+                    let needs_srgb_disable = if gl.has_framebuffer_srgb
+                        && let Some(get_att) = gl.get_framebuffer_attachment_parameteriv
+                    {
+                        let attachment = if gl.is_gles {
+                            GL_BACK
+                        } else if is_double {
+                            GL_BACK_LEFT
+                        } else {
+                            GL_FRONT_LEFT
+                        };
+                        let mut encoding = 0i32;
+                        unsafe {
+                            get_att(
+                                GL_READ_FRAMEBUFFER,
+                                attachment,
+                                GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+                                &mut encoding,
+                            );
+                        }
+                        if encoding == 0 {
+                            // Clear any error if an older driver rejected the query.
+                            unsafe { (gl.get_error)() };
+                        }
+                        // Both `slot_fbo` (GL_RGBA8) and a linear default framebuffer have
+                        // linear color encoding, where `GL_FRAMEBUFFER_SRGB` is a no-op.
+                        encoding != GL_LINEAR
+                    } else {
+                        gl.has_framebuffer_srgb
+                    };
+                    cap.default_fb_props = Some((is_double, needs_srgb_disable));
+                    is_double
                 }
             };
+            // Single-pass upright blit works for both MSAA resolves and non-MSAA backbuffers;
+            // the host compositor performs the vertical flip in its shader (`y_flip = true`).
             unsafe {
                 guard.set_read_buffer(if is_double_buffered {
                     GL_BACK
                 } else {
                     GL_FRONT
                 });
-            }
-            if is_multisampled {
-                let Some(resolve_fbo) = (unsafe { cap.ensure_resolve_fbo(&gl) }) else {
-                    drop(guard);
-                    entry.skipped_since_real = 0;
-                    entry.last_real_swap_size = Some((width, height));
-                    return GlCaptureResult {
-                        pace_ring: client.pace_ring(),
-                        skip_real_swap: false,
-                    };
-                };
-                unsafe {
-                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, resolve_fbo);
-                    (gl.blit_framebuffer)(
-                        sx0,
-                        sy0,
-                        sx1,
-                        sy1,
-                        sx0,
-                        sy0,
-                        sx1,
-                        sy1,
-                        GL_COLOR_BUFFER_BIT,
-                        GL_NEAREST as u32,
-                    );
-                    (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, resolve_fbo);
-                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
-                    (gl.blit_framebuffer)(
-                        sx0,
-                        sy0,
-                        sx1,
-                        sy1,
-                        dx0,
-                        dy0,
-                        dx1,
-                        dy1,
-                        GL_COLOR_BUFFER_BIT,
-                        GL_NEAREST as u32,
-                    );
-                }
-            } else {
-                unsafe {
-                    (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
-                    (gl.blit_framebuffer)(
-                        sx0,
-                        sy0,
-                        sx1,
-                        sy1,
-                        dx0,
-                        dy0,
-                        dx1,
-                        dy1,
-                        GL_COLOR_BUFFER_BIT,
-                        GL_NEAREST as u32,
-                    );
-                }
+                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, slot_fbo);
+                (gl.blit_framebuffer)(
+                    sx0,
+                    sy0,
+                    sx1,
+                    sy1,
+                    sx0,
+                    sy0,
+                    sx1,
+                    sy1,
+                    GL_COLOR_BUFFER_BIT,
+                    GL_NEAREST as u32,
+                );
             }
         }
 
@@ -2966,6 +2926,7 @@ pub(crate) mod imp {
 
     thread_local! {
         static IN_GL_SWAP: Cell<bool> = const { Cell::new(false) };
+        static GLX_SIZE_CACHE: Cell<Option<GlxSizeCache>> = const { Cell::new(None) };
     }
 
     struct SwapGuard;
@@ -2994,10 +2955,21 @@ pub(crate) mod imp {
                     && let Some(glx) = glx_funcs()
                 {
                     let ctx = (glx.get_current_context)();
-                    if !ctx.is_null()
-                        && let Some((w, h)) = query_glx_size(dpy, drawable, glx)
-                    {
-                        result = capture_current_frame(ctx as usize, drawable, w, h, None);
+                    if !ctx.is_null() {
+                        let size = GLX_SIZE_CACHE.with(|cell| {
+                            let mut cached = cell.get();
+                            let s = GlxSizeCache::lookup_or_query(
+                                &mut cached,
+                                dpy as usize,
+                                drawable,
+                                || query_glx_size(dpy, drawable, glx),
+                            );
+                            cell.set(cached);
+                            s
+                        });
+                        if let Some((w, h)) = size {
+                            result = capture_current_frame(ctx as usize, drawable, w, h, None);
+                        }
                     }
                 }
                 if !result.skip_real_swap
@@ -3173,16 +3145,82 @@ mod tests {
     }
 
     #[test]
-    fn y_flip_blit_rect_flips_vertical_axis_and_bounds_dimensions() {
+    fn upright_blit_rect_bounds_dimensions() {
+        assert_eq!(upright_blit_rect(1280, 720), Some((0, 0, 1280, 720)));
+        assert_eq!(upright_blit_rect(1, 1), Some((0, 0, 1, 1)));
+        assert_eq!(upright_blit_rect(0, 720), None);
+        assert_eq!(upright_blit_rect(1280, 0), None);
+        assert_eq!(upright_blit_rect(MAX_DIMENSION + 1, 720), None);
+        assert_eq!(upright_blit_rect(1280, MAX_DIMENSION + 1), None);
+    }
+
+    #[test]
+    fn glx_size_cache_throttles_queries_and_invalidates_on_change() {
+        let mut cache = None;
+        let mut calls = 0u32;
+        let mut cur_size = Some((1280, 720));
+
+        // First frame queries immediately.
         assert_eq!(
-            y_flip_blit_rect(1280, 720),
-            Some((0, 0, 1280, 720, 0, 720, 1280, 0))
+            GlxSizeCache::lookup_or_query(&mut cache, 0x10, 0x100, || {
+                calls += 1;
+                cur_size
+            }),
+            Some((1280, 720))
         );
-        assert_eq!(y_flip_blit_rect(1, 1), Some((0, 0, 1, 1, 0, 1, 1, 0)));
-        assert_eq!(y_flip_blit_rect(0, 720), None);
-        assert_eq!(y_flip_blit_rect(1280, 0), None);
-        assert_eq!(y_flip_blit_rect(MAX_DIMENSION + 1, 720), None);
-        assert_eq!(y_flip_blit_rect(1280, MAX_DIMENSION + 1), None);
+        assert_eq!(calls, 1);
+
+        // Next `GLX_SIZE_REQUERY_INTERVAL - 1` frames on same (dpy, drawable) hit cache.
+        for _ in 1..GLX_SIZE_REQUERY_INTERVAL {
+            assert_eq!(
+                GlxSizeCache::lookup_or_query(&mut cache, 0x10, 0x100, || {
+                    calls += 1;
+                    Some((1920, 1080))
+                }),
+                Some((1280, 720))
+            );
+        }
+        assert_eq!(calls, 1);
+
+        // Interval elapsed: re-queries and picks up resize.
+        cur_size = Some((1920, 1080));
+        assert_eq!(
+            GlxSizeCache::lookup_or_query(&mut cache, 0x10, 0x100, || {
+                calls += 1;
+                cur_size
+            }),
+            Some((1920, 1080))
+        );
+        assert_eq!(calls, 2);
+
+        // Switching drawable or display invalidates immediately.
+        assert_eq!(
+            GlxSizeCache::lookup_or_query(&mut cache, 0x10, 0x200, || {
+                calls += 1;
+                Some((800, 600))
+            }),
+            Some((800, 600))
+        );
+        assert_eq!(calls, 3);
+        assert_eq!(
+            GlxSizeCache::lookup_or_query(&mut cache, 0x20, 0x200, || {
+                calls += 1;
+                Some((640, 480))
+            }),
+            Some((640, 480))
+        );
+        assert_eq!(calls, 4);
+
+        // Failed query clears the cache.
+        assert_eq!(
+            GlxSizeCache::lookup_or_query(&mut cache, 0x20, 0x300, || {
+                calls += 1;
+                None
+            }),
+            None
+        );
+        assert_eq!(cache, None);
+        assert_eq!(calls, 5);
     }
 
     #[test]
@@ -3494,7 +3532,7 @@ mod tests {
         assert_eq!(fb_props, Some((true, true)));
 
         // Switching to a different drawable/surface (even at the same resolution) forces
-        // re-querying GL_SAMPLE_BUFFERS/GL_DOUBLEBUFFER and a real first swap.
+        // re-querying GL_DOUBLEBUFFER/sRGB encoding and a real first swap.
         assert!(on_drawable_change(
             &mut last_drawable,
             0x2002,
