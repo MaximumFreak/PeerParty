@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
 
@@ -16,8 +16,8 @@ use crate::virtual_swapchain::{VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapcha
 use crate::{is_layer_enabled, vk};
 
 use super::{
-    DeviceInner, DeviceState, InstanceData, SwapchainEntry, devices, dispatch_key, instances,
-    load_capture_funcs, load_device_proc, load_instance_proc,
+    DeviceInner, DeviceState, InstanceData, SwapchainEntry, clear_fast_queues_for_device, devices,
+    dispatch_key, instances, load_capture_funcs, load_device_proc, load_instance_proc,
 };
 
 const EXT_EXTERNAL_MEMORY: &CStr = c"VK_KHR_external_memory";
@@ -534,6 +534,7 @@ ffi_fn! {
                 };
                 let state = Arc::new(DeviceState {
                     device_handle: dev as usize,
+                    dispatch_key: key,
                     next_gdpa,
                     destroy_device: load_device_proc(next_gdpa, dev, c"vkDestroyDevice"),
                     get_device_queue: load_device_proc(next_gdpa, dev, c"vkGetDeviceQueue"),
@@ -616,7 +617,7 @@ ffi_fn! {
                     inner.client = None;
                 }
                 crate::dec_vk_capture_swapchains(drained_count);
-                state.has_virtual_swapchain.store(false, Ordering::Release);
+                state.set_has_virtual_swapchain(false);
                 if let Some(funcs) = state.capture_funcs.as_ref() {
                     for mut cap in drained {
                         cap.destroy(device, funcs);
@@ -629,6 +630,7 @@ ffi_fn! {
                         });
                     }
                 }
+                clear_fast_queues_for_device(key);
                 if let Some(destroy) = state.destroy_device {
                     destroy(device, p_allocator);
                 }
