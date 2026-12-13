@@ -471,11 +471,21 @@ fn relay() -> Option<&'static Running> {
                 return None;
             }
         };
-        let port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+        let port = match sock.local_addr() {
+            Ok(a) if a.port() != 0 => a.port(),
+            Ok(_) => {
+                log!("ugs relay UDP socket bound to port 0");
+                return None;
+            }
+            Err(e) => {
+                log!("ugs relay could not read local UDP port: {e}");
+                return None;
+            }
+        };
         let running: &'static Running = Box::leak(Box::new(Running { port, server: Mutex::new(Server::default()) }));
         let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
         std::thread::spawn(move || {
-            let mut buf = vec![0u8; 2048];
+            let mut buf = vec![0u8; 65_535];
             loop {
                 let (n, from) = match sock.recv_from(&mut buf) {
                     Ok(r) => r,
@@ -656,6 +666,9 @@ fn join(body: &Json) -> Reply {
     };
     let attr = |k: &str| l.attr(k).map(|a| a.value.text()).unwrap_or_default();
     let port: u16 = attr("port").parse().unwrap_or(0);
+    if port == 0 {
+        return err(404, 15009, "Join Code Not Found", "the code's relay port is unreadable");
+    }
     let Some(host_data) = crate::util::encoding::base64_decode(&attr("data")).filter(|d| d.len() == 255) else {
         return err(404, 15009, "Join Code Not Found", "the code's host data is unreadable");
     };
