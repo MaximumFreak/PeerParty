@@ -36,9 +36,10 @@ pub enum Op {
 pub struct SavesView {
     seen: Option<(String, Instant, Vec<PlayerSaves>, bool)>,
     loading: Option<(String, std::sync::mpsc::Receiver<(Vec<PlayerSaves>, bool)>)>,
-    /// Whether a later player has saves, by game: looked at often (the panel asks each
-    /// frame whether to show the card), so only whether their folders are there.
+    /// Whether a later player has saves, by game: refreshed off the UI thread so checking
+    /// all player save folders never blocks panel frames.
     later: Option<(String, Instant, bool)>,
+    later_loading: Option<(String, std::sync::mpsc::Receiver<bool>)>,
     /// Two-step confirmation for destructive per-player save reset `(game_key, slot)`.
     confirm_reset: Option<(String, u32)>,
     pub from: usize,
@@ -47,7 +48,7 @@ pub struct SavesView {
 
 impl SavesView {
     pub(super) fn is_loading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.later_loading.is_some()
     }
 }
 
@@ -174,20 +175,58 @@ impl App {
         (Vec::new(), true)
     }
 
-    /// Whether a later player has saves of its own for the game.
+    /// Whether a later player has saves of its own for the game (checked off the UI thread).
     pub(super) fn later_saves(&mut self, key: &str, g: &Game, o: &GameOptions) -> bool {
+        if let Some((lk, rx)) = &self.saves_view.later_loading {
+            match rx.try_recv() {
+                Ok(any) => {
+                    if lk == key {
+                        self.saves_view.later = Some((key.to_string(), Instant::now(), any));
+                    }
+                    self.saves_view.later_loading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    if lk == key {
+                        let prev = self
+                            .saves_view
+                            .later
+                            .as_ref()
+                            .filter(|(k, ..)| k == key)
+                            .is_some_and(|l| l.2);
+                        self.saves_view.later = Some((key.to_string(), Instant::now(), prev));
+                    }
+                    self.saves_view.later_loading = None;
+                }
+            }
+        }
         let fresh = self
             .saves_view
             .later
             .as_ref()
             .is_some_and(|(k, at, _)| k == key && at.elapsed() < LATER_AGAIN);
-        if !fresh {
+        let loading_this = self
+            .saves_view
+            .later_loading
+            .as_ref()
+            .is_some_and(|(k, _)| k == key);
+        if !fresh && !loading_this {
+            let (tx, rx) = std::sync::mpsc::channel();
             let exe = o.exe.clone().unwrap_or_else(|| g.exe.clone());
-            let listed = std::path::absolute(&exe).unwrap_or(exe);
-            let any = GameSaves::has_later_players(&store::key_of(&listed));
-            self.saves_view.later = Some((key.to_string(), Instant::now(), any));
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let listed = std::path::absolute(&exe).unwrap_or(exe);
+                let any = GameSaves::has_later_players(&store::key_of(&listed));
+                let _ = tx.send(any);
+                ctx.request_repaint();
+            });
+            self.saves_view.later_loading = Some((key.to_string(), rx));
         }
-        self.saves_view.later.as_ref().is_some_and(|l| l.2)
+        self.saves_view
+            .later
+            .as_ref()
+            .filter(|(k, ..)| k == key)
+            .is_some_and(|l| l.2)
     }
 
     pub(super) fn saves_card(
@@ -529,6 +568,7 @@ impl App {
         self.saves_view.seen = None;
         self.saves_view.loading = None;
         self.saves_view.later = None;
+        self.saves_view.later_loading = None;
         self.saves_view.confirm_reset = None;
         let result: Result<String, SaveError> = match op {
             Op::Copy(from, to) => saves

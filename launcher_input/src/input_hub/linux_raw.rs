@@ -340,9 +340,19 @@ mod runtime {
     static STEAM_VIRTUAL_KB_SEEN: AtomicBool = AtomicBool::new(false);
     static STEAM_VIRTUAL_MS_SEEN: AtomicBool = AtomicBool::new(false);
     static SYNTHETIC_DROP_LOGGED: AtomicBool = AtomicBool::new(false);
+    static KBM_HOTPLUG_GEN: AtomicU64 = AtomicU64::new(1);
+    static EVDEV_INOTIFY_ACTIVE: AtomicBool = AtomicBool::new(false);
     static PHYSICAL_KB_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static PHYSICAL_KB_LAST_MS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
     static PHYSICAL_MS_BTN_LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn hotplug_gen() -> u64 {
+        KBM_HOTPLUG_GEN.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_inotify_active() -> bool {
+        EVDEV_INOTIFY_ACTIVE.load(Ordering::Acquire)
+    }
 
     /// Returns `(active_within_700ms, last_activity_label)` for Touch-to-Identify on Linux.
     pub fn activity_for(key: u64) -> (bool, String) {
@@ -781,6 +791,7 @@ mod runtime {
                 ms_key,
                 packet: EvdevPacket::default(),
             });
+            KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
         }
         let has_kb = devs.iter().any(|d| d.kb_key.is_some());
         let has_ms = devs.iter().any(|d| d.ms_key.is_some());
@@ -825,6 +836,7 @@ mod runtime {
         let mut buf = [0u8; EVENT_SIZE * 64];
         let mut inotify_buf = [0u8; 4096];
         let fallback_scan_interval = if inotify_fd >= 0 {
+            EVDEV_INOTIFY_ACTIVE.store(true, Ordering::Release);
             Duration::from_secs(30)
         } else {
             Duration::from_secs(3)
@@ -888,6 +900,7 @@ mod runtime {
                 {}
                 std::thread::sleep(Duration::from_millis(35));
                 scan_kbm_devices(&mut devs);
+                KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
                 last_scan = Instant::now();
                 acl_retry_at = Some(Instant::now() + Duration::from_millis(180));
             }
@@ -943,6 +956,7 @@ mod runtime {
                 }
                 EVDEV_HAS_KB.store(devs.iter().any(|d| d.kb_key.is_some()), Ordering::Release);
                 EVDEV_HAS_MOUSE.store(devs.iter().any(|d| d.ms_key.is_some()), Ordering::Release);
+                KBM_HOTPLUG_GEN.fetch_add(1, Ordering::Release);
             }
         }
     }
@@ -970,6 +984,8 @@ pub use runtime::{
     should_drop_synthetic_wayland_key, should_drop_synthetic_wayland_mouse_button,
     take_overlay_instance,
 };
+#[cfg(unix)]
+pub(crate) use runtime::{hotplug_gen, is_inotify_active};
 
 #[cfg(test)]
 mod tests {

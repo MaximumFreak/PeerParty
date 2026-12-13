@@ -49,8 +49,9 @@ impl App {
         }
         input_hub::ensure_kbm_monitor();
         let devices = self.nav.pads.devices();
-        let active_dev = self.nav.pads.active_device();
-        let kbm_devs = input_hub::list_kbm_devices();
+        let active_dev = devices.iter().find(|d| d.active).cloned();
+        let kbm_ctx = ui.ctx().clone();
+        let kbm_devs = input_hub::list_kbm_devices_with_wake(move || kbm_ctx.request_repaint());
         let kb_count = kbm_devs
             .iter()
             .filter(|d| d.kind == KbmKind::Keyboard)

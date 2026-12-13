@@ -50,7 +50,7 @@ impl App {
     }
 
     fn split_screen_section(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
-        let monitors = monitors();
+        let monitors = monitors(ui.ctx());
         let layout = split_layout_selector(ui, o, &monitors);
         split_layout_preview(ui, o, &monitors, layout);
         #[cfg(unix)]
@@ -128,7 +128,7 @@ impl App {
                     }
                 },
             );
-            if per_disp && let Some(preview) = cached_display_audio_preview() {
+            if per_disp && let Some(preview) = cached_display_audio_preview(ui.ctx()) {
                 ui.add(
                     egui::Label::new(egui::RichText::new(preview).size(11.5).color(TEXT3)).wrap(),
                 );
@@ -491,7 +491,7 @@ fn split_gamescope_note(ui: &mut egui::Ui, monitor_count: usize) {
             &t!("game.gamescope_handoff_ready", n = monitor_count),
         );
     } else if monitor_count < 2
-        && let Some(drm_n) = gamescope_hidden_displays()
+        && let Some(drm_n) = gamescope_hidden_displays(ui.ctx())
     {
         ui.add_space(6.0);
         widgets::note(
@@ -503,62 +503,98 @@ fn split_gamescope_note(ui: &mut egui::Ui, monitor_count: usize) {
     }
 }
 
-/// This PC's monitors, as `--monitor` numbers them, looked at every few seconds (one
-/// plugged in while the page shows is listed soon after).
+/// This PC's monitors, as `--monitor` numbers them, refreshed off the UI thread every few
+/// seconds (one plugged in while the page shows is listed soon after without ever stalling
+/// the UI thread on Windows `EnumDisplayDevicesW`/`EnumDisplaySettingsW` or Linux XRandR/DRM).
 ///
 /// Inside SteamOS Gaming Mode (Gamescope), when 2+ physical DRM displays are connected
 /// and `steamos-session-select` is available, surfaces the physical DRM displays (with
 /// EDID friendly names) so players can configure multi-monitor split-screen directly in
 /// Gaming Mode and trigger an automatic one-button handoff on Play.
-pub(super) fn monitors() -> Vec<crate::host::MonitorInfo> {
-    type Seen = Option<(std::time::Instant, Vec<crate::host::MonitorInfo>)>;
-    static SEEN: peerparty_core::sync::Mutex<Seen> = peerparty_core::sync::Mutex::new(None);
-    let mut seen = SEEN.lock();
-    match seen.as_ref() {
-        Some((at, v)) if at.elapsed() < Duration::from_secs(3) => v.clone(),
-        _ => {
-            #[allow(unused_mut)]
-            let mut v = crate::host::MonitorBounds::all_info();
-            #[cfg(unix)]
-            if v.len() < 2
-                && crate::backend::linux::display::in_gamescope()
-                && crate::backend::linux::handoff::can_handoff_to_plasma()
-            {
-                let drm = crate::backend::linux::display::connected_drm_displays();
-                if drm.len() >= 2 {
-                    let mut x = 0i32;
-                    v = drm
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, d)| {
-                            let label = d.display_label();
-                            let b = crate::host::MonitorBounds {
-                                x,
-                                y: 0,
-                                width: d.width,
-                                height: d.height,
-                                dpi: 96,
-                            };
-                            x = x.saturating_add(d.width as i32);
-                            crate::host::MonitorInfo {
-                                bounds: b,
-                                name: label,
-                                refresh_hz: d.refresh_hz,
-                                primary: i == 0,
-                            }
-                        })
-                        .collect();
+pub(super) fn monitors(ctx: &egui::Context) -> Vec<crate::host::MonitorInfo> {
+    #[derive(Default)]
+    struct Cache {
+        entries: Vec<crate::host::MonitorInfo>,
+        updated_at: Option<std::time::Instant>,
+        in_flight: bool,
+    }
+    static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(Cache {
+        entries: Vec::new(),
+        updated_at: None,
+        in_flight: false,
+    });
+    const TTL: Duration = Duration::from_secs(5);
+
+    let (cached, spawn) = {
+        let mut g = CACHE.lock();
+        let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
+        let should_spawn = stale && !g.in_flight;
+        if should_spawn {
+            g.in_flight = true;
+        }
+        (g.entries.clone(), should_spawn)
+    };
+    if spawn {
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("peerparty-monitors".into())
+            .spawn(move || {
+                #[allow(unused_mut)]
+                let mut v = crate::host::MonitorBounds::all_info();
+                #[cfg(unix)]
+                if v.len() < 2
+                    && crate::backend::linux::display::in_gamescope()
+                    && crate::backend::linux::handoff::can_handoff_to_plasma()
+                {
+                    let drm = crate::backend::linux::display::connected_drm_displays();
+                    if drm.len() >= 2 {
+                        let mut x = 0i32;
+                        v = drm
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, d)| {
+                                let label = d.display_label();
+                                let b = crate::host::MonitorBounds {
+                                    x,
+                                    y: 0,
+                                    width: d.width,
+                                    height: d.height,
+                                    dpi: 96,
+                                };
+                                x = x.saturating_add(d.width as i32);
+                                crate::host::MonitorInfo {
+                                    bounds: b,
+                                    name: label,
+                                    refresh_hz: d.refresh_hz,
+                                    primary: i == 0,
+                                }
+                            })
+                            .collect();
+                    }
                 }
-            }
-            *seen = Some((std::time::Instant::now(), v.clone()));
-            v
+                let changed = {
+                    let mut g = CACHE.lock();
+                    let changed = g.entries != v || g.updated_at.is_none();
+                    g.entries = v;
+                    g.updated_at = Some(std::time::Instant::now());
+                    g.in_flight = false;
+                    changed
+                };
+                if changed {
+                    ctx.request_repaint();
+                }
+            })
+            .is_err()
+        {
+            CACHE.lock().in_flight = false;
         }
     }
+    cached
 }
 
 /// Caches a compact live PipeWire display-to-sink preview line off the UI thread.
 #[cfg(unix)]
-fn cached_display_audio_preview() -> Option<String> {
+fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     type Cache = Option<(std::time::Instant, String)>;
     static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(None);
@@ -572,9 +608,10 @@ fn cached_display_audio_preview() -> Option<String> {
         }
     };
     if stale && !REFRESHING.swap(true, Ordering::AcqRel) {
-        let _ = std::thread::Builder::new()
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
             .name("peerparty-audio-preview".into())
-            .spawn(|| {
+            .spawn(move || {
                 let snap = crate::backend::linux::audio_map::resolve_live_snapshot();
                 let parts: Vec<String> = snap
                     .routes
@@ -590,34 +627,77 @@ fn cached_display_audio_preview() -> Option<String> {
                     })
                     .collect();
                 let line = parts.join(" · ");
+                let mut changed = false;
                 if !line.is_empty() {
-                    *CACHE.lock() = Some((std::time::Instant::now(), line));
+                    let mut g = CACHE.lock();
+                    changed = g.as_ref().is_none_or(|(_, prev)| *prev != line);
+                    *g = Some((std::time::Instant::now(), line));
                 }
                 REFRESHING.store(false, Ordering::Release);
-            });
+                if changed {
+                    ctx.request_repaint();
+                }
+            })
+            .is_err()
+        {
+            REFRESHING.store(false, Ordering::Release);
+        }
     }
     cached
 }
 
 /// When running inside SteamOS Gaming Mode (Gamescope) with 2+ physically connected
-/// displays, returns the DRM display count (cached for 3s) so Game Options can explain
-/// why Gamescope only exposes 1 virtual screen.
+/// displays, returns the DRM display count (refreshed off the UI thread every 5s) so Game
+/// Options can explain why Gamescope only exposes 1 virtual screen.
 #[cfg(unix)]
-fn gamescope_hidden_displays() -> Option<usize> {
+fn gamescope_hidden_displays(ctx: &egui::Context) -> Option<usize> {
     if !crate::backend::linux::display::in_gamescope() {
         return None;
     }
-    type Seen = Option<(std::time::Instant, usize)>;
-    static SEEN: peerparty_core::sync::Mutex<Seen> = peerparty_core::sync::Mutex::new(None);
-    let mut seen = SEEN.lock();
-    let n = match seen.as_ref() {
-        Some((at, n)) if at.elapsed() < Duration::from_secs(3) => *n,
-        _ => {
-            let n = crate::backend::linux::display::connected_drm_count();
-            *seen = Some((std::time::Instant::now(), n));
-            n
+    struct Cache {
+        count: usize,
+        updated_at: Option<std::time::Instant>,
+        in_flight: bool,
+    }
+    static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(Cache {
+        count: 0,
+        updated_at: None,
+        in_flight: false,
+    });
+    const TTL: Duration = Duration::from_secs(5);
+
+    let (n, spawn) = {
+        let mut g = CACHE.lock();
+        let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
+        let should_spawn = stale && !g.in_flight;
+        if should_spawn {
+            g.in_flight = true;
         }
+        (g.count, should_spawn)
     };
+    if spawn {
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("peerparty-drm-count".into())
+            .spawn(move || {
+                let count = crate::backend::linux::display::connected_drm_count();
+                let changed = {
+                    let mut g = CACHE.lock();
+                    let changed = g.count != count || g.updated_at.is_none();
+                    g.count = count;
+                    g.updated_at = Some(std::time::Instant::now());
+                    g.in_flight = false;
+                    changed
+                };
+                if changed {
+                    ctx.request_repaint();
+                }
+            })
+            .is_err()
+        {
+            CACHE.lock().in_flight = false;
+        }
+    }
     (n >= 2).then_some(n)
 }
 

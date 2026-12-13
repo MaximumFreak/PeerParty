@@ -3,17 +3,6 @@ use super::*;
 #[cfg(windows)]
 pub(super) use raw_win::*;
 
-/// Dedicated high-priority (`THREAD_PRIORITY_HIGHEST`) Windows Raw Input engine:
-/// reads every physical keyboard and mouse by persistent `kbm_device_key`, updates
-/// lock-free `FastKeyboardBlock` / `FastMouseBlock` directly inside `WM_INPUT` (zero
-/// host-tick wait), posts keyboard/mouse messages directly to pinned target HWNDs,
-/// and tracks live Touch-to-Identify pulses for the Input Stage UI.
-#[cfg(windows)]
-pub struct RawInput {
-    pub(super) thread_id: u32,
-    pub(super) join: Option<std::thread::JoinHandle<()>>,
-}
-
 #[cfg(windows)]
 pub(crate) mod raw_win {
     use peerparty_base::sync::Mutex;
@@ -22,7 +11,7 @@ pub(crate) mod raw_win {
     use std::ops::{Deref, DerefMut};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use peerparty_protocol::input_shm::{
         MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, kbm_device_key,
@@ -30,6 +19,9 @@ pub(crate) mod raw_win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     // Wake events are signaled via `gpu::WakeHandle::signal`.
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx,
     };
@@ -49,11 +41,24 @@ pub(crate) mod raw_win {
     };
     use super::{DirectRouting, KbmDeviceInfo, KbmKind, RawEvent};
 
-    /// Set on any `WM_DEVICECHANGE` so `Pads` retries disconnected XInput slots immediately
-    /// instead of waiting out the 2-second backoff, and caches refresh.
+    /// Set on any HID arrival/removal (`WM_DEVICECHANGE`) so `Pads` retries disconnected
+    /// XInput slots immediately instead of waiting out the 2-second backoff, and caches refresh.
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
     pub(super) static HOTPLUG_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) const DBT_DEVNODES_CHANGED: usize = 0x0007;
+    pub(crate) const DBT_DEVICEARRIVAL: usize = 0x8000;
+    pub(crate) const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+
+    /// Returns `true` only for `WM_DEVICECHANGE` events that can add or remove an input
+    /// device, ignoring power/config/custom notifications that would cause spurious rescans.
+    pub(crate) fn is_relevant_device_change(wparam: usize) -> bool {
+        matches!(
+            wparam,
+            DBT_DEVNODES_CHANGED | DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE
+        )
+    }
 
     pub(crate) fn is_hotplug_active() -> bool {
         HOTPLUG_ACTIVE.load(Ordering::Acquire)
@@ -142,8 +147,27 @@ pub(crate) mod raw_win {
         }
     }
 
+    fn fallback_kbm_name(kind: KbmKind, ordinal: usize) -> String {
+        match kind {
+            KbmKind::Keyboard => format!("Keyboard #{ordinal}"),
+            KbmKind::Mouse => format!("Mouse #{ordinal}"),
+        }
+    }
+
+    /// Caches `(resolved_hid_name, badge)` by Raw Input device interface path so refreshes
+    /// never re-issue synchronous `CreateFileW` / `HidD_Get*String` USB control transfers
+    /// for already-probed keyboards and mice.
+    fn hid_name_cache() -> &'static Mutex<HashMap<String, (Option<String>, String)>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, (Option<String>, String)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
     /// Reads friendly HID manufacturer + product name from a device interface path (no read access needed).
     pub(crate) fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (String, String) {
+        if let Some((cached_name, badge)) = hid_name_cache().lock().get(path).cloned() {
+            let label = cached_name.unwrap_or_else(|| fallback_kbm_name(kind, ordinal));
+            return (label, badge);
+        }
         let lower = path.to_ascii_lowercase();
         let badge = if lower.contains("acpi") || lower.contains("i8042") || lower.contains("ps2") {
             "PS/2"
@@ -156,6 +180,7 @@ pub(crate) mod raw_win {
             "HID"
         }
         .to_string();
+        let mut resolved = None;
         if lower.contains("hid#") {
             use windows_sys::Win32::Devices::HumanInterfaceDevice::{
                 HidD_GetManufacturerString, HidD_GetProductString,
@@ -212,16 +237,18 @@ pub(crate) mod raw_win {
                 } else {
                     String::new()
                 };
-                if let Some(name) = combine_hid_name(&mfg, &prod, kind) {
-                    return (name, badge);
-                }
+                resolved = combine_hid_name(&mfg, &prod, kind);
             }
         }
-        let fallback = match kind {
-            KbmKind::Keyboard => format!("Keyboard #{ordinal}"),
-            KbmKind::Mouse => format!("Mouse #{ordinal}"),
-        };
-        (fallback, badge)
+        {
+            let mut cache = hid_name_cache().lock();
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(path.to_string(), (resolved.clone(), badge.clone()));
+        }
+        let label = resolved.unwrap_or_else(|| fallback_kbm_name(kind, ordinal));
+        (label, badge)
     }
 
     /// Filters out software/virtual KBM drivers (root-enumerated `ROOT\...`, software `SWD\...`,
@@ -337,38 +364,103 @@ pub(crate) mod raw_win {
         out
     }
 
-    /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status.
-    /// Static device descriptors are cached until `WM_DEVICECHANGE` (with a 2 s fallback TTL)
-    /// so UI frames never block on synchronous `CreateFileW` / `HidD_Get*String` queries.
-    pub(crate) fn list_devices() -> Vec<KbmDeviceInfo> {
-        static CACHE: OnceLock<Mutex<Option<(u64, Instant, Vec<KbmDeviceInfo>)>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(None));
+    #[derive(Default)]
+    struct KbmListCache {
+        entries: Vec<KbmDeviceInfo>,
+        cached_gen: u64,
+        updated_at: Option<Instant>,
+        in_flight: bool,
+        wake: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status
+    /// without blocking the caller: returns the cached snapshot immediately and refreshes static
+    /// HID descriptors on a background thread when uninitialized, stale, or after a HID hotplug
+    /// event, invoking `wake` once fresh data is stored.
+    pub(crate) fn list_devices_with_wake(
+        wake: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Vec<KbmDeviceInfo> {
+        static CACHE: OnceLock<Mutex<KbmListCache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(KbmListCache::default()));
         let cur_gen = DEVICE_CACHE_GEN.load(Ordering::Acquire);
-        let mut out = {
-            let guard = cache.lock();
-            if let Some((cached_gen, at, entries)) = guard.as_ref()
-                && *cached_gen == cur_gen
-                && at.elapsed() < std::time::Duration::from_secs(2)
-            {
-                Some(entries.clone())
-            } else {
-                None
+        let ttl = if is_hotplug_active() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(5)
+        };
+        let (mut out, spawn) = {
+            let mut guard = cache.lock();
+            let stale = guard
+                .updated_at
+                .is_none_or(|at| guard.cached_gen != cur_gen || at.elapsed() >= ttl);
+            let mut should_spawn = false;
+            if stale {
+                if wake.is_some() && guard.wake.is_none() {
+                    guard.wake = wake;
+                }
+                if !guard.in_flight {
+                    guard.in_flight = true;
+                    should_spawn = true;
+                }
             }
+            (guard.entries.clone(), should_spawn)
+        };
+        if spawn
+            && std::thread::Builder::new()
+                .name("peerparty-kbm-enum".into())
+                .spawn(move || {
+                    for attempt in 0..4 {
+                        let gen_before = DEVICE_CACHE_GEN.load(Ordering::Acquire);
+                        let fresh = enumerate_devices_static();
+                        let gen_after = DEVICE_CACHE_GEN.load(Ordering::Acquire);
+                        let (done, wake_cb) = {
+                            let mut guard = cache.lock();
+                            let changed = guard.entries != fresh || guard.updated_at.is_none();
+                            guard.entries = fresh;
+                            guard.cached_gen = gen_before;
+                            guard.updated_at = Some(Instant::now());
+                            if gen_after != gen_before && attempt < 3 {
+                                (false, None)
+                            } else {
+                                guard.in_flight = false;
+                                let cb = if changed { guard.wake.take() } else { None };
+                                guard.wake = None;
+                                (true, cb)
+                            }
+                        };
+                        if done {
+                            if let Some(w) = wake_cb {
+                                w();
+                            }
+                            break;
+                        }
+                        // Brief settle delay to coalesce multi-interface USB arrival bursts.
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                })
+                .is_err()
+        {
+            let mut guard = cache.lock();
+            guard.in_flight = false;
+            guard.wake = None;
         }
-        .unwrap_or_else(|| {
-            let fresh = enumerate_devices_static();
-            *cache.lock() = Some((cur_gen, Instant::now(), fresh.clone()));
-            fresh
-        });
         populate_device_activities(&mut out);
         out
     }
 
-    /// Ensures a lightweight global Raw Input listener is running for launcher UI
-    /// Touch-to-Identify even before a split-screen session starts.
+    pub(crate) fn list_devices() -> Vec<KbmDeviceInfo> {
+        list_devices_with_wake(None)
+    }
+
+    /// Starts the single process-wide Raw Input listener thread without blocking the caller
+    /// (idempotent; shared by launcher UI Touch-to-Identify and active split-screen sessions).
     pub(crate) fn ensure_global_monitor() {
-        static GLOBAL: OnceLock<Option<super::RawInput>> = OnceLock::new();
-        let _ = GLOBAL.get_or_init(super::RawInput::start);
+        static STARTED: OnceLock<()> = OnceLock::new();
+        STARTED.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("peerparty-rawinput".into())
+                .spawn(run_raw_input_loop);
+        });
     }
 
     /// Per-thread state on the dedicated `peerparty-rawinput` thread (zero locks on hot path!).
@@ -379,6 +471,7 @@ pub(crate) mod raw_win {
         dev_keys: HashMap<isize, u64>,
         pub(crate) engine: DirectEngine,
         mouse_move_posted: HashMap<u64, (u32, Instant)>,
+        high_priority: bool,
     }
 
     impl Deref for ThreadState {
@@ -436,6 +529,54 @@ pub(crate) mod raw_win {
         })
     }
 
+    /// Stack-allocated batch of up to 3 `RawEvent`s decoded from a single Windows mouse
+    /// packet (buttons + wheel + motion), avoiding a heap allocation per `WM_INPUT`.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct MouseEvents {
+        items: [RawEvent; 3],
+        len: usize,
+    }
+
+    impl MouseEvents {
+        fn new() -> Self {
+            Self {
+                items: [RawEvent::Wheel {
+                    device: 0,
+                    delta: 0,
+                }; 3],
+                len: 0,
+            }
+        }
+
+        fn push(&mut self, ev: RawEvent) {
+            if self.len < self.items.len() {
+                self.items[self.len] = ev;
+                self.len += 1;
+            }
+        }
+
+        pub(crate) fn as_slice(&self) -> &[RawEvent] {
+            &self.items[..self.len]
+        }
+
+        pub(crate) fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+    }
+
+    impl Deref for MouseEvents {
+        type Target = [RawEvent];
+        fn deref(&self) -> &Self::Target {
+            self.as_slice()
+        }
+    }
+
+    impl<const N: usize> PartialEq<[RawEvent; N]> for MouseEvents {
+        fn eq(&self, other: &[RawEvent; N]) -> bool {
+            self.as_slice() == other.as_slice()
+        }
+    }
+
     /// The events in a mouse's raw report: its button changes, wheel and motion.
     pub(crate) fn mouse_events(
         device: u64,
@@ -444,8 +585,8 @@ pub(crate) mod raw_win {
         button_data: u16,
         dx: i32,
         dy: i32,
-    ) -> Vec<RawEvent> {
-        let mut out = Vec::new();
+    ) -> MouseEvents {
+        let mut out = MouseEvents::new();
         let (down, up) = BUTTONS.iter().fold((0, 0), |(d, u), (bd, bu, b)| {
             (
                 d | if button_flags & bd != 0 { *b } else { 0 },
@@ -702,7 +843,7 @@ pub(crate) mod raw_win {
     }
 
     unsafe fn proc_inner(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        if m == WM_DEVICECHANGE {
+        if m == WM_DEVICECHANGE && is_relevant_device_change(w) {
             DEVICE_CHANGED.store(true, Ordering::Release);
             DEVICE_CACHE_GEN.fetch_add(1, Ordering::Release);
             crate::pad::notify_device_change();
@@ -725,6 +866,16 @@ pub(crate) mod raw_win {
                     let Ok(mut st) = cell.try_borrow_mut() else {
                         return;
                     };
+                    let session = super::session_raw_active();
+                    if st.high_priority != session {
+                        st.high_priority = session;
+                        let prio = if session {
+                            THREAD_PRIORITY_HIGHEST
+                        } else {
+                            THREAD_PRIORITY_NORMAL
+                        };
+                        unsafe { SetThreadPriority(GetCurrentThread(), prio) };
+                    }
                     refresh_routing(&mut st);
                     let device = resolve_key(&mut st, hdev);
                     match dw_type {
@@ -735,10 +886,16 @@ pub(crate) mod raw_win {
                                     if down {
                                         note_activity(device, &vk_short_label(vk));
                                     }
-                                    direct_keyboard(&mut st, device, vk, k.MakeCode, k.Flags, down);
+                                    if session {
+                                        direct_keyboard(
+                                            &mut st, device, vk, k.MakeCode, k.Flags, down,
+                                        );
+                                    }
                                 }
-                                let mut kbm = super::raw_kbm().lock();
-                                kbm.apply(ev);
+                                if session {
+                                    let mut kbm = super::raw_kbm().lock();
+                                    kbm.apply(ev);
+                                }
                             }
                         }
                         RIM_TYPEMOUSE => {
@@ -753,7 +910,7 @@ pub(crate) mod raw_win {
                                 ms.lLastY,
                             );
                             if !events.is_empty() {
-                                for &ev in &events {
+                                for &ev in events.as_slice() {
                                     match ev {
                                         RawEvent::Buttons { down, .. } if down != 0 => {
                                             note_activity(device, mouse_button_label(down));
@@ -763,10 +920,12 @@ pub(crate) mod raw_win {
                                         _ => {}
                                     }
                                 }
-                                direct_mouse(&mut st, device, &events);
-                                let mut kbm = super::raw_kbm().lock();
-                                for ev in events {
-                                    kbm.apply(ev);
+                                if session {
+                                    direct_mouse(&mut st, device, events.as_slice());
+                                    let mut kbm = super::raw_kbm().lock();
+                                    for &ev in events.as_slice() {
+                                        kbm.apply(ev);
+                                    }
                                 }
                             }
                         }
@@ -777,21 +936,12 @@ pub(crate) mod raw_win {
         }
         unsafe { DefWindowProcW(h, m, w, l) }
     }
-}
 
-#[cfg(windows)]
-impl RawInput {
-    /// Starts the dedicated high-priority Raw Input thread (`THREAD_PRIORITY_HIGHEST`)
-    /// owning the `HWND_MESSAGE` window so `WM_INPUT` wakes immediately with zero
-    /// host-tick latency.
-    pub(crate) fn start() -> Option<RawInput> {
-        use std::sync::atomic::Ordering;
-        use std::sync::mpsc;
-        use windows_sys::Win32::Foundation::HWND;
+    /// Runs the dedicated Windows Raw Input message loop owning the `HWND_MESSAGE` window.
+    /// Starts at normal thread priority for launcher UI Touch-to-Identify and dynamically
+    /// elevates to `THREAD_PRIORITY_HIGHEST` while a split-screen session is active.
+    fn run_raw_input_loop() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-        };
         use windows_sys::Win32::UI::Input::{
             RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
         };
@@ -801,7 +951,13 @@ impl RawInput {
         };
         const DBT_DEVTYP_DEVICEINTERFACE: u32 = 5;
         const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0x0000_0000;
-        const DEVICE_NOTIFY_ALL_INTERFACE_CLASSES: u32 = 0x0000_0004;
+        // GUID_DEVINTERFACE_HID = {4D1E55B2-F16F-11CF-88CB-001111000030}: only subscribe to
+        // HID interface arrival/removal so unrelated audio/BT/storage events don't trigger
+        // constant KBM and gamepad rescans.
+        const GUID_DEVINTERFACE_HID: [u8; 16] = [
+            0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11, 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00,
+            0x00, 0x30,
+        ];
         #[repr(C)]
         struct DevBroadcastDeviceInterfaceW {
             dbcc_size: u32,
@@ -819,119 +975,92 @@ impl RawInput {
             ) -> *mut std::ffi::c_void;
             fn UnregisterDeviceNotification(handle: *mut std::ffi::c_void) -> i32;
         }
-        let (tx, rx) = mpsc::channel::<Option<u32>>();
-        let join = std::thread::Builder::new()
-            .name("peerparty-rawinput".into())
-            .spawn(move || {
-                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-                static CLASS: std::sync::Once = std::sync::Once::new();
-                let class: Vec<u16> = "peerparty-rawinput".encode_utf16().chain(Some(0)).collect();
-                let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-                CLASS.call_once(|| {
-                    let wc = WNDCLASSW {
-                        lpfnWndProc: Some(raw::proc),
-                        hInstance: module,
-                        lpszClassName: class.as_ptr(),
-                        ..unsafe { std::mem::zeroed() }
-                    };
-                    unsafe { RegisterClassW(&wc) };
-                });
-                let hwnd = unsafe {
-                    CreateWindowExW(
-                        0,
-                        class.as_ptr(),
-                        class.as_ptr(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        HWND_MESSAGE,
-                        std::ptr::null_mut(),
-                        module,
-                        std::ptr::null(),
-                    )
-                };
-                if hwnd.is_null() {
-                    let _ = tx.send(None);
-                    return;
-                }
-                let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
-                    usUsagePage: 1,
-                    usUsage: usage,
-                    dwFlags: RIDEV_INPUTSINK,
-                    hwndTarget: hwnd,
-                });
-                if unsafe {
-                    RegisterRawInputDevices(
-                        devices.as_ptr(),
-                        devices.len() as u32,
-                        size_of::<RAWINPUTDEVICE>() as u32,
-                    )
-                } == 0
-                {
-                    unsafe { DestroyWindow(hwnd) };
-                    let _ = tx.send(None);
-                    return;
-                }
-                let filter = DevBroadcastDeviceInterfaceW {
-                    dbcc_size: size_of::<DevBroadcastDeviceInterfaceW>() as u32,
-                    dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
-                    dbcc_reserved: 0,
-                    dbcc_classguid: [0u8; 16],
-                    dbcc_name: [0u16; 1],
-                };
-                let dev_notify = unsafe {
-                    RegisterDeviceNotificationW(
-                        hwnd,
-                        (&filter as *const DevBroadcastDeviceInterfaceW).cast(),
-                        DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
-                    )
-                };
-                if !dev_notify.is_null() {
-                    raw_win::HOTPLUG_ACTIVE.store(true, Ordering::Release);
-                }
-                let tid = unsafe { GetCurrentThreadId() };
-                let _ = tx.send(Some(tid));
-                let mut msg: MSG = unsafe { std::mem::zeroed() };
-                while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
-                    unsafe { DispatchMessageW(&msg) };
-                }
-                raw_win::HOTPLUG_ACTIVE.store(false, Ordering::Release);
-                if !dev_notify.is_null() {
-                    unsafe { UnregisterDeviceNotification(dev_notify) };
-                }
-                let remove = [2u16, 6].map(|usage| RAWINPUTDEVICE {
-                    usUsagePage: 1,
-                    usUsage: usage,
-                    dwFlags: RIDEV_REMOVE,
-                    hwndTarget: std::ptr::null_mut(),
-                });
-                unsafe {
-                    RegisterRawInputDevices(
-                        remove.as_ptr(),
-                        remove.len() as u32,
-                        size_of::<RAWINPUTDEVICE>() as u32,
-                    );
-                    DestroyWindow(hwnd);
-                }
-            })
-            .ok()?;
-        let tid = rx.recv().ok().flatten()?;
-        Some(RawInput {
-            thread_id: tid,
-            join: Some(join),
-        })
-    }
-}
-
-#[cfg(windows)]
-impl Drop for RawInput {
-    fn drop(&mut self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
-        unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        static CLASS: std::sync::Once = std::sync::Once::new();
+        let class: Vec<u16> = "peerparty-rawinput".encode_utf16().chain(Some(0)).collect();
+        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+        CLASS.call_once(|| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: module,
+                lpszClassName: class.as_ptr(),
+                ..unsafe { std::mem::zeroed() }
+            };
+            unsafe { RegisterClassW(&wc) };
+        });
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                module,
+                std::ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return;
+        }
+        let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: usage,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        });
+        if unsafe {
+            RegisterRawInputDevices(
+                devices.as_ptr(),
+                devices.len() as u32,
+                size_of::<RAWINPUTDEVICE>() as u32,
+            )
+        } == 0
+        {
+            unsafe { DestroyWindow(hwnd) };
+            return;
+        }
+        let filter = DevBroadcastDeviceInterfaceW {
+            dbcc_size: size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+            dbcc_reserved: 0,
+            dbcc_classguid: GUID_DEVINTERFACE_HID,
+            dbcc_name: [0u16; 1],
+        };
+        let dev_notify = unsafe {
+            RegisterDeviceNotificationW(
+                hwnd,
+                (&filter as *const DevBroadcastDeviceInterfaceW).cast(),
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+        };
+        if !dev_notify.is_null() {
+            HOTPLUG_ACTIVE.store(true, Ordering::Release);
+        }
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            unsafe { DispatchMessageW(&msg) };
+        }
+        HOTPLUG_ACTIVE.store(false, Ordering::Release);
+        if !dev_notify.is_null() {
+            unsafe { UnregisterDeviceNotification(dev_notify) };
+        }
+        let remove = [2u16, 6].map(|usage| RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: usage,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        });
+        unsafe {
+            RegisterRawInputDevices(
+                remove.as_ptr(),
+                remove.len() as u32,
+                size_of::<RAWINPUTDEVICE>() as u32,
+            );
+            DestroyWindow(hwnd);
         }
     }
 }

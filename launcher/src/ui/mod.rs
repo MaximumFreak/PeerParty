@@ -476,6 +476,26 @@ pub(super) struct PendingDiag {
     pub(super) rx: Receiver<crate::diagnostics::RunDiagnosis>,
 }
 
+/// Async per-game folder program list (`mainexe::programs`), loaded off the UI thread
+/// when the program picker menu opens.
+#[derive(Default)]
+pub(super) enum ProgramsState {
+    #[default]
+    Empty,
+    Loading(String, Vec<PathBuf>, Receiver<Vec<PathBuf>>),
+    Ready(String, Vec<PathBuf>),
+}
+
+/// Async root-folder executable scan (`mainexe::root_programs`), loaded off the UI thread
+/// when viewing a folder game whose auto-picked program lives in a subfolder.
+#[derive(Default)]
+pub(super) enum RootExesState {
+    #[default]
+    Empty,
+    Loading(String, Receiver<Vec<PathBuf>>),
+    Ready(String, Vec<PathBuf>),
+}
+
 /// Scanned games, recent history, filter, search, and selection state.
 struct LibraryState {
     scanned: Vec<Game>,
@@ -510,12 +530,13 @@ struct LibraryState {
     empty_state_first: Option<egui::Id>,
     /// Rect of the right-side Game Details drawer when open this frame.
     details_rect: Option<egui::Rect>,
-    /// The programs in a game's folder (its key, `mainexe::programs`), read when its
-    /// panel's program list opens.
-    programs: Option<(String, Vec<PathBuf>)>,
-    /// Non-tool `.exe` files in a scanned game's root folder (its key, `mainexe::root_programs`),
-    /// cached while its panel is open so a subfolder pick can offer a subtle root-folder hint.
-    root_exes: Option<(String, Vec<PathBuf>)>,
+    /// The programs in a game's folder (`mainexe::programs`), scanned off the UI thread
+    /// when its panel's program list opens.
+    programs: ProgramsState,
+    /// Non-tool `.exe` files in a scanned game's root folder (`mainexe::root_programs`),
+    /// scanned off the UI thread while its panel is open so a subfolder pick can offer a
+    /// subtle root-folder hint without stalling on disk I/O.
+    root_exes: RootExesState,
     /// Static SDK & anti-cheat scan results keyed by `store::key_of(&g.exe)`.
     compat: HashMap<String, compat::CompatInfo>,
     /// Game keys already queued for static compatibility inspection.
@@ -791,8 +812,8 @@ impl LibraryState {
             steamos_banner_first: None,
             empty_state_first: None,
             details_rect: None,
-            programs: None,
-            root_exes: None,
+            programs: ProgramsState::Empty,
+            root_exes: RootExesState::Empty,
             compat: HashMap::new(),
             compat_queued: HashSet::new(),
             compat_tx,
@@ -896,7 +917,8 @@ impl LibraryState {
         self.found_rx = rx;
         self.rescanned = Some(Vec::new());
         self.scanning = true;
-        self.root_exes = None;
+        self.root_exes = RootExesState::Empty;
+        self.programs = ProgramsState::Empty;
         self.compat_queued.clear();
         if self.compat_tx.is_none() {
             let (ctx_tx, ctx_rx) = compat_worker(ctx.clone());

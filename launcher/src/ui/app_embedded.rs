@@ -136,6 +136,8 @@ impl App {
             || update_changed
             || steam_id_pending
             || self.saves_view.is_loading()
+            || matches!(self.lib.root_exes, RootExesState::Loading(..))
+            || matches!(self.lib.programs, ProgramsState::Loading(..))
             || self.settings_tab_anim_at.is_some()
             || self.details_anim_at.is_some()
             || self.lib.entries.len() != before_entries
