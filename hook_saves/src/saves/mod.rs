@@ -1348,7 +1348,7 @@ pub fn learn_slot(lan: &peerparty_core::Lan) {
 fn sandboxed(real: &str) -> Option<PathBuf> {
     let st = vfs::state().filter(|s| s.slot != 0)?;
     let full = vfs::full_path(real)?;
-    let (zone, rel) = peerparty_protocol::saves::classify(&st.roots, &full)?;
+    let (zone, rel) = st.compiled.classify_cow(&full)?;
     Some(peerparty_protocol::saves::sandbox_path(&st.fs, zone, &rel))
 }
 

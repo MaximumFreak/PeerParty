@@ -26,6 +26,7 @@
 //!
 //! Its registry keys under `HKCU\Software\<vendor>` are under `registry_key` instead.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// The most players a game's saves are kept for (player 1 included).
@@ -291,9 +292,31 @@ pub const STRICT_GAME_DIR: &[&str] = &[
     "steamdata",
 ];
 
-/// Strips a Win32 long-path prefix (`\\?\C:\`, not a UNC one's), turns `/` into `\`,
-/// and lexically resolves `.` and `..` segments on non-UNC paths.
-pub fn normalize(path: &str) -> String {
+/// Whether a path tail after the drive prefix is already normalized (no leading/trailing
+/// `\`, no empty segments, and no `.` or `..` segments).
+fn is_clean_rest(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    if b.is_empty() {
+        return true;
+    }
+    if b[0] == b'\\' || b[b.len() - 1] == b'\\' {
+        return false;
+    }
+    let mut seg_start = 0usize;
+    for (i, c) in b.iter().enumerate() {
+        if *c == b'\\' {
+            let seg = &b[seg_start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." {
+                return false;
+            }
+            seg_start = i + 1;
+        }
+    }
+    let last = &b[seg_start..];
+    !last.is_empty() && last != b"." && last != b".."
+}
+
+fn normalize_slow(path: &str) -> String {
     let p = path.replace('/', "\\");
     let p = match p.strip_prefix(r"\\?\") {
         Some(rest)
@@ -337,6 +360,48 @@ pub fn normalize(path: &str) -> String {
     }
 }
 
+/// Zero-allocation fast path for [`normalize`]: borrows `path` (or its suffix after
+/// `\\?\`) when it already has no `/`, no duplicate/trailing `\`, and no `.`/`..`
+/// segments, allocating only on the slow path.
+pub fn normalize_cow(path: &str) -> Cow<'_, str> {
+    if !path.as_bytes().contains(&b'/') {
+        let p = match path.strip_prefix(r"\\?\") {
+            Some(rest)
+                if !rest
+                    .get(..4)
+                    .is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) =>
+            {
+                rest
+            }
+            _ => path,
+        };
+        if p.starts_with(r"\\") {
+            return Cow::Borrowed(p);
+        }
+        let bytes = p.as_bytes();
+        let (prefix, rest) =
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                if bytes.get(2) == Some(&b'\\') {
+                    (&p[..3], &p[3..])
+                } else {
+                    (&p[..2], &p[2..])
+                }
+            } else {
+                ("", p)
+            };
+        if (rest.is_empty() || prefix.is_empty() || prefix.ends_with('\\')) && is_clean_rest(rest) {
+            return Cow::Borrowed(p);
+        }
+    }
+    Cow::Owned(normalize_slow(path))
+}
+
+/// Strips a Win32 long-path prefix (`\\?\C:\`, not a UNC one's), turns `/` into `\`,
+/// and lexically resolves `.` and `..` segments on non-UNC paths.
+pub fn normalize(path: &str) -> String {
+    normalize_cow(path).into_owned()
+}
+
 /// `path` relative to `root` (both full), when it's inside it; "" for the root itself.
 fn under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     let root = root.trim_end_matches('\\');
@@ -353,122 +418,176 @@ fn under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     }
 }
 
-/// Whether a folder is no game's own: a drive's root, or one holding the user's
-/// folders (a game "folder" found as the user's profile).
-fn plausible_game_dir(dir: &str, roots: &Roots) -> bool {
-    let d = dir.trim_end_matches('\\');
-    let parts = d.split('\\').filter(|c| !c.is_empty()).count();
-    parts >= 2
-        && [
-            &roots.local_low,
-            &roots.local,
-            &roots.roaming,
-            &roots.documents,
-            &roots.saved_games,
+/// Pre-normalized [`Roots`] for zero-allocation repeated classification on hot file-hook
+/// paths: normalizes `shared`, `game_dir` (pre-checked for plausibility), `extra`, and
+/// the five Windows shell roots once, sorting shell roots longest-first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompiledRoots {
+    shared: Vec<String>,
+    game_dir: Option<String>,
+    extra: Vec<(usize, String)>,
+    shell: Vec<(Zone, String)>,
+}
+
+impl CompiledRoots {
+    pub fn new(roots: &Roots) -> Self {
+        let shared = roots
+            .shared
+            .iter()
+            .filter_map(|s| {
+                let norm = normalize_cow(s);
+                let trimmed = norm.trim_end_matches('\\');
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+            .collect();
+        let mut shell: Vec<(Zone, String)> = [
+            (Zone::LocalLow, &roots.local_low),
+            (Zone::Local, &roots.local),
+            (Zone::Roaming, &roots.roaming),
+            (Zone::Documents, &roots.documents),
+            (Zone::SavedGames, &roots.saved_games),
         ]
         .into_iter()
-        .flatten()
-        .all(|r| under(r, d).is_none())
+        .filter_map(|(zone, root)| {
+            let norm = normalize_cow(root.as_deref()?);
+            let trimmed = norm.trim_end_matches('\\');
+            (!trimmed.is_empty()).then(|| (zone, trimmed.to_owned()))
+        })
+        .collect();
+        // Stable descending sort by length: the first `under()` hit is the longest root,
+        // preserving Zone declaration order on equal-length ties.
+        shell.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
+        let game_dir = roots.game_dir.as_deref().and_then(|g| {
+            let norm = normalize_cow(g);
+            let d = norm.trim_end_matches('\\');
+            let parts = d.split('\\').filter(|c| !c.is_empty()).count();
+            let plausible = parts >= 2 && shell.iter().all(|(_, r)| under(r, d).is_none());
+            plausible.then(|| d.to_owned())
+        });
+        let extra = roots
+            .extra
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let norm = normalize_cow(e);
+                let trimmed = norm.trim_end_matches('\\');
+                (!trimmed.is_empty()).then(|| (i, trimmed.to_owned()))
+            })
+            .collect();
+        Self {
+            shared,
+            game_dir,
+            extra,
+            shell,
+        }
+    }
+
+    fn classify_normalized<'a>(&self, p: &'a str) -> Option<(Zone, Cow<'a, str>)> {
+        if p.starts_with(r"\\") {
+            return None;
+        }
+        if self.shared.iter().any(|s| under(p, s).is_some()) {
+            return None;
+        }
+        // The game's own folder first: a game kept inside AppData is still its folder.
+        if let Some(g) = self.game_dir.as_deref()
+            && let Some(rel) = under(p, g)
+        {
+            return (!rel.is_empty()).then_some((Zone::GameDir, Cow::Borrowed(rel)));
+        }
+        for (i, extra) in &self.extra {
+            if let Some(rel) = under(p, extra) {
+                return Some((
+                    Zone::Other,
+                    Cow::Owned(if rel.is_empty() {
+                        i.to_string()
+                    } else {
+                        format!("{i}\\{rel}")
+                    }),
+                ));
+            }
+        }
+        if let Some(rel) = steam_userdata_ref(p) {
+            return Some((Zone::SteamUserdata, Cow::Borrowed(rel)));
+        }
+        // `self.shell` is sorted longest-first, so the first match is the longest root.
+        let (zone, rel) = self
+            .shell
+            .iter()
+            .find_map(|(zone, root)| under(p, root).map(|rel| (*zone, rel)))?;
+        let mut parts = rel.split('\\').filter(|c| !c.is_empty());
+        let head = parts.next()?;
+        // A listing of the zone's root (`LocalLow\*`) is of every program's folders.
+        let wild = |c: &str| c.contains(['*', '?']);
+        if EXCLUDED.iter().any(|e| e.eq_ignore_ascii_case(head))
+            || head
+                .get(..7)
+                .is_some_and(|h| h.eq_ignore_ascii_case("ntuser."))
+            || wild(head)
+        {
+            return None;
+        }
+        if zone == Zone::Documents {
+            if EXCLUDED_DOCUMENTS
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(head))
+            {
+                return None;
+            }
+            // `My Games` holds every game's: only a game's folder in it is its own.
+            if head.eq_ignore_ascii_case("my games") && parts.next().is_none_or(wild) {
+                return None;
+            }
+        }
+        Some((zone, Cow::Borrowed(rel)))
+    }
+
+    /// Zero-allocation classification for already-normalized paths (borrows the relative
+    /// tail directly from `path` whenever possible).
+    pub fn classify_cow<'a>(&self, path: &'a str) -> Option<(Zone, Cow<'a, str>)> {
+        match normalize_cow(path) {
+            Cow::Borrowed(p) => self.classify_normalized(p),
+            Cow::Owned(p) => self
+                .classify_normalized(&p)
+                .map(|(z, rel)| (z, Cow::Owned(rel.into_owned()))),
+        }
+    }
+
+    /// Owned equivalent of [`CompiledRoots::classify_cow`].
+    pub fn classify(&self, path: &str) -> Option<(Zone, String)> {
+        self.classify_cow(path)
+            .map(|(z, rel)| (z, rel.into_owned()))
+    }
 }
 
 /// The zone `path` (a full path, as the game passed it or `normalize`d) falls in, and the
 /// part of it below the zone's root (its own case kept); None for a path every player
 /// shares. The zone's root itself is shared too (only what's inside it is a player's).
 pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
-    let p = normalize(path);
-    if p.starts_with(r"\\") {
-        return None;
-    }
-    if roots
-        .shared
-        .iter()
-        .any(|s| under(&p, &normalize(s)).is_some())
-    {
-        return None;
-    }
-    // The game's own folder first: a game kept inside AppData is still its folder.
-    if let Some(g) = roots
-        .game_dir
-        .as_deref()
-        .map(normalize)
-        .filter(|g| plausible_game_dir(g, roots))
-        && let Some(rel) = under(&p, &g)
-    {
-        return (!rel.is_empty()).then(|| (Zone::GameDir, rel.to_string()));
-    }
-    for (i, extra) in roots.extra.iter().enumerate() {
-        if let Some(rel) = under(&p, &normalize(extra)) {
-            return Some((
-                Zone::Other,
-                if rel.is_empty() {
-                    i.to_string()
-                } else {
-                    format!("{i}\\{rel}")
-                },
-            ));
-        }
-    }
-    if let Some(rel) = steam_userdata(&p) {
-        return Some((Zone::SteamUserdata, rel));
-    }
-    // The longest root that holds it (Documents may sit inside another).
-    let mut best: Option<(Zone, &str, usize)> = None;
-    for (zone, root) in [
-        (Zone::LocalLow, &roots.local_low),
-        (Zone::Local, &roots.local),
-        (Zone::Roaming, &roots.roaming),
-        (Zone::Documents, &roots.documents),
-        (Zone::SavedGames, &roots.saved_games),
-    ] {
-        let Some(root) = root.as_deref() else {
-            continue;
-        };
-        let root = normalize(root);
-        if let Some(rel) = under(&p, &root)
-            && best.is_none_or(|b| root.len() > b.2)
-        {
-            best = Some((zone, rel, root.len()));
-        }
-    }
-    let (zone, rel, _) = best?;
-    let comps: Vec<&str> = rel.split('\\').filter(|c| !c.is_empty()).collect();
-    let head = comps.first()?.to_ascii_lowercase();
-    // A listing of the zone's root (`LocalLow\*`) is of every program's folders.
-    let wild = |c: &str| c.contains(['*', '?']);
-    if EXCLUDED.contains(&head.as_str()) || head.starts_with("ntuser.") || wild(&head) {
-        return None;
-    }
-    if zone == Zone::Documents {
-        if EXCLUDED_DOCUMENTS.contains(&head.as_str()) {
-            return None;
-        }
-        // `My Games` holds every game's: only a game's folder in it is its own.
-        if head == "my games" && (comps.len() < 2 || wild(comps[1])) {
-            return None;
-        }
-    }
-    Some((zone, comps.join("\\")))
+    CompiledRoots::new(roots).classify(path)
 }
 
 /// `...\userdata\<account>\<app id>\...` (Steam's folder for one game's files of one
 /// account): `<account>\<app id>\...`. The account's folder and its `config` are shared.
-fn steam_userdata(p: &str) -> Option<String> {
-    let comps: Vec<&str> = p.split('\\').collect();
-    let at = comps
-        .iter()
-        .rposition(|c| c.eq_ignore_ascii_case("userdata"))?;
-    let digits = |c: &&str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
-    let (acct, app) = (comps.get(at + 1)?, comps.get(at + 2)?);
+fn steam_userdata_ref(p: &str) -> Option<&str> {
+    let bytes = p.as_bytes();
+    let mut end = bytes.len();
+    let after_userdata = loop {
+        let sep = bytes[..end].iter().rposition(|b| *b == b'\\')?;
+        let comp = &p[sep + 1..end];
+        if comp.eq_ignore_ascii_case("userdata") {
+            let tail = p.get(end + 1..)?;
+            break tail;
+        }
+        end = sep;
+    };
+    let mut it = after_userdata.split('\\');
+    let acct = it.next()?;
+    let app = it.next()?;
+    let digits = |c: &str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
     // Steam's own folder holds `steam.exe`'s neighbours; any `userdata` with two numbers
     // under it is taken as Steam's.
-    (digits(acct) && digits(app) && at >= 1).then(|| {
-        comps[at + 1..]
-            .iter()
-            .filter(|c| !c.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join("\\")
-    })
+    (digits(acct) && digits(app)).then(|| after_userdata.trim_end_matches('\\'))
 }
 
 /// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
@@ -536,11 +655,17 @@ pub fn seed_root(zone: Zone, rel: &str) -> Option<String> {
 /// Whether a path in the game's folder is in a folder of saves (`STRICT_GAME_DIR`): a
 /// later player never reads player 1's there.
 pub fn strict_in_game_dir(rel: &str) -> bool {
-    let comps: Vec<&str> = rel.split('\\').filter(|c| !c.is_empty()).collect();
-    comps
-        .iter()
-        .take(comps.len().saturating_sub(1))
-        .any(|c| STRICT_GAME_DIR.contains(&c.to_ascii_lowercase().as_str()))
+    let mut it = rel.split('\\').filter(|c| !c.is_empty());
+    let Some(mut prev) = it.next() else {
+        return false;
+    };
+    for next in it {
+        if STRICT_GAME_DIR.iter().any(|s| s.eq_ignore_ascii_case(prev)) {
+            return true;
+        }
+        prev = next;
+    }
+    false
 }
 
 /// Folders in the game's own folder whose files are logs and caches, never saves.
@@ -1111,5 +1236,128 @@ mod tests {
             classify(&r, r"C:\Users\a\AppData\Local\Foo\.\Bar\save.dat"),
             Some((Zone::Local, r"Foo\Bar\save.dat".into()))
         );
+    }
+
+    #[test]
+    fn normalize_cow_borrows_clean_paths_and_matches_slow_path() {
+        for clean in [
+            r"C:\Users\a\AppData\LocalLow\Co\Game\save.dat",
+            r"C:\Users\a\.dotnet\config",
+            r"C:\Users\a\foo..bar\baz.txt",
+            r"C:\",
+            "C:",
+            "",
+            r"foo\bar",
+            r"\\.\pipe\x",
+            r"\\server\share\Saves\x",
+            r"\\?\UNC\server\share\x",
+        ] {
+            let got = normalize_cow(clean);
+            assert!(
+                matches!(got, Cow::Borrowed(_)),
+                "expected Cow::Borrowed for {clean:?}"
+            );
+            assert_eq!(got.as_ref(), normalize_slow(clean), "{clean:?}");
+        }
+        // `\\?\C:\...` on an otherwise clean path also borrows without allocating.
+        let ext = normalize_cow(r"\\?\C:\Users\a\AppData\Local\Co\save.dat");
+        assert!(matches!(ext, Cow::Borrowed(_)));
+        assert_eq!(ext.as_ref(), r"C:\Users\a\AppData\Local\Co\save.dat");
+
+        for dirty in [
+            "C:/Users/a/AppData/Local/Co/save.dat",
+            r"C:\Users\a\AppData\Local\Co\save.dat\",
+            r"C:\Users\a\AppData\\Local\Co\save.dat",
+            r"C:\Users\a\AppData\Local\.\Co\save.dat",
+            r"C:\Users\a\AppData\Local\Foo\..\Co\save.dat",
+            r"C:\Users\a\.",
+            r"C:\Users\a\..",
+            r"\\?\C:\Users\a\..\b\save.dat",
+            r"\\?\C:/Users/a/save.dat",
+            "C:foo\\bar",
+            r"\foo\bar",
+        ] {
+            let got = normalize_cow(dirty);
+            assert!(
+                matches!(got, Cow::Owned(_)),
+                "expected Cow::Owned for {dirty:?}"
+            );
+            assert_eq!(got.as_ref(), normalize_slow(dirty), "{dirty:?}");
+        }
+    }
+
+    #[test]
+    fn compiled_roots_matches_classify_and_borrows_clean_paths() {
+        let mut r = roots();
+        // Mix unnormalized slashes, `\\?\`, and trailing separators in Roots itself.
+        r.local = Some("C:/Users/a/AppData/Local/".into());
+        r.documents = Some(r"\\?\D:\Docs\".into());
+        r.game_dir = Some("D:/Games/Some Game/".into());
+        r.shared.push("C:/Users/a/Tmp/".into());
+        let compiled = CompiledRoots::new(&r);
+
+        for path in [
+            r"C:\Users\a\AppData\LocalLow\Co\Game\save.dat",
+            r"\\?\C:\USERS\A\APPDATA\LOCALLOW\Co\Game",
+            "C:/Users/a/AppData/Local/Foo/Saved/slot1.sav",
+            r"C:\Users\a\AppData\Local\Foo\..\NVIDIA\DXCache\x.bin",
+            r"C:\Users\a\AppData\Local\Foo\.\Bar\save.dat",
+            r"C:\Users\a\AppData\Roaming\Godot\app_userdata\G\save.tres",
+            r"D:\Docs\My Games\Foo\slot0.sav",
+            r"D:\Docs\My Games",
+            r"D:\Docs\My Games\*",
+            r"D:\Docs\My Pictures\x.png",
+            r"C:\Users\a\Saved Games\Foo\profile.bin",
+            r"D:\Games\Some Game\assets\tex.dds",
+            r"D:\Games\Some Game\Saves\slot1.dat",
+            r"D:\Games\Some Game",
+            r"E:\MySaves\slot1.dat",
+            r"E:\MySaves",
+            r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\save.dat",
+            r"C:\Program Files (x86)\Steam\USERDATA\4660\123450\remote\save.dat",
+            r"C:\Program Files (x86)\Steam\userdata\4660\config\localconfig.vdf",
+            r"userdata\4660\123450\save.dat",
+            r"C:\Users\a\Tmp\x.tmp",
+            r"C:\Windows\System32\kernel32.dll",
+            r"\\.\pipe\x",
+        ] {
+            assert_eq!(compiled.classify(path), classify(&r, path), "{path}");
+        }
+
+        // Clean paths borrow their relative tail directly without allocating.
+        for clean in [
+            r"D:\Games\Some Game\assets\tex.dds",
+            r"C:\Users\a\AppData\LocalLow\Co\Game\save.dat",
+            r"\\?\C:\Users\a\AppData\LocalLow\Co\Game\save.dat",
+            r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\save.dat",
+        ] {
+            let (_, rel) = compiled
+                .classify_cow(clean)
+                .unwrap_or_else(|| panic!("expected match for {clean}"));
+            assert!(
+                matches!(rel, Cow::Borrowed(_)),
+                "expected Cow::Borrowed rel for {clean}"
+            );
+        }
+
+        // Longest-root precedence: Documents nested under Local picks Documents.
+        let mut nested = roots();
+        nested.documents = Some(r"C:\Users\a\AppData\Local\NestedDocs".into());
+        let nested_compiled = CompiledRoots::new(&nested);
+        assert_eq!(
+            nested_compiled.classify(r"C:\Users\a\AppData\Local\NestedDocs\Game\save.dat"),
+            Some((Zone::Documents, r"Game\save.dat".into()))
+        );
+    }
+
+    #[test]
+    fn strict_in_game_dir_handles_edge_cases() {
+        assert!(strict_in_game_dir(r"Saves\slot1.dat"));
+        assert!(strict_in_game_dir(r"data\PROFILE\p.bin"));
+        assert!(strict_in_game_dir(r"a\Save Games\b\c.sav"));
+        assert!(!strict_in_game_dir(""));
+        assert!(!strict_in_game_dir("Saves"));
+        assert!(!strict_in_game_dir(r"assets\saves"));
+        assert!(!strict_in_game_dir(r"assets\textures\hero.dds"));
     }
 }

@@ -630,6 +630,23 @@ pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
         .collect()
 }
 
+/// Fast lock-free check for whether learned file rules exist (or the cache has not been
+/// loaded yet).
+pub(crate) fn has_file_rules() -> bool {
+    LEARNED.get().is_none() || ANY_FILES.load(Ordering::Relaxed)
+}
+
+/// Fast lock-free check for whether the initial file-learning window is still open and has
+/// capacity for more files.
+pub(crate) fn is_learning() -> bool {
+    !FILES_FULL.load(Ordering::Relaxed) && learning()
+}
+
+/// Fast lock-free check for whether on-sight guessing can still match or inspect files.
+pub(crate) fn guess_active() -> bool {
+    !GUESS_FULL.load(Ordering::Relaxed) || ANY_GUESSES.load(Ordering::Relaxed)
+}
+
 // --- Watching ---
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -640,6 +657,7 @@ fn learning() -> bool {
 
 static FILES: traced::Mutex<Vec<String>> =
     traced::Mutex::new("saves.screen_learn.files", Vec::new());
+static FILES_FULL: AtomicBool = AtomicBool::new(false);
 static REGS: traced::Mutex<Vec<(String, String, u32)>> =
     traced::Mutex::new("saves.screen_learn.regs", Vec::new());
 static SIZES: traced::Mutex<Vec<(u32, u32)>> =
@@ -710,6 +728,9 @@ pub(crate) fn note_read(path: &str) {
     let mut f = crate::sys::lock(&FILES);
     if f.len() < MAX_FILES && !f.iter().any(|p| p.eq_ignore_ascii_case(path)) {
         f.push(path.to_owned());
+    }
+    if f.len() >= MAX_FILES {
+        FILES_FULL.store(true, Ordering::Relaxed);
     }
 }
 
@@ -1041,6 +1062,8 @@ static GUESSED_REGS: traced::Mutex<Vec<(String, String)>> =
 /// Files looked in this run, by id, and what was recognised (empty: nothing).
 static GUESSES: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>> =
     LazyLock::new(|| traced::Mutex::new("saves.screen_learn.guesses", Default::default()));
+static GUESS_FULL: AtomicBool = AtomicBool::new(false);
+static ANY_GUESSES: AtomicBool = AtomicBool::new(false);
 static CONFIRMED: AtomicBool = AtomicBool::new(false);
 
 /// Pure helper: a width that may be a display mode's.
@@ -1282,8 +1305,15 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
             .map(|(_, t)| guess_rules(&t))
             .unwrap_or_default()
     };
-    crate::sys::lock(&GUESSES).insert(id.clone(), rules.clone());
+    {
+        let mut guesses = crate::sys::lock(&GUESSES);
+        guesses.insert(id.clone(), rules.clone());
+        if guesses.len() >= MAX_GUESS_FILES {
+            GUESS_FULL.store(true, Ordering::Relaxed);
+        }
+    }
     if !rules.is_empty() {
+        ANY_GUESSES.store(true, Ordering::Relaxed);
         let was = super::BUSY.with(|b| b.replace(true));
         remember(&format!("tried\t{id}"));
         super::BUSY.with(|b| b.set(was));

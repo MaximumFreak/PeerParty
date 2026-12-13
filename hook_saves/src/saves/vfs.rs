@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
+use peerparty_protocol::saves::{self as layout, CompiledRoots, Discovered, Roots, Zone};
 
 use crate::log;
 
@@ -81,6 +81,7 @@ pub struct State {
     /// 0: player 1 (watching only); 1 and up: a later player's own.
     pub slot: u32,
     pub roots: Roots,
+    pub compiled: CompiledRoots,
     pub game: String,
     /// `player-N`, and its `fs`.
     pub player: PathBuf,
@@ -227,12 +228,14 @@ pub fn start(slot: u32) {
     let c = crate::config::HookConfig::global();
     let game = game_id();
     let roots = roots();
+    let compiled = CompiledRoots::new(&roots);
     let st = State {
         slot,
         player: layout::player_dir(&data, &game, slot),
         fs: layout::fs_dir(&data, &game, slot),
         first: layout::player_dir(&data, &game, 0),
         roots,
+        compiled,
         game,
         seed: c.save_seed || c.copy_saves,
     };
@@ -332,9 +335,10 @@ fn save_whiteouts(st: &State) {
     }
 }
 
-/// Resolves a NUL-terminated wide path via `GetFullPathNameW` using a stack buffer first,
-/// avoiding heap allocation on the common path (< 1024 UTF-16 units).
-unsafe fn full_path_raw(w: *const u16) -> Option<String> {
+/// Resolves a NUL-terminated wide path via `GetFullPathNameW` and passes the UTF-8 path
+/// to `f`, using stack buffers on the common ASCII path (< 1024 code units) to avoid any
+/// heap allocation.
+unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -> R) -> Option<R> {
     use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
     let mut stack = [0u16; 1024];
     let n = unsafe {
@@ -349,7 +353,18 @@ unsafe fn full_path_raw(w: *const u16) -> Option<String> {
         return None;
     }
     if n < stack.len() {
-        return Some(String::from_utf16_lossy(&stack[..n]));
+        let slice = &stack[..n];
+        if slice.iter().all(|c| *c <= 0x7f) {
+            let mut ascii = [0u8; 1024];
+            for (dst, src) in ascii.iter_mut().zip(slice) {
+                *dst = *src as u8;
+            }
+            if let Ok(s) = std::str::from_utf8(&ascii[..n]) {
+                return Some(f(s));
+            }
+        }
+        let s = String::from_utf16_lossy(slice);
+        return Some(f(&s));
     }
     if n > 1 << 16 {
         return None;
@@ -363,7 +378,8 @@ unsafe fn full_path_raw(w: *const u16) -> Option<String> {
             return None;
         }
         if m < buf.len() {
-            return Some(String::from_utf16_lossy(&buf[..m]));
+            let s = String::from_utf16_lossy(&buf[..m]);
+            return Some(f(&s));
         }
         buf.resize(m + 1, 0);
     }
@@ -372,7 +388,7 @@ unsafe fn full_path_raw(w: *const u16) -> Option<String> {
 /// The full path of `path` (relative to the current folder, `..` resolved), any length.
 pub fn full_path(path: &str) -> Option<String> {
     let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    unsafe { full_path_raw(w.as_ptr()) }
+    unsafe { with_full_path_raw(w.as_ptr(), str::to_owned) }
 }
 
 /// A sandbox path as the game gets it: long ones with the Win32 long-path prefix, so a
@@ -446,14 +462,11 @@ pub(crate) unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
         }
         return Route::Same;
     }
-    let Some(full) = (unsafe { full_path_raw(name) }) else {
-        return Route::Same;
-    };
-    route_full(&st, &full, intent)
+    unsafe { with_full_path_raw(name, |full| route_full(&st, full, intent)) }.unwrap_or(Route::Same)
 }
 
 fn route_full(st: &State, full: &str, intent: Intent) -> Route {
-    let Some((zone, rel)) = layout::classify(&st.roots, full) else {
+    let Some((zone, rel)) = st.compiled.classify_cow(full) else {
         return Route::Same;
     };
     if zone != Zone::GameDir {
@@ -468,6 +481,27 @@ fn route_full(st: &State, full: &str, intent: Intent) -> Route {
         return Route::To(as_game_path(&sandbox));
     }
     game_dir_route(st, &rel, full, intent)
+}
+
+/// Checks whether `rel` (lowercased) is in any of the active `GameDir` tracking sets
+/// without heap-allocating for ASCII relative paths up to 512 bytes.
+fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) -> bool {
+    let check = |key: &str| {
+        (any_noted && NOTED_GAME_DIR.read().contains(key))
+            || (any_own && OWN.read().contains(key))
+            || (any_white && WHITEOUTS.read().contains(key))
+    };
+    if rel.len() <= 512 && rel.is_ascii() {
+        let mut buf = [0u8; 512];
+        for (dst, src) in buf.iter_mut().zip(rel.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..rel.len()]) {
+            return check(key);
+        }
+    }
+    let key = rel.to_lowercase();
+    check(&key)
 }
 
 /// The game's own folder: read through until written (module comment).
@@ -486,10 +520,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
         if !any_noted && !any_own && !any_white {
             return Route::Same;
         }
-        let key = rel.to_lowercase();
-        let redirect = (any_noted && NOTED_GAME_DIR.read().contains(&key))
-            || (any_own && OWN.read().contains(&key))
-            || (any_white && WHITEOUTS.read().contains(&key));
+        let redirect = game_dir_tracked(rel, any_noted, any_own, any_white);
         return if redirect {
             Route::To(as_game_path(&layout::sandbox_path(
                 &st.fs,
@@ -631,7 +662,7 @@ pub fn gone(path: &str) {
         return;
     };
     let Some(full) = full_path(path) else { return };
-    if let Some((Zone::GameDir, rel)) = layout::classify(&st.roots, &full) {
+    if let Some((Zone::GameDir, rel)) = st.compiled.classify_cow(&full) {
         let key = rel.to_lowercase();
         {
             let mut o = OWN.write();
@@ -674,7 +705,7 @@ fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     if !crate::sys::lock(&SEEDED).insert(key) {
         return;
     }
-    let real_root = real_root(&layout::normalize(full), rel, &seed);
+    let real_root = real_root(&layout::normalize_cow(full), rel, &seed);
     let mine = layout::sandbox_path(&st.fs, zone, &seed);
     if mine.exists() {
         log!(
@@ -760,10 +791,10 @@ fn legacy_twin(real: &str, slot: u32) -> Option<PathBuf> {
 /// Player 1 wrote `path`: notes the game's folder for it in `discovered.txt`.
 fn watch(st: &State, path: &str) {
     let Some(full) = full_path(path) else { return };
-    let Some((zone, rel)) = layout::classify(&st.roots, &full) else {
+    let Some((zone, rel)) = st.compiled.classify_cow(&full) else {
         return;
     };
-    let norm = layout::normalize(&full);
+    let norm = layout::normalize_cow(&full);
     let line = if zone == Zone::GameDir {
         // Logs and caches aren't saves: noted, the save manager would list a mod
         // loader's log as player 1's saves and open its folder.
@@ -777,8 +808,8 @@ fn watch(st: &State, path: &str) {
         // the game's data).
         Discovered::Files {
             zone,
-            rel: rel.clone(),
-            real: norm,
+            rel: rel.into_owned(),
+            real: norm.into_owned(),
         }
     } else {
         let Some(seed) = layout::seed_root(zone, &rel) else {
@@ -918,18 +949,21 @@ pub(crate) mod tests {
     pub fn test_state(base: &Path, slot: u32, seed: bool) -> State {
         let r = |n: &str| Some(base.join("real").join(n).to_string_lossy().into_owned());
         let data = base.join("data");
+        let roots = Roots {
+            local_low: r("LocalLow"),
+            local: r("Local"),
+            roaming: r("Roaming"),
+            documents: r("Documents"),
+            saved_games: r("Saved Games"),
+            game_dir: r(r"Games\Test Game"),
+            extra: Vec::new(),
+            shared: vec![data.to_string_lossy().into_owned()],
+        };
+        let compiled = CompiledRoots::new(&roots);
         State {
             slot,
-            roots: Roots {
-                local_low: r("LocalLow"),
-                local: r("Local"),
-                roaming: r("Roaming"),
-                documents: r("Documents"),
-                saved_games: r("Saved Games"),
-                game_dir: r(r"Games\Test Game"),
-                extra: Vec::new(),
-                shared: vec![data.to_string_lossy().into_owned()],
-            },
+            roots,
+            compiled,
             game: "test-game-00000000".into(),
             player: layout::player_dir(&data, "test-game-00000000", slot),
             fs: layout::fs_dir(&data, "test-game-00000000", slot),
@@ -1214,6 +1248,59 @@ pub(crate) mod tests {
         std::fs::write(game.join("progress.bin"), "p1").unwrap();
         assert_eq!(
             route(&game.join("progress.bin").to_string_lossy(), Intent::Read),
+            Route::Same
+        );
+        uninstall();
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn game_dir_tracked_handles_ascii_stack_long_and_unicode_paths() {
+        let _g = crate::sys::lock(&TEST_LOCK);
+        let _quiet = Busy::enter();
+        let b = base("tracked");
+        install(test_state(&b, 1, false));
+        let long_rel = format!(r"{}\save.dat", "Dir\\".repeat(140));
+        let unicode_rel = r"Données\Été.sav";
+        {
+            let mut own = OWN.write();
+            own.insert(r"config\settings.ini".into());
+            own.insert(long_rel.to_lowercase());
+            own.insert(unicode_rel.to_lowercase());
+            OWN_ANY.store(true, Ordering::Release);
+        }
+        assert!(game_dir_tracked(r"CONFIG\Settings.INI", false, true, false));
+        assert!(!game_dir_tracked(r"assets\tex.dds", false, true, false));
+        assert!(game_dir_tracked(&long_rel, false, true, false));
+        assert!(game_dir_tracked(unicode_rel, false, true, false));
+        assert!(!game_dir_tracked(
+            r"CONFIG\Settings.INI",
+            false,
+            false,
+            false
+        ));
+
+        // Verify wide fast path (`route_w`) matches `route` for mixed slashes, `\\?\`, and case.
+        let game = b.join(r"real\Games\Test Game");
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let cfg = game
+            .join(r"CONFIG\Settings.INI")
+            .to_string_lossy()
+            .into_owned();
+        let cfg_slash = cfg.replace('\\', "/");
+        let cfg_ext = format!(r"\\?\{cfg}");
+        for variant in [&cfg, &cfg_slash, &cfg_ext] {
+            let w = wide(variant);
+            assert_eq!(
+                unsafe { route_w(w.as_ptr(), Intent::Read) },
+                route(variant, Intent::Read),
+                "{variant}"
+            );
+        }
+        let miss = game.join(r"assets\tex.dds").to_string_lossy().into_owned();
+        let w_miss = wide(&miss);
+        assert_eq!(
+            unsafe { route_w(w_miss.as_ptr(), Intent::Read) },
             Route::Same
         );
         uninstall();

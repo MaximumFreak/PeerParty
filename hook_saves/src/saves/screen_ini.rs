@@ -342,6 +342,51 @@ fn written_path(dir: &Path, e: &Entry) -> PathBuf {
     dir.join(format!("{}-written-{}", e.n, e.name))
 }
 
+#[derive(Clone, Copy)]
+struct ActiveFlags {
+    unreal: bool,
+    options_txt: bool,
+    learned: bool,
+    has_learned_files: bool,
+    learning: bool,
+    guess: bool,
+    guess_active: bool,
+}
+
+fn active_with(intent: Intent, f: ActiveFlags) -> bool {
+    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+        return false;
+    }
+    f.unreal
+        || f.options_txt
+        || (f.learned && (f.has_learned_files || (intent == Intent::Read && f.learning)))
+        || (f.guess && f.guess_active)
+}
+
+/// Fast lock-free check for whether `route` could match or record a file for `intent`.
+/// Lets the hot `CreateFile` path skip `VirtualQuery` and string decoding when no
+/// `screen_ini` target rules are active and learning is inactive.
+pub(crate) fn active(intent: Intent) -> bool {
+    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+        return false;
+    }
+    let cfg = crate::config::HookConfig::global();
+    let learned = cfg.screen_on("learned");
+    let guess = cfg.screen_on("guess");
+    active_with(
+        intent,
+        ActiveFlags {
+            unreal: cfg.screen_on("unreal"),
+            options_txt: cfg.screen_on("options_txt"),
+            learned,
+            has_learned_files: learned && super::screen_learn::has_file_rules(),
+            learning: learned && intent == Intent::Read && super::screen_learn::is_learning(),
+            guess,
+            guess_active: guess && super::screen_learn::guess_active(),
+        },
+    )
+}
+
 /// Where the game's open of `path` (the copy's own file, vfs.rs) goes while this copy is
 /// in a pane: our file, or None for `path` itself. PeerParty's own file calls (saves/mod.rs
 /// `BUSY`) are on while it runs.
@@ -831,5 +876,77 @@ mod tests {
         }
         assert_eq!(decode(&[0xFF, 0xFE, 0x41]), None);
         assert_eq!(decode(&[0x80, 0x81]), None);
+    }
+
+    #[test]
+    fn active_skips_when_no_target_rules_and_learning_inactive() {
+        let none = ActiveFlags {
+            unreal: false,
+            options_txt: false,
+            learned: false,
+            has_learned_files: false,
+            learning: false,
+            guess: false,
+            guess_active: false,
+        };
+        assert!(!active_with(Intent::Read, none));
+        assert!(!active_with(Intent::Write, none));
+        assert!(!active_with(Intent::Create, none));
+        assert!(!active_with(Intent::Delete, none));
+
+        // Learning only makes Read active, not Write/Create.
+        let learn_only = ActiveFlags {
+            learned: true,
+            learning: true,
+            ..none
+        };
+        assert!(active_with(Intent::Read, learn_only));
+        assert!(!active_with(Intent::Write, learn_only));
+        assert!(!active_with(Intent::Create, learn_only));
+
+        // Learned file rules make Read/Write/Create active even when learning window ended.
+        let learned_rules = ActiveFlags {
+            learned: true,
+            has_learned_files: true,
+            ..none
+        };
+        assert!(active_with(Intent::Read, learned_rules));
+        assert!(active_with(Intent::Write, learned_rules));
+        assert!(active_with(Intent::Create, learned_rules));
+        assert!(!active_with(Intent::Delete, learned_rules));
+
+        // Exhausted guess with no hits is inactive; active guess is active.
+        assert!(!active_with(
+            Intent::Read,
+            ActiveFlags {
+                guess: true,
+                guess_active: false,
+                ..none
+            }
+        ));
+        assert!(active_with(
+            Intent::Read,
+            ActiveFlags {
+                guess: true,
+                guess_active: true,
+                ..none
+            }
+        ));
+
+        // Built-in Unreal / options.txt targets activate Read/Write/Create.
+        assert!(active_with(
+            Intent::Read,
+            ActiveFlags {
+                unreal: true,
+                ..none
+            }
+        ));
+        assert!(active_with(
+            Intent::Write,
+            ActiveFlags {
+                options_txt: true,
+                ..none
+            }
+        ));
     }
 }
