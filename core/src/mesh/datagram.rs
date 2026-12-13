@@ -292,7 +292,9 @@ pub(super) fn handle_datagram(
     sink: &Arc<dyn Sink>,
 ) {
     let mut out = Vec::new();
-    handle_datagram_into(kind, peer, body, from, elsewhere, conn, data, sink, &mut out);
+    handle_datagram_into(
+        kind, peer, body, from, elsewhere, conn, data, sink, &mut out,
+    );
     if !out.is_empty() {
         sink.chan_data_batch(&out);
     }

@@ -318,15 +318,7 @@ impl Mesh {
                 continue;
             }
             handle_datagram_into(
-                kind,
-                peer,
-                body,
-                None,
-                false,
-                &conn,
-                &self.data,
-                &self.sink,
-                &mut out,
+                kind, peer, body, None, false, &conn, &self.data, &self.sink, &mut out,
             );
         }
         if !out.is_empty() {

@@ -1158,7 +1158,8 @@ fn channel_traffic_is_counted_and_reported_every_30_s() {
     let mut s = State::default();
     let peer = PeerId::random();
     let key = (peer, "steam:msg".to_string());
-    s.chans.insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    s.chans
+        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
     for _ in 0..2 {
         s.handle_chan(
             peer,
@@ -1450,7 +1451,6 @@ fn live_session_ignores_duplicate_initial_greeting_but_reconnects_on_restart_or_
     assert!(!should_keep_live_session(42, 42, 7));
     assert!(!should_keep_live_session(42, 99, 7));
 }
-
 
 #[test]
 fn inbox_take_batch_single_queue_fast_path_and_multi_queue_order() {

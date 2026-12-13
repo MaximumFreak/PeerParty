@@ -2469,8 +2469,15 @@ impl Inner {
                     continue;
                 }
                 let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
-                if s.handle_chan_data_at(conn.peer, socket, item.channel, item.data, false, now, false)
-                {
+                if s.handle_chan_data_at(
+                    conn.peer,
+                    socket,
+                    item.channel,
+                    item.data,
+                    false,
+                    now,
+                    false,
+                ) {
                     pushed = true;
                 }
                 if s.inbox.dropped != dropped || s.inbox.over_share != over {
