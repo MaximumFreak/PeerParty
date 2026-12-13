@@ -248,8 +248,9 @@ pub(crate) mod imp {
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
     use std::os::fd::RawFd;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
+
+    use crate::ffi::ffi_fn;
     use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
@@ -2864,139 +2865,145 @@ pub(crate) mod imp {
 
     // --- Exported C FFI hooks ------------------------------------------------------------
 
-    /// # Safety
-    /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut c_void, drawable: usize) {
-        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            let outer = !IN_GL_SWAP.with(|f| f.replace(true));
-            let _guard = outer.then_some(SwapGuard);
-            let mut result = GlCaptureResult::default();
-            if outer
-                && !dpy.is_null()
-                && drawable != 0
-                && gl_layer_enabled()
-                && !crate::vk_capture_active()
-                && let Some(glx) = glx_funcs()
-            {
-                let ctx = (glx.get_current_context)();
-                if !ctx.is_null()
-                    && let Some((w, h)) = query_glx_size(dpy, drawable, glx)
+    ffi_fn! {
+        /// # Safety
+        /// Intercepts `glXSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut c_void, drawable: usize) {
+            unsafe {
+                let outer = !IN_GL_SWAP.with(|f| f.replace(true));
+                let _guard = outer.then_some(SwapGuard);
+                let mut result = GlCaptureResult::default();
+                if outer
+                    && !dpy.is_null()
+                    && drawable != 0
+                    && gl_layer_enabled()
+                    && !crate::vk_capture_active()
+                    && let Some(glx) = glx_funcs()
                 {
-                    result = capture_current_frame(ctx as usize, drawable, w, h, None);
-                }
-            }
-            if !result.skip_real_swap
-                && let Some(real) = next_glx_swap()
-            {
-                real(dpy, drawable);
-            }
-            if outer && let Some(ring) = result.pace_ring {
-                gl_state().pacer.lock().pace(&ring);
-            }
-        }));
-    }
-
-    /// # Safety
-    /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` pointers route
-    /// through PeerParty's capture hook when enabled.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
-        catch_unwind(AssertUnwindSafe(|| unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
-                && next_glx_swap().is_some()
-            {
-                return glXSwapBuffers as *mut c_void;
-            }
-            next_glx_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
-        }))
-        .unwrap_or(ptr::null_mut())
-    }
-
-    /// # Safety
-    /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` pointers
-    /// route through PeerParty's capture hook when enabled.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
-        catch_unwind(AssertUnwindSafe(|| unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
-                && next_glx_swap().is_some()
-            {
-                return glXSwapBuffers as *mut c_void;
-            }
-            next_glx_get_proc_arb()
-                .or_else(next_glx_get_proc)
-                .map_or(ptr::null_mut(), |f| f(proc_name))
-        }))
-        .unwrap_or(ptr::null_mut())
-    }
-
-    /// # Safety
-    /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn eglSwapBuffers(dpy: *mut c_void, surface: *mut c_void) -> u32 {
-        catch_unwind(AssertUnwindSafe(|| unsafe {
-            let outer = !IN_GL_SWAP.with(|f| f.replace(true));
-            let _guard = outer.then_some(SwapGuard);
-            let mut result = GlCaptureResult::default();
-            if outer
-                && !dpy.is_null()
-                && !surface.is_null()
-                && gl_layer_enabled()
-                && !crate::vk_capture_active()
-                && let Some(egl) = egl_funcs()
-            {
-                let ctx = (egl.get_current_context)();
-                if !ctx.is_null() {
-                    let mut w = 0i32;
-                    let mut h = 0i32;
-                    if (egl.query_surface)(dpy, surface, EGL_WIDTH, &mut w) == EGL_TRUE
-                        && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
-                        && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
+                    let ctx = (glx.get_current_context)();
+                    if !ctx.is_null()
+                        && let Some((w, h)) = query_glx_size(dpy, drawable, glx)
                     {
-                        result = capture_current_frame(
-                            ctx as usize,
-                            surface as usize,
-                            wu,
-                            hu,
-                            Some((dpy, ctx)),
-                        );
+                        result = capture_current_frame(ctx as usize, drawable, w, h, None);
                     }
                 }
+                if !result.skip_real_swap
+                    && let Some(real) = next_glx_swap()
+                {
+                    real(dpy, drawable);
+                }
+                if outer && let Some(ring) = result.pace_ring {
+                    gl_state().pacer.lock().pace(&ring);
+                }
             }
-            let rc = if result.skip_real_swap {
-                EGL_TRUE
-            } else {
-                next_egl_swap().map_or(0, |real| real(dpy, surface))
-            };
-            if outer && let Some(ring) = result.pace_ring {
-                gl_state().pacer.lock().pace(&ring);
-            }
-            rc
-        }))
-        .unwrap_or(0)
+        }
     }
 
-    /// # Safety
-    /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` pointers route
-    /// through PeerParty's capture hook when enabled.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
-        catch_unwind(AssertUnwindSafe(|| unsafe {
-            if !proc_name.is_null()
-                && gl_layer_enabled()
-                && CStr::from_ptr(proc_name) == c"eglSwapBuffers"
-                && next_egl_swap().is_some()
-            {
-                return eglSwapBuffers as *mut c_void;
+    ffi_fn! {
+        /// # Safety
+        /// Intercepts `glXGetProcAddress` so dynamically resolved `glXSwapBuffers` pointers route
+        /// through PeerParty's capture hook when enabled.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+            unsafe {
+                if !proc_name.is_null()
+                    && gl_layer_enabled()
+                    && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
+                    && next_glx_swap().is_some()
+                {
+                    return glXSwapBuffers as *mut c_void;
+                }
+                next_glx_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
             }
-            next_egl_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
-        }))
-        .unwrap_or(ptr::null_mut())
+        }
+    }
+
+    ffi_fn! {
+        /// # Safety
+        /// Intercepts `glXGetProcAddressARB` so dynamically resolved `glXSwapBuffers` pointers
+        /// route through PeerParty's capture hook when enabled.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
+            unsafe {
+                if !proc_name.is_null()
+                    && gl_layer_enabled()
+                    && CStr::from_ptr(proc_name) == c"glXSwapBuffers"
+                    && next_glx_swap().is_some()
+                {
+                    return glXSwapBuffers as *mut c_void;
+                }
+                next_glx_get_proc_arb()
+                    .or_else(next_glx_get_proc)
+                    .map_or(ptr::null_mut(), |f| f(proc_name))
+            }
+        }
+    }
+
+    ffi_fn! {
+        /// # Safety
+        /// Intercepts `eglSwapBuffers` when preloaded via `LD_PRELOAD`. Never panics across FFI.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn eglSwapBuffers(dpy: *mut c_void, surface: *mut c_void) -> u32 {
+            unsafe {
+                let outer = !IN_GL_SWAP.with(|f| f.replace(true));
+                let _guard = outer.then_some(SwapGuard);
+                let mut result = GlCaptureResult::default();
+                if outer
+                    && !dpy.is_null()
+                    && !surface.is_null()
+                    && gl_layer_enabled()
+                    && !crate::vk_capture_active()
+                    && let Some(egl) = egl_funcs()
+                {
+                    let ctx = (egl.get_current_context)();
+                    if !ctx.is_null() {
+                        let mut w = 0i32;
+                        let mut h = 0i32;
+                        if (egl.query_surface)(dpy, surface, EGL_WIDTH, &mut w) == EGL_TRUE
+                            && (egl.query_surface)(dpy, surface, EGL_HEIGHT, &mut h) == EGL_TRUE
+                            && let (Ok(wu), Ok(hu)) = (u32::try_from(w), u32::try_from(h))
+                        {
+                            result = capture_current_frame(
+                                ctx as usize,
+                                surface as usize,
+                                wu,
+                                hu,
+                                Some((dpy, ctx)),
+                            );
+                        }
+                    }
+                }
+                let rc = if result.skip_real_swap {
+                    EGL_TRUE
+                } else {
+                    next_egl_swap().map_or(0, |real| real(dpy, surface))
+                };
+                if outer && let Some(ring) = result.pace_ring {
+                    gl_state().pacer.lock().pace(&ring);
+                }
+                rc
+            }
+        }
+    }
+
+    ffi_fn! {
+        /// # Safety
+        /// Intercepts `eglGetProcAddress` so dynamically resolved `eglSwapBuffers` pointers route
+        /// through PeerParty's capture hook when enabled.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn eglGetProcAddress(proc_name: *const c_char) -> *mut c_void {
+            unsafe {
+                if !proc_name.is_null()
+                    && gl_layer_enabled()
+                    && CStr::from_ptr(proc_name) == c"eglSwapBuffers"
+                    && next_egl_swap().is_some()
+                {
+                    return eglSwapBuffers as *mut c_void;
+                }
+                next_egl_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
+            }
+        }
     }
 }
 

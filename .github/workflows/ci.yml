@@ -84,59 +84,71 @@ jobs:
               f"{m}/src" for m in members
               if (m == "hook" or m.startswith("hook_")) and (pathlib.Path(m) / "src").is_dir()
           )
+          vk_src_dirs = ["vk_layer/src"] if pathlib.Path("vk_layer/src").is_dir() else []
 
-          # Every top-level extern FFI entry point in hook*/src/ must be wrapped in ffi_fn!
-          # (or explicitly allowlisted below with direct catch_unwind/catch_ffi) so Rust 2024's
-          # nounwind extern ABI never aborts the game process on a panic.
+          # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
+          # wrapped in ffi_fn! (or explicitly allowlisted below with direct catch_unwind/catch_ffi)
+          # so Rust 2024's nounwind extern ABI never aborts the game process on a panic.
           ffi_allowlist = {
               ("hook/src/lib.rs", "DllMain"),
               ("hook/src/curl/mod.rs", "setopt"),
               ("hook/src/sys/swap.rs", "chained_get_proc"),
           }
+          test_mod_re = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
+          ffi_fn_prefix_re = re.compile(
+              r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
+          )
           bare_ffi = []
-          hook_rs = [
-              p for root in hook_src_dirs
-              for p in pathlib.Path(root).rglob("*.rs")
-              if "test" not in p.name
-          ]
-          for f in sorted(hook_rs):
-              text = f.read_text(encoding="utf-8")
-              tm = re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
-              prod = text[:tm.start()] if tm else text
-              rel = f.as_posix()
-              for m in re.finditer(r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)', prod):
-                  if (rel, m.group(1)) in ffi_allowlist:
+          for root in [*hook_src_dirs, *vk_src_dirs]:
+              is_vk = root == "vk_layer/src"
+              pat = (
+                  r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
+                  if is_vk
+                  else r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
+              )
+              for f in sorted(pathlib.Path(root).rglob("*.rs")):
+                  if "test" in f.name:
                       continue
-                  snip = prod[m.end():m.end() + 300]
-                  semi, brace = snip.find(";"), snip.find("{")
-                  if brace != -1 and (semi == -1 or brace < semi):
-                      ln = prod[:m.start()].count("\n") + 1
-                      bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+                  text = f.read_text(encoding="utf-8")
+                  tm = test_mod_re.search(text) if is_vk else re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
+                  prod = text[:tm.start()] if tm else text
+                  rel = f.as_posix()
+                  for m in re.finditer(pat, prod):
+                      if (rel, m.group(1)) in ffi_allowlist:
+                          continue
+                      if is_vk and ffi_fn_prefix_re.search(prod[:m.start()]):
+                          continue
+                      snip = prod[m.end():m.end() + 300]
+                      semi, brace = snip.find(";"), snip.find("{")
+                      if brace != -1 and (semi == -1 or brace < semi):
+                          ln = prod[:m.start()].count("\n") + 1
+                          bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
           if bare_ffi:
-              sys.exit("Bare extern FFI entry points in hook/src (wrap in ffi_fn!):\n" + "\n".join(bare_ffi))
+              sys.exit("Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!):\n" + "\n".join(bare_ffi))
 
-          # Reject brittle map/option/collection `.unwrap()` calls in production core/hook code
-          # so a missing entry or race cannot panic a networking thread or injected game hook.
+          # Reject brittle map/option/collection `.unwrap()` calls in production core/hook/vk_layer
+          # code so a missing entry or race cannot panic a networking thread or injected game hook.
           # (OnceLock `.get().unwrap()`, slice `.try_into().unwrap()`, and infallible `last_mut()`
           # after `push()` are intentionally excluded.)
           brittle_unwrap_re = re.compile(
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ["core/src", *hook_src_dirs]:
+          for root in ["core/src", *hook_src_dirs, *vk_src_dirs]:
+              is_vk = root == "vk_layer/src"
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
                       continue
                   text = f.read_text(encoding="utf-8")
-                  tm = re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
+                  tm = test_mod_re.search(text) if is_vk else re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
                   prod = text[:tm.start()] if tm else text
                   for i, line in enumerate(prod.splitlines(), 1):
                       code = line.split("//", 1)[0]
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in core/src or hook/src:\n" + "\n".join(brittle_unwraps))
+              sys.exit("Brittle map/option .unwrap() in core/src, hook/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
 
           print("Hygiene checks passed.")
           EOF
