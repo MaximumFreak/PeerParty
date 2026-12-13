@@ -563,7 +563,7 @@ impl Renderer {
     pub(super) fn open(&self, s: &Arc<SharedSurface>) -> Option<Opened> {
         let format = if s.pixels.is_some() { view_format(s.format) } else { shared_srv_format(s.format) };
         let input = input_of(format, s.color_space);
-        let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, armed_fence: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
+        let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, armed_fence: 0, last_submitted_fence: 0, stall_cooldown: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
         if let Some(p) = &s.pixels {
             // D3D11_TEXTURE2D_DESC: DYNAMIC, SHADER_RESOURCE, CPU_ACCESS_WRITE.
             let desc: [u32; 11] = [p.width, p.height, 1, 1, format, 1, 0, 2, 0x8, 0x10000, 0];

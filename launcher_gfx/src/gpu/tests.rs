@@ -1020,3 +1020,148 @@ fn sync_shared_want_releases_replaced_ring_and_preserves_swapped_rings() {
     assert!(ring_b.header().sync_active(), "swapped ring_b must stay live");
     assert!(ring_c.header().sync_active(), "swapped ring_c must stay live");
 }
+
+#[test]
+fn pipelined_fence_limit_enforces_stall_and_depth_guards() {
+    // Healthy pane with 1 frame in flight pipelines to `done + 1`.
+    assert_eq!(pipelined_fence_limit(true, 1, 1, 0, false, Some(2)), 2);
+    // First frame (`done == 0`) always waits for CPU completion to prove the fence is alive.
+    assert_eq!(pipelined_fence_limit(true, 0, 0, 0, false, Some(1)), 0);
+    // Preview / disabled pipelining stays strictly CPU-completed.
+    assert_eq!(pipelined_fence_limit(false, 1, 1, 0, false, Some(2)), 1);
+    // Prior pipelined wait still in flight blocks stacking a second wait.
+    assert_eq!(pipelined_fence_limit(true, 1, 2, 0, false, Some(3)), 1);
+    // Stall cooldown falls back to strict CPU-completed gating.
+    assert_eq!(pipelined_fence_limit(true, 5, 5, 1, false, Some(6)), 5);
+    // An unshown CPU-completed frame is drawn before skipping ahead to an in-flight frame.
+    assert_eq!(pipelined_fence_limit(true, 2, 1, 0, true, Some(3)), 2);
+    // Producer backed up with 2+ uncompleted frames falls back to CPU-completed gating.
+    assert_eq!(pipelined_fence_limit(true, 1, 1, 0, false, Some(3)), 1);
+    // No newer published frame needs no pipelining.
+    assert_eq!(pipelined_fence_limit(true, 4, 4, 0, false, Some(4)), 4);
+    assert_eq!(pipelined_fence_limit(true, 4, 4, 0, false, None), 4);
+}
+
+#[test]
+fn healthy_single_in_flight_frame_pipelines_on_gpu_without_backwards_regression() {
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    let class = wide("STATIC");
+    let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 32, 32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
+    let create: Create = unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
+    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
+    assert!(unsafe { create(0, 5, 0, 0x20, std::ptr::null(), 0, 7, &mut dev, &mut fl, &mut ctx) } >= 0);
+    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
+    let (m, objects) = shared_set(dev, ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
+    let content_fence = objects[SLOTS];
+
+    let surface = Arc::new(surface_again(&m));
+    let ring = RingBlock::create(std::process::id()).expect("ring block");
+    let frames = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    assert!(!frames.is_null());
+    let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
+    let mut pane = Pane::default();
+    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
+    pane.opened = r.open(&surface);
+    assert!(pane.opened.is_some());
+
+    // Frame 1 (slot 0, ready=1) completes on GPU first (`done == 1`).
+    ring.header().publish(1, 0, 1);
+    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
+    vcall!(ctx, 111, fn() -> ());
+    if !any_fresh(std::slice::from_mut(&mut pane), frames) {
+        assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0);
+    }
+    let mut dirty = false;
+    let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert!(fresh);
+    assert_eq!(take, vec![Some((0, 0))]);
+    assert_eq!(taken, vec![true]);
+
+    // Single in-flight Frame 2 (slot 1, ready=2) while `done == 1`: pipelines immediately
+    // with GPU fence value `2` (`ID3D11DeviceContext4::Wait`), pinning `reading` on slot 1.
+    ring.header().publish(1, 1, 2);
+    assert!(any_fresh(std::slice::from_mut(&mut pane), frames), "healthy single in-flight frame is fresh");
+    let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert!(fresh);
+    assert_eq!(take, vec![Some((1, 2))], "passes non-zero content fence for GPU-to-GPU Wait");
+    assert_eq!(taken, vec![true]);
+    assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 1);
+
+    // While fence 2 is still uncompleted (`done == 1`), a redraw must NOT regress backwards
+    // to completed slot 0, and publishing Frame 3 (ready=3) must NOT stack a 2nd GPU wait.
+    ring.header().publish(1, 2, 3);
+    assert!(!any_fresh(std::slice::from_mut(&mut pane), frames), "cannot stack a 2nd GPU wait while fence 2 is pending");
+    let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert!(!fresh);
+    assert_eq!(take, vec![Some((1, 2))], "redraws slot 1 instead of regressing to slot 0");
+    assert_eq!(taken, vec![true]);
+    assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 1);
+
+    // Once fence 2 completes (`done == 2`), Frame 3 (ready=3) is now 1 frame in flight and
+    // pipelines cleanly with GPU fence value `3`.
+    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
+    vcall!(ctx, 111, fn() -> ());
+    assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0, "wakes when fence 2 finishes");
+    assert!(any_fresh(std::slice::from_mut(&mut pane), frames));
+    let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert!(fresh);
+    assert_eq!(take, vec![Some((2, 3))]);
+    assert_eq!(taken, vec![true]);
+
+    // Putting the pane into stall cooldown forces strict CPU completion until cooldown clears.
+    pane.opened.as_mut().unwrap().stall_cooldown = STALL_COOLDOWN_PRESENTS;
+    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 3);
+    vcall!(ctx, 111, fn() -> ());
+    while content_completed(pane.opened.as_ref().unwrap()) < Some(3) {
+        std::thread::yield_now();
+    }
+    ring.header().publish(1, 0, 4);
+    assert!(!any_fresh(std::slice::from_mut(&mut pane), frames), "stall cooldown disables pipelining");
+
+    drop(pane);
+    drop(r);
+    drop(surface);
+    unsafe { CloseHandle(frames) };
+    for o in objects {
+        release(o);
+    }
+    release(ctx4);
+    release(ctx);
+    release(dev);
+    unsafe { DestroyWindow(hwnd) };
+}
+
+#[test]
+fn dynamic_hud_and_toast_textures_reuse_allocation_when_size_matches() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    let class = wide("STATIC");
+    let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 64, 64, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+    assert!(!hwnd.is_null());
+    let r = Renderer::new(hwnd, default_luid().expect("adapter")).expect("renderer");
+    let mut pane = Pane::default();
+
+    let mk = |w: u32, h: u32, v: u8| {
+        Arc::new(PaneToast { x: 0, y: 0, width: w, height: h, bgra: vec![v; (w * h * 4) as usize] })
+    };
+    pane.draw.hud = Some(mk(16, 8, 0x40));
+    let srv1 = r.sync_hud_tex(&mut pane).expect("initial hud srv");
+    let tex1 = pane.hud_tex.as_ref().unwrap().tex;
+
+    // New bitmap with identical dimensions updates in place via Map(WRITE_DISCARD).
+    pane.draw.hud = Some(mk(16, 8, 0x80));
+    let srv2 = r.sync_hud_tex(&mut pane).expect("updated hud srv");
+    assert_eq!(srv2, srv1, "SRV reused in place when dimensions match");
+    assert_eq!(pane.hud_tex.as_ref().unwrap().tex, tex1, "D3D11 texture reused in place");
+
+    // Different dimensions reallocate texture and SRV cleanly.
+    pane.draw.hud = Some(mk(24, 8, 0xc0));
+    let srv3 = r.sync_hud_tex(&mut pane).expect("resized hud srv");
+    assert_ne!(srv3, 0);
+    assert_eq!(pane.hud_tex.as_ref().unwrap().width, 24);
+
+    drop(pane);
+    drop(r);
+    unsafe { DestroyWindow(hwnd) };
+}

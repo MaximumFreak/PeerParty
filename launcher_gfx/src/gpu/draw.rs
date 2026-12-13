@@ -135,31 +135,51 @@ impl Renderer {
         drawn
     }
 
-    /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV.
+    /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV, reusing the
+    /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
     pub(super) fn sync_toast_tex(&self, pane: &mut Pane) -> Option<usize> {
         let Some(toast) = pane.draw.toast.as_ref() else {
             pane.toast_tex = None;
             return None;
         };
-        if let Some(cur) = pane.toast_tex.as_ref().filter(|c| Arc::ptr_eq(&c.src, toast)) {
-            return Some(cur.srv);
+        if let Some(cur) = pane.toast_tex.as_mut() {
+            if Arc::ptr_eq(&cur.src, toast) {
+                return Some(cur.srv);
+            }
+            if cur.width == toast.width
+                && cur.height == toast.height
+                && self.update_dynamic_bgra_tex(cur.tex, toast.width, toast.height, &toast.bgra)
+            {
+                cur.src = Arc::clone(toast);
+                return Some(cur.srv);
+            }
         }
-        let (tex, srv) = self.upload_cursor_tex(toast.width, toast.height, &toast.bgra)?;
-        pane.toast_tex = Some(ToastTex { tex, srv, src: Arc::clone(toast) });
+        let (tex, srv) = self.create_dynamic_bgra_tex(toast.width, toast.height, &toast.bgra)?;
+        pane.toast_tex = Some(ToastTex { tex, srv, width: toast.width, height: toast.height, src: Arc::clone(toast) });
         Some(srv)
     }
 
-    /// Ensures `pane.hud_tex` matches `pane.draw.hud` and returns its SRV.
+    /// Ensures `pane.hud_tex` matches `pane.draw.hud` and returns its SRV, reusing the
+    /// underlying dynamic D3D11 texture via `WRITE_DISCARD` whenever dimensions match.
     pub(super) fn sync_hud_tex(&self, pane: &mut Pane) -> Option<usize> {
         let Some(hud) = pane.draw.hud.as_ref() else {
             pane.hud_tex = None;
             return None;
         };
-        if let Some(cur) = pane.hud_tex.as_ref().filter(|c| Arc::ptr_eq(&c.src, hud)) {
-            return Some(cur.srv);
+        if let Some(cur) = pane.hud_tex.as_mut() {
+            if Arc::ptr_eq(&cur.src, hud) {
+                return Some(cur.srv);
+            }
+            if cur.width == hud.width
+                && cur.height == hud.height
+                && self.update_dynamic_bgra_tex(cur.tex, hud.width, hud.height, &hud.bgra)
+            {
+                cur.src = Arc::clone(hud);
+                return Some(cur.srv);
+            }
         }
-        let (tex, srv) = self.upload_cursor_tex(hud.width, hud.height, &hud.bgra)?;
-        pane.hud_tex = Some(ToastTex { tex, srv, src: Arc::clone(hud) });
+        let (tex, srv) = self.create_dynamic_bgra_tex(hud.width, hud.height, &hud.bgra)?;
+        pane.hud_tex = Some(ToastTex { tex, srv, width: hud.width, height: hud.height, src: Arc::clone(hud) });
         Some(srv)
     }
 
@@ -235,7 +255,71 @@ impl Renderer {
         self.params = None;
     }
 
-    /// Uploads a BGRA8 cursor image (`w x h`) into a dynamic D3D11 texture + SRV.
+    /// Creates a `D3D11_USAGE_DYNAMIC` BGRA8 texture + SRV seeded with `bgra` so HUD and
+    /// toast updates of the same dimensions upload via `Map(WRITE_DISCARD)` without
+    /// recreating D3D11 textures or SRVs.
+    pub(super) fn create_dynamic_bgra_tex(&self, w: u32, h: u32, bgra: &[u8]) -> Option<(usize, usize)> {
+        let pitch = w.checked_mul(4)?;
+        let need = (pitch as usize).checked_mul(h as usize)?;
+        if w == 0 || h == 0 || bgra.len() < need {
+            return None;
+        }
+        // D3D11_TEXTURE2D_DESC: BGRA8_UNORM (87), DYNAMIC (2), SHADER_RESOURCE (0x8), CPU_ACCESS_WRITE (0x10000).
+        let desc: [u32; 11] = [w, h, 1, 1, 87, 1, 0, 2, 0x8, 0x10000, 0];
+        #[repr(C)]
+        struct SubData {
+            mem: *const u8,
+            pitch: u32,
+            slice_pitch: u32,
+        }
+        let init = SubData { mem: bgra.as_ptr(), pitch, slice_pitch: 0 };
+        let (mut tex, mut srv) = (0usize, 0usize);
+        if vcall!(self.dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) < 0
+            || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) < 0
+        {
+            release(srv);
+            release(tex);
+            return None;
+        }
+        Some((tex, srv))
+    }
+
+    /// Uploads a new `w x h` BGRA8 bitmap into an existing `D3D11_USAGE_DYNAMIC` texture
+    /// using `D3D11_MAP_WRITE_DISCARD` (zero resource creation/destruction).
+    pub(super) fn update_dynamic_bgra_tex(&self, tex: usize, w: u32, h: u32, bgra: &[u8]) -> bool {
+        let Some(row_bytes) = (w as usize).checked_mul(4) else { return false };
+        let Some(need) = row_bytes.checked_mul(h as usize) else { return false };
+        if tex == 0 || w == 0 || h == 0 || bgra.len() < need {
+            return false;
+        }
+        let mut mapped = [0usize; 2];
+        // ID3D11DeviceContext::Map (14), D3D11_MAP_WRITE_DISCARD (4); Unmap (15).
+        if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, tex, 0, 4, 0, &mut mapped) < 0 {
+            return false;
+        }
+        let pitch = mapped[1] & 0xffff_ffff;
+        let h_usize = h as usize;
+        let valid = mapped[0] != 0 && row_bytes <= pitch;
+        if valid {
+            if pitch == row_bytes {
+                unsafe { std::ptr::copy_nonoverlapping(bgra.as_ptr(), mapped[0] as *mut u8, need) };
+            } else {
+                for y in 0..h_usize {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bgra.as_ptr().add(y * row_bytes),
+                            (mapped[0] + y * pitch) as *mut u8,
+                            row_bytes,
+                        );
+                    }
+                }
+            }
+        }
+        vcall!(self.ctx, 15, fn(usize, u32) -> (), tex, 0);
+        valid
+    }
+
+    /// Uploads a BGRA8 cursor image (`w x h`) into an immutable D3D11 texture + SRV.
     pub(super) fn upload_cursor_tex(&self, w: u32, h: u32, bgra: &[u8]) -> Option<(usize, usize)> {
         let pitch = w.checked_mul(4)?;
         let need = (pitch as usize).checked_mul(h as usize)?;
@@ -494,10 +578,12 @@ pub(super) fn fallback_arrow_bgra(accent: [u8; 4]) -> Vec<u8> {
     out
 }
 
-/// Cached GPU texture for a pane's corner toast bitmap.
+/// Cached dynamic GPU texture for a pane's corner toast or performance HUD bitmap.
 pub(super) struct ToastTex {
     pub(super) tex: usize,
     pub(super) srv: usize,
+    pub(super) width: u32,
+    pub(super) height: u32,
     pub(super) src: Arc<PaneToast>,
 }
 
