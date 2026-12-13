@@ -85,6 +85,9 @@ struct NotifyState {
     queue: VecDeque<(u32, u32)>,
 }
 
+#[cfg(test)]
+pub(super) static NOTIFY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static NOTIFY: LazyLock<Mutex<NotifyState>> = LazyLock::new(|| {
     Mutex::new(NotifyState {
         listeners: HashMap::new(),
@@ -1241,6 +1244,9 @@ mod tests {
 
     #[test]
     fn notification_filter_matches_specific_id_and_preserves_others() {
+        let _guard = NOTIFY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let h = create_listener(0x02);
         while pop_notification(h, 0).is_some() {}
 
