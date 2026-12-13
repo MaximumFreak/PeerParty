@@ -117,6 +117,7 @@ pub(crate) struct PresentPrep {
     pub done_semaphore: vk::VkSemaphore,
     pub export_fence: vk::VkFence,
     pub queue_family: u32,
+    pub image_usage: vk::VkFlags,
     pub is_concurrent: bool,
     pub has_external_fence_fd: bool,
 }
@@ -148,6 +149,7 @@ pub(crate) struct VirtualSwapchain {
     surface: vk::VkSurfaceKHR,
     generation: u32,
     capture_vk_format: u32,
+    image_usage: vk::VkFlags,
     is_concurrent: bool,
     can_drm_mod: bool,
     negotiated_with_caps: bool,
@@ -293,6 +295,7 @@ impl VirtualSwapchain {
             surface: orig.surface,
             generation,
             capture_vk_format,
+            image_usage: orig.image_usage,
             is_concurrent: orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT,
             can_drm_mod,
             negotiated_with_caps,
@@ -865,18 +868,18 @@ impl VirtualSwapchain {
 
     /// Collects active `SyncFd` handles from non-acquired slots so `vkAcquireNextImageKHR`
     /// can poll them alongside the IPC socket without busy-spinning.
-    pub(crate) fn collect_wait_fds(&self) -> Vec<RawFd> {
-        let mut out = Vec::with_capacity(self.slots.len());
-        for slot in &self.slots {
+    pub(crate) fn collect_wait_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.slots.iter().filter_map(|slot| {
             if !slot.acquired
                 && !slot.host_busy
                 && let SlotSync::SyncFd(fd) = slot.sync
                 && fd >= 0
             {
-                out.push(fd);
+                Some(fd)
+            } else {
+                None
             }
-        }
-        out
+        })
     }
 
     unsafe fn ensure_cmd_pool(
@@ -957,6 +960,7 @@ impl VirtualSwapchain {
             done_semaphore: slot.done_semaphore,
             export_fence: slot.export_fence,
             queue_family,
+            image_usage: self.image_usage,
             is_concurrent: self.is_concurrent,
             has_external_fence_fd: self.has_external_fence_fd,
         })
@@ -1035,6 +1039,20 @@ impl VirtualSwapchain {
     }
 }
 
+/// Derives the narrowed `(src_stage_mask, src_access_mask)` for a virtual swapchain's
+/// present release barrier and `vkQueueSubmit` wait stage mask from its `imageUsage`.
+pub(crate) fn present_barrier_masks(image_usage: vk::VkFlags) -> (vk::VkFlags, vk::VkFlags) {
+    let mut stage =
+        vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vk::VK_PIPELINE_STAGE_TRANSFER_BIT;
+    let mut access = vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_TRANSFER_WRITE_BIT;
+    if (image_usage & vk::VK_IMAGE_USAGE_STORAGE_BIT) != 0 {
+        stage |=
+            vk::VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | vk::VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        access |= vk::VK_ACCESS_SHADER_WRITE_BIT;
+    }
+    (stage, access)
+}
+
 /// Records and submits a lightweight `PRESENT_SRC_KHR -> GENERAL` + external queue-family
 /// ownership release barrier (zero `vkCmdCopyImage`) and exports the `sync_file` fd.
 ///
@@ -1071,10 +1089,11 @@ pub(crate) unsafe fn record_and_submit_present(
         base_array_layer: 0,
         layer_count: 1,
     };
+    let (src_stage_mask, src_access_mask) = present_barrier_masks(prep.image_usage);
     let barrier = vk::VkImageMemoryBarrier {
         s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         p_next: ptr::null(),
-        src_access_mask: vk::VK_ACCESS_MEMORY_WRITE_BIT,
+        src_access_mask,
         dst_access_mask: 0,
         old_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         new_layout: vk::VK_IMAGE_LAYOUT_GENERAL,
@@ -1090,7 +1109,7 @@ pub(crate) unsafe fn record_and_submit_present(
     unsafe {
         (funcs.cmd_pipeline_barrier)(
             prep.cmd,
-            vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            src_stage_mask,
             vk::VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
             0,
             0,
@@ -1111,14 +1130,14 @@ pub(crate) unsafe fn record_and_submit_present(
     } else {
         wait_semaphore_count
     };
-    let wait_stages_stack = [vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; 8];
+    let wait_stages_stack = [src_stage_mask; 8];
     let wait_stages_heap;
     let wait_stages_ptr = if wait_count == 0 {
         ptr::null()
     } else if (wait_count as usize) <= wait_stages_stack.len() {
         wait_stages_stack.as_ptr()
     } else {
-        wait_stages_heap = vec![vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; wait_count as usize];
+        wait_stages_heap = vec![src_stage_mask; wait_count as usize];
         wait_stages_heap.as_ptr()
     };
 
@@ -1824,5 +1843,42 @@ mod tests {
         assert!(!vsc.force_linear());
 
         unsafe { vsc.destroy(dev, &funcs) };
+    }
+
+    #[test]
+    fn present_barrier_masks_narrows_by_image_usage() {
+        let base_stage =
+            vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vk::VK_PIPELINE_STAGE_TRANSFER_BIT;
+        let base_access =
+            vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_TRANSFER_WRITE_BIT;
+        let storage_stage = base_stage
+            | vk::VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+            | vk::VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        let storage_access = base_access | vk::VK_ACCESS_SHADER_WRITE_BIT;
+
+        assert_eq!(
+            present_barrier_masks(vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
+            (base_stage, base_access)
+        );
+        assert_eq!(
+            present_barrier_masks(
+                vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                    | vk::VK_IMAGE_USAGE_SAMPLED_BIT
+            ),
+            (base_stage, base_access)
+        );
+        assert_eq!(
+            present_barrier_masks(vk::VK_IMAGE_USAGE_STORAGE_BIT),
+            (storage_stage, storage_access)
+        );
+        assert_eq!(
+            present_barrier_masks(
+                vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_STORAGE_BIT
+            ),
+            (storage_stage, storage_access)
+        );
+        assert_eq!(storage_stage & vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0);
+        assert_eq!(storage_access & vk::VK_ACCESS_MEMORY_WRITE_BIT, 0);
     }
 }

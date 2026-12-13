@@ -266,6 +266,7 @@ pub(super) struct VirtualSwapchain {
     /// Imported `D3d11Ring::release_handle()` Vulkan timeline semaphore (optional; enables
     /// event-driven `vkWaitSemaphores` in `vkAcquireNextImageKHR`).
     release_sem: u64,
+    image_usage: u32,
     is_concurrent: bool,
     retired: bool,
     reported_epoch: u64,
@@ -399,6 +400,7 @@ impl VirtualSwapchain {
             images,
             content_sem,
             release_sem,
+            image_usage: usage,
             is_concurrent: info.sharing == 1,
             retired: false,
             reported_epoch,
@@ -801,6 +803,18 @@ pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
     true
 }
 
+/// Derives the narrowed `(src_stage_mask, src_access_mask)` for a virtual swapchain's
+/// present release barrier and `vkQueueSubmit` wait stage mask from its `imageUsage`.
+pub(super) fn present_barrier_masks(image_usage: u32) -> (u32, u32) {
+    let mut stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    let mut access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    if (image_usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 {
+        stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        access |= VK_ACCESS_SHADER_WRITE_BIT;
+    }
+    (stage, access)
+}
+
 struct PresentPrep {
     dev: usize,
     family: u32,
@@ -809,6 +823,7 @@ struct PresentPrep {
     fence: u64,
     done_sem: u64,
     content_sem: u64,
+    image_usage: u32,
     is_concurrent: bool,
     gpu_pending: bool,
     generation: u32,
@@ -889,6 +904,7 @@ pub(super) fn present_slot(
             fence,
             done_sem,
             content_sem: vsc.content_sem,
+            image_usage: vsc.image_usage,
             is_concurrent: vsc.is_concurrent,
             gpu_pending: vsc.slots[slot_idx].gpu_pending,
             generation: vsc.ring.generation,
@@ -913,10 +929,11 @@ pub(super) fn present_slot(
         return (VK_ERROR_OUT_OF_DATE_KHR, None);
     }
 
+    let (src_stage, src_access) = present_barrier_masks(prep.image_usage);
     let bar = ImageBarrier {
         s_type: 45,
         next: 0,
-        src_access: 0x10000, // VK_ACCESS_MEMORY_WRITE_BIT
+        src_access,
         dst_access: 0,
         old_layout: vkcapture::PRESENT_SRC,
         new_layout: vkcapture::GENERAL,
@@ -937,10 +954,10 @@ pub(super) fn present_slot(
     let actual_wait_count = if waits.is_null() { 0 } else { wait_count };
     let (short, long);
     let stages: &[u32] = if actual_wait_count <= 16 {
-        short = [0x10000u32; 16]; // VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+        short = [src_stage; 16];
         &short[..actual_wait_count as usize]
     } else {
-        long = vec![0x10000u32; actual_wait_count as usize];
+        long = vec![src_stage; actual_wait_count as usize];
         &long
     };
 
@@ -996,7 +1013,18 @@ pub(super) fn present_slot(
         };
         if ok {
             unsafe {
-                (prep.barrier)(prep.cmd, 0x10000, 0x2000, 0, 0, 0, 0, 0, 1, &bar);
+                (prep.barrier)(
+                    prep.cmd,
+                    src_stage,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    &bar,
+                );
             }
             unsafe {
                 (prep.end)(prep.cmd) == VK_SUCCESS
