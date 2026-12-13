@@ -196,7 +196,7 @@ pub fn xuid_of(peer: PeerId) -> u64 {
     });
     let mine = my_xuid();
     if published.is_some_and(|x| shared || Some(x) == mine) {
-        crate::log::throttled(&format!("xboxlive clash {peer:?}"), 1, |_| {
+        crate::log::throttled_key(("xboxlive clash", peer), 1, |_| {
             log!(
                 "xboxlive: XUID clash: a LAN player publishes xuid {}, which {} also uses; listed under stand-in {} here",
                 published.unwrap_or(0),

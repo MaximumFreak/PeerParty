@@ -181,9 +181,9 @@ fn observe(official: bool, dir: Option<&Path>, method: &str, path: &str, answer:
         Ok(Some((r, v))) => match keep(dir, r, v) {
             Ok(true) => log!("rallyhere: harvested the service's {} into {FOLDER}\\{}", r.name(), r.file().shown()),
             Ok(false) => {}
-            Err(e) => crate::log::throttled(&format!("rallyhere harvest write {}", r.name()), 1, |_| log!("rallyhere: harvested {} not written: {e}", r.name())),
+            Err(e) => crate::log::throttled_key(("rallyhere harvest write", r.name()), 1, |_| log!("rallyhere: harvested {} not written: {e}", r.name())),
         },
-        Err((r, why)) => crate::log::throttled(&format!("rallyhere harvest drop {}", r.name()), 2, |n| {
+        Err((r, why)) => crate::log::throttled_key(("rallyhere harvest drop", r.name()), 2, |n| {
             log!("rallyhere: a {} answer was not harvested: {why} n={n}", r.name());
         }),
     }

@@ -247,7 +247,7 @@ pub(super) fn seat_or_nothing() -> Option<InputSnapshot> {
             // enumeration instead of hiding every controller permanently.
             let flags = shm::read().map_or(0, |s| s.flags & INPUT_FLAG_PAD_STANDBY);
             if flags & INPUT_FLAG_PAD_STANDBY == 0 {
-                crate::log::throttled("input: no seat yet", 1, |_| {
+                crate::log_throttled!(1, |_| {
                     log!("input: the controllers are held before this copy has a seat: it owns none of them until it has one");
                 });
             }

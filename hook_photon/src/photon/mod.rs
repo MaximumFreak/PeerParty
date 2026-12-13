@@ -325,7 +325,7 @@ pub fn redirect(host: &str) -> Option<String> {
         note_given(v4);
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    crate::log::throttled(&format!("photon redirect {h} {ip}"), 2, |n| {
+    crate::log::throttled_key(("photon redirect", &h, ip), 2, |n| {
         log!("photon {h} -> {ip} ({whose}) n={n}")
     });
     Some(ip.to_string())

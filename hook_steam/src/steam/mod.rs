@@ -161,7 +161,7 @@ fn watch_undelivered() {
                     _ if crate::sys::lock(&RESULT_OBJS).contains_key(&call) => format!("call result {id} ({call:#x}, its CCallResult registered)"),
                     _ => format!("call result {id} ({call:#x}, no CCallResult registered for it with SteamAPI_RegisterCallResult)"),
                 };
-                log::throttled("steam-lan undelivered", 1, |k| {
+                crate::log_throttled!(1, |k| {
                     log!("steam-lan: {n} callback(s) wait undelivered, the oldest {what} for {}s: {how} (n={k})", age.as_secs())
                 });
             }
@@ -268,7 +268,7 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
             .unwrap_or(0);
         if let Some(gone) = q.remove(at) {
             let kind = if gone.call == 0 { "callback" } else { "call result" };
-            log::throttled("steam-lan queue full", 4, |n| {
+            crate::log_throttled!(4, |n| {
                 log!("steam-lan: 256 callbacks wait undelivered: the oldest {kind} {} was dropped (n={n})", gone.id)
             });
         }
@@ -694,7 +694,7 @@ pub fn dispatch_swap(name: &str) -> Option<usize> {
         }
         _ => return None,
     };
-    log::throttled(&format!("steam dispatch swap {name}"), 1, |_| {
+    log::throttled_key(("steam dispatch swap", name), 1, |_| {
         log!("steam: {name} is taken by name (its code has no hook of PeerParty's): PeerParty's callbacks go out after steam_api's own")
     });
     Some(f)
@@ -767,7 +767,7 @@ unsafe extern "C" fn detour_register(obj: usize, id: i32) {
         // steam_api's own callbacks name the player as the game knows it (steamown.rs).
         unsafe { crate::steam::own::wrap(obj) };
     }
-    log::throttled(&format!("SteamAPI_RegisterCallback {id}"), 4, |n| {
+    log::throttled_key(("SteamAPI_RegisterCallback", id), 4, |n| {
         log!("call SteamAPI_RegisterCallback n={n} id={id} obj={obj:#x}{}", if gs { " (game server)" } else { "" })
     });
     if let Some(hook) = REGISTER.get() {
@@ -828,7 +828,7 @@ fn deliver_registered(server: bool) {
                 unsafe { run_callback(*obj, &mut p.data) };
             }
         }
-        log::throttled(&format!("steam-lan delivered {server} {}", p.id), 8, |n| {
+        log::throttled_key(("steam-lan delivered", server, p.id), 8, |n| {
             log!(
                 "steam-lan delivered {}callback {} to {} registered objects (n={n})",
                 if server { "server " } else { "" },
@@ -872,7 +872,7 @@ unsafe extern "C" fn detour_init() -> bool {
     active::ensure();
     CLIENT_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let ok = unsafe { hook.call() };
-    log::throttled("SteamAPI_Init", 4, |n| {
+    crate::log_throttled!(4, |n| {
         log!("call SteamAPI_Init n={n} -> {ok}")
     });
     ok
@@ -885,7 +885,7 @@ unsafe extern "C" fn detour_init_safe() -> bool {
     active::ensure();
     CLIENT_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let ok = unsafe { hook.call() };
-    log::throttled("SteamAPI_InitSafe", 4, |n| {
+    crate::log_throttled!(4, |n| {
         log!("call SteamAPI_InitSafe n={n} -> {ok}")
     });
     ok
@@ -903,7 +903,7 @@ unsafe extern "C" fn detour_init_flat(err: *mut i8) -> i32 {
     } else {
         read::cstr(err as usize)
     };
-    log::throttled(&format!("SteamAPI_InitFlat {rc}"), 4, |n| {
+    log::throttled_key(("SteamAPI_InitFlat", rc), 4, |n| {
         log!(
             "call SteamAPI_InitFlat n={n} -> {rc} err={}",
             msg.as_deref().unwrap_or("-")
@@ -926,8 +926,8 @@ unsafe extern "C" fn detour_internal_init(versions: *const i8, err: *mut i8) -> 
         read::cstr(err as usize)
     };
     let listed = interfaces.unwrap_or_else(|| "-".into());
-    log::throttled(
-        &format!("SteamInternal_SteamAPI_Init {rc} {listed}"),
+    log::throttled_key(
+        ("SteamInternal_SteamAPI_Init", rc, &listed),
         4,
         |n| {
             log!(
@@ -946,7 +946,7 @@ unsafe extern "C" fn detour_bget(pipe: i32, msg: *mut CallbackMsg, call: *mut i3
     if ok && !msg.is_null() {
         unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
         let id = unsafe { (*msg).callback };
-        log::throttled(&format!("callback Steam_BGetCallback {id}"), 4, |n| {
+        log::throttled_key(("callback Steam_BGetCallback", id), 4, |n| {
             log!("callback Steam_BGetCallback n={n} id={id}");
         });
     }
@@ -996,7 +996,7 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
                     (*msg).param = data.as_mut_ptr();
                     (*msg).param_size = data.len() as i32;
                 }
-                log::throttled(&format!("steam-lan manual {id}"), 8, |n| {
+                log::throttled_key(("steam-lan manual", id), 8, |n| {
                     log!("steam-lan delivered callback {id} ({} bytes, n={n})", data.len())
                 });
                 e.insert(data);
@@ -1012,7 +1012,7 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
     if ok && !msg.is_null() {
         unsafe { crate::steam::own::rewrite_raw((*msg).param, (*msg).param_size.max(0) as usize) };
         let id = unsafe { (*msg).callback };
-        log::throttled(&format!("callback ManualDispatch {id}"), 4, |n| {
+        log::throttled_key(("callback ManualDispatch", id), 4, |n| {
             log!("callback SteamAPI_ManualDispatch_GetNextCallback n={n} id={id}");
         });
     }
@@ -1138,7 +1138,7 @@ crate::sys::vtable::vmethod! {
     fn utils_overlay_enabled(this: usize) -> bool {
         let ours = crate::steam::lan::on() && crate::ipc::connected();
         let steams = !ours && crate::steam::obj::call_real!(this, "IsOverlayEnabled", fn() -> bool, false);
-        log::throttled(&format!("steam-lan IsOverlayEnabled {ours} {steams}"), 1, |_| {
+        log::throttled_key(("steam-lan IsOverlayEnabled", ours, steams), 1, |_| {
             if ours {
                 log!("steam-lan IsOverlayEnabled: yes (PeerParty's overlay answers the game's overlay calls)");
             } else {
@@ -1211,12 +1211,13 @@ unsafe fn log_api_result(
     if ok && (failed.is_null() || !unsafe { *failed }) {
         unsafe { crate::steam::own::rewrite_raw(buf as *mut u8, cub.max(0) as usize) };
     }
-    let fail = if failed.is_null() {
-        "-".to_string()
-    } else {
-        unsafe { (*failed).to_string() }
-    };
-    log::throttled(&format!("callback {label} {expected} {ok}"), 4, |n| {
+    let fail = (!failed.is_null()).then(|| unsafe { *failed });
+    log::throttled_key(("callback", label, expected, ok), 4, |n| {
+        let fail = match fail {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "-",
+        };
         log!("callback {label} n={n} id={expected} call={call:#x} ok={ok} failed={fail}");
     });
     ok

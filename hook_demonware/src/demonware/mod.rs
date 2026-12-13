@@ -82,7 +82,7 @@ pub fn redirect(host: &str) -> Option<String> {
     let ip = crate::https::server()?;
     start(ip);
     ACTIVE.store(true, Ordering::Relaxed);
-    crate::log::throttled(&format!("demonware redirect {h}"), 2, |n| {
+    crate::log::throttled_key(("demonware redirect", &h), 2, |n| {
         log!("demonware {h} -> {ip} (PeerParty's Demonware service) n={n}")
     });
     Some(ip.to_string())

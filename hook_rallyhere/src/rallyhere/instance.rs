@@ -99,7 +99,7 @@ fn store(lan: &Lan, l: &Lobby, instance: Option<Json>) -> Result<(), Reply> {
             return Err(too_large());
         }
         if plays_public(lan) && !fits_public(&text) {
-            crate::log::throttled(&format!("rallyhere instance too large {}", l.id), 2, |n| {
+            crate::log::throttled_key(("rallyhere instance too large", &l.id), 2, |n| {
                 log!("rallyhere: instance of session {} refused (413): {} bytes, more than the {PUBLIC_VALUE_BYTES_LONG} a public session's players take n={n}", l.id, text.len())
             });
             return Err(too_large_for_public());

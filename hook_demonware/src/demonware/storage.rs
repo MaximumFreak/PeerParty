@@ -322,8 +322,7 @@ fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec
 }
 
 fn log_missing_publisher_hint() {
-    let key = format!("demonware publisher hint {}", title_folder());
-    crate::log::throttled(&key, 1, |_| {
+    crate::log::throttled_key(("demonware publisher hint", title_folder()), 1, |_| {
         if let Some(dir) = publisher_hint_dir() {
             log!(
                 "demonware storage: publisher files aren't bundled with PeerParty; place cached files in {} (or run once with Demonware set to official so PeerParty caches them from the game's LPC folder)",

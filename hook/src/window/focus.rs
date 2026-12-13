@@ -300,7 +300,7 @@ crate::sys::ffi::ffi_fn! {
         // its own previous procedure (set past PeerParty's hooks). Windows' default answers
         // it, where calling on would go round until the stack runs out.
         if FORWARDING.with(|f| f.get()) == (h as usize, m, w, l) {
-            crate::log::throttled("window: proc loop", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("window: window 0x{:x}'s procedure handed message 0x{m:x} back to PeerParty's focus wrapper that gave it; Windows' default answers it (the game's procedure holds the wrapper as its previous one)", h as usize);
             });
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
@@ -356,14 +356,14 @@ crate::sys::ffi::ffi_fn! {
         let clean_l = clean_forwarded_key_lparam(m, l, spoof);
         if clean_l != l {
             l = clean_l;
-            crate::log::throttled("window: forwarded key clean", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("window: cleared FORWARDED_KEY mark before delivering forwarded key message to window 0x{:x}", h as usize);
             });
         }
         let spoof_w = spoof_raw_input_wparam(m, w, spoof);
         if spoof_w != w {
             w = spoof_w;
-            crate::log::throttled("window: wm_input foreground", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
             });
         }
@@ -407,7 +407,7 @@ crate::sys::ffi::ffi_fn! {
                 if cur != 0 {
                     crate::input::observe_thread_cursor(cur);
                 } else {
-                    crate::log::throttled("window: setcursor none", 1, |_| {
+                    crate::log_throttled!(1, |_| {
                         log!("window: the game's window 0x{:x} answered WM_SETCURSOR without setting a cursor, and its thread has none: the session's pointer is left as it is over its pane", h as usize);
                     });
                 }
@@ -429,7 +429,7 @@ crate::sys::ffi::ffi_fn! {
             crate::video::window_destroyed(h as usize);
         }
         if spoof && m == WM_ACTIVATEAPP && w != 0 {
-            crate::log::throttled("window: activateapp", 1, |_| {
+            crate::log_throttled!(1, |_| {
                 log!("window: the game's window 0x{:x} is told it's the active program (WM_ACTIVATEAPP)", h as usize);
             });
         }
@@ -481,7 +481,7 @@ pub fn upgrade_raw_input_device(dev: &mut RawInputDevice, fallback_hwnd: isize) 
 pub(super) fn sinks_skipped() -> bool {
     let skipped = crate::net::skip("input") || crate::net::skip("padblock");
     if skipped {
-        crate::log::throttled("window: sinks skipped", 1, |_| {
+        crate::log_throttled!(1, |_| {
             log!("window: PEERPARTY_SKIP=input: Raw Input stays foreground-only (no RIDEV_INPUTSINK)");
         });
     }
@@ -604,7 +604,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_set_foreground_window(h: isize) -> i32 {
         maybe_promote_contained(h);
         if spoof_foreground_call(contained(h).is_some(), FOCUS_SPOOF.load(Ordering::Relaxed)) {
-            crate::log::throttled("window: set foreground spoof", 3, |_| {
+            crate::log_throttled!(3, |_| {
                 log!("window: the game called SetForegroundWindow(0x{h:x}) on its pane window: answered true without stealing the session's foreground");
             });
             return 1;
@@ -617,7 +617,7 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_bring_window_to_top(h: isize) -> i32 {
         maybe_promote_contained(h);
         if contained(h).is_some() {
-            crate::log::throttled("window: bring to top", 3, |_| {
+            crate::log_throttled!(3, |_| {
                 log!("window: the game called BringWindowToTop(0x{h:x}) on its pane window: kept behind the session's window");
             });
             return 1;
@@ -680,7 +680,7 @@ crate::sys::ffi::ffi_fn! {
             if rc != 0 {
                 record_raw_devnotify(&patched, fallback);
                 RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
-                crate::log::throttled("window: register raw input", 4, |_| {
+                crate::log_throttled!(4, |_| {
                     let summary: Vec<String> = patched
                         .iter()
                         .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
@@ -693,7 +693,7 @@ crate::sys::ffi::ffi_fn! {
         let rc = unsafe { hook.call(devices, count, cb_size) };
         if rc != 0 {
             record_raw_devnotify(slice, fallback);
-            crate::log::throttled("window: register raw input passthrough", 4, |_| {
+            crate::log_throttled!(4, |_| {
                 let summary: Vec<String> = slice
                     .iter()
                     .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))

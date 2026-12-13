@@ -579,7 +579,7 @@ fn member_entity(m: &Member) -> Option<(String, String)> {
     if entities_are_ours() {
         let real = api::entity_of(m.id);
         if id != real {
-            crate::log::throttled(&format!("pfmp-lan entity {}", m.id), 1, |_| {
+            crate::log::throttled_key(("pfmp-lan entity", m.id), 1, |_| {
                 log!("pfmp-lan member {} says it is entity {id}; it is {real}", m.id)
             });
         }
