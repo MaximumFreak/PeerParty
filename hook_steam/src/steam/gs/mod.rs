@@ -63,7 +63,6 @@ use advert::hosted_by;
 pub(crate) use advert::note_join_activity;
 pub use advert::{is_server_invite, join_server, note_join_socket, server_invite, tick};
 pub use browser::{browser, finish_empty, on_event};
-use server::RUN_CALLBACKS;
 pub use server::{attach, server};
 
 pub const NS: &str = "steam.server";
@@ -143,8 +142,7 @@ impl SteamIpAddress {
 /// Host's LAN IPv4 address via a non-sending UDP route probe, or loopback when offline
 /// or in loopback-only test mode.
 pub(crate) fn local_ipv4() -> std::net::Ipv4Addr {
-    static IP: OnceLock<std::net::Ipv4Addr> = OnceLock::new();
-    *IP.get_or_init(|| {
+    *STATE.local_ipv4.get_or_init(|| {
         if peerparty_core::loopback_only() {
             return std::net::Ipv4Addr::LOCALHOST;
         }
@@ -164,7 +162,7 @@ pub(crate) fn local_ipv4() -> std::net::Ipv4Addr {
 
 /// Host-order IPv4 reported by ISteamGameServer::GetPublicIP (0 before logon).
 pub fn public_ip_v4() -> u32 {
-    let st = crate::sys::lock(&S);
+    let st = crate::sys::lock(&STATE.inner);
     let Some(s) = st.server.as_ref().filter(|s| s.logged_on) else {
         return 0;
     };
@@ -293,7 +291,7 @@ struct ServerQuery {
     search: u64,
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(|| {
+fn init_state() -> Mutex<State> {
     Mutex::new(State {
         server: None,
         advert: None,
@@ -303,23 +301,156 @@ static S: LazyLock<Mutex<State>> = LazyLock::new(|| {
         queries: HashMap::new(),
         hosts: HashMap::new(),
     })
-});
+}
 
-static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x5050_0001);
-static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
-/// steam_api's SteamGameServer_GetHSteamPipe, for telling the server's dispatch apart.
-static GET_PIPE: AtomicUsize = AtomicUsize::new(0);
-/// steam_api's SteamAPI_GetHSteamPipe (or the legacy GetHSteamPipe): the game's own pipe.
-static GET_CLIENT_PIPE: AtomicUsize = AtomicUsize::new(0);
-/// The game is starting or running a game server (SteamGameServer_Init, until Shutdown).
-/// Without one there is no server pipe, whatever SteamGameServer_GetHSteamPipe says: some
-/// steam_api builds hand back the game's own pipe there, and every
-/// client callback PeerParty injected then waited for a server dispatch that never came.
-static SERVER_STARTED: AtomicBool = AtomicBool::new(false);
-/// Which pipe states have been logged (bit 0 without a game server, bit 1 with one).
-static PIPES_LOGGED: AtomicU8 = AtomicU8::new(0);
-/// The game ran its game server's dispatch on its own pipe at least once (`server_dispatch`).
-static SHARED_SERVER_DISPATCH: AtomicBool = AtomicBool::new(false);
+/// Detours armed on `steam_api`'s game server and pipe-getter exports.
+struct GsDetours {
+    server_pipe: OnceLock<GenericDetour<PipeFn>>,
+    client_pipe: OnceLock<GenericDetour<PipeFn>>,
+    client_pipe_old: OnceLock<GenericDetour<PipeFn>>,
+    init_v2: OnceLock<GenericDetour<server::InitV2Fn>>,
+    init: OnceLock<GenericDetour<server::InitFn>>,
+    init_legacy: OnceLock<GenericDetour<server::InitFn>>,
+    init_safe: OnceLock<GenericDetour<server::InitFn>>,
+    shutdown: OnceLock<GenericDetour<server::VoidFn>>,
+    run_callbacks: OnceLock<GenericDetour<server::VoidFn>>,
+    get_id: OnceLock<GenericDetour<server::IdFn>>,
+    bsecure: OnceLock<GenericDetour<server::BoolFn>>,
+}
+
+impl GsDetours {
+    const fn new() -> Self {
+        Self {
+            server_pipe: OnceLock::new(),
+            client_pipe: OnceLock::new(),
+            client_pipe_old: OnceLock::new(),
+            init_v2: OnceLock::new(),
+            init: OnceLock::new(),
+            init_legacy: OnceLock::new(),
+            init_safe: OnceLock::new(),
+            shutdown: OnceLock::new(),
+            run_callbacks: OnceLock::new(),
+            get_id: OnceLock::new(),
+            bsecure: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: GsDetours = GsDetours::new();
+
+/// Lock-free hot-path counters, pipe export pointers, and status flags for game servers.
+struct GsAtomics {
+    next_handle: AtomicUsize,
+    next_query: AtomicU64,
+    /// `steam_api`'s `SteamGameServer_GetHSteamPipe`, for telling the server's dispatch apart.
+    get_pipe: AtomicUsize,
+    /// `steam_api`'s `SteamAPI_GetHSteamPipe` (or legacy `GetHSteamPipe`): the game's own pipe.
+    get_client_pipe: AtomicUsize,
+    /// The game is starting or running a game server (`SteamGameServer_Init`, until `Shutdown`).
+    server_started: AtomicBool,
+    /// Which pipe states have been logged (bit 0 without a game server, bit 1 with one).
+    pipes_logged: AtomicU8,
+    /// The game ran its game server's dispatch on its own pipe at least once (`server_dispatch`).
+    shared_server_dispatch: AtomicBool,
+    /// Fast-path mirror of `pending_join.is_some()` (`Acquire`/`Release`) to avoid locking on
+    /// every Winsock/Steam call when no synthesized `+connect` watch is active.
+    has_pending_join: AtomicBool,
+}
+
+impl GsAtomics {
+    const fn new() -> Self {
+        Self {
+            next_handle: AtomicUsize::new(0x5050_0001),
+            next_query: AtomicU64::new(1),
+            get_pipe: AtomicUsize::new(0),
+            get_client_pipe: AtomicUsize::new(0),
+            server_started: AtomicBool::new(false),
+            pipes_logged: AtomicU8::new(0),
+            shared_server_dispatch: AtomicBool::new(false),
+            has_pending_join: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Process-global Steam game server, server browser, and advert/join state.
+///
+/// # Lock ordering
+/// Never hold any lock in `GsState` across calls into game response vtables (`browser::run`),
+/// `steam_api` detours, or `Lan` network operations:
+/// 1. `inner` — game server metadata, active advert ID, browser list requests, active server
+///    queries, and known `server_id -> PeerId` hosts. `browser::refresh_list` may acquire
+///    `pending_empty` (2) and `browser::on_event` may acquire `delivering` (3) briefly while
+///    holding `inner`; never acquire `inner` while holding `pending_empty`, `delivering`,
+///    `published`, or `pending_join`.
+/// 2. `pending_empty` — empty browser list handles queued for completion on the next dispatch
+///    (`finish_empty` drains `pending_empty` and drops it before locking `inner`).
+/// 3. `delivering` — server query IDs currently delivering answers (`cancel_server_query`
+///    drops `inner` before updating `delivering`).
+/// 4. `published` — last presence tuple `(id, port, name, listed)` published for our server
+///    (leaf lock).
+/// 5. `pending_join` — active synthesized `+connect` watch; `atomics.has_pending_join`
+///    mirrors `pending_join.is_some()` under this lock (leaf lock).
+struct GsState {
+    atomics: GsAtomics,
+    local_ipv4: OnceLock<std::net::Ipv4Addr>,
+    inner: LazyLock<Mutex<State>>,
+    pending_empty: Mutex<Vec<(usize, u64)>>,
+    delivering: Mutex<Vec<i32>>,
+    published: Mutex<Option<(u64, u16, String, bool)>>,
+    pending_join: Mutex<Option<advert::PendingJoin>>,
+}
+
+impl GsState {
+    const fn new() -> Self {
+        Self {
+            atomics: GsAtomics::new(),
+            local_ipv4: OnceLock::new(),
+            inner: LazyLock::new(init_state),
+            pending_empty: Mutex::new(Vec::new()),
+            delivering: Mutex::new(Vec::new()),
+            published: Mutex::new(None),
+            pending_join: Mutex::new(None),
+        }
+    }
+
+    /// Resets all mutable game server, browser, and advert/join state for clean test isolation.
+    #[cfg(test)]
+    fn reset(&self) {
+        {
+            let mut st = crate::sys::lock(&self.inner);
+            st.server = None;
+            st.advert = None;
+            st.dirty = false;
+            st.last_advert = None;
+            st.lists.clear();
+            st.queries.clear();
+            st.hosts.clear();
+        }
+        crate::sys::lock(&self.pending_empty).clear();
+        crate::sys::lock(&self.delivering).clear();
+        *crate::sys::lock(&self.published) = None;
+        {
+            let mut pj = crate::sys::lock(&self.pending_join);
+            *pj = None;
+            self.atomics
+                .has_pending_join
+                .store(false, Ordering::Release);
+        }
+        self.atomics
+            .next_handle
+            .store(0x5050_0001, Ordering::Relaxed);
+        self.atomics.next_query.store(1, Ordering::Relaxed);
+        self.atomics.get_pipe.store(0, Ordering::Relaxed);
+        self.atomics.get_client_pipe.store(0, Ordering::Relaxed);
+        self.atomics.server_started.store(false, Ordering::Relaxed);
+        self.atomics.pipes_logged.store(0, Ordering::Relaxed);
+        self.atomics
+            .shared_server_dispatch
+            .store(false, Ordering::Relaxed);
+    }
+}
+
+static STATE: GsState = GsState::new();
 
 /// Which pipe getter this thread called last, until its dispatch loop ends: a game whose
 /// game server shares its own pipe (manual dispatch: Steamworks.NET's
@@ -332,17 +463,28 @@ enum Asked {
     Server,
 }
 
-thread_local! {
-    static ASKED: std::cell::Cell<Asked> = const { std::cell::Cell::new(Asked::None) };
+struct PipeThread {
+    asked: std::cell::Cell<Asked>,
     /// Set while PeerParty itself calls a getter (`call_pipe`): that isn't the game asking.
-    static OWN_ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    own_ask: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static PIPE_THREAD: PipeThread = const {
+        PipeThread {
+            asked: std::cell::Cell::new(Asked::None),
+            own_ask: std::cell::Cell::new(false),
+        }
+    };
 }
 
 /// The game asked for a pipe (the getters' hooks).
 fn asked(which: Asked) {
-    if !OWN_ASK.with(|o| o.get()) {
-        ASKED.with(|a| a.set(which));
-    }
+    PIPE_THREAD.with(|t| {
+        if !t.own_ask.get() {
+            t.asked.set(which);
+        }
+    });
 }
 
 fn lan() -> Option<&'static Lan> {
@@ -355,7 +497,7 @@ fn s(p: *const c_char) -> String {
 
 /// Changes our server, if there is one, and marks the advert for an update.
 fn with_server(f: impl FnOnce(&mut Server)) {
-    let mut st = crate::sys::lock(&S);
+    let mut st = crate::sys::lock(&STATE.inner);
     let st = &mut *st;
     let server = st.server.get_or_insert_with(Server::default);
     f(server);
@@ -364,7 +506,7 @@ fn with_server(f: impl FnOnce(&mut Server)) {
 
 /// The game server SteamID we're using, 0 before logging on.
 pub fn my_server_id() -> u64 {
-    crate::sys::lock(&S)
+    crate::sys::lock(&STATE.inner)
         .server
         .as_ref()
         .filter(|s| s.logged_on)
@@ -380,7 +522,7 @@ pub fn host_of(id: u64) -> Option<PeerId> {
     if id == my_server_id() {
         return Some(lan.me());
     }
-    if let Some(p) = crate::sys::lock(&S).hosts.get(&id).copied() {
+    if let Some(p) = crate::sys::lock(&STATE.inner).hosts.get(&id).copied() {
         return Some(p);
     }
     let found = lan
@@ -389,7 +531,7 @@ pub fn host_of(id: u64) -> Option<PeerId> {
         .map(|(p, _)| p)
         .find(|p| server_id_of(*p) == Some(id));
     if let Some(p) = found {
-        crate::sys::lock(&S).hosts.insert(id, p);
+        crate::sys::lock(&STATE.inner).hosts.insert(id, p);
     }
     found
 }
@@ -416,33 +558,33 @@ pub fn is_server(id: u64) -> bool {
 
 /// Whether the game is starting or running a game server (SteamGameServer_Init).
 pub fn server_started() -> bool {
-    SERVER_STARTED.load(Ordering::Relaxed)
+    STATE.atomics.server_started.load(Ordering::Relaxed)
 }
 
 /// Whether game server callbacks should also be delivered from `SteamAPI_RunCallbacks`:
 /// true whenever `SteamGameServer_RunCallbacks` isn't hooked at its own address (e.g.
 /// it shares `SteamAPI_RunCallbacks`'s code, was folded into a stub, or isn't exported).
 pub fn piggyback_run_callbacks() -> bool {
-    RUN_CALLBACKS.get().is_none()
+    DETOURS.run_callbacks.get().is_none()
 }
 
 /// Whether SteamGameServer_RunCallbacks's own code carries PeerParty's hook.
 pub fn run_callbacks_hooked() -> bool {
-    RUN_CALLBACKS.get().is_some()
+    DETOURS.run_callbacks.get().is_some()
 }
 
 /// The game server's dispatch pipe, once the game has started a game server.
 pub fn server_pipe() -> Option<i32> {
-    let started = SERVER_STARTED.load(Ordering::Relaxed);
+    let started = STATE.atomics.server_started.load(Ordering::Relaxed);
     let bit = if started { 2 } else { 1 };
-    let log_now = PIPES_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0;
+    let log_now = STATE.atomics.pipes_logged.fetch_or(bit, Ordering::Relaxed) & bit == 0;
     if !started && !log_now {
         return None;
     }
-    let server = call_pipe(&GET_PIPE);
-    let pick = pick_server_pipe(started, server, call_pipe(&GET_CLIENT_PIPE));
+    let server = call_pipe(&STATE.atomics.get_pipe);
+    let pick = pick_server_pipe(started, server, call_pipe(&STATE.atomics.get_client_pipe));
     if log_now {
-        let client = call_pipe(&GET_CLIENT_PIPE);
+        let client = call_pipe(&STATE.atomics.get_client_pipe);
         let verdict = match (started, pick) {
             (_, Some(_)) => "the game server's dispatch",
             (false, None) => "no game server started, so all callbacks go to the game",
@@ -470,9 +612,10 @@ fn server_side(pipe: i32) -> (bool, bool) {
     if server_pipe() == Some(pipe) {
         return (true, false);
     }
-    let shared = SERVER_STARTED.load(Ordering::Relaxed) && call_pipe(&GET_PIPE) == pipe;
+    let shared = STATE.atomics.server_started.load(Ordering::Relaxed)
+        && call_pipe(&STATE.atomics.get_pipe) == pipe;
     (
-        shared_server_dispatch(shared, ASKED.with(|a| a.get())),
+        shared_server_dispatch(shared, PIPE_THREAD.with(|t| t.asked.get())),
         true,
     )
 }
@@ -498,7 +641,11 @@ pub fn server_dispatch(pipe: i32) -> bool {
     if !server || !shared {
         return server;
     }
-    if !SHARED_SERVER_DISPATCH.swap(true, Ordering::Relaxed) {
+    if !STATE
+        .atomics
+        .shared_server_dispatch
+        .swap(true, Ordering::Relaxed)
+    {
         log!(
             "steam-lan the game dispatches its game server's callbacks on its own pipe ({pipe}): they go to the dispatch that asks for the server's pipe first"
         );
@@ -515,34 +662,31 @@ fn shared_server_dispatch(shared: bool, asked: Asked) -> bool {
 /// A manual dispatch loop ran dry: the next one says again whose it is (a game that
 /// asked for the server's pipe once, at start, doesn't make every later one the server's).
 pub fn dispatch_done() {
-    ASKED.with(|a| a.set(Asked::None));
+    PIPE_THREAD.with(|t| t.asked.set(Asked::None));
 }
 
 /// Whether the game has run its game server's dispatch on its own pipe, so a callback
 /// for the server can wait for it there.
 pub fn shared_server_dispatch_seen() -> bool {
-    SHARED_SERVER_DISPATCH.load(Ordering::Relaxed)
+    STATE.atomics.shared_server_dispatch.load(Ordering::Relaxed)
 }
 
 type PipeFn = unsafe extern "C" fn() -> i32;
 
-static SERVER_PIPE_HOOK: OnceLock<GenericDetour<PipeFn>> = OnceLock::new();
-static CLIENT_PIPE_HOOK: OnceLock<GenericDetour<PipeFn>> = OnceLock::new();
-static CLIENT_PIPE_HOOK_OLD: OnceLock<GenericDetour<PipeFn>> = OnceLock::new();
-
 unsafe extern "C" fn detour_server_pipe() -> i32 {
     asked(Asked::Server);
-    SERVER_PIPE_HOOK.get().map_or(0, |h| unsafe { h.call() })
+    DETOURS.server_pipe.get().map_or(0, |h| unsafe { h.call() })
 }
 
 unsafe extern "C" fn detour_client_pipe() -> i32 {
     asked(Asked::Client);
-    CLIENT_PIPE_HOOK.get().map_or(0, |h| unsafe { h.call() })
+    DETOURS.client_pipe.get().map_or(0, |h| unsafe { h.call() })
 }
 
 unsafe extern "C" fn detour_client_pipe_old() -> i32 {
     asked(Asked::Client);
-    CLIENT_PIPE_HOOK_OLD
+    DETOURS
+        .client_pipe_old
         .get()
         .map_or(0, |h| unsafe { h.call() })
 }
@@ -554,8 +698,8 @@ fn call_pipe(slot: &AtomicUsize) -> i32 {
         return 0;
     }
     let f: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(f) };
-    let was = OWN_ASK.with(|o| o.replace(true));
+    let was = PIPE_THREAD.with(|t| t.own_ask.replace(true));
     let pipe = unsafe { f() };
-    OWN_ASK.with(|o| o.set(was));
+    PIPE_THREAD.with(|t| t.own_ask.set(was));
     pipe
 }

@@ -146,15 +146,15 @@ fn a_shared_pipe_is_the_servers_after_its_getter() {
 
 #[test]
 fn a_dispatch_loop_running_dry_forgets_whose_it_was() {
-    ASKED.with(|a| a.set(Asked::Server));
+    PIPE_THREAD.with(|t| t.asked.set(Asked::Server));
     dispatch_done();
-    assert_eq!(ASKED.with(|a| a.get()), Asked::None);
+    assert_eq!(PIPE_THREAD.with(|t| t.asked.get()), Asked::None);
 }
 
 #[test]
 fn server_pipe_is_none_before_a_game_server_starts() {
     // No steam_api hooked and no game server: nothing is the server's.
-    assert!(!SERVER_STARTED.load(Ordering::Relaxed));
+    assert!(!STATE.atomics.server_started.load(Ordering::Relaxed));
     assert_eq!(server_pipe(), None);
     assert_eq!(server_pipe(), None);
 }
@@ -342,9 +342,9 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
     assert_eq!(&ip.addr[..4], &0x7f00_0001u32.to_ne_bytes());
     assert_eq!(&ip.addr[4..], &[0u8; 12]);
 
-    let saved = crate::sys::lock(&S).server.clone();
+    let saved = crate::sys::lock(&STATE.inner).server.clone();
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         st.server = Some(Server {
             logged_on: false,
             ip: 0x0a00_0002,
@@ -353,7 +353,7 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
     }
     assert_eq!(public_ip_v4(), 0);
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         st.server = Some(Server {
             logged_on: true,
             ip: 0x0a00_0002,
@@ -362,7 +362,7 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
     }
     assert_eq!(public_ip_v4(), 0x0a00_0002);
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         st.server = Some(Server {
             logged_on: true,
             ip: 0,
@@ -370,7 +370,7 @@ fn public_ip_reports_zero_before_logon_and_ipv4_after() {
         });
     }
     assert_ne!(public_ip_v4(), 0);
-    crate::sys::lock(&S).server = saved;
+    crate::sys::lock(&STATE.inner).server = saved;
 }
 
 #[test]
@@ -479,4 +479,62 @@ fn send_user_connect_auth_blob_round_trip() {
         Ok(Some(98765))
     );
     assert_eq!(resolve_connect_user(&[], |_| true, || None), Ok(None));
+}
+
+#[test]
+fn gs_state_reset_clears_server_browser_and_advert_state() {
+    let state = GsState::new();
+    {
+        let mut st = crate::sys::lock(&state.inner);
+        st.server = Some(Server {
+            id: 42,
+            logged_on: true,
+            ..Server::default()
+        });
+        st.advert = Some("adv-1".into());
+        st.dirty = true;
+        st.hosts.insert(42, PeerId([1; 16]));
+    }
+    crate::sys::lock(&state.pending_empty).push((1, 0));
+    crate::sys::lock(&state.delivering).push(7);
+    *crate::sys::lock(&state.published) = Some((42, 27015, "srv".into(), true));
+    *crate::sys::lock(&state.pending_join) =
+        Some(PendingJoin::new("host".into(), "127.0.0.1:27015"));
+    state
+        .atomics
+        .has_pending_join
+        .store(true, Ordering::Release);
+    state.atomics.server_started.store(true, Ordering::Relaxed);
+    state.atomics.pipes_logged.store(3, Ordering::Relaxed);
+    state
+        .atomics
+        .shared_server_dispatch
+        .store(true, Ordering::Relaxed);
+    state.atomics.get_pipe.store(0x1111, Ordering::Relaxed);
+    state
+        .atomics
+        .get_client_pipe
+        .store(0x2222, Ordering::Relaxed);
+
+    state.reset();
+
+    {
+        let st = crate::sys::lock(&state.inner);
+        assert!(st.server.is_none());
+        assert!(st.advert.is_none());
+        assert!(!st.dirty);
+        assert!(st.lists.is_empty());
+        assert!(st.queries.is_empty());
+        assert!(st.hosts.is_empty());
+    }
+    assert!(crate::sys::lock(&state.pending_empty).is_empty());
+    assert!(crate::sys::lock(&state.delivering).is_empty());
+    assert!(crate::sys::lock(&state.published).is_none());
+    assert!(crate::sys::lock(&state.pending_join).is_none());
+    assert!(!state.atomics.has_pending_join.load(Ordering::Acquire));
+    assert!(!state.atomics.server_started.load(Ordering::Relaxed));
+    assert_eq!(state.atomics.pipes_logged.load(Ordering::Relaxed), 0);
+    assert!(!state.atomics.shared_server_dispatch.load(Ordering::Relaxed));
+    assert_eq!(state.atomics.get_pipe.load(Ordering::Relaxed), 0);
+    assert_eq!(state.atomics.get_client_pipe.load(Ordering::Relaxed), 0);
 }

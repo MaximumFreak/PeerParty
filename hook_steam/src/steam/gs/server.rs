@@ -80,9 +80,9 @@ pub fn server() -> Vec<(&'static str, usize)> {
 
 vmethod! {
     fn init_game_server(this: usize, ip: u32, game_port: u16, query_port: u16, flags: u32, app_id: u32, version: *const c_char) -> bool {
-        SERVER_STARTED.store(true, Ordering::Relaxed);
+        STATE.atomics.server_started.store(true, Ordering::Relaxed);
         let ok = call_real!(this, "InitGameServer", fn(u32, u16, u16, u32, u32, *const c_char) -> bool, true, ip, game_port, query_port, flags, app_id, version);
-        SERVER_STARTED.store(ok, Ordering::Relaxed);
+        STATE.atomics.server_started.store(ok, Ordering::Relaxed);
         if ok {
             started(ip, game_port, query_port, &s(version));
         } else {
@@ -464,7 +464,7 @@ pub(super) fn player_at(ip: u32) -> Option<u64> {
         |v4| {
             let lan = lan()?;
             let addr = std::net::IpAddr::V4(v4);
-            let known: Vec<u64> = crate::sys::lock(&S)
+            let known: Vec<u64> = crate::sys::lock(&STATE.inner)
                 .server
                 .as_ref()
                 .map(|s| s.players.keys().copied().collect())
@@ -495,15 +495,6 @@ pub(super) type InitFn = unsafe extern "C" fn(u32, u16, u16, u16, u32, *const c_
 pub(super) type VoidFn = unsafe extern "C" fn();
 pub(super) type IdFn = unsafe extern "C" fn() -> u64;
 pub(super) type BoolFn = unsafe extern "C" fn() -> bool;
-
-pub(super) static INIT_V2: OnceLock<GenericDetour<InitV2Fn>> = OnceLock::new();
-pub(super) static INIT: OnceLock<GenericDetour<InitFn>> = OnceLock::new();
-pub(super) static INIT_LEGACY: OnceLock<GenericDetour<InitFn>> = OnceLock::new();
-pub(super) static INIT_SAFE: OnceLock<GenericDetour<InitFn>> = OnceLock::new();
-pub(super) static SHUTDOWN: OnceLock<GenericDetour<VoidFn>> = OnceLock::new();
-pub(super) static RUN_CALLBACKS: OnceLock<GenericDetour<VoidFn>> = OnceLock::new();
-pub(super) static GET_ID: OnceLock<GenericDetour<IdFn>> = OnceLock::new();
-pub(super) static BSECURE: OnceLock<GenericDetour<BoolFn>> = OnceLock::new();
 
 pub(super) fn started(ip: u32, game_port: u16, query_port: u16, version: &str) {
     // Discard any undelivered callbacks left over from a previous server instance so a
@@ -541,11 +532,11 @@ crate::sys::ffi::ffi_fn! {
         interfaces: *const c_char,
         err: *mut c_char,
     ) -> i32 {
-        let Some(h) = INIT_V2.get() else { return 1 };
+        let Some(h) = DETOURS.init_v2.get() else { return 1 };
         // Set first: steam_api fetches the server's interfaces on its new pipe during Init.
-        SERVER_STARTED.store(true, Ordering::Relaxed);
+        STATE.atomics.server_started.store(true, Ordering::Relaxed);
         let rc = unsafe { h.call(ip, game_port, query_port, mode, version, interfaces, err) };
-        SERVER_STARTED.store(rc == 0, Ordering::Relaxed);
+        STATE.atomics.server_started.store(rc == 0, Ordering::Relaxed);
         if rc == 0 {
             started(ip, game_port, query_port, &s(version));
         } else {
@@ -565,9 +556,9 @@ pub(super) unsafe fn run_init(
     version: *const c_char,
 ) -> bool {
     let Some(h) = slot.get() else { return false };
-    SERVER_STARTED.store(true, Ordering::Relaxed);
+    STATE.atomics.server_started.store(true, Ordering::Relaxed);
     let ok = unsafe { h.call(ip, steam_port, game_port, query_port, mode, version) };
-    SERVER_STARTED.store(ok, Ordering::Relaxed);
+    STATE.atomics.server_started.store(ok, Ordering::Relaxed);
     if ok {
         started(ip, game_port, query_port, &s(version));
     } else {
@@ -578,19 +569,19 @@ pub(super) unsafe fn run_init(
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-        unsafe { run_init(&INIT, ip, steam_port, game_port, query_port, mode, version) }
+        unsafe { run_init(&DETOURS.init, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init_legacy(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-        unsafe { run_init(&INIT_LEGACY, ip, steam_port, game_port, query_port, mode, version) }
+        unsafe { run_init(&DETOURS.init_legacy, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_init_safe(ip: u32, steam_port: u16, game_port: u16, query_port: u16, mode: u32, version: *const c_char) -> bool {
-        unsafe { run_init(&INIT_SAFE, ip, steam_port, game_port, query_port, mode, version) }
+        unsafe { run_init(&DETOURS.init_safe, ip, steam_port, game_port, query_port, mode, version) }
     }
 }
 
@@ -598,18 +589,18 @@ crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_shutdown() {
         log_off();
         crate::steam::gns::on_server_shutdown();
-        crate::sys::lock(&S).server = None;
+        crate::sys::lock(&STATE.inner).server = None;
         crate::steam::clear_server_callbacks();
-        if let Some(h) = SHUTDOWN.get() {
+        if let Some(h) = DETOURS.shutdown.get() {
             unsafe { h.call() };
         }
-        SERVER_STARTED.store(false, Ordering::Relaxed);
+        STATE.atomics.server_started.store(false, Ordering::Relaxed);
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_run_callbacks() {
-        if let Some(h) = RUN_CALLBACKS.get() {
+        if let Some(h) = DETOURS.run_callbacks.get() {
             unsafe { h.call() };
         }
         let _ = std::panic::catch_unwind(crate::steam::lan::pump);
@@ -623,7 +614,7 @@ crate::sys::ffi::ffi_fn! {
         if id != 0 {
             return id;
         }
-        GET_ID.get().map_or(0, |h| unsafe { h.call() })
+        DETOURS.get_id.get().map_or(0, |h| unsafe { h.call() })
     }
 }
 
@@ -632,7 +623,7 @@ crate::sys::ffi::ffi_fn! {
         if my_server_id() != 0 {
             return false;
         }
-        BSECURE.get().is_some_and(|h| unsafe { h.call() })
+        DETOURS.bsecure.get().is_some_and(|h| unsafe { h.call() })
     }
 }
 
@@ -726,8 +717,8 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
     let mut patched = Vec::new();
     // The getters are hooked to see which pipe a dispatch asked for (`server_dispatch`).
     if let Some(a) = find("SteamGameServer_GetHSteamPipe") {
-        let hooked = arm(&SERVER_PIPE_HOOK, a, detour_server_pipe as PipeFn);
-        GET_PIPE.store(a, Ordering::Relaxed);
+        let hooked = arm(&DETOURS.server_pipe, a, detour_server_pipe as PipeFn);
+        STATE.atomics.get_pipe.store(a, Ordering::Relaxed);
         if hooked {
             patched.push(a);
         }
@@ -735,16 +726,20 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
     let client = find("SteamAPI_GetHSteamPipe");
     let old = find("GetHSteamPipe").filter(|a| Some(*a) != client);
     if let Some(a) = client {
-        let hooked = arm(&CLIENT_PIPE_HOOK, a, detour_client_pipe as PipeFn);
-        GET_CLIENT_PIPE.store(a, Ordering::Relaxed);
+        let hooked = arm(&DETOURS.client_pipe, a, detour_client_pipe as PipeFn);
+        STATE.atomics.get_client_pipe.store(a, Ordering::Relaxed);
         if hooked {
             patched.push(a);
         }
     }
     if let Some(a) = old {
-        let hooked = arm(&CLIENT_PIPE_HOOK_OLD, a, detour_client_pipe_old as PipeFn);
+        let hooked = arm(
+            &DETOURS.client_pipe_old,
+            a,
+            detour_client_pipe_old as PipeFn,
+        );
         if client.is_none() {
-            GET_CLIENT_PIPE.store(a, Ordering::Relaxed);
+            STATE.atomics.get_client_pipe.store(a, Ordering::Relaxed);
         }
         if hooked {
             patched.push(a);
@@ -759,19 +754,19 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
         }
     };
     try_arm("SteamInternal_GameServer_Init_V2", &|a| {
-        arm(&INIT_V2, a, detour_init_v2 as InitV2Fn)
+        arm(&DETOURS.init_v2, a, detour_init_v2 as InitV2Fn)
     });
     try_arm("SteamInternal_GameServer_Init", &|a| {
-        arm(&INIT, a, detour_init as InitFn)
+        arm(&DETOURS.init, a, detour_init as InitFn)
     });
     try_arm("SteamGameServer_Init", &|a| {
-        arm(&INIT_LEGACY, a, detour_init_legacy as InitFn)
+        arm(&DETOURS.init_legacy, a, detour_init_legacy as InitFn)
     });
     try_arm("SteamGameServer_InitSafe", &|a| {
-        arm(&INIT_SAFE, a, detour_init_safe as InitFn)
+        arm(&DETOURS.init_safe, a, detour_init_safe as InitFn)
     });
     try_arm("SteamGameServer_Shutdown", &|a| {
-        arm(&SHUTDOWN, a, detour_shutdown as VoidFn)
+        arm(&DETOURS.shutdown, a, detour_shutdown as VoidFn)
     });
     let client_run_cb = exports
         .iter()
@@ -792,14 +787,14 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
         }
     } else {
         try_arm("SteamGameServer_RunCallbacks", &|a| {
-            arm(&RUN_CALLBACKS, a, detour_run_callbacks as VoidFn)
+            arm(&DETOURS.run_callbacks, a, detour_run_callbacks as VoidFn)
         });
     }
     try_arm("SteamGameServer_GetSteamID", &|a| {
-        arm(&GET_ID, a, detour_get_id as IdFn)
+        arm(&DETOURS.get_id, a, detour_get_id as IdFn)
     });
     try_arm("SteamGameServer_BSecure", &|a| {
-        arm(&BSECURE, a, detour_bsecure as BoolFn)
+        arm(&DETOURS.bsecure, a, detour_bsecure as BoolFn)
     });
     if !patched.is_empty() {
         log!("steam-lan game server exports hooked: {}", patched.len());

@@ -69,12 +69,12 @@ pub(super) unsafe fn read_filters(
 
 pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, response: usize) -> usize {
     note_join_activity();
-    let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let handle = STATE.atomics.next_handle.fetch_add(1, Ordering::Relaxed);
     let search = searches(kind)
         .then(|| lan().map(|l| l.search(Query::new(NS))))
         .flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
-    crate::sys::lock(&S).lists.insert(
+    crate::sys::lock(&STATE.inner).lists.insert(
         handle,
         List {
             kind,
@@ -88,7 +88,7 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
     );
     if search.is_none() {
         // Nothing to look for: complete on the next dispatch.
-        crate::sys::lock(&PENDING_EMPTY).push((handle, 0));
+        crate::sys::lock(&STATE.pending_empty).push((handle, 0));
     }
     handle
 }
@@ -97,8 +97,6 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
 pub(super) fn searches(kind: ListKind) -> bool {
     matches!(kind, ListKind::Internet | ListKind::Lan | ListKind::Friends)
 }
-
-pub(super) static PENDING_EMPTY: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 vmethod! {
     fn request_internet(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
@@ -133,7 +131,7 @@ vmethod! {
 
 vmethod! {
     fn release_request(_this: usize, handle: usize) {
-        crate::sys::lock(&S).lists.remove(&handle);
+        crate::sys::lock(&STATE.inner).lists.remove(&handle);
     }
 }
 
@@ -142,7 +140,7 @@ vmethod! {
         let Ok(index) = usize::try_from(index) else {
             return std::ptr::null_mut();
         };
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         st.lists
             .get_mut(&handle)
             .and_then(|l| l.items.get_mut(index))
@@ -152,7 +150,7 @@ vmethod! {
 
 vmethod! {
     fn cancel_query(_this: usize, handle: usize) {
-        if let Some(l) = crate::sys::lock(&S).lists.get_mut(&handle) {
+        if let Some(l) = crate::sys::lock(&STATE.inner).lists.get_mut(&handle) {
             l.generation = l.generation.wrapping_add(1);
             l.search = None;
             l.refreshing = false;
@@ -163,27 +161,27 @@ vmethod! {
 
 vmethod! {
     fn refresh_query(_this: usize, handle: usize) {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         let Some(l) = st.lists.get_mut(&handle) else { return };
         l.generation = l.generation.wrapping_add(1);
         l.items.clear();
         l.refreshing = true;
         l.search = searches(l.kind).then(|| lan().map(|lan| lan.search(Query::new(NS)))).flatten();
         if l.search.is_none() {
-            crate::sys::lock(&PENDING_EMPTY).push((handle, l.generation));
+            crate::sys::lock(&STATE.pending_empty).push((handle, l.generation));
         }
     }
 }
 
 vmethod! {
     fn is_refreshing(_this: usize, handle: usize) -> bool {
-        crate::sys::lock(&S).lists.get(&handle).is_some_and(|l| l.refreshing)
+        crate::sys::lock(&STATE.inner).lists.get(&handle).is_some_and(|l| l.refreshing)
     }
 }
 
 vmethod! {
     fn get_server_count(_this: usize, handle: usize) -> i32 {
-        crate::sys::lock(&S).lists.get(&handle).map_or(0, |l| l.items.len() as i32)
+        crate::sys::lock(&STATE.inner).lists.get(&handle).map_or(0, |l| l.items.len() as i32)
     }
 }
 
@@ -195,9 +193,9 @@ pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) 
         return -1;
     }
     let Some(lan) = lan() else { return -1 };
-    let id = NEXT_QUERY.fetch_add(1, Ordering::Relaxed) as i32;
+    let id = STATE.atomics.next_query.fetch_add(1, Ordering::Relaxed) as i32;
     let search = lan.search(Query::new(NS));
-    crate::sys::lock(&S).queries.insert(
+    crate::sys::lock(&STATE.inner).queries.insert(
         id,
         ServerQuery {
             kind,
@@ -230,9 +228,9 @@ vmethod! {
 }
 vmethod! {
     fn cancel_server_query(_this: usize, query: i32) {
-        crate::sys::lock(&S).queries.remove(&query);
+        crate::sys::lock(&STATE.inner).queries.remove(&query);
         // Cancelled from inside one of its own answers: the rest of them don't go.
-        crate::sys::lock(&DELIVERING).retain(|q| *q != query);
+        crate::sys::lock(&STATE.delivering).retain(|q| *q != query);
     }
 }
 
@@ -263,10 +261,6 @@ pub(super) enum Call {
     RulesDone(usize, bool),
 }
 
-/// Server queries whose answers are being called right now (`run`), by id: one the game
-/// cancels from inside an answer is taken out, and gets no more.
-pub(super) static DELIVERING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-
 /// What must still hold for a call to go: the list request still there with that
 /// response object and generation (not released, cancelled, or refreshed meanwhile),
 /// or the query not cancelled.
@@ -278,11 +272,11 @@ pub(super) enum Guard {
 impl Guard {
     pub(super) fn holds(&self) -> bool {
         match *self {
-            Guard::List(h, resp, generation) => crate::sys::lock(&S)
+            Guard::List(h, resp, generation) => crate::sys::lock(&STATE.inner)
                 .lists
                 .get(&h)
                 .is_some_and(|l| l.response == resp && l.generation == generation),
-            Guard::Query(id) => crate::sys::lock(&DELIVERING).contains(&id),
+            Guard::Query(id) => crate::sys::lock(&STATE.delivering).contains(&id),
         }
     }
 }
@@ -338,7 +332,7 @@ pub(super) fn run(calls: Vec<(Guard, Call)>) {
         }
         // A query's last answer: it's done.
         if let Some(id) = query.filter(|_| last) {
-            crate::sys::lock(&DELIVERING).retain(|q| *q != id);
+            crate::sys::lock(&STATE.delivering).retain(|q| *q != id);
         }
     }
 }
@@ -357,7 +351,7 @@ pub fn on_event(ev: &Event) {
         return;
     };
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         for l in results {
             // Only the id the lobby's owner would have: a listing can't take over
             // another player's server.
@@ -369,7 +363,7 @@ pub fn on_event(ev: &Event) {
     }
     let mut calls = Vec::new();
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         for (h, list) in st
             .lists
             .iter_mut()
@@ -433,7 +427,7 @@ pub fn on_event(ev: &Event) {
             let Some(q) = st.queries.remove(&id) else {
                 continue;
             };
-            crate::sys::lock(&DELIVERING).push(id);
+            crate::sys::lock(&STATE.delivering).push(id);
             let found = results
                 .iter()
                 .find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));
@@ -470,10 +464,10 @@ pub fn on_event(ev: &Event) {
 
 /// Completes lists that have nothing to search. Runs from the game's dispatch.
 pub fn finish_empty() {
-    let handles: Vec<(usize, u64)> = std::mem::take(&mut *crate::sys::lock(&PENDING_EMPTY));
+    let handles: Vec<(usize, u64)> = std::mem::take(&mut *crate::sys::lock(&STATE.pending_empty));
     let mut calls = Vec::new();
     {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         for (h, generation) in handles {
             if let Some(l) = st.lists.get_mut(&h)
                 && l.generation == generation
@@ -500,7 +494,7 @@ mod tests {
         let resp = 0x1234usize;
         let h = start_list(ListKind::Favorites, Vec::new(), resp);
         {
-            let mut st = crate::sys::lock(&S);
+            let mut st = crate::sys::lock(&STATE.inner);
             let l = st.lists.get_mut(&h).expect("list inserted");
             l.items.push(Box::new(item_of(&Lobby::new(NS))));
         }
@@ -517,7 +511,7 @@ mod tests {
         assert!(Guard::List(h, resp, 1).holds());
 
         unsafe { release_request(0, h) };
-        crate::sys::lock(&PENDING_EMPTY).retain(|(handle, _)| *handle != h);
+        crate::sys::lock(&STATE.pending_empty).retain(|(handle, _)| *handle != h);
     }
 
     #[test]

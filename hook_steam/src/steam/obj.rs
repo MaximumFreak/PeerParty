@@ -27,8 +27,9 @@
 
 use peerparty_core::sync::RwLock;
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use retour::GenericDetour;
@@ -129,18 +130,153 @@ struct Proxy {
     server: bool,
 }
 
-/// (real object, for the game server) -> stand-in, so a game asking twice gets the same
-/// object. The server's and the player's are told apart: a game server on the game's own
-/// pipe can be handed the very object the player has.
-static PROXIES: LazyLock<Mutex<HashMap<(usize, bool), usize>>> =
-    LazyLock::new(|| Mutex::new("steam.obj.proxies", Default::default()));
-/// stand-in -> real.
-/// Read on every call through a stand-in: a read lock, so game threads never wait on each
-/// other there.
-static REALS: LazyLock<RwLock<HashMap<usize, usize>>> = LazyLock::new(RwLock::default);
-/// Real objects by family ("SteamUser"), newest first seen, for PeerParty's own calls.
-static SEEN: LazyLock<Mutex<HashMap<&'static str, (usize, &'static str)>>> =
-    LazyLock::new(|| Mutex::new("steam.obj.seen", Default::default()));
+fn init_proxies() -> Mutex<HashMap<(usize, bool), usize>> {
+    Mutex::new("steam.obj.proxies", HashMap::new())
+}
+
+fn init_seen() -> Mutex<HashMap<&'static str, (usize, &'static str)>> {
+    Mutex::new("steam.obj.seen", HashMap::new())
+}
+
+fn init_seen_passes() -> Mutex<HashSet<(usize, String)>> {
+    Mutex::new("steam.obj.seen_passes", HashSet::new())
+}
+
+fn init_decoy_tables() -> Mutex<HashMap<usize, usize>> {
+    Mutex::new("steam.obj.tables", HashMap::new())
+}
+
+/// Detours armed on `SteamInternal_*` interface-factory exports.
+struct ObjDetours {
+    create: OnceLock<GenericDetour<CreateFn>>,
+    find_user: OnceLock<GenericDetour<UserFn>>,
+    find_server: OnceLock<GenericDetour<UserFn>>,
+}
+
+impl ObjDetours {
+    const fn new() -> Self {
+        Self {
+            create: OnceLock::new(),
+            find_user: OnceLock::new(),
+            find_server: OnceLock::new(),
+        }
+    }
+}
+
+static DETOURS: ObjDetours = ObjDetours::new();
+
+/// Flat API export tables, ABI detection atomics, and decoy-probe state.
+struct FlatApiState {
+    legacy: OnceLock<Vec<Legacy>>,
+    /// `steam_api`'s flat methods of every interface, by name: a `steam_api` that names no
+    /// interface versions can still be told apart by them (`version_from_vtable`).
+    flat_all: OnceLock<HashMap<String, usize>>,
+    /// The `SteamInternal_*` accessors' own addresses, for calls that reach the detours
+    /// through the by-name swap when the inline hook couldn't go in (an export too short to
+    /// patch).
+    internal: OnceLock<HashMap<&'static str, usize>>,
+    /// The flat accessors `steam_api` exports and their executable stub block.
+    accessors: OnceLock<(Vec<(String, usize, String, bool)>, usize)>,
+    /// The flat methods of the interfaces PeerParty stands in for and their trampoline block.
+    methods: OnceLock<(Vec<(String, usize, String)>, usize)>,
+    /// Every flat method of those interfaces, by name, for the adapters' fallbacks.
+    real: OnceLock<HashMap<String, usize>>,
+    /// Export-name guess for whether flat CSteamID functions declare the class (hidden
+    /// return pointer before `self`) rather than a plain u64 in a register.
+    returns_class: AtomicBool,
+    /// Whether `SteamAPI_ISteamGameServer_GetPublicIP` returns a 20-byte `SteamIPAddress_t`
+    /// through a hidden pointer before `self` (SDK 1.47+, SteamGameServer013+).
+    public_ip_struct: AtomicBool,
+    /// How this build's flat functions were seen to return a CSteamID (`ID_*`).
+    id_abi: AtomicU8,
+    /// Set by the decoy object's methods during `probe_flat_id`.
+    decoy_called: AtomicU8,
+    /// Serializes `probe_flat_id` via `try_lock` so concurrent callers fall back to the guess.
+    trying: Mutex<()>,
+    /// Cached decoy vtables keyed by `arg_bytes`.
+    decoy_tables: LazyLock<Mutex<HashMap<usize, usize>>>,
+}
+
+impl FlatApiState {
+    const fn new() -> Self {
+        Self {
+            legacy: OnceLock::new(),
+            flat_all: OnceLock::new(),
+            internal: OnceLock::new(),
+            accessors: OnceLock::new(),
+            methods: OnceLock::new(),
+            real: OnceLock::new(),
+            returns_class: AtomicBool::new(false),
+            public_ip_struct: AtomicBool::new(false),
+            id_abi: AtomicU8::new(ID_UNKNOWN),
+            decoy_called: AtomicU8::new(0),
+            trying: Mutex::new("steam.obj.trying", ()),
+            decoy_tables: LazyLock::new(init_decoy_tables),
+        }
+    }
+}
+
+/// Process-global Steam C++ interface stand-in, vtable-slot cache, and flat-API state.
+///
+/// # Lock ordering
+/// Never invert these edges or hold any lock across calls into `steam_api` or game code:
+/// 1. `proxies` (`"steam.obj.proxies"`) -> `reals` (write lock): `wrap_as_if` inserts into
+///    both under `proxies` so each `(real, server)` pair maps to a single stand-in.
+/// 2. `seen` (`"steam.obj.seen"`): acquired independently after releasing `proxies`/`reals`
+///    in `wrap_as_if`, and released before acquiring `proxies` in `seen()`.
+/// 3. `flat.trying` (`"steam.obj.trying"`) -> `flat.decoy_tables` (`"steam.obj.tables"`):
+///    `probe_flat_id` holds `trying` while calling `decoy_vtable`.
+/// 4. `reals` (read lock), `slots` (RwLock), and `seen_passes` (`"steam.obj.seen_passes"`):
+///    leaf locks on hot paths; never nested with other locks (`passed_on` drops `reals`
+///    before locking `seen_passes`).
+struct ObjState {
+    /// `(real object, for the game server)` -> stand-in, so a game asking twice gets the
+    /// same object.
+    proxies: LazyLock<Mutex<HashMap<(usize, bool), usize>>>,
+    /// stand-in -> real. Read-locked on every call through a stand-in so game threads
+    /// never wait on each other there.
+    reals: LazyLock<RwLock<HashMap<usize, usize>>>,
+    /// Real objects by family ("SteamUser"), first seen, for PeerParty's own calls.
+    seen: LazyLock<Mutex<HashMap<&'static str, (usize, &'static str)>>>,
+    /// Deduplicates one-time `passed_on` logs by `(version_ptr ^ server, method)`.
+    seen_passes: LazyLock<Mutex<HashSet<(usize, String)>>>,
+    /// Cached `slot(version, name)` lookups keyed by `version.as_ptr() as usize`.
+    slots: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>>,
+    flat: FlatApiState,
+}
+
+impl ObjState {
+    const fn new() -> Self {
+        Self {
+            proxies: LazyLock::new(init_proxies),
+            reals: LazyLock::new(RwLock::default),
+            seen: LazyLock::new(init_seen),
+            seen_passes: LazyLock::new(init_seen_passes),
+            slots: LazyLock::new(RwLock::default),
+            flat: FlatApiState::new(),
+        }
+    }
+
+    /// Resets mutable proxy/cache/ABI-probe state for clean test isolation.
+    #[cfg(test)]
+    fn reset(&self) {
+        {
+            let mut proxies = crate::sys::lock(&self.proxies);
+            proxies.clear();
+            self.reals.write().clear();
+        }
+        crate::sys::lock(&self.seen).clear();
+        crate::sys::lock(&self.seen_passes).clear();
+        self.slots.write().clear();
+        self.flat.returns_class.store(false, Ordering::Relaxed);
+        self.flat.public_ip_struct.store(false, Ordering::Relaxed);
+        self.flat.id_abi.store(ID_UNKNOWN, Ordering::Relaxed);
+        self.flat.decoy_called.store(0, Ordering::Relaxed);
+        crate::sys::lock(&self.flat.decoy_tables).clear();
+    }
+}
+
+static STATE: ObjState = ObjState::new();
 
 /// "SteamMatchMaking009" -> "SteamMatchMaking".
 fn family(version: &str) -> &str {
@@ -235,10 +371,10 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
     if real == 0 || !active {
         return real;
     }
-    if REALS.read().contains_key(&real) {
+    if STATE.reals.read().contains_key(&real) {
         return real;
     }
-    if let Some(p) = crate::sys::lock(&PROXIES).get(&(real, server)) {
+    if let Some(p) = crate::sys::lock(&STATE.proxies).get(&(real, server)) {
         return *p;
     }
     let fam = family(version);
@@ -280,15 +416,17 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
     {
         // Another thread may have wrapped the same object meanwhile: the game must get
         // one stand-in per object, so the first one in stays (this one goes unused).
-        let mut proxies = crate::sys::lock(&PROXIES);
+        let mut proxies = crate::sys::lock(&STATE.proxies);
         if let Some(p) = proxies.get(&(real, server)) {
             return *p;
         }
         proxies.insert((real, server), proxy);
-        REALS.write().insert(proxy, real);
+        STATE.reals.write().insert(proxy, real);
     }
     if !server {
-        SEEN.lock()
+        STATE
+            .seen
+            .lock()
             .entry(family(version))
             .or_insert((real, version));
     }
@@ -324,7 +462,7 @@ crate::sys::ffi::ffi_fn! {
     /// slot forwards straight to steam_api like any other (`vtable::forwarded`).
     unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
         let _ = std::panic::catch_unwind(|| {
-            if !REALS.read().contains_key(&this) {
+            if !STATE.reals.read().contains_key(&this) {
                 return;
             }
             let proxy = unsafe { &*(this as *const Proxy) };
@@ -343,15 +481,13 @@ crate::sys::ffi::ffi_fn! {
 /// first time for each stand-in version and method, as `note_forwarded` does for the
 /// methods it doesn't answer at all.
 pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
-    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> =
-        LazyLock::new(|| Mutex::new("steam.obj.seen_passes", Default::default()));
-    let (version, server) = if REALS.read().contains_key(&this) {
+    let (version, server) = if STATE.reals.read().contains_key(&this) {
         let p = unsafe { &*(this as *const Proxy) };
         (p.version, p.server)
     } else {
         ("?", false)
     };
-    if !crate::sys::lock(&SEEN_PASSES).insert((
+    if !crate::sys::lock(&STATE.seen_passes).insert((
         version.as_ptr() as usize ^ server as usize,
         method.to_string(),
     )) {
@@ -366,13 +502,14 @@ pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
 
 /// Whether `p` is one of PeerParty's stand-ins.
 pub fn is_stand_in(p: usize) -> bool {
-    REALS.read().contains_key(&p)
+    STATE.reals.read().contains_key(&p)
 }
 
 /// The interface versions PeerParty has handed out stand-ins for, sorted, for the log
 /// when there's nothing to invite to.
 pub fn stand_ins() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = REALS
+    let mut v: Vec<&'static str> = STATE
+        .reals
         .read()
         .keys()
         .map(|p| unsafe { (*(*p as *const Proxy)).version })
@@ -404,12 +541,12 @@ pub fn invite_diagnosis() -> String {
 
 /// The real object behind a stand-in (anything else comes back as is).
 pub fn unwrap(p: usize) -> usize {
-    REALS.read().get(&p).copied().unwrap_or(p)
+    STATE.reals.read().get(&p).copied().unwrap_or(p)
 }
 
 /// (real object, real method) for a stand-in's method `name`.
 pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
-    if !REALS.read().contains_key(&this) {
+    if !STATE.reals.read().contains_key(&this) {
         return None;
     }
     let proxy = unsafe { &*(this as *const Proxy) };
@@ -421,14 +558,16 @@ pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
 /// Whether `this` is one of our stand-ins for a game server's interface (one the game
 /// fetched on the game server's pipe, or through the game server's accessors).
 pub fn is_server(this: usize) -> bool {
-    REALS.read().contains_key(&this) && unsafe { (*(this as *const Proxy)).server }
+    STATE.reals.read().contains_key(&this) && unsafe { (*(this as *const Proxy)).server }
 }
 
 /// A real interface the game has fetched (family "SteamUser"), as its stand-in, for
 /// PeerParty's own calls into it.
 pub fn seen(family: &str) -> Option<usize> {
-    let (real, _) = *crate::sys::lock(&SEEN).get(family)?;
-    crate::sys::lock(&PROXIES).get(&(real, false)).copied()
+    let (real, _) = *crate::sys::lock(&STATE.seen).get(family)?;
+    crate::sys::lock(&STATE.proxies)
+        .get(&(real, false))
+        .copied()
 }
 
 // ---- ISteamClient: hands out stand-ins ----
@@ -506,9 +645,6 @@ type CreateFn = unsafe extern "C" fn(*const c_char) -> usize;
 type UserFn = unsafe extern "C" fn(i32, *const c_char) -> usize;
 type LegacyFn = unsafe extern "C" fn() -> usize;
 
-static CREATE: OnceLock<GenericDetour<CreateFn>> = OnceLock::new();
-static FIND_USER: OnceLock<GenericDetour<UserFn>> = OnceLock::new();
-static FIND_SERVER: OnceLock<GenericDetour<UserFn>> = OnceLock::new();
 /// An old accessor (`SteamMatchmaking()` and the rest): they take no version, so it's
 /// the one steam_api names for its family, or else the one its object turns out to be.
 struct Legacy {
@@ -524,15 +660,6 @@ struct Legacy {
     seen: OnceLock<Option<&'static str>>,
     server: bool,
 }
-
-static LEGACY: OnceLock<Vec<Legacy>> = OnceLock::new();
-/// steam_api's flat methods of every interface, by name: a steam_api that names no
-/// interface versions can still be told apart by them (`version_from_vtable`).
-static FLAT_ALL: OnceLock<HashMap<String, usize>> = OnceLock::new();
-/// The `SteamInternal_*` accessors' own addresses, for calls that reach the detours
-/// through the by-name swap when the inline hook couldn't go in (an export too short to
-/// patch).
-static INTERNAL: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
 const INTERNAL_NAMES: [&str; 3] = [
     "SteamInternal_CreateInterface",
     "SteamInternal_FindOrCreateUserInterface",
@@ -540,12 +667,12 @@ const INTERNAL_NAMES: [&str; 3] = [
 ];
 
 fn internal(name: &str) -> Option<usize> {
-    INTERNAL.get()?.get(name).copied()
+    STATE.flat.internal.get()?.get(name).copied()
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_create(version: *const c_char) -> usize {
-        let real = match CREATE.get() {
+        let real = match DETOURS.create.get() {
             Some(h) => unsafe { h.call(version) },
             None => match internal("SteamInternal_CreateInterface") {
                 Some(f) => unsafe { std::mem::transmute::<usize, CreateFn>(f)(version) },
@@ -558,7 +685,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_find_user(user: i32, version: *const c_char) -> usize {
-        let real = match FIND_USER.get() {
+        let real = match DETOURS.find_user.get() {
             Some(h) => unsafe { h.call(user, version) },
             None => match internal("SteamInternal_FindOrCreateUserInterface") {
                 Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
@@ -571,7 +698,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn detour_find_server(user: i32, version: *const c_char) -> usize {
-        let real = match FIND_SERVER.get() {
+        let real = match DETOURS.find_server.get() {
             Some(h) => unsafe { h.call(user, version) },
             None => match internal("SteamInternal_FindOrCreateGameServerInterface") {
                 Some(f) => unsafe { std::mem::transmute::<usize, UserFn>(f)(user, version) },
@@ -585,7 +712,9 @@ crate::sys::ffi::ffi_fn! {
 macro_rules! legacy {
     ($fn:ident, $export:literal) => {
         unsafe extern "C" fn $fn() -> usize {
-            let Some(l) = LEGACY
+            let Some(l) = STATE
+                .flat
+                .legacy
                 .get()
                 .and_then(|l| l.iter().find(|l| l.export == $export))
             else {
@@ -620,7 +749,7 @@ legacy!(legacy_remote_storage, "SteamRemoteStorage");
 legacy!(legacy_controller, "SteamController");
 
 /// The old accessors' stand-in functions, by export name, for the by-name swap.
-static LEGACY_FNS: [(&str, LegacyFn); 15] = [
+const LEGACY_FNS: [(&str, LegacyFn); 15] = [
     ("SteamClient", legacy_client),
     ("SteamUser", legacy_user),
     ("SteamFriends", legacy_friends),
@@ -640,12 +769,6 @@ static LEGACY_FNS: [(&str, LegacyFn); 15] = [
 
 // ---- the flat API's accessors ----
 
-/// The flat accessors steam_api exports (some builds export every historical version
-/// of each): name, real function, the version it hands out, whether it's the game
-/// server's; and the block of stubs, one per accessor, that the by-name swap hands out
-/// (steamlan.rs's resolver). Where the accessor already hands out a stand-in, `wrap_as`
-/// leaves it as is.
-static FLAT: OnceLock<(Vec<(String, usize, String, bool)>, usize)> = OnceLock::new();
 const ACCESSOR_STUB: usize = 32;
 
 /// "SteamAPI_SteamUser_v023" -> ("SteamUser023", client),
@@ -681,7 +804,7 @@ fn flat_accessor(name: &str) -> Option<(String, bool)> {
 /// `this`, so the flat layer can be served by the stand-ins' own vtables: on x64 the
 /// conventions are the same; on x86 a trampoline turns the cdecl call into a thiscall.
 pub fn note_flat(exports: &[Export]) {
-    let _ = INTERNAL.set(
+    let _ = STATE.flat.internal.set(
         INTERNAL_NAMES
             .iter()
             .filter_map(|n| {
@@ -705,7 +828,7 @@ pub fn note_flat(exports: &[Export]) {
             "steam-lan flat accessors handing out stand-ins: {}",
             found.len()
         );
-        let _ = FLAT.set((found, base));
+        let _ = STATE.flat.accessors.set((found, base));
     }
     let real: HashMap<String, usize> = exports
         .iter()
@@ -724,47 +847,31 @@ pub fn note_flat(exports: &[Export]) {
             "steam-lan flat methods served by the stand-ins: {}",
             methods.len()
         );
-        let _ = FLAT_METHODS.set((methods, base));
+        let _ = STATE.flat.methods.set((methods, base));
     }
     let class = returns_class_flat(exports.iter().map(|e| e.name.as_str()));
-    FLAT_CLASS.store(class, std::sync::atomic::Ordering::Relaxed);
-    FLAT_PUBLIC_IP_STRUCT.store(
+    STATE.flat.returns_class.store(class, Ordering::Relaxed);
+    STATE.flat.public_ip_struct.store(
         public_ip_returns_struct(exports.iter().map(|e| e.name.as_str())),
-        std::sync::atomic::Ordering::Relaxed,
+        Ordering::Relaxed,
     );
     if class && exports.iter().any(|e| flat_interface(&e.name).is_some()) {
         log!(
             "steam-lan flat API without versioned accessors: its CSteamID returns may come through a hidden pointer before self or in a register; PeerParty's first such call finds out which"
         );
     }
-    let _ = FLAT_REAL.set(real);
+    let _ = STATE.flat.real.set(real);
 }
 
-/// Whether steam_api's flat functions that return a CSteamID may declare it as the class:
-/// MSVC hands a class back through a hidden pointer before `self`. The flat API that
-/// added the versioned accessors (`SteamAPI_SteamUser_v020`) declares a plain number,
-/// returned in a register. Without them it may be either: the first flat API returned a
-/// plain number too, a later one the class. A guess from the export names, for the
-/// game's own flat calls, whose adapters are handed out before any call can be tried.
-static FLAT_CLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether SteamAPI_ISteamGameServer_GetPublicIP returns a 20-byte SteamIPAddress_t
-/// through a hidden pointer before `self` (SDK 1.47+, SteamGameServer013+) rather than
-/// a host-order IPv4 u32 in a register.
-static FLAT_PUBLIC_IP_STRUCT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// How this build's flat functions were seen to return a CSteamID (`ID_*`).
-static FLAT_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ID_UNKNOWN);
 const ID_UNKNOWN: u8 = 0;
 const ID_REGISTER: u8 = 1;
 const ID_CLASS: u8 = 2;
 
 pub(crate) fn flat_returns_class() -> bool {
-    match FLAT_ID.load(std::sync::atomic::Ordering::Relaxed) {
+    match STATE.flat.id_abi.load(Ordering::Relaxed) {
         ID_CLASS => true,
         ID_REGISTER => false,
-        _ => FLAT_CLASS.load(std::sync::atomic::Ordering::Relaxed),
+        _ => STATE.flat.returns_class.load(Ordering::Relaxed),
     }
 }
 
@@ -785,7 +892,7 @@ pub(crate) fn flat_id(
         let _ = class(&mut id);
         id
     };
-    match FLAT_ID.load(std::sync::atomic::Ordering::Relaxed) {
+    match STATE.flat.id_abi.load(Ordering::Relaxed) {
         ID_CLASS => return into(class),
         ID_REGISTER => return register(),
         _ => {}
@@ -804,17 +911,13 @@ enum Probe {
     Register,
 }
 
-/// Set by the decoy's methods.
-static DECOY_CALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
 /// Calls `class` with a decoy object for the hidden pointer and records which form the
 /// flat function has. None when it can't be tried (another call is trying, or no
 /// executable memory): the caller goes by the guess.
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
-    use std::sync::atomic::Ordering::Relaxed;
-    static TRYING: Mutex<()> = Mutex::new("steam.obj.trying", ());
-    let _trying = TRYING.try_lock()?;
-    match FLAT_ID.load(Relaxed) {
+    use Ordering::Relaxed;
+    let _trying = STATE.flat.trying.try_lock()?;
+    match STATE.flat.id_abi.load(Relaxed) {
         ID_CLASS => {
             let mut id = 0u64;
             let _ = class(&mut id);
@@ -830,15 +933,15 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
     decoy[0] = vt;
     let before = unsafe { std::ptr::read_unaligned(decoy.as_ptr() as *const u64) };
     let decoy_ptr = decoy.as_mut_ptr() as *mut u64;
-    DECOY_CALLED.store(0, Relaxed);
+    STATE.flat.decoy_called.store(0, Relaxed);
     let ret = class(decoy_ptr);
-    let called = DECOY_CALLED.swap(0, Relaxed) != 0;
+    let called = STATE.flat.decoy_called.swap(0, Relaxed) != 0;
     let after = unsafe { std::ptr::read_unaligned(decoy.as_ptr() as *const u64) };
     if called {
-        FLAT_ID.store(ID_REGISTER, Relaxed);
+        STATE.flat.id_abi.store(ID_REGISTER, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function took the decoy for self and called its method){}",
-            if FLAT_CLASS.load(Relaxed) {
+            if STATE.flat.returns_class.load(Relaxed) {
                 "; not what the export names suggested"
             } else {
                 ""
@@ -847,10 +950,10 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         return Some(Probe::Register);
     }
     if after != before {
-        FLAT_ID.store(ID_CLASS, Relaxed);
+        STATE.flat.id_abi.store(ID_CLASS, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back through a hidden pointer before self (the flat function wrote it into the decoy){}",
-            if FLAT_CLASS.load(Relaxed) {
+            if STATE.flat.returns_class.load(Relaxed) {
                 ""
             } else {
                 "; not what the export names suggested"
@@ -859,10 +962,10 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         return Some(Probe::Class(after));
     }
     if ret != decoy_ptr as usize as u64 && ret != 0 {
-        FLAT_ID.store(ID_REGISTER, Relaxed);
+        STATE.flat.id_abi.store(ID_REGISTER, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function returned it directly without touching the decoy){}",
-            if FLAT_CLASS.load(Relaxed) {
+            if STATE.flat.returns_class.load(Relaxed) {
                 "; not what the export names suggested"
             } else {
                 ""
@@ -884,13 +987,11 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
 /// writes an invalid SteamID through its hidden return pointer and returns it, popping
 /// on x86 (thiscall) the hidden pointer and `arg_bytes` of arguments. One per size.
 fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
-    static TABLES: LazyLock<Mutex<HashMap<usize, usize>>> =
-        LazyLock::new(|| Mutex::new("steam.obj.tables", Default::default()));
-    let mut tables = crate::sys::lock(&TABLES);
+    let mut tables = crate::sys::lock(&STATE.flat.decoy_tables);
     if let Some(&vt) = tables.get(&arg_bytes) {
         return Some(vt);
     }
-    let flag = &DECOY_CALLED as *const _ as usize;
+    let flag = &STATE.flat.decoy_called as *const _ as usize;
     #[cfg(target_arch = "x86")]
     let code = {
         // mov byte [flag],1; mov eax,[esp+4]; mov dword [eax],0; mov dword [eax+4],0;
@@ -926,7 +1027,7 @@ fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
 
 #[cfg(test)]
 fn forget_flat_id() {
-    FLAT_ID.store(ID_UNKNOWN, std::sync::atomic::Ordering::Relaxed);
+    STATE.flat.id_abi.store(ID_UNKNOWN, Ordering::Relaxed);
 }
 
 /// Whether these export names are the older flat API's: none is a versioned accessor of
@@ -964,18 +1065,13 @@ pub fn flat_swap(name: &str) -> Option<usize> {
     if let Some((_, f)) = adapters().into_iter().find(|(n, _)| *n == name) {
         return Some(f);
     }
-    let (methods, base) = FLAT_METHODS.get()?;
+    let (methods, base) = STATE.flat.methods.get()?;
     let i = methods.iter().position(|(n, ..)| n == name)?;
     Some(base + i * FLAT_THUNK)
 }
 
 // ---- the flat API's methods ----
 
-/// The flat methods of the interfaces PeerParty stands in for: name, steam_api's own
-/// function, the C++ method's name; and the block of trampolines, one per method.
-static FLAT_METHODS: OnceLock<(Vec<(String, usize, String)>, usize)> = OnceLock::new();
-/// Every flat method of those interfaces, by name, for the adapters' fallbacks.
-static FLAT_REAL: OnceLock<HashMap<String, usize>> = OnceLock::new();
 const FLAT_THUNK: usize = 112;
 
 /// Methods that return a class (a CSteamID, a SteamIPAddress_t). The C++ method returns
@@ -1029,7 +1125,7 @@ fn flat_method(name: &str) -> Option<&str> {
 /// The stand-in's own method `name` (PeerParty's, or the stub to the real one), when
 /// `this` is a stand-in whose version has that method.
 unsafe fn member(this: usize, name: &str) -> Option<usize> {
-    if !REALS.read().contains_key(&this) {
+    if !STATE.reals.read().contains_key(&this) {
         return None;
     }
     let proxy = unsafe { &*(this as *const Proxy) };
@@ -1040,14 +1136,13 @@ unsafe fn member(this: usize, name: &str) -> Option<usize> {
 /// `slot` for a stand-in's version (one of vt.rs's own strings), remembered: every flat
 /// API call through a stand-in asks, and `slot` searches the tables by name.
 fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
-    static SLOTS: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>> =
-        LazyLock::new(RwLock::default);
     let key = version.as_ptr() as usize;
-    if let Some(&i) = SLOTS.read().get(&key).and_then(|m| m.get(name)) {
+    if let Some(&i) = STATE.slots.read().get(&key).and_then(|m| m.get(name)) {
         return i;
     }
     let i = slot(version, name);
-    SLOTS
+    STATE
+        .slots
         .write()
         .entry(key)
         .or_default()
@@ -1060,7 +1155,7 @@ fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
 /// back over the `self` the trampoline saved.
 #[cfg(not(target_arch = "x86"))]
 extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usize {
-    let Some((methods, _)) = FLAT_METHODS.get() else {
+    let Some((methods, _)) = STATE.flat.methods.get() else {
         return 0;
     };
     let (_, real, method) = &methods[i];
@@ -1075,7 +1170,7 @@ extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usiz
 /// in the high half, else steam_api's own (cdecl) flat function.
 #[cfg(target_arch = "x86")]
 extern "C" fn flat_target32(this: usize, i: usize, saved_this: *mut usize) -> u64 {
-    let Some((methods, _)) = FLAT_METHODS.get() else {
+    let Some((methods, _)) = STATE.flat.methods.get() else {
         return 0;
     };
     let (_, real, method) = &methods[i];
@@ -1194,7 +1289,7 @@ macro_rules! flat_returns_id {
                 unsafe { f(this, &mut id $(, $a)*) };
                 return id;
             }
-            let Some(real) = FLAT_REAL.get().and_then(|r| r.get($flat).copied()) else { return 0 };
+            let Some(real) = STATE.flat.real.get().and_then(|r| r.get($flat).copied()) else { return 0 };
             call_flat_id!(real, unwrap(this) $(, $a => $t)*)
         }
     };
@@ -1253,7 +1348,9 @@ unsafe extern "C" fn flat_server_public_ip_struct(
         }
         return out;
     }
-    if let Some(real) = FLAT_REAL
+    if let Some(real) = STATE
+        .flat
+        .real
         .get()
         .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
     {
@@ -1274,7 +1371,9 @@ unsafe extern "C" fn flat_server_public_ip_u32(this: usize) -> u32 {
     if is_stand_in(this) {
         return crate::steam::gs::public_ip_v4();
     }
-    if let Some(real) = FLAT_REAL
+    if let Some(real) = STATE
+        .flat
+        .real
         .get()
         .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
     {
@@ -1319,7 +1418,7 @@ fn utils_set_config(
             unsafe { std::mem::transmute(f) };
         return unsafe { f(this, value, scope, obj, kind, arg) };
     }
-    let Some(real) = FLAT_REAL.get().and_then(|r| {
+    let Some(real) = STATE.flat.real.get().and_then(|r| {
         r.get("SteamAPI_ISteamNetworkingUtils_SetConfigValue")
             .copied()
     }) else {
@@ -1438,7 +1537,7 @@ global_callback!(cb_session_failed, 205);
 global_callback!(cb_fake_ip, 207);
 
 fn adapters() -> Vec<(&'static str, usize)> {
-    if FLAT_REAL.get().is_none() {
+    if STATE.flat.real.get().is_none() {
         return Vec::new();
     }
     let id = |new: usize, old: usize| if flat_returns_class() { old } else { new };
@@ -1543,7 +1642,7 @@ fn adapters() -> Vec<(&'static str, usize)> {
         ),
         (
             "SteamAPI_ISteamGameServer_GetPublicIP",
-            if FLAT_PUBLIC_IP_STRUCT.load(std::sync::atomic::Ordering::Relaxed) {
+            if STATE.flat.public_ip_struct.load(Ordering::Relaxed) {
                 flat_server_public_ip_struct as *const () as usize
             } else {
                 flat_server_public_ip_u32 as *const () as usize
@@ -1567,7 +1666,9 @@ fn accessor_swap(name: &str) -> Option<usize> {
     if let Some(f) = internal {
         return self::internal(name).map(|_| f);
     }
-    if LEGACY
+    if STATE
+        .flat
+        .legacy
         .get()
         .is_some_and(|l| l.iter().any(|l| l.export == name))
     {
@@ -1576,14 +1677,15 @@ fn accessor_swap(name: &str) -> Option<usize> {
             .find(|(n, _)| *n == name)
             .map(|(_, f)| *f as usize);
     }
-    let (found, base) = FLAT.get()?;
+    let (found, base) = STATE.flat.accessors.get()?;
     let i = found.iter().position(|(n, ..)| n == name)?;
     Some(base + i * ACCESSOR_STUB)
 }
 
 /// Where accessor stub `i` goes: the real accessor, its object wrapped.
 extern "C" fn flat_call(i: usize) -> usize {
-    let Some((_, real, version, server)) = FLAT.get().and_then(|(f, _)| f.get(i)) else {
+    let Some((_, real, version, server)) = STATE.flat.accessors.get().and_then(|(f, _)| f.get(i))
+    else {
         return 0;
     };
     let f: LegacyFn = unsafe { std::mem::transmute(*real) };
@@ -1650,23 +1752,23 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     };
     if let Some(a) = find("SteamInternal_CreateInterface")
         .filter(|&a| unique("SteamInternal_CreateInterface", a))
-        && arm(&CREATE, a, detour_create as CreateFn)
+        && arm(&DETOURS.create, a, detour_create as CreateFn)
     {
         patched.push(a);
     }
     if let Some(a) = find("SteamInternal_FindOrCreateUserInterface")
         .filter(|&a| unique("SteamInternal_FindOrCreateUserInterface", a))
-        && arm(&FIND_USER, a, detour_find_user as UserFn)
+        && arm(&DETOURS.find_user, a, detour_find_user as UserFn)
     {
         patched.push(a);
     }
     if let Some(a) = find("SteamInternal_FindOrCreateGameServerInterface")
         .filter(|&a| unique("SteamInternal_FindOrCreateGameServerInterface", a))
-        && arm(&FIND_SERVER, a, detour_find_server as UserFn)
+        && arm(&DETOURS.find_server, a, detour_find_server as UserFn)
     {
         patched.push(a);
     }
-    let _ = FLAT_ALL.set(
+    let _ = STATE.flat.flat_all.set(
         exports
             .iter()
             .filter(|e| e.name.starts_with("SteamAPI_ISteam"))
@@ -1807,7 +1909,7 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
             .collect();
         log!("steam-lan old accessors: {}", each.join(", "));
     }
-    let _ = LEGACY.set(legacy);
+    let _ = STATE.flat.legacy.set(legacy);
     log!("steam-lan interface exports hooked: {}", patched.len());
     patched.extend(crate::steam::gs::attach(exports));
     patched
@@ -1867,7 +1969,7 @@ fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
         if let Some(v) = l.named.as_deref().and_then(layout).map(|(v, _)| v) {
             return Some(v);
         }
-        let flat = FLAT_ALL.get();
+        let flat = STATE.flat.flat_all.get();
         let v = flat.and_then(|flat| {
             version_from_vtable(l.family, flat, |i| unsafe {
                 let vt = *(real as *const usize);
@@ -2577,5 +2679,41 @@ mod tests {
             s.iter().any(|d| newest_named(d, "SteamFriends").is_some()),
             "{marker}"
         );
+    }
+
+    #[test]
+    fn obj_state_reset_clears_proxy_caches_and_abi_flags() {
+        let state = ObjState::new();
+        {
+            let mut proxies = crate::sys::lock(&state.proxies);
+            proxies.insert((0x1000, false), 0x2000);
+            state.reals.write().insert(0x2000, 0x1000);
+        }
+        crate::sys::lock(&state.seen).insert("SteamUser", (0x1000, "SteamUser023"));
+        crate::sys::lock(&state.seen_passes).insert((1, "GetSteamID".into()));
+        state
+            .slots
+            .write()
+            .entry(1)
+            .or_default()
+            .insert("GetSteamID".into(), Some(2));
+        state.flat.returns_class.store(true, Ordering::Relaxed);
+        state.flat.public_ip_struct.store(true, Ordering::Relaxed);
+        state.flat.id_abi.store(ID_CLASS, Ordering::Relaxed);
+        state.flat.decoy_called.store(1, Ordering::Relaxed);
+        crate::sys::lock(&state.flat.decoy_tables).insert(8, 0x3000);
+
+        state.reset();
+
+        assert!(crate::sys::lock(&state.proxies).is_empty());
+        assert!(state.reals.read().is_empty());
+        assert!(crate::sys::lock(&state.seen).is_empty());
+        assert!(crate::sys::lock(&state.seen_passes).is_empty());
+        assert!(state.slots.read().is_empty());
+        assert!(!state.flat.returns_class.load(Ordering::Relaxed));
+        assert!(!state.flat.public_ip_struct.load(Ordering::Relaxed));
+        assert_eq!(state.flat.id_abi.load(Ordering::Relaxed), ID_UNKNOWN);
+        assert_eq!(state.flat.decoy_called.load(Ordering::Relaxed), 0);
+        assert!(crate::sys::lock(&state.flat.decoy_tables).is_empty());
     }
 }
