@@ -795,6 +795,7 @@ impl Renderer {
             armed_fence: 0,
             last_submitted_fence: 0,
             stall_cooldown: 0,
+            last_present_waited: false,
             release: 0,
             released: 0,
             input,

@@ -2464,3 +2464,169 @@ fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
         &overlay_arc
     ));
 }
+
+#[test]
+fn waitable_timeout_sets_stall_cooldown_and_previous_preserves_pending_fence() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    let class = wide("STATIC");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            32,
+            32,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    type Create = unsafe extern "system" fn(
+        usize,
+        u32,
+        usize,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *mut usize,
+        *mut u32,
+        *mut usize,
+    ) -> i32;
+    let create: Create =
+        unsafe { std::mem::transmute(system_proc("d3d11.dll", c"D3D11CreateDevice").unwrap()) };
+    let (mut dev, mut fl, mut ctx) = (0usize, 0u32, 0usize);
+    assert!(
+        unsafe {
+            create(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut dev,
+                &mut fl,
+                &mut ctx,
+            )
+        } >= 0
+    );
+    let ctx4 = query(ctx, &IID_ID3D11DEVICECONTEXT4);
+    let (m, objects) = shared_set(dev, ctx, 87, [0.0, 1.0, 0.0, 1.0], 0);
+    let content_fence = objects[SLOTS];
+
+    let surface = Arc::new(surface_again(&m));
+    let ring = RingBlock::create(std::process::id()).expect("ring block");
+    let frames = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    assert!(!frames.is_null());
+    let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
+    let mut pane = Pane::default();
+    pane.draw = PaneDraw {
+        dest: PaneRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        },
+        pane: PaneRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        },
+        uv: FULL_UV,
+        z: 0,
+        rotation: 0,
+        sharpen: false,
+        ring: Some(ring.clone()),
+        surface: Some(surface.clone()),
+        input: None,
+        accent: [0xff; 4],
+        toast: None,
+        hud: None,
+        preview: false,
+    };
+    pane.opened = r.open(&surface);
+    assert!(pane.opened.is_some());
+
+    // Frame 1 completes (`done == 1`), then Frame 2 pipelines (`last_submitted_fence == 2`).
+    ring.header().publish(1, 0, 1);
+    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
+    vcall!(ctx, 111, fn() -> ());
+    while content_completed(pane.opened.as_ref().unwrap()) < Some(1) {
+        std::thread::yield_now();
+    }
+    let mut dirty = false;
+    let _ = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    ring.header().publish(1, 1, 2);
+    let (_, take, _) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert_eq!(take, vec![Some((1, 2))]);
+    pane.opened.as_mut().unwrap().last_present_waited = true;
+
+    // Waitable timeout while fence 2 is still unfinished puts the pane in stall cooldown
+    // and reports an active GPU wait (even across repeated timeouts).
+    assert!(note_waitable_timeout_gpu_waits(std::slice::from_mut(
+        &mut pane
+    )));
+    assert_eq!(
+        pane.opened.as_ref().unwrap().stall_cooldown,
+        STALL_COOLDOWN_PRESENTS
+    );
+    assert!(!pane.opened.as_ref().unwrap().last_present_waited);
+    assert!(note_waitable_timeout_gpu_waits(std::slice::from_mut(
+        &mut pane
+    )));
+
+    // Moving an in-flight `opened` into `previous` keeps waiting on fence 2 until it completes.
+    pane.previous = pane.opened.take();
+    let (_, take_prev, _) =
+        take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert_eq!(
+        take_prev,
+        vec![Some((1, 2))],
+        "previous set preserves pending GPU fence wait"
+    );
+
+    // Once fence 2 completes, `previous` no longer emits a GPU wait.
+    vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
+    vcall!(ctx, 111, fn() -> ());
+    while content_completed(pane.previous.as_ref().unwrap()) < Some(2) {
+        std::thread::yield_now();
+    }
+    let (_, take_prev_done, _) =
+        take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+    assert_eq!(take_prev_done, vec![Some((1, 0))]);
+
+    // After fence 2 completes, a waitable timeout with `last_present_waited` set consumes it
+    // once and sets cooldown; a second timeout returns `false` so real swap-chain stalls fall back.
+    pane.opened = pane.previous.take();
+    pane.opened.as_mut().unwrap().stall_cooldown = 0;
+    pane.opened.as_mut().unwrap().last_present_waited = true;
+    assert!(note_waitable_timeout_gpu_waits(std::slice::from_mut(
+        &mut pane
+    )));
+    assert_eq!(
+        pane.opened.as_ref().unwrap().stall_cooldown,
+        STALL_COOLDOWN_PRESENTS
+    );
+    assert!(!note_waitable_timeout_gpu_waits(std::slice::from_mut(
+        &mut pane
+    )));
+
+    drop(pane);
+    drop(r);
+    drop(surface);
+    unsafe { CloseHandle(frames) };
+    for o in objects {
+        release(o);
+    }
+    release(ctx4);
+    release(ctx);
+    release(dev);
+    unsafe { DestroyWindow(hwnd) };
+}

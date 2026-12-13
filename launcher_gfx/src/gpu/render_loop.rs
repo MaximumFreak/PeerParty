@@ -262,8 +262,38 @@ pub(super) fn arm_content_fence(o: &mut Opened, done: u64, target: u64, wake_eve
 }
 
 /// Remaining presents during which a pane uses strict CPU-completed fence gating
-/// after a `Present` stall occurred while it had an active GPU fence wait.
+/// after a `Present` or waitable stall occurred while it had an active GPU fence wait.
 pub(super) const STALL_COOLDOWN_PRESENTS: u8 = 60;
+
+/// Marks panes with a pending or just-submitted GPU fence wait into `stall_cooldown`
+/// when `r.waitable` times out, returning `true` if any pane had an active GPU wait
+/// (so a game GPU hitch is not misattributed to an HWND Independent Flip failure).
+///
+/// Clears `last_present_waited` once consumed so a subsequent timeout after the game's
+/// content fence has already completed is still recognized as a real swap-chain stall.
+pub(super) fn note_waitable_timeout_gpu_waits(panes: &mut [Pane]) -> bool {
+    let mut any_gpu_wait = false;
+    for p in panes {
+        if let Some(o) = p.opened.as_mut() {
+            let pending =
+                !o.pixels && content_completed(o).is_some_and(|done| o.last_submitted_fence > done);
+            if pending || o.last_present_waited {
+                o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
+                o.last_present_waited = false;
+                any_gpu_wait = true;
+            }
+        }
+    }
+    any_gpu_wait
+}
+
+fn clear_last_present_waited(panes: &mut [Pane]) {
+    for p in panes {
+        if let Some(o) = p.opened.as_mut() {
+            o.last_present_waited = false;
+        }
+    }
+}
 
 /// Pure decision helper: returns the maximum `content` fence value acceptable for a
 /// shared-texture pane given the GPU's completed value `done`, the pane's previous
@@ -577,8 +607,16 @@ pub(super) fn take_frames_with_mask(
         if t.is_none()
             && let Some(prev) = p.previous.as_ref()
         {
-            // Neither waited on nor released: that set is done with.
-            t = prev.last.map(|(slot, _)| (slot, 0));
+            // Neither waited on nor released: that set is done with — unless its last
+            // pipelined frame is still in flight on the GPU, in which case wait on it.
+            let wait_fence = if !prev.pixels
+                && content_completed(prev).is_some_and(|done| prev.last_submitted_fence > done)
+            {
+                prev.last_submitted_fence
+            } else {
+                0
+            };
+            t = prev.last.map(|(slot, _)| (slot, wait_fence));
         }
         take.push(t);
         taken.push(now);
@@ -663,12 +701,14 @@ pub(super) fn run(
                 waiting_for_vblank = false;
                 waitable_ready = true;
                 wait_timeouts = 0;
+                clear_last_present_waited(&mut panes);
                 vblank_at = Some(std::time::Instant::now());
                 signal_pace_all(&panes);
             } else if rc != WAIT_OBJECT_0 + 1 {
                 waiting_for_vblank = false;
                 vblank_at = None;
                 signal_pace_all(&panes);
+                let any_gpu_wait = note_waitable_timeout_gpu_waits(&mut panes);
                 wait_timeouts += 1;
                 set_live(shared, &panes, false);
                 if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
@@ -678,7 +718,8 @@ pub(super) fn run(
                     eprintln!("peerparty: {msg}");
                     note_all(&panes, &msg);
                 }
-                if let Some(r) = gpu.as_mut()
+                if !any_gpu_wait
+                    && let Some(r) = gpu.as_mut()
                     && !r.composition
                     && wait_timeouts >= 2
                     && !r.fallbacks.dcomp_failed
@@ -990,6 +1031,7 @@ pub(super) fn run(
         if !waitable_ready && !r.waitable.is_null() {
             let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval.max(1), 1) };
             if rc != WAIT_OBJECT_0 {
+                let any_gpu_wait = note_waitable_timeout_gpu_waits(&mut panes);
                 wait_timeouts += 1;
                 // Release frame pacing right away so copies aren't throttled while the
                 // swap chain isn't signalling its latency waitable.
@@ -1001,7 +1043,8 @@ pub(super) fn run(
                     eprintln!("peerparty: {msg}");
                     note_all(&panes, &msg);
                 }
-                if !r.composition
+                if !any_gpu_wait
+                    && !r.composition
                     && sync_interval > 0
                     && wait_timeouts >= 2
                     && !r.fallbacks.dcomp_failed
@@ -1024,6 +1067,7 @@ pub(super) fn run(
             }
             wait_timeouts = 0;
             waitable_ready = true;
+            clear_last_present_waited(&mut panes);
         }
         // Taken once there's room (only looked at before the wait): the frame event woke
         // this for one copy's frame, and another copy's of this same refresh, published
@@ -1091,11 +1135,17 @@ pub(super) fn run(
         }
         vblank_at = None;
         let present_ms = present_at.elapsed().as_millis();
-        let any_gpu_wait = take.iter().any(|t| t.is_some_and(|(_, ready)| ready > 0));
+        let any_gpu_wait = take.iter().enumerate().any(|(i, t)| {
+            t.is_some_and(|(_, ready)| ready > 0)
+                || panes
+                    .get(i)
+                    .and_then(|p| p.opened.as_ref())
+                    .is_some_and(|o| o.last_present_waited)
+        });
         if present_ms >= PRESENT_STALL_MS {
             for (i, slot_opt) in take.iter().enumerate() {
-                if slot_opt.is_some_and(|(_, ready)| ready > 0)
-                    && let Some(o) = panes[i].opened.as_mut()
+                if let Some(o) = panes[i].opened.as_mut()
+                    && (slot_opt.is_some_and(|(_, ready)| ready > 0) || o.last_present_waited)
                 {
                     o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
                 }
@@ -1131,6 +1181,11 @@ pub(super) fn run(
                         o.stall_cooldown -= 1;
                     }
                 }
+            }
+        }
+        for (i, slot_opt) in take.iter().enumerate() {
+            if let Some(o) = panes[i].opened.as_mut() {
+                o.last_present_waited = hr >= 0 && slot_opt.is_some_and(|(_, ready)| ready > 0);
             }
         }
         if hr < 0 {

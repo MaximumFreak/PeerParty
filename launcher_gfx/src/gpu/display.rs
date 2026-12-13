@@ -295,8 +295,11 @@ pub(super) struct Opened {
     /// for this surface set; prevents stacking multiple in-flight GPU waits on a slow copy.
     pub(super) last_submitted_fence: u64,
     /// Remaining presents during which this pane uses strict CPU-completed fence checks
-    /// after a `Present` stall occurred while it had an active GPU fence wait.
+    /// after a `Present` or waitable stall occurred while it had an active GPU fence wait.
     pub(super) stall_cooldown: u8,
+    /// Whether the most recent `Present` submitted a GPU fence wait for this pane
+    /// (cleared once the latency waitable signals or a waitable timeout consumes it).
+    pub(super) last_present_waited: bool,
     pub(super) release: usize,
     pub(super) released: u64,
     /// `cbuffer Pane`'s `input` for its frames.
