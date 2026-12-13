@@ -484,6 +484,67 @@ fn dmabuf_acquire_barrier_matches_external_general_export() {
     assert_eq!(b.dst_access, 0x20);
 }
 
+#[cfg(unix)]
+#[test]
+fn dmabuf_release_target_slot_tracks_previous_in_flight_fence() {
+    // Old DMA-BUF slot was sampled by compositor slot 0 (still in flight) while
+    // compositor slot 1 is now being prepared: release must attach to slot 0, not 1.
+    assert_eq!(
+        release_target_slot(Some(0), &[true, false], |_| false),
+        Some(0)
+    );
+    assert_eq!(
+        release_target_slot(Some(1), &[false, true], |_| false),
+        Some(1)
+    );
+    assert_eq!(
+        release_target_slot(Some(1), &[true, true], |_| false),
+        Some(1)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dmabuf_release_target_slot_releases_immediately_when_idle_or_signaled() {
+    // Never recorded into a command buffer -> release immediately.
+    assert_eq!(release_target_slot(None, &[true, true], |_| false), None);
+    // Previous slot is no longer in flight -> release immediately.
+    assert_eq!(
+        release_target_slot(Some(0), &[false, true], |_| false),
+        None
+    );
+    // Previous slot is marked in flight, but vkGetFenceStatus already returned VK_SUCCESS.
+    assert_eq!(
+        release_target_slot(Some(0), &[true, false], |s| s == 0),
+        None
+    );
+    // Out-of-bounds slot index fails safe to immediate release without panicking.
+    assert_eq!(
+        release_target_slot(Some(FRAMES), &[true, true], |_| false),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dmabuf_host_caps_sent_only_when_receiver_changes() {
+    let mut cached = None;
+    let rx1 = Arc::new(1u32);
+    let rx2 = Arc::new(2u32);
+
+    assert!(should_send_host_caps(&mut cached, &rx1));
+    assert!(!should_send_host_caps(&mut cached, &rx1));
+    assert!(should_send_host_caps(&mut cached, &rx2));
+    assert!(!should_send_host_caps(&mut cached, &rx2));
+
+    // Dropping rx2 while `cached` holds a Weak keeps its allocation address reserved
+    // until `should_send_host_caps` swaps in rx3, preventing ABA false hits.
+    drop(rx2);
+    let rx3 = Arc::new(3u32);
+    assert!(should_send_host_caps(&mut cached, &rx3));
+    assert!(!should_send_host_caps(&mut cached, &rx3));
+}
+
 #[test]
 fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
     use eframe::egui::epaint::{ClippedPrimitive, Mesh, Primitive, Vertex};

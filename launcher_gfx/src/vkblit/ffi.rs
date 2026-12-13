@@ -660,6 +660,7 @@ pub struct DeviceFns {
     pub submit: unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
     pub create_fence: unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
     pub destroy_fence: unsafe extern "system" fn(usize, u64, usize),
+    pub get_fence_status: unsafe extern "system" fn(usize, u64) -> i32,
     pub wait_fences: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32,
     pub reset_fences: unsafe extern "system" fn(usize, u32, *const u64) -> i32,
     pub create_semaphore:

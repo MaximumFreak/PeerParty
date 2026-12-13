@@ -460,11 +460,13 @@ impl Blitter {
                     if let Some(dp) = self.dmabuf_panes[i].as_mut()
                         && let Some(cur) = dp.current_slot
                         && let Some(slot_img) = dp.slots.get(cur)
-                        && dp.needs_barrier
                     {
-                        self.barriers_scratch
-                            .push(dmabuf_acquire_barrier(slot_img.image, self.family));
-                        dp.needs_barrier = false;
+                        dp.last_used_in_slot = Some(slot);
+                        if dp.needs_barrier {
+                            self.barriers_scratch
+                                .push(dmabuf_acquire_barrier(slot_img.image, self.family));
+                            dp.needs_barrier = false;
+                        }
                     }
                     continue;
                 }
