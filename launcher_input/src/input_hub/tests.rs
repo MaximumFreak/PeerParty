@@ -523,6 +523,37 @@ fn raw_mouse_reports_read_as_events() {
     );
 }
 
+#[test]
+fn kbm_release_all_clears_held_keys_and_buttons_but_keeps_counters() {
+    let mut kbm = Kbm::default();
+    kbm.apply(RawEvent::Key {
+        device: 11,
+        vk: 0x57, // 'W'
+        down: true,
+    });
+    kbm.apply(RawEvent::Buttons {
+        device: 22,
+        down: MOUSE_LEFT | MOUSE_RIGHT,
+        up: 0,
+    });
+    assert!(kbm.keyboards.get(&11).is_some_and(|k| k.is_down(0x57)));
+    assert_eq!(
+        kbm.mice.get(&22).map(|m| m.buttons),
+        Some(MOUSE_LEFT | MOUSE_RIGHT)
+    );
+    let presses_before = kbm.presses;
+    let key_presses_before = kbm.key_presses;
+    let others_before = kbm.others;
+
+    kbm.release_all();
+
+    assert!(kbm.keyboards.get(&11).is_some_and(|k| !k.is_down(0x57)));
+    assert_eq!(kbm.mice.get(&22).map(|m| m.buttons), Some(0));
+    assert_eq!(kbm.presses, presses_before);
+    assert_eq!(kbm.key_presses, key_presses_before);
+    assert_eq!(kbm.others, others_before);
+}
+
 #[cfg(windows)]
 #[test]
 fn raw_device_change_filter_ignores_unrelated_events() {

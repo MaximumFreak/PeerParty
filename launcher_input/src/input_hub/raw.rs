@@ -409,6 +409,7 @@ pub(crate) mod raw_win {
             && std::thread::Builder::new()
                 .name("peerparty-kbm-enum".into())
                 .spawn(move || {
+                    let mut any_changed = false;
                     for attempt in 0..4 {
                         let gen_before = DEVICE_CACHE_GEN.load(Ordering::Acquire);
                         let fresh = enumerate_devices_static();
@@ -416,6 +417,7 @@ pub(crate) mod raw_win {
                         let (done, wake_cb) = {
                             let mut guard = cache.lock();
                             let changed = guard.entries != fresh || guard.updated_at.is_none();
+                            any_changed |= changed;
                             guard.entries = fresh;
                             guard.cached_gen = gen_before;
                             guard.updated_at = Some(Instant::now());
@@ -423,7 +425,11 @@ pub(crate) mod raw_win {
                                 (false, None)
                             } else {
                                 guard.in_flight = false;
-                                let cb = if changed { guard.wake.take() } else { None };
+                                let cb = if any_changed || gen_after != gen_before {
+                                    guard.wake.take()
+                                } else {
+                                    None
+                                };
                                 guard.wake = None;
                                 (true, cb)
                             }

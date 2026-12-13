@@ -116,6 +116,7 @@ impl App {
             self.rekey_moved_games();
         }
         let icons_arrived = self.icons.poll(ctx);
+        let async_done = self.lib.poll_game_scans() | self.saves_view.poll();
         self.updates_tick(ctx);
         self.tick();
         let update_busy = crate::update::busy();
@@ -133,6 +134,7 @@ impl App {
         });
         let after_snack = self.snack.as_ref().map(|s| s.at);
         done || icons_arrived
+            || async_done
             || update_changed
             || steam_id_pending
             || self.saves_view.is_loading()

@@ -50,6 +50,60 @@ impl SavesView {
     pub(super) fn is_loading(&self) -> bool {
         self.loading.is_some() || self.later_loading.is_some()
     }
+
+    /// Drains any completed background save-folder checks so closing the details drawer
+    /// or switching games never leaves `loading` / `later_loading` stuck. Returns `true`
+    /// if any state transitioned.
+    pub(super) fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((lk, rx)) = &self.loading {
+            match rx.try_recv() {
+                Ok((list, known)) => {
+                    self.seen = Some((lk.clone(), Instant::now(), list, known));
+                    self.loading = None;
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    let lk = lk.clone();
+                    // Back off for LOOK_AGAIN instead of respawning every frame if a worker fails.
+                    if let Some((k, at, ..)) = &mut self.seen {
+                        if *k == lk {
+                            *at = Instant::now();
+                        } else {
+                            self.seen = Some((lk, Instant::now(), Vec::new(), true));
+                        }
+                    } else {
+                        self.seen = Some((lk, Instant::now(), Vec::new(), true));
+                    }
+                    self.loading = None;
+                    changed = true;
+                }
+            }
+        }
+        if let Some((lk, rx)) = &self.later_loading {
+            match rx.try_recv() {
+                Ok(any) => {
+                    self.later = Some((lk.clone(), Instant::now(), any));
+                    self.later_loading = None;
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    let lk = lk.clone();
+                    let prev = self
+                        .later
+                        .as_ref()
+                        .filter(|(k, ..)| *k == lk)
+                        .is_some_and(|l| l.2);
+                    self.later = Some((lk, Instant::now(), prev));
+                    self.later_loading = None;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
 }
 
 /// How often the card looks at the disk again on its own: the players' saves (their
@@ -113,34 +167,7 @@ impl App {
         g: &Game,
         o: &GameOptions,
     ) -> (Vec<PlayerSaves>, bool) {
-        if let Some((lk, rx)) = &self.saves_view.loading {
-            match rx.try_recv() {
-                Ok((list, known)) => {
-                    if lk == key {
-                        self.saves_view.seen = Some((key.to_string(), Instant::now(), list, known));
-                    }
-                    self.saves_view.loading = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => {
-                    if lk == key {
-                        // Back off for LOOK_AGAIN instead of respawning every frame if a worker fails.
-                        if let Some((k, at, ..)) = &mut self.saves_view.seen {
-                            if k == key {
-                                *at = Instant::now();
-                            } else {
-                                self.saves_view.seen =
-                                    Some((key.to_string(), Instant::now(), Vec::new(), true));
-                            }
-                        } else {
-                            self.saves_view.seen =
-                                Some((key.to_string(), Instant::now(), Vec::new(), true));
-                        }
-                    }
-                    self.saves_view.loading = None;
-                }
-            }
-        }
+        self.saves_view.poll();
         let fresh = self
             .saves_view
             .seen
@@ -177,29 +204,7 @@ impl App {
 
     /// Whether a later player has saves of its own for the game (checked off the UI thread).
     pub(super) fn later_saves(&mut self, key: &str, g: &Game, o: &GameOptions) -> bool {
-        if let Some((lk, rx)) = &self.saves_view.later_loading {
-            match rx.try_recv() {
-                Ok(any) => {
-                    if lk == key {
-                        self.saves_view.later = Some((key.to_string(), Instant::now(), any));
-                    }
-                    self.saves_view.later_loading = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => {
-                    if lk == key {
-                        let prev = self
-                            .saves_view
-                            .later
-                            .as_ref()
-                            .filter(|(k, ..)| k == key)
-                            .is_some_and(|l| l.2);
-                        self.saves_view.later = Some((key.to_string(), Instant::now(), prev));
-                    }
-                    self.saves_view.later_loading = None;
-                }
-            }
-        }
+        self.saves_view.poll();
         let fresh = self
             .saves_view
             .later

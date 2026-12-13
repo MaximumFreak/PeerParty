@@ -481,17 +481,7 @@ impl App {
         if rel.components().count() < 2 {
             return;
         }
-        let mut finished: Option<(String, Vec<PathBuf>)> = None;
-        if let RootExesState::Loading(k, rx) = &self.lib.root_exes {
-            match rx.try_recv() {
-                Ok(list) => finished = Some((k.clone(), list)),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => finished = Some((k.clone(), Vec::new())),
-            }
-        }
-        if let Some((k, list)) = finished {
-            self.lib.root_exes = RootExesState::Ready(k, list);
-        }
+        self.lib.poll_game_scans();
         let matches_key = match &self.lib.root_exes {
             RootExesState::Loading(k, _) | RootExesState::Ready(k, _) => k == key,
             RootExesState::Empty => false,
@@ -588,17 +578,7 @@ impl App {
             });
             self.lib.programs = ProgramsState::Loading(key.to_string(), seed, rx);
         }
-        let mut finished: Option<(String, Vec<PathBuf>)> = None;
-        if let ProgramsState::Loading(k, seed, rx) = &self.lib.programs {
-            match rx.try_recv() {
-                Ok(list) => finished = Some((k.clone(), list)),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => finished = Some((k.clone(), seed.clone())),
-            }
-        }
-        if let Some((k, list)) = finished {
-            self.lib.programs = ProgramsState::Ready(k, list);
-        }
+        self.lib.poll_game_scans();
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(260.0);
             let list = match &self.lib.programs {

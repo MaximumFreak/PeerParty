@@ -916,6 +916,7 @@ mod device {
             && std::thread::Builder::new()
                 .name("peerparty-kbm-enum".into())
                 .spawn(move || {
+                    let mut any_changed = false;
                     for attempt in 0..4 {
                         let gen_before = crate::input_hub::linux_raw::hotplug_gen();
                         let fresh = enumerate_kbm_devices();
@@ -923,6 +924,7 @@ mod device {
                         let (done, wake_cb) = {
                             let mut guard = cache.lock();
                             let changed = guard.entries != fresh || guard.updated_at.is_none();
+                            any_changed |= changed;
                             guard.entries = fresh;
                             guard.cached_gen = gen_before;
                             guard.updated_at = Some(std::time::Instant::now());
@@ -930,7 +932,11 @@ mod device {
                                 (false, None)
                             } else {
                                 guard.in_flight = false;
-                                let cb = if changed { guard.wake.take() } else { None };
+                                let cb = if any_changed || gen_after != gen_before {
+                                    guard.wake.take()
+                                } else {
+                                    None
+                                };
                                 guard.wake = None;
                                 (true, cb)
                             }

@@ -930,6 +930,38 @@ impl LibraryState {
         self.rebuild(settings);
     }
 
+    /// Drains any completed async per-game folder scans (`root_exes` / `programs`) so
+    /// abandoning the details drawer or folding Advanced never leaves a `Loading` state
+    /// stuck forever. Returns `true` if any state transitioned.
+    pub(super) fn poll_game_scans(&mut self) -> bool {
+        let mut changed = false;
+        let mut root_finished: Option<(String, Vec<PathBuf>)> = None;
+        if let RootExesState::Loading(k, rx) = &self.root_exes {
+            match rx.try_recv() {
+                Ok(list) => root_finished = Some((k.clone(), list)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => root_finished = Some((k.clone(), Vec::new())),
+            }
+        }
+        if let Some((k, list)) = root_finished {
+            self.root_exes = RootExesState::Ready(k, list);
+            changed = true;
+        }
+        let mut prog_finished: Option<(String, Vec<PathBuf>)> = None;
+        if let ProgramsState::Loading(k, seed, rx) = &self.programs {
+            match rx.try_recv() {
+                Ok(list) => prog_finished = Some((k.clone(), list)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => prog_finished = Some((k.clone(), seed.clone())),
+            }
+        }
+        if let Some((k, list)) = prog_finished {
+            self.programs = ProgramsState::Ready(k, list);
+            changed = true;
+        }
+        changed
+    }
+
     /// True once a scan has finished.
     fn poll_scan(&mut self, settings: &Settings) -> bool {
         let mut changed = false;

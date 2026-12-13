@@ -249,7 +249,9 @@ impl InputHub {
         #[cfg(windows)]
         if !self.raw_started {
             if !self.session_raw_counted {
-                SESSION_RAW_COUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if SESSION_RAW_COUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                    raw_kbm().lock().release_all();
+                }
                 self.session_raw_counted = true;
             }
             // Reuse the single process-wide Raw Input thread so session start/exit
@@ -939,8 +941,10 @@ fn apply_pad_held(snapshot: &mut InputSnapshot) {
 #[cfg(windows)]
 impl Drop for InputHub {
     fn drop(&mut self) {
-        if self.session_raw_counted {
-            SESSION_RAW_COUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if self.session_raw_counted
+            && SESSION_RAW_COUNT.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+        {
+            raw_kbm().lock().release_all();
         }
     }
 }
