@@ -1,6 +1,12 @@
-use eframe::egui::{self, Rect};
+#[cfg(windows)]
+use std::time::{Duration, SystemTime};
 
+use eframe::egui::{self, Color32, Margin, Rect, Sense, pos2, vec2};
+
+use super::store::Settings;
+use super::theme::{ACCENT, TEXT};
 use super::*;
+use crate::t;
 
 impl App {
     /// Creates a lightweight embedded `App` for CLI-launched split-screen sessions (skips the

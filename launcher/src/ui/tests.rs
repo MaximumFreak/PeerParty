@@ -1,6 +1,20 @@
+use std::collections::HashMap;
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui::{Pos2, Rect, pos2, vec2};
+
 use super::app_actions::*;
+use super::scan::{Game, Source};
+use super::store::{GameOptions, Settings};
 use super::*;
 use crate::host::raster::{Canvas, Textures};
+use crate::t;
 
 fn game(name: &str, source: Source) -> Game {
     let exe = PathBuf::from(format!(r"C:\Games\{name}\{}.exe", name.replace(' ', "")));

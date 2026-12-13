@@ -1,10 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Rect};
+use peerparty_launcher_scan::compat;
 
+use super::scan::{Found, Game, Source};
+use super::store::{GameOptions, Settings};
 use super::*;
+use crate::firewall;
+use crate::platform;
+use crate::t;
 
 impl App {
     pub(super) fn rebuild(&mut self) {
@@ -1072,7 +1078,7 @@ pub(super) fn bat_file(name: &str, pp: &str, args: &[String], second_after: Opti
 }
 
 /// The name of a game's source.
-pub(super) fn source_name(s: Source) -> &'static str {
+pub(crate) fn source_name(s: Source) -> &'static str {
     match s {
         Source::Steam => "Steam",
         Source::Epic => "Epic",
@@ -1084,16 +1090,16 @@ pub(super) fn source_name(s: Source) -> &'static str {
 }
 
 /// PeerParty's mark: delegates to the shared 3-node brand mark (`ui/shared.rs`).
-pub(super) fn brand_mark(p: &egui::Painter, r: Rect) {
+pub(crate) fn brand_mark(p: &egui::Painter, r: Rect) {
     shared::brand_mark(p, r);
 }
 
 /// egui's file loader wants `file:///C:/...` on Windows.
-pub(super) fn file_uri(p: &Path) -> String {
+pub(crate) fn file_uri(p: &Path) -> String {
     format!("file:///{}", p.display().to_string().replace('\\', "/"))
 }
 
-pub(super) fn start_scan(ctx: &egui::Context, folders: Vec<PathBuf>, tx: Sender<Found>) {
+pub(crate) fn start_scan(ctx: &egui::Context, folders: Vec<PathBuf>, tx: Sender<Found>) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let (inner_tx, inner_rx) = channel();
@@ -1116,7 +1122,7 @@ pub(super) fn start_scan(ctx: &egui::Context, folders: Vec<PathBuf>, tx: Sender<
 
 /// Icons and glow colours, off the UI thread: a folder's icon.png, else the program's
 /// own icon; the glow from the game's picture (or that icon).
-pub(super) fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<IconDone>) {
+pub(crate) fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<IconDone>) {
     let (req_tx, req_rx) = channel::<IconJob>();
     let (res_tx, res_rx) = channel();
     std::thread::spawn(move || {
@@ -1160,7 +1166,7 @@ pub(super) fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<Icon
 }
 
 /// Static SDK & anti-cheat compatibility scanner, off the UI thread.
-pub(super) fn compat_worker(ctx: egui::Context) -> (Sender<CompatJob>, Receiver<CompatDone>) {
+pub(crate) fn compat_worker(ctx: egui::Context) -> (Sender<CompatJob>, Receiver<CompatDone>) {
     let (req_tx, req_rx) = channel::<CompatJob>();
     let (res_tx, res_rx) = channel();
     std::thread::spawn(move || {
