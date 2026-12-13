@@ -544,7 +544,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             };
             if let Some(outcome) = finished {
-                let sess = active_session.take().unwrap();
+                let Some(sess) = active_session.take() else {
+                    continue;
+                };
                 if let Some(j) = sess.join {
                     let _ = j.join();
                 }

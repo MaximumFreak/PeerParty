@@ -876,8 +876,9 @@ fn tick_into(lan: &Lan, q: &mut HashMap<Front, VecDeque<Event>>) {
 fn distribute(q: &mut HashMap<Front, VecDeque<Event>>, ev: Event) {
     let fronts: Vec<Front> = q.keys().copied().collect();
     for f in &fronts {
-        if wants(*f, &ev, &fronts) {
-            let queue = q.get_mut(f).unwrap();
+        if wants(*f, &ev, &fronts)
+            && let Some(queue) = q.get_mut(f)
+        {
             if queue.len() >= QUEUE_LIMIT {
                 queue.pop_front();
             }

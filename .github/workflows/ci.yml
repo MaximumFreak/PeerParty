@@ -155,21 +155,55 @@ jobs:
           # the launcher, a networking thread, or an injected game hook.
           # (OnceLock `.get().unwrap()`, slice `.try_into().unwrap()`, and infallible `last_mut()`
           # after `push()` are intentionally excluded.)
+          cfg_test_re = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
+
+          def iter_prod_lines(path):
+              lines = path.read_text(encoding="utf-8").splitlines()
+              if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
+                  return
+              in_test_item = False
+              test_brace_depth = 0
+              seen_test_brace = False
+              for i, line in enumerate(lines, 1):
+                  code = line.split("//", 1)[0]
+                  if not in_test_item:
+                      m = cfg_test_re.match(code)
+                      if m:
+                          in_test_item = True
+                          test_brace_depth = 0
+                          seen_test_brace = False
+                          after = code[m.end():]
+                          opens = after.count("{")
+                          closes = after.count("}")
+                          if opens > 0:
+                              seen_test_brace = True
+                              test_brace_depth += opens - closes
+                              if test_brace_depth <= 0:
+                                  in_test_item = False
+                          elif ";" in after:
+                              in_test_item = False
+                          continue
+                  else:
+                      opens = code.count("{")
+                      closes = code.count("}")
+                      if opens > 0:
+                          seen_test_brace = True
+                      test_brace_depth += opens - closes
+                      if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
+                          in_test_item = False
+                      continue
+                  yield i, line, code
+
           brittle_unwrap_re = re.compile(
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
           for root in ["base/src", "core/src", *hook_src_dirs, *launcher_src_dirs, *vk_src_dirs]:
-              is_vk = root == "vk_layer/src"
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
                   if "test" in f.name or "/tests/" in rel or f.name == "loopback.rs":
                       continue
-                  text = f.read_text(encoding="utf-8")
-                  tm = test_mod_re.search(text) if is_vk else re.search(r"(?m)^\s*#\[cfg\(test\)\]", text)
-                  prod = text[:tm.start()] if tm else text
-                  for i, line in enumerate(prod.splitlines(), 1):
-                      code = line.split("//", 1)[0]
+                  for i, line, code in iter_prod_lines(f):
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
@@ -182,7 +216,6 @@ jobs:
           # (compile-time env!()/option_env!() macros syntactically require literals).
           env_allowlist = {"protocol/src/env.rs", "core/src/env.rs"}
           env_lit_re = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
-          cfg_test_re = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
           raw_env_lits = []
           for member in members:
               src_dir = pathlib.Path(member) / "src"
@@ -192,39 +225,7 @@ jobs:
                   rel = f.as_posix()
                   if rel in env_allowlist or "test" in f.name or "/tests/" in rel:
                       continue
-                  lines = f.read_text(encoding="utf-8").splitlines()
-                  if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
-                      continue
-                  in_test_item = False
-                  test_brace_depth = 0
-                  seen_test_brace = False
-                  for i, line in enumerate(lines, 1):
-                      code = line.split("//", 1)[0]
-                      if not in_test_item:
-                          if cfg_test_re.match(code):
-                              in_test_item = True
-                              test_brace_depth = 0
-                              seen_test_brace = False
-                              after = code[cfg_test_re.match(code).end():]
-                              opens = after.count("{")
-                              closes = after.count("}")
-                              if opens > 0:
-                                  seen_test_brace = True
-                                  test_brace_depth += opens - closes
-                                  if test_brace_depth <= 0:
-                                      in_test_item = False
-                              elif ";" in after:
-                                  in_test_item = False
-                              continue
-                      else:
-                          opens = code.count("{")
-                          closes = code.count("}")
-                          if opens > 0:
-                              seen_test_brace = True
-                          test_brace_depth += opens - closes
-                          if (seen_test_brace and test_brace_depth <= 0) or (not seen_test_brace and ";" in code):
-                              in_test_item = False
-                          continue
+                  for i, line, code in iter_prod_lines(f):
                       if env_lit_re.search(code):
                           raw_env_lits.append(f"{rel}:{i} {line.strip()}")
           if raw_env_lits:
