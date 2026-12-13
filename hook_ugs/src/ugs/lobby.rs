@@ -353,6 +353,7 @@ pub fn member_status(id: &str, member: PeerId, status: MemberStatus) {
 /// Stops following a lobby without telling the game it's gone (we left or deleted it).
 fn forget(id: &str) {
     crate::sys::lock(&TRACK).remove(id);
+    crate::sys::lock(&KICKED).remove(id);
 }
 
 /// Our copy's current view of a lobby we're in, with its version; changes since the
@@ -470,10 +471,12 @@ pub fn diff(old: &Json, new: &Json, updated: &str) -> Vec<Json> {
             let Some(i) = oid.iter().position(|o| o == id) else { continue };
             let (po, pn) = (&oldp[i], &newp[j]);
             diff_data(po.get("data"), pn.get("data"), &format!("/players/{j}"), &mut out);
-            if po.get("connectionInfo") != pn.get("connectionInfo") {
-                match pn.get("connectionInfo") {
-                    Json::Null => out.push(patch("remove", &format!("/players/{j}/connectionInfo"), None)),
-                    v => out.push(patch("replace", &format!("/players/{j}/connectionInfo"), Some(v.clone()))),
+            for field in ["connectionInfo", "allocationId"] {
+                if po.get(field) != pn.get(field) {
+                    match pn.get(field) {
+                        Json::Null => out.push(patch("remove", &format!("/players/{j}/{field}"), None)),
+                        v => out.push(patch("replace", &format!("/players/{j}/{field}"), Some(v.clone()))),
+                    }
                 }
             }
             if po.get("lastUpdated") != pn.get("lastUpdated") {
@@ -726,7 +729,13 @@ fn join_found(target: Lobby, body: &Json) -> Reply {
     check_joins(lan);
     super::clear_join(&id);
     match lan.join_with(&target, password) {
-        Ok(()) | Err(LobbyError::AlreadyIn) => {}
+        Ok(()) => {}
+        Err(LobbyError::AlreadyIn) => {
+            return match refresh(&id) {
+                Some(v) => (200, v.to_string()),
+                None => not_found(),
+            };
+        }
         Err(_) => return not_found(),
     }
     match super::wait_join(&id, JOIN_WAIT) {
@@ -829,13 +838,17 @@ fn update(id: &str, body: &Json) -> Reply {
             set_attr(&mut l.attrs, attr_json(&key, &e, public));
         }
     }
+    let new_host = match body.get("hostId").as_str().filter(|h| !h.eq_ignore_ascii_case(&player_id(lan.me()))) {
+        Some(host) => match peer_of(host).filter(|p| l.member(*p).is_some()) {
+            Some(peer) => Some((host, peer)),
+            None => return err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby"),
+        },
+        None => None,
+    };
     if lan.update(id, Some(&l), &[], &[]).is_err() {
         return not_found();
     }
-    if let Some(host) = body.get("hostId").as_str().filter(|h| !h.eq_ignore_ascii_case(&player_id(lan.me()))) {
-        let Some(peer) = peer_of(host) else {
-            return err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby");
-        };
+    if let Some((host, peer)) = new_host {
         if lan.promote(id, peer).is_err() {
             return err(404, PLAYER_NOT_FOUND, "Player Not Found", "no such player in the lobby");
         }
@@ -1009,7 +1022,7 @@ fn bulk(id: &str, body: &Json) -> Reply {
 }
 
 fn heartbeat(id: &str) -> Reply {
-    match net::lan().and_then(|l| l.lobby(id)) {
+    match net::lan().and_then(|l| l.lobby(id)).filter(|l| l.namespace == NS) {
         Some(_) => (204, String::new()),
         None => not_found(),
     }
@@ -1251,7 +1264,7 @@ mod tests {
         after.members.push(member(4, &[]));
         let me = after.member_mut(viewer).unwrap();
         set_attr(&mut me.attrs, attr_json("pd:ready", &data_entry(&Json::obj(vec![("value", Json::str("0")), ("visibility", Json::str("public"))]), false), true));
-        set_attr(&mut me.attrs, attr_json("c", &Json::obj(vec![("connectionInfo", Json::str("udp://x"))]), false));
+        set_attr(&mut me.attrs, attr_json("c", &Json::obj(vec![("connectionInfo", Json::str("udp://x")), ("allocationId", Json::str("alloc-1"))]), false));
         set_attr(&mut me.attrs, attr_json("pd:new", &data_entry(&Json::obj(vec![("value", Json::str("n")), ("visibility", Json::str("member"))]), false), false));
         let (old, new) = (render(&before, viewer), render(&after, viewer));
         let patches = diff(&old, &new, "2026-10-31T01:00:00.000Z");
@@ -1266,7 +1279,7 @@ mod tests {
                 || path.starts_with("/data/")
                 || (path.starts_with("/players/") && {
                     let rest: Vec<&str> = path.split('/').collect();
-                    rest.len() == 3 || rest[3] == "data" || rest[3] == "connectionInfo" || rest[3] == "lastUpdated"
+                    rest.len() == 3 || rest[3] == "data" || rest[3] == "connectionInfo" || rest[3] == "allocationId" || rest[3] == "lastUpdated"
                 });
             assert!(ok, "LobbyPatcher doesn't know {path}");
         }
