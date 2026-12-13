@@ -117,9 +117,9 @@ pub(super) enum Handshake {
     /// Waiting for the peer's ephemeral key (no session keys derived yet).
     Init,
     /// Peer ephemeral key received and session keys derived, awaiting authenticated `T_CONFIRM`.
-    Derived { peer: [u8; 48], keys: Keys },
+    Derived { peer: [u8; 48], keys: Arc<Keys> },
     /// Handshake authenticated and confirmed.
-    Confirmed { peer: [u8; 48], keys: Keys },
+    Confirmed { peer: [u8; 48], keys: Arc<Keys> },
 }
 
 impl Handshake {
@@ -137,7 +137,18 @@ impl Handshake {
     pub(super) fn keys(&self) -> Option<&Keys> {
         match self {
             Handshake::Init => None,
-            Handshake::Derived { keys, .. } | Handshake::Confirmed { keys, .. } => Some(keys),
+            Handshake::Derived { keys, .. } | Handshake::Confirmed { keys, .. } => {
+                Some(keys.as_ref())
+            }
+        }
+    }
+
+    pub(super) fn keys_arc(&self) -> Option<Arc<Keys>> {
+        match self {
+            Handshake::Init => None,
+            Handshake::Derived { keys, .. } | Handshake::Confirmed { keys, .. } => {
+                Some(keys.clone())
+            }
         }
     }
 
@@ -145,14 +156,17 @@ impl Handshake {
         match self {
             Handshake::Init => None,
             Handshake::Derived { peer, keys } | Handshake::Confirmed { peer, keys } => {
-                Some((peer, keys))
+                Some((peer, keys.as_ref()))
             }
         }
     }
 
     pub(super) fn confirm(&mut self, derived: Option<([u8; 48], Keys)>) {
         if let Some((peer, keys)) = derived {
-            *self = Handshake::Confirmed { peer, keys };
+            *self = Handshake::Confirmed {
+                peer,
+                keys: Arc::new(keys),
+            };
             return;
         }
         match std::mem::replace(self, Handshake::Init) {
@@ -161,6 +175,146 @@ impl Handshake {
             }
             Handshake::Init => {}
         }
+    }
+}
+
+/// Tagged encoding for `SessionTx::path_v4`:
+/// - `PATH_V4_DIRECT | (ipv4 << 16) | port`: send directly to this IPv4 address (lock-free).
+/// - `PATH_V6_FALLBACK`: send directly to the IPv6 address stored in `path_cold`.
+/// - `PATH_RELAYED`: send via UDP relay using `(addr, relay_token)` stored in `path_cold`.
+const PATH_V4_DIRECT: u64 = 1u64 << 48;
+const PATH_V6_FALLBACK: u64 = 1u64 << 49;
+const PATH_RELAYED: u64 = 1u64 << 50;
+
+/// Per-session datagram TX state shared with `bridge`'s `dgram_tx` closure so UDP datagrams
+/// allocate a unique AEAD nonce, encrypt, and call `sock.send_to` without acquiring
+/// `Shared::sessions`.
+pub(super) struct SessionTx {
+    /// Shared monotonic packet counter across stream, control, and datagram sends so a
+    /// ChaCha20-Poly1305 nonce is never reused under the same session keys.
+    counter: AtomicU64,
+    /// Session creation instant, used as the epoch for `last_tx_ms`.
+    created: Instant,
+    /// Milliseconds since `created` of the latest outbound packet on the active path.
+    last_tx_ms: AtomicU64,
+    /// Lock-free route cache for `Session::path` (direct IPv4, IPv6 fallback, or relayed).
+    path_v4: AtomicU64,
+    /// Cold-path route storage for IPv6 `path` or relayed `(addr, Some(relay_token))`.
+    path_cold: Mutex<(SocketAddr, Option<[u8; 16]>)>,
+    /// Set to `true` when the owning `Session` is dropped.
+    closed: AtomicBool,
+}
+
+impl SessionTx {
+    fn new(addr: SocketAddr, created: Instant) -> Self {
+        let tx = Self {
+            counter: AtomicU64::new(0),
+            created,
+            last_tx_ms: AtomicU64::new(0),
+            path_v4: AtomicU64::new(0),
+            path_cold: Mutex::new((addr, None)),
+            closed: AtomicBool::new(false),
+        };
+        tx.sync_route(addr, addr, None);
+        tx
+    }
+
+    fn sync_route(&self, path: SocketAddr, addr: SocketAddr, relay_token: Option<[u8; 16]>) {
+        let relay_tok = (path == addr).then_some(relay_token).flatten();
+        let mut cold = self.path_cold.lock();
+        *cold = (path, relay_tok);
+        let packed = if relay_tok.is_some() {
+            PATH_RELAYED
+        } else {
+            match path {
+                SocketAddr::V4(v4) => {
+                    PATH_V4_DIRECT | (u64::from(u32::from(*v4.ip())) << 16) | u64::from(v4.port())
+                }
+                SocketAddr::V6(_) => PATH_V6_FALLBACK,
+            }
+        };
+        self.path_v4.store(packed, Ordering::Release);
+    }
+
+    fn route(&self) -> (SocketAddr, Option<[u8; 16]>) {
+        let raw = self.path_v4.load(Ordering::Acquire);
+        if raw & PATH_V4_DIRECT != 0 {
+            let ip = Ipv4Addr::from((raw >> 16) as u32);
+            let port = raw as u16;
+            return (SocketAddr::V4(SocketAddrV4::new(ip, port)), None);
+        }
+        *self.path_cold.lock()
+    }
+
+    fn next_counter(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn note_tx(&self, now: Instant) {
+        let ms = u64::try_from(now.saturating_duration_since(self.created).as_millis())
+            .unwrap_or(u64::MAX);
+        self.last_tx_ms.fetch_max(ms, Ordering::Relaxed);
+    }
+
+    pub(super) fn send_dgram(&self, keys: &Keys, cx: &mut Ctx, data: &[u8], now: Instant) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let c = self.next_counter();
+        let payload_len = data.len().min(u16::MAX as usize);
+        let ad = HEAD + 8;
+        let plain_len = 3 + payload_len;
+        let total = ad + plain_len + 16;
+        let (to, relay_tok) = self.route();
+        let mut stack = [0u8; 2048];
+        if total <= stack.len() {
+            stack[..HEAD].copy_from_slice(&head(T_DATA));
+            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
+            stack[ad] = F_DGRAM;
+            stack[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
+            stack[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
+            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
+            cx.send_session(to, relay_tok, &stack[..n]);
+        } else {
+            let mut p = Vec::with_capacity(total);
+            p.extend_from_slice(&head(T_DATA));
+            p.extend_from_slice(&c.to_le_bytes());
+            p.push(F_DGRAM);
+            p.extend_from_slice(&(payload_len as u16).to_le_bytes());
+            p.extend_from_slice(&data[..payload_len]);
+            keys.seal_in_place(c, &mut p, ad);
+            cx.send_session(to, relay_tok, &p);
+        }
+        self.note_tx(now);
+    }
+}
+
+/// Owns a session's `SessionTx` handle and marks it closed when the owning `Session` drops.
+/// Kept as a dedicated field rather than `impl Drop for Session` so partial moves out of
+/// `Session` (such as `old.bridge.into_bridge()`) remain valid.
+pub(super) struct SessionTxOwner(Arc<SessionTx>);
+
+impl SessionTxOwner {
+    fn new(addr: SocketAddr, created: Instant) -> Self {
+        Self(Arc::new(SessionTx::new(addr, created)))
+    }
+
+    pub(super) fn handle(&self) -> Arc<SessionTx> {
+        self.0.clone()
+    }
+}
+
+impl std::ops::Deref for SessionTxOwner {
+    type Target = SessionTx;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for SessionTxOwner {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::Release);
     }
 }
 
@@ -231,7 +385,7 @@ pub(super) struct Session {
     pub(super) eph: Ephemeral,
     pub(super) handshake: Handshake,
     pub(super) info: Option<PeerInfo>,
-    pub(super) counter: u64,
+    pub(super) tx_state: SessionTxOwner,
     pub(super) replay: Replay,
     pub(super) stream: Stream,
     pub(super) created: Instant,
@@ -489,7 +643,7 @@ impl Session {
             eph: Ephemeral::new(),
             handshake: Handshake::Init,
             info: None,
-            counter: 0,
+            tx_state: SessionTxOwner::new(addr, now),
             replay: Replay::default(),
             stream: Stream::default(),
             created: now,
@@ -557,12 +711,35 @@ impl Session {
         self.last_confirm = Some(now);
     }
 
+    pub(super) fn set_path(&mut self, path: SocketAddr) {
+        self.path = path;
+        self.tx_state
+            .sync_route(self.path, self.addr, self.relay_token);
+    }
+
+    pub(super) fn set_relay_token(&mut self, token: Option<[u8; 16]>) {
+        self.relay_token = token;
+        self.tx_state
+            .sync_route(self.path, self.addr, self.relay_token);
+    }
+
+    fn note_tx(&mut self, now: Instant) {
+        self.last_tx = now;
+        self.tx_state.note_tx(now);
+    }
+
+    pub(super) fn last_tx(&self) -> Instant {
+        let ms = self.tx_state.last_tx_ms.load(Ordering::Relaxed);
+        let from_tx = self.created + Duration::from_millis(ms);
+        self.last_tx.max(from_tx)
+    }
+
     pub(super) fn set_peer(&mut self, cx: &Ctx, blob: [u8; 48]) -> bool {
         match Keys::derive(cx.psk, &self.eph, &blob) {
             Some(k) => {
                 self.handshake = Handshake::Derived {
                     peer: blob,
-                    keys: k,
+                    keys: Arc::new(k),
                 };
                 true
             }
@@ -584,8 +761,7 @@ impl Session {
         let Some(keys) = self.handshake.keys() else {
             return;
         };
-        let c = self.counter;
-        self.counter += 1;
+        let c = self.tx_state.next_counter();
         let relay_tok = if to == self.addr {
             self.relay_token
         } else {
@@ -613,7 +789,7 @@ impl Session {
         // Only what goes the path counts toward its keepalive: probes of other addresses
         // don't keep the path's NAT mapping open.
         if to == self.path {
-            self.last_tx = now;
+            self.note_tx(now);
         }
     }
 
@@ -622,8 +798,7 @@ impl Session {
         let Some(keys) = self.handshake.keys() else {
             return;
         };
-        let c = self.counter;
-        self.counter += 1;
+        let c = self.tx_state.next_counter();
         buf[..HEAD].copy_from_slice(&head(T_DATA));
         buf[HEAD..AD].copy_from_slice(&c.to_le_bytes());
         let n = keys.seal_in_place_slice(c, buf, AD, plain_len);
@@ -631,7 +806,7 @@ impl Session {
             .then_some(self.relay_token)
             .flatten();
         cx.send_session(self.path, relay_tok, &buf[..n]);
-        self.last_tx = now;
+        self.note_tx(now);
     }
 
     /// Sends the stream's segments and acknowledgements, packed into packets.
@@ -702,43 +877,6 @@ impl Session {
         if plain_len > 0 {
             self.seal_and_send_pkt(cx, &mut pkt, plain_len, now);
         }
-    }
-
-    pub(super) fn send_dgram(&mut self, cx: &mut Ctx, data: &[u8], now: Instant) {
-        let Some(keys) = self.handshake.keys() else {
-            return;
-        };
-        let c = self.counter;
-        self.counter += 1;
-        let payload_len = data.len().min(u16::MAX as usize);
-        let ad = HEAD + 8;
-        let plain_len = 3 + payload_len;
-        let total = ad + plain_len + 16;
-        let relay_tok = (self.path == self.addr)
-            .then_some(self.relay_token)
-            .flatten();
-        let mut stack = [0u8; 2048];
-        if total <= stack.len() {
-            stack[..HEAD].copy_from_slice(&head(T_DATA));
-            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
-            stack[ad] = F_DGRAM;
-            stack[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
-            stack[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
-            let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
-            cx.send_session(self.path, relay_tok, &stack[..n]);
-        } else {
-            let p = &mut self.tx_scratch;
-            p.clear();
-            p.reserve(total);
-            p.extend_from_slice(&head(T_DATA));
-            p.extend_from_slice(&c.to_le_bytes());
-            p.push(F_DGRAM);
-            p.extend_from_slice(&(payload_len as u16).to_le_bytes());
-            p.extend_from_slice(&data[..payload_len]);
-            keys.seal_in_place(c, p, ad);
-            cx.send_session(self.path, relay_tok, p);
-        }
-        self.last_tx = now;
     }
 
     pub(super) fn send_close(&mut self, cx: &mut Ctx, now: Instant, leaving: bool) {
@@ -967,12 +1105,12 @@ pub(super) fn on_packet_relayed_into(
                 }
                 acts.push(Act::Log(format!("{} is punching through to us", tag())));
                 let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
-                sess.relay_token = relay_token;
+                sess.set_relay_token(relay_token);
                 ss.insert(from, sess);
             }
             let Some(s) = ss.get_mut(&from) else { return };
             if s.relay_token.is_none() && relay_token.is_some() {
-                s.relay_token = relay_token;
+                s.set_relay_token(relay_token);
             }
             if s.handshake.peer() != Some(&blob) {
                 if s.handshake.is_confirmed() {
@@ -990,7 +1128,7 @@ pub(super) fn on_packet_relayed_into(
                         acts.push(Act::Gone(old.bridge.into_bridge(), false));
                     }
                     let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
-                    sess.relay_token = relay_token;
+                    sess.set_relay_token(relay_token);
                     ss.insert(from, sess);
                 }
                 let Some(s) = ss.get_mut(&from) else { return };
@@ -1231,7 +1369,7 @@ pub(super) fn on_packet_relayed_into(
                     return;
                 };
                 migrated.addr = from;
-                migrated.path = from;
+                migrated.set_path(from);
                 migrated.punch_alts.clear();
                 ss.insert(from, migrated);
             }
@@ -1312,7 +1450,7 @@ pub(super) fn on_packet_relayed_into(
                 s.path_rx = now;
             } else if from != s.addr && !s.path.is_ipv6() {
                 // It decrypted, so it's the peer: prefer the direct IPv6 path.
-                s.path = from;
+                s.set_path(from);
                 s.path_rx = now;
                 s.probe_until = None;
                 acts.push(Act::Log(format!(
@@ -1437,7 +1575,7 @@ pub(super) fn frames(
                         .take(MAX_ALT)
                         .collect();
                     if s.path != s.addr && !s.alt.contains(&s.path) {
-                        s.path = s.addr;
+                        s.set_path(s.addr);
                     }
                     if s.path == s.addr && !s.alt.is_empty() {
                         s.probe_until = Some(now + PROBE_FOR);
@@ -1568,7 +1706,7 @@ pub(super) fn tick_sessions_into(
             }
         }
         s.flush(&mut cx, now);
-        if now.duration_since(s.last_tx) >= KEEPALIVE {
+        if now.saturating_duration_since(s.last_tx()) >= KEEPALIVE {
             let ping = ping_frame(s, now);
             s.send_plain(&mut cx, &ping, now);
         }
@@ -1583,7 +1721,7 @@ pub(super) fn tick_sessions_into(
                         "{}: the IPv6 path went quiet: back to IPv4",
                         redact::addr(s.addr)
                     )));
-                    s.path = s.addr;
+                    s.set_path(s.addr);
                 } else if now.duration_since(s.v4_ping) >= KEEPALIVE {
                     let ping = ping_frame(s, now);
                     s.send_plain_to(&mut cx, s.addr, &ping, now);
@@ -1715,6 +1853,7 @@ mod tests {
             cookie_jar: super::CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
+            relay_addr_v4: AtomicU64::new(0),
             relay_room_tag: [0; 16],
             relay_token: [0; 16],
             nat_stride: AtomicI32::new(0),
@@ -2068,5 +2207,115 @@ mod tests {
             decrypted_len += seg_len;
         }
         assert_eq!(decrypted_len, payload.len());
+    }
+
+    #[test]
+    fn relay_addr_lock_free_fast_path_and_v6_fallback() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        assert_eq!(sh.relay_addr(), None);
+        assert!(sh.cx().relay.is_none());
+
+        let v4: SocketAddr = "198.51.100.42:7777".parse().unwrap();
+        sh.set_relay_addr(Some(v4));
+        assert_eq!(sh.relay_addr(), Some(v4));
+        assert_eq!(sh.cx().relay.map(|(a, _, _)| a), Some(v4));
+
+        // While the cold mutex is held, IPv4 reads still succeed lock-free.
+        {
+            let _hold = sh.relay_addr.lock();
+            assert_eq!(sh.relay_addr(), Some(v4));
+        }
+
+        let v6: SocketAddr = "[2001:db8::9]:8888".parse().unwrap();
+        sh.set_relay_addr(Some(v6));
+        assert_eq!(sh.relay_addr(), Some(v6));
+        assert_eq!(sh.cx().relay.map(|(a, _, _)| a), Some(v6));
+
+        sh.set_relay_addr(None);
+        assert_eq!(sh.relay_addr(), None);
+        {
+            let _hold = sh.relay_addr.lock();
+            assert_eq!(sh.relay_addr(), None);
+        }
+    }
+
+    #[test]
+    fn session_tx_send_dgram_decoupled_from_sessions_lock() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let peer_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer_rx
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let peer_addr = peer_rx.local_addr().unwrap();
+
+        let peer2_rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer2_rx
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let peer2_addr = peer2_rx.local_addr().unwrap();
+
+        let peer_eph = Ephemeral::new();
+        let mut sess = Session::new(peer_addr, 1, now, false, Mode::Room);
+        assert!(sess.set_peer(&sh.cx(), peer_eph.blob));
+        sess.handshake.confirm(None);
+        let peer_keys = Keys::derive(&sh.psk, &peer_eph, &sess.eph.blob).unwrap();
+        let keys = sess.handshake.keys_arc().unwrap();
+        let tx_state = sess.tx_state.handle();
+        sh.sessions.lock().insert(peer_addr, sess);
+
+        // Sending a datagram must not acquire `sh.sessions` or `sh.relay_addr`.
+        let t1 = now + Duration::from_secs(1);
+        {
+            let _ss = sh.sessions.lock();
+            let _ra = sh.relay_addr.lock();
+            tx_state.send_dgram(&keys, &mut sh.cx(), b"dgram-0", t1);
+        }
+
+        let mut buf = [0u8; 512];
+        let (n, _) = peer_rx.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..HEAD], &head(T_DATA));
+        let c0 = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+        assert_eq!(c0, 0);
+        let plain = peer_keys
+            .open(c0, &buf[..HEAD + 8], &buf[HEAD + 8..n])
+            .unwrap();
+        assert_eq!(plain[0], F_DGRAM);
+        assert_eq!(u16::from_le_bytes([plain[1], plain[2]]) as usize, 7);
+        assert_eq!(&plain[3..], b"dgram-0");
+
+        // Interleaved stream send and keepalive timestamp tracking share the same counter/clock.
+        {
+            let mut ss = sh.sessions.lock();
+            let s = ss.get_mut(&peer_addr).unwrap();
+            assert!(s.last_tx() >= t1);
+            s.stream.write(b"stream-1");
+            s.flush(&mut sh.cx(), t1);
+            s.set_path(peer2_addr);
+        }
+        let (n, _) = peer_rx.recv_from(&mut buf).unwrap();
+        let c1 = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+        assert_eq!(c1, 1);
+        let plain1 = peer_keys
+            .open(c1, &buf[..HEAD + 8], &buf[HEAD + 8..n])
+            .unwrap();
+        assert_eq!(plain1[0], F_SEG);
+
+        // Path migration updates `SessionTx`'s lock-free route.
+        tx_state.send_dgram(&keys, &mut sh.cx(), b"dgram-2", t1);
+        let (n, _) = peer2_rx.recv_from(&mut buf).unwrap();
+        let c2 = u64::from_le_bytes(buf[HEAD..HEAD + 8].try_into().unwrap());
+        assert_eq!(c2, 2);
+        let plain2 = peer_keys
+            .open(c2, &buf[..HEAD + 8], &buf[HEAD + 8..n])
+            .unwrap();
+        assert_eq!(plain2[0], F_DGRAM);
+        assert_eq!(&plain2[3..], b"dgram-2");
+
+        // Dropping the session closes `SessionTx` so stale closures stop sending.
+        sh.sessions.lock().remove(&peer_addr);
+        tx_state.send_dgram(&keys, &mut sh.cx(), b"after-drop", t1);
+        assert!(peer2_rx.recv_from(&mut buf).is_err());
     }
 }

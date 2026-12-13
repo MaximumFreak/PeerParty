@@ -1,7 +1,7 @@
 //! Direct in-process bridge between an internet tunnel session and our local mesh:
 //! stream bytes flow through an in-memory pipe (`PipeWriter` -> `PipeReader`) and
 //! `DirectWriter` -> `Session::stream`, and unreliable datagrams flow directly between
-//! `mesh::Conn` and `Session::send_dgram` / `Host::tunnel_dgram` with zero loopback
+//! `mesh::Conn` and `SessionTx::send_dgram` / `Host::tunnel_dgram` with zero loopback
 //! sockets and zero extra relay threads per peer. The first frame (the Hello) is still
 //! rewritten on the way (`peer_hello` / `HelloRewriter`) so the wire protocol and
 //! security checks stay identical.
@@ -9,7 +9,6 @@
 use std::collections::VecDeque;
 use std::io::{IoSlice, Read, Write};
 use std::sync::Weak;
-use std::sync::atomic::AtomicU64;
 
 use super::*;
 
@@ -446,13 +445,19 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
 
     // Tell the engine what this connection is before any of the peer's bytes reach it.
     sh.host.tunnel_up(mesh, tunnel);
-    let early_failed = {
+    let dgram_parts = {
         let mut ss = sh.sessions.lock();
         let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
             drop(ss);
             sh.host.tunnel_down(mesh, false);
             return;
         };
+        let Some(keys) = s.handshake.keys_arc() else {
+            drop(ss);
+            sh.host.tunnel_down(mesh, false);
+            return;
+        };
+        let tx_state = s.tx_state.handle();
         s.bridge = BridgeState::Attached(Bridge {
             mesh,
             in_pipe: PipeWriter {
@@ -465,14 +470,14 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
         if let Err(e) = s.deliver(&early) {
             sh.log(&format!("{tag}: {e}"));
             closed.store(true, Ordering::Relaxed);
-            true
+            None
         } else {
-            false
+            Some((keys, tx_state))
         }
     };
-    if early_failed {
+    let Some((keys, tx_state)) = dgram_parts else {
         return;
-    }
+    };
 
     let control = Arc::new(DirectControl {
         in_pipe: in_half.clone(),
@@ -499,11 +504,7 @@ pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: P
             if sh.stop.load(Ordering::Relaxed) {
                 return;
             }
-            let mut ss = sh.sessions.lock();
-            let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
-                return;
-            };
-            s.send_dgram(&mut sh.cx(), data, Instant::now());
+            tx_state.send_dgram(&keys, &mut sh.cx(), data, Instant::now());
         })
     };
     let direct = DirectTunnel {

@@ -418,7 +418,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             };
         if d.relay.set_addr(relay_addr, now) {
             d.relay_peers.clear();
-            *sh.relay_addr.lock() = relay_addr;
+            sh.set_relay_addr(relay_addr);
         }
         if !ok {
             sh.log(&format!(
@@ -686,7 +686,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 }
                 let mut s = Session::new(synth, sh.epoch(), now, false, sh.mode());
                 s.punch_for = PUNCH_FOR;
-                s.relay_token = Some(token);
+                s.set_relay_token(Some(token));
                 s.send_init(&mut sh.cx(), now);
                 ss.insert(synth, s);
                 sh.log(&format!(
