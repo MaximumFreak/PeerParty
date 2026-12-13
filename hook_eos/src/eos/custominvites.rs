@@ -605,6 +605,8 @@ mod tests {
 
     #[test]
     fn set_custom_invite_validates_null_and_max_payload_and_finalize_removes_once() {
+        let _guard = super::super::test_lock();
+        let prev_payload = crate::sys::lock(&S).payload.clone();
         assert_eq!(unsafe { set_custom_invite(0, std::ptr::null()) }, INVALID_PARAMETERS);
 
         let exact = std::ffi::CString::new("a".repeat(MAX_PAYLOAD)).unwrap();
@@ -627,10 +629,13 @@ mod tests {
         };
         assert_eq!(unsafe { finalize_invite(0, &fin) }, SUCCESS);
         assert_eq!(unsafe { finalize_invite(0, &fin) }, NOT_FOUND);
+        crate::sys::lock(&S).payload = prev_payload;
     }
 
     #[test]
     fn send_custom_invite_and_request_to_join_validate_null_and_overflow_targets() {
+        let _guard = super::super::test_lock();
+        let prev_rtj = crate::sys::lock(&S).rtj_disabled;
         use std::sync::atomic::{AtomicI32, Ordering};
         static SEND_RES: AtomicI32 = AtomicI32::new(-1);
         static RTJ_RES: AtomicI32 = AtomicI32::new(-1);
@@ -678,5 +683,6 @@ mod tests {
         unsafe { reject_request_to_join(0, &valid_target, 5, on_rtj as *const () as usize) };
         super::super::run_later();
         assert_eq!(RTJ_RES.load(Ordering::SeqCst), SUCCESS);
+        crate::sys::lock(&S).rtj_disabled = prev_rtj;
     }
 }

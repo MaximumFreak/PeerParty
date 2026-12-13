@@ -388,6 +388,7 @@ mod tests {
 
     #[test]
     fn async_handler_delivers_no_connection_and_client_data_on_tick() {
+        let _guard = super::super::test_lock();
         use std::sync::atomic::AtomicI32;
         static GOT_RES: AtomicI32 = AtomicI32::new(-1);
         static GOT_CD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

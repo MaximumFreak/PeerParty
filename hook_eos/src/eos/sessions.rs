@@ -618,16 +618,19 @@ fn set_state(o: *const abi::PtrOptions, cd: usize, cb: usize, new: i32, allowed:
     done(cb, cd, r.err().unwrap_or(SUCCESS));
 }
 
-fn players(o: &PlayersOptions) -> Vec<peerparty_core::PeerId> {
+fn players(o: &PlayersOptions) -> Result<Vec<peerparty_core::PeerId>, i32> {
     let count = o.Count as usize;
-    let max_players = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
-    if o.Players.is_null() || count == 0 || count > max_players {
-        return Vec::new();
+    if count == 0 {
+        return Ok(Vec::new());
     }
-    unsafe { std::slice::from_raw_parts(o.Players, count) }
+    let max_players = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
+    if o.Players.is_null() || count > max_players {
+        return Err(INVALID_PARAMETERS);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(o.Players, count) }
         .iter()
         .filter_map(|p| ids::peer_of_puid(*p))
-        .collect()
+        .collect())
 }
 
 /// Players a register call changed, echoed back in its callback.
@@ -669,8 +672,12 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
     // Epic answers Success and echoes every player asked about, also those already
     // (un)registered: the host is registered here at creation, and Unreal's EOS
     // subsystem drops the session when registering itself answers anything else.
+    let asked = match players(o) {
+        Ok(list) => list,
+        Err(code) => return players_done(cb, cd, code, Vec::new()),
+    };
     let mut changed = Vec::new();
-    for p in players(o) {
+    for p in asked {
         let there = list.contains(&p);
         if add && !there {
             if list.len() as u32 >= l.max_members {
@@ -1415,10 +1422,14 @@ mod tests {
         unsafe { details_release(dh) };
 
         // Players helper bounds & filtering.
+        let zero = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: std::ptr::null(), Count: 0 };
+        assert_eq!(players(&zero), Ok(Vec::new()));
+        let null_nonzero = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: std::ptr::null(), Count: 1 };
+        assert_eq!(players(&null_nonzero), Err(INVALID_PARAMETERS));
         let overflow = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: &0usize, Count: u32::MAX };
-        assert!(players(&overflow).is_empty());
+        assert_eq!(players(&overflow), Err(INVALID_PARAMETERS));
         let mix = [ids::puid(p1), 0, 0xBAD, ids::puid(p2)];
         let valid = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: mix.as_ptr(), Count: mix.len() as u32 };
-        assert_eq!(players(&valid), vec![p1, p2]);
+        assert_eq!(players(&valid), Ok(vec![p1, p2]));
     }
 }

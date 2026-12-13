@@ -682,6 +682,7 @@ mod tests {
 
     #[test]
     fn safe_name_and_null_option_guards_and_delete_cache() {
+        let _guard = super::super::test_lock();
         use super::*;
         use std::sync::atomic::AtomicI32;
 

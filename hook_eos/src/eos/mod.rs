@@ -286,6 +286,12 @@ pub(super) fn run_later() {
     }
 }
 
+#[cfg(test)]
+pub(super) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn dispatch(lan: &Lan, ev: Event) {
     match &ev {
         Event::PeerJoined(p) => log!("eos-lan peer joined {p}"),
