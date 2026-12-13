@@ -117,14 +117,13 @@ pub fn rewrite(data: &mut [u8]) -> usize {
 /// # Safety
 /// `p` must point to `len` bytes, or be checked unusable here.
 pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
-    if pair().is_none()
-        || p.is_null()
-        || !(8..=1 << 20).contains(&len)
-        || !writable(p as usize, len)
-    {
+    if pair().is_none() || !(8..=1 << 20).contains(&len) || !writable(p as usize, len) {
         return 0;
     }
-    let n = rewrite(unsafe { std::slice::from_raw_parts_mut(p, len) });
+    let Some(slice) = (unsafe { crate::sys::ffi::bounded_bytes_mut(p, len, 1 << 20) }) else {
+        return 0;
+    };
+    let n = rewrite(slice);
     if n > 0 {
         crate::log_throttled!(4, |k| log!(
             "steamown: steam_api's SteamID swapped for ours in a callback ({n}x, n={k})"
@@ -419,11 +418,10 @@ crate::sys::ffi::ffi_fn! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
-            let count = n as usize;
-            if count > (isize::MAX as usize) / size_of::<u64>() {
+            let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
                 return 0;
-            }
-            unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&id| to_steam(id)).collect()
+            };
+            raw.into_iter().map(to_steam).collect()
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         flat!("SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", fn(usize, u64, *mut u64, i32) -> u64, 0, this, board, p, n)
@@ -467,12 +465,13 @@ unsafe fn sanitize_launch_command_line(
     if !out.is_null() && max > 0 {
         if ret <= 0 {
             unsafe { *out = 0 };
-        } else {
-            let cap = max as usize;
-            let slice = unsafe { std::slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
-            if !slice.contains(&0) {
-                slice[cap - 1] = 0;
-            }
+        } else if let Some(slice) =
+            unsafe { crate::sys::ffi::bounded_bytes_mut(out.cast::<u8>(), max as usize, 1 << 20) }
+            && !slice.is_empty()
+            && !slice.contains(&0)
+        {
+            let last = slice.len() - 1;
+            slice[last] = 0;
         }
     }
     ret
@@ -612,11 +611,10 @@ vmethod! {
         let mut mapped: Vec<u64> = if ids.is_null() || n <= 0 {
             Vec::new()
         } else {
-            let count = n as usize;
-            if count > (isize::MAX as usize) / size_of::<u64>() {
+            let Some(raw) = (unsafe { crate::sys::ffi::read_unaligned_vec(ids, n as usize, 10_000) }) else {
                 return 0;
-            }
-            unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&id| to_steam(id)).collect()
+            };
+            raw.into_iter().map(to_steam).collect()
         };
         let p = if mapped.is_empty() { ids } else { mapped.as_mut_ptr() };
         call_real!(this, "DownloadLeaderboardEntriesForUsers", fn(u64, *mut u64, i32) -> u64, 0, board, p, n)

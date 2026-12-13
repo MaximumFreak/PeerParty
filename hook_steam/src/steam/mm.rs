@@ -874,10 +874,14 @@ vtable_group! {
         }
         "SendLobbyChatMsg" fn send_lobby_chat_msg(_this: usize, lobby: u64, body: *const u8, len: i32) -> bool {
             let (Some(lan), Some(l)) = (lan(), view(lobby)) else { return false };
-            if body.is_null() || len <= 0 || len as usize > CHAT_MAX {
+            let Ok(n) = usize::try_from(len) else { return false };
+            if n == 0 {
                 return false;
             }
-            let data = unsafe { std::slice::from_raw_parts(body, len as usize) }.to_vec();
+            let Some(data) = (unsafe { crate::sys::ffi::bounded_bytes(body, n, CHAT_MAX) }) else {
+                return false;
+            };
+            let data = data.to_vec();
             let me = lan.me();
             for m in l.members.iter().filter(|m| m.id != me) {
                 lan.send(m.id, &chat_socket(lobby), 0, &crate::steam::lan::ids_out(m.id, &data), true, true, true);

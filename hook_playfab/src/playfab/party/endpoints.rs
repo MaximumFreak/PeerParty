@@ -555,7 +555,11 @@ crate::sys::ffi::ffi_fn! {
                 .filter_map(|r| s.endpoints.get(r).and_then(|x| x.peer))
                 .collect()
         } else {
-            let wanted: Vec<usize> = (0..target_count as usize).map(|i| unsafe { targets.add(i).read_unaligned() }).collect();
+            let Some(wanted) = (unsafe {
+                crate::sys::ffi::read_unaligned_vec(targets, target_count as usize, 1024)
+            }) else {
+                return E_BAD_ARG;
+            };
             // Every target is an endpoint of this network (Party's rule): one of another
             // network's would get this network's message.
             if wanted.iter().any(|t| s.endpoints.get(t).is_some_and(|x| x.network != network)) {
@@ -564,16 +568,25 @@ crate::sys::ffi::ffi_fn! {
             }
             wanted.iter().filter(|t| !s.forgotten(**t)).filter_map(|t| s.endpoints.get(t).and_then(|x| x.peer)).collect()
         };
-        let bufs: Vec<DataBuffer> = (0..buffer_count as usize)
-            .map(|i| unsafe { buffers.add(i).read_unaligned() })
-            .collect();
+        let Some(bufs) = (unsafe {
+            crate::sys::ffi::read_unaligned_vec(buffers, buffer_count as usize, 4096)
+        }) else {
+            return E_BAD_ARG;
+        };
+        const MAX_ENDPOINT_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
         let mut data = vec![(options & (SEND_GUARANTEED | SEND_SEQUENTIAL)) as u8];
         for b in &bufs {
-            if b.buffer != 0 && b.len > 0 {
-                data.extend_from_slice(unsafe {
-                    std::slice::from_raw_parts(b.buffer as *const u8, b.len as usize)
-                });
-            }
+            let payload_len = data.len() - 1;
+            let Some(chunk) = (unsafe {
+                crate::sys::ffi::bounded_bytes(
+                    b.buffer as *const u8,
+                    b.len as usize,
+                    MAX_ENDPOINT_MESSAGE_BYTES.saturating_sub(payload_len),
+                )
+            }) else {
+                return E_BAD_ARG;
+            };
+            data.extend_from_slice(chunk);
         }
         let socket = format!("{SOCKET_PREFIX}{}", n.guid);
         // Sequential messages must reach each target in the order they were sent, relative

@@ -286,13 +286,10 @@ crate::sys::ffi::ffi_fn! {
             (0, Vec::new())
         } else {
             let o = unsafe { &*o };
-            let count = o.TargetUserIdsCount as usize;
-            let max_targets = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
-            let targets = if o.TargetUserIds.is_null() || count == 0 || count > max_targets {
-                Vec::new()
-            } else {
-                unsafe { std::slice::from_raw_parts(o.TargetUserIds, count) }.to_vec()
-            };
+            let targets = unsafe {
+                crate::sys::ffi::read_unaligned_vec(o.TargetUserIds, o.TargetUserIdsCount as usize, 1024)
+            }
+            .unwrap_or_default();
             (o.LocalUserId, targets)
         };
         let payload = crate::sys::lock(&S).payload.clone();

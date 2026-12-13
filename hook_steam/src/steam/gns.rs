@@ -162,6 +162,7 @@ pub struct Message {
 /// SteamNetworkingConfigValue_t. The value is a union with an int64 in it, so it's 8
 /// bytes on x86 too; a pointer sits in its low half.
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct ConfigValue {
     value: i32,
     kind: i32,
@@ -340,11 +341,10 @@ unsafe fn option_callback(n: i32, opts: *const ConfigValue, which: i32) -> usize
     let Ok(count) = usize::try_from(n) else {
         return 0;
     };
-    if opts.is_null() || count == 0 || count > (isize::MAX as usize) / size_of::<ConfigValue>() {
+    let Some(opts) = (unsafe { crate::sys::ffi::read_unaligned_vec(opts, count, 1024) }) else {
         return 0;
-    }
-    unsafe { std::slice::from_raw_parts(opts, count) }
-        .iter()
+    };
+    opts.iter()
         .find(|o| o.value == which && o.kind == CONFIG_PTR)
         .map_or(0, |o| o.data as usize)
 }
@@ -1083,15 +1083,12 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
             continue;
         }
         let (conn, data, size, flags) = unsafe { ((*m).conn, (*m).data, (*m).size, (*m).flags) };
-        let (r, number) = if size < 0 || size as u32 > MAX_MESSAGE || (data.is_null() && size > 0) {
-            (INVALID_PARAM, 0)
-        } else {
-            let body = if size == 0 {
-                &[][..]
-            } else {
-                unsafe { std::slice::from_raw_parts(data, size as usize) }
-            };
-            send(conn, body, flags)
+        let (r, number) = match usize::try_from(size)
+            .ok()
+            .and_then(|n| unsafe { crate::sys::ffi::bounded_bytes(data, n, MAX_MESSAGE as usize) })
+        {
+            Some(body) => send(conn, body, flags),
+            None => (INVALID_PARAM, 0),
         };
         if !out.is_null() {
             unsafe { *out.add(i) = if r == OK { number } else { -(r as i64) } };
@@ -1281,20 +1278,25 @@ vtable_group! {
         }
         "GetConnectionName" fn get_name(_this: usize, h: u32, buf: *mut c_char, len: i32) -> bool {
             let Some(name) = crate::sys::lock(&S).conns.get(&h).map(|c| c.name.clone()) else { return false };
-            if !buf.is_null() && len > 0 {
-                let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+            if let Ok(n) = usize::try_from(len)
+                && n > 0
+                && let Some(dst) = (unsafe {
+                    crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536)
+                })
+            {
                 text_into(dst, &name);
             }
             true
         }
         "SendMessageToConnection" fn send_message(_this: usize, h: u32, data: *const u8, len: u32, flags: i32, out: *mut i64) -> i32 {
-            if len > MAX_MESSAGE || (data.is_null() && len > 0) {
+            let Some(body) = (unsafe {
+                crate::sys::ffi::bounded_bytes(data, len as usize, MAX_MESSAGE as usize)
+            }) else {
                 if !out.is_null() {
                     unsafe { *out = 0 };
                 }
                 return INVALID_PARAM;
-            }
-            let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+            };
             let (r, number) = send(h, body, flags);
             if !out.is_null() {
                 unsafe { *out = number };
@@ -1371,7 +1373,11 @@ vtable_group! {
             if buf.is_null() || len <= c.len() as i32 {
                 return c.len() as i32 + 1;
             }
-            let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+            let Some(dst) = (unsafe {
+                crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, (len as usize).min(65536), 65536)
+            }) else {
+                return c.len() as i32 + 1;
+            };
             text_into(dst, &c);
             0
         }
@@ -1463,10 +1469,11 @@ vtable_group! {
             if len > MAX_MESSAGE {
                 return LIMIT_EXCEEDED;
             }
-            if data.is_null() && len > 0 {
+            let Some(body) = (unsafe {
+                crate::sys::ffi::bounded_bytes(data, len as usize, MAX_MESSAGE as usize)
+            }) else {
                 return INVALID_PARAM;
-            }
-            let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+            };
             crate::sys::lock(&S).sessions.insert(peer);
             let body = crate::steam::lan::ids_out(peer, body);
             lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
@@ -1555,8 +1562,12 @@ vtable_group! {
         "EstimatePingTimeBetweenTwoLocations" fn ping_between(_this: usize, _a: *const u8, _b: *const u8) -> i32 { 1 }
         "EstimatePingTimeFromLocalHost" fn ping_from_here(_this: usize, _a: *const u8) -> i32 { 1 }
         "ConvertPingLocationToString" fn ping_location_string(_this: usize, _loc: *const u8, buf: *mut c_char, len: i32) {
-            if !buf.is_null() && len > 0 {
-                let dst = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len as usize) };
+            if let Ok(n) = usize::try_from(len)
+                && n > 0
+                && let Some(dst) = (unsafe {
+                    crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536)
+                })
+            {
                 text_into(dst, "lan");
             }
         }

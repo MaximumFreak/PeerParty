@@ -103,10 +103,10 @@ crate::sys::ffi::ffi_fn! {
         if data_len > abi::P2P_MAX_PACKET_SIZE {
             return LIMIT_EXCEEDED;
         }
-        let data = if data_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(data_ptr, data_len as usize) }
+        let Some(data) = (unsafe {
+            crate::sys::ffi::bounded_bytes(data_ptr, data_len as usize, abi::P2P_MAX_PACKET_SIZE as usize)
+        }) else {
+            return INVALID_PARAMETERS;
         };
         // A game from before the reliability field never asked to lose packets.
         let reliable = api_version < abi::SENDPACKET_RELIABILITY

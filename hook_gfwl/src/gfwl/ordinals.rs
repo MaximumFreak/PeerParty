@@ -840,8 +840,10 @@ crate::sys::ffi::ffi_fn! {
         cb_val: u32,
         val: *const c_void,
     ) {
-        if !val.is_null() && cb_val > 0 && cb_val <= 4096 {
-            let slice = unsafe { std::slice::from_raw_parts(val.cast::<u8>(), cb_val as usize) };
+        if let Some(slice) = unsafe {
+            crate::sys::ffi::bounded_bytes(val.cast::<u8>(), cb_val as usize, 4096)
+        } && !slice.is_empty()
+        {
             state::set_user_property(prop_id, slice);
         }
     }
@@ -1031,12 +1033,11 @@ crate::sys::ffi::ffi_fn! {
         _text: *const u16,
         ov: *mut c_void,
     ) -> u32 {
-        let slice = if !recipients.is_null() && count > 0 {
-            unsafe { std::slice::from_raw_parts(recipients, count.min(32) as usize) }
-        } else {
-            &[]
-        };
-        let rc = state::invite_send(slice);
+        let recipients = unsafe {
+            crate::sys::ffi::read_unaligned_vec(recipients, count.min(32) as usize, 32)
+        }
+        .unwrap_or_default();
+        let rc = state::invite_send(&recipients);
         unsafe { state::complete_overlapped(ov, rc, 0) }
     }
 }
@@ -1051,12 +1052,11 @@ crate::sys::ffi::ffi_fn! {
         cb_buf: *mut u32,
         out_h: *mut usize,
     ) -> u32 {
-        let slice = if !peers.is_null() && c_peers > 0 {
-            unsafe { std::slice::from_raw_parts(peers, c_peers.min(100) as usize) }
-        } else {
-            &[]
-        };
-        state::create_presence_enum(slice, cb_buf, out_h)
+        let peers = unsafe {
+            crate::sys::ffi::read_unaligned_vec(peers, c_peers.min(100) as usize, 100)
+        }
+        .unwrap_or_default();
+        state::create_presence_enum(&peers, cb_buf, out_h)
     }
 }
 
