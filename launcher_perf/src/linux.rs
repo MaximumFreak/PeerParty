@@ -771,7 +771,35 @@ pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Ve
     Some((cpus, phys_cores))
 }
 
-/// Applies or resets topology-aware Linux `sched_setaffinity` live across each copy's process group.
+/// Enumerates all numeric Linux thread IDs (TIDs) under `<proc_root>/<pid>/task`,
+/// falling back to `[pid]` when the task directory is unreadable or empty.
+fn enumerate_task_tids_in(proc_root: &Path, pid: u32) -> Vec<u32> {
+    let task_dir = proc_root.join(pid.to_string()).join("task");
+    let Ok(entries) = std::fs::read_dir(task_dir) else {
+        return vec![pid];
+    };
+    let mut tids: Vec<u32> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&tid| tid != 0)
+        .collect();
+    if tids.is_empty() {
+        vec![pid]
+    } else {
+        tids.sort_unstable();
+        tids
+    }
+}
+
+/// Enumerates all numeric Linux thread IDs (TIDs) under `/proc/<pid>/task`,
+/// falling back to `[pid]` if unreadable.
+#[cfg(unix)]
+fn enumerate_task_tids(pid: u32) -> Vec<u32> {
+    enumerate_task_tids_in(Path::new("/proc"), pid)
+}
+
+/// Applies or resets topology-aware Linux `sched_setaffinity` live across every thread
+/// (`/proc/<pid>/task`) in each copy's process group.
 #[cfg(unix)]
 pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     let total_cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -801,15 +829,17 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
         let set = cpu_set_from_list(cpus);
         let mut ok_any = false;
         for &pid in member_pids {
-            let rc = unsafe {
-                libc::sched_setaffinity(
-                    pid as libc::pid_t,
-                    std::mem::size_of::<libc::cpu_set_t>(),
-                    &set,
-                )
-            };
-            if rc == 0 {
-                ok_any = true;
+            for tid in enumerate_task_tids(pid) {
+                let rc = unsafe {
+                    libc::sched_setaffinity(
+                        tid as libc::pid_t,
+                        std::mem::size_of::<libc::cpu_set_t>(),
+                        &set,
+                    )
+                };
+                if rc == 0 {
+                    ok_any = true;
+                }
             }
         }
         if ok_any {
@@ -819,7 +849,8 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     applied
 }
 
-/// Adjusts Linux process niceness (`-5` when boosted, `0` when normal) if permitted.
+/// Adjusts Linux thread niceness (`-5` when boosted, `0` when normal) across every thread
+/// (`/proc/<pid>/task`) in each copy's process group if permitted.
 #[cfg(unix)]
 pub fn apply_priority_boost_live(launch_pids: &[u32], boost: bool) -> usize {
     let active: Vec<u32> = launch_pids.iter().copied().filter(|&p| p != 0).collect();
@@ -835,8 +866,10 @@ pub fn apply_priority_boost_live(launch_pids: &[u32], boost: bool) -> usize {
         };
         let mut ok_any = false;
         for &pid in member_pids {
-            if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, prio) } == 0 {
-                ok_any = true;
+            for tid in enumerate_task_tids(pid) {
+                if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, prio) } == 0 {
+                    ok_any = true;
+                }
             }
         }
         if ok_any {
@@ -1019,6 +1052,45 @@ impl Drop for NvmlHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enumerate_task_tids_reads_numeric_entries_and_falls_back_to_pid() {
+        let uniq = format!(
+            "peerparty-tids-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(uniq);
+
+        // Unreadable/missing `/proc/<pid>/task` falls back to `[pid]`.
+        assert_eq!(enumerate_task_tids_in(&root, 4242), vec![4242]);
+
+        // Empty task directory also falls back to `[pid]`.
+        let empty_task = root.join("5000").join("task");
+        std::fs::create_dir_all(&empty_task).expect("create empty task dir");
+        assert_eq!(enumerate_task_tids_in(&root, 5000), vec![5000]);
+
+        // Numeric TIDs are returned sorted; non-numeric and zero entries are ignored.
+        let task_dir = root.join("1234").join("task");
+        for name in ["1234", "1240", "1236", "0", "not-a-tid"] {
+            std::fs::create_dir_all(task_dir.join(name)).expect("create tid entry");
+        }
+        assert_eq!(enumerate_task_tids_in(&root, 1234), vec![1234, 1236, 1240]);
+
+        #[cfg(target_os = "linux")]
+        {
+            let self_pid = std::process::id();
+            let live_tids = enumerate_task_tids(self_pid);
+            assert!(
+                live_tids.contains(&self_pid),
+                "live /proc/{self_pid}/task should include main thread TID"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn cached_drm_sysfs_discovers_once_and_reads_cached_paths() {

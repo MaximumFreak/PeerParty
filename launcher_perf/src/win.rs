@@ -501,21 +501,74 @@ pub fn apply_cpu_balance_live(pids: &[u32], enable: bool) -> usize {
     applied
 }
 
-/// Raises or restores process priority (`ABOVE_NORMAL_PRIORITY_CLASS` vs `NORMAL_PRIORITY_CLASS`)
-/// and disables Windows 11 EcoQoS background throttling (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`)
-/// on all running split-screen copies so unfocused panes never get throttled as background apps.
-pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
-    #[repr(C)]
-    struct PowerThrottlingState {
-        version: u32,
-        control_mask: u32,
-        state_mask: u32,
+const PROCESS_POWER_THROTTLING_INFO_CLASS: u32 = 4;
+const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+const BACKGROUND_THROTTLING_OPT_OUT_MASK: u32 =
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PowerThrottlingState {
+    version: u32,
+    control_mask: u32,
+    state_mask: u32,
+}
+
+const fn power_throttling_opt_out_state() -> PowerThrottlingState {
+    PowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: BACKGROUND_THROTTLING_OPT_OUT_MASK,
+        state_mask: 0,
+    }
+}
+
+const fn power_throttling_exec_speed_opt_out_state() -> PowerThrottlingState {
+    PowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        state_mask: 0,
+    }
+}
+
+const fn priority_boost_throttling_state(boost: bool) -> Option<PowerThrottlingState> {
+    if boost {
+        Some(power_throttling_opt_out_state())
+    } else {
+        None
+    }
+}
+
+/// Opts a process handle out of Windows 11 EcoQoS execution-speed (`0x1`) and
+/// timer-resolution (`0x4`) background throttling via
+/// `SetProcessInformation(ProcessPowerThrottling)` with `ControlMask = 0x1 | 0x4`,
+/// `StateMask = 0`. Falls back to `ControlMask = 0x1` on older Windows builds that
+/// do not recognize `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`.
+pub fn disable_background_throttling(handle: HANDLE) -> bool {
+    if handle.is_null() {
+        return false;
     }
     type SetProcInfoFn =
         unsafe extern "system" fn(HANDLE, u32, *const PowerThrottlingState, u32) -> i32;
-    let set_info: Option<SetProcInfoFn> = system_proc_pub("kernel32.dll", c"SetProcessInformation")
-        .map(|p| unsafe { std::mem::transmute(p) });
+    let Some(f) = system_proc_pub("kernel32.dll", c"SetProcessInformation") else {
+        return false;
+    };
+    let set_info: SetProcInfoFn = unsafe { std::mem::transmute(f) };
+    let size = std::mem::size_of::<PowerThrottlingState>() as u32;
+    let full = power_throttling_opt_out_state();
+    if unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &full, size) } != 0 {
+        return true;
+    }
+    let fallback = power_throttling_exec_speed_opt_out_state();
+    unsafe { set_info(handle, PROCESS_POWER_THROTTLING_INFO_CLASS, &fallback, size) != 0 }
+}
 
+/// Raises or restores process priority (`ABOVE_NORMAL_PRIORITY_CLASS` vs `NORMAL_PRIORITY_CLASS`)
+/// on all running split-screen copies. When enabling boost, also opts out of Windows 11 EcoQoS
+/// execution-speed and timer-resolution throttling; when disabling boost, leaves the background
+/// throttling opt-out intact so occluded split-screen windows are never re-throttled.
+pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
     let mut applied = 0usize;
     let class = if boost {
         ABOVE_NORMAL_PRIORITY_CLASS
@@ -539,23 +592,8 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
         if unsafe { SetPriorityClass(h, class) } != 0 {
             applied += 1;
         }
-        // `ProcessPowerThrottling` = 4; Version = 1; ExecutionSpeed bit = 0x1.
-        // Setting `control_mask = 1, state_mask = 0` explicitly opts out of EcoQoS throttling;
-        // `control_mask = 0, state_mask = 0` restores OS default.
-        if let Some(f) = set_info {
-            let state = PowerThrottlingState {
-                version: 1,
-                control_mask: if boost { 1 } else { 0 },
-                state_mask: 0,
-            };
-            unsafe {
-                f(
-                    h,
-                    4,
-                    &state,
-                    std::mem::size_of::<PowerThrottlingState>() as u32,
-                )
-            };
+        if priority_boost_throttling_state(boost).is_some() {
+            let _ = disable_background_throttling(h);
         }
         unsafe { CloseHandle(h) };
     }
@@ -692,6 +730,32 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_throttling_masks_opt_out_of_ecoqos_and_timer_resolution() {
+        let full = power_throttling_opt_out_state();
+        assert_eq!(std::mem::size_of::<PowerThrottlingState>(), 12);
+        assert_eq!(full.version, 1);
+        assert_eq!(full.control_mask, 0x1 | 0x4);
+        assert_eq!(full.state_mask, 0);
+
+        let fallback = power_throttling_exec_speed_opt_out_state();
+        assert_eq!(fallback.version, 1);
+        assert_eq!(fallback.control_mask, 0x1);
+        assert_eq!(fallback.state_mask, 0);
+
+        // Enabling priority boost applies the full opt-out mask; disabling priority boost
+        // must return None so occluded split-screen panes are never re-throttled.
+        assert_eq!(priority_boost_throttling_state(true), Some(full));
+        assert_eq!(priority_boost_throttling_state(false), None);
+
+        // Null handle is safely rejected without calling Win32.
+        assert!(!disable_background_throttling(std::ptr::null_mut()));
+
+        // Calling on the current process handle succeeds on Windows 10/11.
+        let cur = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        assert!(disable_background_throttling(cur));
+    }
 
     #[test]
     fn windows_system_cpu_and_d3dkmt_gpu_queries_succeed() {

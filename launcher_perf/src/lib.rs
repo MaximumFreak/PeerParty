@@ -1011,6 +1011,14 @@ fn estimate_1pct_low(history: &[f32], current_fps: f32) -> f32 {
     live[idx].min(current_fps)
 }
 
+/// Opts a Windows game process out of Windows 11 EcoQoS execution-speed and
+/// timer-resolution background throttling so occluded split-screen panes keep
+/// full scheduling and timer precision.
+#[cfg(windows)]
+pub fn disable_background_throttling(handle: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    win::disable_background_throttling(handle)
+}
+
 /// Applies topology-aware physical-core CPU affinity to a newly spawned copy on Unix.
 #[cfg(unix)]
 pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {

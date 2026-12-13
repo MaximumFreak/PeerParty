@@ -146,6 +146,7 @@ pub fn start(
             false,
             tree.as_ref(),
             None,
+            false,
         )?
     };
     launch::remember(&t.listed);
@@ -606,6 +607,7 @@ impl SpawnCtx {
                 self.console,
                 tree.as_ref(),
                 preferred_cpus,
+                true,
             )?
         };
         eprintln!(
@@ -815,6 +817,7 @@ unsafe fn start_injected(
     no_console_window: bool,
     tree: Option<&tree::Tree>,
     cpu_sets: Option<&[u32]>,
+    opt_out_bg_throttling: bool,
 ) -> Result<PROCESS_INFORMATION, LaunchError> {
     unsafe {
         let app = wide(exe);
@@ -871,6 +874,9 @@ unsafe fn start_injected(
         }
         if let Some(ids) = cpu_sets {
             let _ = cpu::apply_cpu_sets(pi.hProcess, ids);
+        }
+        if opt_out_bg_throttling {
+            let _ = peerparty_launcher_perf::disable_background_throttling(pi.hProcess);
         }
         // An x64 game's hook loads once it runs (the APC): it says so on this event, and
         // a game it never loads in is reported (a 32-bit one's load was waited for).
