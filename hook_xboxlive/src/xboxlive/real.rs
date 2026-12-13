@@ -113,15 +113,18 @@ pub fn learn(method: &str, path_and_query: &str, request: &Json, answer: &str) {
 fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) {
     let (path, q) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let query = |key: &str| q.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.to_string());
     match segs.as_slice() {
         ["users", _, "people", list @ ("avoid" | "mute")] => {
+            if !matches!(a.get("users"), Json::Arr(_)) {
+                return;
+            }
             let set: HashSet<u64> = a.get("users").as_arr().iter().filter_map(|u| xuid_of(u.get("xuid"))).collect();
             if *list == "avoid" { l.blocked = set } else { l.muted = set }
         }
         ["users", _, "permission", "validate"] if method.eq_ignore_ascii_case("GET") => {
-            let (Some(target), Some(setting)) = (query("target").and_then(|t| super::api::parse_xuid(&t)), query("setting")) else { return };
-            let verdict = (a.get("isAllowed") == &Json::Bool(false)).then(|| first_reason(a));
+            let (Some(target), Some(setting)) = (super::api::query(q, "target").as_deref().and_then(super::api::parse_xuid), super::api::query(q, "setting")) else { return };
+            let Json::Bool(allowed) = a.get("isAllowed") else { return };
+            let verdict = (!*allowed).then(|| first_reason(a));
             l.permissions.insert((target, setting.to_ascii_lowercase()), verdict);
         }
         ["users", _, "permission", "validate"] => {
@@ -135,7 +138,8 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                 };
                 for (j, p) in r.get("permissions").as_arr().iter().enumerate() {
                     let Some(name) = p.get("permissionRequested").as_str().map(str::to_string).or_else(|| asked.get(j).cloned()) else { continue };
-                    let verdict = (p.get("isAllowed") == &Json::Bool(false)).then(|| first_reason(p));
+                    let Json::Bool(allowed) = p.get("isAllowed") else { continue };
+                    let verdict = (!*allowed).then(|| first_reason(p));
                     l.permissions.insert((target, name.to_ascii_lowercase()), verdict);
                 }
             }
@@ -231,8 +235,13 @@ mod tests {
         // (child) account.
         assert_eq!(chat_from(&l, super::super::STAND_IN_HIGH | 7), (RECEIVE_TEXT, REASON_PRIVILEGE));
         assert_eq!(chat_from(&l, 2533274800000005), (ALL_CHAT, REASON_NONE), "nothing said: everything");
-        // A single check by GET counts too.
-        note(&mut l, "GET", &format!("{me}/permission/validate?setting=CommunicateUsingVoice&target=xuid(2533274800000005)"), &Json::Null, &Json::parse(r#"{"isAllowed":false,"reasons":[{"reason":"BlockListRestrictsTarget"}]}"#).unwrap());
+        // A single check by GET counts too (including percent-encoded target).
+        note(&mut l, "GET", &format!("{me}/permission/validate?setting=CommunicateUsingVoice&target=xuid%282533274800000005%29"), &Json::Null, &Json::parse(r#"{"isAllowed":false,"reasons":[{"reason":"BlockListRestrictsTarget"}]}"#).unwrap());
+        assert_eq!(chat_from(&l, 2533274800000005), (RECEIVE_TEXT, REASON_PRIVACY));
+        // Malformed responses must not wipe learned block lists or overwrite refusals.
+        note(&mut l, "GET", &format!("{me}/people/avoid"), &Json::Null, &Json::parse(r#"{"error":"transient"}"#).unwrap());
+        assert_eq!(chat_from(&l, 2533274800000009), (0, REASON_PRIVACY));
+        note(&mut l, "GET", &format!("{me}/permission/validate?setting=CommunicateUsingVoice&target=xuid(2533274800000005)"), &Json::Null, &Json::parse(r#"{"error":"transient"}"#).unwrap());
         assert_eq!(chat_from(&l, 2533274800000005), (RECEIVE_TEXT, REASON_PRIVACY));
     }
 }
