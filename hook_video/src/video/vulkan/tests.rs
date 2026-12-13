@@ -162,7 +162,7 @@ fn draw_once(
         layer_count: 0,
         layers: 0,
         ext_count: 1,
-        exts: exts.as_ptr() as usize,
+        exts: exts.as_ptr(),
         features: 0,
     };
     let (dev, queue, gdpa, fx) = vk.create_device(&di);
@@ -294,21 +294,7 @@ fn draw_once(
     let clear: Clear = unsafe { std::mem::transmute(dp(c"vkCmdClearColorImage")) };
     type CopyOut = unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy);
     let copy_out: CopyOut = unsafe { std::mem::transmute(dp(c"vkCmdCopyImageToBuffer")) };
-    let region = BufferImageCopy {
-        offset: 0,
-        row_length: w,
-        image_height: h,
-        aspect: 1,
-        mip: 0,
-        base_layer: 0,
-        layers: 1,
-        x: 0,
-        y: 0,
-        z: 0,
-        w,
-        h,
-        d: 1,
-    };
+    let region = BufferImageCopy::color_2d(0, w, h, w, h);
     unsafe {
         (fx.begin)(cmd, &begin);
         (fx.barrier)(
@@ -750,7 +736,6 @@ fn virtual_swapchain_merge_present_result_precedence() {
         VK_ERROR_INITIALIZATION_FAILED
     );
     // Non-zero positive status (e.g. VK_SUBOPTIMAL_KHR = 1000001003) yields to errors, preserved over VK_SUCCESS.
-    const VK_SUBOPTIMAL_KHR: i32 = 1000001003;
     assert_eq!(
         merge_present_result(VK_SUCCESS, VK_SUBOPTIMAL_KHR),
         VK_SUBOPTIMAL_KHR

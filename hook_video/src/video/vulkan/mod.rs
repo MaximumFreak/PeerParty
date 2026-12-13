@@ -59,54 +59,11 @@ mod virtual_swapchain;
 pub(super) mod test_vk {
     use std::ffi::CStr;
 
+    pub(super) use peerparty_vk_proto::vk_ffi::raw::{
+        AppInfo, DeviceInfo, InstanceInfo, QueueInfo,
+    };
+
     use super::{Funcs, GetProc, GetQueue, com, funcs_with};
-
-    #[repr(C)]
-    pub(super) struct AppInfo {
-        pub s_type: u32,
-        pub next: usize,
-        pub name: usize,
-        pub version: u32,
-        pub engine: usize,
-        pub engine_version: u32,
-        pub api: u32,
-    }
-
-    #[repr(C)]
-    pub(super) struct InstanceInfo {
-        pub s_type: u32,
-        pub next: usize,
-        pub flags: u32,
-        pub app: *const AppInfo,
-        pub layer_count: u32,
-        pub layers: usize,
-        pub ext_count: u32,
-        pub exts: usize,
-    }
-
-    #[repr(C)]
-    pub(super) struct QueueInfo {
-        pub s_type: u32,
-        pub next: usize,
-        pub flags: u32,
-        pub family: u32,
-        pub count: u32,
-        pub priorities: *const f32,
-    }
-
-    #[repr(C)]
-    pub(super) struct DeviceInfo {
-        pub s_type: u32,
-        pub next: usize,
-        pub flags: u32,
-        pub queue_count: u32,
-        pub queues: *const QueueInfo,
-        pub layer_count: u32,
-        pub layers: usize,
-        pub ext_count: u32,
-        pub exts: usize,
-        pub features: usize,
-    }
 
     pub(super) struct TestInstance {
         pub module: windows_sys::Win32::Foundation::HMODULE,
@@ -122,16 +79,14 @@ pub(super) mod test_vk {
             let gipa: GetProc =
                 unsafe { std::mem::transmute(com::proc(module, c"vkGetInstanceProcAddr")?) };
             let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
-            type CreateInstance =
-                unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
-            let create_instance: CreateInstance =
+            let create_instance: peerparty_vk_proto::vk_ffi::raw::PfnCreateInstance =
                 unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
             let app = AppInfo {
                 s_type: 0,
                 next: 0,
-                name: 0,
+                name: std::ptr::null(),
                 version: 0,
-                engine: 0,
+                engine: std::ptr::null(),
                 engine_version: 0,
                 api,
             };
@@ -143,7 +98,7 @@ pub(super) mod test_vk {
                 layer_count: 0,
                 layers: 0,
                 ext_count: 0,
-                exts: 0,
+                exts: std::ptr::null(),
             };
             let mut inst = 0usize;
             if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {

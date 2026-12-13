@@ -267,8 +267,13 @@ impl Blitter {
         let base_exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
         #[cfg(unix)]
         let (mut dmabuf_ext, mut exts, mut want_ext_sem_fd) = {
-            type EnumDevExts =
-                unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut ExtProp) -> i32;
+            use peerparty_vk_proto::vk_ffi::{VK_MAX_EXTENSION_NAME_SIZE, VkExtensionProperties};
+            type EnumDevExts = unsafe extern "system" fn(
+                usize,
+                *const c_char,
+                *mut u32,
+                *mut VkExtensionProperties,
+            ) -> i32;
             let mut ext_flags = DmabufExt::default();
             let mut all_exts = base_exts.clone();
             let mut has_ext_sem_fd = false;
@@ -281,8 +286,8 @@ impl Blitter {
                     && ec > 0
                 {
                     let mut props = vec![
-                        ExtProp {
-                            name: [0; 256],
+                        VkExtensionProperties {
+                            extension_name: [0; VK_MAX_EXTENSION_NAME_SIZE],
                             spec_version: 0
                         };
                         ec as usize
@@ -291,10 +296,9 @@ impl Blitter {
                         == 0
                     {
                         let has = |target: &CStr| {
-                            props
-                                .iter()
-                                .take(ec as usize)
-                                .any(|p| unsafe { CStr::from_ptr(p.name.as_ptr()) == target })
+                            props.iter().take(ec as usize).any(|p| unsafe {
+                                CStr::from_ptr(p.extension_name.as_ptr()) == target
+                            })
                         };
                         let mut push_ext = |target: &'static CStr| {
                             if !device_exts.contains(&target) {
@@ -755,14 +759,7 @@ impl Blitter {
         unsafe {
             (self.fx.reset_cmd)(cmd, 0);
             (self.fx.begin)(cmd, &[42, 0, 1, 0]);
-            let region = BufferImageCopy {
-                offset: 0,
-                row_length: 0,
-                image_height: 0,
-                sub: [1, 0, 0, 1],
-                offset3: [0; 3],
-                extent: [w, h, 1],
-            };
+            let region = BufferImageCopy::color_2d(0, 0, 0, w, h);
             (self.fx.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
         }
         self.submit(0, 0);

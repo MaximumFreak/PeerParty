@@ -2,8 +2,10 @@
 
 use super::*;
 
-pub(super) type Pfn = usize;
-pub(super) type GetProc = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
+pub(super) use peerparty_vk_proto::vk_ffi::raw::{
+    Pfn, PfnDestroyDevice as DestroyDevice, PfnDestroyHandle as DestroySwapchain,
+    PfnGetProcAddr as GetProc, PfnQueueSubmit as QueueSubmit,
+};
 pub(super) type CreateDevice =
     unsafe extern "system" fn(usize, *const u8, usize, *mut usize) -> i32;
 pub(super) type GetQueue = unsafe extern "system" fn(usize, u32, u32, *mut usize);
@@ -17,10 +19,7 @@ pub(super) type AcquireNextImage =
 pub(super) type AcquireNextImage2 =
     unsafe extern "system" fn(usize, *const AcquireNextImageInfo, *mut u32) -> i32;
 pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
-pub(super) type QueueSubmit = unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32;
 pub(super) type QueueSubmit2 = unsafe extern "system" fn(usize, u32, usize, u64) -> i32;
-pub(super) type DestroySwapchain = unsafe extern "system" fn(usize, u64, usize);
-pub(super) type DestroyDevice = unsafe extern "system" fn(usize, usize);
 pub(super) type CreateSurface =
     unsafe extern "system" fn(usize, *const SurfaceInfo, usize, *mut u64) -> i32;
 pub(super) type GetMemProps2 =
@@ -424,21 +423,11 @@ pub(super) fn default_queue_family_from_create_info(info: *const u8) -> Option<u
     if info.is_null() {
         return None;
     }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct QueueCreateInfo {
-        s_type: u32,
-        next: usize,
-        flags: u32,
-        family: u32,
-        count: u32,
-        priorities: usize,
-    }
     let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
     if given.queues == 0 || given.queue_count == 0 {
         return None;
     }
-    let ptr = given.queues as *const QueueCreateInfo;
+    let ptr = given.queues as *const peerparty_vk_proto::vk_ffi::raw::QueueInfo;
     let n = (given.queue_count as usize).min(64);
     for i in 0..n {
         let q = unsafe { *ptr.add(i) };

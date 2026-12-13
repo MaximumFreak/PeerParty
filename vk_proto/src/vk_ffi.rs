@@ -68,10 +68,12 @@ pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: VkStructureType = 42;
 pub const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: VkStructureType = 45;
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
+pub const VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR: VkStructureType = 1000009000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2: VkStructureType = 1000059001;
 pub const VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2: VkStructureType = 1000059002;
 pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2: VkStructureType = 1000059003;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2: VkStructureType = 1000059004;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2: VkStructureType = 1_000_059_006;
 pub const VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR: VkStructureType = 1000060010;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStructureType =
     1000071000;
@@ -79,10 +81,13 @@ pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
 pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
+pub const VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR: VkStructureType = 1_000_074_000;
+pub const VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR: VkStructureType = 1_000_074_001;
 pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO: VkStructureType = 1000076000;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES: VkStructureType = 1000076001;
 pub const VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: VkStructureType = 1000077000;
+pub const VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR: VkStructureType = 1_000_079_000;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR: VkStructureType = 1000079001;
 pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
 pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
@@ -93,9 +98,13 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: 
     1000158002;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType =
     1000158003;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT: VkStructureType =
+    1_000_158_004;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
 pub const VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: VkStructureType = 1000207003;
 pub const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: VkStructureType = 1000207004;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: VkStructureType =
+    1_000_237_000;
 
 // --- Image / memory / barrier / sync constants -------------------------------------------
 
@@ -133,9 +142,11 @@ pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
 pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0002;
+pub const VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT: VkFlags = 0x0000_0004;
 pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0010;
 pub const VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0001;
+pub const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
 
 pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
@@ -150,10 +161,18 @@ pub const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkFlags = 0x0000_0002
 pub const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
 pub const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: VkFlags = 0x0000_0001;
 
+pub const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
+pub const VK_BUFFER_USAGE_INDEX_BUFFER_BIT: VkFlags = 0x0000_0040;
+pub const VK_BUFFER_USAGE_VERTEX_BUFFER_BIT: VkFlags = 0x0000_0080;
+
+pub const VK_INDEX_TYPE_UINT32: u32 = 1;
+pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3;
+
 pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFlags = 0x0000_0001;
 pub const VK_SEMAPHORE_WAIT_ANY_BIT: VkFlags = 0x0000_0001;
 
 pub const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: VkFlags = 0x0000_0001;
+pub const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: VkFlags = 0x0000_0080;
 pub const VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT: VkFlags = 0x0000_0400;
 pub const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: VkFlags = 0x0000_0800;
 pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkFlags = 0x0000_1000;
@@ -170,6 +189,7 @@ pub const VK_ACCESS_MEMORY_READ_BIT: VkFlags = 0x0000_8000;
 pub const VK_ACCESS_MEMORY_WRITE_BIT: VkFlags = 0x0001_0000;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
+pub const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
 
 pub const VK_MAX_EXTENSION_NAME_SIZE: usize = 256;
 pub const VK_MAX_MEMORY_TYPES: usize = 32;
@@ -203,6 +223,8 @@ pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(
 ) -> VkResult;
 pub type PfnVkGetPhysicalDeviceMemoryProperties =
     unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties);
+pub type PfnVkGetPhysicalDeviceMemoryProperties2 =
+    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties2);
 pub type PfnVkGetPhysicalDeviceProperties2 =
     unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2);
 pub type PfnVkGetPhysicalDeviceFormatProperties2 =
@@ -324,6 +346,12 @@ pub type PfnVkDeviceWaitIdle = unsafe extern "C" fn(VkDevice) -> VkResult;
 pub struct VkBaseInStructure {
     pub s_type: VkStructureType,
     pub p_next: *const VkBaseInStructure,
+}
+
+#[repr(C)]
+pub struct VkBaseOutStructure {
+    pub s_type: VkStructureType,
+    pub p_next: *mut VkBaseOutStructure,
 }
 
 #[repr(C)]
@@ -841,6 +869,55 @@ pub struct VkSemaphoreGetFdInfoKHR {
 }
 
 #[repr(C)]
+pub struct VkPhysicalDeviceMemoryProperties2 {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub memory_properties: VkPhysicalDeviceMemoryProperties,
+}
+
+#[repr(C)]
+pub struct VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub heap_budget: [VkDeviceSize; VK_MAX_MEMORY_HEAPS],
+    pub heap_usage: [VkDeviceSize; VK_MAX_MEMORY_HEAPS],
+}
+
+#[repr(C)]
+pub struct VkImageDrmFormatModifierExplicitCreateInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub drm_format_modifier: u64,
+    pub drm_format_modifier_plane_count: u32,
+    pub p_plane_layouts: *const VkSubresourceLayout,
+}
+
+#[repr(C)]
+pub struct VkMemoryFdPropertiesKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub memory_type_bits: u32,
+}
+
+#[repr(C)]
+pub struct VkImportMemoryFdInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_type: VkFlags,
+    pub fd: c_int,
+}
+
+#[repr(C)]
+pub struct VkImportSemaphoreFdInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub semaphore: VkSemaphore,
+    pub flags: VkFlags,
+    pub handle_type: VkFlags,
+    pub fd: c_int,
+}
+
+#[repr(C)]
 pub struct VkExportFenceCreateInfo {
     pub s_type: VkStructureType,
     pub p_next: *const c_void,
@@ -855,10 +932,394 @@ pub struct VkFenceGetFdInfoKHR {
     pub handle_type: VkFlags,
 }
 
-/// Compact `usize`-handle `#[repr(C)]` Vulkan structs shared by the overlay/compositor
-/// graphics pipelines (`hook_video` and `launcher_gfx`).
+/// Compact `usize`-handle `#[repr(C)]` Vulkan structs and `extern "system"` PFN aliases
+/// shared by the overlay/compositor graphics pipelines (`hook_video` and `launcher_gfx`).
 pub mod raw {
     use std::ffi::c_char;
+
+    /// Raw opaque function pointer returned by `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
+    pub type Pfn = usize;
+
+    pub type PfnGetProcAddr = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
+    pub type PfnDestroyHandle = unsafe extern "system" fn(usize, u64, usize);
+    pub type PfnDestroyDevice = unsafe extern "system" fn(usize, usize);
+    pub type PfnDeviceWaitIdle = unsafe extern "system" fn(usize) -> i32;
+    pub type PfnBindMemory = unsafe extern "system" fn(usize, u64, u64, u64) -> i32;
+    pub type PfnGetMemReqs = unsafe extern "system" fn(usize, u64, *mut [u64; 3]);
+    pub type PfnCreateInstance =
+        unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+    pub type PfnCreateDevice =
+        unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
+    pub type PfnAllocCmdBuffers =
+        unsafe extern "system" fn(usize, *const AllocInfo, *mut usize) -> i32;
+    pub type PfnEndCmdBuffer = unsafe extern "system" fn(usize) -> i32;
+    pub type PfnResetCmdBuffer = unsafe extern "system" fn(usize, u32) -> i32;
+    pub type PfnCmdPipelineBarrier = unsafe extern "system" fn(
+        usize,
+        u32,
+        u32,
+        u32,
+        u32,
+        usize,
+        u32,
+        usize,
+        u32,
+        *const ImageBarrier,
+    );
+    pub type PfnCmdCopyBufferToImage =
+        unsafe extern "system" fn(usize, u64, u64, u32, u32, *const BufferImageCopy);
+    pub type PfnCmdCopyImageToBuffer =
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy);
+    pub type PfnQueueSubmit = unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32;
+    pub type PfnWaitForFences = unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32;
+    pub type PfnResetFences = unsafe extern "system" fn(usize, u32, *const u64) -> i32;
+    pub type PfnGetFenceStatus = unsafe extern "system" fn(usize, u64) -> i32;
+    pub type PfnCreateImage =
+        unsafe extern "system" fn(usize, *const ImageInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateBuffer =
+        unsafe extern "system" fn(usize, *const BufferInfo, usize, *mut u64) -> i32;
+    pub type PfnAllocateMemory =
+        unsafe extern "system" fn(usize, *const MemAlloc, usize, *mut u64) -> i32;
+    pub type PfnMapMemory =
+        unsafe extern "system" fn(usize, u64, u64, u64, u32, *mut *mut u8) -> i32;
+    pub type PfnCreateImageView =
+        unsafe extern "system" fn(usize, *const ViewInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateSampler =
+        unsafe extern "system" fn(usize, *const SamplerInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateSetLayout =
+        unsafe extern "system" fn(usize, *const SetLayoutInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateDescPool =
+        unsafe extern "system" fn(usize, *const DescPoolInfo, usize, *mut u64) -> i32;
+    pub type PfnAllocDescSets =
+        unsafe extern "system" fn(usize, *const SetAllocInfo, *mut u64) -> i32;
+    pub type PfnFreeDescSets = unsafe extern "system" fn(usize, u64, u32, *const u64) -> i32;
+    pub type PfnUpdateDescSets = unsafe extern "system" fn(usize, u32, *const WriteSet, u32, usize);
+    pub type PfnCreatePipelineLayout =
+        unsafe extern "system" fn(usize, *const PipelineLayoutInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateShaderModule =
+        unsafe extern "system" fn(usize, *const ShaderInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateRenderPass =
+        unsafe extern "system" fn(usize, *const RenderPassInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateGraphicsPipelines =
+        unsafe extern "system" fn(usize, u64, u32, *const PipelineInfo, usize, *mut u64) -> i32;
+    pub type PfnCreateFramebuffer =
+        unsafe extern "system" fn(usize, *const FramebufferInfo, usize, *mut u64) -> i32;
+    pub type PfnCmdBeginRenderPass = unsafe extern "system" fn(usize, *const PassBegin, u32);
+    pub type PfnCmdEndRenderPass = unsafe extern "system" fn(usize);
+    pub type PfnCmdBindPipeline = unsafe extern "system" fn(usize, u32, u64);
+    pub type PfnCmdBindDescSets =
+        unsafe extern "system" fn(usize, u32, u64, u32, u32, *const u64, u32, usize);
+    pub type PfnCmdBindVertexBuffers =
+        unsafe extern "system" fn(usize, u32, u32, *const u64, *const u64);
+    pub type PfnCmdBindIndexBuffer = unsafe extern "system" fn(usize, u64, u64, u32);
+    pub type PfnCmdSetViewport = unsafe extern "system" fn(usize, u32, u32, *const [f32; 6]);
+    pub type PfnCmdSetScissor = unsafe extern "system" fn(usize, u32, u32, *const [u32; 4]);
+    pub type PfnCmdDraw = unsafe extern "system" fn(usize, u32, u32, u32, u32);
+    pub type PfnCmdDrawIndexed = unsafe extern "system" fn(usize, u32, u32, u32, i32, u32);
+
+    #[repr(C)]
+    pub struct AppInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub name: *const c_char,
+        pub version: u32,
+        pub engine: *const c_char,
+        pub engine_version: u32,
+        pub api: u32,
+    }
+
+    #[repr(C)]
+    pub struct InstanceInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub app: *const AppInfo,
+        pub layer_count: u32,
+        pub layers: usize,
+        pub ext_count: u32,
+        pub exts: *const *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct QueueInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub family: u32,
+        pub count: u32,
+        pub priorities: *const f32,
+    }
+
+    #[repr(C)]
+    pub struct DeviceInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub queue_count: u32,
+        pub queues: *const QueueInfo,
+        pub layer_count: u32,
+        pub layers: usize,
+        pub ext_count: u32,
+        pub exts: *const *const c_char,
+        pub features: usize,
+    }
+
+    /// `VkWin32SurfaceCreateInfoKHR`.
+    #[repr(C)]
+    pub struct SurfaceInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub instance: usize,
+        pub hwnd: usize,
+    }
+
+    #[repr(C)]
+    pub struct QueueInfo2 {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub family: u32,
+        pub index: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SwapchainInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub surface: u64,
+        pub min_images: u32,
+        pub format: u32,
+        pub color_space: u32,
+        pub width: u32,
+        pub height: u32,
+        pub layers: u32,
+        pub usage: u32,
+        pub sharing: u32,
+        pub family_count: u32,
+        pub families: usize,
+        pub transform: u32,
+        pub alpha: u32,
+        pub mode: u32,
+        pub clipped: u32,
+        pub old: u64,
+    }
+
+    #[repr(C)]
+    pub struct PresentInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub wait_count: u32,
+        pub waits: *const u64,
+        pub swap_count: u32,
+        pub swaps: *const u64,
+        pub indices: *const u32,
+        pub results: *mut i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct AcquireNextImageInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub swapchain: u64,
+        pub timeout: u64,
+        pub semaphore: u64,
+        pub fence: u64,
+        pub device_mask: u32,
+    }
+
+    #[repr(C)]
+    pub struct ImageFormatListInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub view_format_count: u32,
+        pub view_formats: *const u32,
+    }
+
+    /// sType, pNext, flags and one more u32: command pool (queue family), fence and
+    /// semaphore create infos.
+    #[repr(C)]
+    pub struct Flagged {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub extra: u32,
+    }
+
+    #[repr(C)]
+    pub struct BeginInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub inheritance: usize,
+    }
+
+    #[repr(C)]
+    pub struct BufferImageCopy {
+        pub offset: u64,
+        pub row_length: u32,
+        pub image_height: u32,
+        pub aspect: u32,
+        pub mip: u32,
+        pub base_layer: u32,
+        pub layers: u32,
+        pub x: i32,
+        pub y: i32,
+        pub z: i32,
+        pub w: u32,
+        pub h: u32,
+        pub d: u32,
+    }
+
+    impl BufferImageCopy {
+        /// Construct a 2D color-aspect copy region at origin `(0, 0, 0)` with extent `(w, h, 1)`.
+        pub const fn color_2d(
+            offset: u64,
+            row_length: u32,
+            image_height: u32,
+            w: u32,
+            h: u32,
+        ) -> Self {
+            Self {
+                offset,
+                row_length,
+                image_height,
+                aspect: 1,
+                mip: 0,
+                base_layer: 0,
+                layers: 1,
+                x: 0,
+                y: 0,
+                z: 0,
+                w,
+                h,
+                d: 1,
+            }
+        }
+    }
+
+    #[repr(C)]
+    pub struct SetLayoutBinding {
+        pub binding: u32,
+        pub desc_type: u32,
+        pub count: u32,
+        pub stages: u32,
+        pub samplers: usize,
+    }
+
+    #[repr(C)]
+    pub struct SetLayoutInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub count: u32,
+        pub bindings: *const SetLayoutBinding,
+    }
+
+    #[repr(C)]
+    pub struct WriteSet {
+        pub s_type: u32,
+        pub next: usize,
+        pub set: u64,
+        pub binding: u32,
+        pub elem: u32,
+        pub count: u32,
+        pub desc_type: u32,
+        pub image: *const ImageDesc,
+        pub buffer: usize,
+        pub texel: usize,
+    }
+
+    #[repr(C)]
+    pub struct VertexBinding {
+        pub binding: u32,
+        pub stride: u32,
+        pub input_rate: u32,
+    }
+
+    #[repr(C)]
+    pub struct VertexAttribute {
+        pub location: u32,
+        pub binding: u32,
+        pub format: u32,
+        pub offset: u32,
+    }
+
+    #[repr(C)]
+    pub struct VertexInput {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub binding_count: u32,
+        pub bindings: usize,
+        pub attribute_count: u32,
+        pub attributes: usize,
+    }
+
+    #[repr(C)]
+    pub struct PipelineInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub stage_count: u32,
+        pub stages: *const StageInfo,
+        pub vertex: *const VertexInput,
+        pub assembly: *const InputAssembly,
+        pub tess: usize,
+        pub viewport: *const ViewportState,
+        pub raster: *const Raster,
+        pub multi: *const Multisample,
+        pub depth: usize,
+        pub blend: *const BlendState,
+        pub dynamic: *const DynamicState,
+        pub layout: u64,
+        pub pass: u64,
+        pub subpass: u32,
+        pub base: u64,
+        pub base_index: i32,
+    }
+
+    #[repr(C)]
+    pub struct Subpass {
+        pub flags: u32,
+        pub bind_point: u32,
+        pub input_count: u32,
+        pub inputs: usize,
+        pub color_count: u32,
+        pub colors: *const [u32; 2],
+        pub resolve: usize,
+        pub depth: usize,
+        pub preserve_count: u32,
+        pub preserve: usize,
+    }
+
+    #[repr(C)]
+    pub struct RenderPassInfo {
+        pub s_type: u32,
+        pub next: usize,
+        pub flags: u32,
+        pub attachment_count: u32,
+        pub attachments: *const [u32; 9],
+        pub subpass_count: u32,
+        pub subpasses: *const Subpass,
+        pub dep_count: u32,
+        pub deps: usize,
+    }
+
+    #[repr(C)]
+    pub struct PassBegin {
+        pub s_type: u32,
+        pub next: usize,
+        pub pass: u64,
+        pub framebuffer: u64,
+        pub area: [u32; 4],
+        pub clear_count: u32,
+        pub clears: *const [f32; 4],
+    }
 
     #[repr(C)]
     pub struct AllocInfo {
@@ -1276,10 +1737,91 @@ mod tests {
             offset_of!(VkImageFormatListCreateInfo, view_format_count),
             size_of::<usize>() * 2
         );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+            1_000_059_006
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            1_000_237_000
+        );
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceMemoryProperties2, memory_properties),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heap_budget),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heap_usage),
+            size_of::<usize>() * 2 + size_of::<VkDeviceSize>() * VK_MAX_MEMORY_HEAPS
+        );
+        assert_eq!(
+            offset_of!(
+                VkImageDrmFormatModifierExplicitCreateInfoEXT,
+                drm_format_modifier
+            ),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkMemoryFdPropertiesKHR, memory_type_bits),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkImportMemoryFdInfoKHR, handle_type),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkImportMemoryFdInfoKHR, fd),
+            size_of::<usize>() * 2 + 4
+        );
+        assert_eq!(
+            offset_of!(VkImportSemaphoreFdInfoKHR, semaphore),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkImportSemaphoreFdInfoKHR, fd),
+            size_of::<usize>() * 2 + 16
+        );
     }
 
     #[test]
     fn raw_structs_match_canonical_vk_sizes() {
+        assert_eq!(size_of::<raw::AppInfo>(), size_of::<VkApplicationInfo>());
+        assert_eq!(
+            size_of::<raw::InstanceInfo>(),
+            size_of::<VkInstanceCreateInfo>()
+        );
+        assert_eq!(
+            size_of::<raw::QueueInfo>(),
+            size_of::<VkDeviceQueueCreateInfo>()
+        );
+        assert_eq!(
+            size_of::<raw::DeviceInfo>(),
+            size_of::<VkDeviceCreateInfo>()
+        );
+        assert_eq!(
+            size_of::<raw::QueueInfo2>(),
+            size_of::<VkDeviceQueueInfo2>()
+        );
+        assert_eq!(
+            size_of::<raw::SwapchainInfo>(),
+            size_of::<VkSwapchainCreateInfoKHR>()
+        );
+        assert_eq!(size_of::<raw::PresentInfo>(), size_of::<VkPresentInfoKHR>());
+        assert_eq!(
+            size_of::<raw::AcquireNextImageInfo>(),
+            size_of::<VkAcquireNextImageInfoKHR>()
+        );
+        assert_eq!(
+            size_of::<raw::ImageFormatListInfo>(),
+            size_of::<VkImageFormatListCreateInfo>()
+        );
+        assert_eq!(
+            size_of::<raw::BeginInfo>(),
+            size_of::<VkCommandBufferBeginInfo>()
+        );
         assert_eq!(
             size_of::<raw::ImageBarrier>(),
             size_of::<VkImageMemoryBarrier>()
@@ -1294,5 +1836,9 @@ mod tests {
             size_of::<raw::AllocInfo>(),
             size_of::<VkCommandBufferAllocateInfo>()
         );
+        assert_eq!(size_of::<raw::BufferImageCopy>(), 56);
+        assert_eq!(offset_of!(raw::SetLayoutBinding, samplers), 16);
+        assert_eq!(offset_of!(raw::WriteSet, set), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(raw::PassBegin, pass), size_of::<usize>() * 2);
     }
 }

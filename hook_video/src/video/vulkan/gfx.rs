@@ -298,24 +298,24 @@ impl Gfx {
         let bindings = [
             SetLayoutBinding {
                 binding: 0,
-                kind: 1,
+                desc_type: 1,
                 count: 1,
                 stages: 0x10,
-                immutable: 0,
+                samplers: 0,
             },
             SetLayoutBinding {
                 binding: 1,
-                kind: 2,
+                desc_type: 2,
                 count: 1,
                 stages: 0x10,
-                immutable: 0,
+                samplers: 0,
             },
             SetLayoutBinding {
                 binding: 2,
-                kind: 0,
+                desc_type: 0,
                 count: 1,
                 stages: 0x10,
-                immutable: 0,
+                samplers: 0,
             },
         ];
         let sli = SetLayoutInfo {
@@ -426,10 +426,10 @@ impl Gfx {
             inputs: 0,
             color_count: 1,
             colors: &color,
-            resolves: 0,
+            resolve: 0,
             depth: 0,
             preserve_count: 0,
-            preserves: 0,
+            preserve: 0,
         };
         // After whatever the game (and the semaphores it handed to present) did; drawing
         // reads and writes the colour attachment.
@@ -450,8 +450,8 @@ impl Gfx {
             attachments: &attachment,
             subpass_count: 1,
             subpasses: &subpass,
-            dependency_count: 1,
-            dependencies: &dependency,
+            dep_count: 1,
+            deps: (&dependency as *const [u32; 7]) as usize,
         };
         let mut pass = 0u64;
         if !made(
@@ -489,9 +489,9 @@ impl Gfx {
             next: 0,
             flags: 0,
             binding_count: 1,
-            bindings: &binding,
+            bindings: (&binding as *const [u32; 3]) as usize,
             attribute_count: 3,
-            attributes: attributes.as_ptr(),
+            attributes: attributes.as_ptr() as usize,
         };
         let assembly = InputAssembly {
             s_type: 20,
@@ -561,10 +561,10 @@ impl Gfx {
             stages: stages.as_ptr(),
             vertex: &vertex,
             assembly: &assembly,
-            tessellation: 0,
+            tess: 0,
             viewport: &viewport,
             raster: &raster,
-            multisample: &multisample,
+            multi: &multisample,
             depth: 0,
             blend: &blend,
             dynamic: &dynamic,
@@ -742,12 +742,12 @@ impl Gfx {
             next: 0,
             set: self.set,
             binding,
-            element: 0,
+            elem: 0,
             count: 1,
-            kind,
-            images: image,
-            buffers: 0,
-            texel_views: 0,
+            desc_type: kind,
+            image,
+            buffer: 0,
+            texel: 0,
         };
         let writes = [
             write(0, 1, &combined),
@@ -799,21 +799,7 @@ impl Gfx {
             };
             let to_dst = barrier(old, TRANSFER_DST, src_access, 0x1000);
             let to_read = barrier(TRANSFER_DST, SHADER_READ, 0x1000, 0x20);
-            let region = BufferImageCopy {
-                offset: 0,
-                row_length: t.2,
-                image_height: t.3,
-                aspect: 1,
-                mip: 0,
-                base_layer: 0,
-                layers: 1,
-                x: 0,
-                y: 0,
-                z: 0,
-                w: t.2,
-                h: t.3,
-                d: 1,
-            };
+            let region = BufferImageCopy::color_2d(0, t.2, t.3, t.2, t.3);
             unsafe {
                 (fx.barrier)(cmd, src_stage, 0x1000, 0, 0, 0, 0, 0, 1, &to_dst);
                 (fx.copy)(cmd, staging.0, t.0, TRANSFER_DST, 1, &region);
@@ -832,7 +818,7 @@ impl Gfx {
             framebuffer,
             area: [0, 0, sw, sh],
             clear_count: 0,
-            clears: 0,
+            clears: std::ptr::null(),
         };
         let viewport = [0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0];
         let scissor = [0, 0, sw, sh];
