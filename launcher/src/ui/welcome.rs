@@ -418,7 +418,7 @@ fn choice(
 
 impl App {
     pub(super) fn welcome_modal(&mut self, ctx: &egui::Context) {
-        let Some(mut w) = self.welcome.take() else {
+        let Some(mut w) = self.modals.welcome.take() else {
             return;
         };
         let mut done: Option<bool> = None;
@@ -712,7 +712,7 @@ impl App {
             if theme::effects() {
                 w.begin_close(apply);
                 ctx.request_repaint();
-                self.welcome = Some(w);
+                self.modals.welcome = Some(w);
             } else {
                 if apply {
                     if let Some(room) = w.apply(&mut self.settings.prefs) {
@@ -724,7 +724,7 @@ impl App {
                 self.save_settings();
             }
         } else {
-            self.welcome = Some(w);
+            self.modals.welcome = Some(w);
         }
     }
 
@@ -1106,12 +1106,16 @@ mod tests {
         // Step 1 at its longest: split screen asks for Player 2's name, strangers add
         // their warning and voice switch; the last step has the room's code too.
         (w.split, w.friends, w.public) = (true, true, true);
-        app.welcome = Some(w);
+        app.modals.welcome = Some(w);
         let mut frame = eframe::Frame::_new_kittest();
         let (width, height) = (900.0, 560.0);
         let mut t = 0.0;
         for step in WelcomeStep::ALL {
-            app.welcome.as_mut().expect("the setup closed itself").step = step;
+            app.modals
+                .welcome
+                .as_mut()
+                .expect("the setup closed itself")
+                .step = step;
             for _ in 0..3 {
                 t += 0.4;
                 let input = egui::RawInput {
@@ -1151,12 +1155,16 @@ mod tests {
         let mut app = App::with(ctx.clone(), Settings::default(), false);
         let mut w = Welcome::new(&app.settings.prefs);
         (w.split, w.friends, w.public) = (true, true, true);
-        app.welcome = Some(w);
+        app.modals.welcome = Some(w);
         let mut frame = eframe::Frame::_new_kittest();
         let mut t = 0.0;
         for (width, height) in [(500.0, 720.0), (380.0, 600.0)] {
             for step in WelcomeStep::ALL {
-                app.welcome.as_mut().expect("the setup closed itself").step = step;
+                app.modals
+                    .welcome
+                    .as_mut()
+                    .expect("the setup closed itself")
+                    .step = step;
                 for _ in 0..3 {
                     t += 0.4;
                     let input = egui::RawInput {

@@ -587,7 +587,7 @@ impl App {
                 .map(|_| t!("saves.done_restore", n = n + 1)),
             Op::Clean(n) => Ok(t!("saves.done_clean", n = saves.clean_backups(n))),
             Op::PickFolder => {
-                if self.embedded_live_session {
+                if self.shell.embedded_live_session {
                     self.say(t!("shell.file_dialogs_desktop"), false);
                     return;
                 }

@@ -75,7 +75,7 @@ impl App {
     }
 
     pub(super) fn say_tone(&mut self, msg: impl Into<String>, tone: SnackTone) {
-        self.snack = Some(Snack {
+        self.modals.snack = Some(Snack {
             text: msg.into(),
             tone,
             at: Instant::now(),
@@ -204,8 +204,8 @@ impl App {
         if !running.is_empty() {
             return;
         }
-        self.diag.remove(key);
-        self.diag_rx.retain(|d| d.key != key);
+        self.diag.results.remove(key);
+        self.diag.pending.retain(|d| d.key != key);
         let first = 1;
         let split_players = if o.uses_split_screen() && g.source != Source::Xbox {
             o.players
@@ -275,8 +275,8 @@ impl App {
                 }
             }
         }
-        if self.embedded_live_session {
-            self.pending_switch_game = Some(SwitchGameRequest {
+        if self.shell.embedded_live_session {
+            self.modals.pending_switch_game = Some(SwitchGameRequest {
                 key: key.into(),
                 name: g.name.clone(),
                 args: plan.now,
@@ -284,7 +284,7 @@ impl App {
             });
             return;
         }
-        if self.inprocess_split_enabled && split_players >= 2 {
+        if self.shell.inprocess_split_enabled && split_players >= 2 {
             // Defer `ctx.forget_all_images()` to `shell_win`'s launch handoff so this click
             // frame never frees cover textures while its own Library meshes are still in flight.
             self.sessions.spark = Some((
@@ -295,7 +295,7 @@ impl App {
                 t!("snack.started_split", game = g.name, n = split_players),
                 true,
             );
-            self.pending_inprocess_split =
+            self.shell.pending_inprocess_split =
                 Some((key.into(), g.name.clone(), plan.now, split_players));
             return;
         }
@@ -387,10 +387,10 @@ impl App {
     /// redraw loop never stalls when the session closes.
     #[cfg(unix)]
     pub(super) fn hide_for_gamescope_session(&mut self) {
-        if self.hidden_for_session {
+        if self.window.hidden_for_session {
             return;
         }
-        self.hidden_for_session = true;
+        self.window.hidden_for_session = true;
         eprintln!("peerparty: ui: yielding Gamescope launcher focus while child session runs");
         crate::host::set_gamescope_launcher_focus(false);
     }
@@ -437,14 +437,14 @@ impl App {
     pub(super) fn reload_prefs(&mut self) {
         // Looked at twice a second, not every frame (a file's time is a system call).
         thread_local!(static CHECKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
-        if let Some((saved, modified)) = self.settings_saver.poll_done()
-            && !self.settings_saver.in_flight()
+        if let Some((saved, modified)) = self.settings_sync.saver.poll_done()
+            && !self.settings_sync.saver.in_flight()
         {
-            self.settings = self.settings.merged_with(&self.settings_base, &saved);
-            self.settings_base = saved;
-            self.settings_seen = modified;
+            self.settings = self.settings.merged_with(&self.settings_sync.base, &saved);
+            self.settings_sync.base = saved;
+            self.settings_sync.seen = modified;
         }
-        if self.settings_saver.in_flight() {
+        if self.settings_sync.saver.in_flight() {
             return;
         }
         if CHECKED
@@ -455,20 +455,20 @@ impl App {
         }
         CHECKED.set(Some(std::time::Instant::now()));
         let m = store::Settings::modified();
-        if m.is_some() && m != self.settings_seen {
+        if m.is_some() && m != self.settings_sync.seen {
             let loaded = Settings::load();
             if loaded.unread {
                 return;
             }
-            self.settings_seen = m;
+            self.settings_sync.seen = m;
             // All of it, not just the preferences: a split-screen session's Layout
             // Studio saves a game's layout and VSync, and the next start from this
             // window built its command line from the options as they were before.
-            let merged = self.settings.merged_with(&self.settings_base, &loaded);
+            let merged = self.settings.merged_with(&self.settings_sync.base, &loaded);
             let games_changed = merged.games != self.settings.games;
             self.settings = merged;
-            self.settings_base = loaded.clone();
-            self.settings_saver.set_base(loaded);
+            self.settings_sync.base = loaded.clone();
+            self.settings_sync.saver.set_base(loaded);
             if games_changed {
                 eprintln!(
                     "peerparty: settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in"
@@ -478,11 +478,11 @@ impl App {
     }
 
     pub(super) fn save_settings(&mut self) {
-        if !self.settings_saver.save(self.settings.clone()) {
-            let saved = self.settings.save_over(&self.settings_base);
+        if !self.settings_sync.saver.save(self.settings.clone()) {
+            let saved = self.settings.save_over(&self.settings_sync.base);
             self.settings = saved.clone();
-            self.settings_base = saved;
-            self.settings_seen = store::Settings::modified();
+            self.settings_sync.base = saved;
+            self.settings_sync.seen = store::Settings::modified();
         }
     }
 
@@ -571,19 +571,17 @@ impl App {
         }
         self.poll_diagnostics();
         #[cfg(unix)]
-        if self.hidden_for_session
+        if self.window.hidden_for_session
             && self.sessions.sessions.is_empty()
             && self.sessions.pending.is_empty()
         {
-            self.hidden_for_session = false;
+            self.window.hidden_for_session = false;
             self.nav.last_pointer_pos = None;
-            if self.couch_mode || self.steamos.on_steamos {
+            if self.window.couch_mode || self.steamos.on_steamos {
                 self.nav.pad_mode = true;
                 widgets::set_nav_mode(true);
             }
-            self.last_couch_phys_w = 0;
-            self.last_couch_phys_h = 0;
-            self.last_couch_native_milli = 0;
+            self.window.invalidate_couch_zoom();
             eprintln!("peerparty: ui: session ended; restored Gamescope launcher window");
             crate::host::set_gamescope_launcher_focus(true);
             self.ctx
@@ -611,13 +609,14 @@ impl App {
             );
         }
         if let Some(lasts) = self
+            .modals
             .snack
             .as_ref()
             .and_then(|s| s.lasts().map(|l| (l, s.at)))
         {
             let left = lasts.0.saturating_sub(lasts.1.elapsed());
             if left.is_zero() {
-                self.snack = None;
+                self.modals.snack = None;
             } else {
                 self.ctx.request_repaint_after(left);
             }
@@ -663,11 +662,11 @@ impl App {
                 Action::UploadLogs => {
                     let c = self.ctx.clone();
                     crate::log_upload::start_in_background(move || c.request_repaint());
-                    self.view = View::Settings;
-                    self.settings_tab = settings::Tab::Help;
+                    self.views.current = View::Settings;
+                    self.views.settings_tab = settings::Tab::Help;
                 }
                 Action::DismissDiag(k) => {
-                    self.diag.remove(&k);
+                    self.diag.results.remove(&k);
                 }
             }
         }
@@ -704,7 +703,7 @@ impl App {
             let _ = tx.send(diag);
             ctx.request_repaint();
         });
-        self.diag_rx.push(PendingDiag {
+        self.diag.pending.push(PendingDiag {
             key,
             players,
             run_duration,
@@ -713,18 +712,18 @@ impl App {
     }
 
     fn poll_diagnostics(&mut self) {
-        if self.diag_rx.is_empty() {
+        if self.diag.pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.diag_rx);
+        let pending = std::mem::take(&mut self.diag.pending);
         let mut waiting = Vec::new();
         for job in pending {
             match job.rx.try_recv() {
                 Ok(diag) => {
                     if diag.severity == crate::diagnostics::Severity::Issue {
-                        self.diag.insert(job.key, diag);
+                        self.diag.results.insert(job.key, diag);
                     } else {
-                        self.diag.remove(&job.key);
+                        self.diag.results.remove(&job.key);
                         if (!diag.sdks.is_empty() || job.players >= 2)
                             && job.run_duration >= Duration::from_secs(15)
                         {
@@ -746,8 +745,8 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        self.diag_rx = waiting;
-        if !self.diag_rx.is_empty() {
+        self.diag.pending = waiting;
+        if !self.diag.pending.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
@@ -816,7 +815,7 @@ impl App {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        if self.embedded_live_session {
+        if self.shell.embedded_live_session {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
@@ -848,7 +847,7 @@ impl App {
     }
 
     pub(super) fn add_game(&mut self) {
-        if self.embedded_live_session {
+        if self.shell.embedded_live_session {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
@@ -865,7 +864,7 @@ impl App {
             self.save_settings();
         }
         self.rebuild();
-        self.view = View::Library;
+        self.views.current = View::Library;
         self.select_game(Some(key));
         self.lib.search.clear();
         if self.visible_is_empty() {
@@ -874,7 +873,7 @@ impl App {
     }
 
     pub(super) fn add_folder(&mut self) {
-        if self.embedded_live_session {
+        if self.shell.embedded_live_session {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }

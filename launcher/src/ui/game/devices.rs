@@ -87,7 +87,7 @@ impl App {
                     m.surrender_focus(id);
                 }
             });
-            self.input_stage = Some(input_stage::InputStage::open(
+            self.modals.input_stage = Some(input_stage::InputStage::open(
                 key.to_string(),
                 game_name,
                 count,

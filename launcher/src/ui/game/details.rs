@@ -52,7 +52,7 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.nav.pad_scroll_y.abs() > 1.0
-                    && self.input_stage.is_none()
+                    && self.modals.input_stage.is_none()
                     && self.focus_in_details(ui.ctx())
                 {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
@@ -289,7 +289,7 @@ impl App {
     }
 
     fn details_diag_banner(&self, ui: &mut egui::Ui, key: &str, actions: &mut Vec<Action>) {
-        let Some(diag) = self.diag.get(key) else {
+        let Some(diag) = self.diag.results.get(key) else {
             return;
         };
         let (Some(headline), Some(detail)) = (diag.headline(), diag.detail()) else {
@@ -607,7 +607,7 @@ impl App {
             widgets::divider(ui);
             if widgets::menu_item(ui, Some(Icon::Folder), t!("game.program_other"), false).clicked()
             {
-                if self.embedded_live_session {
+                if self.shell.embedded_live_session {
                     self.say(t!("shell.file_dialogs_desktop"), false);
                 } else if let Some(p) = rfd::FileDialog::new()
                     .set_directory(&g.dir)

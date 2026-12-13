@@ -8,9 +8,9 @@ impl App {
     pub(crate) fn new_embedded(ctx: egui::Context) -> App {
         let settings = Settings::load();
         let mut app = Self::with(ctx, settings, false);
-        app.welcome = None;
-        app.embedded_live_session = true;
-        app.library_scan_started = false;
+        app.modals.welcome = None;
+        app.shell.embedded_live_session = true;
+        app.shell.library_scan_started = false;
         app
     }
 
@@ -20,14 +20,14 @@ impl App {
         self.icons.icons.clear();
         // Pause launcher's PadThread while SessionHost's InputHub owns controller polling.
         self.nav.pads.set_front(false);
-        self.embedded_live_session = live_session;
-        self.pending_switch_game = None;
+        self.shell.embedded_live_session = live_session;
+        self.modals.pending_switch_game = None;
         self.nav.focus_configure = false;
         let loaded = Settings::load();
         if !loaded.unread {
             self.settings = loaded.clone();
-            self.settings_base = loaded;
-            self.settings_seen = store::Settings::modified();
+            self.settings_sync.base = loaded;
+            self.settings_sync.seen = store::Settings::modified();
         }
         self.lib.reload_recent();
         self.lib.rebuild(&self.settings);
@@ -35,18 +35,19 @@ impl App {
 
     /// True if an embedded modal (such as Input Stage) or Switch Game confirmation is open.
     pub(crate) fn has_embedded_modal(&self) -> bool {
-        self.input_stage.is_some() || self.pending_switch_game.is_some()
+        self.modals.input_stage.is_some() || self.modals.pending_switch_game.is_some()
     }
 
     /// True while the Input Stage modal is open inside the embedded Library.
     pub(crate) fn has_input_stage_open(&self) -> bool {
-        self.input_stage.is_some()
+        self.modals.input_stage.is_some()
     }
 
     /// True while the Input Stage modal is open and its press-to-assign wizard is idle,
     /// so right-stick smooth scrolling can drive the modal's scroll area.
     pub(crate) fn input_stage_allows_scroll(&self) -> bool {
-        self.input_stage
+        self.modals
+            .input_stage
             .as_ref()
             .is_some_and(|s| !s.wizard_active())
     }
@@ -54,29 +55,29 @@ impl App {
     /// True if any full-window modal dialog (welcome, Input Stage, Switch Game) is open.
     #[cfg(windows)]
     pub(crate) fn has_modal(&self) -> bool {
-        self.welcome.is_some() || self.has_embedded_modal()
+        self.modals.welcome.is_some() || self.has_embedded_modal()
     }
 
     /// Logical-point rect of the empty middle top-bar spacer for native Win32 `HTCAPTION` hit-testing.
     #[cfg(windows)]
     pub(crate) fn titlebar_drag_rect(&self) -> Option<Rect> {
-        self.titlebar_drag_rect
+        self.window.titlebar_drag_rect
     }
 
     /// Closes an active embedded modal on Esc/B; returns true if one was handled.
     pub(crate) fn dismiss_embedded_modal(&mut self) -> bool {
-        if let Some(stage) = self.input_stage.as_mut() {
+        if let Some(stage) = self.modals.input_stage.as_mut() {
             if !stage.is_closing() && stage.dismiss_step() {
                 if theme::effects() {
                     stage.begin_close();
                 } else {
-                    self.input_stage = None;
+                    self.modals.input_stage = None;
                     self.nav.focus_configure = true;
                 }
             }
             return true;
         }
-        self.pending_switch_game.take().is_some()
+        self.modals.pending_switch_game.take().is_some()
     }
 
     /// Requests keyboard focus on the Library search input (e.g. on `Ctrl+F` inside `ShellUi`).
@@ -93,8 +94,8 @@ impl App {
 
     /// Detaches from an in-game session so the `App` can cleanly return to the desktop shell.
     pub(crate) fn detach_embedded(&mut self) {
-        self.embedded_live_session = false;
-        self.pending_switch_game = None;
+        self.shell.embedded_live_session = false;
+        self.modals.pending_switch_game = None;
         self.nav.focus_configure = false;
         self.icons.icons.clear();
     }
@@ -109,7 +110,7 @@ impl App {
     pub(crate) fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
         let before_entries = self.lib.entries.len();
         let before_scanning = self.lib.scanning;
-        let before_snack = self.snack.as_ref().map(|s| s.at);
+        let before_snack = self.modals.snack.as_ref().map(|s| s.at);
         let done = self.lib.poll_scan(&self.settings);
         if done {
             self.rekey_moved_games();
@@ -131,7 +132,7 @@ impl App {
                     }
             )
         });
-        let after_snack = self.snack.as_ref().map(|s| s.at);
+        let after_snack = self.modals.snack.as_ref().map(|s| s.at);
         done || icons_arrived
             || async_done
             || update_changed
@@ -139,17 +140,17 @@ impl App {
             || self.saves_view.is_loading()
             || matches!(self.lib.root_exes, RootExesState::Loading(..))
             || matches!(self.lib.programs, ProgramsState::Loading(..))
-            || self.settings_tab_anim_at.is_some()
-            || self.details_anim_at.is_some()
+            || self.views.settings_tab_anim_at.is_some()
+            || self.views.details_anim_at.is_some()
             || self.lib.entries.len() != before_entries
             || self.lib.scanning != before_scanning
             || self.lib.scanning
             || after_snack != before_snack
-            || self.snack.is_some()
-            || self.input_stage.is_some()
+            || self.modals.snack.is_some()
+            || self.modals.input_stage.is_some()
             || self.checks.fixing.is_some()
             || self.checks.inviting.is_some()
-            || !self.diag_rx.is_empty()
+            || !self.diag.pending.is_empty()
             || self.nav.recording.is_some()
             || self.nav.binding_input.is_some()
     }
@@ -170,8 +171,8 @@ impl App {
     pub(crate) fn sync_prefs_from_host(&mut self, prefs: &store::Prefs) {
         if self.settings.prefs != *prefs {
             self.settings.prefs = prefs.clone();
-            self.settings_base.prefs = prefs.clone();
-            self.settings_seen = store::Settings::modified();
+            self.settings_sync.base.prefs = prefs.clone();
+            self.settings_sync.seen = store::Settings::modified();
         }
     }
 
@@ -195,8 +196,8 @@ impl App {
         live_pads: &[crate::host::pad::DeviceInfo],
         live_kbm: &[crate::host::input_hub::KbmDeviceInfo],
     ) -> EmbeddedLibraryOutcome {
-        if !self.library_scan_started {
-            self.library_scan_started = true;
+        if !self.shell.library_scan_started {
+            self.shell.library_scan_started = true;
             self.lib.rescan(ui.ctx(), &self.settings);
         }
         let mut outcome = EmbeddedLibraryOutcome::default();
@@ -292,7 +293,7 @@ impl App {
 
         // Inline Switch Game confirmation bar when the player clicked Play on another game.
         ui.push_id("embedded-switch-confirm", |ui| {
-            if let Some(req) = self.pending_switch_game.clone() {
+            if let Some(req) = self.modals.pending_switch_game.clone() {
                 ui.add_space(8.0);
                 let sw_out = nav::scope_trapped(ui, "shell-switch-confirm", |ui| {
                     egui::Frame::new()
@@ -306,12 +307,13 @@ impl App {
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     if shell_chrome::pill_button(ui, t!("common.cancel"), false) {
-                                        self.pending_switch_game = None;
+                                        self.modals.pending_switch_game = None;
                                     }
                                     if shell_chrome::resume_button(ui, t!("shell.switch_game"))
                                         .clicked()
                                     {
-                                        outcome.switch_game = self.pending_switch_game.take();
+                                        outcome.switch_game =
+                                            self.modals.pending_switch_game.take();
                                     }
                                 },
                                 |ui| {
@@ -344,7 +346,7 @@ impl App {
         ui.add_space(6.0);
 
         // Full Library grid + elevated right-side Game Details card matching the other tabs.
-        let had_stage = self.input_stage.is_some();
+        let had_stage = self.modals.input_stage.is_some();
         let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
             nav::bridge_horizontal(&ctx, "shell-library", "shell-details");
@@ -397,7 +399,7 @@ impl App {
                 });
         } else {
             self.lib.details_rect = None;
-            self.details_anim_at = None;
+            self.views.details_anim_at = None;
         }
         egui::CentralPanel::default()
             .frame(
@@ -424,11 +426,11 @@ impl App {
             });
         nav::bridge_down(&ctx, "shell-top-bar", "shell-library");
 
-        if let Some(mut stage) = self.input_stage.take() {
+        if let Some(mut stage) = self.modals.input_stage.take() {
             if !had_stage && live_pads.is_empty() && live_kbm.is_empty() {
                 // Defer painting by 1 frame so SessionHost sees `input_stage_open() == true`
                 // and supplies live InputHub pads/KBM before the dock first appears.
-                self.input_stage = Some(stage);
+                self.modals.input_stage = Some(stage);
                 ctx.request_repaint();
             } else {
                 stage.pad_scroll_vel = self.nav.pad_scroll_y;
@@ -453,7 +455,7 @@ impl App {
                     }
                     ctx.request_repaint();
                 } else {
-                    self.input_stage = Some(stage);
+                    self.modals.input_stage = Some(stage);
                 }
             }
         }
@@ -476,7 +478,7 @@ impl App {
     /// Takes any transient snackbar message emitted by embedded `Players` cards so `ShellUi`
     /// can present it with its unified toast pill (preserving full tone & icon semantics).
     pub(crate) fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
-        self.snack.take().map(|s| (s.text, s.tone))
+        self.modals.snack.take().map(|s| (s.text, s.tone))
     }
 
     /// Forwards right-stick smooth scroll velocity (`px/s`) from `ShellUi` into the embedded
@@ -512,13 +514,13 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn enable_inprocess_split(&mut self) {
-        self.inprocess_split_enabled = true;
+        self.shell.inprocess_split_enabled = true;
     }
 
     #[cfg(windows)]
     pub(super) fn set_window_chrome(&mut self, custom_chrome: bool, maximized: bool) {
-        self.custom_chrome = custom_chrome;
-        self.window_maximized = maximized;
+        self.window.custom_chrome = custom_chrome;
+        self.window.maximized = maximized;
     }
 
     #[cfg(windows)]
@@ -529,12 +531,12 @@ impl App {
 
     #[cfg(windows)]
     pub(super) fn has_pending_inprocess_split(&self) -> bool {
-        self.pending_inprocess_split.is_some()
+        self.shell.pending_inprocess_split.is_some()
     }
 
     #[cfg(windows)]
     pub(super) fn take_inprocess_split(&mut self) -> Option<(String, String, Vec<String>, u8)> {
-        self.pending_inprocess_split.take()
+        self.shell.pending_inprocess_split.take()
     }
 
     #[cfg(windows)]
@@ -552,8 +554,8 @@ impl App {
         let loaded = Settings::load();
         if !loaded.unread {
             self.settings = loaded.clone();
-            self.settings_base = loaded;
-            self.settings_seen = store::Settings::modified();
+            self.settings_sync.base = loaded;
+            self.settings_sync.seen = store::Settings::modified();
         }
         self.lib.rebuild(&self.settings);
         let (exit_code, stderr, user_closed) = match &result {
@@ -571,8 +573,8 @@ impl App {
             );
         }
         if !key.is_empty() {
-            self.diag.remove(key);
-            self.diag_rx.retain(|d| d.key != key);
+            self.diag.results.remove(key);
+            self.diag.pending.retain(|d| d.key != key);
             self.analyze_run_end(
                 key.to_string(),
                 split_players.max(1),

@@ -139,7 +139,7 @@ fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
     );
 
     // Entering fullscreen clears any pending debounce and leaves the saved Desktop Mode place intact.
-    app.window_settling = Some((couch_rect, settled_at));
+    app.window.settling = Some((couch_rect, settled_at));
     let mut raw = egui::RawInput::default();
     let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
     vp.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
@@ -147,13 +147,13 @@ fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
     vp.fullscreen = Some(true);
     run_test_frame(&ctx, raw, |ui| app.remember_window(ui.ctx()));
     assert_eq!(app.settings.window, Some(saved));
-    assert!(app.window_settling.is_none());
+    assert!(app.window.settling.is_none());
 
     // In non-Windows couch_mode, remember_window skips even if the compositor reports fullscreen=false.
     #[cfg(not(windows))]
     {
-        app.couch_mode = true;
-        app.window_settling = Some((couch_rect, settled_at));
+        app.window.couch_mode = true;
+        app.window.settling = Some((couch_rect, settled_at));
         let mut raw = egui::RawInput::default();
         let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         vp.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
@@ -161,7 +161,7 @@ fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
         vp.fullscreen = Some(false);
         run_test_frame(&ctx, raw, |ui| app.remember_window(ui.ctx()));
         assert_eq!(app.settings.window, Some(saved));
-        assert!(app.window_settling.is_none());
+        assert!(app.window.settling.is_none());
     }
 }
 
@@ -592,14 +592,17 @@ fn a_problem_stays_until_dismissed() {
         .checked_sub(Duration::from_secs(120))
         .unwrap();
     app.say("saved", true);
-    app.snack.as_mut().unwrap().at = long_ago;
+    app.modals.snack.as_mut().unwrap().at = long_ago;
     run(&mut app, vec![]);
-    assert!(app.snack.is_none(), "a good snack goes after a while");
+    assert!(
+        app.modals.snack.is_none(),
+        "a good snack goes after a while"
+    );
     app.say("couldn't fix the firewall", false);
-    app.snack.as_mut().unwrap().at = long_ago;
+    app.modals.snack.as_mut().unwrap().at = long_ago;
     run(&mut app, vec![]);
     run(&mut app, vec![]);
-    assert!(app.snack.is_some(), "a problem stays");
+    assert!(app.modals.snack.is_some(), "a problem stays");
     let rect: Rect = ctx
         .data(|d| d.get_temp(egui::Id::unique("snack-rect")))
         .unwrap();
@@ -612,7 +615,7 @@ fn a_problem_stays_until_dismissed() {
     };
     run(&mut app, vec![egui::Event::PointerMoved(at), click(true)]);
     run(&mut app, vec![click(false)]);
-    assert!(app.snack.is_none(), "a click dismisses it");
+    assert!(app.modals.snack.is_none(), "a click dismisses it");
 }
 
 /// Every card in the grid answers the pointer: hovered and clicked at its middle, it's
@@ -1010,22 +1013,22 @@ fn window_renders() {
             a.open_view(View::Settings, false)
         }),
         ("settings-overlay", &|a: &mut App| {
-            a.settings_tab = settings::Tab::Overlay
+            a.views.settings_tab = settings::Tab::Overlay
         }),
         ("welcome", &|a: &mut App| {
-            a.view = View::Library;
-            a.welcome = Some(welcome::Welcome::new(&a.settings.prefs));
+            a.views.current = View::Library;
+            a.modals.welcome = Some(welcome::Welcome::new(&a.settings.prefs));
         }),
         ("welcome-who", &|a: &mut App| {
-            let w = a.welcome.as_mut().unwrap();
+            let w = a.modals.welcome.as_mut().unwrap();
             w.step = welcome::WelcomeStep::Who;
             w.preview_choices(true, true, false);
         }),
         ("welcome-done", &|a: &mut App| {
-            a.welcome.as_mut().unwrap().step = welcome::WelcomeStep::Done
+            a.modals.welcome.as_mut().unwrap().step = welcome::WelcomeStep::Done
         }),
         ("list", &|a: &mut App| {
-            a.welcome = None;
+            a.modals.welcome = None;
             a.settings.list_view = true;
             a.nav.pad_mode = true;
         }),
@@ -1123,12 +1126,12 @@ fn window_renders() {
             a.sessions.sessions.clear();
             a.lib.selected = None;
             a.open_view(View::Settings, false);
-            a.settings_tab = settings::Tab::About;
+            a.views.settings_tab = settings::Tab::About;
             crate::update::preview();
         }),
         ("settings-help", &|a: &mut App| {
             a.open_view(View::Settings, false);
-            a.settings_tab = settings::Tab::Help;
+            a.views.settings_tab = settings::Tab::Help;
         }),
     ];
     for (name, set) in scenes {
@@ -1397,7 +1400,7 @@ fn steamos_prompt_state_and_ui_renders() {
         ("steamos-settings", View::Settings),
     ] {
         app.open_view(view, false);
-        app.settings_tab = settings::Tab::General;
+        app.views.settings_tab = settings::Tab::General;
         let mut canvas = Canvas::new(w, h);
         for i in 0..4 {
             t += 0.4;
@@ -1601,25 +1604,25 @@ fn library_controller_page_jump_and_search_selection_flow() {
     // SnackTone lifetimes & error classification for controller connect/disconnect toasts.
     app.say_tone("Connected", SnackTone::PadConnected);
     assert_eq!(
-        app.snack.as_ref().unwrap().lasts(),
+        app.modals.snack.as_ref().unwrap().lasts(),
         Some(Duration::from_secs(4))
     );
-    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    assert!(!app.modals.snack.as_ref().unwrap().tone.is_error());
     app.say_tone("Disconnected", SnackTone::PadDisconnected);
     assert_eq!(
-        app.snack.as_ref().unwrap().lasts(),
+        app.modals.snack.as_ref().unwrap().lasts(),
         Some(Duration::from_secs(4))
     );
-    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    assert!(!app.modals.snack.as_ref().unwrap().tone.is_error());
     app.say("Error", false);
-    assert_eq!(app.snack.as_ref().unwrap().lasts(), None);
-    assert!(app.snack.as_ref().unwrap().tone.is_error());
+    assert_eq!(app.modals.snack.as_ref().unwrap().lasts(), None);
+    assert!(app.modals.snack.as_ref().unwrap().tone.is_error());
     app.say("Saved", true);
     assert_eq!(
-        app.snack.as_ref().unwrap().lasts(),
+        app.modals.snack.as_ref().unwrap().lasts(),
         Some(Duration::from_secs(5))
     );
-    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    assert!(!app.modals.snack.as_ref().unwrap().tone.is_error());
 }
 
 /// Runs one headless `egui` frame and clears `textures_delta` so `epaint` never panics on drop.
@@ -2078,8 +2081,8 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
         ..Default::default()
     };
     let mut app = App::new_embedded(ctx.clone());
-    app.library_scan_started = true;
-    app.input_stage = Some(super::input_stage::InputStage::open(
+    app.shell.library_scan_started = true;
+    app.modals.input_stage = Some(super::input_stage::InputStage::open(
         "demo-game".into(),
         "Demo Game".into(),
         2,
@@ -2123,7 +2126,7 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
         "InputStage should remain open while rendering live pads"
     );
     assert_eq!(
-        app.input_stage.as_ref().map(|s| s.pad_scroll_vel),
+        app.modals.input_stage.as_ref().map(|s| s.pad_scroll_vel),
         Some(420.0),
         "embedded InputStage should receive forwarded right-stick scroll velocity"
     );
@@ -2140,7 +2143,7 @@ fn embedded_library_right_stick_scroll_targets_focused_pane() {
         ..Default::default()
     };
     let mut app = App::new_embedded(ctx.clone());
-    app.library_scan_started = true;
+    app.shell.library_scan_started = true;
     app.set_embedded_pad_mode(true);
     assert!(
         app.nav.pad_mode,
