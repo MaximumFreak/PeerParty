@@ -104,7 +104,7 @@ fn key(h: *const SecHandle) -> Option<Handle> {
     if h.is_null() {
         return None;
     }
-    let h = unsafe { &*h };
+    let h = unsafe { std::ptr::read_unaligned(h) };
     (h.dwLower != 0 || h.dwUpper != 0).then_some((h.dwLower, h.dwUpper))
 }
 
@@ -144,8 +144,15 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
 }
 
 fn remember_twin(real: *const SecHandle, twin: SecHandle) {
-    if let Some(k) = key(real) {
-        crate::sys::lock(&TWINS).get_or_insert_with(HashMap::new).insert(k, twin);
+    let displaced = if let Some(k) = key(real) {
+        crate::sys::lock(&TWINS).get_or_insert_with(HashMap::new).insert(k, twin)
+    } else {
+        Some(twin)
+    };
+    if let Some(mut old) = displaced {
+        if let Some(orig) = FREE_CRED.get() {
+            unsafe { orig.call(&mut old) };
+        }
     }
 }
 
@@ -161,7 +168,7 @@ unsafe fn w_text(p: *const u16) -> String {
         return String::new();
     }
     let mut n = 0;
-    while unsafe { *p.add(n) } != 0 && n < 4096 {
+    while n < 4096 && unsafe { p.add(n).read_unaligned() } != 0 {
         n += 1;
     }
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
@@ -300,7 +307,7 @@ crate::sys::ffi::ffi_fn! {
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
         let r = unsafe { ISC_A.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
-        if twin {
+        if twin && r >= 0 {
             note_context(new_ctx);
         }
         r
@@ -326,7 +333,7 @@ crate::sys::ffi::ffi_fn! {
         let twin = twin_handle.is_some();
         let use_cred = twin_handle.as_mut().map_or(cred, |t| t as *mut SecHandle);
         let r = unsafe { ISC_W.get().unwrap().call(use_cred, ctx, target, req, reserved, rep, input, reserved2, new_ctx, output, attrs, expiry) };
-        if twin {
+        if twin && r >= 0 {
             note_context(new_ctx);
         }
         r
