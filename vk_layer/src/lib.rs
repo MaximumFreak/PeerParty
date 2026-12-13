@@ -1849,6 +1849,10 @@ mod linux {
                 let mut done_semaphore: Option<vk::VkSemaphore> = None;
                 let mut dead_captures: Vec<SwapchainCapture> = Vec::new();
                 let mut pace_ring: Option<Arc<PaceRing>> = None;
+                let submit_qlock = state
+                    .has_virtual_swapchain
+                    .load(Ordering::Acquire)
+                    .then(|| state.queue_lock(queue));
                 {
                     let mut inner = state.inner.lock();
                     // Pick the first tracked real swapchain in this present batch.
@@ -1899,12 +1903,15 @@ mod linux {
                                 {
                                     let (sem, act) = cap.on_present(
                                         state.device(),
-                                        queue,
                                         funcs,
                                         swap_img,
                                         &present_info,
                                         state.local_mods.as_ref(),
                                         client,
+                                        |submit_info, fence| {
+                                            let _qguard = submit_qlock.as_deref().map(Mutex::lock);
+                                            (funcs.queue_submit)(queue, 1, submit_info, fence)
+                                        },
                                     );
                                     done_semaphore = sem;
                                     action = act;

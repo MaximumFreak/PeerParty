@@ -786,12 +786,12 @@ impl SwapchainCapture {
     pub(crate) unsafe fn on_present(
         &mut self,
         device: vk::VkDevice,
-        queue: vk::VkQueue,
         funcs: &CaptureFuncs,
         swapchain_image: vk::VkImage,
         present_info: &vk::VkPresentInfoKHR,
         local_mods: Option<&LocalModifierSupport>,
         client: &mut DmabufClient,
+        submit_queue: impl FnOnce(&vk::VkSubmitInfo, vk::VkFence) -> vk::VkResult,
     ) -> (Option<vk::VkSemaphore>, PresentAction) {
         // Drain any Release / HostCaps / SurfaceReject replies without blocking.
         let mut rejected_linear = false;
@@ -1017,9 +1017,7 @@ impl SwapchainCapture {
             p_signal_semaphores: &slot.done_semaphore,
         };
 
-        if unsafe { (funcs.queue_submit)(queue, 1, &submit_info, slot.export_fence) }
-            != vk::VK_SUCCESS
-        {
+        if submit_queue(&submit_info, slot.export_fence) != vk::VK_SUCCESS {
             return (None, PresentAction::Keep);
         }
 

@@ -1296,7 +1296,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
             signal_count: 2,
             signals: signals.as_ptr(),
         };
-        if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
+        if submit_on_queue(fx.submit, queue, &submit, fence) != 0 {
             crate::log_throttled!(3, |n| log!(
                 "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
             ));
@@ -1318,7 +1318,7 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         signals: &sem,
     };
     in_flight[slot].store(generation, Ordering::Release);
-    if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
+    if submit_on_queue(fx.submit, queue, &submit, fence) != 0 {
         in_flight[slot].store(0, Ordering::Release);
         crate::log_throttled!(3, |n| log!(
             "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
@@ -1340,6 +1340,24 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         in_flight[slot].store(0, Ordering::Release);
     }
     Some(sem)
+}
+
+/// Submits a real-swapchain capture command buffer on `queue`, serializing with the
+/// per-queue submit lock whenever a virtual swapchain is also active on the device so
+/// `vkAcquireNextImageKHR`'s empty sync submit never races on the same `VkQueue`.
+fn submit_on_queue(
+    submit_fn: unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
+    queue: usize,
+    submit: &SubmitInfo,
+    fence: u64,
+) -> i32 {
+    if super::virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
+        super::virtual_swapchain::with_queue_submit_lock(queue, || unsafe {
+            submit_fn(queue, 1, submit, fence)
+        })
+    } else {
+        unsafe { submit_fn(queue, 1, submit, fence) }
+    }
 }
 
 /// Whether frames presented on queue `family` of `d` can be copied: not on a queue that
@@ -1565,7 +1583,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         signal_count: 1,
         signals: &sem,
     };
-    if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
+    if submit_on_queue(fx.submit, queue, &submit, fence) != 0 {
         return None;
     }
     c.entries[e].busy.store(true, Ordering::Release);
