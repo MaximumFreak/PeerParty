@@ -1074,17 +1074,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-pub(super) fn merge_present_result(acc: i32, item: i32) -> i32 {
-    if acc < 0 {
-        acc
-    } else if item < 0 {
-        item
-    } else if acc != VK_SUCCESS {
-        acc
-    } else {
-        item
-    }
-}
+pub(super) use peerparty_vk_proto::vk_swapchain::merge_present_result;
 
 /// The overlay drawn into the image, then the image copied for the session's window (or,
 /// for a virtual swapchain, released directly to `VK_QUEUE_FAMILY_EXTERNAL` with the shared

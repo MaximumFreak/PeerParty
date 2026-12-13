@@ -20,15 +20,17 @@ use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::vk_ffi::{
     VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
 };
-#[cfg(test)]
-pub(super) use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
-pub(super) use peerparty_vk_proto::vk_swapchain::{
-    SlotState, VIRTUAL_SWAPCHAIN_HANDLE_BASE, copy_swapchain_images, is_virtual_swapchain_enabled,
-    pick_virtual_slot, present_barrier_masks,
-};
 use peerparty_vk_proto::vk_swapchain::{
-    VirtualSwapchainGeometry, extract_image_format_list, is_virtual_swapchain_geometry_eligible,
-    present_release_src_queue_family,
+    PresentReleaseBarrier, PresentWaitStages, VirtualSlotRing, VirtualSwapchainGeometry,
+    acquire_deadline, extract_virtual_image_params, is_virtual_swapchain_eligible,
+    virtual_image_usage as proto_virtual_image_usage,
+};
+#[cfg(test)]
+pub(super) use peerparty_vk_proto::vk_swapchain::{
+    SlotState, is_virtual_swapchain_enabled_val, pick_virtual_slot, present_barrier_masks,
+};
+pub(super) use peerparty_vk_proto::vk_swapchain::{
+    VIRTUAL_SWAPCHAIN_HANDLE_BASE, copy_swapchain_images, is_virtual_swapchain_enabled,
 };
 
 use super::super::capture::{self, D3d11Ring};
@@ -122,20 +124,20 @@ pub(super) fn should_try() -> bool {
 /// Returns `true` when `info` describes a standard 2D swapchain that can be backed directly
 /// by a `SLOTS`-image `D3d11Ring` imported into Vulkan without losing required semantics.
 pub(super) fn is_eligible_info(info: &SwapchainInfo) -> bool {
-    if vkcapture::twin(info.format).is_none() {
-        return false;
-    }
-    is_virtual_swapchain_geometry_eligible(VirtualSwapchainGeometry {
-        width: info.width,
-        height: info.height,
-        array_layers: info.layers,
-        min_image_count: info.min_images,
-        image_usage: info.usage,
-        flags: info.flags,
-        sharing_mode: info.sharing,
-        queue_family_index_count: info.family_count,
-        has_queue_family_indices: info.families != 0,
-    })
+    is_virtual_swapchain_eligible(
+        info.format,
+        VirtualSwapchainGeometry {
+            width: info.width,
+            height: info.height,
+            array_layers: info.layers,
+            min_image_count: info.min_images,
+            image_usage: info.usage,
+            flags: info.flags,
+            sharing_mode: info.sharing,
+            queue_family_index_count: info.family_count,
+            has_queue_family_indices: info.families != 0,
+        },
+    )
 }
 
 /// D3D11 bind flags for virtual swapchain backing textures matching `vk_usage`.
@@ -150,7 +152,7 @@ pub(super) fn d3d11_bind_flags(vk_usage: u32) -> u32 {
 /// Vulkan image usage flags for imported virtual swapchain images: preserves the game's
 /// requested usage and ensures `COLOR_ATTACHMENT_BIT` so the in-game overlay can draw.
 pub(super) fn virtual_image_usage(vk_usage: u32) -> u32 {
-    vk_usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    proto_virtual_image_usage(vk_usage, true)
 }
 
 /// Updates `HAS_VIRTUAL_SWAPCHAIN` from `world.virtual_swaps`.
@@ -172,14 +174,12 @@ pub(super) struct VirtualSwapchain {
     release_sem: u64,
     image_usage: u32,
     is_concurrent: bool,
-    retired: bool,
     reported_epoch: u64,
     present_queue: Option<usize>,
     /// Command pool and per-slot `(cmd, fence, done_sem)` on the presenting queue family.
     cmd_pool: Option<(u32, u64)>,
     cmd_entries: Vec<(usize, u64, u64)>,
-    slots: [SlotState; SLOTS],
-    next_idx: usize,
+    slot_ring: VirtualSlotRing,
 }
 
 unsafe impl Send for VirtualSwapchain {}
@@ -221,23 +221,14 @@ impl VirtualSwapchain {
         let mut ring = D3d11Ring::new(d3d_dev, info.width, info.height, dxgi, d3d_bind)?;
         ring.color_space = vkcapture::dxgi_color_space(info.color_space);
 
-        let mutable = info.flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR != 0;
-        let img_flags = if mutable {
-            VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
-        } else {
-            0
-        };
-        let view_formats = if mutable {
-            unsafe { extract_image_format_list(info.next as *const c_void) }
-        } else {
-            Vec::new()
-        };
-        let queue_families: Vec<u32> = if info.sharing == 1 {
-            let count = (info.family_count as usize).min(16);
-            let ptr = info.families as *const u32;
-            (0..count).map(|i| unsafe { *ptr.add(i) }).collect()
-        } else {
-            Vec::new()
+        let params = unsafe {
+            extract_virtual_image_params(
+                info.flags,
+                info.next as *const c_void,
+                info.sharing,
+                info.family_count,
+                info.families as *const u32,
+            )
         };
         let usage = virtual_image_usage(info.usage);
 
@@ -252,11 +243,11 @@ impl VirtualSwapchain {
                 info.width,
                 info.height,
                 info.format,
-                img_flags,
+                params.image_flags,
                 usage,
                 info.sharing,
-                &queue_families,
-                &view_formats,
+                &params.queue_families,
+                &params.view_formats,
             ) {
                 Some(im) => images.push(im),
                 None => {
@@ -305,14 +296,12 @@ impl VirtualSwapchain {
             content_sem,
             release_sem,
             image_usage: usage,
-            is_concurrent: info.sharing == 1,
-            retired: false,
+            is_concurrent: params.is_concurrent,
             reported_epoch,
             present_queue: None,
             cmd_pool: None,
             cmd_entries: Vec::new(),
-            slots: [SlotState::default(); SLOTS],
-            next_idx: 0,
+            slot_ring: VirtualSlotRing::new(SLOTS),
         };
         world.virtual_swaps.insert(handle, vsc);
         sync_has_virtual_swapchain(world);
@@ -326,7 +315,7 @@ impl VirtualSwapchain {
     }
 
     pub(super) fn retire(&mut self) {
-        self.retired = true;
+        self.slot_ring.retire();
     }
 
     pub(super) fn vk_images(&self) -> Vec<u64> {
@@ -346,14 +335,13 @@ impl VirtualSwapchain {
     }
 
     fn reclaim_gpu_slots(&mut self, fx: &Funcs) {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.gpu_pending
-                && let Some(&(_, fence, _)) = self.cmd_entries.get(i)
-                && unsafe { (fx.wait_fences)(self.dev, 1, &fence, 1, 0) } == 0
-            {
-                slot.gpu_pending = false;
-            }
-        }
+        let dev = self.dev;
+        let cmd_entries = &self.cmd_entries;
+        self.slot_ring.reclaim_gpu_slots(|i| {
+            cmd_entries.get(i).is_some_and(
+                |&(_, fence, _)| unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 0) } == 0,
+            )
+        });
     }
 
     fn ensure_cmd_pool(&mut self, fx: &Funcs, family: u32) -> bool {
@@ -373,9 +361,7 @@ impl VirtualSwapchain {
                     )
                 };
             }
-            for slot in &mut self.slots {
-                slot.gpu_pending = false;
-            }
+            self.slot_ring.clear_all_gpu_pending();
             destroy_ring(
                 fx,
                 self.dev,
@@ -395,14 +381,9 @@ impl VirtualSwapchain {
     /// in-flight present submits) and drops its `D3d11Ring`.
     pub(super) fn destroy(mut self, fx: &Funcs, dev: usize) {
         let pending_fences: Vec<u64> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                s.gpu_pending
-                    .then(|| self.cmd_entries.get(i).map(|e| e.1))
-                    .flatten()
-            })
+            .slot_ring
+            .pending_gpu_indices()
+            .filter_map(|i| self.cmd_entries.get(i).map(|e| e.1))
             .collect();
         if !pending_fences.is_empty() {
             unsafe {
@@ -477,11 +458,7 @@ pub(super) unsafe fn acquire(
 
     let start = Instant::now();
     let cap_deadline = start + Duration::from_millis(SLOT_WAIT_CAP_MS);
-    let deadline = if timeout == 0 || timeout == u64::MAX {
-        None
-    } else {
-        start.checked_add(Duration::from_nanos(timeout))
-    };
+    let deadline = acquire_deadline(start, timeout);
     let mut reading_yields = 0u32;
 
     let (slot_idx, signal_queue, default_family, submit_fn) = loop {
@@ -512,7 +489,7 @@ pub(super) unsafe fn acquire(
             let Some(vsc) = world.virtual_swaps.get_mut(&swapchain) else {
                 return Some(VK_ERROR_OUT_OF_DATE_KHR);
             };
-            if vsc.retired || capture::pixels() {
+            if vsc.slot_ring.is_retired() || capture::pixels() {
                 return Some(VK_ERROR_OUT_OF_DATE_KHR);
             }
             let Some(d) = world.devices.get_mut(&dev) else {
@@ -531,13 +508,11 @@ pub(super) unsafe fn acquire(
             let released = vsc.ring.released();
             let allow_busy_fallback =
                 timeout > 0 && start.elapsed() >= Duration::from_millis(SLOT_WAIT_CAP_MS);
-            if let Some(idx) =
-                pick_virtual_slot(&vsc.slots, vsc.next_idx, live, allow_busy_fallback, |s| {
-                    capture::is_slot_busy_for(generation, s, released)
-                })
-            {
-                vsc.slots[idx].acquired = true;
-                vsc.next_idx = (idx + 1) % SLOTS;
+            if let Some(idx) = vsc.slot_ring.try_acquire(
+                live && !allow_busy_fallback,
+                |s| capture::is_slot_busy_for(generation, s, released),
+                |_| false,
+            ) {
                 let queue = vsc.present_queue.or_else(|| {
                     world
                         .queues
@@ -548,11 +523,15 @@ pub(super) unsafe fn acquire(
                 AcquireAttempt::Picked(idx, queue, d.default_queue_family, fx.submit)
             } else {
                 let wait_info = if live && !allow_busy_fallback {
-                    let slots = vsc.slots;
+                    let slot_ring = &vsc.slot_ring;
                     capture::slot_wait_info_for(
                         generation,
                         SLOTS,
-                        |s| !slots[s].acquired && !slots[s].gpu_pending,
+                        |s| {
+                            slot_ring
+                                .slot(s)
+                                .is_some_and(|st| !st.acquired && !st.gpu_pending)
+                        },
                         released,
                     )
                 } else {
@@ -649,7 +628,7 @@ pub(super) unsafe fn acquire(
         if queue == 0 {
             let mut w = crate::sys::lock(&WORLD);
             if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-                vsc.slots[slot_idx].acquired = false;
+                vsc.slot_ring.cancel_acquired(slot_idx);
             }
             return Some(VK_ERROR_INITIALIZATION_FAILED);
         }
@@ -678,7 +657,7 @@ pub(super) unsafe fn acquire(
         if sync_res != VK_SUCCESS {
             let mut w = crate::sys::lock(&WORLD);
             if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-                vsc.slots[slot_idx].acquired = false;
+                vsc.slot_ring.cancel_acquired(slot_idx);
             }
             return Some(sync_res);
         }
@@ -697,14 +676,7 @@ pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
     let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) else {
         return false;
     };
-    if slot_idx >= SLOTS {
-        return false;
-    }
-    if vsc.retired || capture::pixels() {
-        vsc.slots[slot_idx].acquired = false;
-        return false;
-    }
-    true
+    vsc.slot_ring.check_presentable(slot_idx, capture::pixels())
 }
 
 struct PresentPrep {
@@ -761,28 +733,24 @@ pub(super) fn present_slot(
         let Some(vsc) = world.virtual_swaps.get_mut(&swapchain) else {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
-        if slot_idx >= SLOTS {
-            return (VK_ERROR_OUT_OF_DATE_KHR, None);
-        }
-        if vsc.retired || capture::pixels() {
-            vsc.slots[slot_idx].acquired = false;
+        if !vsc.slot_ring.check_presentable(slot_idx, capture::pixels()) {
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         }
         vsc.ensure_reported();
         vsc.present_queue = Some(queue);
         let Some(d) = world.devices.get_mut(&dev) else {
-            vsc.slots[slot_idx].acquired = false;
+            vsc.slot_ring.cancel_acquired(slot_idx);
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
         if d.funcs.is_none() {
             d.funcs = super::funcs(dev);
         }
         let Some(fx) = d.funcs.as_ref() else {
-            vsc.slots[slot_idx].acquired = false;
+            vsc.slot_ring.cancel_acquired(slot_idx);
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         };
         if !vsc.ensure_cmd_pool(fx, family) {
-            vsc.slots[slot_idx].acquired = false;
+            vsc.slot_ring.cancel_acquired(slot_idx);
             return (VK_ERROR_OUT_OF_DATE_KHR, None);
         }
         let (cmd, fence, done_sem) = vsc.cmd_entries[slot_idx];
@@ -798,7 +766,7 @@ pub(super) fn present_slot(
             content_sem: vsc.content_sem,
             image_usage: vsc.image_usage,
             is_concurrent: vsc.is_concurrent,
-            gpu_pending: vsc.slots[slot_idx].gpu_pending,
+            gpu_pending: vsc.slot_ring.slot(slot_idx).is_some_and(|s| s.gpu_pending),
             generation: vsc.ring.generation,
             ready,
             wait_fences: fx.wait_fences,
@@ -816,38 +784,20 @@ pub(super) fn present_slot(
     {
         let mut w = crate::sys::lock(&WORLD);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-            vsc.slots[slot_idx].acquired = false;
+            vsc.slot_ring.cancel_acquired(slot_idx);
         }
         return (VK_ERROR_OUT_OF_DATE_KHR, None);
     }
 
-    let (src_stage, src_access) = present_barrier_masks(prep.image_usage);
-    let bar = ImageBarrier {
-        s_type: 45,
-        next: 0,
-        src_access,
-        dst_access: 0,
-        old_layout: vkcapture::PRESENT_SRC,
-        new_layout: vkcapture::GENERAL,
-        src_family: present_release_src_queue_family(prep.is_concurrent, prep.family),
-        dst_family: vkcapture::QUEUE_FAMILY_EXTERNAL,
-        image: prep.image,
-        aspect: 1,
-        base_mip: 0,
-        mips: 1,
-        base_layer: 0,
-        layers: 1,
-    };
-
-    let actual_wait_count = if waits.is_null() { 0 } else { wait_count };
-    let (short, long);
-    let stages: &[u32] = if actual_wait_count <= 16 {
-        short = [src_stage; 16];
-        &short[..actual_wait_count as usize]
-    } else {
-        long = vec![src_stage; actual_wait_count as usize];
-        &long
-    };
+    let rel = PresentReleaseBarrier::new(
+        prep.image,
+        prep.image_usage,
+        prep.is_concurrent,
+        prep.family,
+    );
+    let bar = rel.to_raw();
+    let wait_stages = PresentWaitStages::new(wait_count, !waits.is_null(), rel.src_stage_mask);
+    let actual_wait_count = wait_stages.count();
 
     let signals_two = [prep.done_sem, prep.content_sem];
     let signal_values_two = [0u64, prep.ready];
@@ -876,11 +826,7 @@ pub(super) fn present_slot(
         } else {
             std::ptr::null()
         },
-        stages: if actual_wait_count > 0 {
-            stages.as_ptr()
-        } else {
-            std::ptr::null()
-        },
+        stages: wait_stages.as_ptr(),
         cmd_count: 1,
         cmds: &prep.cmd,
         signal_count,
@@ -903,8 +849,8 @@ pub(super) fn present_slot(
             unsafe {
                 (prep.barrier)(
                     prep.cmd,
-                    src_stage,
-                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    rel.src_stage_mask,
+                    rel.dst_stage_mask,
                     0,
                     0,
                     0,
@@ -926,10 +872,8 @@ pub(super) fn present_slot(
     {
         let mut w = crate::sys::lock(&WORLD);
         if let Some(vsc) = w.virtual_swaps.get_mut(&swapchain) {
-            vsc.slots[slot_idx].acquired = false;
-            if submit_ok {
-                vsc.slots[slot_idx].gpu_pending = true;
-            }
+            vsc.slot_ring
+                .finish_present(slot_idx, submit_ok, true, false);
         }
     }
 

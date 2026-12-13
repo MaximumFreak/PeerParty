@@ -16,15 +16,16 @@ use std::time::Duration;
 use peerparty_protocol::frame_ring::SLOTS;
 use peerparty_vk_proto::dmabuf::{
     DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufPlane, DmabufSurface,
-    MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
-};
-pub(crate) use peerparty_vk_proto::vk_swapchain::{
-    VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled, present_barrier_masks,
+    MAX_PLANES, vk_color_space_to_dxgi,
 };
 use peerparty_vk_proto::vk_swapchain::{
-    VirtualSwapchainGeometry, copy_swapchain_images, extract_image_format_list,
-    is_virtual_swapchain_geometry_eligible, pick_round_robin_slot,
-    present_release_src_queue_family,
+    PresentReleaseBarrier, PresentWaitStages, VirtualSlotRing, VirtualSwapchainGeometry,
+    copy_swapchain_images, extract_virtual_image_params,
+    is_virtual_swapchain_eligible as is_proto_virtual_swapchain_eligible,
+    virtual_swapchain_format_pair,
+};
+pub(crate) use peerparty_vk_proto::vk_swapchain::{
+    VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled,
 };
 
 use crate::capture::{
@@ -37,22 +38,20 @@ use crate::vk;
 /// Returns `true` when `info` describes a standard 2D swapchain that can be backed directly
 /// by a `SLOTS`-image zero-copy DMA-BUF ring without losing required Vulkan semantics.
 pub(crate) fn is_virtual_swapchain_eligible(info: &vk::VkSwapchainCreateInfoKHR) -> bool {
-    if vk_format_to_dxgi(info.image_format).is_none()
-        || vk_format_raw_unorm(info.image_format).is_none()
-    {
-        return false;
-    }
-    is_virtual_swapchain_geometry_eligible(VirtualSwapchainGeometry {
-        width: info.image_extent.width,
-        height: info.image_extent.height,
-        array_layers: info.image_array_layers,
-        min_image_count: info.min_image_count,
-        image_usage: info.image_usage,
-        flags: info.flags,
-        sharing_mode: info.image_sharing_mode,
-        queue_family_index_count: info.queue_family_index_count,
-        has_queue_family_indices: !info.p_queue_family_indices.is_null(),
-    })
+    is_proto_virtual_swapchain_eligible(
+        info.image_format,
+        VirtualSwapchainGeometry {
+            width: info.image_extent.width,
+            height: info.image_extent.height,
+            array_layers: info.image_array_layers,
+            min_image_count: info.min_image_count,
+            image_usage: info.image_usage,
+            flags: info.flags,
+            sharing_mode: info.image_sharing_mode,
+            queue_family_index_count: info.queue_family_index_count,
+            has_queue_family_indices: !info.p_queue_family_indices.is_null(),
+        },
+    )
 }
 
 /// Outcome of draining host IPC replies on a virtual swapchain.
@@ -89,8 +88,6 @@ struct VirtualSlot {
     done_semaphore: vk::VkSemaphore,
     export_fence: vk::VkFence,
     sync: SlotSync,
-    host_busy: bool,
-    acquired: bool,
 }
 
 struct ImageSpec<'a> {
@@ -116,12 +113,11 @@ pub(crate) struct VirtualSwapchain {
     force_linear: bool,
     has_external_fence_fd: bool,
     suboptimal: bool,
-    out_of_date: bool,
     cmd_pool: vk::VkCommandPool,
     cmd_pool_family: Option<u32>,
     present_queue: Option<vk::VkQueue>,
     slots: Vec<VirtualSlot>,
-    next_acquire_idx: usize,
+    ring: VirtualSlotRing,
     seq: u32,
 }
 
@@ -157,28 +153,16 @@ impl VirtualSwapchain {
         if !use_fence_fd {
             return None;
         }
-        let dxgi_format = vk_format_to_dxgi(orig.image_format)?;
-        let capture_vk_format = vk_format_raw_unorm(orig.image_format)?;
+        let (dxgi_format, capture_vk_format) = virtual_swapchain_format_pair(orig.image_format)?;
 
-        let mutable = (orig.flags & vk::VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) != 0;
-        let image_flags = if mutable {
-            vk::VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
-        } else {
-            0
-        };
-        let view_formats = if mutable {
-            unsafe { extract_image_format_list(orig.p_next) }
-        } else {
-            Vec::new()
-        };
-        let queue_families: Vec<u32> = if orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT
-        {
-            let count = (orig.queue_family_index_count as usize).min(16);
-            (0..count)
-                .map(|i| unsafe { *orig.p_queue_family_indices.add(i) })
-                .collect()
-        } else {
-            Vec::new()
+        let params = unsafe {
+            extract_virtual_image_params(
+                orig.flags,
+                orig.p_next,
+                orig.image_sharing_mode,
+                orig.queue_family_index_count,
+                orig.p_queue_family_indices,
+            )
         };
 
         let spec = ImageSpec {
@@ -186,10 +170,10 @@ impl VirtualSwapchain {
             height: orig.image_extent.height,
             vk_format: orig.image_format,
             usage: orig.image_usage,
-            flags: image_flags,
+            flags: params.image_flags,
             sharing_mode: orig.image_sharing_mode,
-            queue_families: &queue_families,
-            view_formats: &view_formats,
+            queue_families: &params.queue_families,
+            view_formats: &params.view_formats,
         };
 
         let can_drm_mod =
@@ -259,23 +243,23 @@ impl VirtualSwapchain {
         let send_res = client.send_msg(&DmabufMsg::Surface(surface), &export_fds);
         close_fds(&export_fds);
 
+        let slot_count = slots.len();
         let mut vsc = Self {
             surface: orig.surface,
             generation,
             capture_vk_format,
             image_usage: orig.image_usage,
-            is_concurrent: orig.image_sharing_mode == vk::VK_SHARING_MODE_CONCURRENT,
+            is_concurrent: params.is_concurrent,
             can_drm_mod,
             negotiated_with_caps,
             force_linear,
             has_external_fence_fd: use_fence_fd,
             suboptimal: false,
-            out_of_date: false,
             cmd_pool: 0,
             cmd_pool_family: None,
             present_queue: None,
             slots,
-            next_acquire_idx: 0,
+            ring: VirtualSlotRing::new(slot_count),
             seq: 0,
         };
 
@@ -611,8 +595,6 @@ impl VirtualSwapchain {
             done_semaphore,
             export_fence,
             sync: SlotSync::Ready,
-            host_busy: false,
-            acquired: false,
         };
         Some((slot, dmabuf_fd, drm_mod, plane_count, planes))
     }
@@ -674,17 +656,15 @@ impl VirtualSwapchain {
     }
 
     pub(crate) fn retire(&mut self) {
-        self.out_of_date = true;
+        self.ring.retire();
     }
 
     pub(crate) fn on_release(&mut self, slot: u8) {
-        if let Some(s) = self.slots.get_mut(usize::from(slot)) {
-            s.host_busy = false;
-        }
+        self.ring.mark_host_released(usize::from(slot));
     }
 
     pub(crate) fn on_surface_reject(&mut self, force_linear: bool) {
-        self.out_of_date = true;
+        self.ring.retire();
         if force_linear {
             self.force_linear = true;
         }
@@ -697,7 +677,7 @@ impl VirtualSwapchain {
         local_mods: Option<&LocalModifierSupport>,
         host_caps: Option<&DmabufHostCaps>,
     ) -> DrainOutcome {
-        if self.out_of_date {
+        if self.ring.is_retired() {
             return DrainOutcome::OutOfDate {
                 force_linear: self.force_linear,
             };
@@ -759,13 +739,11 @@ impl VirtualSwapchain {
         self.evaluate_status(local_mods, client.host_caps())
     }
 
-    fn is_slot_gpu_ready(
-        &mut self,
+    fn poll_slot_gpu_ready(
+        slot: &mut VirtualSlot,
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
-        idx: usize,
     ) -> bool {
-        let slot = &mut self.slots[idx];
         match slot.sync {
             SlotSync::Ready => true,
             SlotSync::Fence => {
@@ -787,38 +765,38 @@ impl VirtualSwapchain {
         }
     }
 
-    /// Picks the next free slot (rotating round-robin from `next_acquire_idx`), marks it
-    /// `acquired = true`, and returns its index.
+    /// Picks the next free slot (rotating round-robin), marks it `acquired = true`, and
+    /// returns its index.
     pub(crate) fn try_acquire_slot(
         &mut self,
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
     ) -> Option<usize> {
-        let num_slots = self.slots.len();
-        let idx = pick_round_robin_slot(num_slots, self.next_acquire_idx, |i| {
-            !self.slots[i].acquired
-                && !self.slots[i].host_busy
-                && self.is_slot_gpu_ready(device, funcs, i)
-        })?;
-        self.slots[idx].acquired = true;
-        self.next_acquire_idx = (idx + 1) % num_slots;
-        Some(idx)
+        let slots = &mut self.slots;
+        self.ring.try_acquire(
+            false,
+            |_| false,
+            |i| Self::poll_slot_gpu_ready(&mut slots[i], device, funcs),
+        )
     }
 
     /// Collects active `SyncFd` handles from non-acquired slots so `vkAcquireNextImageKHR`
     /// can poll them alongside the IPC socket without busy-spinning.
     pub(crate) fn collect_wait_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
-        self.slots.iter().filter_map(|slot| {
-            if !slot.acquired
-                && !slot.host_busy
-                && let SlotSync::SyncFd(fd) = slot.sync
-                && fd >= 0
-            {
-                Some(fd)
-            } else {
-                None
-            }
-        })
+        self.slots
+            .iter()
+            .zip(self.ring.slots().iter())
+            .filter_map(|(slot, state)| {
+                if !state.acquired
+                    && !state.host_busy
+                    && let SlotSync::SyncFd(fd) = slot.sync
+                    && fd >= 0
+                {
+                    Some(fd)
+                } else {
+                    None
+                }
+            })
     }
 
     unsafe fn ensure_cmd_pool(
@@ -885,7 +863,7 @@ impl VirtualSwapchain {
         queue_family: u32,
         queue: vk::VkQueue,
     ) -> Option<PresentPrep> {
-        if self.out_of_date || slot_idx >= self.slots.len() {
+        if self.ring.is_retired() || slot_idx >= self.slots.len() {
             return None;
         }
         self.present_queue = Some(queue);
@@ -921,8 +899,8 @@ impl VirtualSwapchain {
             }
             return;
         };
-        slot.acquired = false;
         let Some((sync_fd, exported_sync_fd)) = submit_result else {
+            self.ring.finish_present(slot_idx, false, false, false);
             return;
         };
         if let SlotSync::SyncFd(old_fd) = slot.sync {
@@ -940,24 +918,25 @@ impl VirtualSwapchain {
         } else {
             &[]
         };
-        if client.send_msg(&frame_msg, fds).is_ok() {
-            slot.host_busy = true;
-        }
-        slot.sync = if has_sync_fd {
-            SlotSync::SyncFd(sync_fd)
+        let host_busy = client.send_msg(&frame_msg, fds).is_ok();
+        let gpu_pending = if has_sync_fd {
+            slot.sync = SlotSync::SyncFd(sync_fd);
+            true
         } else if exported_sync_fd {
-            SlotSync::Ready
+            slot.sync = SlotSync::Ready;
+            false
         } else {
-            SlotSync::Fence
+            slot.sync = SlotSync::Fence;
+            true
         };
+        self.ring
+            .finish_present(slot_idx, true, gpu_pending, host_busy);
         self.seq = self.seq.wrapping_add(1);
     }
 
     /// Releases `acquired` if a present failed before `finish_present` ran.
     pub(crate) fn cancel_acquired(&mut self, slot_idx: usize) {
-        if let Some(slot) = self.slots.get_mut(slot_idx) {
-            slot.acquired = false;
-        }
+        self.ring.cancel_acquired(slot_idx);
     }
 
     /// Destroys all Vulkan resources owned by this virtual swapchain.
@@ -1007,41 +986,24 @@ pub(crate) unsafe fn record_and_submit_present(
         return None;
     }
 
-    let color_range = vk::VkImageSubresourceRange {
-        aspect_mask: vk::VK_IMAGE_ASPECT_COLOR_BIT,
-        base_mip_level: 0,
-        level_count: 1,
-        base_array_layer: 0,
-        layer_count: 1,
-    };
-    let (src_stage_mask, src_access_mask) = present_barrier_masks(prep.image_usage);
-    let barrier = vk::VkImageMemoryBarrier {
-        s_type: vk::VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        p_next: ptr::null(),
-        src_access_mask,
-        dst_access_mask: 0,
-        old_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        new_layout: vk::VK_IMAGE_LAYOUT_GENERAL,
-        src_queue_family_index: present_release_src_queue_family(
-            prep.is_concurrent,
-            prep.queue_family,
-        ),
-        dst_queue_family_index: vk::VK_QUEUE_FAMILY_EXTERNAL,
-        image: prep.image,
-        subresource_range: color_range,
-    };
+    let rel = PresentReleaseBarrier::new(
+        prep.image,
+        prep.image_usage,
+        prep.is_concurrent,
+        prep.queue_family,
+    );
     unsafe {
         (funcs.cmd_pipeline_barrier)(
             prep.cmd,
-            src_stage_mask,
-            vk::VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            rel.src_stage_mask,
+            rel.dst_stage_mask,
             0,
             0,
             ptr::null(),
             0,
             ptr::null(),
             1,
-            &barrier,
+            &rel.barrier,
         );
     }
 
@@ -1049,21 +1011,12 @@ pub(crate) unsafe fn record_and_submit_present(
         return None;
     }
 
-    let wait_count = if wait_semaphores.is_null() {
-        0
-    } else {
-        wait_semaphore_count
-    };
-    let wait_stages_stack = [src_stage_mask; 8];
-    let wait_stages_heap;
-    let wait_stages_ptr = if wait_count == 0 {
-        ptr::null()
-    } else if (wait_count as usize) <= wait_stages_stack.len() {
-        wait_stages_stack.as_ptr()
-    } else {
-        wait_stages_heap = vec![src_stage_mask; wait_count as usize];
-        wait_stages_heap.as_ptr()
-    };
+    let wait_stages = PresentWaitStages::new(
+        wait_semaphore_count,
+        !wait_semaphores.is_null(),
+        rel.src_stage_mask,
+    );
+    let wait_count = wait_stages.count();
 
     let submit_info = vk::VkSubmitInfo {
         s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1074,7 +1027,7 @@ pub(crate) unsafe fn record_and_submit_present(
         } else {
             ptr::null()
         },
-        p_wait_dst_stage_mask: wait_stages_ptr,
+        p_wait_dst_stage_mask: wait_stages.as_ptr(),
         command_buffer_count: 1,
         p_command_buffers: &prep.cmd,
         signal_semaphore_count: u32::from(signal_done_sem),
@@ -1111,7 +1064,9 @@ pub(crate) unsafe fn record_and_submit_present(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peerparty_vk_proto::vk_swapchain::is_virtual_swapchain_enabled_val;
+    use peerparty_vk_proto::vk_swapchain::{
+        is_virtual_swapchain_enabled_val, present_barrier_masks,
+    };
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
