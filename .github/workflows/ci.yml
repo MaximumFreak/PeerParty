@@ -225,7 +225,10 @@ jobs:
               pr_num = os.environ.get("PR_NUMBER", "")
               repo = os.environ["REPO"]
               res = subprocess.run(
-                  ["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_num}/files", "--jq", ".[].filename"],
+                  [
+                      "gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_num}/files",
+                      "--jq", ".[] | .filename, (.previous_filename // empty)",
+                  ],
                   capture_output=True, text=True,
               )
               if res.returncode != 0 or not res.stdout.strip():
@@ -257,12 +260,29 @@ jobs:
                       break
                   elif f.startswith("core/tests/"):
                       core_tests_only = True
+                  elif f.startswith("launcher/locales/"):
+                      # launcher_rt/build.rs embeds launcher/locales/*.txt for i18n.rs.
+                      if "launcher_rt" in member_set:
+                          changed_members.add("launcher_rt")
+                      if "launcher" in member_set:
+                          changed_members.add("launcher")
+                  elif f.startswith("docs/examples/patterns/"):
+                      # hook_rt unit tests include_str! docs/examples/patterns/*.json.
+                      if "hook_rt" in member_set:
+                          changed_members.add("hook_rt")
+                  elif f.startswith("docs/examples/rallyhere/"):
+                      # hook_rallyhere unit tests include_str! docs/examples/rallyhere/*.json.
+                      if "hook_rallyhere" in member_set:
+                          changed_members.add("hook_rallyhere")
                   elif non_code_re.match(f):
                       continue
                   else:
                       owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
                       if owner is not None:
                           changed_members.add(owner)
+                          # launcher/src/backend/windows/invite.rs tests include_str! hook/src/invite/mod.rs.
+                          if f == "hook/src/invite/mod.rs" and "launcher" in member_set:
+                              changed_members.add("launcher")
                       else:
                           # Conservatively run the full suite on unrecognized paths.
                           run_all = True
@@ -290,7 +310,11 @@ jobs:
                           queue.append(dep_by)
 
               hook_pkgs = [pkg_name[m] for m in all_hook_members if m in affected]
-              launcher_pkgs = [pkg_name[m] for m in all_launcher_members if m in affected]
+              launcher_affected = {m for m in all_launcher_members if m in affected}
+              # launcher_rt's i18n test scans all launcher*/src files for t!("...") keys.
+              if launcher_affected and "launcher_rt" in member_set:
+                  launcher_affected.add("launcher_rt")
+              launcher_pkgs = [pkg_name[m] for m in all_launcher_members if m in launcher_affected]
               test_core = core_tests_only or ("core" in affected) or ("protocol" in affected)
               test_hook = bool(hook_pkgs)
               test_launcher = bool(launcher_pkgs)
