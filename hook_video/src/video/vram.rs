@@ -8,9 +8,9 @@
 //! double-divides when WDDM has already lowered the per-process budget.
 
 use peerparty_base::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
 
 use retour::GenericDetour;
 
@@ -111,11 +111,58 @@ const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: u32 = 1;
 type QueryVideoMemoryInfoFn =
     unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32;
 
-static QUERY_VIDEO_MEM: OnceLock<GenericDetour<QueryVideoMemoryInfoFn>> = OnceLock::new();
-static ADAPTER_VRAM: LazyLock<Mutex<HashMap<usize, u64>>> =
-    LazyLock::new(|| Mutex::new("video.vram.adapter_vram", Default::default()));
-static LOGGED_DXGI: AtomicBool = AtomicBool::new(false);
-static LOGGED_VK: AtomicBool = AtomicBool::new(false);
+/// Armed DXGI VRAM budget detour (`OnceLock`, write-once during install, lock-free on read).
+struct VramHooks {
+    query_video_mem: OnceLock<GenericDetour<QueryVideoMemoryInfoFn>>,
+}
+
+impl VramHooks {
+    const fn new() -> Self {
+        Self {
+            query_video_mem: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated VRAM budget cache and one-shot diagnostic state.
+///
+/// Lock discipline:
+/// - `adapter_vram` is a leaf `traced::Mutex` holding at most 16 adapter entries; never
+///   acquired while holding any other `video` mutex or during COM `GetDesc1` vcalls.
+/// - `logged_dxgi` and `logged_vk` are lock-free `AtomicBool`s (`Relaxed`).
+struct VramState {
+    adapter_vram: Mutex<BTreeMap<usize, u64>>,
+    logged_dxgi: AtomicBool,
+    logged_vk: AtomicBool,
+}
+
+impl VramState {
+    const fn new() -> Self {
+        Self {
+            adapter_vram: Mutex::new("video.vram.adapter_vram", BTreeMap::new()),
+            logged_dxgi: AtomicBool::new(false),
+            logged_vk: AtomicBool::new(false),
+        }
+    }
+
+    fn cached_vram(&self, adapter: usize) -> Option<u64> {
+        crate::sys::lock(&self.adapter_vram).get(&adapter).copied()
+    }
+
+    fn cache_vram(&self, adapter: usize, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut cache = crate::sys::lock(&self.adapter_vram);
+        if cache.len() >= 16 && !cache.contains_key(&adapter) {
+            cache.clear();
+        }
+        cache.insert(adapter, bytes);
+    }
+}
+
+static HOOKS: VramHooks = VramHooks::new();
+static STATE: VramState = VramState::new();
 
 /// Fair-share divisor (`2..=16`) when `PEERPARTY_VRAM_SHARE` is enabled, else None.
 pub fn share() -> Option<u32> {
@@ -140,7 +187,7 @@ pub fn fair_budget(physical_bytes: u64, real_budget: u64, share: u32) -> u64 {
 /// fair-share VRAM budgeting is requested.
 pub fn install_dxgi() -> bool {
     let Some(n) = share() else { return false };
-    if QUERY_VIDEO_MEM.get().is_some() {
+    if HOOKS.query_video_mem.get().is_some() {
         return true;
     }
     let dxgi = com::module("dxgi.dll");
@@ -175,7 +222,7 @@ pub fn install_dxgi() -> bool {
     }
     let target: QueryVideoMemoryInfoFn = unsafe { std::mem::transmute(addr) };
     let armed = crate::sys::detour::try_arm(
-        &QUERY_VIDEO_MEM,
+        &HOOKS.query_video_mem,
         target,
         query_video_memory_info_hook as QueryVideoMemoryInfoFn,
         "video",
@@ -186,12 +233,12 @@ pub fn install_dxgi() -> bool {
         log!("video: DXGI VRAM budget sharing active (fair share for {n} copies)");
         true
     } else {
-        QUERY_VIDEO_MEM.get().is_some()
+        HOOKS.query_video_mem.get().is_some()
     }
 }
 
 fn dedicated_vram_of(adapter: usize) -> u64 {
-    if let Some(&bytes) = crate::sys::lock(&ADAPTER_VRAM).get(&adapter) {
+    if let Some(bytes) = STATE.cached_vram(adapter) {
         return bytes;
     }
     let mut desc: AdapterDesc1 = unsafe { std::mem::zeroed() };
@@ -200,13 +247,7 @@ fn dedicated_vram_of(adapter: usize) -> u64 {
         return 0;
     }
     let bytes = desc.dedicated_video_memory as u64;
-    if bytes > 0 {
-        let mut cache = crate::sys::lock(&ADAPTER_VRAM);
-        if cache.len() >= 16 {
-            cache.clear();
-        }
-        cache.insert(adapter, bytes);
-    }
+    STATE.cache_vram(adapter, bytes);
     bytes
 }
 
@@ -217,7 +258,13 @@ crate::sys::ffi::ffi_fn! {
         segment_group: u32,
         info: *mut VideoMemoryInfo,
     ) -> i32 {
-        let hr = unsafe { QUERY_VIDEO_MEM.get().unwrap().call(adapter, node, segment_group, info) };
+        let hr = unsafe {
+            HOOKS
+                .query_video_mem
+                .get()
+                .unwrap()
+                .call(adapter, node, segment_group, info)
+        };
         if hr < 0 || segment_group != SEGMENT_LOCAL || info.is_null() {
             return hr;
         }
@@ -230,7 +277,7 @@ crate::sys::ffi::ffi_fn! {
             if capped < before {
                 mem.budget = capped;
                 mem.available_for_reservation = mem.available_for_reservation.min(capped / 2);
-                if !LOGGED_DXGI.swap(true, Ordering::Relaxed) {
+                if !STATE.logged_dxgi.swap(true, Ordering::Relaxed) {
                     log!(
                         "video: DXGI local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB GPU)",
                         before / (1024 * 1024),
@@ -276,7 +323,7 @@ fn clamp_vulkan_budget_with(props: *mut VkMemoryProperties2, n: u32) {
                     let capped = fair_budget(heap.size, before, n);
                     if capped < before {
                         budget.heap_budget[i] = capped;
-                        if !LOGGED_VK.swap(true, Ordering::Relaxed) {
+                        if !STATE.logged_vk.swap(true, Ordering::Relaxed) {
                             log!(
                                 "video: Vulkan device-local VRAM budget {} MiB -> {} MiB (fair share for {n} copies of {} MiB heap)",
                                 before / (1024 * 1024),
@@ -356,5 +403,25 @@ mod tests {
             "device-local heap capped"
         );
         assert_eq!(budget.heap_budget[1], 12 * GIB, "system RAM heap untouched");
+    }
+
+    #[test]
+    fn vram_state_caches_adapters_and_bounds_entries() {
+        let state = VramState::new();
+        assert_eq!(state.cached_vram(1), None);
+        state.cache_vram(1, 0);
+        assert_eq!(state.cached_vram(1), None, "zero bytes not cached");
+        for i in 1..=16usize {
+            state.cache_vram(i, (i as u64) * GIB);
+        }
+        assert_eq!(state.cached_vram(1), Some(GIB));
+        assert_eq!(state.cached_vram(16), Some(16 * GIB));
+        // Updating an existing key at capacity does not clear the cache.
+        state.cache_vram(1, 2 * GIB);
+        assert_eq!(state.cached_vram(16), Some(16 * GIB));
+        // Inserting a 17th distinct adapter clears prior entries before inserting.
+        state.cache_vram(17, 17 * GIB);
+        assert_eq!(state.cached_vram(1), None);
+        assert_eq!(state.cached_vram(17), Some(17 * GIB));
     }
 }

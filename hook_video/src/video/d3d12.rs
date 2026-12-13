@@ -9,8 +9,9 @@
 //! game resizes its swap chain.
 
 use peerparty_base::sync::traced::Mutex;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Once, OnceLock};
 
 use retour::GenericDetour;
 
@@ -23,18 +24,234 @@ use crate::log;
 use crate::sys::hook::with_lock;
 
 type Execute = unsafe extern "system" fn(usize, u32, *const usize);
-static EXECUTE: OnceLock<GenericDetour<Execute>> = OnceLock::new();
 
-/// Direct command queues the game submitted on, with their device (AddRef'd, kept).
-static QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new("video.d3d12.queues", Vec::new());
+/// How many direct queues are kept (a game has one or two; a few more over its life as
+/// it remakes its device).
+const MAX_QUEUES: usize = 8;
+/// Lock-free cache of non-direct (COMPUTE/COPY) command queues so modern D3D12 engines
+/// don't pay `catch_unwind` + `GetDesc` COM vcalls on every compute/copy submission.
+const MAX_IGNORED: usize = 16;
+/// Maximum tracked `(swap_chain -> queue)` entries before evicting the oldest.
+const MAX_SWAP_QUEUES: usize = 16;
+
+/// Armed D3D12 command-queue detour (`OnceLock`, write-once during install, lock-free on read).
+struct D3d12Hooks {
+    execute: OnceLock<GenericDetour<Execute>>,
+    install_once: Once,
+}
+
+impl D3d12Hooks {
+    const fn new() -> Self {
+        Self {
+            execute: OnceLock::new(),
+            install_once: Once::new(),
+        }
+    }
+}
+
+/// Bounded map of direct command queues (`queue -> (device, insertion_order)`), avoiding
+/// hot-path linear scans and tracking FIFO eviction order cleanly.
+struct DirectQueueTable {
+    entries: BTreeMap<usize, (usize, u64)>,
+    clock: u64,
+}
+
+impl DirectQueueTable {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            clock: 0,
+        }
+    }
+
+    fn contains(&self, queue: usize) -> bool {
+        self.entries.contains_key(&queue)
+    }
+
+    fn insert(&mut self, queue: usize, device: usize) -> Option<usize> {
+        if self.entries.contains_key(&queue) {
+            return None;
+        }
+        let evicted = if self.entries.len() >= MAX_QUEUES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, order))| *order)
+                .map(|(q, _)| *q);
+            if let Some(q) = oldest {
+                self.entries.remove(&q);
+            }
+            oldest
+        } else {
+            None
+        };
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(queue, (device, self.clock));
+        evicted
+    }
+
+    fn first_for_device(&self, device: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .filter(|(_, (dev, _))| *dev == device)
+            .min_by_key(|(_, (_, order))| *order)
+            .map(|(queue, _)| *queue)
+    }
+
+    fn has_device(&self, device: usize) -> bool {
+        self.entries.values().any(|(dev, _)| *dev == device)
+    }
+
+    fn remove_device(&mut self, device: usize) -> Vec<usize> {
+        let removed: Vec<usize> = self
+            .entries
+            .iter()
+            .filter(|(_, (dev, _))| *dev == device)
+            .map(|(queue, _)| *queue)
+            .collect();
+        for queue in &removed {
+            self.entries.remove(queue);
+        }
+        removed
+    }
+
+    fn sync_direct(&self, slots: &[AtomicUsize; MAX_QUEUES]) {
+        let mut iter = self.entries.keys().copied();
+        for slot in slots {
+            slot.store(iter.next().unwrap_or(0), Ordering::Relaxed);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Bounded map of swap chains to their presenting command queue (`swap -> (queue, order)`).
+struct SwapQueueTable {
+    entries: BTreeMap<usize, (usize, u64)>,
+    clock: u64,
+}
+
+impl SwapQueueTable {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            clock: 0,
+        }
+    }
+
+    /// Inserts or updates `swap -> queue`. Returns `(old_queue_to_release, changed_existing)`.
+    fn upsert(&mut self, swap: usize, queue: usize) -> (Option<usize>, bool) {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&swap) {
+            let changed = entry.0 != queue;
+            let old = std::mem::replace(&mut entry.0, queue);
+            entry.1 = self.clock;
+            return (Some(old), changed);
+        }
+        let evicted = if self.entries.len() >= MAX_SWAP_QUEUES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, order))| *order)
+                .map(|(s, _)| *s);
+            oldest.and_then(|s| self.entries.remove(&s).map(|(q, _)| q))
+        } else {
+            None
+        };
+        self.entries.insert(swap, (queue, self.clock));
+        (evicted, false)
+    }
+
+    fn get(&self, swap: usize) -> Option<usize> {
+        self.entries.get(&swap).map(|(q, _)| *q)
+    }
+
+    fn remove(&mut self, swap: usize) -> Option<usize> {
+        self.entries.remove(&swap).map(|(q, _)| q)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Consolidated Direct3D 12 command-queue discovery and swap-chain queue tracking state.
+///
+/// Lock discipline:
+/// - `queues` (`video.d3d12.queues`) and `swap_queues` (`video.d3d12.swap_queues`) are
+///   independent leaf `traced::Mutex`es; neither is ever acquired while holding the other,
+///   and COM `Release` calls always happen after dropping the lock.
+/// - `direct`, `ignored`, and `ignored_next` are lock-free atomics (`Relaxed`) read on
+///   every `ExecuteCommandLists` submission before touching `queues`.
+/// - `has_queues` and `has_swaps` (`Acquire`/`Release`) short-circuit empty lookups
+///   without taking their mutexes.
+struct D3d12State {
+    /// Direct command queues the game submitted on, with their device (AddRef'd, kept).
+    queues: Mutex<DirectQueueTable>,
+    has_queues: AtomicBool,
+    /// Lock-free mirror of `queues`'s keys so `ExecuteCommandLists` skips locking on hits.
+    direct: [AtomicUsize; MAX_QUEUES],
+    ignored: [AtomicUsize; MAX_IGNORED],
+    ignored_next: AtomicUsize,
+    /// Swap chains and the queue each was made on (AddRef'd, kept).
+    swap_queues: Mutex<SwapQueueTable>,
+    has_swaps: AtomicBool,
+}
+
+impl D3d12State {
+    const fn new() -> Self {
+        Self {
+            queues: Mutex::new("video.d3d12.queues", DirectQueueTable::new()),
+            has_queues: AtomicBool::new(false),
+            direct: [const { AtomicUsize::new(0) }; MAX_QUEUES],
+            ignored: [const { AtomicUsize::new(0) }; MAX_IGNORED],
+            ignored_next: AtomicUsize::new(0),
+            swap_queues: Mutex::new("video.d3d12.swap_queues", SwapQueueTable::new()),
+            has_swaps: AtomicBool::new(false),
+        }
+    }
+
+    fn is_direct(&self, queue: usize) -> bool {
+        self.direct
+            .iter()
+            .any(|d| d.load(Ordering::Relaxed) == queue)
+    }
+
+    fn is_ignored(&self, queue: usize) -> bool {
+        self.ignored
+            .iter()
+            .any(|d| d.load(Ordering::Relaxed) == queue)
+    }
+
+    fn mark_ignored(&self, queue: usize) {
+        let idx = self.ignored_next.fetch_add(1, Ordering::Relaxed) % MAX_IGNORED;
+        self.ignored[idx].store(queue, Ordering::Relaxed);
+    }
+
+    fn clear_ignored(&self) {
+        for slot in &self.ignored {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn unignore(&self, queue: usize) {
+        for slot in &self.ignored {
+            let _ = slot.compare_exchange(queue, 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+}
+
+static HOOKS: D3d12Hooks = D3d12Hooks::new();
+static STATE: D3d12State = D3d12State::new();
 
 /// Hooks ExecuteCommandLists, once d3d12.dll is loaded (again later if it wasn't yet).
 pub fn install() {
-    if EXECUTE.get().is_some() || com::module("d3d12.dll").is_null() {
+    if HOOKS.execute.get().is_some() || com::module("d3d12.dll").is_null() {
         return;
     }
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(install_now);
+    HOOKS.install_once.call_once(install_now);
 }
 
 fn install_now() {
@@ -71,9 +288,11 @@ fn install_now() {
         let target: Execute = unsafe { std::mem::transmute(addr) };
         match unsafe { GenericDetour::new(target, execute_hook as Execute) } {
             Ok(h) => {
-                let _ = EXECUTE.set(h);
-                if crate::sys::hook::frozen(addr, || unsafe { EXECUTE.get().unwrap().enable() })
-                    .is_err()
+                let _ = HOOKS.execute.set(h);
+                if crate::sys::hook::frozen(addr, || unsafe {
+                    HOOKS.execute.get().unwrap().enable()
+                })
+                .is_err()
                 {
                     log!("present: ExecuteCommandLists not enabled");
                 }
@@ -85,58 +304,27 @@ fn install_now() {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-        if queue != 0
-            && !DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-            && !IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-        {
+        if queue != 0 && !STATE.is_direct(queue) && !STATE.is_ignored(queue) {
             let _ = std::panic::catch_unwind(|| note_queue(queue));
         }
-        unsafe { EXECUTE.get().unwrap().call(queue, n, lists) }
-    }
-}
-
-/// How many direct queues are kept (a game has one or two; a few more over its life as
-/// it remakes its device).
-const MAX_QUEUES: usize = 8;
-/// Lock-free cache of non-direct (COMPUTE/COPY) command queues so modern D3D12 engines
-/// don't pay `catch_unwind` + `GetDesc` COM vcalls on every compute/copy submission.
-const MAX_IGNORED: usize = 16;
-
-/// QUEUES' queues, read without its lock: a game submits many times a frame, compute
-/// and copy queues too. A queue in QUEUES is AddRef'd, so its address isn't reused.
-static DIRECT: [AtomicUsize; MAX_QUEUES] = [const { AtomicUsize::new(0) }; MAX_QUEUES];
-static IGNORED: [AtomicUsize; MAX_IGNORED] = [const { AtomicUsize::new(0) }; MAX_IGNORED];
-static IGNORED_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-fn clear_ignored() {
-    for slot in &IGNORED {
-        slot.store(0, Ordering::Relaxed);
-    }
-}
-
-fn unignore(queue: usize) {
-    for slot in &IGNORED {
-        let _ = slot.compare_exchange(queue, 0, Ordering::Relaxed, Ordering::Relaxed);
+        unsafe { HOOKS.execute.get().unwrap().call(queue, n, lists) }
     }
 }
 
 fn note_queue(queue: usize) {
-    if DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-        || IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue)
-    {
+    if STATE.is_direct(queue) || STATE.is_ignored(queue) {
         return;
     }
     // ID3D12CommandQueue::GetDesc (slot 18) returns its struct through a hidden pointer.
     let mut desc = [0u32; 4];
     vcall!(queue, 18, fn(*mut u32) -> *mut u32, desc.as_mut_ptr());
     if desc[0] != 0 {
-        let idx = IGNORED_NEXT.fetch_add(1, Ordering::Relaxed) % MAX_IGNORED;
-        IGNORED[idx].store(queue, Ordering::Relaxed);
+        STATE.mark_ignored(queue);
         return; // not a direct queue
     }
     let (old, dev) = {
-        let mut q = crate::sys::lock(&QUEUES);
-        if q.iter().any(|(x, _)| *x == queue) {
+        let mut q = crate::sys::lock(&STATE.queues);
+        if q.contains(queue) {
             return;
         }
         let mut dev = 0usize;
@@ -151,12 +339,10 @@ fn note_queue(queue: usize) {
         {
             return;
         }
-        let old = (q.len() >= MAX_QUEUES).then(|| q.remove(0).0);
         vcall!(queue, 1, fn() -> u32);
-        q.push((queue, dev));
-        for (i, d) in DIRECT.iter().enumerate() {
-            d.store(q.get(i).map_or(0, |(x, _)| *x), Ordering::Relaxed);
-        }
+        let old = q.insert(queue, dev);
+        q.sync_direct(&STATE.direct);
+        STATE.has_queues.store(!q.is_empty(), Ordering::Release);
         (old, dev)
     };
     release(dev);
@@ -180,9 +366,6 @@ impl Drop for QueueRef {
     }
 }
 
-/// Swap chains and the queue each was made on (AddRef'd, kept).
-static SWAP_QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new("video.d3d12.swap_queues", Vec::new());
-
 /// A swap chain was made on `device` (fullscreen.rs's CreateSwapChain hooks): for
 /// Direct3D 12 that's the queue it presents on, which it doesn't hand back later.
 pub fn note_swap(swap: usize, device: usize) {
@@ -193,45 +376,46 @@ pub fn note_swap(swap: usize, device: usize) {
     if queue == 0 {
         return;
     }
-    unignore(queue);
-    let old = {
-        let mut q = crate::sys::lock(&SWAP_QUEUES);
-        if let Some(e) = q.iter_mut().find(|(s, _)| *s == swap) {
-            if e.1 != queue {
-                log!(
-                    "video: the Direct3D 12 swap chain presents on another queue now; the overlay and copies follow it"
-                );
-            }
-            Some(std::mem::replace(&mut e.1, queue))
-        } else {
-            let old = (q.len() >= 16).then(|| q.remove(0).1);
-            q.push((swap, queue));
-            old
-        }
+    STATE.unignore(queue);
+    let (old, changed) = {
+        let mut q = crate::sys::lock(&STATE.swap_queues);
+        let res = q.upsert(swap, queue);
+        STATE.has_swaps.store(!q.is_empty(), Ordering::Release);
+        res
     };
+    if changed {
+        log!(
+            "video: the Direct3D 12 swap chain presents on another queue now; the overlay and copies follow it"
+        );
+    }
     if let Some(old) = old {
         release(old);
     }
 }
 
 /// The queue Direct3D 12 swap chain `swap` was made on, if its making was seen,
-/// AddRef'd while holding `SWAP_QUEUES`.
+/// AddRef'd while holding `swap_queues`.
 pub fn swap_queue(swap: usize) -> Option<QueueRef> {
-    let q = crate::sys::lock(&SWAP_QUEUES);
-    let queue = q.iter().find(|(s, _)| *s == swap).map(|(_, q)| *q)?;
+    if !STATE.has_swaps.load(Ordering::Acquire) {
+        return None;
+    }
+    let q = crate::sys::lock(&STATE.swap_queues);
+    let queue = q.get(swap)?;
     vcall!(queue, 1, fn() -> u32);
     Some(QueueRef(queue))
 }
 
 /// Drops `swap`'s held command-queue reference (when its window is destroyed).
 pub fn forget_swap(swap: usize) {
-    let old = {
-        let mut q = crate::sys::lock(&SWAP_QUEUES);
-        q.iter()
-            .position(|(s, _)| *s == swap)
-            .map(|i| q.remove(i).1)
+    let old = if STATE.has_swaps.load(Ordering::Acquire) {
+        let mut q = crate::sys::lock(&STATE.swap_queues);
+        let old = q.remove(swap);
+        STATE.has_swaps.store(!q.is_empty(), Ordering::Release);
+        old
+    } else {
+        None
     };
-    clear_ignored();
+    STATE.clear_ignored();
     if let Some(queue) = old {
         release(queue);
     }
@@ -243,23 +427,16 @@ pub fn forget_device(device: usize) {
     if device == 0 {
         return;
     }
-    let removed: Vec<usize> = {
-        let mut q = crate::sys::lock(&QUEUES);
-        let mut out = Vec::new();
-        q.retain(|&(queue, dev)| {
-            if dev == device {
-                out.push(queue);
-                false
-            } else {
-                true
-            }
-        });
-        for (i, d) in DIRECT.iter().enumerate() {
-            d.store(q.get(i).map_or(0, |(x, _)| *x), Ordering::Relaxed);
-        }
+    let removed = if STATE.has_queues.load(Ordering::Acquire) {
+        let mut q = crate::sys::lock(&STATE.queues);
+        let out = q.remove_device(device);
+        q.sync_direct(&STATE.direct);
+        STATE.has_queues.store(!q.is_empty(), Ordering::Release);
         out
+    } else {
+        Vec::new()
     };
-    clear_ignored();
+    STATE.clear_ignored();
     for queue in removed {
         release(queue);
     }
@@ -272,17 +449,20 @@ fn acquire_queue(device: usize, swap: usize) -> Option<QueueRef> {
 }
 
 /// The first direct queue of `device` the game submitted on, AddRef'd while holding
-/// `QUEUES`.
+/// `queues`.
 pub fn queue_of(device: usize) -> Option<QueueRef> {
-    let q = crate::sys::lock(&QUEUES);
-    let queue = q.iter().find(|(_, d)| *d == device).map(|(q, _)| *q)?;
+    if !STATE.has_queues.load(Ordering::Acquire) {
+        return None;
+    }
+    let q = crate::sys::lock(&STATE.queues);
+    let queue = q.first_for_device(device)?;
     vcall!(queue, 1, fn() -> u32);
     Some(QueueRef(queue))
 }
 
 /// Whether a direct queue of `device` has been seen yet.
 pub fn queue_known(device: usize) -> bool {
-    crate::sys::lock(&QUEUES).iter().any(|(_, d)| *d == device)
+    STATE.has_queues.load(Ordering::Acquire) && crate::sys::lock(&STATE.queues).has_device(device)
 }
 
 pub struct Renderer {
@@ -477,5 +657,76 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         self.release_buffers();
         release(self.on12);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_queue_table_inserts_evicts_oldest_and_forgets_device() {
+        let mut table = DirectQueueTable::new();
+        for i in 1..=MAX_QUEUES {
+            let dev = if i <= 2 { 0xD1 } else { 0xD2 };
+            assert_eq!(table.insert(0x100 + i, dev), None);
+        }
+        // Duplicate insert is a no-op.
+        assert_eq!(table.insert(0x101, 0xD1), None);
+        assert_eq!(table.first_for_device(0xD1), Some(0x101));
+        assert!(table.has_device(0xD1));
+
+        // Exceeding MAX_QUEUES evicts the oldest queue (0x101).
+        assert_eq!(table.insert(0x200, 0xD3), Some(0x101));
+        assert!(!table.contains(0x101));
+        assert_eq!(table.first_for_device(0xD1), Some(0x102));
+
+        // Removing device 0xD1 drops its remaining queue and updates direct slots.
+        let removed = table.remove_device(0xD1);
+        assert_eq!(removed, vec![0x102]);
+        assert!(!table.has_device(0xD1));
+
+        let slots = [const { AtomicUsize::new(0) }; MAX_QUEUES];
+        table.sync_direct(&slots);
+        assert!(slots.iter().any(|s| s.load(Ordering::Relaxed) == 0x200));
+        assert!(!slots.iter().any(|s| s.load(Ordering::Relaxed) == 0x102));
+    }
+
+    #[test]
+    fn swap_queue_table_updates_replaces_evicts_and_forgets() {
+        let mut table = SwapQueueTable::new();
+        for i in 1..=MAX_SWAP_QUEUES {
+            assert_eq!(table.upsert(0x1000 + i, 0x2000 + i), (None, false));
+        }
+        assert_eq!(table.get(0x1001), Some(0x2001));
+
+        // Updating an existing swap chain replaces its queue and reports the change.
+        assert_eq!(table.upsert(0x1001, 0x3001), (Some(0x2001), true));
+        assert_eq!(table.get(0x1001), Some(0x3001));
+        // Updating to the same queue returns the old ref without flagging a change.
+        assert_eq!(table.upsert(0x1001, 0x3001), (Some(0x3001), false));
+
+        // Adding a new swap chain beyond capacity evicts the oldest untouched entry (0x1002).
+        assert_eq!(table.upsert(0x9999, 0xAAAA), (Some(0x2002), false));
+        assert_eq!(table.get(0x1002), None);
+        assert_eq!(table.get(0x9999), Some(0xAAAA));
+
+        assert_eq!(table.remove(0x9999), Some(0xAAAA));
+        assert_eq!(table.get(0x9999), None);
+    }
+
+    #[test]
+    fn ignored_queue_cache_tracks_unignores_and_clears() {
+        let state = D3d12State::new();
+        assert!(!state.is_ignored(0x500));
+        state.mark_ignored(0x500);
+        state.mark_ignored(0x600);
+        assert!(state.is_ignored(0x500));
+        assert!(state.is_ignored(0x600));
+        state.unignore(0x500);
+        assert!(!state.is_ignored(0x500));
+        assert!(state.is_ignored(0x600));
+        state.clear_ignored();
+        assert!(!state.is_ignored(0x600));
     }
 }

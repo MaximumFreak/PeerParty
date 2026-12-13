@@ -18,6 +18,7 @@
 //! there (`super::lower_layer_presents`).
 
 use peerparty_base::sync::traced::Mutex;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -32,9 +33,25 @@ use crate::log;
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
 type SwapLayer = unsafe extern "system" fn(usize, u32) -> i32;
-static SWAP: OnceLock<GenericDetour<Swap>> = OnceLock::new();
-static SWAP_LAYER: OnceLock<GenericDetour<SwapLayer>> = OnceLock::new();
-static GDI_SWAP: OnceLock<GenericDetour<Swap>> = OnceLock::new();
+
+/// Detours installed for OpenGL swap entry points.
+struct GlHooks {
+    swap: OnceLock<GenericDetour<Swap>>,
+    swap_layer: OnceLock<GenericDetour<SwapLayer>>,
+    gdi_swap: OnceLock<GenericDetour<Swap>>,
+}
+
+impl GlHooks {
+    const fn new() -> Self {
+        Self {
+            swap: OnceLock::new(),
+            swap_layer: OnceLock::new(),
+            gdi_swap: OnceLock::new(),
+        }
+    }
+}
+
+static HOOKS: GlHooks = GlHooks::new();
 
 struct Gl {
     make_current: unsafe extern "system" fn(usize, usize) -> i32,
@@ -65,8 +82,6 @@ struct Gl {
     flush: unsafe extern "system" fn(),
 }
 
-static GL: OnceLock<Option<Gl>> = OnceLock::new();
-
 /// PeerParty's per-window OpenGL state: an optional private context (created lazily for
 /// overlay rendering or swaps without a current game context), the overlay texture, and
 /// capture/readback state tied to `capture_ctx`.
@@ -95,17 +110,139 @@ struct Ctx {
     skipped_since_real: u32,
 }
 
-/// The contexts, the most recently used last.
-static CTX: Mutex<Vec<Ctx>> = Mutex::new("video.gl.ctx", Vec::new());
-/// True once `capture::dmabuf_active()` has bypassed Wine OpenGL CPU readback and
-/// released any prior `GlReadback` resources.
-static DMABUF_BYPASS: AtomicBool = AtomicBool::new(false);
+/// Key identifying a tracked OpenGL context: window handle when non-zero, else DC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CtxKey {
+    Hwnd(usize),
+    Dc(usize),
+}
+
+impl CtxKey {
+    const fn of(dc: usize, hwnd: usize) -> Self {
+        if hwnd != 0 {
+            Self::Hwnd(hwnd)
+        } else {
+            Self::Dc(dc)
+        }
+    }
+}
+
+/// Bounded LRU table of per-window OpenGL contexts keyed by [`CtxKey`].
+struct CtxTable<T> {
+    entries: BTreeMap<CtxKey, (u64, T)>,
+    clock: u64,
+}
+
+impl<T> CtxTable<T> {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            clock: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn contains(&self, key: CtxKey) -> bool {
+        self.entries.contains_key(&key)
+    }
+
+    fn any(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
+        self.entries.values().any(|(_, v)| pred(v))
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.entries.values().map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.entries.values_mut().map(|(_, v)| v)
+    }
+
+    fn get_mut(&mut self, key: CtxKey) -> Option<&mut T> {
+        let (tick, val) = self.entries.get_mut(&key)?;
+        self.clock = self.clock.wrapping_add(1);
+        *tick = self.clock;
+        Some(val)
+    }
+
+    fn peek_mut(&mut self, key: CtxKey) -> Option<&mut T> {
+        self.entries.get_mut(&key).map(|(_, v)| v)
+    }
+
+    fn insert(&mut self, key: CtxKey, val: T) -> Option<T> {
+        let evicted = if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CTX {
+            self.entries
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| *k)
+                .and_then(|old| self.entries.remove(&old).map(|(_, v)| v))
+        } else {
+            None
+        };
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, val));
+        evicted
+    }
+
+    fn remove(&mut self, key: CtxKey) -> Option<T> {
+        self.entries.remove(&key).map(|(_, v)| v)
+    }
+
+    fn remove_where(&mut self, mut pred: impl FnMut(&T) -> bool) -> Vec<T> {
+        let doomed: Vec<CtxKey> = self
+            .entries
+            .iter()
+            .filter_map(|(k, (_, v))| pred(v).then_some(*k))
+            .collect();
+        doomed
+            .into_iter()
+            .filter_map(|k| self.entries.remove(&k).map(|(_, v)| v))
+            .collect()
+    }
+}
+
+/// Consolidated OpenGL backend state.
+///
+/// Lock discipline: `ctx` (`video.gl.ctx`) is a leaf lock — never acquire another
+/// `hook_video` mutex while holding it; `gl`, `swap_control`, and `skip_swap_enabled`
+/// are one-shot `OnceLock` caches initialized outside or independently of `ctx`.
+struct GlState {
+    gl: OnceLock<Option<Gl>>,
+    ctx: Mutex<CtxTable<Ctx>>,
+    /// True once `capture::dmabuf_active()` has bypassed Wine OpenGL CPU readback and
+    /// released any prior `GlReadback` resources.
+    dmabuf_bypass: AtomicBool,
+    /// Swap counter used to throttle `evict_gone`.
+    evict_counter: AtomicU32,
+    skip_swap_enabled: OnceLock<bool>,
+    skip_swap_logged: AtomicBool,
+    swap_control: OnceLock<Option<SwapControl>>,
+}
+
+impl GlState {
+    const fn new() -> Self {
+        Self {
+            gl: OnceLock::new(),
+            ctx: Mutex::new("video.gl.ctx", CtxTable::new()),
+            dmabuf_bypass: AtomicBool::new(false),
+            evict_counter: AtomicU32::new(0),
+            skip_swap_enabled: OnceLock::new(),
+            skip_swap_logged: AtomicBool::new(false),
+            swap_control: OnceLock::new(),
+        }
+    }
+}
+
+static STATE: GlState = GlState::new();
 /// At most this many are kept: the oldest goes first.
 const MAX_CTX: usize = 8;
 /// How many swaps between periodic `evict_gone` (`IsWindow`) sweeps on steady-state hits.
 const EVICT_CHECK_INTERVAL: u32 = 120;
-/// Swap counter used to throttle `evict_gone`.
-static EVICT_COUNTER: AtomicU32 = AtomicU32::new(0);
 /// How many consecutive hidden-window swaps may be skipped before letting one real
 /// `SwapBuffers` through to keep WGL ICD backbuffer resize / DWM state healthy.
 const KEEPALIVE_SWAP_INTERVAL: u32 = 60;
@@ -128,8 +265,7 @@ pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
 }
 
 fn gl_skip_swap_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
+    *STATE.skip_swap_enabled.get_or_init(|| {
         let val = std::env::var(peerparty_protocol::env::GL_SKIP_SWAP).ok();
         check_gl_skip_swap(val.as_deref())
     })
@@ -167,43 +303,45 @@ pub(crate) fn should_skip_real_swap(
 }
 
 fn gl() -> Option<&'static Gl> {
-    GL.get_or_init(|| {
-        let m = com::module("opengl32.dll");
-        macro_rules! f {
-            ($n:literal) => {
-                unsafe { std::mem::transmute(com::proc(m, $n)?) }
-            };
-        }
-        Some(Gl {
-            make_current: f!(c"wglMakeCurrent"),
-            create_context: f!(c"wglCreateContext"),
-            delete_context: f!(c"wglDeleteContext"),
-            get_context: f!(c"wglGetCurrentContext"),
-            get_dc: f!(c"wglGetCurrentDC"),
-            viewport: f!(c"glViewport"),
-            matrix_mode: f!(c"glMatrixMode"),
-            load_identity: f!(c"glLoadIdentity"),
-            ortho: f!(c"glOrtho"),
-            enable: f!(c"glEnable"),
-            disable: f!(c"glDisable"),
-            blend_func: f!(c"glBlendFunc"),
-            gen_textures: f!(c"glGenTextures"),
-            delete_textures: f!(c"glDeleteTextures"),
-            bind_texture: f!(c"glBindTexture"),
-            tex_parameteri: f!(c"glTexParameteri"),
-            pixel_storei: f!(c"glPixelStorei"),
-            tex_image: f!(c"glTexImage2D"),
-            tex_sub_image: f!(c"glTexSubImage2D"),
-            begin: f!(c"glBegin"),
-            end: f!(c"glEnd"),
-            tex_coord: f!(c"glTexCoord2f"),
-            vertex: f!(c"glVertex2f"),
-            color: f!(c"glColor4f"),
-            tex_env: f!(c"glTexEnvi"),
-            flush: f!(c"glFlush"),
+    STATE
+        .gl
+        .get_or_init(|| {
+            let m = com::module("opengl32.dll");
+            macro_rules! f {
+                ($n:literal) => {
+                    unsafe { std::mem::transmute(com::proc(m, $n)?) }
+                };
+            }
+            Some(Gl {
+                make_current: f!(c"wglMakeCurrent"),
+                create_context: f!(c"wglCreateContext"),
+                delete_context: f!(c"wglDeleteContext"),
+                get_context: f!(c"wglGetCurrentContext"),
+                get_dc: f!(c"wglGetCurrentDC"),
+                viewport: f!(c"glViewport"),
+                matrix_mode: f!(c"glMatrixMode"),
+                load_identity: f!(c"glLoadIdentity"),
+                ortho: f!(c"glOrtho"),
+                enable: f!(c"glEnable"),
+                disable: f!(c"glDisable"),
+                blend_func: f!(c"glBlendFunc"),
+                gen_textures: f!(c"glGenTextures"),
+                delete_textures: f!(c"glDeleteTextures"),
+                bind_texture: f!(c"glBindTexture"),
+                tex_parameteri: f!(c"glTexParameteri"),
+                pixel_storei: f!(c"glPixelStorei"),
+                tex_image: f!(c"glTexImage2D"),
+                tex_sub_image: f!(c"glTexSubImage2D"),
+                begin: f!(c"glBegin"),
+                end: f!(c"glEnd"),
+                tex_coord: f!(c"glTexCoord2f"),
+                vertex: f!(c"glVertex2f"),
+                color: f!(c"glColor4f"),
+                tex_env: f!(c"glTexEnvi"),
+                flush: f!(c"glFlush"),
+            })
         })
-    })
-    .as_ref()
+        .as_ref()
 }
 
 /// Detours `addr` with `detour` (once). Callers resolve `addr` outside the hook lock so
@@ -238,22 +376,27 @@ pub fn install() -> bool {
     let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers")
         .filter(|&a| a != swap && Some(a) != layer_addr);
     crate::sys::detour::batch(|| {
-        if !arm(&SWAP, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
+        if !arm(&HOOKS.swap, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
             return;
         }
         arm(
-            &SWAP_LAYER,
+            &HOOKS.swap_layer,
             layer_addr,
             "wglSwapLayerBuffers",
             swap_layer_hook as SwapLayer,
         );
-        arm(&GDI_SWAP, gdi_addr, "SwapBuffers", gdi_swap_hook as Swap);
+        arm(
+            &HOOKS.gdi_swap,
+            gdi_addr,
+            "SwapBuffers",
+            gdi_swap_hook as Swap,
+        );
     });
-    if !SWAP.get().is_some_and(|h| h.is_enabled()) {
+    if !HOOKS.swap.get().is_some_and(|h| h.is_enabled()) {
         return false;
     }
-    let layer = SWAP_LAYER.get().is_some_and(|h| h.is_enabled());
-    let gdi = GDI_SWAP.get().is_some_and(|h| h.is_enabled());
+    let layer = HOOKS.swap_layer.get().is_some_and(|h| h.is_enabled());
+    let gdi = HOOKS.gdi_swap.get().is_some_and(|h| h.is_enabled());
     log!(
         "present: OpenGL's swaps hooked (wglSwapBuffers{}{})",
         if layer { ", wglSwapLayerBuffers" } else { "" },
@@ -307,30 +450,14 @@ fn retire(g: &Gl, mut c: Ctx) {
 }
 
 /// The contexts of windows that are gone go.
-fn evict_gone(g: &Gl, all: &mut Vec<Ctx>) {
-    let mut i = 0;
-    while i < all.len() {
-        if all[i].hwnd != 0 && !is_window(all[i].hwnd) {
-            let c = all.remove(i);
-            log!(
-                "video: an OpenGL window (0x{:x}) is gone; PeerParty's context on it goes too",
-                c.hwnd
-            );
-            retire(g, c);
-        } else {
-            i += 1;
-        }
+fn evict_gone(g: &Gl, all: &mut CtxTable<Ctx>) {
+    for c in all.remove_where(|c| c.hwnd != 0 && !is_window(c.hwnd)) {
+        log!(
+            "video: an OpenGL window (0x{:x}) is gone; PeerParty's context on it goes too",
+            c.hwnd
+        );
+        retire(g, c);
     }
-}
-
-fn find_ctx(all: &[Ctx], dc: usize, hwnd: usize) -> Option<usize> {
-    all.iter().position(|c| {
-        if hwnd != 0 {
-            c.hwnd == hwnd
-        } else {
-            c.hwnd == 0 && c.dc == dc
-        }
-    })
 }
 
 /// Ensures `c.capture` and `c.readback` belong to `active_ctx`. If the game switched to
@@ -348,58 +475,63 @@ fn sync_capture_ctx(c: &mut Ctx, active_ctx: usize) {
     c.capture_ctx = active_ctx;
 }
 
-/// Our state for `hwnd` (or, without a window, for `dc`), moved to the back as the most
-/// recently used, with `dc` updated. PeerParty's private WGL context (`c.ctx`) is created
-/// lazily only when `need_private_ctx` is true (overlay rendering or no current game
-/// context).
+/// Our state for `hwnd` (or, without a window, for `dc`), touched as the most recently
+/// used, with `dc` updated. PeerParty's private WGL context (`c.ctx`) is created lazily
+/// only when `need_private_ctx` is true (overlay rendering or no current game context).
 fn own<'a>(
     g: &Gl,
-    all: &'a mut Vec<Ctx>,
+    all: &'a mut CtxTable<Ctx>,
     dc: usize,
     hwnd: usize,
     need_private_ctx: bool,
 ) -> Option<&'a mut Ctx> {
-    let found = find_ctx(all, dc, hwnd);
-    let mut c = match found {
-        Some(i) => {
-            let mut c = all.remove(i);
-            c.dc = dc;
-            c
-        }
-        None => {
-            if all.len() >= MAX_CTX {
-                retire(g, all.remove(0));
+    let key = CtxKey::of(dc, hwnd);
+    if all.contains(key) {
+        let c = all.get_mut(key)?;
+        c.dc = dc;
+        if need_private_ctx && c.ctx == 0 {
+            let ctx = unsafe { (g.create_context)(dc) };
+            if ctx == 0 {
+                crate::log_throttled!(2, |n| log!(
+                    "video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"
+                ));
+                return None;
             }
-            Ctx {
-                dc,
-                hwnd,
-                ctx: 0,
-                capture_ctx: 0,
-                tex: 0,
-                size: (0, 0),
-                seq: None,
-                capture: None,
-                readback: None,
-                last_real_swap_size: None,
-                skipped_since_real: 0,
-            }
+            c.ctx = ctx;
         }
-    };
-    if need_private_ctx && c.ctx == 0 {
+        return Some(c);
+    }
+    let ctx = if need_private_ctx {
         let ctx = unsafe { (g.create_context)(dc) };
         if ctx == 0 {
-            if found.is_some() {
-                all.push(c);
-            }
             crate::log_throttled!(2, |n| log!(
                 "video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"
             ));
             return None;
         }
-        c.ctx = ctx;
+        ctx
+    } else {
+        0
+    };
+    if let Some(evicted) = all.insert(
+        key,
+        Ctx {
+            dc,
+            hwnd,
+            ctx,
+            capture_ctx: 0,
+            tex: 0,
+            size: (0, 0),
+            seq: None,
+            capture: None,
+            readback: None,
+            last_real_swap_size: None,
+            skipped_since_real: 0,
+        },
+    ) {
+        retire(g, evicted);
     }
-    all.push(c);
-    all.last_mut()
+    all.peek_mut(key)
 }
 
 struct SwapOutcome {
@@ -430,13 +562,13 @@ fn on_swap(dc: usize) -> SwapOutcome {
     let dmabuf = super::capture::dmabuf_active();
     let cap = should_capture_gl(super::capture::enabled(), dmabuf);
     let drop_readback = if dmabuf {
-        let first = !DMABUF_BYPASS.swap(true, Ordering::AcqRel);
+        let first = !STATE.dmabuf_bypass.swap(true, Ordering::AcqRel);
         if first {
             log!("video: zero-copy DMA-BUF active; skipping OpenGL CPU pixel readback");
         }
         first
     } else {
-        if DMABUF_BYPASS.swap(false, Ordering::AcqRel) {
+        if STATE.dmabuf_bypass.swap(false, Ordering::AcqRel) {
             log!("video: zero-copy DMA-BUF inactive; resuming OpenGL CPU pixel readback");
         }
         false
@@ -466,15 +598,16 @@ fn swap_turn(
         return false;
     }
     let Some(g) = gl() else { return false };
-    let mut all = crate::sys::lock(&CTX);
-    let ctx_miss = find_ctx(&all, dc, hwnd).is_none();
+    let key = CtxKey::of(dc, hwnd);
+    let mut all = crate::sys::lock(&STATE.ctx);
+    let ctx_miss = !all.contains(key);
     if !all.is_empty() {
-        let tick = EVICT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tick = STATE.evict_counter.fetch_add(1, Ordering::Relaxed);
         if should_evict_gone(ctx_miss, tick) {
             evict_gone(g, &mut all);
         }
     }
-    if f.is_none() && !cap && !all.iter().any(|c| c.readback.is_some()) {
+    if f.is_none() && !cap && !all.any(|c| c.readback.is_some()) {
         return false;
     }
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
@@ -496,7 +629,7 @@ fn swap_turn(
             }
             // Not on this device context (a window made where a gone one was, with another
             // pixel format): a new one, once.
-            if let Some(c) = all.pop() {
+            if let Some(c) = all.remove(key) {
                 retire(g, c);
             }
             if attempt == 1 {
@@ -511,7 +644,7 @@ fn swap_turn(
             }
             return false;
         }
-        if let Some(c) = all.last_mut() {
+        if let Some(c) = all.peek_mut(key) {
             if let Some(f) = f {
                 let (w, h) = size.map_or((f.w, f.h), |s| (s.0, s.1));
                 if w > 0 && h > 0 && f.w > 0 && f.h > 0 {
@@ -536,7 +669,7 @@ fn swap_turn(
         unsafe { (g.make_current)(old_dc, old_ctx) };
         if old_ctx != 0
             && (cap || drop_readback)
-            && let Some(c) = all.last_mut()
+            && let Some(c) = all.peek_mut(key)
         {
             sync_capture_ctx(c, old_ctx);
             if drop_readback {
@@ -563,7 +696,7 @@ fn swap_turn(
             captured_gpu = copy(c, w, h);
         }
     }
-    let skip_real = if let Some(c) = all.last_mut() {
+    let skip_real = if let Some(c) = all.peek_mut(key) {
         let dims = size.map(|(w, h, _)| (w, h));
         let skip_enabled = gl_skip_swap_enabled();
         let live = captured_gpu && super::capture::compositor_live();
@@ -594,13 +727,10 @@ fn swap_turn(
     } else {
         false
     };
-    if skip_real {
-        static LOGGED: AtomicBool = AtomicBool::new(false);
-        if !LOGGED.swap(true, Ordering::Relaxed) {
-            log!(
-                "video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)"
-            );
-        }
+    if skip_real && !STATE.skip_swap_logged.swap(true, Ordering::Relaxed) {
+        log!(
+            "video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)"
+        );
     }
     skip_real
 }
@@ -731,17 +861,16 @@ struct SwapControl {
     get: Option<unsafe extern "system" fn() -> i32>,
 }
 
-static SWAP_CONTROL: OnceLock<Option<SwapControl>> = OnceLock::new();
-
 fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
-    if let Some(cached) = SWAP_CONTROL.get() {
+    if let Some(cached) = STATE.swap_control.get() {
         return cached.as_ref();
     }
     // wglGetProcAddress requires an active OpenGL context on this thread.
     if unsafe { (g.get_context)() } == 0 {
         return None;
     }
-    SWAP_CONTROL
+    STATE
+        .swap_control
         .get_or_init(|| {
             let m = com::module("opengl32.dll");
             type GetProc = unsafe extern "system" fn(*const u8) -> usize;
@@ -873,7 +1002,7 @@ fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn swap_hook(dc: usize) -> i32 {
-        swapping(dc, || unsafe { SWAP.get().unwrap().call(dc) })
+        swapping(dc, || HOOKS.swap.get().map_or(0, |d| unsafe { d.call(dc) }))
     }
 }
 
@@ -882,14 +1011,25 @@ const MAIN_PLANE: u32 = 1;
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn swap_layer_hook(dc: usize, planes: u32) -> i32 {
-        let real = || unsafe { SWAP_LAYER.get().unwrap().call(dc, planes) };
-        if planes & MAIN_PLANE == 0 { real() } else { swapping(dc, real) }
+        let real = || {
+            HOOKS
+                .swap_layer
+                .get()
+                .map_or(0, |d| unsafe { d.call(dc, planes) })
+        };
+        if planes & MAIN_PLANE == 0 {
+            real()
+        } else {
+            swapping(dc, real)
+        }
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn gdi_swap_hook(dc: usize) -> i32 {
-        swapping(dc, || unsafe { GDI_SWAP.get().unwrap().call(dc) })
+        swapping(dc, || {
+            HOOKS.gdi_swap.get().map_or(0, |d| unsafe { d.call(dc) })
+        })
     }
 }
 
@@ -1109,5 +1249,39 @@ mod tests {
         assert!(!should_evict_gone(false, 1));
         assert!(!should_evict_gone(false, EVICT_CHECK_INTERVAL - 1));
         assert!(should_evict_gone(false, EVICT_CHECK_INTERVAL));
+    }
+
+    #[test]
+    fn ctx_table_lookup_lru_eviction_and_dead_window_sweep() {
+        let mut table = CtxTable::new();
+        assert!(table.is_empty());
+
+        // CtxKey prefers hwnd when non-zero, else dc.
+        assert_eq!(CtxKey::of(0x10, 0x200), CtxKey::Hwnd(0x200));
+        assert_eq!(CtxKey::of(0x10, 0), CtxKey::Dc(0x10));
+
+        // Fill up to MAX_CTX entries.
+        for i in 1..=MAX_CTX {
+            assert_eq!(table.insert(CtxKey::Hwnd(i), i * 10), None);
+        }
+        // Touch entry 1 so entry 2 becomes the least recently used.
+        assert_eq!(table.get_mut(CtxKey::Hwnd(1)).copied(), Some(10));
+        // Inserting a new entry evicts entry 2 (oldest untouched), not entry 1.
+        assert_eq!(table.insert(CtxKey::Hwnd(99), 990), Some(20));
+        assert!(table.contains(CtxKey::Hwnd(1)));
+        assert!(!table.contains(CtxKey::Hwnd(2)));
+        assert!(table.contains(CtxKey::Hwnd(99)));
+
+        // Dead-window sweep removes only matching entries.
+        let removed = table.remove_where(|v| *v >= 70);
+        assert!(removed.contains(&70));
+        assert!(removed.contains(&80));
+        assert!(removed.contains(&990));
+        assert!(!table.contains(CtxKey::Hwnd(99)));
+        assert!(table.contains(CtxKey::Hwnd(1)));
+
+        // Direct removal returns the entry once.
+        assert_eq!(table.remove(CtxKey::Hwnd(1)), Some(10));
+        assert_eq!(table.remove(CtxKey::Hwnd(1)), None);
     }
 }

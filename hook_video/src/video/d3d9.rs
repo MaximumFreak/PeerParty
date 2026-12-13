@@ -60,20 +60,41 @@ type CreateDeviceEx = unsafe extern "system" fn(
 
 type SwapPresent = unsafe extern "system" fn(usize, usize, usize, usize, usize, u32) -> i32;
 
-static PRESENT: OnceLock<GenericDetour<Present>> = OnceLock::new();
-/// A 9Ex device's own Present and Reset, when they aren't the plain device's.
-static PRESENT_9EX: OnceLock<GenericDetour<Present>> = OnceLock::new();
-static RESET_9EX: OnceLock<GenericDetour<Reset>> = OnceLock::new();
-static PRESENT_EX: OnceLock<GenericDetour<PresentEx>> = OnceLock::new();
-static RESET: OnceLock<GenericDetour<Reset>> = OnceLock::new();
-static RESET_EX: OnceLock<GenericDetour<ResetEx>> = OnceLock::new();
-/// `IDirect3DSwapChain9::Present` (slot 3): some games present through the device's
-/// swap chain rather than the device.
-static SWAP_PRESENT: OnceLock<GenericDetour<SwapPresent>> = OnceLock::new();
-static CREATE: OnceLock<GenericDetour<CreateDevice>> = OnceLock::new();
-/// IDirect3D9Ex's own CreateDevice, when it isn't IDirect3D9's.
-static CREATE_9EX: OnceLock<GenericDetour<CreateDevice>> = OnceLock::new();
-static CREATE_EX: OnceLock<GenericDetour<CreateDeviceEx>> = OnceLock::new();
+/// Armed Direct3D 9 device and factory detours (`OnceLock`, write-once during install,
+/// lock-free on read).
+struct D3d9Hooks {
+    present: OnceLock<GenericDetour<Present>>,
+    /// A 9Ex device's own Present and Reset, when they aren't the plain device's.
+    present_9ex: OnceLock<GenericDetour<Present>>,
+    reset_9ex: OnceLock<GenericDetour<Reset>>,
+    present_ex: OnceLock<GenericDetour<PresentEx>>,
+    reset: OnceLock<GenericDetour<Reset>>,
+    reset_ex: OnceLock<GenericDetour<ResetEx>>,
+    /// `IDirect3DSwapChain9::Present` (slot 3): some games present through the device's
+    /// swap chain rather than the device.
+    swap_present: OnceLock<GenericDetour<SwapPresent>>,
+    create: OnceLock<GenericDetour<CreateDevice>>,
+    /// IDirect3D9Ex's own CreateDevice, when it isn't IDirect3D9's.
+    create_9ex: OnceLock<GenericDetour<CreateDevice>>,
+    create_ex: OnceLock<GenericDetour<CreateDeviceEx>>,
+}
+
+impl D3d9Hooks {
+    const fn new() -> Self {
+        Self {
+            present: OnceLock::new(),
+            present_9ex: OnceLock::new(),
+            reset_9ex: OnceLock::new(),
+            present_ex: OnceLock::new(),
+            reset: OnceLock::new(),
+            reset_ex: OnceLock::new(),
+            swap_present: OnceLock::new(),
+            create: OnceLock::new(),
+            create_9ex: OnceLock::new(),
+            create_ex: OnceLock::new(),
+        }
+    }
+}
 
 struct Tex {
     device: usize,
@@ -85,22 +106,56 @@ struct Tex {
 
 unsafe impl Send for Tex {}
 
-static TEX: Mutex<Option<Tex>> = Mutex::new("video.d3d9.tex", None);
-/// Lock-free mirror of `TEX.is_some()` so steady-state frames when no overlay/toast is
-/// showing don't take `TEX`'s mutex.
-static HAS_TEX: AtomicBool = AtomicBool::new(false);
-/// True after `Present` returns `D3DERR_DEVICELOST` / `D3DERR_DEVICENOTRESET` until a
-/// `Reset` or `Present` succeeds again.
-static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
-/// True once the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and `d3d9modes`)
-/// have been installed.
-static SPLIT_HOOKED: AtomicBool = AtomicBool::new(false);
+/// Consolidated Direct3D 9 overlay texture and device-loss state.
+///
+/// Lock discipline:
+/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex`; COM `Release` on `drop_texture`
+///   happens after dropping the lock.
+/// - `has_tex` (`Acquire`/`Release`) mirrors `tex.is_some()` so steady-state frames with
+///   no overlay skip locking `tex`.
+/// - `device_lost` and `split_hooked` are lock-free `AtomicBool`s (`Acquire`/`Release`).
+struct D3d9State {
+    tex: Mutex<Option<Tex>>,
+    has_tex: AtomicBool,
+    /// True after `Present` returns `D3DERR_DEVICELOST` / `D3DERR_DEVICENOTRESET` until a
+    /// `Reset` or `Present` succeeds again.
+    device_lost: AtomicBool,
+    /// True once the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and `d3d9modes`)
+    /// have been installed.
+    split_hooked: AtomicBool,
+}
+
+impl D3d9State {
+    const fn new() -> Self {
+        Self {
+            tex: Mutex::new("video.d3d9.tex", None),
+            has_tex: AtomicBool::new(false),
+            device_lost: AtomicBool::new(false),
+            split_hooked: AtomicBool::new(false),
+        }
+    }
+}
+
+static HOOKS: D3d9Hooks = D3d9Hooks::new();
+static STATE: D3d9State = D3d9State::new();
 
 const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32 as i32;
 const D3DERR_DEVICENOTRESET: i32 = 0x8876_0869_u32 as i32;
 
 fn is_device_lost(hr: i32) -> bool {
     matches!(hr, D3DERR_DEVICELOST | D3DERR_DEVICENOTRESET)
+}
+
+/// Computes the next `(device_lost, should_release_resources)` transition after a
+/// Direct3D 9 `Present` call returns `hr`.
+fn device_lost_after_present(was_lost: bool, hr: i32) -> (bool, bool) {
+    if is_device_lost(hr) {
+        (true, true)
+    } else if hr >= 0 && was_lost {
+        (false, false)
+    } else {
+        (was_lost, false)
+    }
 }
 
 fn wants_split_hooks() -> bool {
@@ -295,22 +350,35 @@ pub fn install() -> bool {
     let mut n = 0;
     for (addr, label) in addrs {
         n += match label {
-            "Present" => arm(&PRESENT, addr, present_hook as Present, label),
-            "Present (9Ex)" => arm(&PRESENT_9EX, addr, present_9ex_hook as Present, label),
-            "SwapChain Present" => {
-                arm(&SWAP_PRESENT, addr, swap_present_hook as SwapPresent, label)
-            }
-            "PresentEx" => arm(&PRESENT_EX, addr, present_ex_hook as PresentEx, label),
-            "Reset" => arm(&RESET, addr, reset_hook as Reset, label),
-            "Reset (9Ex)" => arm(&RESET_9EX, addr, reset_9ex_hook as Reset, label),
-            "ResetEx" => arm(&RESET_EX, addr, reset_ex_hook as ResetEx, label),
-            "CreateDevice" => arm(&CREATE, addr, create_hook as CreateDevice, label),
-            "CreateDevice (9Ex)" => arm(&CREATE_9EX, addr, create_9ex_hook as CreateDevice, label),
-            _ => arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label),
+            "Present" => arm(&HOOKS.present, addr, present_hook as Present, label),
+            "Present (9Ex)" => arm(&HOOKS.present_9ex, addr, present_9ex_hook as Present, label),
+            "SwapChain Present" => arm(
+                &HOOKS.swap_present,
+                addr,
+                swap_present_hook as SwapPresent,
+                label,
+            ),
+            "PresentEx" => arm(&HOOKS.present_ex, addr, present_ex_hook as PresentEx, label),
+            "Reset" => arm(&HOOKS.reset, addr, reset_hook as Reset, label),
+            "Reset (9Ex)" => arm(&HOOKS.reset_9ex, addr, reset_9ex_hook as Reset, label),
+            "ResetEx" => arm(&HOOKS.reset_ex, addr, reset_ex_hook as ResetEx, label),
+            "CreateDevice" => arm(&HOOKS.create, addr, create_hook as CreateDevice, label),
+            "CreateDevice (9Ex)" => arm(
+                &HOOKS.create_9ex,
+                addr,
+                create_9ex_hook as CreateDevice,
+                label,
+            ),
+            _ => arm(
+                &HOOKS.create_ex,
+                addr,
+                create_ex_hook as CreateDeviceEx,
+                label,
+            ),
         };
     }
     if want_split {
-        SPLIT_HOOKED.store(true, Ordering::Release);
+        STATE.split_hooked.store(true, Ordering::Release);
     }
     if modes > 0 {
         log!(
@@ -325,7 +393,7 @@ pub fn install() -> bool {
 /// spoofing) if `install()` originally ran in single-instance mode and split screen
 /// began later (`window::attach_late`). Needs no throwaway device or window.
 pub(super) fn install_split_hooks() {
-    if SPLIT_HOOKED.swap(true, Ordering::AcqRel) {
+    if STATE.split_hooked.swap(true, Ordering::AcqRel) {
         return;
     }
     let m = com::module("d3d9.dll");
@@ -364,13 +432,23 @@ pub(super) fn install_split_hooks() {
     for (addr, label) in addrs {
         match label {
             "CreateDevice" => {
-                arm(&CREATE, addr, create_hook as CreateDevice, label);
+                arm(&HOOKS.create, addr, create_hook as CreateDevice, label);
             }
             "CreateDevice (9Ex)" => {
-                arm(&CREATE_9EX, addr, create_9ex_hook as CreateDevice, label);
+                arm(
+                    &HOOKS.create_9ex,
+                    addr,
+                    create_9ex_hook as CreateDevice,
+                    label,
+                );
             }
             _ => {
-                arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label);
+                arm(
+                    &HOOKS.create_ex,
+                    addr,
+                    create_ex_hook as CreateDeviceEx,
+                    label,
+                );
             }
         }
     }
@@ -407,8 +485,8 @@ where
 }
 
 fn drop_texture() {
-    HAS_TEX.store(false, Ordering::Release);
-    let tex = crate::sys::lock(&TEX).take();
+    STATE.has_tex.store(false, Ordering::Release);
+    let tex = crate::sys::lock(&STATE.tex).take();
     if let Some(t) = tex {
         release(t.sb);
         release(t.tex);
@@ -433,7 +511,7 @@ fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> 
 }
 
 fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
-    let mut g = crate::sys::lock(&TEX);
+    let mut g = crate::sys::lock(&STATE.tex);
     if g.as_ref()
         .is_some_and(|t| t.device != device || t.size != (w, h))
         && let Some(t) = g.take()
@@ -476,7 +554,7 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
             size: (w, h),
             seq: None,
         });
-        HAS_TEX.store(true, Ordering::Release);
+        STATE.has_tex.store(true, Ordering::Release);
     }
     let t = g.as_mut()?;
     let f = frame()?;
@@ -580,7 +658,7 @@ fn draw(device: usize, wnd: usize) {
         // Don't keep a D3DPOOL_DEFAULT texture + state block + device ref alive when
         // no overlay/toast is showing: exclusive-fullscreen D3D9 devices lose their
         // device on Alt+Tab, and holding default-pool resources across Reset fails it.
-        if HAS_TEX.load(Ordering::Acquire) {
+        if STATE.has_tex.load(Ordering::Acquire) {
             drop_texture();
         }
         return;
@@ -715,7 +793,7 @@ pub(super) fn in_present() -> bool {
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     let guard = super::FlagGuard::enter(&IN_PRESENT);
     let outer = guard.is_outer();
-    let lost = DEVICE_LOST.load(Ordering::Acquire);
+    let lost = STATE.device_lost.load(Ordering::Acquire);
     let split = wants_split_hooks();
     if outer && !lost && (split || super::fullscreen::has_pending_resize()) {
         // The size it presents at, to the session (only sent when it changes), as the
@@ -740,14 +818,15 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     let hr = real();
     drop(guard);
     if outer {
-        if is_device_lost(hr) {
-            DEVICE_LOST.store(true, Ordering::Release);
-            if HAS_TEX.load(Ordering::Acquire) {
+        let (now_lost, release_resources) = device_lost_after_present(lost, hr);
+        if now_lost != lost {
+            STATE.device_lost.store(now_lost, Ordering::Release);
+        }
+        if release_resources {
+            if STATE.has_tex.load(Ordering::Acquire) {
                 drop_texture();
             }
             d3d9capture::release_all();
-        } else if hr >= 0 && lost {
-            DEVICE_LOST.store(false, Ordering::Release);
         }
         if !lower && !lost {
             super::capture::pace();
@@ -765,19 +844,19 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-        presenting(dev, wnd, || unsafe { PRESENT.get().unwrap().call(dev, src, dst, wnd, dirty) })
+        presenting(dev, wnd, || unsafe { HOOKS.present.get().unwrap().call(dev, src, dst, wnd, dirty) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_9ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize) -> i32 {
-        presenting(dev, wnd, || unsafe { PRESENT_9EX.get().unwrap().call(dev, src, dst, wnd, dirty) })
+        presenting(dev, wnd, || unsafe { HOOKS.present_9ex.get().unwrap().call(dev, src, dst, wnd, dirty) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn present_ex_hook(dev: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-        presenting(dev, wnd, || unsafe { PRESENT_EX.get().unwrap().call(dev, src, dst, wnd, dirty, flags) })
+        presenting(dev, wnd, || unsafe { HOOKS.present_ex.get().unwrap().call(dev, src, dst, wnd, dirty, flags) })
     }
 }
 
@@ -785,9 +864,9 @@ crate::sys::ffi::ffi_fn! {
     /// A present through the device's swap chain: drawn and copied as the device's own when
     /// it is the device's first (implicit) swap chain, whose back buffer those use.
     unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, wnd: usize, dirty: usize, flags: u32) -> i32 {
-        let real = || unsafe { SWAP_PRESENT.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
+        let real = || unsafe { HOOKS.swap_present.get().unwrap().call(sc, src, dst, wnd, dirty, flags) };
         if IN_PRESENT.with(|p| p.get())
-            || (!wants_split_hooks() && !HAS_TEX.load(Ordering::Acquire) && !DEVICE_LOST.load(Ordering::Acquire) && frame().is_none())
+            || (!wants_split_hooks() && !STATE.has_tex.load(Ordering::Acquire) && !STATE.device_lost.load(Ordering::Acquire) && frame().is_none())
         {
             return real();
         }
@@ -807,7 +886,7 @@ crate::sys::ffi::ffi_fn! {
 
 fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 {
-        DEVICE_LOST.store(false, Ordering::Release);
+        STATE.device_lost.store(false, Ordering::Release);
         super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         if crate::window::in_pane() {
             crate::window::sync_window_size();
@@ -854,7 +933,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { RESET.get().unwrap().call(dev, pp) }
+            unsafe { HOOKS.reset.get().unwrap().call(dev, pp) }
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -868,7 +947,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { RESET_9EX.get().unwrap().call(dev, pp) }
+            unsafe { HOOKS.reset_9ex.get().unwrap().call(dev, pp) }
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -882,7 +961,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp as *mut PresentParameters, |w| {
             want_fs = w;
-            unsafe { RESET_EX.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
+            unsafe { HOOKS.reset_ex.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
         });
         note_size(dev, pp as *const PresentParameters, 0, hr);
         finish_d3d9_reset(dev, want_fs, hr)
@@ -894,7 +973,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { CREATE.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            unsafe { HOOKS.create.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
@@ -906,7 +985,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { CREATE_9EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
+            unsafe { HOOKS.create_9ex.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
@@ -919,7 +998,7 @@ crate::sys::ffi::ffi_fn! {
         let mut want_fs = false;
         let hr = windowed(pp, |w| {
             want_fs = w;
-            unsafe { CREATE_EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
+            unsafe { HOOKS.create_ex.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
         });
         note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
         finish_d3d9_create(out, want_fs, hr)
@@ -1082,6 +1161,37 @@ mod tests {
         assert!(is_device_lost(D3DERR_DEVICENOTRESET));
         assert!(!is_device_lost(0));
         assert!(!is_device_lost(0x0876_0868)); // S_PRESENT_OCCLUDED
+    }
+
+    #[test]
+    fn device_lost_state_transitions_on_present() {
+        // Normal present stays healthy without releasing resources.
+        assert_eq!(device_lost_after_present(false, 0), (false, false));
+        // Device lost triggers lost state and resource release.
+        assert_eq!(
+            device_lost_after_present(false, D3DERR_DEVICELOST),
+            (true, true)
+        );
+        // Repeated DEVICENOTRESET keeps lost state and ensures resources stay released.
+        assert_eq!(
+            device_lost_after_present(true, D3DERR_DEVICENOTRESET),
+            (true, true)
+        );
+        // Non-lost error while already lost keeps lost state.
+        assert_eq!(device_lost_after_present(true, -1), (true, false));
+        // Successful present recovers from lost state.
+        assert_eq!(device_lost_after_present(true, 0), (false, false));
+    }
+
+    #[test]
+    fn valid_locked_pitch_rejects_null_negative_and_narrow_pitches() {
+        let buf = [0u8; 64];
+        assert_eq!(valid_locked_pitch(std::ptr::null(), 64, 8), None);
+        assert_eq!(valid_locked_pitch(buf.as_ptr(), 0, 8), None);
+        assert_eq!(valid_locked_pitch(buf.as_ptr(), -16, 8), None);
+        assert_eq!(valid_locked_pitch(buf.as_ptr(), 28, 8), None);
+        assert_eq!(valid_locked_pitch(buf.as_ptr(), 32, 8), Some(32));
+        assert_eq!(valid_locked_pitch(buf.as_ptr(), 64, 8), Some(64));
     }
 
     #[cfg(target_arch = "x86")]

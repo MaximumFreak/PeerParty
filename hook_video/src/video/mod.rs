@@ -24,8 +24,9 @@ mod vkshaders;
 pub(crate) mod vram;
 mod vulkan;
 
-use peerparty_base::sync::{Mutex, traced};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use peerparty_base::sync::traced;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use peerparty_protocol::ipc::HookMsg;
 
@@ -33,10 +34,77 @@ use crate::log;
 
 pub(super) use overlay::{Frame, frame};
 
-/// Which API drew a frame last ("" until one has).
-static API: traced::Mutex<&'static str> = traced::Mutex::new("video.api", "");
-static LAST_VIEWPORT: traced::Mutex<(u32, u32, usize, &'static str)> =
-    traced::Mutex::new("video.last_viewport", (0, 0, 0, ""));
+struct Pace {
+    since: Instant,
+    last: Instant,
+    frames: u32,
+    longest: Duration,
+}
+
+/// Consolidated top-level video coordinator state.
+///
+/// Lock discipline:
+/// - `api`, `last_viewport`, `pace`, and `install_locks[..]` are independent leaf
+///   `traced::Mutex`es; none is acquired while holding another `VideoState` lock.
+/// - `last_vp_hash` (`AtomicU64`, `Relaxed`) provides a lock-free fast path for steady-
+///   state `report_viewport` calls so repeated presents do not take `last_viewport`.
+/// - `install_state` (`[AtomicU8; 4]`, `Acquire`/`Release`) and `wanted` (`AtomicBool`)
+///   are read lock-free before acquiring `install_locks[api]`.
+struct VideoState {
+    /// Which API drew a frame last ("" until one has).
+    api: traced::Mutex<&'static str>,
+    last_viewport: traced::Mutex<(u32, u32, usize, &'static str)>,
+    last_vp_hash: AtomicU64,
+    pace: traced::Mutex<Option<Pace>>,
+    /// Per API (`Api as usize`), how far its hooks got.
+    install_state: [AtomicU8; 4],
+    /// Serializes per-API hook installation so a game thread entering an early-entry hook
+    /// waits for an in-flight install to finish instead of racing past unhooked COM vtables.
+    install_locks: [traced::Mutex<()>; 4],
+    /// Something wanted the present hooks (the overlay drawn inside the game, the session's
+    /// capture or viewport): a graphics module the game loads later gets them too.
+    wanted: AtomicBool,
+}
+
+impl VideoState {
+    const fn new() -> Self {
+        Self {
+            api: traced::Mutex::new("video.api", ""),
+            last_viewport: traced::Mutex::new("video.last_viewport", (0, 0, 0, "")),
+            last_vp_hash: AtomicU64::new(0),
+            pace: traced::Mutex::new("video.pace", None),
+            install_state: [const { AtomicU8::new(NOT_TRIED) }; 4],
+            install_locks: [
+                traced::Mutex::new("video.install.dxgi", ()),
+                traced::Mutex::new("video.install.d3d9", ()),
+                traced::Mutex::new("video.install.gl", ()),
+                traced::Mutex::new("video.install.vulkan", ()),
+            ],
+            wanted: AtomicBool::new(false),
+        }
+    }
+
+    fn record_viewport(&self, width: u32, height: u32, hwnd: usize, api: &'static str) -> bool {
+        let fast_hash = ((width as u64) << 32)
+            ^ (height as u64)
+            ^ (hwnd as u64).rotate_left(17)
+            ^ (api.as_ptr() as u64).rotate_left(7);
+        if fast_hash != 0 && self.last_vp_hash.load(Ordering::Relaxed) == fast_hash {
+            return false;
+        }
+        let key = (width, height, hwnd, api);
+        let mut last = crate::sys::lock(&self.last_viewport);
+        if *last == key {
+            self.last_vp_hash.store(fast_hash, Ordering::Relaxed);
+            return false;
+        }
+        *last = key;
+        self.last_vp_hash.store(fast_hash, Ordering::Relaxed);
+        true
+    }
+}
+
+static VIDEO: VideoState = VideoState::new();
 
 fn skipped() -> bool {
     crate::net::skip("present") || crate::net::skip("video")
@@ -59,7 +127,7 @@ pub(crate) fn lower_layer_presents(hwnd: impl FnOnce() -> usize) -> bool {
 
 /// The last reported framebuffer size (`(0, 0)` before the first present).
 pub(super) fn current_viewport() -> (u32, u32) {
-    let (w, h, _, _) = *crate::sys::lock(&LAST_VIEWPORT);
+    let (w, h, _, _) = *crate::sys::lock(&VIDEO.last_viewport);
     (w, h)
 }
 
@@ -73,7 +141,7 @@ pub fn pane_resized(w: u32, h: u32) {
     if !crate::config::screen_on("display_change") {
         return;
     }
-    let (vw, vh, hwnd, api) = *crate::sys::lock(&LAST_VIEWPORT);
+    let (vw, vh, hwnd, api) = *crate::sys::lock(&VIDEO.last_viewport);
     source::on_pane_resized(w, h);
     let exclusive = fullscreen::exclusive_wanted();
     if !exclusive && api != "d3d9" {
@@ -108,11 +176,11 @@ pub fn pane_resized(w: u32, h: u32) {
 
 /// The graphics API PeerParty draws into ("" until a frame has been drawn there).
 pub fn api() -> &'static str {
-    *crate::sys::lock(&API)
+    *crate::sys::lock(&VIDEO.api)
 }
 
 pub(crate) fn drew(api: &'static str) {
-    let mut a = crate::sys::lock(&API);
+    let mut a = crate::sys::lock(&VIDEO.api);
     if *a != api {
         log!("video: drawing the overlay inside the game's {api} frames");
         *a = api;
@@ -126,17 +194,9 @@ pub(crate) fn presented() {
     if !crate::window::wants_hooks() {
         return;
     }
-    use std::time::{Duration, Instant};
-    struct Pace {
-        since: Instant,
-        last: Instant,
-        frames: u32,
-        longest: Duration,
-    }
-    static PACE: traced::Mutex<Option<Pace>> = traced::Mutex::new("video.pace", None);
     let now = Instant::now();
     let line = {
-        let mut pace = crate::sys::lock(&PACE);
+        let mut pace = crate::sys::lock(&VIDEO.pace);
         let p = pace.get_or_insert(Pace {
             since: now,
             last: now,
@@ -188,23 +248,8 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     }
     fullscreen::note_presented(width, height, hwnd);
     // Lock-free fast-path: steady-state presents repeat the exact same (w, h, hwnd, api).
-    static LAST_VP_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let fast_hash = ((width as u64) << 32)
-        ^ (height as u64)
-        ^ (hwnd as u64).rotate_left(17)
-        ^ (api.as_ptr() as u64).rotate_left(7);
-    if fast_hash != 0 && LAST_VP_HASH.load(Ordering::Relaxed) == fast_hash {
+    if !VIDEO.record_viewport(width, height, hwnd, api) {
         return;
-    }
-    let key = (width, height, hwnd, api);
-    {
-        let mut last = crate::sys::lock(&LAST_VIEWPORT);
-        if *last == key {
-            LAST_VP_HASH.store(fast_hash, Ordering::Relaxed);
-            return;
-        }
-        *last = key;
-        LAST_VP_HASH.store(fast_hash, Ordering::Relaxed);
     }
     log!("video: viewport {width}x{height} ({api}, hwnd=0x{hwnd:x})");
     // A new size of the game's frames in a pane: where it keeps its resolution may be
@@ -247,15 +292,6 @@ const INSTALLING: u8 = 1;
 const HOOKED: u8 = 2;
 /// Tried with its module loaded, and it couldn't be hooked: not tried again.
 const FAILED: u8 = 3;
-
-/// Per API (`Api as usize`), how far its hooks got.
-static STATE: [AtomicU8; 4] = [const { AtomicU8::new(NOT_TRIED) }; 4];
-/// Serializes per-API hook installation so a game thread entering an early-entry hook
-/// waits for an in-flight install to finish instead of racing past unhooked COM vtables.
-static INSTALL_LOCKS: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
-/// Something wanted the present hooks (the overlay drawn inside the game, the session's
-/// capture or viewport): a graphics module the game loads later gets them too.
-static WANTED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Bitmask of APIs currently inside `Api::try_install` on this thread, so a hook
@@ -335,7 +371,7 @@ impl Api {
     }
 
     fn state(self) -> &'static AtomicU8 {
-        &STATE[self as usize]
+        &VIDEO.install_state[self as usize]
     }
 
     /// Installs its hooks unless they're in or already tried: Some(hooked) when this call
@@ -346,7 +382,7 @@ impl Api {
             return None;
         }
         let _reentry = TryInstallGuard::enter(self)?;
-        let _guard = crate::sys::lock(&INSTALL_LOCKS[self as usize]);
+        let _guard = crate::sys::lock(&VIDEO.install_locks[self as usize]);
         if self.state().load(Ordering::Acquire) != NOT_TRIED {
             return None;
         }
@@ -398,7 +434,7 @@ pub fn module_loaded(name: &str, module: windows_sys::Win32::Foundation::HMODULE
         Api::Dxgi => dxgi::redirect(name, module),
         _ => false,
     };
-    let wanted = WANTED.load(Ordering::Acquire);
+    let wanted = VIDEO.wanted.load(Ordering::Acquire);
     let vram_dxgi = api == Api::Dxgi && vram::share().is_some();
     let state = api.state().load(Ordering::Acquire);
     if !should_spawn_install_thread(deferred_to_entry, wanted, vram_dxgi, state) {
@@ -435,7 +471,7 @@ pub(super) fn ensure_dxgi_hooks() {
     if skipped() {
         return;
     }
-    WANTED.store(true, Ordering::Release);
+    VIDEO.wanted.store(true, Ordering::Release);
     if let Some(ok) = Api::Dxgi.try_install() {
         log!(
             "video: DXGI {} before the game's first factory/device call",
@@ -451,7 +487,7 @@ pub(super) fn ensure_d3d9_hooks() {
     if skipped() {
         return;
     }
-    WANTED.store(true, Ordering::Release);
+    VIDEO.wanted.store(true, Ordering::Release);
     if let Some(ok) = Api::D3d9.try_install() {
         log!(
             "video: Direct3D 9 {} before the game's first Direct3DCreate9 call",
@@ -550,7 +586,7 @@ pub fn attach_split_screen() {
     let Some(_reentry) = TryInstallGuard::enter(Api::D3d9) else {
         return;
     };
-    let _guard = crate::sys::lock(&INSTALL_LOCKS[Api::D3d9 as usize]);
+    let _guard = crate::sys::lock(&VIDEO.install_locks[Api::D3d9 as usize]);
     if Api::D3d9.state().load(Ordering::Acquire) == HOOKED {
         d3d9::install_split_hooks();
     }
@@ -560,7 +596,7 @@ pub fn attach_split_screen() {
 /// isn't hooked yet; the others go in when the game loads theirs (`module_loaded`).
 /// Logged the first time, and whenever it hooks something.
 fn ensure_hooks() {
-    let first = !WANTED.swap(true, Ordering::AcqRel);
+    let first = !VIDEO.wanted.swap(true, Ordering::AcqRel);
     let (mut hooked, mut failed, mut later) = (Vec::new(), Vec::new(), Vec::new());
     for api in Api::ALL {
         match api.try_install() {
@@ -593,8 +629,24 @@ fn ensure_hooks() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, should_spawn_install_thread,
+        Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, VideoState,
+        should_spawn_install_thread,
     };
+
+    #[test]
+    fn video_state_deduplicates_viewport_updates() {
+        let state = VideoState::new();
+        assert!(state.record_viewport(1280, 720, 0x100, "d3d11"));
+        assert!(!state.record_viewport(1280, 720, 0x100, "d3d11"));
+        assert!(state.record_viewport(1920, 1080, 0x100, "d3d11"));
+        assert!(!state.record_viewport(1920, 1080, 0x100, "d3d11"));
+        assert!(state.record_viewport(1920, 1080, 0x200, "d3d11"));
+        assert!(state.record_viewport(1920, 1080, 0x200, "d3d12"));
+        assert_eq!(
+            *crate::sys::lock(&state.last_viewport),
+            (1920, 1080, 0x200, "d3d12")
+        );
+    }
 
     #[test]
     fn early_redirect_suppresses_background_install_thread() {

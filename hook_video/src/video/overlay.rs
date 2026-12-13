@@ -2,7 +2,7 @@
 //! shared-memory overlay pixels and reads lock-free complete frames for the graphics
 //! backends to composite onto the game's back buffer.
 
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::{Mutex, traced};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use peerparty_protocol::shm::{FrameHeader, HEADER_SIZE, fits};
@@ -10,36 +10,59 @@ use peerparty_protocol::transport::ShmBacking;
 
 use crate::log;
 
-/// The mapped frame block, null until `attach`: its base and size together, so a reader
-/// never pairs one block's base with another's size. Replaced blocks stay mapped so
-/// concurrent present threads never dangle.
-static VIEW: AtomicPtr<View> = AtomicPtr::new(std::ptr::null_mut());
-static VIEW_NAME: Mutex<String> = Mutex::new(String::new());
+/// Consolidated shared-memory overlay mapping and staging buffer state.
+///
+/// Lock discipline:
+/// - `view` is a lock-free `AtomicPtr<View>` (`Acquire`/`Release`); replaced blocks stay
+///   mapped so concurrent present threads never dangle.
+/// - `view_name` serializes `attach` against concurrent mapping attempts and is never
+///   acquired while holding `copy`.
+/// - `copy` holds the last stable frame pixels (up to 33 MB at 4K) and is guarded on the
+///   hidden fast path by `held` (`AtomicBool`, `AcqRel`) so hidden overlays never lock.
+struct OverlayState {
+    view: AtomicPtr<View>,
+    view_name: traced::Mutex<String>,
+    copy: Mutex<Vec<u32>>,
+    held: AtomicBool,
+}
+
+impl OverlayState {
+    const fn new() -> Self {
+        Self {
+            view: AtomicPtr::new(std::ptr::null_mut()),
+            view_name: traced::Mutex::new("video.overlay.view_name", String::new()),
+            copy: Mutex::new(Vec::new()),
+            held: AtomicBool::new(false),
+        }
+    }
+
+    fn view(&self) -> (usize, usize) {
+        let v = self.view.load(Ordering::Acquire);
+        if v.is_null() {
+            (0, 0)
+        } else {
+            unsafe { ((*v).base, (*v).size) }
+        }
+    }
+}
+
+static STATE: OverlayState = OverlayState::new();
 
 struct View {
     base: usize,
     size: usize,
 }
 
-fn view() -> (usize, usize) {
-    let v = VIEW.load(Ordering::Acquire);
-    if v.is_null() {
-        (0, 0)
-    } else {
-        unsafe { ((*v).base, (*v).size) }
-    }
-}
-
 /// Opens and maps `name` (a `ShmBacking` string or Win32 mapping name). Returns true if
 /// mapped (or already mapped under `name`).
 pub fn attach(name: &str) -> bool {
-    let mut known = crate::sys::lock(&VIEW_NAME);
-    if *known == name && !VIEW.load(Ordering::Acquire).is_null() {
+    let mut known = crate::sys::lock(&STATE.view_name);
+    if *known == name && !STATE.view.load(Ordering::Acquire).is_null() {
         return true;
     }
     match open(name) {
         Some((base, size)) => {
-            VIEW.store(
+            STATE.view.store(
                 Box::into_raw(Box::new(View { base, size })),
                 Ordering::Release,
             );
@@ -178,13 +201,8 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
     ))
 }
 
-/// The last frame read whole (`Frame::stable`): a 4K frame is 33 MB, so it goes when
-/// the overlay hides (`HELD` says there's one, so a hidden overlay's presents don't lock).
-static COPY: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-static HELD: AtomicBool = AtomicBool::new(false);
-
 fn header() -> Option<(&'static FrameHeader, usize)> {
-    let (base, size) = view();
+    let (base, size) = STATE.view();
     let h = unsafe { FrameHeader::from_raw(base as *const u8, size) }?;
     Some((h, size))
 }
@@ -203,8 +221,8 @@ pub struct Frame {
 pub fn frame() -> Option<Frame> {
     let (header, size) = header()?;
     if !header.is_visible() {
-        if HELD.swap(false, Ordering::AcqRel) {
-            *COPY.lock() = Vec::new();
+        if STATE.held.swap(false, Ordering::AcqRel) {
+            *STATE.copy.lock() = Vec::new();
         }
         return None;
     }
@@ -235,8 +253,8 @@ impl Frame {
             return None;
         }
         let n = self.w as usize * self.h as usize;
-        let mut copy = COPY.lock();
-        HELD.store(true, Ordering::Release);
+        let mut copy = STATE.copy.lock();
+        STATE.held.store(true, Ordering::Release);
         copy.clear();
         copy.reserve(n);
         unsafe {
@@ -383,7 +401,7 @@ mod tests {
         assert_eq!(untouched, [7u32; 6]);
         unsafe { f.write_rows(&copy, std::ptr::null_mut(), 12) };
         drop(copy);
-        assert!(HELD.load(Ordering::Acquire));
+        assert!(STATE.held.load(Ordering::Acquire));
     }
 
     /// A block without a frame header isn't used (and its view is let go).
