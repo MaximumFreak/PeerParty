@@ -544,8 +544,8 @@ pub(super) fn ig_index_in_path(path: &str) -> Option<u8> {
 #[cfg(windows)]
 pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>, path: String) {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes,
-        HidD_GetPreparsedData, HidP_GetCaps,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
+        HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -594,7 +594,11 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
         return;
     }
     let mut caps: HIDP_CAPS = unsafe { std::mem::zeroed() };
-    unsafe { HidP_GetCaps(pre, &mut caps) };
+    if unsafe { HidP_GetCaps(pre, &mut caps) } != HIDP_STATUS_SUCCESS {
+        unsafe { HidD_FreePreparsedData(pre) };
+        unsafe { CloseHandle(h) };
+        return;
+    }
     if !is_supported_hid_usage(caps.UsagePage, caps.Usage) || caps.InputReportByteLength == 0 {
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
@@ -760,8 +764,8 @@ pub(super) fn hid_paths() -> Vec<String> {
 #[cfg(windows)]
 pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes,
-        HidD_GetPreparsedData, HidP_GetCaps,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
+        HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -798,9 +802,9 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
             let mut pre = 0isize;
             if unsafe { HidD_GetPreparsedData(ro, &mut pre) } {
                 let mut caps: HIDP_CAPS = unsafe { std::mem::zeroed() };
-                unsafe { HidP_GetCaps(pre, &mut caps) };
-                let non_gamepad = !is_supported_hid_usage(caps.UsagePage, caps.Usage)
-                    || caps.InputReportByteLength == 0;
+                let non_gamepad = unsafe { HidP_GetCaps(pre, &mut caps) } == HIDP_STATUS_SUCCESS
+                    && (!is_supported_hid_usage(caps.UsagePage, caps.Usage)
+                        || caps.InputReportByteLength == 0);
                 unsafe { HidD_FreePreparsedData(pre) };
                 if non_gamepad {
                     mark_non_gamepad(path);
@@ -821,7 +825,11 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         return;
     }
     let mut caps: HIDP_CAPS = unsafe { std::mem::zeroed() };
-    unsafe { HidP_GetCaps(pre, &mut caps) };
+    if unsafe { HidP_GetCaps(pre, &mut caps) } != HIDP_STATUS_SUCCESS {
+        unsafe { HidD_FreePreparsedData(pre) };
+        close();
+        return;
+    }
     if !is_supported_hid_usage(caps.UsagePage, caps.Usage) || caps.InputReportByteLength == 0 {
         unsafe { HidD_FreePreparsedData(pre) };
         close();
