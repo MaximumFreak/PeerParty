@@ -153,7 +153,7 @@ fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
     let fake_sock = 0x7FFF_0001usize;
     let host_a = SocketAddrV4::new(backing_for_slot(0), 11774);
     let host_b = SocketAddrV4::new(backing_for_slot(0), 11775);
-    SOCKETS.write().insert(
+    RUNTIME.sockets.write().insert(
         fake_sock,
         SockKind::VlanBound {
             is_udp: true,
@@ -163,12 +163,12 @@ fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
         },
     );
     note_aliased_peer(fake_sock, host_a, Ipv4Addr::LOCALHOST);
-    assert!(ALIASED_ANY.load(Ordering::Acquire));
+    assert!(RUNTIME.aliased_any.load(Ordering::Acquire));
 
     // Socket must still be tracked as VlanBound so subsequent external server queries
     // on the same socket still route via ExtUdp.
     assert_eq!(
-        SOCKETS.read().get(&fake_sock).copied(),
+        RUNTIME.sockets.read().get(&fake_sock).copied(),
         Some(SockKind::VlanBound {
             is_udp: true,
             port: 61818,
@@ -182,7 +182,7 @@ fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
     );
     assert_eq!(aliased_peer_ip(fake_sock, host_b), None);
 
-    SOCKETS.write().remove(&fake_sock);
+    RUNTIME.sockets.write().remove(&fake_sock);
     clear_aliased_peers(fake_sock);
     assert_eq!(aliased_peer_ip(fake_sock, host_a), None);
 }
@@ -199,7 +199,7 @@ fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
             get_or_alloc_ext_alias(&aliases, &by_local, remote, 1, false).expect("alias allocated");
         assert!(!connected);
         assert_eq!(
-            crate::sys::lock(&EXT_BY_LOCAL).get(&local).copied(),
+            crate::sys::lock(&RUNTIME.ext_by_local).get(&local).copied(),
             Some(remote)
         );
         locals.push(local);
@@ -207,7 +207,7 @@ fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
     assert_eq!(crate::sys::lock(&aliases).len(), 80);
 
     // Clean up global EXT_BY_LOCAL entries created by this test.
-    let mut global = crate::sys::lock(&EXT_BY_LOCAL);
+    let mut global = crate::sys::lock(&RUNTIME.ext_by_local);
     for l in locals {
         global.remove(&l);
     }
@@ -233,7 +233,7 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
     struct Guard(usize);
     impl Drop for Guard {
         fn drop(&mut self) {
-            SOCKETS.write().remove(&self.0);
+            RUNTIME.sockets.write().remove(&self.0);
             unsafe { closesocket(self.0) };
         }
     }
@@ -241,7 +241,8 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
 
     // Simulate deferred TCP `bind(0.0.0.0:0)` followed by `getsockname()`.
     let backing = backing_for_slot(0);
-    SOCKETS
+    RUNTIME
+        .sockets
         .write()
         .insert(s, SockKind::DeferredTcp { v6: false });
 
@@ -250,7 +251,7 @@ fn deferred_tcp_getsockname_materializes_without_deadlocking() {
         .expect("backing bind should succeed");
     assert_ne!(port, 0);
     assert_eq!(
-        SOCKETS.read().get(&s).copied(),
+        RUNTIME.sockets.read().get(&s).copied(),
         Some(SockKind::VlanBound {
             is_udp: false,
             port,
@@ -279,7 +280,7 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
     struct Guard(usize);
     impl Drop for Guard {
         fn drop(&mut self) {
-            SOCKETS.write().remove(&self.0);
+            RUNTIME.sockets.write().remove(&self.0);
             unsafe { closesocket(self.0) };
         }
     }
@@ -287,7 +288,8 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
 
     // Simulate deferred TCP `bind(0.0.0.0:0)` followed by `listen()`.
     let backing = backing_for_slot(1);
-    SOCKETS
+    RUNTIME
+        .sockets
         .write()
         .insert(s, SockKind::DeferredTcp { v6: false });
 
@@ -296,7 +298,7 @@ fn deferred_tcp_listen_materializes_and_accepts_connections() {
         .expect("backing bind should succeed");
     assert_ne!(port, 0);
     assert_eq!(
-        SOCKETS.read().get(&s).copied(),
+        RUNTIME.sockets.read().get(&s).copied(),
         Some(SockKind::VlanBound {
             is_udp: false,
             port,
@@ -524,8 +526,8 @@ fn udp_route_log_cap_stops_locking_after_limit() {
         }
     }
     assert!(logged <= MAX_UDP_ROUTE_LOGS);
-    assert!(UDP_ROUTE_LOGGED_COUNT.load(Ordering::Relaxed) >= MAX_UDP_ROUTE_LOGS);
+    assert!(RUNTIME.udp_route_logged_count.load(Ordering::Relaxed) >= MAX_UDP_ROUTE_LOGS);
     // Once at the cap, even while holding the mutex, the fast path returns false without deadlocking.
-    let _hold = crate::sys::lock(&UDP_ROUTE_LOGGED);
+    let _hold = crate::sys::lock(&RUNTIME.udp_route_logged);
     assert!(!should_log_udp_route(250, 1, 65000));
 }

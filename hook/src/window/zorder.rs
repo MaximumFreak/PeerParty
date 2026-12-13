@@ -292,7 +292,7 @@ pub(super) enum OtherWindow {
 /// either an unowned top-level window (such as a custom splash screen) or a `#32770`
 /// dialog box (which includes dialog-based splash screens and startup prompts).
 pub(super) fn other_top_window(h: isize) -> Option<OtherWindow> {
-    if h == 0 || h as usize == PRIMARY_HWND.load(Ordering::Relaxed) {
+    if h == 0 || h as usize == STATE.primary_hwnd.load(Ordering::Relaxed) {
         return None;
     }
     let hw = h as HWND;

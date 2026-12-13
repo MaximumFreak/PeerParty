@@ -38,71 +38,128 @@ struct Module {
     resolve: Resolver,
 }
 
-static MODULES: Mutex<Vec<Module>> = Mutex::new("sys.swap.modules", Vec::new());
-static PATCHED: LazyLock<Mutex<HashSet<(usize, usize)>>> =
-    LazyLock::new(|| Mutex::new("sys.swap.patched", Default::default()));
-/// (importer, SDK) pairs whose imports point here.
-static IMPORTERS: LazyLock<Mutex<HashSet<(usize, usize)>>> =
-    LazyLock::new(|| Mutex::new("sys.swap.importers", Default::default()));
-
 type GetProcAddressFn = unsafe extern "system" fn(usize, *const u8) -> usize;
 type GetProcAddressForCallerFn = unsafe extern "system" fn(usize, *const u8, usize) -> usize;
 
-static GET_PROC: OnceLock<GenericDetour<GetProcAddressFn>> = OnceLock::new();
-static GET_PROC_FOR_CALLER: OnceLock<GenericDetour<GetProcAddressForCallerFn>> = OnceLock::new();
+/// GetProcAddress redirects found in place (`chain`), each with a detour of its own
+/// that hands on to it: CHAINS of them at most.
+const CHAINS: usize = 16;
 
-/// kernelbase's own GetProcAddress, which the import-table detour calls.
-static REAL_GET_PROC: AtomicUsize = AtomicUsize::new(0);
-/// Modules whose GetProcAddress imports point here, and modules never to touch.
-static IAT_DONE: LazyLock<Mutex<HashSet<usize>>> =
-    LazyLock::new(|| Mutex::new("sys.swap.iat_done", Default::default()));
-static LEAVE_ALONE: LazyLock<Mutex<HashSet<usize>>> =
-    LazyLock::new(|| Mutex::new("sys.swap.leave_alone", Default::default()));
+macro_rules! chained_detours {
+    ($($n:literal)*) => { [$(chained_get_proc::<$n> as GetProcAddressFn),*] };
+}
+const CHAINED: [GetProcAddressFn; CHAINS] = chained_detours!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
 
-fn inline() -> bool {
-    static INLINE: OnceLock<bool> = OnceLock::new();
-    *INLINE.get_or_init(|| crate::config::HookConfig::global().swap_inline)
+fn init_patched() -> Mutex<HashSet<(usize, usize)>> {
+    Mutex::new("sys.swap.patched", HashSet::new())
 }
 
-/// Bumped when a module loads or an SDK registers: the passes over every module's imports
-/// below walk the loader's list and read each import table, and one that finished with
-/// nothing left to retry needn't run again until something changed (EOS and Vivox ask
-/// for one every few hundred calls).
-static GEN: AtomicU64 = AtomicU64::new(1);
-/// The GEN the last full pass of each kind finished at with nothing left unbound.
-static GET_PROC_DONE: AtomicU64 = AtomicU64::new(0);
-static IMPORTS_DONE: AtomicU64 = AtomicU64::new(0);
+fn init_importers() -> Mutex<HashSet<(usize, usize)>> {
+    Mutex::new("sys.swap.importers", HashSet::new())
+}
+
+fn init_iat_done() -> Mutex<HashSet<usize>> {
+    Mutex::new("sys.swap.iat_done", HashSet::new())
+}
+
+fn init_leave_alone() -> Mutex<HashSet<usize>> {
+    Mutex::new("sys.swap.leave_alone", HashSet::new())
+}
+
+/// Consolidated process-global state for SDK export/IAT swapping and `GetProcAddress` chaining.
+///
+/// Lock discipline:
+/// - `modules`, `patched`, `importers`, `iat_done`, `leave_alone`, and `chain_lock` are
+///   independent leaf traced mutexes; never hold two simultaneously, and never hold any
+///   across `pe::imports`, `pe::write_slot`, `watch::modules*`, or Win32/detour calls.
+/// - `generation`, `get_proc_done`, `imports_done`, `real_get_proc`, and `chain_next` are
+///   lock-free atomics preserving the existing `Acquire`/`Release`/`AcqRel` fast paths.
+/// - `get_proc`, `get_proc_for_caller`, `inline`, and `windows_dir` are write-once `OnceLock`s.
+struct SwapState {
+    modules: Mutex<Vec<Module>>,
+    patched: LazyLock<Mutex<HashSet<(usize, usize)>>>,
+    /// (importer, SDK) pairs whose imports point here.
+    importers: LazyLock<Mutex<HashSet<(usize, usize)>>>,
+    get_proc: OnceLock<GenericDetour<GetProcAddressFn>>,
+    get_proc_for_caller: OnceLock<GenericDetour<GetProcAddressForCallerFn>>,
+    /// kernelbase's own GetProcAddress, which the import-table detour calls.
+    real_get_proc: AtomicUsize,
+    /// Modules whose GetProcAddress imports point here, and modules never to touch.
+    iat_done: LazyLock<Mutex<HashSet<usize>>>,
+    leave_alone: LazyLock<Mutex<HashSet<usize>>>,
+    inline: OnceLock<bool>,
+    windows_dir: OnceLock<String>,
+    /// Bumped when a module loads or an SDK registers: the passes over every module's imports
+    /// below walk the loader's list and read each import table, and one that finished with
+    /// nothing left to retry needn't run again until something changed (EOS and Vivox ask
+    /// for one every few hundred calls).
+    generation: AtomicU64,
+    /// The generation the last full pass of each kind finished at with nothing left unbound.
+    get_proc_done: AtomicU64,
+    imports_done: AtomicU64,
+    chain_next: [AtomicUsize; CHAINS],
+    chain_lock: Mutex<()>,
+}
+
+impl SwapState {
+    const fn new() -> Self {
+        Self {
+            modules: Mutex::new("sys.swap.modules", Vec::new()),
+            patched: LazyLock::new(init_patched),
+            importers: LazyLock::new(init_importers),
+            get_proc: OnceLock::new(),
+            get_proc_for_caller: OnceLock::new(),
+            real_get_proc: AtomicUsize::new(0),
+            iat_done: LazyLock::new(init_iat_done),
+            leave_alone: LazyLock::new(init_leave_alone),
+            inline: OnceLock::new(),
+            windows_dir: OnceLock::new(),
+            generation: AtomicU64::new(1),
+            get_proc_done: AtomicU64::new(0),
+            imports_done: AtomicU64::new(0),
+            chain_next: [const { AtomicUsize::new(0) }; CHAINS],
+            chain_lock: Mutex::new("sys.swap.chain_lock", ()),
+        }
+    }
+}
+
+static STATE: SwapState = SwapState::new();
+
+fn inline() -> bool {
+    *STATE
+        .inline
+        .get_or_init(|| crate::config::HookConfig::global().swap_inline)
+}
 
 /// A module loaded (watch::consider): the next passes look at every module again.
 pub fn module_loaded() {
-    GEN.fetch_add(1, Ordering::AcqRel);
+    STATE.generation.fetch_add(1, Ordering::AcqRel);
 }
 
 /// A packed module: its import table stays as the loader left it, for compatibility.
 pub fn leave_alone(base: usize) {
-    crate::sys::lock(&LEAVE_ALONE).insert(base);
+    crate::sys::lock(&STATE.leave_alone).insert(base);
 }
 
 /// Points the GetProcAddress imports of every loaded game module here. Modules whose
 /// imports aren't bound yet are tried again on the next pass.
 pub fn patch_get_proc_imports() {
-    if inline() || REAL_GET_PROC.load(Ordering::Relaxed) == 0 {
+    if inline() || STATE.real_get_proc.load(Ordering::Relaxed) == 0 {
         return;
     }
-    let generation = GEN.load(Ordering::Acquire);
-    if GET_PROC_DONE.load(Ordering::Acquire) == generation {
+    let generation = STATE.generation.load(Ordering::Acquire);
+    if STATE.get_proc_done.load(Ordering::Acquire) == generation {
         return;
     }
-    static WINDOWS: OnceLock<String> = OnceLock::new();
-    let windows = WINDOWS.get_or_init(|| {
+    let windows = STATE.windows_dir.get_or_init(|| {
         std::env::var("SystemRoot")
             .unwrap_or_else(|_| r"C:\Windows".into())
             .to_ascii_lowercase()
     });
     let mut pending = false;
     for (base, full) in crate::watch::modules_full() {
-        if crate::sys::lock(&IAT_DONE).contains(&base)
-            || crate::sys::lock(&LEAVE_ALONE).contains(&base)
+        if crate::sys::lock(&STATE.iat_done).contains(&base)
+            || crate::sys::lock(&STATE.leave_alone).contains(&base)
         {
             continue;
         }
@@ -165,7 +222,7 @@ pub fn patch_get_proc_imports() {
             pending = true;
             continue;
         }
-        crate::sys::lock(&IAT_DONE).insert(base);
+        crate::sys::lock(&STATE.iat_done).insert(base);
         if n > 0 {
             log!("swap {full}: GetProcAddress comes to peerparty");
         }
@@ -176,7 +233,7 @@ pub fn patch_get_proc_imports() {
         }
     }
     if !pending {
-        GET_PROC_DONE.store(generation, Ordering::Release);
+        STATE.get_proc_done.store(generation, Ordering::Release);
     }
 }
 
@@ -193,24 +250,12 @@ fn module_name(base: usize) -> String {
         .unwrap_or_else(|| format!("{base:#x}"))
 }
 
-/// GetProcAddress redirects found in place (`chain`), each with a detour of its own
-/// that hands on to it: CHAINS of them at most.
-const CHAINS: usize = 16;
-static CHAIN_NEXT: [AtomicUsize; CHAINS] = [const { AtomicUsize::new(0) }; CHAINS];
-static CHAIN_LOCK: Mutex<()> = Mutex::new("sys.swap.chain_lock", ());
-
-macro_rules! chained_detours {
-    ($($n:literal)*) => { [$(chained_get_proc::<$n> as GetProcAddressFn),*] };
-}
-static CHAINED: [GetProcAddressFn; CHAINS] =
-    chained_detours!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
-
 /// The detour that answers what PeerParty answers and hands everything else to `next`
 /// (another module's GetProcAddress redirect). The same `next` shares one detour.
 fn chain(next: usize) -> Option<usize> {
-    let _g = crate::sys::lock(&CHAIN_LOCK);
+    let _g = crate::sys::lock(&STATE.chain_lock);
     let mut free = None;
-    for (i, slot) in CHAIN_NEXT.iter().enumerate() {
+    for (i, slot) in STATE.chain_next.iter().enumerate() {
         match slot.load(Ordering::Acquire) {
             n if n == next => return Some(CHAINED[i] as usize),
             0 if free.is_none() => free = Some(i),
@@ -218,7 +263,7 @@ fn chain(next: usize) -> Option<usize> {
         }
     }
     let i = free?;
-    CHAIN_NEXT[i].store(next, Ordering::Release);
+    STATE.chain_next[i].store(next, Ordering::Release);
     Some(CHAINED[i] as usize)
 }
 
@@ -236,9 +281,9 @@ fn is_loader_module(module: usize) -> bool {
 }
 
 pub fn register(base: usize, name: &str, resolve: Resolver) {
-    GEN.fetch_add(1, Ordering::AcqRel);
+    STATE.generation.fetch_add(1, Ordering::AcqRel);
     {
-        let mut m = crate::sys::lock(&MODULES);
+        let mut m = crate::sys::lock(&STATE.modules);
         m.retain(|x| x.base != base);
         m.push(Module {
             base,
@@ -259,21 +304,28 @@ where
 
 pub fn attach_kernelbase(exports: &[Export]) -> usize {
     if let Some(e) = exports.iter().find(|e| e.name == "GetProcAddress") {
-        REAL_GET_PROC.store(e.addr as usize, Ordering::Relaxed);
+        STATE
+            .real_get_proc
+            .store(e.addr as usize, Ordering::Relaxed);
     }
     if !inline() {
         patch_get_proc_imports();
-        return usize::from(REAL_GET_PROC.load(Ordering::Relaxed) != 0);
+        return usize::from(STATE.real_get_proc.load(Ordering::Relaxed) != 0);
     }
     let mut n = 0;
     if let Some(e) = exports.iter().find(|e| e.name == "GetProcAddress") {
         let target: GetProcAddressFn = unsafe { std::mem::transmute(e.addr) };
-        n += usize::from(arm(&GET_PROC, target, detour_get_proc, "GetProcAddress"));
+        n += usize::from(arm(
+            &STATE.get_proc,
+            target,
+            detour_get_proc,
+            "GetProcAddress",
+        ));
     }
     if let Some(e) = exports.iter().find(|e| e.name == "GetProcAddressForCaller") {
         let target: GetProcAddressForCallerFn = unsafe { std::mem::transmute(e.addr) };
         n += usize::from(arm(
-            &GET_PROC_FOR_CALLER,
+            &STATE.get_proc_for_caller,
             target,
             detour_get_proc_for_caller,
             "GetProcAddressForCaller",
@@ -286,10 +338,10 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
 /// starts, for compatibility: some games won't start with GetProcAddress patched.
 pub fn pause(paused: bool) {
     with_lock(|| unsafe {
-        for d in [GET_PROC.get()].into_iter().flatten() {
+        for d in [STATE.get_proc.get()].into_iter().flatten() {
             let _ = if paused { d.disable() } else { d.enable() };
         }
-        for d in [GET_PROC_FOR_CALLER.get()].into_iter().flatten() {
+        for d in [STATE.get_proc_for_caller.get()].into_iter().flatten() {
             let _ = if paused { d.disable() } else { d.enable() };
         }
     });
@@ -305,7 +357,7 @@ fn substitute(module: usize, name: *const u8) -> Option<usize> {
         return None;
     }
     let resolve = {
-        let m = crate::sys::lock(&MODULES);
+        let m = crate::sys::lock(&STATE.modules);
         m.iter().find(|x| x.base == module)?.resolve
     };
     answer(module, resolve, &crate::sys::read::cstr(name as usize)?)
@@ -319,7 +371,9 @@ fn answer(base: usize, resolve: Resolver, name: &str) -> Option<usize> {
 
 /// Whether the SDK at `base` is registered here (its names are swapped).
 pub fn registered(base: usize) -> bool {
-    crate::sys::lock(&MODULES).iter().any(|m| m.base == base)
+    crate::sys::lock(&STATE.modules)
+        .iter()
+        .any(|m| m.base == base)
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -333,7 +387,7 @@ unsafe extern "system" fn chained_get_proc<const N: usize>(
     name: *const u8,
 ) -> usize {
     crate::sys::ffi::catch_ffi(0, || unsafe {
-        get_proc(module, name, CHAIN_NEXT[N].load(Ordering::Acquire))
+        get_proc(module, name, STATE.chain_next[N].load(Ordering::Acquire))
     })
 }
 
@@ -353,7 +407,7 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     if let Some(f) = substitute(module, name) {
         return f;
     }
-    if let Some(hook) = GET_PROC.get() {
+    if let Some(hook) = STATE.get_proc.get() {
         return unsafe { hook.call(module, name) };
     }
     if next != 0 {
@@ -367,7 +421,7 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     {
         return detour_get_proc as *const () as usize;
     }
-    let real = REAL_GET_PROC.load(Ordering::Relaxed);
+    let real = STATE.real_get_proc.load(Ordering::Relaxed);
     if real == 0 {
         return 0;
     }
@@ -396,7 +450,7 @@ crate::sys::ffi::ffi_fn! {
         if let Some(f) = substitute(module, name) {
             return f;
         }
-        let Some(hook) = GET_PROC_FOR_CALLER.get() else {
+        let Some(hook) = STATE.get_proc_for_caller.get() else {
             return 0;
         };
         crate::screen_prefs::swap_lookup(name, unsafe { hook.call(module, name, caller) })
@@ -407,7 +461,7 @@ crate::sys::ffi::ffi_fn! {
 /// asks; there's no 32-bit Vivox stand-in.)
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn importers_patched(base: usize) -> usize {
-    crate::sys::lock(&IMPORTERS)
+    crate::sys::lock(&STATE.importers)
         .iter()
         .filter(|(_, b)| *b == base)
         .count()
@@ -419,12 +473,12 @@ pub fn importers_patched(base: usize) -> usize {
 /// (a DLL that imports the SDK is often still loading when the SDK is registered).
 pub fn patch_imports() {
     patch_get_proc_imports();
-    let generation = GEN.load(Ordering::Acquire);
-    if IMPORTS_DONE.load(Ordering::Acquire) == generation {
+    let generation = STATE.generation.load(Ordering::Acquire);
+    if STATE.imports_done.load(Ordering::Acquire) == generation {
         return;
     }
     let mut pending = false;
-    let sdks: Vec<(usize, String, Resolver)> = crate::sys::lock(&MODULES)
+    let sdks: Vec<(usize, String, Resolver)> = crate::sys::lock(&STATE.modules)
         .iter()
         .map(|m| (m.base, m.name.clone(), m.resolve))
         .collect();
@@ -432,11 +486,11 @@ pub fn patch_imports() {
         return;
     }
     for (module, _) in crate::watch::modules() {
-        if crate::sys::lock(&LEAVE_ALONE).contains(&module) {
+        if crate::sys::lock(&STATE.leave_alone).contains(&module) {
             continue;
         }
         for (base, sdk, resolve) in &sdks {
-            if module == *base || !crate::sys::lock(&PATCHED).insert((module, *base)) {
+            if module == *base || !crate::sys::lock(&STATE.patched).insert((module, *base)) {
                 continue;
             }
             let mut cache: HashMap<String, Option<usize>> = HashMap::new();
@@ -447,7 +501,7 @@ pub fn patch_imports() {
                 .filter(|i| i.dll.eq_ignore_ascii_case(sdk))
                 .collect();
             if theirs.iter().any(|i| unsafe { i.slot.read() } == i.unbound) {
-                crate::sys::lock(&PATCHED).remove(&(module, *base));
+                crate::sys::lock(&STATE.patched).remove(&(module, *base));
                 pending = true;
                 continue;
             }
@@ -461,7 +515,7 @@ pub fn patch_imports() {
                 continue;
             }
             if !theirs.is_empty() {
-                crate::sys::lock(&IMPORTERS).insert((module, *base));
+                crate::sys::lock(&STATE.importers).insert((module, *base));
             }
             for imp in theirs {
                 let f = *cache
@@ -479,7 +533,7 @@ pub fn patch_imports() {
         }
     }
     if !pending {
-        IMPORTS_DONE.store(generation, Ordering::Release);
+        STATE.imports_done.store(generation, Ordering::Release);
     }
 }
 

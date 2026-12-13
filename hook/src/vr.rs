@@ -59,20 +59,59 @@ type XrGetProc = unsafe extern "system" fn(u64, *const u8, *mut usize) -> i32;
 /// returned in registers as a u64 is.
 type OvrDetect = unsafe extern "C" fn(i32) -> u64;
 
-static HMD_PRESENT: OnceLock<GenericDetour<VrBool>> = OnceLock::new();
-static RUNTIME_INSTALLED: OnceLock<GenericDetour<VrBool>> = OnceLock::new();
-static INIT: OnceLock<GenericDetour<VrInit>> = OnceLock::new();
-static INIT2: OnceLock<GenericDetour<VrInit2>> = OnceLock::new();
-static GET_INTERFACE: OnceLock<GenericDetour<VrGetInterface>> = OnceLock::new();
-static XR_CREATE: OnceLock<GenericDetour<XrCreateInstance>> = OnceLock::new();
-static XR_EXTENSIONS: OnceLock<GenericDetour<XrEnumExtensions>> = OnceLock::new();
-static XR_GET_PROC: OnceLock<GenericDetour<XrGetProc>> = OnceLock::new();
-static OVR_DETECT: OnceLock<GenericDetour<OvrDetect>> = OnceLock::new();
-static TOLD_OVR: AtomicBool = AtomicBool::new(false);
+/// Armed VR runtime detours (`OnceLock`, write-once during module attach, lock-free on read).
+struct VrHooks {
+    hmd_present: OnceLock<GenericDetour<VrBool>>,
+    runtime_installed: OnceLock<GenericDetour<VrBool>>,
+    init: OnceLock<GenericDetour<VrInit>>,
+    init2: OnceLock<GenericDetour<VrInit2>>,
+    get_interface: OnceLock<GenericDetour<VrGetInterface>>,
+    xr_create: OnceLock<GenericDetour<XrCreateInstance>>,
+    xr_extensions: OnceLock<GenericDetour<XrEnumExtensions>>,
+    xr_get_proc: OnceLock<GenericDetour<XrGetProc>>,
+    ovr_detect: OnceLock<GenericDetour<OvrDetect>>,
+}
 
-static TOLD_OPENVR: AtomicBool = AtomicBool::new(false);
-static TOLD_OPENXR: AtomicBool = AtomicBool::new(false);
-static TOLD_LOOKUP: AtomicBool = AtomicBool::new(false);
+impl VrHooks {
+    const fn new() -> Self {
+        Self {
+            hmd_present: OnceLock::new(),
+            runtime_installed: OnceLock::new(),
+            init: OnceLock::new(),
+            init2: OnceLock::new(),
+            get_interface: OnceLock::new(),
+            xr_create: OnceLock::new(),
+            xr_extensions: OnceLock::new(),
+            xr_get_proc: OnceLock::new(),
+            ovr_detect: OnceLock::new(),
+        }
+    }
+}
+
+/// Consolidated one-shot diagnostic state for VR suppression.
+///
+/// Lock discipline:
+/// - All fields are lock-free `AtomicBool`s (`Relaxed`), safe from any hook or loader path.
+struct VrState {
+    told_ovr: AtomicBool,
+    told_openvr: AtomicBool,
+    told_openxr: AtomicBool,
+    told_lookup: AtomicBool,
+}
+
+impl VrState {
+    const fn new() -> Self {
+        Self {
+            told_ovr: AtomicBool::new(false),
+            told_openvr: AtomicBool::new(false),
+            told_openxr: AtomicBool::new(false),
+            told_lookup: AtomicBool::new(false),
+        }
+    }
+}
+
+static HOOKS: VrHooks = VrHooks::new();
+static STATE: VrState = VrState::new();
 
 /// The entry points by which a VR library reaches a runtime it has loaded.
 const RUNTIME_ENTRIES: [&str; 3] = [
@@ -93,7 +132,7 @@ pub fn refused(name: *const u8) -> bool {
     if !is_runtime_entry(&name) {
         return false;
     }
-    if !TOLD_LOOKUP.swap(true, Ordering::Relaxed) {
+    if !STATE.told_lookup.swap(true, Ordering::Relaxed) {
         log!(
             "vr: the game looks for a VR runtime ({name}): not found, as this copy shares the screen (it starts on the flat screen)"
         );
@@ -163,31 +202,31 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
     let n = match kind {
         Runtime::OpenVr => {
             arm(arm_at(
-                &HMD_PRESENT,
+                &HOOKS.hmd_present,
                 find("VR_IsHmdPresent"),
                 hmd_present as VrBool,
                 "vr",
                 "VR_IsHmdPresent",
             )) + arm(arm_at(
-                &RUNTIME_INSTALLED,
+                &HOOKS.runtime_installed,
                 find("VR_IsRuntimeInstalled"),
                 runtime_installed as VrBool,
                 "vr",
                 "VR_IsRuntimeInstalled",
             )) + arm(arm_at(
-                &INIT,
+                &HOOKS.init,
                 find("VR_InitInternal"),
                 init as VrInit,
                 "vr",
                 "VR_InitInternal",
             )) + arm(arm_at(
-                &INIT2,
+                &HOOKS.init2,
                 find("VR_InitInternal2"),
                 init2 as VrInit2,
                 "vr",
                 "VR_InitInternal2",
             )) + arm(arm_at(
-                &GET_INTERFACE,
+                &HOOKS.get_interface,
                 find("VR_GetGenericInterface"),
                 get_interface as VrGetInterface,
                 "vr",
@@ -196,19 +235,19 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
         }
         Runtime::OpenXr => {
             arm(arm_at(
-                &XR_CREATE,
+                &HOOKS.xr_create,
                 find("xrCreateInstance"),
                 xr_create as XrCreateInstance,
                 "vr",
                 "xrCreateInstance",
             )) + arm(arm_at(
-                &XR_EXTENSIONS,
+                &HOOKS.xr_extensions,
                 find("xrEnumerateInstanceExtensionProperties"),
                 xr_extensions as XrEnumExtensions,
                 "vr",
                 "xrEnumerateInstanceExtensionProperties",
             )) + arm(arm_at(
-                &XR_GET_PROC,
+                &HOOKS.xr_get_proc,
                 find("xrGetInstanceProcAddr"),
                 xr_get_proc as XrGetProc,
                 "vr",
@@ -216,7 +255,7 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
             ))
         }
         Runtime::LibOvr => arm(arm_at(
-            &OVR_DETECT,
+            &HOOKS.ovr_detect,
             find("ovr_Detect"),
             ovr_detect as OvrDetect,
             "vr",
@@ -242,9 +281,9 @@ fn told(flag: &AtomicBool, call: &str) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn hmd_present() -> bool {
         if !blocked() {
-            return unsafe { HMD_PRESENT.get().unwrap().call() };
+            return HOOKS.hmd_present.get().is_some_and(|h| unsafe { h.call() });
         }
-        told(&TOLD_OPENVR, "VR_IsHmdPresent");
+        told(&STATE.told_openvr, "VR_IsHmdPresent");
         false
     }
 }
@@ -252,9 +291,12 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn runtime_installed() -> bool {
         if !blocked() {
-            return unsafe { RUNTIME_INSTALLED.get().unwrap().call() };
+            return HOOKS
+                .runtime_installed
+                .get()
+                .is_some_and(|h| unsafe { h.call() });
         }
-        told(&TOLD_OPENVR, "VR_IsRuntimeInstalled");
+        told(&STATE.told_openvr, "VR_IsRuntimeInstalled");
         false
     }
 }
@@ -262,9 +304,12 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn ovr_detect(timeout_ms: i32) -> u64 {
         if !blocked() {
-            return unsafe { OVR_DETECT.get().unwrap().call(timeout_ms) };
+            return HOOKS
+                .ovr_detect
+                .get()
+                .map_or(0, |h| unsafe { h.call(timeout_ms) });
         }
-        told(&TOLD_OVR, "ovr_Detect");
+        told(&STATE.told_ovr, "ovr_Detect");
         // Neither the service running nor a headset connected.
         0
     }
@@ -279,9 +324,12 @@ unsafe fn no_headset(error: *mut i32) {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn init(error: *mut i32, app: i32) -> u32 {
         if !blocked() {
-            return unsafe { INIT.get().unwrap().call(error, app) };
+            return HOOKS
+                .init
+                .get()
+                .map_or(0, |h| unsafe { h.call(error, app) });
         }
-        told(&TOLD_OPENVR, "VR_InitInternal");
+        told(&STATE.told_openvr, "VR_InitInternal");
         unsafe { no_headset(error) };
         0
     }
@@ -290,9 +338,12 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn init2(error: *mut i32, app: i32, info: *const u8) -> u32 {
         if !blocked() {
-            return unsafe { INIT2.get().unwrap().call(error, app, info) };
+            return HOOKS
+                .init2
+                .get()
+                .map_or(0, |h| unsafe { h.call(error, app, info) });
         }
-        told(&TOLD_OPENVR, "VR_InitInternal2");
+        told(&STATE.told_openvr, "VR_InitInternal2");
         unsafe { no_headset(error) };
         0
     }
@@ -301,9 +352,12 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn get_interface(version: *const u8, error: *mut i32) -> usize {
         if !blocked() {
-            return unsafe { GET_INTERFACE.get().unwrap().call(version, error) };
+            return HOOKS
+                .get_interface
+                .get()
+                .map_or(0, |h| unsafe { h.call(version, error) });
         }
-        told(&TOLD_OPENVR, "VR_GetGenericInterface");
+        told(&STATE.told_openvr, "VR_GetGenericInterface");
         unsafe { no_headset(error) };
         0
     }
@@ -312,9 +366,14 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn xr_create(info: usize, instance: *mut u64) -> i32 {
         if !blocked() {
-            return unsafe { XR_CREATE.get().unwrap().call(info, instance) };
+            return HOOKS
+                .xr_create
+                .get()
+                .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
+                    h.call(info, instance)
+                });
         }
-        told(&TOLD_OPENXR, "xrCreateInstance");
+        told(&STATE.told_openxr, "xrCreateInstance");
         XR_ERROR_RUNTIME_UNAVAILABLE
     }
 }
@@ -322,9 +381,14 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn xr_extensions(layer: *const u8, capacity: u32, count: *mut u32, props: usize) -> i32 {
         if !blocked() {
-            return unsafe { XR_EXTENSIONS.get().unwrap().call(layer, capacity, count, props) };
+            return HOOKS
+                .xr_extensions
+                .get()
+                .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
+                    h.call(layer, capacity, count, props)
+                });
         }
-        told(&TOLD_OPENXR, "xrEnumerateInstanceExtensionProperties");
+        told(&STATE.told_openxr, "xrEnumerateInstanceExtensionProperties");
         if !count.is_null() {
             unsafe { count.write(0) };
         }
@@ -347,7 +411,12 @@ crate::sys::ffi::ffi_fn! {
                 return XR_SUCCESS;
             }
         }
-        unsafe { XR_GET_PROC.get().unwrap().call(instance, name, out) }
+        HOOKS
+            .xr_get_proc
+            .get()
+            .map_or(XR_ERROR_RUNTIME_UNAVAILABLE, |h| unsafe {
+                h.call(instance, name, out)
+            })
     }
 }
 

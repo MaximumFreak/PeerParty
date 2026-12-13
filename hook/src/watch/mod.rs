@@ -36,18 +36,78 @@ struct Mod {
     name: String,
 }
 
-static SEEN: LazyLock<Mutex<HashSet<usize>>> =
-    LazyLock::new(|| Mutex::new("watch.seen", HashSet::new()));
-/// SDK kinds already hooked in this process, with the first module's base and path.
-/// A wrapper DLL that loads the real SDK DLL behind it must find the second copy
-/// untouched, or its lookups into it bounce back into the first copy's detours and
-/// overflow the stack.
-static ATTACHED_SDKS: LazyLock<Mutex<HashMap<sdk::Sdk, (usize, String)>>> =
-    LazyLock::new(|| Mutex::new("watch.attached_sdks", HashMap::new()));
-/// Packed modules waiting to unpack: (base, full path, name, seen unpacked by the poller).
-static PACKED: Mutex<Vec<(usize, String, String, bool)>> = Mutex::new("watch.packed", Vec::new());
-static ANY_PACKED: AtomicBool = AtomicBool::new(false);
-static COOKIE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
+type LdrLockFn = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
+type LdrUnlockFn = unsafe extern "system" fn(u32, usize) -> i32;
+
+fn init_seen() -> Mutex<HashSet<usize>> {
+    Mutex::new("watch.seen", HashSet::new())
+}
+
+fn init_attached_sdks() -> Mutex<HashMap<sdk::Sdk, (usize, String)>> {
+    Mutex::new("watch.attached_sdks", HashMap::new())
+}
+
+fn init_wrapped() -> Mutex<HashMap<usize, usize>> {
+    Mutex::new("watch.wrapped", HashMap::new())
+}
+
+fn init_loader_lock_fns() -> Option<(LdrLockFn, LdrUnlockFn)> {
+    let ntdll = unsafe { GetModuleHandleW(wide("ntdll.dll").as_ptr()) };
+    if ntdll.is_null() {
+        return None;
+    }
+    let lock = unsafe { GetProcAddress(ntdll, c"LdrLockLoaderLock".as_ptr().cast()) }?;
+    let unlock = unsafe { GetProcAddress(ntdll, c"LdrUnlockLoaderLock".as_ptr().cast()) }?;
+    Some(unsafe {
+        (
+            mem::transmute::<_, LdrLockFn>(lock),
+            mem::transmute::<_, LdrUnlockFn>(unlock),
+        )
+    })
+}
+
+/// Consolidated process-global state for module watching, SDK single-attach guards,
+/// packed-DLL unpacking, and `ntdll` loader-lock helpers.
+///
+/// Lock discipline:
+/// - `seen`, `attached_sdks`, `packed`, and `wrapped` are independent leaf traced mutexes;
+///   never hold two simultaneously, and never hold any across `watch_module`, `unpacked`
+///   (which pins/frees modules and can trigger `on_dll` unload notifications), or Win32
+///   loader calls (except `wrapped` inside `wrap_entry`, which already holds the loader lock).
+/// - `any_packed` (`Relaxed` hot-path check in `looked_up`, `AcqRel`/`Release` updates) and
+///   `cookie` are lock-free atomics.
+/// - `loader_lock_fns` is resolved once via `LazyLock`.
+struct WatchState {
+    seen: LazyLock<Mutex<HashSet<usize>>>,
+    /// SDK kinds already hooked in this process, with the first module's base and path.
+    /// A wrapper DLL that loads the real SDK DLL behind it must find the second copy
+    /// untouched, or its lookups into it bounce back into the first copy's detours and
+    /// overflow the stack.
+    attached_sdks: LazyLock<Mutex<HashMap<sdk::Sdk, (usize, String)>>>,
+    /// Packed modules waiting to unpack: (base, full path, name, seen unpacked by the poller).
+    packed: Mutex<Vec<(usize, String, String, bool)>>,
+    any_packed: AtomicBool,
+    cookie: AtomicPtr<core::ffi::c_void>,
+    /// Packed modules whose entry point (DllMain) PeerParty stands in for: base -> theirs.
+    wrapped: LazyLock<Mutex<HashMap<usize, usize>>>,
+    loader_lock_fns: LazyLock<Option<(LdrLockFn, LdrUnlockFn)>>,
+}
+
+impl WatchState {
+    const fn new() -> Self {
+        Self {
+            seen: LazyLock::new(init_seen),
+            attached_sdks: LazyLock::new(init_attached_sdks),
+            packed: Mutex::new("watch.packed", Vec::new()),
+            any_packed: AtomicBool::new(false),
+            cookie: AtomicPtr::new(ptr::null_mut()),
+            wrapped: LazyLock::new(init_wrapped),
+            loader_lock_fns: LazyLock::new(init_loader_lock_fns),
+        }
+    }
+}
+
+static STATE: WatchState = WatchState::new();
 
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -199,7 +259,7 @@ fn register_notification() -> bool {
         );
         return false;
     }
-    COOKIE.store(cookie, Ordering::Relaxed);
+    STATE.cookie.store(cookie, Ordering::Relaxed);
     true
 }
 
@@ -220,11 +280,11 @@ fn poll_modules() {
                 let mods = loaded_modules();
                 let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
                 let seen = {
-                    let mut s = crate::sys::lock(&SEEN);
+                    let mut s = crate::sys::lock(&STATE.seen);
                     s.retain(|b| live.contains(b));
                     s.clone()
                 };
-                crate::sys::lock(&ATTACHED_SDKS).retain(|_, (b, _)| live.contains(b));
+                crate::sys::lock(&STATE.attached_sdks).retain(|_, (b, _)| live.contains(b));
                 for m in mods {
                     if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
                         refuse(&m);
@@ -262,7 +322,7 @@ fn already_attached_sdk(kind: sdk::Sdk, base: usize, full: &str, claim: bool) ->
         return None;
     }
     claim_sdk(
-        &mut crate::sys::lock(&ATTACHED_SDKS),
+        &mut crate::sys::lock(&STATE.attached_sdks),
         kind,
         base,
         full,
@@ -310,7 +370,7 @@ fn consider(m: Mod) {
         refuse(&m);
     }
     {
-        let mut seen = crate::sys::lock(&SEEN);
+        let mut seen = crate::sys::lock(&STATE.seen);
         if !seen.insert(m.base as usize) {
             return;
         }
@@ -379,14 +439,14 @@ fn defer_packed_module(m: &Mod) {
             m.full
         );
     }
-    crate::sys::lock(&SEEN).remove(&(m.base as usize));
+    crate::sys::lock(&STATE.seen).remove(&(m.base as usize));
     {
-        let mut packed = crate::sys::lock(&PACKED);
+        let mut packed = crate::sys::lock(&STATE.packed);
         if !packed.iter().any(|(b, _, _, _)| *b == m.base as usize) {
             packed.push((m.base as usize, m.full.clone(), m.name.clone(), false));
         }
     }
-    if !ANY_PACKED.swap(true, Ordering::AcqRel) {
+    if !STATE.any_packed.swap(true, Ordering::AcqRel) {
         start_packed_poller();
     }
 }
@@ -889,10 +949,6 @@ fn unpacked(base: usize) -> bool {
         })
 }
 
-/// Packed modules whose entry point (DllMain) PeerParty stands in for: base -> theirs.
-static WRAPPED: LazyLock<Mutex<HashMap<usize, usize>>> =
-    LazyLock::new(|| Mutex::new("watch.wrapped", HashMap::new()));
-
 type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
 
 /// Points the loader's record of a packed module at `packed_entry`, so its start-up
@@ -908,7 +964,7 @@ fn wrap_entry(base: usize) -> bool {
         if original == 0 || original == packed_entry as *const () as usize {
             return false;
         }
-        crate::sys::lock(&WRAPPED).insert(base, original);
+        crate::sys::lock(&STATE.wrapped).insert(base, original);
         entry.entry_point = packed_entry as *mut core::ffi::c_void;
         true
     })
@@ -916,7 +972,7 @@ fn wrap_entry(base: usize) -> bool {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn packed_entry(module: usize, reason: u32, reserved: usize) -> i32 {
-        let Some(original) = crate::sys::lock(&WRAPPED).get(&module).copied() else {
+        let Some(original) = crate::sys::lock(&STATE.wrapped).get(&module).copied() else {
             return 1;
         };
         let original: DllMain = unsafe { std::mem::transmute(original) };
@@ -937,7 +993,7 @@ crate::sys::ffi::ffi_fn! {
 /// The game looked up a function in `module`: if it's a packed module waiting, it has
 /// finished loading (and unpacking), so hook it now, before the lookup returns.
 pub fn looked_up(module: usize) {
-    if ANY_PACKED.load(Ordering::Relaxed) {
+    if STATE.any_packed.load(Ordering::Relaxed) {
         recheck(Some(module));
     }
 }
@@ -947,14 +1003,14 @@ pub fn looked_up(module: usize) {
 fn recheck(module: Option<usize>) {
     // Checked with PACKED let go: `unpacked` pins the module, and its last FreeLibrary can
     // unload it on this thread, whose unload notice (`on_dll`) takes PACKED.
-    let bases: Vec<usize> = crate::sys::lock(&PACKED)
+    let bases: Vec<usize> = crate::sys::lock(&STATE.packed)
         .iter()
         .map(|(b, _, _, _)| *b)
         .filter(|b| module.is_none_or(|m| m == *b))
         .collect();
     let now: HashMap<usize, bool> = bases.into_iter().map(|b| (b, unpacked(b))).collect();
     let ready: Vec<(usize, String, String)> = {
-        let mut list = crate::sys::lock(&PACKED);
+        let mut list = crate::sys::lock(&STATE.packed);
         let mut ready = Vec::new();
         list.retain_mut(|(base, full, name, seen)| {
             let Some(&now) = now.get(base) else {
@@ -993,20 +1049,20 @@ fn start_packed_poller() {
             for _ in 0..1200 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 {
-                    let packed = crate::sys::lock(&PACKED);
+                    let packed = crate::sys::lock(&STATE.packed);
                     if packed.is_empty() {
-                        ANY_PACKED.store(false, Ordering::Release);
+                        STATE.any_packed.store(false, Ordering::Release);
                         return;
                     }
                 }
                 recheck(None);
             }
-            if crate::sys::lock(&PACKED).is_empty() {
-                ANY_PACKED.store(false, Ordering::Release);
+            if crate::sys::lock(&STATE.packed).is_empty() {
+                STATE.any_packed.store(false, Ordering::Release);
             }
         });
     if spawned.is_err() {
-        ANY_PACKED.store(false, Ordering::Release);
+        STATE.any_packed.store(false, Ordering::Release);
     }
 }
 
@@ -1125,25 +1181,9 @@ fn loaded_modules() -> Vec<Mod> {
 /// game. Not got by then, `f` runs without it, as it always did before. On a thread that
 /// already holds it (`on_dll` runs under it) it's taken again at once.
 fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
-    type Lock = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
-    type Unlock = unsafe extern "system" fn(u32, usize) -> i32;
-    static FNS: LazyLock<Option<(Lock, Unlock)>> = LazyLock::new(|| {
-        let ntdll = unsafe { GetModuleHandleW(wide("ntdll.dll").as_ptr()) };
-        if ntdll.is_null() {
-            return None;
-        }
-        let lock = unsafe { GetProcAddress(ntdll, c"LdrLockLoaderLock".as_ptr().cast()) }?;
-        let unlock = unsafe { GetProcAddress(ntdll, c"LdrUnlockLoaderLock".as_ptr().cast()) }?;
-        Some(unsafe {
-            (
-                mem::transmute::<_, Lock>(lock),
-                mem::transmute::<_, Unlock>(unlock),
-            )
-        })
-    });
     const TRY_ONLY: u32 = 2;
     const ACQUIRED: u32 = 1;
-    let Some((lock, unlock)) = *FNS else {
+    let Some((lock, unlock)) = *STATE.loader_lock_fns else {
         return f();
     };
     let mut cookie = 0usize;
@@ -1164,7 +1204,7 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
             1
         }));
     }
-    struct Guard(Unlock, usize);
+    struct Guard(LdrUnlockFn, usize);
     impl Drop for Guard {
         fn drop(&mut self) {
             unsafe { (self.0)(0, self.1) };
@@ -1258,10 +1298,10 @@ crate::sys::ffi::ffi_fn! {
         }
         if reason == 2 {
             let base = unsafe { (*data).dll_base as usize };
-            crate::sys::lock(&SEEN).remove(&base);
-            release_attached_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), base);
-            crate::sys::lock(&PACKED).retain(|(b, _, _, _)| *b != base);
-            crate::sys::lock(&WRAPPED).remove(&base);
+            crate::sys::lock(&STATE.seen).remove(&base);
+            release_attached_sdk(&mut crate::sys::lock(&STATE.attached_sdks), base);
+            crate::sys::lock(&STATE.packed).retain(|(b, _, _, _)| *b != base);
+            crate::sys::lock(&STATE.wrapped).remove(&base);
             return;
         }
         if reason != 1 {

@@ -229,7 +229,6 @@ detours! {
     GET_METRICS_DPI: GetSystemMetricsForDpiFn;
     ENUM_MONITORS: EnumDisplayMonitorsFn;
 }
-static TOLD_DISPLAY_MODE: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static VIRTUAL_CAPTURE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
@@ -251,8 +250,6 @@ pub struct Msg {
     wparam: usize,
     lparam: isize,
 }
-static RAW_SINKS_UPGRADED: AtomicBool = AtomicBool::new(false);
-
 /// Window chrome bits stripped when a split-screen copy runs inside a compositor pane.
 const CHROME_STYLES: u32 = WS_CAPTION
     | WS_THICKFRAME
@@ -262,19 +259,55 @@ const CHROME_STYLES: u32 = WS_CAPTION
     | WS_MINIMIZEBOX
     | WS_SYSMENU;
 
-static INSTALL: Once = Once::new();
-static VIEWPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
-static FOCUS_SPOOF: AtomicBool = AtomicBool::new(false);
-static PRIMARY_HWND: AtomicUsize = AtomicUsize::new(0);
-/// Whether `PRIMARY_HWND` was confirmed by graphics hooks (`note_game_window`), rather
-/// than tentatively chosen when a window was created (`note_created_window`).
-static PRIMARY_DRAWN: AtomicBool = AtomicBool::new(false);
-/// Top-level windows contained at creation (`contain_created`), so a real game window
-/// created after an earlier hidden helper window takes over `PRIMARY_HWND` as soon as it
-/// is configured, shown, or brought to the foreground (before its first rendered frame).
-static CONTAINED_AT_CREATE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 const MAX_CONTAINED_TRACKED: usize = 32;
-static SPEC: Mutex<Option<InstanceSpec>> = Mutex::new(None);
+
+/// Consolidated process-global state for virtual viewport, focus spoofing, primary window
+/// tracking, and one-shot user32/DPI initialization.
+///
+/// Lock discipline:
+/// - `spec` and `contained_at_create` are independent leaf mutexes
+///   (`peerparty_core::sync::Mutex`); never hold both at once, and never hold either across
+///   Win32 calls, `RAW_DEVNOTIFY_HWNDS`, or graphics/input subsystem locks.
+/// - `viewport_active`, `focus_spoof`, `primary_hwnd`, `primary_drawn`,
+///   `raw_sinks_upgraded`, and `told_display_mode` are lock-free atomics preserving the
+///   existing `Relaxed`/`Acquire`/`Release`/`AcqRel` fast paths on every window message.
+/// - `install` and `dpi_done` are `Once` guards for one-shot hook and DPI setup.
+pub(super) struct WindowState {
+    pub(super) told_display_mode: AtomicBool,
+    pub(super) raw_sinks_upgraded: AtomicBool,
+    install: Once,
+    dpi_done: Once,
+    pub(super) viewport_active: AtomicBool,
+    pub(super) focus_spoof: AtomicBool,
+    pub(super) primary_hwnd: AtomicUsize,
+    /// Whether `primary_hwnd` was confirmed by graphics hooks (`note_game_window`), rather
+    /// than tentatively chosen when a window was created (`note_created_window`).
+    primary_drawn: AtomicBool,
+    /// Top-level windows contained at creation (`contain_created`), so a real game window
+    /// created after an earlier hidden helper window takes over `primary_hwnd` as soon as it
+    /// is configured, shown, or brought to the foreground (before its first rendered frame).
+    contained_at_create: Mutex<Vec<usize>>,
+    pub(super) spec: Mutex<Option<InstanceSpec>>,
+}
+
+impl WindowState {
+    const fn new() -> Self {
+        Self {
+            told_display_mode: AtomicBool::new(false),
+            raw_sinks_upgraded: AtomicBool::new(false),
+            install: Once::new(),
+            dpi_done: Once::new(),
+            viewport_active: AtomicBool::new(false),
+            focus_spoof: AtomicBool::new(false),
+            primary_hwnd: AtomicUsize::new(0),
+            primary_drawn: AtomicBool::new(false),
+            contained_at_create: Mutex::new(Vec::new()),
+            spec: Mutex::new(None),
+        }
+    }
+}
+
+pub(super) static STATE: WindowState = WindowState::new();
 
 /// `MONITORINFO` prefix (identical for `MONITORINFO` and `MONITORINFOEXW/A`).
 #[repr(C)]
@@ -342,37 +375,37 @@ pub fn init_from_env() {
 /// This copy's player in a split-screen session of more than one copy (0 for the
 /// first); None alone.
 pub fn session_slot() -> Option<u32> {
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if !STATE.focus_spoof.load(Ordering::Relaxed) {
         return None;
     }
-    crate::sys::lock(&SPEC).as_ref().map(|s| s.slot)
+    crate::sys::lock(&STATE.spec).as_ref().map(|s| s.slot)
 }
 
 /// Whether this copy is told it has the focus while another has it (a split-screen
 /// session's copy): input it reads should keep coming in the background too.
 pub fn focus_spoofed() -> bool {
-    FOCUS_SPOOF.load(Ordering::Relaxed)
+    STATE.focus_spoof.load(Ordering::Relaxed)
 }
 
 /// Whether this copy's `InstanceSpec` says the session's window draws its frames itself
 /// (video/capture.rs).
 pub fn compositor_capture() -> bool {
-    crate::sys::lock(&SPEC)
+    crate::sys::lock(&STATE.spec)
         .as_ref()
         .is_some_and(|s| s.compositor_capture)
 }
 
 /// Whether this process was given an `InstanceSpec` requesting viewport or focus hooks.
 pub fn wants_hooks() -> bool {
-    VIEWPORT_ACTIVE.load(Ordering::Relaxed) || FOCUS_SPOOF.load(Ordering::Relaxed)
+    STATE.viewport_active.load(Ordering::Relaxed) || STATE.focus_spoof.load(Ordering::Relaxed)
 }
 
 /// Current virtual viewport size `(width, height)`, if active.
 pub fn virtual_size() -> Option<(u32, u32)> {
-    if !VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
+    if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = crate::sys::lock(&SPEC);
+    let guard = crate::sys::lock(&STATE.spec);
     guard.as_ref().and_then(viewport_of)
 }
 
@@ -395,16 +428,16 @@ pub fn note_game_window(hwnd: usize) {
 fn set_primary_window(hwnd: usize, drawn: bool) {
     if hwnd != 0 {
         if drawn {
-            PRIMARY_DRAWN.store(true, Ordering::Release);
+            STATE.primary_drawn.store(true, Ordering::Release);
         }
-        let prev = PRIMARY_HWND.swap(hwnd, Ordering::Relaxed);
+        let prev = STATE.primary_hwnd.swap(hwnd, Ordering::Relaxed);
         if prev != hwnd && prev != 0 {
             log!("window: the game draws in window 0x{hwnd:x} now (0x{prev:x} before)");
         }
-        if wants_hooks() && (prev == 0 || !RAW_SINKS_UPGRADED.load(Ordering::Relaxed)) {
+        if wants_hooks() && (prev == 0 || !STATE.raw_sinks_upgraded.load(Ordering::Relaxed)) {
             upgrade_registered_raw_input_sinks(hwnd as isize);
         }
-        if prev != hwnd && FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if prev != hwnd && STATE.focus_spoof.load(Ordering::Relaxed) {
             keep_focus(hwnd);
         }
     }
@@ -421,13 +454,14 @@ fn forget_window(hwnd: usize) {
             c.set(0);
         }
     });
-    crate::sys::lock(&CONTAINED_AT_CREATE).retain(|&x| x != hwnd);
+    crate::sys::lock(&STATE.contained_at_create).retain(|&x| x != hwnd);
     RAW_DEVNOTIFY_HWNDS.lock().retain(|&x| x != hwnd);
-    if PRIMARY_HWND
+    if STATE
+        .primary_hwnd
         .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
     {
-        PRIMARY_DRAWN.store(false, Ordering::Release);
+        STATE.primary_drawn.store(false, Ordering::Release);
     }
 }
 
@@ -459,10 +493,10 @@ pub fn update_spec(spec: InstanceSpec) {
 /// what start-up would have done with it is done now, for what's already there.
 fn attach_late(slot: u32) {
     peerparty_core::want_slot(slot);
-    let primary = PRIMARY_HWND.load(Ordering::Relaxed);
+    let primary = STATE.primary_hwnd.load(Ordering::Relaxed);
     if primary != 0 {
         upgrade_registered_raw_input_sinks(primary as isize);
-        if FOCUS_SPOOF.load(Ordering::Relaxed) {
+        if STATE.focus_spoof.load(Ordering::Relaxed) {
             keep_focus(primary);
         }
     }
@@ -487,9 +521,9 @@ fn apply_spec(spec: InstanceSpec) {
     let spoof = spec.focus_spoof;
     let id = spec.id.0;
     let slot = spec.slot;
-    *crate::sys::lock(&SPEC) = Some(spec);
-    VIEWPORT_ACTIVE.store(vp.is_some(), Ordering::Release);
-    FOCUS_SPOOF.store(spoof, Ordering::Release);
+    *crate::sys::lock(&STATE.spec) = Some(spec);
+    STATE.viewport_active.store(vp.is_some(), Ordering::Release);
+    STATE.focus_spoof.store(spoof, Ordering::Release);
     log!("window: instance {id} (slot {slot}) viewport={vp:?} focus_spoof={spoof}");
 }
 
@@ -500,8 +534,7 @@ pub fn in_pane() -> bool {
 }
 
 fn enable_dpi_awareness() {
-    static DONE: Once = Once::new();
-    DONE.call_once(|| {
+    STATE.dpi_done.call_once(|| {
         if !crate::config::screen_on("dpi") {
             return;
         }
@@ -534,7 +567,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
     }
     enable_dpi_awareness();
     let mut n = 0;
-    INSTALL.call_once(|| {
+    STATE.install.call_once(|| {
         n = hook_exports(exports);
     });
     n
@@ -542,7 +575,7 @@ pub fn attach_user32(exports: &[Export]) -> usize {
 
 fn install_loaded_user32() {
     enable_dpi_awareness();
-    INSTALL.call_once(|| {
+    STATE.install.call_once(|| {
         let Some(u32_mod) = module("user32.dll") else {
             return;
         };
@@ -868,13 +901,13 @@ const POINT_ZERO: windows_sys::Win32::Foundation::POINT =
 
 /// The game's window, once a frame or its creation has shown it (0 until then).
 pub fn game_window() -> usize {
-    PRIMARY_HWND.load(Ordering::Relaxed)
+    STATE.primary_hwnd.load(Ordering::Relaxed)
 }
 
 /// The game's window if it's still one (0 for none, or one destroyed): a focus call
 /// answered with a dead window would send the game after nothing.
 fn live_primary() -> isize {
-    let h = PRIMARY_HWND.load(Ordering::Relaxed);
+    let h = STATE.primary_hwnd.load(Ordering::Relaxed);
     if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0 {
         h as isize
     } else {
@@ -912,7 +945,7 @@ fn record_contained_created(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
-    let mut list = crate::sys::lock(&CONTAINED_AT_CREATE);
+    let mut list = crate::sys::lock(&STATE.contained_at_create);
     if list.contains(&hwnd) {
         return;
     }
@@ -930,12 +963,12 @@ fn record_contained_created(hwnd: usize) {
 fn maybe_promote_contained(h: isize) {
     let hwnd = h as usize;
     if hwnd == 0
-        || hwnd == PRIMARY_HWND.load(Ordering::Relaxed)
-        || PRIMARY_DRAWN.load(Ordering::Acquire)
+        || hwnd == STATE.primary_hwnd.load(Ordering::Relaxed)
+        || STATE.primary_drawn.load(Ordering::Acquire)
     {
         return;
     }
-    if !crate::sys::lock(&CONTAINED_AT_CREATE).contains(&hwnd) {
+    if !crate::sys::lock(&STATE.contained_at_create).contains(&hwnd) {
         return;
     }
     let cur = live_primary() as usize;
@@ -957,7 +990,7 @@ fn note_created_window(hwnd: usize, was_created_visible: bool) {
     record_contained_created(hwnd);
     let cur = live_primary() as usize;
     let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
-    let drawn = PRIMARY_DRAWN.load(Ordering::Acquire);
+    let drawn = STATE.primary_drawn.load(Ordering::Acquire);
     let cand_visible =
         was_created_visible || (hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0);
     if should_promote_created(cur, cur_visible, drawn, hwnd, cand_visible, false) {

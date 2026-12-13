@@ -1,10 +1,10 @@
 use super::*;
 
 pub(super) fn current_pane() -> Option<PaneRect> {
-    if !VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
+    if !STATE.viewport_active.load(Ordering::Relaxed) {
         return None;
     }
-    let guard = crate::sys::lock(&SPEC);
+    let guard = crate::sys::lock(&STATE.spec);
     guard
         .as_ref()
         .and_then(|s| s.pane)
@@ -125,10 +125,10 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
 /// compositor process goes away while the game is still running (otherwise the game
 /// stays trapped as a `WS_EX_TOOLWINDOW` with no taskbar button or Alt+Tab entry).
 pub fn restore_from_compositor() {
-    if !VIEWPORT_ACTIVE.swap(false, Ordering::AcqRel) {
+    if !STATE.viewport_active.swap(false, Ordering::AcqRel) {
         return;
     }
-    FOCUS_SPOOF.store(false, Ordering::Release);
+    STATE.focus_spoof.store(false, Ordering::Release);
     let mut hwnd = live_primary() as usize;
     if hwnd == 0 {
         hwnd = find_own_window();
@@ -518,7 +518,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// The pane the game's own window is kept in, when `h` is that window.
 pub(super) fn contained(h: isize) -> Option<PaneRect> {
-    if h == 0 || h as usize != PRIMARY_HWND.load(Ordering::Relaxed) {
+    if h == 0 || h as usize != STATE.primary_hwnd.load(Ordering::Relaxed) {
         return None;
     }
     current_pane()

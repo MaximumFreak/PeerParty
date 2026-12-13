@@ -1,5 +1,5 @@
 use super::board::{board_port_op, with_snapshot};
-use super::hooks::{BIND, GETSOCKNAME};
+use super::hooks::HOOKS as VLAN_HOOKS;
 use super::*;
 
 // --- Address parsing & helpers --------------------------------------------------------
@@ -90,7 +90,7 @@ pub(super) unsafe fn is_udp_socket(s: usize) -> bool {
 pub(super) unsafe fn real_sockname(s: usize) -> Option<(SocketAddrV4, bool)> {
     let mut buf = [0u8; 28];
     let mut len = 28i32;
-    let rc = match GETSOCKNAME.get() {
+    let rc = match VLAN_HOOKS.getsockname.get() {
         Some(real) => unsafe { real.call(s, buf.as_mut_ptr(), &mut len) },
         None => unsafe { getsockname(s, buf.as_mut_ptr().cast::<SOCKADDR>(), &mut len) },
     };
@@ -102,7 +102,7 @@ pub(super) unsafe fn real_sockname(s: usize) -> Option<(SocketAddrV4, bool)> {
 
 pub(super) unsafe fn real_bind_addr(s: usize, addr: SocketAddrV4, v6: bool) -> i32 {
     let (buf, len) = build_sa(addr, v6);
-    match BIND.get() {
+    match VLAN_HOOKS.bind.get() {
         Some(real) => unsafe { real.call(s, buf.as_ptr(), len) },
         None => unsafe {
             windows_sys::Win32::Networking::WinSock::bind(s, buf.as_ptr().cast::<SOCKADDR>(), len)
@@ -118,7 +118,7 @@ pub(super) unsafe fn ensure_bound_vlan(
     is_udp: bool,
     v6: bool,
 ) -> Option<u16> {
-    let existing = SOCKETS.read().get(&s).copied();
+    let existing = RUNTIME.sockets.read().get(&s).copied();
     match existing {
         Some(SockKind::VlanBound { port, .. }) => return Some(port),
         Some(SockKind::DeferredTcp { v6: dv6 }) => {
@@ -126,7 +126,7 @@ pub(super) unsafe fn ensure_bound_vlan(
                 let port = unsafe { real_sockname(s) }
                     .map(|(a, _)| a.port())
                     .unwrap_or(0);
-                SOCKETS.write().insert(
+                RUNTIME.sockets.write().insert(
                     s,
                     SockKind::VlanBound {
                         is_udp: false,
@@ -148,7 +148,7 @@ pub(super) unsafe fn ensure_bound_vlan(
         let port = unsafe { real_sockname(s) }
             .map(|(a, _)| a.port())
             .unwrap_or(0);
-        SOCKETS.write().insert(
+        RUNTIME.sockets.write().insert(
             s,
             SockKind::VlanBound {
                 is_udp,
@@ -169,11 +169,14 @@ pub(super) unsafe fn ensure_bound_vlan(
 /// Flushes a deferred TCP `bind(0.0.0.0:0)` with real `0.0.0.0:0` before connecting to an
 /// external host (or `198.18.x.y` via `ipfwd`).
 pub(super) unsafe fn flush_deferred_tcp_external(s: usize) {
-    if !matches!(SOCKETS.read().get(&s), Some(SockKind::DeferredTcp { .. })) {
+    if !matches!(
+        RUNTIME.sockets.read().get(&s),
+        Some(SockKind::DeferredTcp { .. })
+    ) {
         return;
     }
     let deferred = {
-        let mut m = SOCKETS.write();
+        let mut m = RUNTIME.sockets.write();
         match m.get(&s).copied() {
             Some(SockKind::DeferredTcp { v6 }) => {
                 m.remove(&s);
@@ -390,7 +393,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
         unsafe { flush_deferred_tcp_external(s) };
         return ConnectAction::Pass;
     }
-    let vlan_bound = match SOCKETS.read().get(&s).copied() {
+    let vlan_bound = match RUNTIME.sockets.read().get(&s).copied() {
         Some(SockKind::VlanBound {
             is_udp: bound_udp,
             port,
@@ -491,7 +494,7 @@ pub(super) unsafe fn plan_udp_send_in(
         mark_lan_wanted();
         let local_port = unsafe { ensure_bound_vlan(s, st, true, v6) }.unwrap_or(0);
         let mcast_loop = matches!(
-            SOCKETS.read().get(&s),
+            RUNTIME.sockets.read().get(&s),
             Some(SockKind::VlanBound {
                 mcast_loop: true,
                 ..
@@ -641,7 +644,7 @@ pub(super) unsafe fn plan_udp_send_in(
 
     // 6. External IP: if `s` is NOT bound to `backing_ip`, leave untouched (zero overhead!).
     //    If `s` WAS bound to `backing_ip`, route out via a lazy companion OS UDP socket!
-    let bound_port = match SOCKETS.read().get(&s).copied() {
+    let bound_port = match RUNTIME.sockets.read().get(&s).copied() {
         Some(SockKind::VlanBound {
             is_udp: true, port, ..
         }) => Some(port),
@@ -700,7 +703,7 @@ pub(super) fn get_or_alloc_ext_alias(
         let sock = entry.sock.clone();
         let local = entry.local;
         crate::sys::lock(by_local).insert(local, from);
-        crate::sys::lock(&EXT_BY_LOCAL).insert(local, from);
+        crate::sys::lock(&RUNTIME.ext_by_local).insert(local, from);
         a.insert(from, entry);
         crate::log_throttled!(2, |n| {
             log!(
@@ -746,7 +749,7 @@ pub(super) fn get_or_alloc_ext_alias(
         },
     );
     crate::sys::lock(by_local).insert(alocal, from);
-    crate::sys::lock(&EXT_BY_LOCAL).insert(alocal, from);
+    crate::sys::lock(&RUNTIME.ext_by_local).insert(alocal, from);
     Some((sock, alocal, false))
 }
 
@@ -755,7 +758,7 @@ pub(super) fn get_or_create_ext_udp(
     slot: u32,
     target: SocketAddrV4,
 ) -> Option<Arc<ExtUdp>> {
-    if let Some(e) = crate::sys::lock(&EXT_UDP).get(&s) {
+    if let Some(e) = crate::sys::lock(&RUNTIME.ext_udp).get(&s) {
         return Some(e.clone());
     }
     let _bypass = BypassGuard::enter();
@@ -806,7 +809,7 @@ pub(super) fn get_or_create_ext_udp(
         aliases: aliases.clone(),
         by_local: by_local.clone(),
     });
-    let mut map = crate::sys::lock(&EXT_UDP);
+    let mut map = crate::sys::lock(&RUNTIME.ext_udp);
     if let Some(prev) = map.get(&s) {
         return Some(prev.clone());
     }
@@ -835,7 +838,7 @@ pub(super) fn get_or_create_ext_udp(
                 }
             }
             let locals: Vec<SocketAddrV4> = crate::sys::lock(&by_local).keys().copied().collect();
-            let mut global = crate::sys::lock(&EXT_BY_LOCAL);
+            let mut global = crate::sys::lock(&RUNTIME.ext_by_local);
             for l in locals {
                 global.remove(&l);
             }
@@ -861,7 +864,7 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
 
     // 1. Reply from our companion external UDP alias -> restore real external sender.
     if ip == Ipv4Addr::LOCALHOST
-        && let Some(ext_from) = crate::sys::lock(&EXT_BY_LOCAL).get(&src).copied()
+        && let Some(ext_from) = crate::sys::lock(&RUNTIME.ext_by_local).get(&src).copied()
     {
         unsafe { write_sa(sa, ext_from, v6, len) };
         return;
@@ -892,7 +895,7 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
             unsafe { write_sa(sa, SocketAddrV4::new(shown_ip, src.port()), v6, len) };
             if peer_slot < 32 {
                 let bit = 1u32 << (peer_slot as u32);
-                if INBOUND_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                if RUNTIME.inbound_logged.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
                     let shown_label = if fwd::is_vlan_ip(shown_ip) || shown_ip.is_loopback() {
                         format!("{shown_ip}:{}", src.port())
                     } else {

@@ -14,13 +14,40 @@ pub(super) type CloseSocket = unsafe extern "system" fn(usize) -> i32;
 pub(super) type GetHostName = unsafe extern "system" fn(*mut u8, i32) -> i32;
 pub(super) type GetHostNameW = unsafe extern "system" fn(*mut u16, i32) -> i32;
 
-pub(super) static BIND: OnceLock<GenericDetour<Bind>> = OnceLock::new();
-pub(super) static LISTEN: OnceLock<GenericDetour<Listen>> = OnceLock::new();
-pub(super) static GETSOCKNAME: OnceLock<GenericDetour<GetSockName>> = OnceLock::new();
-pub(super) static SETSOCKOPT: OnceLock<GenericDetour<SetSockOpt>> = OnceLock::new();
-pub(super) static CLOSESOCKET: OnceLock<GenericDetour<CloseSocket>> = OnceLock::new();
-pub(super) static GETHOSTNAME: OnceLock<GenericDetour<GetHostName>> = OnceLock::new();
-pub(super) static GETHOSTNAMEW: OnceLock<GenericDetour<GetHostNameW>> = OnceLock::new();
+/// All armed Winsock and `iphlpapi` detours for virtual LAN isolation.
+///
+/// Every slot is write-once (`OnceLock`) at hook installation and lock-free on hot-path reads.
+pub(super) struct VlanHooks {
+    pub(super) bind: OnceLock<GenericDetour<Bind>>,
+    pub(super) listen: OnceLock<GenericDetour<Listen>>,
+    pub(super) getsockname: OnceLock<GenericDetour<GetSockName>>,
+    pub(super) setsockopt: OnceLock<GenericDetour<SetSockOpt>>,
+    pub(super) closesocket: OnceLock<GenericDetour<CloseSocket>>,
+    pub(super) gethostname: OnceLock<GenericDetour<GetHostName>>,
+    pub(super) gethostnamew: OnceLock<GenericDetour<GetHostNameW>>,
+    pub(super) get_adapters_addresses: OnceLock<GenericDetour<GetAdaptersAddressesFn>>,
+    pub(super) get_adapters_info: OnceLock<GenericDetour<GetAdaptersInfoFn>>,
+    pub(super) get_ip_addr_table: OnceLock<GenericDetour<GetIpAddrTableFn>>,
+}
+
+impl VlanHooks {
+    pub(super) const fn new() -> Self {
+        Self {
+            bind: OnceLock::new(),
+            listen: OnceLock::new(),
+            getsockname: OnceLock::new(),
+            setsockopt: OnceLock::new(),
+            closesocket: OnceLock::new(),
+            gethostname: OnceLock::new(),
+            gethostnamew: OnceLock::new(),
+            get_adapters_addresses: OnceLock::new(),
+            get_adapters_info: OnceLock::new(),
+            get_ip_addr_table: OnceLock::new(),
+        }
+    }
+}
+
+pub(super) static HOOKS: VlanHooks = VlanHooks::new();
 
 pub fn attach_winsock(exports: &[Export]) -> usize {
     if !enabled() {
@@ -30,7 +57,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "bind", |a| {
         arm(
-            &BIND,
+            &HOOKS.bind,
             unsafe { std::mem::transmute::<*const (), Bind>(a) },
             detour_bind,
             "bind",
@@ -38,7 +65,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "listen", |a| {
         arm(
-            &LISTEN,
+            &HOOKS.listen,
             unsafe { std::mem::transmute::<*const (), Listen>(a) },
             detour_listen,
             "listen",
@@ -46,7 +73,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "getsockname", |a| {
         arm(
-            &GETSOCKNAME,
+            &HOOKS.getsockname,
             unsafe { std::mem::transmute::<*const (), GetSockName>(a) },
             detour_getsockname,
             "getsockname",
@@ -54,7 +81,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "setsockopt", |a| {
         arm(
-            &SETSOCKOPT,
+            &HOOKS.setsockopt,
             unsafe { std::mem::transmute::<*const (), SetSockOpt>(a) },
             detour_setsockopt,
             "setsockopt",
@@ -62,7 +89,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "closesocket", |a| {
         arm(
-            &CLOSESOCKET,
+            &HOOKS.closesocket,
             unsafe { std::mem::transmute::<*const (), CloseSocket>(a) },
             detour_closesocket,
             "closesocket",
@@ -70,7 +97,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "gethostname", |a| {
         arm(
-            &GETHOSTNAME,
+            &HOOKS.gethostname,
             unsafe { std::mem::transmute::<*const (), GetHostName>(a) },
             detour_gethostname,
             "gethostname",
@@ -78,7 +105,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "GetHostNameW", |a| {
         arm(
-            &GETHOSTNAMEW,
+            &HOOKS.gethostnamew,
             unsafe { std::mem::transmute::<*const (), GetHostNameW>(a) },
             detour_gethostnamew,
             "GetHostNameW",
@@ -90,7 +117,7 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i32 {
-        let real = BIND.get().unwrap();
+        let Some(real) = HOOKS.bind.get() else { return -1; };
         if bypassed() {
             return unsafe { real.call(s, name, len) };
         }
@@ -117,7 +144,7 @@ crate::sys::ffi::ffi_fn! {
             // Defer TCP `bind(0.0.0.0:0)` (ConnectEx prerequisite) until connect/listen so
             // external ConnectEx binds `0.0.0.0:0` normally.
             if !is_udp && ip.is_unspecified() && port == 0 {
-                SOCKETS.write().insert(s, SockKind::DeferredTcp { v6 });
+                RUNTIME.sockets.write().insert(s, SockKind::DeferredTcp { v6 });
                 return 0;
             }
             mark_lan_wanted();
@@ -125,7 +152,7 @@ crate::sys::ffi::ffi_fn! {
             let rc = unsafe { real.call(s, buf.as_ptr(), len.min(28)) };
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                SOCKETS.write().insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
+                RUNTIME.sockets.write().insert(s, SockKind::VlanBound { is_udp, port: bound_port, v6, mcast_loop: false });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 board_port_op(st, is_udp, false, bound_port, true);
                 crate::log::throttled_key(("vlan bind", &is_udp, &bound_port), 2, |n| {
@@ -152,7 +179,7 @@ crate::sys::ffi::ffi_fn! {
             };
             if rc == 0 {
                 let bound_port = if port != 0 { port } else { unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0) };
-                SOCKETS.write().insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
+                RUNTIME.sockets.write().insert(s, SockKind::LoopbackBound { is_udp, orig_ip: ip, port: bound_port });
                 crate::net::ipfwd::note_local_port(s, bound_port);
                 if ip == Ipv4Addr::LOCALHOST {
                     board_port_op(st, is_udp, true, bound_port, true);
@@ -176,7 +203,7 @@ pub(super) unsafe fn materialize_deferred_tcp(
     s: usize,
     backing_ip: Ipv4Addr,
 ) -> Option<Result<u16, i32>> {
-    let v6 = match SOCKETS.read().get(&s).copied() {
+    let v6 = match RUNTIME.sockets.read().get(&s).copied() {
         Some(SockKind::DeferredTcp { v6 }) => v6,
         _ => return None,
     };
@@ -187,7 +214,7 @@ pub(super) unsafe fn materialize_deferred_tcp(
     let port = unsafe { real_sockname(s) }
         .map(|(a, _)| a.port())
         .unwrap_or(0);
-    let mut map = SOCKETS.write();
+    let mut map = RUNTIME.sockets.write();
     if matches!(map.get(&s), Some(SockKind::DeferredTcp { .. })) {
         map.insert(
             s,
@@ -205,7 +232,7 @@ pub(super) unsafe fn materialize_deferred_tcp(
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_listen(s: usize, backlog: i32) -> i32 {
-        let real = LISTEN.get().unwrap();
+        let Some(real) = HOOKS.listen.get() else { return -1; };
         if !caller_is_peerparty()
             && let Some(st) = state()
         {
@@ -218,7 +245,7 @@ crate::sys::ffi::ffi_fn! {
                     Err(rc) => return rc,
                 }
             } else {
-                let bound_port = match SOCKETS.read().get(&s).copied() {
+                let bound_port = match RUNTIME.sockets.read().get(&s).copied() {
                     Some(SockKind::VlanBound { is_udp: false, port, .. }) if port != 0 => Some(port),
                     _ => None,
                 };
@@ -235,7 +262,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_getsockname(s: usize, name: *mut u8, namelen: *mut i32) -> i32 {
-        let real = GETSOCKNAME.get().unwrap();
+        let Some(real) = HOOKS.getsockname.get() else { return -1; };
         if caller_is_peerparty() {
             return unsafe { real.call(s, name, namelen) };
         }
@@ -253,14 +280,14 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
-        let real = SETSOCKOPT.get().unwrap();
+        let Some(real) = HOOKS.setsockopt.get() else { return -1; };
         if caller_is_peerparty() {
             return unsafe { real.call(s, level, optname, optval, optlen) };
         }
         let Some(st) = state() else {
             return unsafe { real.call(s, level, optname, optval, optlen) };
         };
-        let vlan_port = match SOCKETS.read().get(&s).copied() {
+        let vlan_port = match RUNTIME.sockets.read().get(&s).copied() {
             Some(SockKind::VlanBound { is_udp: true, port, .. }) => Some(port),
             _ => None,
         };
@@ -290,7 +317,7 @@ crate::sys::ffi::ffi_fn! {
                 if optname == IP_MULTICAST_LOOP && !optval.is_null() && optlen >= 1 {
                     let bytes = unsafe { std::slice::from_raw_parts(optval, (optlen as usize).min(4)) };
                     let on = bytes.iter().any(|&b| b != 0);
-                    if let Some(SockKind::VlanBound { mcast_loop, .. }) = SOCKETS.write().get_mut(&s) {
+                    if let Some(SockKind::VlanBound { mcast_loop, .. }) = RUNTIME.sockets.write().get_mut(&s) {
                         *mcast_loop = on;
                     }
                 }
@@ -306,12 +333,12 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
-        let real = CLOSESOCKET.get().unwrap();
+        let Some(real) = HOOKS.closesocket.get() else { return -1; };
         // Always clear `OWN_SOCKETS` and `ipfwd`'s local port cache even when bypassed so
         // recycled Windows SOCKET handles never linger. Clear `LOCAL_PORTS` after `real.call(s)`
         // so a concurrent `sendto` on the closing socket cannot repopulate the old port before
         // the handle closes.
-        OWN_SOCKETS.write().remove(&s);
+        RUNTIME.own_sockets.write().remove(&s);
         if bypassed() {
             let rc = unsafe { real.call(s) };
             crate::net::ipfwd::forget_local_port(s);
@@ -320,7 +347,7 @@ crate::sys::ffi::ffi_fn! {
         clear_aliased_peers(s);
         if let Some(st) = state() {
             let removed = {
-                let mut m = SOCKETS.write();
+                let mut m = RUNTIME.sockets.write();
                 let k = m.remove(&s);
                 let still_held = match k {
                     Some(SockKind::VlanBound { is_udp, port, .. }) => m
@@ -344,7 +371,7 @@ crate::sys::ffi::ffi_fn! {
             }
             // Release `EXT_UDP` lock before dropping `ext`: `ExtUdp` owns a `UdpSocket` whose
             // `Drop` calls `closesocket`, which would deadlock if `EXT_UDP` were still held.
-            let ext = crate::sys::lock(&EXT_UDP).remove(&s);
+            let ext = crate::sys::lock(&RUNTIME.ext_udp).remove(&s);
             if let Some(ext) = ext {
                 ext.dead.store(true, Ordering::Relaxed);
                 let _bypass = BypassGuard::enter();
@@ -388,7 +415,7 @@ pub(super) unsafe fn write_synthetic_hostname_w(synth: &str, name: *mut u16, nam
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: i32) -> i32 {
-        let real = GETHOSTNAME.get().unwrap();
+        let Some(real) = HOOKS.gethostname.get() else { return -1; };
         if !caller_is_peerparty()
             && let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
@@ -402,7 +429,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_gethostnamew(name: *mut u16, namelen: i32) -> i32 {
-        let real = GETHOSTNAMEW.get().unwrap();
+        let Some(real) = HOOKS.gethostnamew.get() else { return -1; };
         if !caller_is_peerparty()
             && let Some(st) = state()
             && let Some(synth) = st.synthetic_hostname.as_deref()
@@ -427,11 +454,6 @@ pub(super) type GetAdaptersInfoFn =
 pub(super) type GetIpAddrTableFn =
     unsafe extern "system" fn(*mut MIB_IPADDRTABLE, *mut u32, i32) -> u32;
 
-pub(super) static GET_ADAPTERS_ADDRESSES: OnceLock<GenericDetour<GetAdaptersAddressesFn>> =
-    OnceLock::new();
-pub(super) static GET_ADAPTERS_INFO: OnceLock<GenericDetour<GetAdaptersInfoFn>> = OnceLock::new();
-pub(super) static GET_IP_ADDR_TABLE: OnceLock<GenericDetour<GetIpAddrTableFn>> = OnceLock::new();
-
 pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     if !enabled() {
         return 0;
@@ -440,7 +462,7 @@ pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     let mut n = 0;
     n += hook_one(exports, "GetAdaptersAddresses", |a| {
         arm(
-            &GET_ADAPTERS_ADDRESSES,
+            &HOOKS.get_adapters_addresses,
             unsafe { std::mem::transmute::<*const (), GetAdaptersAddressesFn>(a) },
             detour_get_adapters_addresses,
             "GetAdaptersAddresses",
@@ -448,7 +470,7 @@ pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "GetAdaptersInfo", |a| {
         arm(
-            &GET_ADAPTERS_INFO,
+            &HOOKS.get_adapters_info,
             unsafe { std::mem::transmute::<*const (), GetAdaptersInfoFn>(a) },
             detour_get_adapters_info,
             "GetAdaptersInfo",
@@ -456,7 +478,7 @@ pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "GetIpAddrTable", |a| {
         arm(
-            &GET_IP_ADDR_TABLE,
+            &HOOKS.get_ip_addr_table,
             unsafe { std::mem::transmute::<*const (), GetIpAddrTableFn>(a) },
             detour_get_ip_addr_table,
             "GetIpAddrTable",
@@ -484,7 +506,7 @@ crate::sys::ffi::ffi_fn! {
         buf: *mut IP_ADAPTER_ADDRESSES_LH,
         size: *mut u32,
     ) -> u32  {
-        let real = GET_ADAPTERS_ADDRESSES.get().unwrap();
+        let Some(real) = HOOKS.get_adapters_addresses.get() else { return 1; };
         let rc = unsafe { real.call(family, flags, reserved, buf, size) };
         if rc != 0 || buf.is_null() || caller_is_peerparty() {
             return rc;
@@ -555,7 +577,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_get_adapters_info(buf: *mut IP_ADAPTER_INFO, size: *mut u32) -> u32 {
-        let real = GET_ADAPTERS_INFO.get().unwrap();
+        let Some(real) = HOOKS.get_adapters_info.get() else { return 1; };
         let rc = unsafe { real.call(buf, size) };
         if rc != 0 || buf.is_null() || caller_is_peerparty() {
             return rc;
@@ -581,7 +603,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_get_ip_addr_table(table: *mut MIB_IPADDRTABLE, size: *mut u32, order: i32) -> u32 {
-        let real = GET_IP_ADDR_TABLE.get().unwrap();
+        let Some(real) = HOOKS.get_ip_addr_table.get() else { return 1; };
         let rc = unsafe { real.call(table, size, order) };
         if rc != 0 || table.is_null() || caller_is_peerparty() {
             return rc;
