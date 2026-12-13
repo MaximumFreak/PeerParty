@@ -484,3 +484,102 @@ impl App {
     }
 
 }
+
+impl peerparty_launcher_shell_ui::EmbeddedApp for App {
+    fn new_embedded(ctx: egui::Context) -> Self {
+        App::new_embedded(ctx)
+    }
+
+    fn install_image_loaders(ctx: &egui::Context) {
+        crate::ui::covers::install(ctx);
+    }
+
+    fn version_tag() -> String {
+        crate::update::current_version_tag()
+    }
+
+    fn attach_embedded(&mut self, ctx: egui::Context, live_session: bool) {
+        App::attach_embedded(self, ctx, live_session);
+    }
+
+    fn detach_embedded(&mut self) {
+        App::detach_embedded(self);
+    }
+
+    fn sync_prefs_from_host(&mut self, prefs: &store::Prefs) {
+        App::sync_prefs_from_host(self, prefs);
+    }
+
+    fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
+        App::step_embedded(self, ctx)
+    }
+
+    fn has_embedded_modal(&self) -> bool {
+        App::has_embedded_modal(self)
+    }
+
+    fn dismiss_embedded_modal(&mut self) -> bool {
+        App::dismiss_embedded_modal(self)
+    }
+
+    fn has_input_stage_open(&self) -> bool {
+        App::has_input_stage_open(self)
+    }
+
+    fn input_stage_allows_scroll(&self) -> bool {
+        App::input_stage_allows_scroll(self)
+    }
+
+    fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
+        App::set_embedded_pad_mode(self, pad_mode);
+    }
+
+    fn set_embedded_pad_scroll(&mut self, vel: f32) {
+        App::set_embedded_pad_scroll(self, vel);
+    }
+
+    fn focus_library_search(&mut self) {
+        App::focus_library_search(self);
+    }
+
+    fn rescan_embedded(&mut self) {
+        App::rescan_embedded(self);
+    }
+
+    fn request_embedded_focus(&mut self) {
+        App::request_embedded_focus(self);
+    }
+
+    fn clear_cached_textures(&mut self) {
+        App::clear_cached_textures(self);
+    }
+
+    fn library_count(&self) -> usize {
+        App::library_count(self)
+    }
+
+    fn draw_library_embedded(
+        &mut self,
+        ui: &mut egui::Ui,
+        live_game_name: &str,
+        live_players: usize,
+        live_fps: f32,
+        confirm_close: &mut bool,
+        live_pads: &[crate::host::pad::DeviceInfo],
+        live_kbm: &[crate::host::input_hub::KbmDeviceInfo],
+    ) -> EmbeddedLibraryOutcome {
+        App::draw_library_embedded(self, ui, live_game_name, live_players, live_fps, confirm_close, live_pads, live_kbm)
+    }
+
+    fn draw_settings_embedded(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
+        App::draw_settings_embedded(self, ui)
+    }
+
+    fn draw_together_embedded_sections(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
+        App::draw_together_embedded_sections(self, ui)
+    }
+
+    fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
+        App::take_embedded_snack(self)
+    }
+}

@@ -60,7 +60,7 @@ mod overlay_render;
 pub(crate) use peerparty_launcher_input::pad;
 pub(crate) mod perf;
 pub(crate) use peerparty_launcher_perf::hud as perf_hud;
-pub(crate) mod shell_ui;
+pub(crate) use peerparty_launcher_shell_ui as shell_ui;
 pub mod pipe;
 mod prefs_sync;
 pub(crate) use peerparty_launcher_gfx::raster;
@@ -493,7 +493,7 @@ struct InputRoutingState {
 /// Unified Zoom-Out Top-Tab Shell (`ShellUi`) hosting, GPU Layer 2 ownership, and deferred messages.
 struct ShellState {
     /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
-    ui: shell_ui::ShellUi,
+    ui: shell_ui::ShellUi<crate::ui::App>,
     /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
     monitor: Option<usize>,
     /// Pane index that summoned `ShellUi`, if any.

@@ -14,27 +14,27 @@ use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
 #[cfg(test)]
-use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
-use crate::host::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
+use peerparty_launcher_input::input_hub::{KbmDeviceInfo, KbmKind};
+use peerparty_launcher_layout::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
 #[cfg(test)]
-use crate::host::pad::{DeviceInfo, Style};
-use crate::host::perf::{IssueKind, PerfIssue, PerfSnapshot};
-use crate::host::render;
+use peerparty_launcher_input::pad::{DeviceInfo, Style};
+use peerparty_launcher_perf::{IssueKind, PerfIssue, PerfSnapshot};
+use peerparty_launcher_gfx::render;
 #[cfg(test)]
-use crate::launch::InstanceInputs;
-use crate::t;
-use crate::ui::input_stage::StageDevice;
+use peerparty_launcher_rt::launch_types::InstanceInputs;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_input::stage::StageDevice;
 #[cfg(test)]
-use crate::ui::shell_chrome::TOP_BAR_H;
-use crate::ui::store::Prefs;
-use crate::ui::theme::{self, ACCENT_HI};
-use crate::ui::widgets;
-use crate::ui::App;
+use peerparty_launcher_ui_kit::shell_chrome::TOP_BAR_H;
+use peerparty_launcher_rt::store::Prefs;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI};
+use peerparty_launcher_ui_kit::widgets;
+pub use embedded::{EmbeddedApp, EmbeddedLibraryOutcome, NoopEmbeddedApp, SnackTone, SwitchGameRequest};
 
 #[cfg(windows)]
-use crate::host::input;
+use peerparty_launcher_input::input;
 #[cfg(unix)]
-use crate::host::unix::input;
+use peerparty_launcher_display::unix::input;
 
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
@@ -53,7 +53,7 @@ const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
 struct ShellToast {
     text: String,
     color: Color32,
-    icon: crate::ui::icons::Icon,
+    icon: peerparty_launcher_ui_kit::icons::Icon,
     at: Instant,
 }
 
@@ -113,13 +113,15 @@ struct SnapBack {
 
 
 mod chrome;
+mod embedded;
 mod geometry;
 #[cfg(windows)]
-pub(crate) use geometry::vk_to_key;
+pub use geometry::vk_to_key;
 mod inputs;
 mod inputs_stage;
 mod perf;
 mod perf_stage;
+mod platform;
 mod players;
 mod players_rows;
 mod tick;
@@ -128,14 +130,14 @@ mod types;
 mod tests;
 
 pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
-pub(crate) use geometry::map_slot_to_stage;
+pub use geometry::map_slot_to_stage;
 pub use types::{PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab};
 
 use inputs::{owner_of_device, step_target_pane};
 
 /// Zoom and launch-auto-zoom lifecycle of the Unified Shell.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) enum ShellPhase {
+pub(crate) enum ShellPhase {
     #[default]
     Closed,
     /// Zooming out or open; `gliding` tracks smooth tab-to-tab stage rect interpolation.
@@ -157,19 +159,19 @@ pub(super) enum ShellPhase {
 }
 
 impl ShellPhase {
-    pub(super) fn is_opening(self) -> bool {
+    pub(crate) fn is_opening(self) -> bool {
         matches!(self, Self::Open { .. } | Self::AutoZoom { .. })
     }
 
-    pub(super) fn is_auto_zoom(self) -> bool {
+    pub(crate) fn is_auto_zoom(self) -> bool {
         matches!(self, Self::AutoZoom { .. })
     }
 
-    pub(super) fn is_gliding(self) -> bool {
+    pub(crate) fn is_gliding(self) -> bool {
         matches!(self, Self::Open { gliding: true, .. } | Self::AutoZoom { gliding: true, .. })
     }
 
-    pub(super) fn launch_started(self) -> Option<Instant> {
+    pub(crate) fn launch_started(self) -> Option<Instant> {
         match self {
             Self::Open { launch_started, .. } => launch_started,
             Self::AutoZoom { launch_started, .. } => Some(launch_started),
@@ -177,21 +179,21 @@ impl ShellPhase {
         }
     }
 
-    pub(super) fn ready_since(self) -> Option<Instant> {
+    pub(crate) fn ready_since(self) -> Option<Instant> {
         match self {
             Self::AutoZoom { ready_since, .. } => ready_since,
             _ => None,
         }
     }
 
-    pub(super) fn set_gliding(&mut self, val: bool) {
+    pub(crate) fn set_gliding(&mut self, val: bool) {
         match self {
             Self::Open { gliding, .. } | Self::AutoZoom { gliding, .. } => *gliding = val,
             Self::Closed | Self::Closing { .. } => {}
         }
     }
 
-    pub(super) fn cancel_auto_zoom(&mut self) {
+    pub(crate) fn cancel_auto_zoom(&mut self) {
         if let Self::AutoZoom { gliding, launch_started, .. } = *self {
             *self = Self::Open { gliding, launch_started: Some(launch_started) };
         }
@@ -228,7 +230,7 @@ struct InputState {
     tab_armed: bool,
     esc_prev: bool,
     pad_prev: u32,
-    pad_repeat: crate::ui::shared::RepeatTimer,
+    pad_repeat: peerparty_launcher_ui_kit::shared::RepeatTimer,
     pad_scroll_y: f32,
     osk_last_at: Option<Instant>,
     last_nav_was_pad: bool,
@@ -286,12 +288,12 @@ struct RenderCache {
     last_perf: Option<PerfSnapshot>,
     last_accept_input: bool,
     #[cfg(unix)]
-    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    overlay_rgba: Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>>,
     #[cfg(unix)]
     overlay_dirty: bool,
 }
 
-pub struct ShellUi {
+pub struct ShellUi<A: EmbeddedApp = NoopEmbeddedApp> {
     pub active: bool,
     pub tab: ShellTab,
     phase: ShellPhase,
@@ -305,7 +307,7 @@ pub struct ShellUi {
     pub studio: LayoutStudio,
     /// The unified PeerParty launcher `App` (handed in from `shell_win.rs` or lazily
     /// constructed for CLI launches) providing the full Library, Play Together, and Settings.
-    app: Option<Box<App>>,
+    app: Option<Box<A>>,
     ctx: egui::Context,
     #[cfg_attr(windows, allow(dead_code))]
     render: render::Renderer,
@@ -323,20 +325,20 @@ pub struct ShellUi {
     gamebar_tip: bool,
     inputs_tab: InputsTabState,
     confirm_close: Option<CloseConfirm>,
-    close_hold: crate::ui::shared::HoldConfirm,
+    close_hold: peerparty_launcher_ui_kit::shared::HoldConfirm,
     players_tab: PlayersTabState,
     pub last_frame: Instant,
     cache: RenderCache,
 }
 
-impl Default for ShellUi {
-    fn default() -> ShellUi {
+impl<A: EmbeddedApp> Default for ShellUi<A> {
+    fn default() -> ShellUi<A> {
         ShellUi::new(true)
     }
 }
 
-impl ShellUi {
-    pub fn new(_has_library: bool) -> ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
+    pub fn new(_has_library: bool) -> ShellUi<A> {
         let now = Instant::now();
         ShellUi {
             active: false,
@@ -372,14 +374,14 @@ impl ShellUi {
                 tab_armed: true,
                 esc_prev: false,
                 pad_prev: 0,
-                pad_repeat: crate::ui::shared::RepeatTimer::default(),
+                pad_repeat: peerparty_launcher_ui_kit::shared::RepeatTimer::default(),
                 pad_scroll_y: 0.0,
                 osk_last_at: None,
                 last_nav_was_pad: false,
                 nav_haptic_armed: false,
                 nav_prev_focus: None,
             },
-            on_steamos: crate::steamos::is_steamos(),
+            on_steamos: peerparty_launcher_rt::steamos::is_steamos(),
             focus_panel: false,
             tab_anim_at: None,
             tab_slide_dir: 0.0,
@@ -404,7 +406,7 @@ impl ShellUi {
                 any_active: false,
             },
             confirm_close: None,
-            close_hold: crate::ui::shared::HoldConfirm::default(),
+            close_hold: peerparty_launcher_ui_kit::shared::HoldConfirm::default(),
             players_tab: PlayersTabState {
                 expanded_peer: None,
                 block_armed: None,
@@ -435,7 +437,7 @@ impl ShellUi {
     }
 
     /// Attaches the live launcher `App` handed in from the desktop GPU shell.
-    pub fn set_app(&mut self, mut app: Box<App>) {
+    pub fn set_app(&mut self, mut app: Box<A>) {
         self.ensure_fonts();
         app.attach_embedded(self.ctx.clone(), true);
         self.app = Some(app);
@@ -444,7 +446,7 @@ impl ShellUi {
 
     /// Takes back the embedded `App` when the session ends so the desktop shell resumes with
     /// the exact same library, settings, and selection.
-    pub fn take_app(&mut self) -> Option<Box<App>> {
+    pub fn take_app(&mut self) -> Option<Box<A>> {
         let mut app = self.app.take()?;
         app.detach_embedded();
         Some(app)
@@ -460,16 +462,16 @@ impl ShellUi {
         self.cache.dirty = true;
     }
 
-    pub(super) fn emit_haptic(&self, haptic: crate::host::pad::Haptic, actions: &mut Vec<ShellAction>) {
+    pub(crate) fn emit_haptic(&self, haptic: peerparty_launcher_input::pad::Haptic, actions: &mut Vec<ShellAction>) {
         if self.haptics {
             actions.push(ShellAction::Haptic(haptic));
         }
     }
 
-    fn ensure_app(&mut self) -> &mut App {
+    fn ensure_app(&mut self) -> &mut A {
         self.ensure_fonts();
         if self.app.is_none() {
-            self.app = Some(Box::new(App::new_embedded(self.ctx.clone())));
+            self.app = Some(Box::new(A::new_embedded(self.ctx.clone())));
         }
         self.app.as_mut().expect("embedded app initialized")
     }
@@ -485,7 +487,7 @@ impl ShellUi {
     }
 
     /// True while the embedded Library's Input Stage modal is open and allows right-stick scrolling.
-    pub(super) fn input_stage_allows_scroll(&self) -> bool {
+    pub(crate) fn input_stage_allows_scroll(&self) -> bool {
         self.tab == ShellTab::Library && self.app.as_ref().is_some_and(|a| a.input_stage_allows_scroll())
     }
 
@@ -511,14 +513,14 @@ impl ShellUi {
         self.phase.is_auto_zoom()
     }
 
-    pub(super) fn is_opening(&self) -> bool {
+    pub(crate) fn is_opening(&self) -> bool {
         self.phase.is_opening()
     }
 
     /// Smoothly reveals newly-populated live session controls (such as the Room & Settings
     /// stack below Local Players) over 160 ms after `open_launching()` takes over from the
     /// minimal launching bridge, avoiding an abrupt full-panel visual pop.
-    pub(super) fn launch_reveal_alpha(&self) -> f32 {
+    pub(crate) fn launch_reveal_alpha(&self) -> f32 {
         if !self.animations {
             return 1.0;
         }
@@ -599,10 +601,10 @@ impl ShellUi {
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
-        self.show_toast_with_icon(text, color, crate::ui::icons::Icon::Check);
+        self.show_toast_with_icon(text, color, peerparty_launcher_ui_kit::icons::Icon::Check);
     }
 
-    pub fn show_toast_with_icon(&mut self, text: impl Into<String>, color: Color32, icon: crate::ui::icons::Icon) {
+    pub fn show_toast_with_icon(&mut self, text: impl Into<String>, color: Color32, icon: peerparty_launcher_ui_kit::icons::Icon) {
         self.toast = Some(ShellToast { text: text.into(), color, icon, at: Instant::now() });
         self.cache.dirty = true;
     }
@@ -611,16 +613,16 @@ impl ShellUi {
     /// Returns `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
     fn trigger_osk_now(&mut self) -> bool {
         #[cfg(unix)]
-        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        let in_gamescope = peerparty_launcher_rt::linux_display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
-        if !crate::steamos::should_open_steam_keyboard(self.input.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
+        if !peerparty_launcher_rt::steamos::should_open_steam_keyboard(self.input.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
             return false;
         }
         let now = Instant::now();
         if self.input.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
             self.input.osk_last_at = Some(now);
-            crate::steamos::open_steam_keyboard(in_gamescope);
+            peerparty_launcher_rt::steamos::open_steam_keyboard(in_gamescope);
         }
         true
     }
@@ -728,10 +730,10 @@ impl ShellUi {
             self.inputs_tab.pad_target_pane = Some(cur_pane);
         }
         let dir = match vk {
-            0x25 => Some(super::pad::LEFT),
-            0x26 => Some(super::pad::UP),
-            0x27 => Some(super::pad::RIGHT),
-            0x28 => Some(super::pad::DOWN),
+            0x25 => Some(peerparty_launcher_input::pad::LEFT),
+            0x26 => Some(peerparty_launcher_input::pad::UP),
+            0x27 => Some(peerparty_launcher_input::pad::RIGHT),
+            0x28 => Some(peerparty_launcher_input::pad::DOWN),
             _ => None,
         };
         if let Some(d) = dir {
@@ -788,7 +790,7 @@ impl ShellUi {
                 m.surrender_focus(id);
             }
         });
-        crate::ui::nav::reset(&self.ctx);
+        peerparty_launcher_ui_kit::nav::reset(&self.ctx);
         if focus_panel {
             self.arm_panel_focus();
         } else {
@@ -906,7 +908,7 @@ impl ShellUi {
         self.players_tab.active_copy_synced = false;
         self.clear_inputs_interaction();
         self.input.esc_prev = input::global_esc_down();
-        let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+        let dummy = peerparty_launcher_display::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         let init_pad = StudioPad { connected: start_pad || initial_pad != 0, buttons: initial_pad, ..StudioPad::default() };
         self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
         if start_pad {
@@ -933,12 +935,12 @@ impl ShellUi {
     /// held on another monitor never leak into the shell).
     pub fn sync_modifiers(&mut self) {
         if input::allow_global_key_poll() {
-            self.input.shift_down = super::desktop::key_down(0x10);
-            self.input.ctrl_down = super::desktop::key_down(0x11);
+            self.input.shift_down = peerparty_launcher_display::desktop::key_down(0x10);
+            self.input.ctrl_down = peerparty_launcher_display::desktop::key_down(0x11);
             self.input.shift_from_os = self.input.shift_down;
             self.input.ctrl_from_os = self.input.ctrl_down;
-            self.input.alt_down = input::alt_down() || super::desktop::key_down(0x12);
-            self.input.tab_armed = !super::desktop::key_down(0x09);
+            self.input.alt_down = input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12);
+            self.input.tab_armed = !peerparty_launcher_display::desktop::key_down(0x09);
         } else {
             self.input.shift_down = false;
             self.input.ctrl_down = false;
@@ -1142,7 +1144,7 @@ impl ShellUi {
 
     /// Premultiplied RGBA8 snapshot built from the software fallback canvas (Linux Vulkan overlay).
     #[cfg(unix)]
-    pub(super) fn build_overlay_rgba(c: &super::raster::Canvas) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+    pub(crate) fn build_overlay_rgba(c: &peerparty_launcher_gfx::raster::Canvas) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
@@ -1152,14 +1154,14 @@ impl ShellUi {
             let swizzled = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
             dst.copy_from_slice(&swizzled.to_le_bytes());
         }
-        Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+        Some(std::sync::Arc::new(peerparty_launcher_gfx::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
     }
 
     /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
     /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
     /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
     #[cfg(unix)]
-    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if !self.cache.overlay_dirty {
             return None;
         }
@@ -1171,7 +1173,7 @@ impl ShellUi {
         if self.fonts {
             return;
         }
-        crate::ui::covers::install(&self.ctx);
+        A::install_image_loaders(&self.ctx);
         theme::install_fonts(&self.ctx);
         theme::apply(&self.ctx);
         self.fonts = true;
@@ -1179,9 +1181,9 @@ impl ShellUi {
 
     fn current_modifiers(&self) -> Modifiers {
         let global = input::allow_global_key_poll();
-        let ctrl = self.input.ctrl_down || (global && super::desktop::key_down(0x11));
-        let shift = self.input.shift_down || (global && super::desktop::key_down(0x10));
-        let alt = self.input.alt_down || (global && (input::alt_down() || super::desktop::key_down(0x12)));
+        let ctrl = self.input.ctrl_down || (global && peerparty_launcher_display::desktop::key_down(0x11));
+        let shift = self.input.shift_down || (global && peerparty_launcher_display::desktop::key_down(0x10));
+        let alt = self.input.alt_down || (global && (input::alt_down() || peerparty_launcher_display::desktop::key_down(0x12)));
         Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
     }
 

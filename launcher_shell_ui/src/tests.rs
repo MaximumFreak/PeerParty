@@ -1,4 +1,5 @@
     use super::*;
+    type ShellUi = super::ShellUi<super::NoopEmbeddedApp>;
     use super::inputs::{layout_pane_chips, next_unassigned_pane, step_target_pane};
     use super::chrome::draw_gpu_cursor;
 
@@ -74,7 +75,7 @@
     #[test]
     fn players_tab_renders_live_session_overlay_features_and_room_settings() {
         let _input_guard = input::TEST_LOCK.lock();
-        crate::i18n::set("en");
+        peerparty_launcher_rt::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
             PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
@@ -90,7 +91,7 @@
             sync: StudioSync::Full,
             pictures: vec![None, None],
         };
-        let mut game = crate::host::ui::GameState::from_json(&serde_json::json!({
+        let mut game = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
             "t": "state",
             "me": {"id": "p1", "name": "Alice", "ip": "10.240.0.1"},
             "peers": [
@@ -148,7 +149,7 @@
                 },
             ],
             game,
-            firewall: Some(crate::host::ui::Firewall {
+            firewall: Some(peerparty_launcher_overlay::Firewall {
                 title: "Windows Firewall blocks game.exe".into(),
                 detail: "Other players can't connect to you.".into(),
             }),
@@ -170,7 +171,7 @@
     #[test]
     fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
         let _input_guard = input::TEST_LOCK.lock();
-        crate::i18n::set("en");
+        peerparty_launcher_rt::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
             PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
@@ -186,7 +187,7 @@
             sync: StudioSync::Full,
             pictures: vec![None, None],
         };
-        let copy0 = crate::host::ui::GameState::from_json(&serde_json::json!({
+        let copy0 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
             "t": "state",
             "me": {"id": "p1", "name": "Timber", "ip": "10.251.9.41"},
             "peers": [
@@ -196,7 +197,7 @@
             "can_invite": true,
             "codes": true
         }));
-        let mut copy1 = crate::host::ui::GameState::from_json(&serde_json::json!({
+        let mut copy1 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
             "t": "state",
             "me": {"id": "p2", "name": "Timber2", "ip": "10.251.9.42"},
             "peers": [
@@ -314,7 +315,7 @@
         };
         let perf = PerfSnapshot::default();
         // While unfocused (a startup dialog owns foreground), gamepad Back/B must not close the shell.
-        let b_pad = StudioPad { buttons: crate::host::pad::BACK, ..StudioPad::default() };
+        let b_pad = StudioPad { buttons: peerparty_launcher_input::pad::BACK, ..StudioPad::default() };
         let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, b_pad, &info, &view, &perf, true, 0, false);
         assert!(acts.is_empty());
         assert!(shell.is_visible());
@@ -450,7 +451,7 @@
                 id: "xinput:0".into(),
                 label: "Wireless Gamepad #1".into(),
                 badge: "XInput #1".into(),
-                kind: crate::host::pad::DeviceKind::Gamepad,
+                kind: peerparty_launcher_input::pad::DeviceKind::Gamepad,
                 style: Style::Xbox,
                 active: false,
             }],
@@ -546,7 +547,7 @@
             td.clear();
         }
         // Frame 2: press South (A) on focused device card -> enters pane-targeting mode on P1 (0).
-        let pad_a = StudioPad { buttons: crate::host::pad::SOUTH, connected: true, ..StudioPad::default() };
+        let pad_a = StudioPad { buttons: peerparty_launcher_input::pad::SOUTH, connected: true, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.1, pad_a, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -560,7 +561,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        let pad_right = StudioPad { buttons: crate::host::pad::RIGHT, connected: true, ..StudioPad::default() };
+        let pad_right = StudioPad { buttons: peerparty_launcher_input::pad::RIGHT, connected: true, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.3, pad_right, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -568,7 +569,7 @@
         assert_eq!(shell.inputs_tab.pad_target_pane, Some(1), "D-pad Right should move halo to P2");
 
         // Press B (East) -> cancels pane-targeting mode WITHOUT closing the shell!
-        let pad_b = StudioPad { buttons: crate::host::pad::EAST, connected: true, ..StudioPad::default() };
+        let pad_b = StudioPad { buttons: peerparty_launcher_input::pad::EAST, connected: true, ..StudioPad::default() };
         let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.4, pad_b, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -657,7 +658,7 @@
         );
 
         // Apply assignment to view and click P1 pill again -> emits UnassignInputDevice { target: 0 }.
-        crate::ui::input_stage::assign_device_to_instance(&mut view.profiles, 0, &kb);
+        peerparty_launcher_input::stage::assign_device_to_instance(&mut view.profiles, 0, &kb);
         actions.clear();
         click_at(&mut shell, &view, p1_rect.center(), 1.6, &mut actions);
         assert!(
@@ -737,8 +738,8 @@
     #[test]
     fn step_target_pane_stays_on_single_visible_pane() {
         let only_p2 = vec![(1usize, Rect::from_min_size(pos2(20.0, 60.0), vec2(800.0, 450.0)))];
-        assert_eq!(step_target_pane(1, crate::host::pad::RIGHT, &only_p2, 4), 1);
-        assert_eq!(step_target_pane(0, crate::host::pad::LEFT, &only_p2, 4), 1);
+        assert_eq!(step_target_pane(1, peerparty_launcher_input::pad::RIGHT, &only_p2, 4), 1);
+        assert_eq!(step_target_pane(0, peerparty_launcher_input::pad::LEFT, &only_p2, 4), 1);
         let kb = StageDevice::Keyboard { key: 0x1111, label: "KB".into() };
         let profiles = vec![InstanceInputs::auto(); 4];
         assert_eq!(next_unassigned_pane(&profiles, &kb, 4, &only_p2), 1);
@@ -814,7 +815,7 @@
         assert_eq!(shell.inputs_tab.focused_device, Some(kb), "initial panel-first focus should land on first device card");
 
         // Press D-pad Down once: must step straight to the second device card, never onto P1/P2 pills.
-        let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
+        let down = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::DOWN, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -863,7 +864,7 @@
         let mut shell = ShellUi::new(false);
         assert!(shell.take_overlay_pixels().is_none());
 
-        let mut canvas = crate::host::raster::Canvas::new(2, 2);
+        let mut canvas = peerparty_launcher_gfx::raster::Canvas::new(2, 2);
         canvas.px.fill(0xFF_11_22_33); // ARGB: A=FF, R=11, G=22, B=33
         let built = ShellUi::build_overlay_rgba(&canvas).expect("2x2 overlay");
         assert_eq!((built.width, built.height), (2, 2));
@@ -940,7 +941,7 @@
 
         // Esc pressed on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not dismiss Monitor 1's ShellUi.
         assert!(!input::push_key_on(0, 0x1B, true));
-        assert!(crate::host::desktop::key_down(0x1B));
+        assert!(peerparty_launcher_display::desktop::key_down(0x1B));
         assert!(!input::global_esc_down());
         let (actions, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
@@ -1027,7 +1028,7 @@
 
     #[test]
     fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
-        use crate::host::perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfIssue, SystemPerf};
+        use peerparty_launcher_perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfIssue, SystemPerf};
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
@@ -1128,7 +1129,7 @@
             td.clear();
         }
         assert!(shell.perf_tab.notices.is_some());
-        let pad_b = StudioPad { connected: true, buttons: crate::host::pad::EAST, ..Default::default() };
+        let pad_b = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::EAST, ..Default::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.1, pad_b, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
@@ -1139,7 +1140,7 @@
 
     #[test]
     fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
-        use crate::host::perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfIssue, SystemPerf};
+        use peerparty_launcher_perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfIssue, SystemPerf};
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);
@@ -1190,7 +1191,7 @@
         };
 
         // Initial render with 0 issues, then D-pad down to focus the first control in Per-Player Telemetry.
-        let pad_down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..Default::default() };
+        let pad_down = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::DOWN, ..Default::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.0, pad_down, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
@@ -1243,7 +1244,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        if input::allow_global_key_poll() && !crate::host::desktop::key_down(0x10) {
+        if input::allow_global_key_poll() && !peerparty_launcher_display::desktop::key_down(0x10) {
             assert!(!shell.input.shift_down && !shell.input.shift_from_os, "OS-seeded shift_down must self-heal once OS Shift is up");
         }
         // Shift pressed via hook while ShellUi is open (`shift_from_os == false`) must persist.
@@ -1403,12 +1404,12 @@
 
     #[test]
     fn local_player_with_this_pc_false_matches_by_me_id_without_duplicating_in_your_network() {
-        let copy0 = crate::host::ui::GameState::from_json(&serde_json::json!({
+        let copy0 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
             "t": "state",
             "me": {"id": "0e044255d791193587641c41eeb82667", "name": "PlayerOne", "ip": "10.243.174.220"},
             "peers": []
         }));
-        let copy1 = crate::host::ui::GameState::from_json(&serde_json::json!({
+        let copy1 = peerparty_launcher_overlay::GameState::from_json(&serde_json::json!({
             "t": "state",
             "me": {"id": "1f6b79b90ebb7869101fad7f5248381c", "name": "PlayerOne (2)", "ip": "10.255.160.1"},
             "peers": [
@@ -1469,7 +1470,7 @@
 
         // Step Up to the top of the Players panel (Close Session), then verify pressing Up
         // once more stays trapped and never escapes into the top bar.
-        let up = StudioPad { connected: true, buttons: crate::host::pad::UP, ..StudioPad::default() };
+        let up = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::UP, ..StudioPad::default() };
         for _ in 0..4 {
             let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, up, &info, &view, &perf, true, 0, true);
             if let Some((_, mut td)) = layer { td.clear(); }
@@ -1489,7 +1490,7 @@
         assert_eq!(shell.ctx.memory(|m| m.focused()), top_btn, "Up at top of Players panel must not escape into top bar");
 
         // Step Down back into Local Players, then suddenly surface a Firewall alert + Game Bar tip above it.
-        let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
+        let down = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::DOWN, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
@@ -1500,7 +1501,7 @@
         assert!(in_local_players.is_some() && in_local_players != top_btn, "Down should move into Local Players controls");
 
         shell.gamebar_tip = true;
-        view.firewall = Some(crate::host::ui::Firewall {
+        view.firewall = Some(peerparty_launcher_overlay::Firewall {
             title: "Firewall blocked".into(),
             detail: "Allow PeerParty".into(),
         });
@@ -1553,7 +1554,7 @@
         assert!(stage_id.is_some(), "Stage pane window should receive initial focus while starting");
 
         // Pressing Right bridges into the Players panel, and Left returns to the stage pane window.
-        let right = StudioPad { connected: true, buttons: crate::host::pad::RIGHT, ..StudioPad::default() };
+        let right = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::RIGHT, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, right, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
@@ -1563,7 +1564,7 @@
         let panel_id = shell.ctx.memory(|m| m.focused());
         assert!(panel_id.is_some() && panel_id != stage_id, "Right from stage pane should move focus into Players panel");
 
-        let left = StudioPad { connected: true, buttons: crate::host::pad::LEFT, ..StudioPad::default() };
+        let left = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::LEFT, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, left, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
@@ -1573,7 +1574,7 @@
         assert_eq!(shell.ctx.memory(|m| m.focused()), stage_id, "Left from Players panel should return focus to stage pane");
 
         // Pressing South (A) while focused on the stage pane enters the game immediately.
-        let south = StudioPad { connected: true, buttons: crate::host::pad::SOUTH, ..StudioPad::default() };
+        let south = StudioPad { connected: true, buttons: peerparty_launcher_input::pad::SOUTH, ..StudioPad::default() };
         let (actions, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, south, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Confirming focused stage pane should enter the session");

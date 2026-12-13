@@ -9,15 +9,15 @@ use super::{
     DragPhase, INPUT_DRAG_PICKUP_SECS, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS,
     InputDrag, ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
-use crate::host::input_hub::KbmKind;
-use crate::host::layout_studio::{PLAYER_COLORS, StudioInfo, slot_monitor};
-use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
-use crate::t;
-use crate::ui::icons::Icon;
-use crate::ui::input_stage::StageDevice;
-use crate::ui::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use peerparty_launcher_input::input_hub::KbmKind;
+use peerparty_launcher_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
+use peerparty_launcher_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
+use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::icons::Icon;
+use peerparty_launcher_input::stage::StageDevice;
+use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
-impl ShellUi {
+impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_inputs_stage_overlay(
         &mut self,
@@ -184,9 +184,9 @@ impl ShellUi {
             // Animated pulsing halo when targeted or right after drop.
             if is_target_pane {
                 let halo_a = (0.28 + 0.16 * pulse_wave) * ease;
-                crate::ui::fx::glow(&p, card, 10.0, col.gamma_multiply(halo_a), 14.0);
+                peerparty_launcher_ui_kit::fx::glow(&p, card, 10.0, col.gamma_multiply(halo_a), 14.0);
             } else if ripple_boost > 0.02 {
-                crate::ui::fx::glow(&p, card, 10.0, col.gamma_multiply(0.36 * ripple_boost * ease), 14.0);
+                peerparty_launcher_ui_kit::fx::glow(&p, card, 10.0, col.gamma_multiply(0.36 * ripple_boost * ease), 14.0);
             }
             let border_w = if is_target_pane { 2.4 } else if ripple_boost > 0.05 { 2.0 } else { 1.4 };
             let border_col = if is_target_pane {
@@ -497,7 +497,7 @@ impl ShellUi {
                         chip.icon.paint(&clip, pos2(tx, cr.center().y), chip_icon, if chip.active { GOOD } else { chip.accent });
                         tx += chip_icon * 0.5 + 8.0;
                         if chip.active {
-                            crate::ui::fx::dot(&clip, pos2(tx + dot_r, cr.center().y), dot_r, GOOD);
+                            peerparty_launcher_ui_kit::fx::dot(&clip, pos2(tx + dot_r, cr.center().y), dot_r, GOOD);
                             tx += chip_icon * 0.65;
                         }
                         clip.galley(pos2(tx, cr.center().y - cgal.size().y * 0.5), cgal, TEXT);
@@ -552,7 +552,7 @@ impl ShellUi {
                 };
                 let cgal = clip.layout_no_wrap(callout, theme::strong(12.0), Color32::WHITE);
                 let cr = Rect::from_center_size(pos2(card.center().x, card.bottom() - 22.0), cgal.size() + vec2(22.0, 12.0));
-                crate::ui::fx::shadow(&clip, cr, 8.0, 16, 4, (110.0 * ease) as u8);
+                peerparty_launcher_ui_kit::fx::shadow(&clip, cr, 8.0, 16, 4, (110.0 * ease) as u8);
                 clip.rect_filled(cr, 8.0, col);
                 clip.galley(cr.center() - cgal.size() * 0.5, cgal, Color32::WHITE);
             }
