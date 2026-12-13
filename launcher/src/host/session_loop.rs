@@ -1165,16 +1165,32 @@ impl SessionHost {
                 "perf: handheld auto-pacer armed (live={live_count}, mode=Auto, priority_boost={boosted}/{live_count})"
             ));
         }
-        let target_hz = self.cached_monitor_refresh_hz(0);
-        let diag = self.diag_context();
-        let snap = perf::sample_instances(
-            &mut self.perf.monitor,
-            &self.instances,
-            self.compositor.as_ref(),
-            target_hz,
-            &self.perf.monitor_refresh_hz,
-            diag,
-        );
+        let hud_on = perf::PerfHudMode::from_pref(&self.prefs.perf_hud) != perf::PerfHudMode::Off;
+        let any_pane_overlay = self.panes.iter().any(|p| p.visible);
+        let sample_mode = if hud_on || any_pane_overlay {
+            perf::SampleMode::Full
+        } else {
+            perf::SampleMode::SystemOnly
+        };
+        let snap = if self
+            .perf
+            .monitor
+            .needs_sample(self.instances.len(), sample_mode, now)
+        {
+            let target_hz = self.cached_monitor_refresh_hz(0);
+            let diag = self.diag_context();
+            perf::sample_instances(
+                &mut self.perf.monitor,
+                &self.instances,
+                self.compositor.as_ref(),
+                target_hz,
+                &self.perf.monitor_refresh_hz,
+                diag,
+                sample_mode,
+            )
+        } else {
+            self.perf.monitor.snapshot()
+        };
         let Some(change) = self
             .perf
             .auto_pacer
@@ -1615,7 +1631,10 @@ impl SessionHost {
             let next = perf::PerfHudMode::from_pref(&self.prefs.perf_hud).next();
             self.prefs.perf_hud = next.as_pref().into();
             self.save_prefs();
-            self.perf.hud_at = None;
+            #[cfg(windows)]
+            {
+                self.perf.hud_gen = None;
+            }
             let text = format!(
                 "session: Ctrl+Alt+P cycled performance HUD to {}",
                 next.as_pref()

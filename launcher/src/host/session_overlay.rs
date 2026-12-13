@@ -847,18 +847,27 @@ impl SessionHost {
         .then(|| self.audio.slot_output_label(i));
         #[cfg(not(unix))]
         let audio_output: Option<String> = None;
-        let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
-        let target_hz = self.cached_monitor_refresh_hz(pane_mon);
-        let diag = self.diag_context();
         let (fps, frame_ms) = {
-            let snap = perf::sample_instances(
-                &mut self.perf.monitor,
-                &self.instances,
-                self.compositor.as_ref(),
-                target_hz,
-                &self.perf.monitor_refresh_hz,
-                diag,
-            );
+            let snap = if self.perf.monitor.needs_sample(
+                self.instances.len(),
+                perf::SampleMode::Full,
+                Instant::now(),
+            ) {
+                let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
+                let target_hz = self.cached_monitor_refresh_hz(pane_mon);
+                let diag = self.diag_context();
+                perf::sample_instances(
+                    &mut self.perf.monitor,
+                    &self.instances,
+                    self.compositor.as_ref(),
+                    target_hz,
+                    &self.perf.monitor_refresh_hz,
+                    diag,
+                    perf::SampleMode::Full,
+                )
+            } else {
+                self.perf.monitor.snapshot()
+            };
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)
@@ -1453,13 +1462,13 @@ impl SessionHost {
     /// at 2 Hz (Windows Layer 1 GPU quad; Linux handled inside `frame_unix_compositor_toasts`).
     /// Does zero sampling or allocation when `PerfHudMode::Off`.
     pub(super) fn frame_perf_hud(&mut self) {
-        let mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
         #[cfg(windows)]
         {
+            let mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
             if mode == perf::PerfHudMode::Off {
                 if self.perf.hud_pushed {
                     self.perf.hud_pushed = false;
-                    self.perf.hud_at = None;
+                    self.perf.hud_gen = None;
                     if let Some(c) = self.compositor.as_mut() {
                         for i in 0..self.instances.len() {
                             c.set_pane_hud(i, None);
@@ -1471,25 +1480,28 @@ impl SessionHost {
             if self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0) {
                 return;
             }
-            if self
-                .perf
-                .hud_at
-                .is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL)
-            {
+            if self.perf.monitor.needs_sample(
+                self.instances.len(),
+                perf::SampleMode::Full,
+                Instant::now(),
+            ) {
+                let target_hz = self.cached_monitor_refresh_hz(0);
+                let diag = self.diag_context();
+                perf::sample_instances(
+                    &mut self.perf.monitor,
+                    &self.instances,
+                    self.compositor.as_ref(),
+                    target_hz,
+                    &self.perf.monitor_refresh_hz,
+                    diag,
+                    perf::SampleMode::Full,
+                );
+            }
+            let (snap_gen, snap) = self.perf.monitor.snapshot_with_gen();
+            if snap_gen == 0 || self.perf.hud_gen == Some(snap_gen) {
                 return;
             }
-            self.perf.hud_at = Some(Instant::now());
-            let target_hz = self.cached_monitor_refresh_hz(0);
-            let diag = self.diag_context();
-            let snap = perf::sample_instances(
-                &mut self.perf.monitor,
-                &self.instances,
-                self.compositor.as_ref(),
-                target_hz,
-                &self.perf.monitor_refresh_hz,
-                diag,
-            )
-            .clone();
+            self.perf.hud_gen = Some(snap_gen);
             let scale = self.prefs.overlay_scale;
             let time = self.started.elapsed().as_secs_f64();
             let show_graph = self.prefs.perf_hud_graph;
@@ -1553,12 +1565,6 @@ impl SessionHost {
             }
             self.perf.hud_pushed = true;
         }
-        #[cfg(not(windows))]
-        {
-            if mode == perf::PerfHudMode::Off {
-                self.perf.hud_at = None;
-            }
-        }
     }
 
     /// Composites lightweight corner toasts (and optional 2 Hz RTSS performance HUDs)
@@ -1568,13 +1574,12 @@ impl SessionHost {
     fn frame_unix_compositor_toasts(&mut self, scale: f32, time: f64) {
         let hud_mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
         let hud_active = hud_mode != perf::PerfHudMode::Off;
-        let hud_tick = if hud_active {
-            if self
-                .perf
-                .hud_at
-                .is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL)
-            {
-                self.perf.hud_at = Some(Instant::now());
+        let (hud_tick, perf_snap) = if hud_active {
+            if self.perf.monitor.needs_sample(
+                self.instances.len(),
+                perf::SampleMode::Full,
+                Instant::now(),
+            ) {
                 let target_hz = self.cached_monitor_refresh_hz(0);
                 let diag = self.diag_context();
                 perf::sample_instances(
@@ -1584,12 +1589,15 @@ impl SessionHost {
                     target_hz,
                     &self.perf.monitor_refresh_hz,
                     diag,
+                    perf::SampleMode::Full,
                 );
             }
-            // Bucket into 500ms ticks so toast_key only invalidates at 2 Hz!
-            Some((time * 2.0) as u64)
+            let (snap_gen, snap) = self.perf.monitor.snapshot_with_gen();
+            // Key directly on the published background snapshot generation so the HUD
+            // redraws immediately when each ~2 Hz sample arrives and stays cached in between.
+            (Some(snap_gen), Some(snap))
         } else {
-            None
+            (None, None)
         };
         let Some((monitors, display_panes, pane_monitors, upscale)) =
             self.compositor.as_ref().map(|c| {
@@ -1613,7 +1621,6 @@ impl SessionHost {
             _ => 0,
         };
         let show_graph = self.prefs.perf_hud_graph;
-        let perf_snap = hud_active.then(|| self.perf.monitor.snapshot().clone());
         for (mon, mon_b) in monitors.iter().enumerate() {
             let Some(use_gpu_egui) = self
                 .compositor
@@ -1700,7 +1707,7 @@ impl SessionHost {
                         scale,
                         time,
                         &hud_panes,
-                        perf_snap.as_ref(),
+                        perf_snap.as_deref(),
                         &self.perf.pane_fps_caps,
                         global_cap,
                         sync,
@@ -1728,7 +1735,7 @@ impl SessionHost {
             }
             let mut rgba = vec![0u8; mw * mh * 4];
             let mut any_drawn = false;
-            if let Some(snap) = perf_snap.as_ref() {
+            if let Some(snap) = perf_snap.as_deref() {
                 for &(i, pr) in &hud_panes {
                     let Some(copy) = snap.copies.get(i) else {
                         continue;
