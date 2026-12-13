@@ -6,8 +6,11 @@
 //!   sync fds (falling back to the linear Vulkan allocator if the host rejects a tiled
 //!   modifier).
 //! - For GLX contexts (`glXSwapBuffers`), allocates linear DMA-BUF + `OPAQUE_FD` slot images
-//!   on a matched headless Vulkan device (`GL_DEVICE_UUID_EXT`) and imports them into OpenGL
-//!   via `GL_EXT_memory_object_fd` (`GL_LINEAR_TILING_EXT`).
+//!   on a matched headless Vulkan device (`GL_DEVICE_UUID_EXT`), imports them into OpenGL via
+//!   `GL_EXT_memory_object_fd` (`GL_LINEAR_TILING_EXT`), and exports explicit GPU-to-GPU
+//!   `sync_fd` fences via a two-semaphore `GL_EXT_semaphore_fd` -> `VK_KHR_external_semaphore_fd`
+//!   relay (`glSignalSemaphoreEXT` -> empty `vkQueueSubmit` -> `vkGetSemaphoreFdKHR(SYNC_FD)`),
+//!   failing open to `glFenceSync` + `glFlush()` when unsupported.
 //!
 //! Both paths blit the default framebuffer with a GPU Y-flip into a free slot while saving
 //! and restoring all touched OpenGL state, publish `DmabufMsg::Surface` / `DmabufMsg::Frame`
@@ -191,6 +194,45 @@ pub(crate) fn ext_string_has(exts: &str, needle: &str) -> bool {
     !needle.is_empty() && exts.split_ascii_whitespace().any(|tok| tok == needle)
 }
 
+/// Returns `true` when the OpenGL extension string advertises both `GL_EXT_semaphore`
+/// and `GL_EXT_semaphore_fd` required for Vulkan-to-GL `OPAQUE_FD` semaphore interop.
+pub(crate) fn has_gl_semaphore_fd_exts(exts: &str) -> bool {
+    ext_string_has(exts, "GL_EXT_semaphore") && ext_string_has(exts, "GL_EXT_semaphore_fd")
+}
+
+/// Returns `true` when the matched Vulkan physical device advertises
+/// `VK_KHR_external_semaphore_fd` and supports exporting both `OPAQUE_FD` (for
+/// `glImportSemaphoreFdEXT`) and `SYNC_FD` (for compositor GPU-to-GPU waits).
+pub(crate) fn vk_supports_sync_relay(
+    has_ext_sem_fd: bool,
+    opaque_fd_features: u32,
+    sync_fd_features: u32,
+) -> bool {
+    let exportable = crate::vk::VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
+    has_ext_sem_fd && (opaque_fd_features & exportable) != 0 && (sync_fd_features & exportable) != 0
+}
+
+/// Result of attempting to export an explicit GPU `sync_fd` for a captured GL frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncRelayOutcome {
+    /// Exported a live `sync_fd >= 0` for the compositor to wait on and for non-blocking
+    /// `poll(POLLIN, 0)` before reusing this slot.
+    SyncFd(i32),
+    /// `vkGetSemaphoreFdKHR(SYNC_FD)` succeeded and returned `-1`, meaning the GPU work is
+    /// already signaled; no sync_fd is sent and the slot is immediately ready.
+    AlreadySignaled,
+    /// Relay unavailable or failed; fall back to `glFenceSync` + `glFlush()`.
+    Fallback,
+}
+
+/// Classifies the `(vk_result, fd)` pair returned by `vkGetSemaphoreFdKHR(SYNC_FD)`.
+pub(crate) fn classify_sync_fd_export(vk_result: i32, fd: i32) -> SyncRelayOutcome {
+    if vk_result != crate::vk::VK_SUCCESS {
+        return SyncRelayOutcome::Fallback;
+    }
+    if fd >= 0 { SyncRelayOutcome::SyncFd(fd) } else { SyncRelayOutcome::AlreadySignaled }
+}
+
 /// Picks the next ready slot starting from `seq % ready.len()`.
 pub(crate) fn select_free_slot(seq: u32, ready: &[bool]) -> Option<usize> {
     if ready.is_empty() {
@@ -220,9 +262,10 @@ pub(crate) mod imp {
     use peerparty_protocol::frame_ring::{self, FLAG_COMPOSITOR_LIVE, SLOTS};
 
     use super::{
-        check_gl_skip_swap, drm_fourcc_to_formats, ext_string_has, is_gl_layer_enabled,
-        on_drawable_change, select_free_slot, should_skip_real_swap, validate_export_query,
-        validate_exported_planes, y_flip_blit_rect,
+        SyncRelayOutcome, check_gl_skip_swap, classify_sync_fd_export, drm_fourcc_to_formats,
+        ext_string_has, has_gl_semaphore_fd_exts, is_gl_layer_enabled, on_drawable_change,
+        select_free_slot, should_skip_real_swap, validate_export_query, validate_exported_planes,
+        vk_supports_sync_relay, y_flip_blit_rect,
     };
 
     fn gl_layer_enabled() -> bool {
@@ -282,6 +325,7 @@ pub(crate) mod imp {
     const GL_DEDICATED_MEMORY_OBJECT_EXT: u32 = 0x9581;
     const GL_LINEAR_TILING_EXT: i32 = 0x9585;
     const GL_HANDLE_TYPE_OPAQUE_FD_EXT: u32 = 0x9586;
+    const GL_LAYOUT_GENERAL_EXT: u32 = 0x958D;
     const GL_NUM_DEVICE_UUIDS_EXT: u32 = 0x9596;
     const GL_DEVICE_UUID_EXT: u32 = 0x9597;
 
@@ -377,6 +421,11 @@ pub(crate) mod imp {
     type PfnGlMemoryObjectParameterivExt = unsafe extern "C" fn(u32, u32, *const i32);
     type PfnGlImportMemoryFdExt = unsafe extern "C" fn(u32, u64, u32, c_int);
     type PfnGlTexStorageMem2DExt = unsafe extern "C" fn(u32, i32, u32, i32, i32, u32, u64);
+    type PfnGlGenSemaphoresExt = unsafe extern "C" fn(i32, *mut u32);
+    type PfnGlDeleteSemaphoresExt = unsafe extern "C" fn(i32, *const u32);
+    type PfnGlImportSemaphoreFdExt = unsafe extern "C" fn(u32, u32, c_int);
+    type PfnGlSignalSemaphoreExt =
+        unsafe extern "C" fn(u32, u32, *const u32, u32, *const u32, *const u32);
 
     // --- Dynamic symbol resolution -------------------------------------------------------
 
@@ -544,6 +593,10 @@ pub(crate) mod imp {
         memory_object_parameteriv_ext: Option<PfnGlMemoryObjectParameterivExt>,
         import_memory_fd_ext: Option<PfnGlImportMemoryFdExt>,
         tex_storage_mem_2d_ext: Option<PfnGlTexStorageMem2DExt>,
+        gen_semaphores_ext: Option<PfnGlGenSemaphoresExt>,
+        delete_semaphores_ext: Option<PfnGlDeleteSemaphoresExt>,
+        import_semaphore_fd_ext: Option<PfnGlImportSemaphoreFdExt>,
+        signal_semaphore_ext: Option<PfnGlSignalSemaphoreExt>,
         is_gles: bool,
         has_framebuffer_srgb: bool,
     }
@@ -609,6 +662,13 @@ pub(crate) mod imp {
                 ),
                 import_memory_fd_ext: opt!(c"glImportMemoryFdEXT", PfnGlImportMemoryFdExt),
                 tex_storage_mem_2d_ext: opt!(c"glTexStorageMem2DEXT", PfnGlTexStorageMem2DExt),
+                gen_semaphores_ext: opt!(c"glGenSemaphoresEXT", PfnGlGenSemaphoresExt),
+                delete_semaphores_ext: opt!(c"glDeleteSemaphoresEXT", PfnGlDeleteSemaphoresExt),
+                import_semaphore_fd_ext: opt!(
+                    c"glImportSemaphoreFdEXT",
+                    PfnGlImportSemaphoreFdExt
+                ),
+                signal_semaphore_ext: opt!(c"glSignalSemaphoreEXT", PfnGlSignalSemaphoreExt),
                 is_gles,
                 has_framebuffer_srgb: false,
             };
@@ -637,6 +697,47 @@ pub(crate) mod imp {
                     && let Ok(s) = unsafe { CStr::from_ptr(p) }.to_str()
                 {
                     return ext_string_has(s, needle);
+                }
+            }
+            false
+        }
+
+        unsafe fn supports_semaphore_fd(&self) -> bool {
+            if self.gen_semaphores_ext.is_none()
+                || self.delete_semaphores_ext.is_none()
+                || self.import_semaphore_fd_ext.is_none()
+                || self.signal_semaphore_ext.is_none()
+            {
+                return false;
+            }
+            if let Some(get_stringi) = self.get_stringi {
+                let mut count = 0i32;
+                unsafe { (self.get_integerv)(GL_NUM_EXTENSIONS, &mut count) };
+                if count > 0 {
+                    let mut has_sem = false;
+                    let mut has_sem_fd = false;
+                    for i in 0..count as u32 {
+                        let p = unsafe { get_stringi(GL_EXTENSIONS, i) };
+                        if !p.is_null() {
+                            match unsafe { CStr::from_ptr(p) }.to_str().ok() {
+                                Some("GL_EXT_semaphore") => has_sem = true,
+                                Some("GL_EXT_semaphore_fd") => has_sem_fd = true,
+                                _ => {}
+                            }
+                            if has_sem && has_sem_fd {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+            }
+            if let Some(get_string) = self.get_string {
+                let p = unsafe { get_string(GL_EXTENSIONS) };
+                if !p.is_null()
+                    && let Ok(s) = unsafe { CStr::from_ptr(p) }.to_str()
+                {
+                    return has_gl_semaphore_fd_exts(s);
                 }
             }
             false
@@ -760,7 +861,16 @@ pub(crate) mod imp {
 
     // --- Headless Vulkan linear DMA-BUF + OPAQUE_FD allocator for GLX --------------------
 
-    struct GlxVkAllocator {
+    struct VkSyncRelayFuncs {
+        queue: vk::VkQueue,
+        queue_submit: vk::PfnVkQueueSubmit,
+        create_semaphore: vk::PfnVkCreateSemaphore,
+        destroy_semaphore: vk::PfnVkDestroySemaphore,
+        get_semaphore_fd: vk::PfnVkGetSemaphoreFdKHR,
+        device_wait_idle: vk::PfnVkDeviceWaitIdle,
+    }
+
+    pub(super) struct GlxVkAllocator {
         _lib: *mut c_void,
         instance: vk::VkInstance,
         device: vk::VkDevice,
@@ -775,6 +885,7 @@ pub(crate) mod imp {
         free_memory: vk::PfnVkFreeMemory,
         bind_image_memory: vk::PfnVkBindImageMemory,
         get_memory_fd: vk::PfnVkGetMemoryFdKHR,
+        sync_relay: Option<VkSyncRelayFuncs>,
     }
 
     unsafe impl Send for GlxVkAllocator {}
@@ -782,6 +893,9 @@ pub(crate) mod imp {
     impl Drop for GlxVkAllocator {
         fn drop(&mut self) {
             unsafe {
+                if let Some(relay) = self.sync_relay.as_ref() {
+                    (relay.device_wait_idle)(self.device);
+                }
                 (self.destroy_device)(self.device, ptr::null());
                 (self.destroy_instance)(self.instance, ptr::null());
             }
@@ -916,6 +1030,73 @@ pub(crate) mod imp {
             let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
             unsafe { get_mem_props(matched_phys, &mut mem_props) };
 
+            let has_ext_sem_fd = if let Some(enum_ext_fn) =
+                unsafe { gipa(instance, c"vkEnumerateDeviceExtensionProperties".as_ptr()) }
+            {
+                let enum_ext: vk::PfnVkEnumerateDeviceExtensionProperties =
+                    unsafe { std::mem::transmute_copy(&enum_ext_fn) };
+                let mut ext_count = 0u32;
+                if unsafe { enum_ext(matched_phys, ptr::null(), &mut ext_count, ptr::null_mut()) }
+                    == vk::VK_SUCCESS
+                    && ext_count > 0
+                {
+                    let mut exts = vec![
+                        vk::VkExtensionProperties {
+                            extension_name: [0; vk::VK_MAX_EXTENSION_NAME_SIZE],
+                            spec_version: 0,
+                        };
+                        ext_count as usize
+                    ];
+                    if unsafe {
+                        enum_ext(matched_phys, ptr::null(), &mut ext_count, exts.as_mut_ptr())
+                    } >= 0
+                    {
+                        exts.iter().take(ext_count as usize).any(|e| {
+                            let name = unsafe { CStr::from_ptr(e.extension_name.as_ptr()) };
+                            name == c"VK_KHR_external_semaphore_fd"
+                        })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            let can_enable_sem_relay = if has_ext_sem_fd
+                && let Some(get_sem_props_fn) = unsafe {
+                    gipa(instance, c"vkGetPhysicalDeviceExternalSemaphoreProperties".as_ptr())
+                }
+            {
+                let get_sem_props: vk::PfnVkGetPhysicalDeviceExternalSemaphoreProperties =
+                    unsafe { std::mem::transmute_copy(&get_sem_props_fn) };
+                let query_feats = |handle_type: vk::VkFlags| -> vk::VkFlags {
+                    let info = vk::VkPhysicalDeviceExternalSemaphoreInfo {
+                        s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+                        p_next: ptr::null(),
+                        handle_type,
+                    };
+                    let mut props = vk::VkExternalSemaphoreProperties {
+                        s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+                        p_next: ptr::null_mut(),
+                        export_from_imported_handle_types: 0,
+                        compatible_handle_types: 0,
+                        external_semaphore_features: 0,
+                    };
+                    unsafe { get_sem_props(matched_phys, &info, &mut props) };
+                    props.external_semaphore_features
+                };
+                vk_supports_sync_relay(
+                    true,
+                    query_feats(vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT),
+                    query_feats(vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT),
+                )
+            } else {
+                false
+            };
+
             let queue_prio = 1.0f32;
             let queue_info = vk::VkDeviceQueueCreateInfo {
                 s_type: vk::VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -925,10 +1106,13 @@ pub(crate) mod imp {
                 queue_count: 1,
                 p_queue_priorities: &queue_prio,
             };
-            let dev_exts = [
+            let mut dev_exts = vec![
                 c"VK_KHR_external_memory_fd".as_ptr(),
                 c"VK_EXT_external_memory_dma_buf".as_ptr(),
             ];
+            if can_enable_sem_relay {
+                dev_exts.push(c"VK_KHR_external_semaphore_fd".as_ptr());
+            }
             let dev_info = vk::VkDeviceCreateInfo {
                 s_type: vk::VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                 p_next: ptr::null(),
@@ -973,6 +1157,43 @@ pub(crate) mod imp {
                 }};
             }
 
+            macro_rules! opt_dev_fn {
+                ($name:literal, $ty:ty) => {{
+                    unsafe { gdpa(device, $name.as_ptr()) }
+                        .map(|f| unsafe { std::mem::transmute_copy::<_, $ty>(&f) })
+                }};
+            }
+
+            let sync_relay = if can_enable_sem_relay
+                && let (
+                    Some(get_device_queue),
+                    Some(queue_submit),
+                    Some(create_semaphore),
+                    Some(destroy_semaphore),
+                    Some(get_semaphore_fd),
+                    Some(device_wait_idle),
+                ) = (
+                    opt_dev_fn!(c"vkGetDeviceQueue", vk::PfnVkGetDeviceQueue),
+                    opt_dev_fn!(c"vkQueueSubmit", vk::PfnVkQueueSubmit),
+                    opt_dev_fn!(c"vkCreateSemaphore", vk::PfnVkCreateSemaphore),
+                    opt_dev_fn!(c"vkDestroySemaphore", vk::PfnVkDestroySemaphore),
+                    opt_dev_fn!(c"vkGetSemaphoreFdKHR", vk::PfnVkGetSemaphoreFdKHR),
+                    opt_dev_fn!(c"vkDeviceWaitIdle", vk::PfnVkDeviceWaitIdle),
+                ) {
+                let mut queue: vk::VkQueue = ptr::null_mut();
+                unsafe { get_device_queue(device, 0, 0, &mut queue) };
+                (!queue.is_null()).then_some(VkSyncRelayFuncs {
+                    queue,
+                    queue_submit,
+                    create_semaphore,
+                    destroy_semaphore,
+                    get_semaphore_fd,
+                    device_wait_idle,
+                })
+            } else {
+                None
+            };
+
             Some(Self {
                 _lib: lib,
                 instance,
@@ -994,6 +1215,7 @@ pub(crate) mod imp {
                 free_memory: dev_fn!(c"vkFreeMemory", vk::PfnVkFreeMemory),
                 bind_image_memory: dev_fn!(c"vkBindImageMemory", vk::PfnVkBindImageMemory),
                 get_memory_fd: dev_fn!(c"vkGetMemoryFdKHR", vk::PfnVkGetMemoryFdKHR),
+                sync_relay,
             })
         }
 
@@ -1141,6 +1363,190 @@ pub(crate) mod imp {
                 (self.destroy_image)(self.device, image, ptr::null());
             }
         }
+
+        pub(super) fn supports_sync_relay(&self) -> bool {
+            self.sync_relay.is_some()
+        }
+
+        #[cfg(test)]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn new_for_test(
+            queue_submit: vk::PfnVkQueueSubmit,
+            create_semaphore: vk::PfnVkCreateSemaphore,
+            destroy_semaphore: vk::PfnVkDestroySemaphore,
+            get_semaphore_fd: vk::PfnVkGetSemaphoreFdKHR,
+            device_wait_idle: vk::PfnVkDeviceWaitIdle,
+            destroy_instance: vk::PfnVkDestroyInstance,
+            destroy_device: vk::PfnVkDestroyDevice,
+            create_image: vk::PfnVkCreateImage,
+            destroy_image: vk::PfnVkDestroyImage,
+            get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
+            get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
+            allocate_memory: vk::PfnVkAllocateMemory,
+            free_memory: vk::PfnVkFreeMemory,
+            bind_image_memory: vk::PfnVkBindImageMemory,
+            get_memory_fd: vk::PfnVkGetMemoryFdKHR,
+        ) -> Self {
+            Self {
+                _lib: ptr::null_mut(),
+                instance: ptr::null_mut(),
+                device: ptr::null_mut(),
+                mem_props: vk::VkPhysicalDeviceMemoryProperties::default(),
+                destroy_instance,
+                destroy_device,
+                create_image,
+                destroy_image,
+                get_image_memory_requirements,
+                get_image_subresource_layout,
+                allocate_memory,
+                free_memory,
+                bind_image_memory,
+                get_memory_fd,
+                sync_relay: Some(VkSyncRelayFuncs {
+                    queue: ptr::null_mut(),
+                    queue_submit,
+                    create_semaphore,
+                    destroy_semaphore,
+                    get_semaphore_fd,
+                    device_wait_idle,
+                }),
+            }
+        }
+
+        /// Creates a per-slot two-semaphore relay:
+        /// - `vk_gl_to_vk_sem` (`OPAQUE_FD_BIT`), exported once as `opaque_fd` for
+        ///   `glImportSemaphoreFdEXT` so OpenGL can signal it after each blit;
+        /// - `vk_export_sem` (`SYNC_FD_BIT`), signaled by an empty `vkQueueSubmit` waiting
+        ///   on `vk_gl_to_vk_sem` and exported per frame as a fresh `sync_fd`.
+        pub(super) unsafe fn create_sync_relay(&self) -> Option<(vk::VkSemaphore, vk::VkSemaphore, RawFd)> {
+            let sem = self.sync_relay.as_ref()?;
+            let opaque_export = vk::VkExportSemaphoreCreateInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+                p_next: ptr::null(),
+                handle_types: vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+            };
+            let opaque_info = vk::VkSemaphoreCreateInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                p_next: (&opaque_export as *const vk::VkExportSemaphoreCreateInfo).cast(),
+                flags: 0,
+            };
+            let mut gl_to_vk_sem: vk::VkSemaphore = 0;
+            if unsafe { (sem.create_semaphore)(self.device, &opaque_info, ptr::null(), &mut gl_to_vk_sem) }
+                != vk::VK_SUCCESS
+                || gl_to_vk_sem == 0
+            {
+                return None;
+            }
+
+            let get_fd_info = vk::VkSemaphoreGetFdInfoKHR {
+                s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+                p_next: ptr::null(),
+                semaphore: gl_to_vk_sem,
+                handle_type: vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+            };
+            let mut opaque_fd: c_int = -1;
+            if unsafe { (sem.get_semaphore_fd)(self.device, &get_fd_info, &mut opaque_fd) }
+                != vk::VK_SUCCESS
+                || opaque_fd < 0
+            {
+                unsafe { (sem.destroy_semaphore)(self.device, gl_to_vk_sem, ptr::null()) };
+                return None;
+            }
+
+            let sync_export = vk::VkExportSemaphoreCreateInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+                p_next: ptr::null(),
+                handle_types: vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+            };
+            let sync_info = vk::VkSemaphoreCreateInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                p_next: (&sync_export as *const vk::VkExportSemaphoreCreateInfo).cast(),
+                flags: 0,
+            };
+            let mut export_sem: vk::VkSemaphore = 0;
+            if unsafe { (sem.create_semaphore)(self.device, &sync_info, ptr::null(), &mut export_sem) }
+                != vk::VK_SUCCESS
+                || export_sem == 0
+            {
+                unsafe {
+                    libc::close(opaque_fd);
+                    (sem.destroy_semaphore)(self.device, gl_to_vk_sem, ptr::null());
+                }
+                return None;
+            }
+
+            Some((gl_to_vk_sem, export_sem, opaque_fd))
+        }
+
+        /// Relays a GL-signaled `OPAQUE_FD` semaphore into a fresh `SYNC_FD` via a
+        /// zero-command-buffer `vkQueueSubmit` on the headless allocator queue.
+        pub(super) unsafe fn relay_sync_fd(
+            &self,
+            gl_to_vk_sem: vk::VkSemaphore,
+            export_sem: vk::VkSemaphore,
+        ) -> SyncRelayOutcome {
+            let Some(sem) = self.sync_relay.as_ref() else {
+                return SyncRelayOutcome::Fallback;
+            };
+            let wait_stage = vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            let submit = vk::VkSubmitInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                p_next: ptr::null(),
+                wait_semaphore_count: 1,
+                p_wait_semaphores: &gl_to_vk_sem,
+                p_wait_dst_stage_mask: &wait_stage,
+                command_buffer_count: 0,
+                p_command_buffers: ptr::null(),
+                signal_semaphore_count: 1,
+                p_signal_semaphores: &export_sem,
+            };
+            if unsafe { (sem.queue_submit)(sem.queue, 1, &submit, 0) } != vk::VK_SUCCESS {
+                return SyncRelayOutcome::Fallback;
+            }
+            let fd_info = vk::VkSemaphoreGetFdInfoKHR {
+                s_type: vk::VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+                p_next: ptr::null(),
+                semaphore: export_sem,
+                handle_type: vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+            };
+            let mut fd: c_int = -1;
+            let rc = unsafe { (sem.get_semaphore_fd)(self.device, &fd_info, &mut fd) };
+            classify_sync_fd_export(rc, fd)
+        }
+
+        unsafe fn wait_idle_for_relay(&self) {
+            if let Some(sem) = self.sync_relay.as_ref() {
+                unsafe { (sem.device_wait_idle)(self.device) };
+            }
+        }
+
+        unsafe fn free_sync_relay_no_wait(
+            &self,
+            gl_to_vk_sem: vk::VkSemaphore,
+            export_sem: vk::VkSemaphore,
+        ) {
+            if let Some(sem) = self.sync_relay.as_ref() {
+                unsafe {
+                    if export_sem != 0 {
+                        (sem.destroy_semaphore)(self.device, export_sem, ptr::null());
+                    }
+                    if gl_to_vk_sem != 0 {
+                        (sem.destroy_semaphore)(self.device, gl_to_vk_sem, ptr::null());
+                    }
+                }
+            }
+        }
+
+        pub(super) unsafe fn free_sync_relay(
+            &self,
+            gl_to_vk_sem: vk::VkSemaphore,
+            export_sem: vk::VkSemaphore,
+        ) {
+            unsafe {
+                self.wait_idle_for_relay();
+                self.free_sync_relay_no_wait(gl_to_vk_sem, export_sem);
+            }
+        }
     }
 
     // --- RAII OpenGL state guard ---------------------------------------------------------
@@ -1229,9 +1635,21 @@ pub(crate) mod imp {
         SyncFd(RawFd),
     }
 
+    #[derive(Clone, Copy)]
+    struct GlxSyncRelay {
+        gl_sem: u32,
+        vk_gl_to_vk_sem: vk::VkSemaphore,
+        vk_export_sem: vk::VkSemaphore,
+    }
+
     enum SlotBacking {
         Egl { egl_dpy: *mut c_void, egl_image: *mut c_void },
-        VkMem { gl_mem_obj: u32, vk_image: vk::VkImage, vk_memory: vk::VkDeviceMemory },
+        VkMem {
+            gl_mem_obj: u32,
+            vk_image: vk::VkImage,
+            vk_memory: vk::VkDeviceMemory,
+            sync_relay: Option<GlxSyncRelay>,
+        },
     }
 
     struct GlSlot {
@@ -1271,6 +1689,13 @@ pub(crate) mod imp {
                 self.resolve_tex = 0;
             }
             let egl = egl_funcs();
+            if let Some(alloc) = vk_alloc
+                && self.slots.iter().any(|s| {
+                    matches!(s.backing, SlotBacking::VkMem { sync_relay: Some(_), .. })
+                })
+            {
+                unsafe { alloc.wait_idle_for_relay() };
+            }
             for slot in self.slots.drain(..) {
                 match slot.sync {
                     GlSlotSync::Ready => {}
@@ -1301,7 +1726,22 @@ pub(crate) mod imp {
                             unsafe { destroy_img(egl_dpy, egl_image) };
                         }
                     }
-                    SlotBacking::VkMem { gl_mem_obj, vk_image, vk_memory } => {
+                    SlotBacking::VkMem { gl_mem_obj, vk_image, vk_memory, sync_relay } => {
+                        if let Some(relay) = sync_relay {
+                            if relay.gl_sem != 0
+                                && let Some(del_sems) = gl.delete_semaphores_ext
+                            {
+                                unsafe { del_sems(1, &relay.gl_sem) };
+                            }
+                            if let Some(alloc) = vk_alloc {
+                                unsafe {
+                                    alloc.free_sync_relay_no_wait(
+                                        relay.vk_gl_to_vk_sem,
+                                        relay.vk_export_sem,
+                                    );
+                                }
+                            }
+                        }
                         if gl_mem_obj != 0
                             && let Some(del_mem) = gl.delete_memory_objects_ext
                         {
@@ -1814,6 +2254,8 @@ pub(crate) mod imp {
             }
         }
         let alloc = vk_alloc.as_ref()?;
+        let want_sync_relay =
+            alloc.supports_sync_relay() && unsafe { gl.supports_semaphore_fd() };
 
         let mut prev_tex = 0i32;
         let mut prev_draw_fbo = 0i32;
@@ -1904,13 +2346,53 @@ pub(crate) mod imp {
                 break;
             }
 
+            let sync_relay = if want_sync_relay
+                && let (Some(gen_sems), Some(del_sems), Some(import_sem_fd)) = (
+                    gl.gen_semaphores_ext,
+                    gl.delete_semaphores_ext,
+                    gl.import_semaphore_fd_ext,
+                )
+                && let Some((vk_gl_to_vk_sem, vk_export_sem, opaque_sem_fd)) =
+                    (unsafe { alloc.create_sync_relay() })
+            {
+                let mut gl_sem = 0u32;
+                unsafe {
+                    gen_sems(1, &mut gl_sem);
+                    for _ in 0..16 {
+                        if (gl.get_error)() == 0 {
+                            break;
+                        }
+                    }
+                    import_sem_fd(gl_sem, GL_HANDLE_TYPE_OPAQUE_FD_EXT, opaque_sem_fd);
+                }
+                if gl_sem != 0 && unsafe { (gl.get_error)() } == 0 {
+                    Some(GlxSyncRelay { gl_sem, vk_gl_to_vk_sem, vk_export_sem })
+                } else {
+                    unsafe {
+                        libc::close(opaque_sem_fd);
+                        if gl_sem != 0 {
+                            del_sems(1, &gl_sem);
+                        }
+                        alloc.free_sync_relay_no_wait(vk_gl_to_vk_sem, vk_export_sem);
+                    }
+                    None
+                }
+            } else {
+                None
+            };
+
             if slots.is_empty() {
                 surface_plane = plane;
             }
             slots.push(GlSlot {
                 tex,
                 fbo,
-                backing: SlotBacking::VkMem { gl_mem_obj: mem_obj, vk_image, vk_memory },
+                backing: SlotBacking::VkMem {
+                    gl_mem_obj: mem_obj,
+                    vk_image,
+                    vk_memory,
+                    sync_relay,
+                },
                 sync: GlSlotSync::Ready,
                 host_busy: false,
             });
@@ -2219,8 +2701,8 @@ pub(crate) mod imp {
             }
         }
 
-        let mut sync_fd: c_int = -1;
-        if cap.is_egl
+        let slot = &mut cap.slots[slot_idx];
+        let sync_outcome = if cap.is_egl
             && cap.has_native_fence
             && let Some(egl) = egl_funcs()
             && let (Some(create_sync), Some(destroy_sync), Some(dup_fd)) =
@@ -2233,25 +2715,54 @@ pub(crate) mod imp {
                 let fd = unsafe { dup_fd(cap.egl_dpy, egl_sync) };
                 unsafe { destroy_sync(cap.egl_dpy, egl_sync) };
                 if fd != EGL_NO_NATIVE_FENCE_FD_ANDROID && fd >= 0 {
-                    sync_fd = fd;
+                    SyncRelayOutcome::SyncFd(fd)
+                } else {
+                    SyncRelayOutcome::Fallback
+                }
+            } else {
+                SyncRelayOutcome::Fallback
+            }
+        } else if let SlotBacking::VkMem { sync_relay, .. } = &mut slot.backing
+            && let Some(relay) = sync_relay.as_ref().copied()
+            && let Some(signal_sem) = gl.signal_semaphore_ext
+            && let Some(alloc) = vk_alloc.as_ref()
+        {
+            let dst_layout = GL_LAYOUT_GENERAL_EXT;
+            let slot_tex = slot.tex;
+            unsafe {
+                signal_sem(relay.gl_sem, 0, ptr::null(), 1, &slot_tex, &dst_layout);
+                (gl.flush)();
+            }
+            let outcome = unsafe { alloc.relay_sync_fd(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+            if outcome == SyncRelayOutcome::Fallback {
+                *sync_relay = None;
+                if let Some(del_sems) = gl.delete_semaphores_ext {
+                    unsafe { del_sems(1, &relay.gl_sem) };
+                }
+                unsafe { alloc.free_sync_relay(relay.vk_gl_to_vk_sem, relay.vk_export_sem) };
+            }
+            outcome
+        } else {
+            SyncRelayOutcome::Fallback
+        };
+
+        let (sync_fd, slot_sync) = match sync_outcome {
+            SyncRelayOutcome::SyncFd(fd) => (fd, GlSlotSync::SyncFd(fd)),
+            SyncRelayOutcome::AlreadySignaled => (-1, GlSlotSync::Ready),
+            SyncRelayOutcome::Fallback => {
+                if let Some(fence_sync) = gl.fence_sync {
+                    let s = unsafe { fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
+                    // Flush once after inserting the fence so both the blit and the fence are
+                    // submitted together without an extra driver flush round-trip.
+                    unsafe { (gl.flush)() };
+                    (-1, if !s.is_null() { GlSlotSync::GlSync(s) } else { GlSlotSync::Ready })
+                } else {
+                    unsafe { (gl.flush)() };
+                    (-1, GlSlotSync::Ready)
                 }
             }
-        }
-
-        let slot = &mut cap.slots[slot_idx];
-        if sync_fd >= 0 {
-            let poll_fd = unsafe { libc::dup(sync_fd) };
-            slot.sync = if poll_fd >= 0 { GlSlotSync::SyncFd(poll_fd) } else { GlSlotSync::Ready };
-        } else if let Some(fence_sync) = gl.fence_sync {
-            let s = unsafe { fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
-            // Flush once after inserting the fence so both the blit and the fence are
-            // submitted together without an extra driver flush round-trip.
-            unsafe { (gl.flush)() };
-            slot.sync = if !s.is_null() { GlSlotSync::GlSync(s) } else { GlSlotSync::Ready };
-        } else {
-            unsafe { (gl.flush)() };
-            slot.sync = GlSlotSync::Ready;
-        }
+        };
+        slot.sync = slot_sync;
 
         let seq = cap.seq.wrapping_add(1);
         cap.seq = seq;
@@ -2263,9 +2774,6 @@ pub(crate) mod imp {
         };
         let send_fds = if sync_fd >= 0 { &[sync_fd][..] } else { &[] };
         let send_ok = client.send_msg(&DmabufMsg::Frame(frame), send_fds).is_ok();
-        if sync_fd >= 0 {
-            unsafe { libc::close(sync_fd) };
-        }
         if send_ok {
             slot.host_busy = true;
         }
@@ -2742,5 +3250,256 @@ mod tests {
             last_real_swap_size,
             skipped_since_real,
         ));
+    }
+
+    #[test]
+    fn has_gl_semaphore_fd_exts_requires_both_exact_extensions() {
+        assert!(has_gl_semaphore_fd_exts(
+            "GL_EXT_memory_object GL_EXT_semaphore GL_EXT_semaphore_fd GL_ARB_sync"
+        ));
+        assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore GL_EXT_semaphore_win32"));
+        assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore_fd"));
+        assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore_fd_extra GL_EXT_semaphore"));
+        assert!(!has_gl_semaphore_fd_exts(""));
+    }
+
+    #[test]
+    fn vk_supports_sync_relay_requires_extension_and_both_exportable_handle_types() {
+        let exp = crate::vk::VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
+        assert!(vk_supports_sync_relay(true, exp, exp));
+        assert!(vk_supports_sync_relay(true, exp | 0x2, exp | 0x2));
+        assert!(!vk_supports_sync_relay(false, exp, exp));
+        assert!(!vk_supports_sync_relay(true, 0, exp));
+        assert!(!vk_supports_sync_relay(true, exp, 0));
+        assert!(!vk_supports_sync_relay(true, 0x2, exp));
+    }
+
+    #[test]
+    fn classify_sync_fd_export_distinguishes_live_fd_already_signaled_and_error() {
+        assert_eq!(classify_sync_fd_export(crate::vk::VK_SUCCESS, 17), SyncRelayOutcome::SyncFd(17));
+        assert_eq!(classify_sync_fd_export(crate::vk::VK_SUCCESS, 0), SyncRelayOutcome::SyncFd(0));
+        assert_eq!(
+            classify_sync_fd_export(crate::vk::VK_SUCCESS, -1),
+            SyncRelayOutcome::AlreadySignaled
+        );
+        assert_eq!(
+            classify_sync_fd_export(crate::vk::VK_ERROR_INITIALIZATION_FAILED, 17),
+            SyncRelayOutcome::Fallback
+        );
+        assert_eq!(
+            classify_sync_fd_export(crate::vk::VK_ERROR_INITIALIZATION_FAILED, -1),
+            SyncRelayOutcome::Fallback
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn glx_sync_relay_submits_two_semaphore_handoff_and_cleans_up() {
+        use std::ffi::{c_int, c_void};
+        use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+
+        use crate::vk;
+
+        static NEXT_SEM: AtomicU64 = AtomicU64::new(100);
+        static CREATED_HANDLE_TYPES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+        static CREATED_COUNT: AtomicU32 = AtomicU32::new(0);
+        static DESTROYED_COUNT: AtomicU32 = AtomicU32::new(0);
+        static WAIT_IDLE_BEFORE_DESTROY: AtomicBool = AtomicBool::new(false);
+        static WAIT_IDLE_CALLED: AtomicBool = AtomicBool::new(false);
+        static LAST_WAIT_SEM: AtomicU64 = AtomicU64::new(0);
+        static LAST_SIGNAL_SEM: AtomicU64 = AtomicU64::new(0);
+        static LAST_WAIT_STAGE: AtomicU32 = AtomicU32::new(0);
+        static LAST_CMD_BUF_COUNT: AtomicU32 = AtomicU32::new(99);
+        static SUBMIT_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
+        static GET_FD_RC: AtomicI32 = AtomicI32::new(vk::VK_SUCCESS);
+        static EXPORT_SYNC_FD: AtomicI32 = AtomicI32::new(42);
+
+        unsafe extern "C" fn mock_create_sem(
+            _: vk::VkDevice,
+            info: *const vk::VkSemaphoreCreateInfo,
+            _: *const c_void,
+            out: *mut vk::VkSemaphore,
+        ) -> vk::VkResult {
+            let idx = CREATED_COUNT.fetch_add(1, Ordering::SeqCst) as usize;
+            let p_next = unsafe { (*info).p_next }.cast::<vk::VkExportSemaphoreCreateInfo>();
+            if !p_next.is_null() && idx < CREATED_HANDLE_TYPES.len() {
+                CREATED_HANDLE_TYPES[idx]
+                    .store(unsafe { (*p_next).handle_types }, Ordering::SeqCst);
+            }
+            unsafe { *out = NEXT_SEM.fetch_add(1, Ordering::SeqCst) };
+            vk::VK_SUCCESS
+        }
+
+        unsafe extern "C" fn mock_destroy_sem(
+            _: vk::VkDevice,
+            _: vk::VkSemaphore,
+            _: *const c_void,
+        ) {
+            if WAIT_IDLE_CALLED.load(Ordering::SeqCst) {
+                WAIT_IDLE_BEFORE_DESTROY.store(true, Ordering::SeqCst);
+            }
+            DESTROYED_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn mock_get_sem_fd(
+            _: vk::VkDevice,
+            info: *const vk::VkSemaphoreGetFdInfoKHR,
+            out_fd: *mut c_int,
+        ) -> vk::VkResult {
+            let handle_type = unsafe { (*info).handle_type };
+            if handle_type == vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT {
+                unsafe { *out_fd = 11 };
+                vk::VK_SUCCESS
+            } else {
+                let rc = GET_FD_RC.load(Ordering::SeqCst);
+                if rc == vk::VK_SUCCESS {
+                    unsafe { *out_fd = EXPORT_SYNC_FD.load(Ordering::SeqCst) };
+                }
+                rc
+            }
+        }
+
+        unsafe extern "C" fn mock_queue_submit(
+            _: vk::VkQueue,
+            count: u32,
+            submits: *const vk::VkSubmitInfo,
+            _: vk::VkFence,
+        ) -> vk::VkResult {
+            assert_eq!(count, 1);
+            let s = unsafe { &*submits };
+            LAST_CMD_BUF_COUNT.store(s.command_buffer_count, Ordering::SeqCst);
+            LAST_WAIT_SEM.store(unsafe { *s.p_wait_semaphores }, Ordering::SeqCst);
+            LAST_WAIT_STAGE.store(unsafe { *s.p_wait_dst_stage_mask }, Ordering::SeqCst);
+            LAST_SIGNAL_SEM.store(unsafe { *s.p_signal_semaphores }, Ordering::SeqCst);
+            SUBMIT_RC.load(Ordering::SeqCst)
+        }
+
+        unsafe extern "C" fn mock_wait_idle(_: vk::VkDevice) -> vk::VkResult {
+            WAIT_IDLE_CALLED.store(true, Ordering::SeqCst);
+            vk::VK_SUCCESS
+        }
+
+        unsafe extern "C" fn noop_destroy_inst(_: vk::VkInstance, _: *const c_void) {}
+        unsafe extern "C" fn noop_destroy_dev(_: vk::VkDevice, _: *const c_void) {}
+        unsafe extern "C" fn noop_create_img(
+            _: vk::VkDevice,
+            _: *const vk::VkImageCreateInfo,
+            _: *const c_void,
+            _: *mut vk::VkImage,
+        ) -> vk::VkResult {
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        }
+        unsafe extern "C" fn noop_destroy_img(_: vk::VkDevice, _: vk::VkImage, _: *const c_void) {}
+        unsafe extern "C" fn noop_get_reqs(
+            _: vk::VkDevice,
+            _: vk::VkImage,
+            _: *mut vk::VkMemoryRequirements,
+        ) {
+        }
+        unsafe extern "C" fn noop_get_layout(
+            _: vk::VkDevice,
+            _: vk::VkImage,
+            _: *const vk::VkImageSubresource,
+            _: *mut vk::VkSubresourceLayout,
+        ) {
+        }
+        unsafe extern "C" fn noop_alloc_mem(
+            _: vk::VkDevice,
+            _: *const vk::VkMemoryAllocateInfo,
+            _: *const c_void,
+            _: *mut vk::VkDeviceMemory,
+        ) -> vk::VkResult {
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        }
+        unsafe extern "C" fn noop_free_mem(
+            _: vk::VkDevice,
+            _: vk::VkDeviceMemory,
+            _: *const c_void,
+        ) {
+        }
+        unsafe extern "C" fn noop_bind_mem(
+            _: vk::VkDevice,
+            _: vk::VkImage,
+            _: vk::VkDeviceMemory,
+            _: vk::VkDeviceSize,
+        ) -> vk::VkResult {
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        }
+        unsafe extern "C" fn noop_get_mem_fd(
+            _: vk::VkDevice,
+            _: *const vk::VkMemoryGetFdInfoKHR,
+            _: *mut c_int,
+        ) -> vk::VkResult {
+            vk::VK_ERROR_INITIALIZATION_FAILED
+        }
+
+        let alloc = imp::GlxVkAllocator::new_for_test(
+            mock_queue_submit,
+            mock_create_sem,
+            mock_destroy_sem,
+            mock_get_sem_fd,
+            mock_wait_idle,
+            noop_destroy_inst,
+            noop_destroy_dev,
+            noop_create_img,
+            noop_destroy_img,
+            noop_get_reqs,
+            noop_get_layout,
+            noop_alloc_mem,
+            noop_free_mem,
+            noop_bind_mem,
+            noop_get_mem_fd,
+        );
+
+        assert!(alloc.supports_sync_relay());
+        let (gl_to_vk, export_sem, opaque_fd) = unsafe { alloc.create_sync_relay() }.unwrap();
+        assert_eq!(gl_to_vk, 100);
+        assert_eq!(export_sem, 101);
+        assert_eq!(opaque_fd, 11);
+        assert_eq!(
+            CREATED_HANDLE_TYPES[0].load(Ordering::SeqCst),
+            vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT
+        );
+        assert_eq!(
+            CREATED_HANDLE_TYPES[1].load(Ordering::SeqCst),
+            vk::VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT
+        );
+
+        // Live sync_fd export via 0-command-buffer queue submit.
+        assert_eq!(
+            unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
+            SyncRelayOutcome::SyncFd(42)
+        );
+        assert_eq!(LAST_CMD_BUF_COUNT.load(Ordering::SeqCst), 0);
+        assert_eq!(LAST_WAIT_SEM.load(Ordering::SeqCst), gl_to_vk);
+        assert_eq!(LAST_WAIT_STAGE.load(Ordering::SeqCst), vk::VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        assert_eq!(LAST_SIGNAL_SEM.load(Ordering::SeqCst), export_sem);
+
+        // Already-signaled (-1) sync_fd export.
+        EXPORT_SYNC_FD.store(-1, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
+            SyncRelayOutcome::AlreadySignaled
+        );
+
+        // Export error falls back cleanly.
+        GET_FD_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
+            SyncRelayOutcome::Fallback
+        );
+
+        // Submit error falls back cleanly.
+        GET_FD_RC.store(vk::VK_SUCCESS, Ordering::SeqCst);
+        SUBMIT_RC.store(vk::VK_ERROR_INITIALIZATION_FAILED, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { alloc.relay_sync_fd(gl_to_vk, export_sem) },
+            SyncRelayOutcome::Fallback
+        );
+
+        // Cleanup waits idle before destroying both semaphores.
+        unsafe { alloc.free_sync_relay(gl_to_vk, export_sem) };
+        assert!(WAIT_IDLE_BEFORE_DESTROY.load(Ordering::SeqCst));
+        assert_eq!(DESTROYED_COUNT.load(Ordering::SeqCst), 2);
     }
 }
