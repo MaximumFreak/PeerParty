@@ -491,6 +491,8 @@ impl App {
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
         self.reload_prefs();
+        self.lib.poll_game_scans();
+        self.saves_view.poll();
         if let Some(rx) = &self.checks.fixing {
             match rx.try_recv() {
                 Ok((msg, ok)) => {

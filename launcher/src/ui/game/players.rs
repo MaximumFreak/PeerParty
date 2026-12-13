@@ -595,19 +595,28 @@ pub(super) fn monitors(ctx: &egui::Context) -> Vec<crate::host::MonitorInfo> {
 /// Caches a compact live PipeWire display-to-sink preview line off the UI thread.
 #[cfg(unix)]
 fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    type Cache = Option<(std::time::Instant, String)>;
-    static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(None);
-    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    struct Cache {
+        preview: Option<String>,
+        updated_at: Option<std::time::Instant>,
+        in_flight: bool,
+    }
+    static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(Cache {
+        preview: None,
+        updated_at: None,
+        in_flight: false,
+    });
+    const TTL: Duration = Duration::from_secs(5);
 
-    let (cached, stale) = {
-        let g = CACHE.lock();
-        match g.as_ref() {
-            Some((at, s)) => (Some(s.clone()), at.elapsed() >= Duration::from_secs(5)),
-            None => (None, true),
+    let (cached, spawn) = {
+        let mut g = CACHE.lock();
+        let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
+        let should_spawn = stale && !g.in_flight;
+        if should_spawn {
+            g.in_flight = true;
         }
+        (g.preview.clone(), should_spawn)
     };
-    if stale && !REFRESHING.swap(true, Ordering::AcqRel) {
+    if spawn {
         let ctx = ctx.clone();
         if std::thread::Builder::new()
             .name("peerparty-audio-preview".into())
@@ -627,20 +636,22 @@ fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
                     })
                     .collect();
                 let line = parts.join(" · ");
-                let mut changed = false;
-                if !line.is_empty() {
+                let next = (!line.is_empty()).then_some(line);
+                let changed = {
                     let mut g = CACHE.lock();
-                    changed = g.as_ref().is_none_or(|(_, prev)| *prev != line);
-                    *g = Some((std::time::Instant::now(), line));
-                }
-                REFRESHING.store(false, Ordering::Release);
+                    let changed = g.preview != next;
+                    g.preview = next;
+                    g.updated_at = Some(std::time::Instant::now());
+                    g.in_flight = false;
+                    changed
+                };
                 if changed {
                     ctx.request_repaint();
                 }
             })
             .is_err()
         {
-            REFRESHING.store(false, Ordering::Release);
+            CACHE.lock().in_flight = false;
         }
     }
     cached
