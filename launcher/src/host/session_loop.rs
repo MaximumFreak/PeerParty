@@ -4,6 +4,21 @@ use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
 
+/// Collects enabled overlay hotkey virtual-key codes into a stack buffer without heap allocation.
+fn active_hotkeys(enabled: bool, hotkeys: [(bool, u32); 4]) -> ([u32; 4], usize) {
+    let mut buf = [0u32; 4];
+    let mut len = 0;
+    if enabled {
+        for (on, vk) in hotkeys {
+            if on {
+                buf[len] = vk;
+                len += 1;
+            }
+        }
+    }
+    (buf, len)
+}
+
 /// Computes the next full-tick deadline without pushing an unexpired deadline forward on
 /// early wakes (which would starve `tick()` / `CLOSE_WAIT` when `open == true` and
 /// `has_unblocked_kbm_instance()` is active), while still allowing `open` to tighten a
@@ -736,8 +751,7 @@ impl SessionHost {
                 let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 self.gamebar.open(Some(to_rect(b)))
             } else {
-                let rects: Vec<Rect> = c.monitors().iter().copied().map(to_rect).collect();
-                rects.into_iter().any(|r| self.gamebar.open(Some(r)))
+                c.monitors().iter().copied().map(to_rect).any(|r| self.gamebar.open(Some(r)))
             }
         } else {
             let rect = self.game_rect();
@@ -830,21 +844,19 @@ impl SessionHost {
             }
         }
         let multi_mon = self.compositor.as_ref().is_some_and(|c| c.monitors().len() > 1);
-        let claimed_hotkeys: Vec<u32> = if self.prefs.overlay {
-            self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect()
-        } else {
-            Vec::new()
-        };
+        let (claimed_buf, claimed_len) = active_hotkeys(self.prefs.overlay, self.hotkeys());
+        let claimed_hotkeys = &claimed_buf[..claimed_len];
         for i in 0..self.panes.len() {
-            if self.panes[i].sent_hotkeys.as_ref() != Some(&claimed_hotkeys) {
-                self.instances[i].send(&HostMsg::Hotkeys { vks: claimed_hotkeys.clone() });
-                self.panes[i].sent_hotkeys = Some(claimed_hotkeys.clone());
+            if self.panes[i].sent_hotkeys.as_deref() != Some(claimed_hotkeys) {
+                let vks = claimed_hotkeys.to_vec();
+                self.instances[i].send(&HostMsg::Hotkeys { vks: vks.clone() });
+                self.panes[i].sent_hotkeys = Some(vks);
             }
         }
         if front && self.prefs.overlay && !sys_overlay && (!self.shell_active() || multi_mon) {
             if !self.shell_active() {
                 // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
-                input::watch_hotkeys(&claimed_hotkeys);
+                input::watch_hotkeys(claimed_hotkeys);
             } else {
                 input::watch_hotkeys(&[]);
             }
@@ -1485,5 +1497,15 @@ mod tests {
             classify_step(false, false, false, false, false, true, false, true, false),
             StepFastPath::FullTick
         );
+    }
+
+    #[test]
+    fn active_hotkeys_collects_enabled_vks_on_stack() {
+        let hotkeys = [(true, 0x09), (false, 0x72), (true, 0x70), (false, 0x71)];
+        let (buf, len) = active_hotkeys(true, hotkeys);
+        assert_eq!(&buf[..len], &[0x09, 0x70]);
+
+        let (buf, len) = active_hotkeys(false, hotkeys);
+        assert!(buf[..len].is_empty());
     }
 }
