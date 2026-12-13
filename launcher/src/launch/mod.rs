@@ -36,7 +36,7 @@ use logging::log_exit;
 use logging::{MAX_KEPT_LOGS, prune_logs};
 #[cfg(test)]
 use logging::{exit_line, find_log, note_recent};
-pub use logging::{install_crash_handlers, note, remember, report_exit, set_log_dir, shell_note};
+pub use logging::{install_crash_handlers, remember, report_exit, set_log_dir, shell_note};
 pub use types::{
     ChildEnv, Exited, FpsCap, InstanceInputMode, InstanceInputs, KbmDeviceBinding, Launch,
     LaunchError, PadPortBinding, SlotInput, SplitScreen, StaggerMode, why_line,

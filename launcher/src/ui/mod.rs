@@ -110,40 +110,8 @@ pub(crate) fn couch_physical_size(
 /// crisp 10-foot scale (`1.0` at 720p/800p handheld so the entire library + details drawer
 /// fits comfortably at 1:1 native pixels, `1.2` at 1080p, `1.4` at 1440p, `2.0` at 4K)
 /// and clamps so the logical viewport never shrinks below `1100x640` points.
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn couch_target_ppp(
-    couch: bool,
-    physical_w: f32,
-    physical_h: f32,
-    env_override: Option<&str>,
-) -> f32 {
-    if let Some(raw) = env_override
-        && let Ok(v) = raw.trim().parse::<f32>()
-        && v.is_finite()
-    {
-        return v.clamp(0.5, 3.0);
-    }
-    if !couch {
-        return 1.0;
-    }
-    let ideal: f32 = if physical_w >= 3200.0 && physical_h >= 1800.0 {
-        2.0
-    } else if physical_w >= 2400.0 && physical_h >= 1300.0 {
-        1.4
-    } else if physical_w >= 1800.0 && physical_h >= 960.0 {
-        1.2
-    } else {
-        1.0
-    };
-    if physical_w.is_finite() && physical_h.is_finite() && physical_w > 0.0 && physical_h > 0.0 {
-        let max_safe = (physical_w / 1100.0)
-            .min(physical_h / 640.0)
-            .clamp(0.75, 2.5);
-        ideal.min(max_safe)
-    } else {
-        ideal
-    }
-}
+#[cfg(any(not(windows), test))]
+pub(crate) use peerparty_launcher_rt::shell_state::couch_target_ppp;
 
 /// Converts a desired absolute `target_ppp` into the `egui` `zoom_factor` needed to cancel
 /// out `native_ppp` (preventing double-scaling when XWayland/Gamescope EDID physical-mm

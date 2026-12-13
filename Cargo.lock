@@ -1901,6 +1901,7 @@ dependencies = [
  "peerparty_core",
  "peerparty_launcher_display",
  "peerparty_launcher_gfx",
+ "peerparty_launcher_host",
  "peerparty_launcher_input",
  "peerparty_launcher_layout",
  "peerparty_launcher_overlay",
@@ -2156,6 +2157,30 @@ dependencies = [
  "peerparty_launcher_rt",
  "peerparty_protocol",
  "peerparty_vk_proto",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "peerparty_launcher_host"
+version = "1.5.4"
+dependencies = [
+ "eframe",
+ "image",
+ "libc",
+ "peerparty_core",
+ "peerparty_launcher_display",
+ "peerparty_launcher_gfx",
+ "peerparty_launcher_input",
+ "peerparty_launcher_layout",
+ "peerparty_launcher_overlay",
+ "peerparty_launcher_perf",
+ "peerparty_launcher_rt",
+ "peerparty_launcher_shell_ui",
+ "peerparty_launcher_steamos",
+ "peerparty_launcher_sys",
+ "peerparty_launcher_ui_kit",
+ "peerparty_protocol",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

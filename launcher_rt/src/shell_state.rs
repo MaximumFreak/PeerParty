@@ -141,3 +141,41 @@ pub fn is_couch_session() -> bool {
         false
     }
 }
+
+/// Target pixels-per-point for couch/Gaming Mode fullscreen so the library and in-game
+/// shell render at a crisp 10-foot scale (`1.0` at 720p/800p handheld, `1.2` at 1080p,
+/// `1.4` at 1440p, `2.0` at 4K) while clamping so the logical viewport never shrinks
+/// below `1100x640` points.
+pub fn couch_target_ppp(
+    couch: bool,
+    physical_w: f32,
+    physical_h: f32,
+    env_override: Option<&str>,
+) -> f32 {
+    if let Some(raw) = env_override
+        && let Ok(v) = raw.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        return v.clamp(0.5, 3.0);
+    }
+    if !couch {
+        return 1.0;
+    }
+    let ideal: f32 = if physical_w >= 3200.0 && physical_h >= 1800.0 {
+        2.0
+    } else if physical_w >= 2400.0 && physical_h >= 1300.0 {
+        1.4
+    } else if physical_w >= 1800.0 && physical_h >= 960.0 {
+        1.2
+    } else {
+        1.0
+    };
+    if physical_w.is_finite() && physical_h.is_finite() && physical_w > 0.0 && physical_h > 0.0 {
+        let max_safe = (physical_w / 1100.0)
+            .min(physical_h / 640.0)
+            .clamp(0.75, 2.5);
+        ideal.min(max_safe)
+    } else {
+        ideal
+    }
+}

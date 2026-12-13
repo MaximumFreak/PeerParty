@@ -18,9 +18,7 @@ pub mod tree;
 pub mod wow64;
 pub mod wrapper;
 
-pub use peerparty_launcher_rt::os::windows::{
-    Guid, os_error, owner_only, process_exe, wide, wide_bytes,
-};
+pub use peerparty_launcher_rt::os::windows::{Guid, os_error, wide, wide_bytes};
 
 /// Calls method `slot` of a COM object (its address as a usize).
 macro_rules! vcall {

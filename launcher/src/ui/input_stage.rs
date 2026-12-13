@@ -22,9 +22,11 @@ use crate::launch::{
 };
 use crate::t;
 
+#[cfg(test)]
+use peerparty_launcher_input::stage::unassign_device_from_instance;
 pub use peerparty_launcher_input::stage::{
     StageDevice, apply_preset_pads_only, apply_preset_split_kbm, apply_preset_two_pads,
-    assign_device_to_instance, multi_mouse_in, unassign_device_from_instance,
+    assign_device_to_instance, multi_mouse_in,
 };
 
 /// Guided "Press to Assign All" walkthrough state.

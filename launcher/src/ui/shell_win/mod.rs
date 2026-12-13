@@ -51,19 +51,16 @@ pub(crate) use crate::host::shell_ui::vk_to_key as vk_to_egui_key;
 use dwm::*;
 pub(crate) use dwm::{open_url, read_clipboard_text, write_clipboard_text};
 use morph::*;
-pub(crate) use morph::{
-    MorphParams, RestoreParams, finish_session_morph_transition, launch_elapsed_ms,
-};
+pub(crate) use morph::{MorphParams, RestoreParams, launch_elapsed_ms};
 use session::{
     ActiveSession, SessionEnv, draw_launching_frame, finish_inprocess_session, poll_session_done,
     start_inprocess_session,
 };
 use wnd_proc::wnd_proc;
 
-pub(crate) const WM_APP_REPAINT: u32 = WM_APP + 101;
-pub(crate) const WM_APP_MORPH_TO_SESSION: u32 = WM_APP + 102;
-pub(crate) const WM_APP_RESTORE_TO_LAUNCHER: u32 = WM_APP + 103;
-pub(crate) const WM_APP_UPDATE_CURSOR: u32 = WM_APP + 104;
+pub(crate) use crate::host::shell_bridge::{
+    WM_APP_MORPH_TO_SESSION, WM_APP_REPAINT, WM_APP_RESTORE_TO_LAUNCHER, WM_APP_UPDATE_CURSOR,
+};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
