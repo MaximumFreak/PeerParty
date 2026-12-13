@@ -26,19 +26,25 @@
 //! change would; the others keep theirs, hidden.
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::Arc;
 
-use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
+#[cfg(any(windows, test))]
+use peerparty_protocol::session::PaneFit;
+use peerparty_protocol::session::{LayoutPreset, PaneRect, PaneSlot};
 
 use crate::host::instance::InstanceConn;
 
 use peerparty_launcher_gfx::geometry;
 mod input_sync;
 mod overlay;
+mod surface;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 pub(crate) mod win;
+
+use surface::{CachedPane, CompositorOutput, MonitorSyncContext, OutputOpenConfig, PlatformState};
 
 pub use geometry::compute_fit_rotated_aspect;
 #[cfg(any(windows, test))]
@@ -107,36 +113,9 @@ pub struct CompositorWindow {
     last_monitor_remap: Option<Vec<Option<usize>>>,
     monitor_refresh_hz: Vec<u32>,
     refresh_hz_changed: bool,
-    #[cfg(windows)]
-    outputs: Vec<Option<win::HostWindow>>,
-    #[cfg(windows)]
-    cached_surfaces: Vec<(
-        Option<Arc<crate::host::gpu::RingBlock>>,
-        Option<Arc<crate::host::gpu::SharedSurface>>,
-    )>,
-    #[cfg(windows)]
-    pane_toasts: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
-    #[cfg(windows)]
-    pane_huds: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
-    #[cfg(unix)]
-    outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
-    #[cfg(unix)]
-    cached_pixels: Vec<(
-        Option<Arc<crate::host::ring::RingBlock>>,
-        Option<Arc<crate::host::ring::PixelFrames>>,
-    )>,
-    #[cfg(unix)]
-    cached_dmabufs: Vec<Option<Arc<crate::host::dmabuf::DmabufReceiver>>>,
-    #[cfg(unix)]
-    unix_toast_keys: Vec<Option<u64>>,
-    #[cfg(unix)]
-    unix_toast_gpu_seeded: Vec<bool>,
-    #[cfg(unix)]
-    last_monitor_poll: std::time::Instant,
-    #[cfg(unix)]
-    unix_pressed_buttons: Vec<(u32, usize, i32, i32)>,
-    #[cfg(unix)]
-    unix_pressed_keys: Vec<(u8, usize)>,
+    outputs: Vec<Option<CompositorOutput>>,
+    cached_panes: Vec<CachedPane>,
+    platform: PlatformState,
 }
 
 impl CompositorWindow {
@@ -184,30 +163,9 @@ impl CompositorWindow {
             last_monitor_remap: None,
             monitor_refresh_hz: vec![60; n_mon],
             refresh_hz_changed: false,
-            #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
-            #[cfg(windows)]
-            cached_surfaces: Vec::new(),
-            #[cfg(windows)]
-            pane_toasts: Vec::new(),
-            #[cfg(windows)]
-            pane_huds: Vec::new(),
-            #[cfg(unix)]
-            outputs: (0..n_mon).map(|_| None).collect(),
-            #[cfg(unix)]
-            cached_pixels: Vec::new(),
-            #[cfg(unix)]
-            cached_dmabufs: Vec::new(),
-            #[cfg(unix)]
-            unix_toast_keys: vec![None; n_mon],
-            #[cfg(unix)]
-            unix_toast_gpu_seeded: vec![false; n_mon],
-            #[cfg(unix)]
-            last_monitor_poll: std::time::Instant::now(),
-            #[cfg(unix)]
-            unix_pressed_buttons: Vec::new(),
-            #[cfg(unix)]
-            unix_pressed_keys: Vec::new(),
+            cached_panes: Vec::new(),
+            platform: PlatformState::new(n_mon),
         };
         c.recompute();
         c
@@ -264,157 +222,53 @@ impl CompositorWindow {
         self.upscale
     }
 
-    /// Returns whether monitor `m`'s DPI was resolved from a verified per-output source
-    /// (Wayland `wp_fractional_scale_v1`/`zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`/
-    /// `kwinoutputconfig.json`, or `XRRGetCrtcTransform`) rather than global `Xft.dpi`.
-    #[cfg(unix)]
-    pub fn monitor_has_per_output_dpi(&self, m: usize) -> bool {
-        self.last_enumerated_names
-            .get(m)
-            .and_then(|n| n.as_deref())
-            .is_some_and(crate::backend::linux::display::output_has_per_output_dpi)
+    /// True when monitor `m` is currently mirroring another monitor's live panes
+    /// inside its zoomed-out stage viewport.
+    pub(super) fn is_previewing_other_monitor(&self, m: usize) -> bool {
+        self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m)
     }
 
-    /// Returns live per-surface Wayland fractional scale (`wp_fractional_scale_v1`) when
-    /// monitor `m`'s output window is running natively on Wayland.
-    #[cfg(unix)]
-    pub fn monitor_live_scale(&self, m: usize) -> Option<f32> {
-        self.outputs
-            .get(m)
-            .and_then(Option::as_ref)
-            .and_then(|w| w.live_scale())
-    }
-
-    /// True if pane `i`'s output window has an active GPU compositor capable of drawing
-    /// per-pane corner toasts inside Layer 1 (under the Shell UI).
-    #[cfg(windows)]
-    pub fn has_gpu_toast(&self, i: usize) -> bool {
-        let m = self.pane_monitor(i);
-        self.outputs
-            .get(m)
-            .and_then(Option::as_ref)
-            .and_then(|w| w.gpu.as_ref())
-            .is_some_and(|g| !g.device_failed())
-    }
-
-    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
-    #[cfg(windows)]
-    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::host::gpu::PaneToast>>) {
-        if self.pane_toasts.len() <= i {
-            self.pane_toasts.resize(i + 1, None);
-        }
-        let same = match (&self.pane_toasts[i], &toast) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        self.pane_toasts[i] = toast.clone();
-        let m = self.pane_monitor(i);
-        let hosting_other =
-            self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
-        if !hosting_other
-            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
-            && w.set_pane_toast(i, toast.clone())
-        {
-            w.push_panes();
-        }
-        if let Some(hm) = self.stage_host_monitor
-            && hm != m
-            && self.stage_monitor == Some(m)
-            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
-            && wh.set_pane_toast(i, toast)
-        {
-            wh.push_panes();
+    /// Which monitor's panes are currently displayed on output `m` (either `m` itself,
+    /// or `stage_monitor` when `m` is hosting a cross-monitor stage preview).
+    pub(super) fn stage_target_monitor(&self, m: usize) -> usize {
+        if self.is_previewing_other_monitor(m) {
+            self.stage_monitor.unwrap_or(m)
+        } else {
+            m
         }
     }
 
-    /// Sets or clears pane `i`'s top-left GPU performance HUD (drawn in Layer 1 during live play).
-    #[cfg(windows)]
-    pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::host::gpu::PaneToast>>) {
-        if self.pane_huds.len() <= i {
-            self.pane_huds.resize(i + 1, None);
-        }
-        let same = match (&self.pane_huds[i], &hud) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        self.pane_huds[i] = hud.clone();
-        let m = self.pane_monitor(i);
-        let hosting_other =
-            self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
-        if !hosting_other
-            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
-            && w.set_pane_hud(i, hud.clone())
-        {
-            w.push_panes();
-        }
-        if let Some(hm) = self.stage_host_monitor
-            && hm != m
-            && self.stage_monitor == Some(m)
-            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
-            && wh.set_pane_hud(i, hud)
-        {
-            wh.push_panes();
-        }
+    /// If another monitor `hm != mon` is currently mirroring `mon` in its live stage,
+    /// returns `Some(hm)`.
+    pub(super) fn preview_host_for(&self, mon: usize) -> Option<usize> {
+        let hm = self.stage_host_monitor?;
+        (hm != mon && self.stage_monitor == Some(mon)).then_some(hm)
     }
 
     /// True if pane `i` is currently drawn directly by the GPU compositor (zero-copy
     /// shared texture on Windows or Vulkan pixel ring on Linux).
     pub fn is_gpu_live(&self, i: usize) -> bool {
-        #[cfg(windows)]
-        {
-            let m = self.pane_monitor(i);
-            self.outputs
-                .get(m)
-                .and_then(Option::as_ref)
-                .and_then(|w| w.gpu.as_ref())
-                .is_some_and(|g| g.live(i))
-        }
-        #[cfg(unix)]
-        {
-            let m = self.pane_monitor(i);
-            self.outputs
-                .get(m)
-                .and_then(Option::as_ref)
-                .is_some_and(|w| w.live(i))
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = i;
-            false
-        }
+        let m = self.pane_monitor(i);
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .is_some_and(|w| w.is_gpu_live(i))
     }
 
     /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit
     /// `PEERPARTY_COMPOSITOR=dwm` or after GPU capture failed for that pane).
     pub fn is_dwm_fallback(&self, i: usize) -> bool {
-        #[cfg(windows)]
-        {
-            let m = self.pane_monitor(i);
-            self.outputs
-                .get(m)
-                .and_then(Option::as_ref)
-                .is_some_and(|w| w.is_dwm_fallback(i))
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = i;
-            false
-        }
+        let m = self.pane_monitor(i);
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .is_some_and(|w| w.is_dwm_fallback(i))
     }
 
     /// Enables or disables explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`) across
     /// all active outputs (and any secondary outputs opened later).
     pub fn set_dwm_mode(&mut self, dwm: bool) {
         self.dwm_mode = dwm;
-        #[cfg(windows)]
         for w in self.outputs.iter_mut().flatten() {
             w.set_dwm_mode(dwm);
         }
@@ -431,12 +285,7 @@ impl CompositorWindow {
             render_scale.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
         };
         self.upscale = upscale;
-        #[cfg(windows)]
         for w in self.outputs.iter_mut().flatten() {
-            w.set_upscale(upscale);
-        }
-        #[cfg(unix)]
-        for w in self.outputs.iter().flatten() {
             w.set_upscale(upscale);
         }
     }
@@ -446,16 +295,9 @@ impl CompositorWindow {
     pub fn set_sync_interval(&mut self, interval: u8) {
         let interval = interval.min(4);
         self.sync_interval = interval;
-        #[cfg(windows)]
         for w in self.outputs.iter_mut().flatten() {
             w.set_sync_interval(interval);
         }
-        #[cfg(unix)]
-        for w in self.outputs.iter().flatten() {
-            w.set_sync_interval(interval);
-        }
-        #[cfg(not(any(windows, unix)))]
-        let _ = interval;
     }
 
     /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
@@ -512,15 +354,7 @@ impl CompositorWindow {
         if self.outputs.len() < n_mon {
             self.outputs.resize_with(n_mon, || None);
         }
-        #[cfg(unix)]
-        {
-            if self.unix_toast_keys.len() < n_mon {
-                self.unix_toast_keys.resize(n_mon, None);
-            }
-            if self.unix_toast_gpu_seeded.len() < n_mon {
-                self.unix_toast_gpu_seeded.resize(n_mon, false);
-            }
-        }
+        self.platform.resize_monitors(n_mon);
         let mut needed = vec![false; n_mon];
         if n_mon > 0 {
             needed[0] = true;
@@ -544,92 +378,31 @@ impl CompositorWindow {
         let mut bounds_changed = false;
         for m in 0..n_mon {
             if needed[m] && self.outputs[m].is_none() {
-                #[cfg(windows)]
+                let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
+                let cfg = OutputOpenConfig {
+                    monitor: m,
+                    bounds: self.monitors[m],
+                    out_name,
+                    title: &self.title,
+                    exe: &self.exe,
+                    upscale: self.upscale,
+                    sync_interval: self.sync_interval,
+                    dwm_mode: self.dwm_mode,
+                    refresh_hz: self.monitor_refresh_hz.get(m).copied().unwrap_or(60),
+                };
+                let w = CompositorOutput::open(&cfg);
+                if let Some(win) = w.as_ref()
+                    && let Some(b) = win.client_bounds()
+                    && b != self.monitors[m]
                 {
-                    let mut w = if m == 0 {
-                        let persistent = crate::host::persistent_shell_hwnd();
-                        if persistent != 0 {
-                            win::HostWindow::attach_persistent(
-                                m,
-                                persistent as windows_sys::Win32::Foundation::HWND,
-                                self.monitors[m],
-                                &self.title,
-                                &self.exe,
-                            )
-                            .or_else(|| {
-                                win::HostWindow::create_for_monitor(
-                                    m,
-                                    self.monitors[m],
-                                    &self.title,
-                                    &self.exe,
-                                    false,
-                                )
-                            })
-                        } else {
-                            win::HostWindow::create_for_monitor(
-                                m,
-                                self.monitors[m],
-                                &self.title,
-                                &self.exe,
-                                false,
-                            )
-                        }
-                    } else {
-                        win::HostWindow::create_for_monitor(
-                            m,
-                            self.monitors[m],
-                            &self.title,
-                            &self.exe,
-                            true,
-                        )
-                    };
-                    if let Some(win) = w.as_mut() {
-                        win.set_upscale(self.upscale);
-                        win.set_sync_interval(self.sync_interval);
-                        win.set_dwm_mode(self.dwm_mode);
-                        if let Some(b) = win.client_bounds()
-                            && b != self.monitors[m]
-                        {
-                            self.monitors[m] = b;
-                            bounds_changed = true;
-                        }
-                    }
-                    self.outputs[m] = w;
+                    self.monitors[m] = b;
+                    bounds_changed = true;
                 }
-                #[cfg(unix)]
-                {
-                    let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
-                    let w = crate::host::x11::LinuxWindow::open_named(
-                        m,
-                        self.monitors[m],
-                        out_name,
-                        &self.title,
-                    );
-                    if let Some(win) = &w {
-                        win.set_upscale(self.upscale);
-                        win.set_sync_interval(self.sync_interval);
-                        win.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
-                        let b = win.client_bounds();
-                        if b != self.monitors[m] {
-                            self.monitors[m] = b;
-                            bounds_changed = true;
-                        }
-                    }
-                    self.outputs[m] = w;
-                    self.unix_toast_keys[m] = None;
-                    self.unix_toast_gpu_seeded[m] = false;
-                }
+                self.outputs[m] = w;
+                self.platform.reset_monitor_toast(m);
             } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
                 self.outputs[m] = None;
-                #[cfg(unix)]
-                {
-                    if let Some(k) = self.unix_toast_keys.get_mut(m) {
-                        *k = None;
-                    }
-                    if let Some(s) = self.unix_toast_gpu_seeded.get_mut(m) {
-                        *s = false;
-                    }
-                }
+                self.platform.reset_monitor_toast(m);
                 for owner in &mut self.pane_owner {
                     if *owner == Some(m) {
                         *owner = None;
@@ -770,7 +543,6 @@ impl CompositorWindow {
                 if next_hz != self.monitor_refresh_hz {
                     self.monitor_refresh_hz = next_hz;
                     self.refresh_hz_changed = true;
-                    #[cfg(unix)]
                     for (m, win) in self.outputs.iter().enumerate() {
                         if let Some(w) = win {
                             w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
@@ -874,11 +646,9 @@ impl CompositorWindow {
             self.stage_host_monitor = None;
             self.stage_monitor = None;
             if let Some(prev_hm) = prev_stage_host {
-                #[cfg(windows)]
+                let clear_count = self.cached_panes.len().max(self.count);
                 if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
-                    for i in 0..self.cached_surfaces.len().max(self.count) {
-                        w.set_surface(i, None, None);
-                    }
+                    w.clear_stage_preview_frames(clear_count);
                 }
                 for owner in &mut self.pane_owner {
                     if *owner == Some(prev_hm) {
@@ -894,8 +664,6 @@ impl CompositorWindow {
         // DPI-only updates keep same-identity secondary outputs alive.
         for m in 0..self.outputs.len() {
             let same_identity = remap.get(m).copied().flatten() == Some(m);
-            #[cfg(unix)]
-            let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
             let geom_shifted = match (old_monitors.get(m), self.monitors.get(m)) {
                 (Some(a), Some(b)) => {
                     (a.x, a.y, a.width, a.height) != (b.x, b.y, b.width, b.height)
@@ -905,31 +673,19 @@ impl CompositorWindow {
             };
             if m == 0 {
                 if let Some(w) = self.outputs[0].as_mut() {
-                    #[cfg(windows)]
-                    if geom_shifted {
-                        w.move_to_bounds(self.monitors[0]);
-                    }
-                    #[cfg(unix)]
-                    if bounds_shifted {
-                        w.move_to_bounds(self.monitors[0]);
-                    }
-                    #[cfg(unix)]
-                    w.set_refresh_hz(self.monitor_refresh_hz.first().copied().unwrap_or(60));
+                    w.reconcile_primary_bounds(
+                        old_monitors.first().copied(),
+                        self.monitors[0],
+                        geom_shifted,
+                        self.monitor_refresh_hz.first().copied().unwrap_or(60),
+                    );
                 }
                 if !same_identity {
                     self.clear_overlay_ui(0);
                     self.set_stage_transform(0, None);
                     self.set_shell_cursor_on(0, None);
-                    #[cfg(unix)]
-                    {
-                        self.set_toast_pixels(0, None);
-                        if let Some(k) = self.unix_toast_keys.get_mut(0) {
-                            *k = None;
-                        }
-                        if let Some(s) = self.unix_toast_gpu_seeded.get_mut(0) {
-                            *s = false;
-                        }
-                    }
+                    self.platform
+                        .clear_monitor_toast(0, self.outputs[0].as_ref());
                     if !self.recreated_outputs.contains(&0) {
                         self.recreated_outputs.push(0);
                     }
@@ -937,56 +693,31 @@ impl CompositorWindow {
                 continue;
             }
             if m >= new_len || geom_shifted || !same_identity {
-                #[cfg(windows)]
                 if let Some(old_w) = self.outputs[m].as_mut() {
                     for (i, owner) in self.pane_owner.iter_mut().enumerate() {
                         if *owner == Some(m) {
-                            old_w.release_pane(i);
+                            old_w.release_pane_on_teardown(i);
                             *owner = None;
                         }
                     }
                 }
-                #[cfg(not(windows))]
-                for owner in &mut self.pane_owner {
-                    if *owner == Some(m) {
-                        *owner = None;
-                    }
-                }
                 self.outputs[m] = None;
-                #[cfg(unix)]
-                {
-                    if let Some(k) = self.unix_toast_keys.get_mut(m) {
-                        *k = None;
-                    }
-                    if let Some(s) = self.unix_toast_gpu_seeded.get_mut(m) {
-                        *s = false;
-                    }
-                }
+                self.platform.reset_monitor_toast(m);
                 if !self.recreated_outputs.contains(&m) {
                     self.recreated_outputs.push(m);
                 }
-            } else {
-                #[cfg(unix)]
-                if let Some(w) = self.outputs[m].as_ref() {
-                    if bounds_shifted {
-                        w.move_to_bounds(self.monitors[m]);
-                    }
-                    w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
-                }
+            } else if let Some(w) = self.outputs[m].as_ref() {
+                w.reconcile_kept_secondary_bounds(
+                    old_monitors.get(m).copied(),
+                    self.monitors[m],
+                    self.monitor_refresh_hz.get(m).copied().unwrap_or(60),
+                );
             }
         }
         if self.outputs.len() > new_len {
             self.outputs.truncate(new_len);
         }
-        #[cfg(unix)]
-        {
-            if self.unix_toast_keys.len() > new_len {
-                self.unix_toast_keys.truncate(new_len);
-            }
-            if self.unix_toast_gpu_seeded.len() > new_len {
-                self.unix_toast_gpu_seeded.truncate(new_len);
-            }
-        }
+        self.platform.truncate_monitors(new_len);
         self.last_monitor_remap = Some(match self.last_monitor_remap.take() {
             Some(prev) => prev.into_iter().map(|m| m.and_then(remap_mon)).collect(),
             None => remap,
@@ -1056,18 +787,6 @@ impl CompositorWindow {
         self.slots.get(i).map_or(0, |s| {
             usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))
         })
-    }
-
-    /// Stable OS connector/device name for monitor `m` (e.g. `eDP-1`, `HDMI-A-1`).
-    #[cfg(unix)]
-    pub fn monitor_name(&self, m: usize) -> Option<&str> {
-        self.last_enumerated_names.get(m).and_then(|n| n.as_deref())
-    }
-
-    /// Stable OS connector/device name for the monitor hosting copy `i`.
-    #[cfg(unix)]
-    pub fn pane_monitor_name(&self, i: usize) -> Option<&str> {
-        self.monitor_name(self.pane_monitor(i))
     }
 
     /// Bounds of the monitor hosting copy `i`.
@@ -1242,153 +961,25 @@ impl CompositorWindow {
         self.layout = LayoutPreset::Slots(slots);
         self.recompute();
         self.sync_outputs();
-        #[cfg(windows)]
-        {
-            let shown = self.display_panes();
-            let slot_meta: Vec<(
-                PaneFit,
-                u8,
-                u8,
-                peerparty_protocol::session::VirtualAspect,
-                usize,
-            )> = self
-                .slots
-                .iter()
-                .map(|s| {
-                    (
-                        s.fit,
-                        s.z,
-                        s.rotation,
-                        s.aspect,
-                        usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)),
-                    )
-                })
-                .collect();
-            for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else {
-                    continue;
-                };
-                let target_m = if self.stage_host_monitor == Some(m) {
-                    self.stage_monitor.unwrap_or(m)
-                } else {
-                    m
-                };
-                for (i, inst) in instances.iter().enumerate() {
-                    let (fit, z, rot, aspect, mon) = slot_meta.get(i).copied().unwrap_or((
-                        PaneFit::Fit,
-                        0,
-                        0,
-                        peerparty_protocol::session::VirtualAspect::MatchPane,
-                        0,
-                    ));
-                    let on_target = mon == target_m;
-                    let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
-                    if !owned_here || target_m != m {
-                        if on_target && !inst.is_gone() {
-                            let (ring, surf) =
-                                self.cached_surfaces.get(i).cloned().unwrap_or((None, None));
-                            w.set_preview_surface(i, surf, ring);
-                        } else {
-                            w.set_preview_surface(i, None, None);
-                        }
-                    }
-                    let display_pane = if on_target {
-                        shown.get(i).copied().unwrap_or(HIDDEN)
-                    } else {
-                        HIDDEN
-                    };
-                    let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                    w.preview_pane(i, display_pane, fit, z, rot, aspect, vp);
-                }
-                w.push_panes();
-            }
+        let shown = self.display_panes();
+        let pane_mons: Vec<usize> = (0..shown.len().max(instances.len()))
+            .map(|i| self.pane_monitor(i))
+            .collect();
+        let ctx = MonitorSyncContext {
+            instances,
+            target_mons: &pane_mons,
+            layout_sizes: &[],
+            shown: &shown,
+            slots: &self.slots,
+            cached_panes: &self.cached_panes,
+        };
+        for m in 0..self.outputs.len() {
+            let target_m = self.stage_target_monitor(m);
+            let Some(w) = self.outputs[m].as_mut() else {
+                continue;
+            };
+            w.preview_monitor_panes(m, target_m, &self.pane_owner, &ctx);
         }
-        #[cfg(unix)]
-        {
-            let shown = self.display_panes();
-            let slot_meta: Vec<(
-                PaneFit,
-                u8,
-                u8,
-                peerparty_protocol::session::VirtualAspect,
-                usize,
-            )> = self
-                .slots
-                .iter()
-                .map(|s| {
-                    (
-                        s.fit,
-                        s.z,
-                        s.rotation,
-                        s.aspect,
-                        usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)),
-                    )
-                })
-                .collect();
-            for m in 0..self.outputs.len() {
-                let Some(w) = self.outputs[m].as_mut() else {
-                    continue;
-                };
-                let target_m = if self.stage_host_monitor == Some(m) {
-                    self.stage_monitor.unwrap_or(m)
-                } else {
-                    m
-                };
-                for (i, inst) in instances.iter().enumerate() {
-                    let mon = slot_meta.get(i).map_or(0, |s| s.4);
-                    let on_target = mon == target_m;
-                    let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
-                    if !owned_here || target_m != m {
-                        if on_target && !inst.is_gone() {
-                            let (ring, frames) =
-                                self.cached_pixels.get(i).cloned().unwrap_or((None, None));
-                            w.set_preview_pixels(i, frames, ring);
-                        } else {
-                            w.set_preview_pixels(i, None, None);
-                        }
-                    }
-                }
-                let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
-                    .map(|i| {
-                        let (fit, z, rot, aspect, mon) = slot_meta.get(i).copied().unwrap_or((
-                            PaneFit::Fit,
-                            0,
-                            0,
-                            peerparty_protocol::session::VirtualAspect::MatchPane,
-                            0,
-                        ));
-                        if mon != target_m {
-                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
-                        }
-                        let p = shown[i];
-                        let (sw, sh) = self
-                            .cached_dmabufs
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .and_then(|d| d.surface())
-                            .map(|s| (s.surface.width, s.surface.height))
-                            .or_else(|| {
-                                self.cached_pixels
-                                    .get(i)
-                                    .and_then(|(_, f)| f.as_ref())
-                                    .map(|f| (f.width, f.height))
-                            })
-                            .or_else(|| {
-                                instances
-                                    .get(i)
-                                    .and_then(|inst| inst.viewport.as_ref())
-                                    .map(|v| (v.width, v.height))
-                            })
-                            .unwrap_or((0, 0));
-                        let (dest, uv) = compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
-                        (dest, uv, z, rot)
-                    })
-                    .collect();
-                w.show_panes(mon_panes);
-            }
-        }
-        #[cfg(not(any(windows, unix)))]
-        let _ = instances;
     }
 
     /// Another layout, now.
@@ -1448,104 +1039,141 @@ impl CompositorWindow {
 
     /// Primary output window handle (0: none).
     pub fn hwnd(&self) -> u64 {
-        #[cfg(windows)]
-        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
-            return w.hwnd as u64;
-        }
-        #[cfg(unix)]
-        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
-            return w.xid();
-        }
-        0
+        self.outputs
+            .first()
+            .and_then(Option::as_ref)
+            .map_or(0, CompositorOutput::window_handle)
     }
 
     /// Output window handle for monitor `m` (falling back to primary output).
     pub fn hwnd_for_monitor(&self, m: usize) -> u64 {
-        #[cfg(windows)]
-        {
-            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                return w.hwnd as u64;
-            }
-            self.hwnd()
-        }
-        #[cfg(unix)]
-        {
-            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                return w.xid();
-            }
-            self.hwnd()
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = m;
-            0
-        }
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .map(CompositorOutput::window_handle)
+            .unwrap_or_else(|| self.hwnd())
     }
 
     /// Output window handle hosting copy `i` (falling back to primary output).
     pub fn hwnd_for_pane(&self, i: usize) -> u64 {
-        #[cfg(windows)]
-        {
-            let m = self.pane_monitor(i);
-            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                return w.hwnd as u64;
-            }
-            self.hwnd()
-        }
-        #[cfg(unix)]
-        {
-            let m = self.pane_monitor(i);
-            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
-                return w.xid();
-            }
-            self.hwnd()
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = i;
-            0
-        }
+        self.hwnd_for_monitor(self.pane_monitor(i))
     }
 
     /// Game window HWND currently adopted into pane `i` (if any).
     pub fn source_hwnd(&self, i: usize) -> Option<isize> {
-        #[cfg(windows)]
+        let m = self.pane_monitor(i);
+        if let Some(h) = self
+            .outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.source_hwnd(i))
         {
-            let m = self.pane_monitor(i);
-            if let Some(h) = self
-                .outputs
-                .get(m)
-                .and_then(Option::as_ref)
-                .and_then(|w| w.source_hwnd(i))
-            {
-                return Some(h);
-            }
-            self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i))
+            return Some(h);
         }
-        #[cfg(not(windows))]
+        self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i))
+    }
+}
+
+#[cfg(windows)]
+impl CompositorWindow {
+    /// True if pane `i`'s output window has an active GPU compositor capable of drawing
+    /// per-pane corner toasts inside Layer 1 (under the Shell UI).
+    pub fn has_gpu_toast(&self, i: usize) -> bool {
+        let m = self.pane_monitor(i);
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .is_some_and(CompositorOutput::has_gpu_toast)
+    }
+
+    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
+    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::host::gpu::PaneToast>>) {
+        if self.cached_panes.len() <= i {
+            self.cached_panes.resize_with(i + 1, CachedPane::default);
+        }
+        if !self.cached_panes[i].set_toast(toast.clone()) {
+            return;
+        }
+        let m = self.pane_monitor(i);
+        if !self.is_previewing_other_monitor(m)
+            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
         {
-            let _ = i;
-            None
+            w.set_pane_toast_and_push(i, toast.clone());
+        }
+        if let Some(hm) = self.preview_host_for(m)
+            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+        {
+            wh.set_pane_toast_and_push(i, toast);
+        }
+    }
+
+    /// Sets or clears pane `i`'s top-left GPU performance HUD (drawn in Layer 1 during live play).
+    pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::host::gpu::PaneToast>>) {
+        if self.cached_panes.len() <= i {
+            self.cached_panes.resize_with(i + 1, CachedPane::default);
+        }
+        if !self.cached_panes[i].set_hud(hud.clone()) {
+            return;
+        }
+        let m = self.pane_monitor(i);
+        if !self.is_previewing_other_monitor(m)
+            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
+        {
+            w.set_pane_hud_and_push(i, hud.clone());
+        }
+        if let Some(hm) = self.preview_host_for(m)
+            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+        {
+            wh.set_pane_hud_and_push(i, hud);
         }
     }
 
     /// Ref-counted Win32 event handle waking the GPU compositor thread hosting pane `i`.
-    #[cfg(windows)]
     pub fn gpu_wake_handle_for(&self, i: usize) -> Option<Arc<crate::host::gpu::WakeHandle>> {
         let m = self.pane_monitor(i);
         self.outputs
             .get(m)
             .and_then(Option::as_ref)
             .or_else(|| self.outputs.first().and_then(Option::as_ref))
-            .and_then(|w| w.gpu.as_ref())
-            .map(crate::host::gpu::Gpu::wake_handle)
+            .and_then(CompositorOutput::gpu_wake_handle)
     }
 }
 
 #[cfg(unix)]
+impl CompositorWindow {
+    /// Returns whether monitor `m`'s DPI was resolved from a verified per-output source
+    /// (Wayland `wp_fractional_scale_v1`/`zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`/
+    /// `kwinoutputconfig.json`, or `XRRGetCrtcTransform`) rather than global `Xft.dpi`.
+    pub fn monitor_has_per_output_dpi(&self, m: usize) -> bool {
+        self.last_enumerated_names
+            .get(m)
+            .and_then(|n| n.as_deref())
+            .is_some_and(crate::backend::linux::display::output_has_per_output_dpi)
+    }
+
+    /// Returns live per-surface Wayland fractional scale (`wp_fractional_scale_v1`) when
+    /// monitor `m`'s output window is running natively on Wayland.
+    pub fn monitor_live_scale(&self, m: usize) -> Option<f32> {
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .and_then(|w| w.raw().live_scale())
+    }
+
+    /// Stable OS connector/device name for monitor `m` (e.g. `eDP-1`, `HDMI-A-1`).
+    pub fn monitor_name(&self, m: usize) -> Option<&str> {
+        self.last_enumerated_names.get(m).and_then(|n| n.as_deref())
+    }
+
+    /// Stable OS connector/device name for the monitor hosting copy `i`.
+    pub fn pane_monitor_name(&self, i: usize) -> Option<&str> {
+        self.monitor_name(self.pane_monitor(i))
+    }
+}
+
 impl Drop for CompositorWindow {
     fn drop(&mut self) {
-        // Signal all output render threads to quit in parallel before `Vec<Option<LinuxWindow>>`
+        // Signal all output render threads to quit in parallel before `Vec<Option<CompositorOutput>>`
         // drops and joins them sequentially, so Monitor 1 begins tearing down immediately while
         // Monitor 0 exits.
         for w in self.outputs.iter().flatten() {
