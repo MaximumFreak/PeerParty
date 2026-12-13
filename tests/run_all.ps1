@@ -46,6 +46,8 @@
 # -Label '*pattern*' keeps the builds whose labels match.
 # Usage: tests\run_all.ps1 [-SkipBuild] [-AllBuilds [-Label <pattern>]] [-Only photon,eos_rtc,...] [-Jobs <n>]
 param([switch]$SkipBuild, [switch]$AllBuilds, [string]$Label = '*', [string[]]$Only = @(), [int]$Jobs = 0)
+# PowerShell -File passes `-Only a,b` as a single string; normalize comma-separated entries.
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 # cargo and peerparty report on stderr; Windows PowerShell would stop on that.
 $ErrorActionPreference = 'Continue'
 # Everything binds to 127.0.0.1 (no Windows Firewall prompts); copies meet through the
@@ -656,4 +658,8 @@ finally {
 ''
 $results | Format-Table -AutoSize | Out-String -Width 200
 'total {0:n0}s, run {1}' -f ((Get-Date) - $suiteStart).TotalSeconds, $RunId
+if ($Only.Count -gt 0 -and $results.Count -eq 0) {
+    Write-Error "No tests matched -Only ($($Only -join ', '))"
+    exit 1
+}
 if ($results | Where-Object Result -eq 'FAIL') { exit 1 }
