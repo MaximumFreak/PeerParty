@@ -1200,6 +1200,17 @@ mod devices {
         }
     }
 
+    /// Whether the waveIn fallback loop should reopen to follow a mic change or retry AEC
+    /// after a speaker/mic change.
+    pub(super) fn should_reopen_wave_in(
+        aec: bool,
+        aec_failed_for: Option<&[Option<Endpoint>; 2]>,
+        opened_for: &[Option<Endpoint>; 2],
+        now: &[Option<Endpoint>; 2],
+    ) -> bool {
+        now[0] != opened_for[0] || (aec && now[0].is_some() && aec_failed_for != Some(now))
+    }
+
     fn capture_loop() {
         let mut gate = Gate { hold: 0 };
         let aec = aec_wanted();
@@ -1267,7 +1278,8 @@ mod devices {
             while WANT_IN.load(Ordering::Relaxed) {
                 if checked.elapsed() >= RECHECK {
                     checked = Instant::now();
-                    if targets()[0] != target[0] {
+                    let now = targets();
+                    if should_reopen_wave_in(aec, aec_failed_for.as_ref(), &target, &now) {
                         break;
                     }
                 }
@@ -1734,5 +1746,27 @@ mod tests {
             assert!(g.open(&[0; 320]));
         }
         assert!(!g.open(&[0; 320]));
+    }
+
+    #[test]
+    fn wave_in_fallback_reopens_to_retry_aec_on_speaker_switch() {
+        let ep = |id: &str| Endpoint { id: id.into(), name: id.into() };
+        let initial = [Some(ep("mic-a")), Some(ep("spk-a"))];
+        let speaker_changed = [Some(ep("mic-a")), Some(ep("spk-b"))];
+        let mic_changed = [Some(ep("mic-b")), Some(ep("spk-a"))];
+        let no_mic_a = [None, Some(ep("spk-a"))];
+        let no_mic_b = [None, Some(ep("spk-b"))];
+
+        // Unchanged pair stays on waveIn.
+        assert!(!devices::should_reopen_wave_in(true, Some(&initial), &initial, &initial));
+        // Switching speakers while AEC is enabled breaks out to retry AEC.
+        assert!(devices::should_reopen_wave_in(true, Some(&initial), &initial, &speaker_changed));
+        // Switching speakers when AEC is disabled does not interrupt waveIn.
+        assert!(!devices::should_reopen_wave_in(false, None, &initial, &speaker_changed));
+        // Switching microphones always reopens waveIn.
+        assert!(devices::should_reopen_wave_in(false, None, &initial, &mic_changed));
+        assert!(devices::should_reopen_wave_in(true, Some(&initial), &initial, &mic_changed));
+        // Without a mic endpoint, speaker changes don't reopen waveIn.
+        assert!(!devices::should_reopen_wave_in(true, None, &no_mic_a, &no_mic_b));
     }
 }
