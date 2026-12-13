@@ -821,10 +821,31 @@ fn creating_swapchain_falls_back_cleanly_when_virtual_unavailable() {
 
 #[test]
 fn virtual_swapchain_submit_lock_reentrancy_guard() {
+    let q = 0x1234_5678usize;
     assert!(!virtual_swapchain::in_internal_submit());
-    let inside = virtual_swapchain::with_submit_lock(virtual_swapchain::in_internal_submit);
+    let inside =
+        virtual_swapchain::with_queue_submit_lock(q, virtual_swapchain::in_internal_submit);
     assert!(inside);
     assert!(!virtual_swapchain::in_internal_submit());
+    virtual_swapchain::forget_queue_submit_locks(&[q]);
+}
+
+#[test]
+fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
+    let q1 = 0xdead_0001usize;
+    let q2 = 0xdead_0002usize;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b1 = std::sync::Arc::clone(&barrier);
+    let t1 = std::thread::spawn(move || {
+        virtual_swapchain::with_queue_submit_lock(q1, || {
+            b1.wait();
+        });
+    });
+    virtual_swapchain::with_queue_submit_lock(q2, || {
+        barrier.wait();
+    });
+    t1.join().expect("queue 1 thread completed");
+    virtual_swapchain::forget_queue_submit_locks(&[q1, q2]);
 }
 
 #[test]

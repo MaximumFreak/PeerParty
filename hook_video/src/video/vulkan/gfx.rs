@@ -1070,11 +1070,13 @@ pub(super) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         signals: &sem,
     };
     let submit_fn = fx.submit;
-    // Release WORLD before acquiring VIRTUAL_SUBMIT_LOCK / calling into the driver so we
-    // never invert lock order with hooked queue submits or block other threads on WORLD.
+    // Release WORLD before acquiring the per-queue submit lock / calling into the driver so
+    // we never invert lock order with hooked queue submits or block other threads on WORLD.
     drop(w);
     let submit_res = if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) {
-        virtual_swapchain::with_submit_lock(|| unsafe { (submit_fn)(queue, 1, &submit, fence) })
+        virtual_swapchain::with_queue_submit_lock(queue, || unsafe {
+            (submit_fn)(queue, 1, &submit, fence)
+        })
     } else {
         unsafe { (submit_fn)(queue, 1, &submit, fence) }
     };

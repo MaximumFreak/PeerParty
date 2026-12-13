@@ -53,42 +53,49 @@ pub(super) struct Real {
 /// The last ones the game was given by either lookup. `vkGetInstanceProcAddr`'s are the
 /// loader's, which work for every device; `vkGetDeviceProcAddr`'s are one device's driver
 /// functions, which must only be called for that device (`DEV_REAL`).
-pub(super) static REAL: Mutex<Real> = Mutex::new(
-    "video.vk.real",
-    Real {
-        create_device: 0,
-        get_queue: 0,
-        get_queue2: 0,
-        create_swapchain: 0,
-        destroy_swapchain: 0,
-        get_swapchain_images: 0,
-        acquire_next_image: 0,
-        acquire_next_image2: 0,
-        present: 0,
-        queue_submit: 0,
-        queue_submit2: 0,
-        queue_submit2_khr: 0,
-        destroy_device: 0,
-        create_surface: 0,
-        get_mem_props2: 0,
-        get_mem_props2_khr: 0,
-    },
-);
+pub(super) static REAL: RwLock<Real> = RwLock::new(Real {
+    create_device: 0,
+    get_queue: 0,
+    get_queue2: 0,
+    create_swapchain: 0,
+    destroy_swapchain: 0,
+    get_swapchain_images: 0,
+    acquire_next_image: 0,
+    acquire_next_image2: 0,
+    present: 0,
+    queue_submit: 0,
+    queue_submit2: 0,
+    queue_submit2_khr: 0,
+    destroy_device: 0,
+    create_surface: 0,
+    get_mem_props2: 0,
+    get_mem_props2_khr: 0,
+});
 
 /// Per device: the real functions `vkGetDeviceProcAddr` gave for it.
-pub(super) static DEV_REAL: LazyLock<Mutex<HashMap<usize, Real>>> =
-    LazyLock::new(|| Mutex::new("video.vk.dev_real", HashMap::new()));
+pub(super) static DEV_REAL: LazyLock<RwLock<HashMap<usize, Real>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Read-heavy `VkQueue -> VkDevice` lookup mirror so hot-path `vkQueueSubmit*` and
+/// `vkQueuePresentKHR` calls never contend on `WORLD`.
+pub(super) static QUEUE_DEVS: LazyLock<RwLock<HashMap<usize, usize>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+#[inline]
+pub(super) fn device_for_queue(queue: usize) -> Option<usize> {
+    QUEUE_DEVS.read().get(&queue).copied()
+}
 
 /// The real `which` for `dev`: its own driver's when the game looked it up on that device,
 /// else the last one handed out.
 pub(super) fn real_for(dev: Option<usize>, which: fn(&Real) -> Pfn) -> Pfn {
     if let Some(d) = dev
-        && let Some(r) = crate::sys::lock(&DEV_REAL).get(&d)
+        && let Some(r) = DEV_REAL.read().get(&d)
         && which(r) != 0
     {
         return which(r);
     }
-    which(&crate::sys::lock(&REAL))
+    which(&REAL.read())
 }
 
 /// The surfaces made, and their windows (the most recent last, a few kept).
@@ -272,9 +279,9 @@ pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
         ),
         _ => return None,
     };
-    set(&mut crate::sys::lock(&REAL), real);
+    set(&mut REAL.write(), real);
     if let Some(d) = dev {
-        set(crate::sys::lock(&DEV_REAL).entry(d).or_default(), real);
+        set(DEV_REAL.write().entry(d).or_default(), real);
     }
     Some(mine)
 }
@@ -558,10 +565,13 @@ crate::sys::ffi::ffi_fn! {
 }
 
 pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
-    if !out.is_null() && unsafe { *out } != 0 {
-        crate::sys::lock(&WORLD)
-            .queues
-            .insert(unsafe { *out }, (dev, family));
+    if !out.is_null() {
+        let q = unsafe { *out };
+        if q != 0 {
+            crate::sys::lock(&WORLD).queues.insert(q, (dev, family));
+            QUEUE_DEVS.write().insert(q, dev);
+            virtual_swapchain::ensure_queue_submit_lock(q);
+        }
     }
 }
 
@@ -874,10 +884,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
-        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let dev = device_for_queue(queue);
         let real: QueueSubmit = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -886,7 +896,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit_export(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_submit_lock(|| unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) });
         }
         unsafe { X_QUEUE_SUBMIT.get().unwrap().call(queue, count, submits, fence) }
     }
@@ -894,10 +904,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let dev = device_for_queue(queue);
         let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -905,10 +915,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2_khr(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
-        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let dev = device_for_queue(queue);
         let real: QueueSubmit2 = unsafe { std::mem::transmute(real_for(dev, |r| r.queue_submit2_khr)) };
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_submit_lock(|| unsafe { real(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { real(queue, count, submits, fence) });
         }
         unsafe { real(queue, count, submits, fence) }
     }
@@ -917,7 +927,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_submit2_export(queue: usize, count: u32, submits: usize, fence: u64) -> i32 {
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_submit_lock(|| unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) });
+            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) });
         }
         unsafe { X_QUEUE_SUBMIT2.get().unwrap().call(queue, count, submits, fence) }
     }
@@ -981,12 +991,20 @@ crate::sys::ffi::ffi_fn! {
 /// Everything PeerParty made on a device goes before it does (after it's idle), with
 /// what it knew of its queues and swap chains.
 pub(super) fn forget_device(dev: usize) {
-    let (d, swaps, vswaps) = {
+    let (d, swaps, vswaps, removed_queues) = {
         let mut w = crate::sys::lock(&WORLD);
         let Some(d) = w.devices.remove(&dev) else {
             return;
         };
-        w.queues.retain(|_, q| q.0 != dev);
+        let mut removed_queues = Vec::new();
+        w.queues.retain(|&q, info| {
+            if info.0 == dev {
+                removed_queues.push(q);
+                false
+            } else {
+                true
+            }
+        });
         let ids: Vec<u64> = w
             .swaps
             .iter()
@@ -1006,12 +1024,14 @@ pub(super) fn forget_device(dev: usize) {
             .collect();
         virtual_swapchain::sync_has_virtual_swapchain(&w);
         forget_window(&ids);
-        (d, swaps, vswaps)
+        (d, swaps, vswaps, removed_queues)
     };
     let drew = d.gfx.is_some();
     let copied = d.capture.as_ref().is_some_and(|c| c.made_anything()) || !vswaps.is_empty();
     d.destroy(dev, swaps, vswaps);
-    crate::sys::lock(&DEV_REAL).remove(&dev);
+    QUEUE_DEVS.write().retain(|_, d| *d != dev);
+    virtual_swapchain::forget_queue_submit_locks(&removed_queues);
+    DEV_REAL.write().remove(&dev);
     if drew || copied {
         log!(
             "video: the game destroyed a Vulkan device; what PeerParty made on it (the overlay's objects, the frames' copies) went first"
@@ -1042,7 +1062,7 @@ pub fn presented_recently() -> bool {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
-        let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+        let dev = device_for_queue(queue);
         let real: QueuePresent = unsafe { std::mem::transmute(real_for(dev, |r| r.present)) };
         presenting(&|q, i| unsafe { real(q, i) }, queue, info)
     }
@@ -1213,7 +1233,8 @@ pub(super) fn presenting(
                         real_results.as_mut_ptr()
                     },
                 };
-                let real_res = virtual_swapchain::with_submit_lock(|| real(queue, &filtered));
+                let real_res =
+                    virtual_swapchain::with_queue_submit_lock(queue, || real(queue, &filtered));
                 if !i.results.is_null() {
                     for (r_pos, &batch_i) in real_indices.iter().enumerate() {
                         unsafe { *i.results.add(batch_i) = real_results[r_pos] };
@@ -1237,7 +1258,7 @@ pub(super) fn presenting(
         if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire)
             && !virtual_swapchain::in_internal_submit()
         {
-            virtual_swapchain::with_submit_lock(|| real(queue, p))
+            virtual_swapchain::with_queue_submit_lock(queue, || real(queue, p))
         } else {
             real(queue, p)
         }
