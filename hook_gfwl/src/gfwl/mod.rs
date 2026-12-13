@@ -608,6 +608,9 @@ mod tests {
 
     #[test]
     fn notifications_respect_listener_areas_and_enum_checks_buffer_size() {
+        let _guard = state::NOTIFY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sys_h = state::create_listener(0x01); // XNOTIFY_SYSTEM
         let live_h = state::create_listener(0x02); // XNOTIFY_LIVE
         // Drain any initial startup notifications from both areas.
