@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::procfs;
 
@@ -430,4 +430,45 @@ pub fn shared_udp_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
         return Err(io::Error::last_os_error());
     }
     Ok(UdpSocket::from(sock))
+}
+
+/// Waits up to `timeout` for `listener` to become readable (incoming connection or
+/// socket error ready for `accept`), retrying on `EINTR`. Returns `Ok(true)` if ready,
+/// `Ok(false)` on timeout.
+pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::Result<bool> {
+    let deadline = Instant::now().checked_add(timeout);
+    let mut pfd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let ms = match deadline {
+            Some(dl) => {
+                let remaining = dl.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    0
+                } else {
+                    remaining.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int
+                }
+            }
+            None => libc::c_int::MAX,
+        };
+        pfd.revents = 0;
+        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if rc > 0 {
+            return Ok(true);
+        }
+        if rc == 0 {
+            return Ok(false);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Ok(false);
+            }
+            continue;
+        }
+        return Err(err);
+    }
 }

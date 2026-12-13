@@ -857,7 +857,7 @@ impl Forwarder {
             .name("peerparty-ipfwd-accept".into())
             .spawn(move || {
                 let _own = own;
-                if let Some(stream) = crate::accept_with_deadline(&listener, OPEN_WAIT, Duration::from_millis(5)) {
+                if let Some(stream) = crate::accept_with_deadline(&listener, OPEN_WAIT) {
                     me.run_tcp(peer, socket, stream, true, Some((addr, n)));
                 } else {
                     me.remove_tcp_dest(addr, n);

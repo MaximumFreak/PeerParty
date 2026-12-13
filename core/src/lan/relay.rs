@@ -339,7 +339,7 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
     mesh.dial_local(addr.port(), st.far);
     let _ = thread::Builder::new().name("peerparty-relay".into()).spawn(move || {
         let _own = own;
-        match crate::accept_with_deadline(&st.listener, RELAY_TRY, Duration::from_millis(10)) {
+        match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
             Some(tcp) => pump(this, st.key, addr, tcp, st.rx),
             None => closed(&this, st.key, addr),
         }

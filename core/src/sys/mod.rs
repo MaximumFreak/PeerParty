@@ -45,8 +45,41 @@ pub(crate) fn data_dir_or_temp() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-    use std::time::Duration;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn wait_listener_readable_times_out_when_idle() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let t0 = Instant::now();
+        assert!(!wait_listener_readable(&listener, Duration::from_millis(25)).unwrap());
+        assert!(t0.elapsed() >= Duration::from_millis(15));
+    }
+
+    #[test]
+    fn wait_listener_readable_wakes_immediately_on_connect() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            TcpStream::connect(addr).unwrap()
+        });
+        let t0 = Instant::now();
+        assert!(wait_listener_readable(&listener, Duration::from_secs(2)).unwrap());
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        let (_accepted, _) = listener.accept().unwrap();
+        let _client_stream = client.join().unwrap();
+    }
+
+    #[test]
+    fn wait_listener_readable_zero_timeout_polls_without_blocking() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(!wait_listener_readable(&listener, Duration::ZERO).unwrap());
+        let _client = TcpStream::connect(addr).unwrap();
+        assert!(wait_listener_readable(&listener, Duration::from_millis(200)).unwrap());
+        assert!(wait_listener_readable(&listener, Duration::ZERO).unwrap());
+    }
 
     #[test]
     fn send_batch_handles_empty_single_multi_and_over_cap_ipv4() {

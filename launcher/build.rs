@@ -83,6 +83,113 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Parses `[workspace] members` from root `Cargo.toml` (pure std, single- or multi-line)
+/// and returns every member that feeds the hook DLL build (`hook`, `hook_*`, `core`, `protocol`).
+fn workspace_hook_crates(root: &Path) -> Vec<String> {
+    let manifest_path = root.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", manifest_path.display()));
+    let mut in_workspace = false;
+    let mut in_members = false;
+    let mut members = Vec::new();
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !in_members {
+            if line.starts_with('[') {
+                in_workspace = line == "[workspace]";
+                continue;
+            }
+            if !in_workspace {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("members") else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let Some(rest) = rest.strip_prefix('=') else {
+                continue;
+            };
+            let Some(after_bracket) = rest.trim_start().strip_prefix('[') else {
+                continue;
+            };
+            in_members = true;
+            if collect_toml_strings(after_bracket, &mut members) {
+                break;
+            }
+        } else if collect_toml_strings(line, &mut members) {
+            break;
+        }
+    }
+    let crates: Vec<String> = members
+        .into_iter()
+        .filter(|m| m == "hook" || m.starts_with("hook_") || m == "core" || m == "protocol")
+        .collect();
+    assert!(
+        !crates.is_empty(),
+        "no hook/core/protocol members found in {}",
+        manifest_path.display()
+    );
+    crates
+}
+
+/// Strips a `# ...` TOML comment outside of quoted strings.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '#' {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+/// Extracts quoted string literals from a slice of a TOML string array, returning `true`
+/// once the closing `]` is reached.
+fn collect_toml_strings(s: &str, out: &mut Vec<String>) -> bool {
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ']' => return true,
+            '"' | '\'' => {
+                let quote = ch;
+                let mut val = String::new();
+                let mut escaped = false;
+                for c in chars.by_ref() {
+                    if escaped {
+                        val.push(c);
+                        escaped = false;
+                    } else if quote == '"' && c == '\\' {
+                        escaped = true;
+                    } else if c == quote {
+                        break;
+                    } else {
+                        val.push(c);
+                    }
+                }
+                if !val.is_empty() {
+                    out.push(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
         .parent()
@@ -97,51 +204,17 @@ fn main() {
     // the launcher itself), and watching them ran the nested build on every edit.
     // Only what the DLL is compiled from: not core's integration tests or examples,
     // which a test run edits most and the hook doesn't contain.
-    for p in [
-        "hook/src",
-        "hook/build.rs",
-        "hook/Cargo.toml",
-        "hook_rt/src",
-        "hook_rt/Cargo.toml",
-        "hook_input/src",
-        "hook_input/Cargo.toml",
-        "hook_photon/src",
-        "hook_photon/Cargo.toml",
-        "hook_rallyhere/src",
-        "hook_rallyhere/Cargo.toml",
-        "hook_video/src",
-        "hook_video/Cargo.toml",
-        "hook_voice/src",
-        "hook_voice/Cargo.toml",
-        "hook_xboxlive/src",
-        "hook_xboxlive/Cargo.toml",
-        "hook_demonware/src",
-        "hook_demonware/Cargo.toml",
-        "hook_eos/src",
-        "hook_eos/Cargo.toml",
-        "hook_galaxy/src",
-        "hook_galaxy/Cargo.toml",
-        "hook_gfwl/src",
-        "hook_gfwl/Cargo.toml",
-        "hook_playfab/src",
-        "hook_playfab/Cargo.toml",
-        "hook_steam/src",
-        "hook_steam/Cargo.toml",
-        "hook_ugs/src",
-        "hook_ugs/Cargo.toml",
-        "core/src",
-        "core/Cargo.toml",
-        "protocol/src",
-        "protocol/Cargo.toml",
-        "vendor",
-        "Cargo.toml",
-        "Cargo.lock",
-        ".cargo/config.toml",
-    ] {
-        println!(
-            "cargo:rerun-if-changed={}",
-            Path::new(&root).join(p).display()
-        );
+    for member in workspace_hook_crates(&root) {
+        let dir = root.join(&member);
+        println!("cargo:rerun-if-changed={}", dir.join("src").display());
+        let build_rs = dir.join("build.rs");
+        if build_rs.is_file() {
+            println!("cargo:rerun-if-changed={}", build_rs.display());
+        }
+        println!("cargo:rerun-if-changed={}", dir.join("Cargo.toml").display());
+    }
+    for p in ["vendor", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"] {
+        println!("cargo:rerun-if-changed={}", root.join(p).display());
     }
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let hook_dir = env::var_os("PEERPARTY_HOOK_DIR").map(PathBuf::from).filter(|d| !d.as_os_str().is_empty());
