@@ -46,12 +46,16 @@ static LOGGED: AtomicBool = AtomicBool::new(false);
 
 static GET_SYSTEM_INFO: OnceLock<GenericDetour<GetSystemInfoFn>> = OnceLock::new();
 static GET_NATIVE_SYSTEM_INFO: OnceLock<GenericDetour<GetSystemInfoFn>> = OnceLock::new();
-static GET_ACTIVE_PROCESSOR_COUNT: OnceLock<GenericDetour<GetActiveProcessorCountFn>> = OnceLock::new();
+static GET_ACTIVE_PROCESSOR_COUNT: OnceLock<GenericDetour<GetActiveProcessorCountFn>> =
+    OnceLock::new();
 
 /// Arms CPU core-count hooks if `PEERPARTY_CPU_CORES` requests a cap smaller than the
 /// machine's logical processor count.
 pub fn init_from_env() {
-    let Some(cap) = crate::config::HookConfig::global().cpu_cores.filter(|&c| c >= 1) else {
+    let Some(cap) = crate::config::HookConfig::global()
+        .cpu_cores
+        .filter(|&c| c >= 1)
+    else {
         return;
     };
     let mut real_info = SystemInfo::default();
@@ -66,24 +70,51 @@ pub fn init_from_env() {
     let mut hooked = 0usize;
     if let Some(addr) = resolve_kernel(c"GetSystemInfo") {
         let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(&GET_SYSTEM_INFO, target, get_system_info_hook as GetSystemInfoFn, "cpu", "GetSystemInfo", true) == crate::sys::detour::Armed::Hooked {
+        if crate::sys::detour::try_arm(
+            &GET_SYSTEM_INFO,
+            target,
+            get_system_info_hook as GetSystemInfoFn,
+            "cpu",
+            "GetSystemInfo",
+            true,
+        ) == crate::sys::detour::Armed::Hooked
+        {
             hooked += 1;
         }
     }
     if let Some(addr) = resolve_kernel(c"GetNativeSystemInfo") {
         let target: GetSystemInfoFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(&GET_NATIVE_SYSTEM_INFO, target, get_native_system_info_hook as GetSystemInfoFn, "cpu", "GetNativeSystemInfo", true) == crate::sys::detour::Armed::Hooked {
+        if crate::sys::detour::try_arm(
+            &GET_NATIVE_SYSTEM_INFO,
+            target,
+            get_native_system_info_hook as GetSystemInfoFn,
+            "cpu",
+            "GetNativeSystemInfo",
+            true,
+        ) == crate::sys::detour::Armed::Hooked
+        {
             hooked += 1;
         }
     }
     if let Some(addr) = resolve_kernel(c"GetActiveProcessorCount") {
         let target: GetActiveProcessorCountFn = unsafe { std::mem::transmute(addr) };
-        if crate::sys::detour::try_arm(&GET_ACTIVE_PROCESSOR_COUNT, target, get_active_processor_count_hook as GetActiveProcessorCountFn, "cpu", "GetActiveProcessorCount", true) == crate::sys::detour::Armed::Hooked {
+        if crate::sys::detour::try_arm(
+            &GET_ACTIVE_PROCESSOR_COUNT,
+            target,
+            get_active_processor_count_hook as GetActiveProcessorCountFn,
+            "cpu",
+            "GetActiveProcessorCount",
+            true,
+        ) == crate::sys::detour::Armed::Hooked
+        {
             hooked += 1;
         }
     }
     if hooked > 0 {
-        log!("cpu: reporting {cap} of {} logical cores to this split-screen copy ({hooked} hooks)", real_info.number_of_processors);
+        log!(
+            "cpu: reporting {cap} of {} logical cores to this split-screen copy ({hooked} hooks)",
+            real_info.number_of_processors
+        );
     }
 }
 
@@ -171,7 +202,11 @@ mod tests {
 
     #[test]
     fn clamps_system_info_and_processor_counts() {
-        let mut info = SystemInfo { number_of_processors: 16, active_processor_mask: 0xFFFF, ..Default::default() };
+        let mut info = SystemInfo {
+            number_of_processors: 16,
+            active_processor_mask: 0xFFFF,
+            ..Default::default()
+        };
         clamp_system_info(&mut info, 8);
         assert_eq!(info.number_of_processors, 8);
         assert_eq!(info.active_processor_mask, 0x00FF);
@@ -181,14 +216,22 @@ mod tests {
         assert_eq!(clamp_mask(0b1010, 4), 0b1010);
 
         // Never inflates a smaller machine.
-        let mut small = SystemInfo { number_of_processors: 4, active_processor_mask: 0xF, ..Default::default() };
+        let mut small = SystemInfo {
+            number_of_processors: 4,
+            active_processor_mask: 0xF,
+            ..Default::default()
+        };
         clamp_system_info(&mut small, 8);
         assert_eq!(small.number_of_processors, 4);
         assert_eq!(small.active_processor_mask, 0xF);
 
         assert_eq!(clamp_processor_count(0, 16, 6), 6);
         assert_eq!(clamp_processor_count(ALL_PROCESSOR_GROUPS, 16, 6), 6);
-        assert_eq!(clamp_processor_count(1, 16, 6), 16, "other groups untouched");
+        assert_eq!(
+            clamp_processor_count(1, 16, 6),
+            16,
+            "other groups untouched"
+        );
         assert_eq!(clamp_processor_count(0, 4, 6), 4, "never inflates");
         assert_eq!(clamp_processor_count(0, 16, 0), 16, "0 disables");
     }

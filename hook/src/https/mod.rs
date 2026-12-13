@@ -52,7 +52,8 @@ pub fn services() -> &'static [&'static HttpsService] {
 /// The service a request's `Host` header names.
 pub fn service_for(host: Option<&str>) -> &'static HttpsService {
     let all = services();
-    host.and_then(|h| all.iter().find(|s| (s.is_host)(h))).unwrap_or(&all[all.len() - 1])
+    host.and_then(|h| all.iter().find(|s| (s.is_host)(h)))
+        .unwrap_or(&all[all.len() - 1])
 }
 
 /// Every name the certificate carries, each once.
@@ -175,8 +176,14 @@ mod tests {
 
     #[test]
     fn requests_go_to_the_service_their_host_names() {
-        assert_eq!(service_for(Some("Lobby.Services.Api.Unity.Com:443")).name, "ugs");
-        assert_eq!(service_for(Some("title-pc-auth3.prod.demonware.net")).name, "demonware");
+        assert_eq!(
+            service_for(Some("Lobby.Services.Api.Unity.Com:443")).name,
+            "ugs"
+        );
+        assert_eq!(
+            service_for(Some("title-pc-auth3.prod.demonware.net")).name,
+            "demonware"
+        );
         assert_eq!(service_for(Some("social.xboxlive.com")).name, "xboxlive");
         assert_eq!(service_for(Some("a3cac.playfabapi.com")).name, "playfab");
         assert_eq!(service_for(Some("api.steampowered.com")).name, "steam");
@@ -188,17 +195,31 @@ mod tests {
         assert_eq!(service_for(None).name, "playfab");
         assert_eq!(services().last().unwrap().name, "playfab");
         let names = cert_names();
-        for n in ["*.playfabapi.com", "playfabapi.com", "*.services.api.unity.com", "wire.unity3d.com", "*.demonware.net", "privacy.xboxlive.com", "api.steampowered.com"] {
+        for n in [
+            "*.playfabapi.com",
+            "playfabapi.com",
+            "*.services.api.unity.com",
+            "wire.unity3d.com",
+            "*.demonware.net",
+            "privacy.xboxlive.com",
+            "api.steampowered.com",
+        ] {
             assert!(names.contains(&n), "{n}");
         }
-        assert_eq!(names.len(), names.iter().collect::<std::collections::HashSet<_>>().len(), "each once");
+        assert_eq!(
+            names.len(),
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            "each once"
+        );
     }
 
     #[test]
     fn loopback_addresses_are_this_processs_own() {
         let a: Vec<Ipv4Addr> = addresses().collect();
         assert_eq!(a.len(), 64);
-        assert!(a.iter().all(|ip| ip.octets()[0] == 127 && (80..96).contains(&ip.octets()[1]) && ip.octets()[3] != 0));
+        assert!(a.iter().all(|ip| ip.octets()[0] == 127
+            && (80..96).contains(&ip.octets()[1])
+            && ip.octets()[3] != 0));
     }
 
     /// The server answers .NET Framework's HttpClient (what PlayFab's C# SDK uses)
@@ -223,13 +244,20 @@ foreach ($i in 1..2) {{
 }}
 "#
         );
-        let file = std::env::temp_dir().join(format!("peerparty-playfab-test-{}.ps1", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("peerparty-playfab-test-{}.ps1", std::process::id()));
         std::fs::write(&file, script).unwrap();
         use std::os::windows::process::CommandExt;
         let out = std::process::Command::new("powershell")
             // No console window of its own (tests mustn't flash one on screen).
             .creation_flags(0x0800_0000)
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
             .arg(&file)
             .output()
             .expect("powershell");
@@ -244,10 +272,22 @@ foreach ($i in 1..2) {{
             .map(str::trim)
             .filter(|l| *l == "200" || *l == "503")
             .collect();
-        assert_eq!(statuses.len(), 2, "stdout: {text}
-stderr: {err}");
+        assert_eq!(
+            statuses.len(),
+            2,
+            "stdout: {text}
+stderr: {err}"
+        );
         let signed_in = statuses.iter().filter(|s| **s == "200").count();
-        assert_eq!(text.matches("\"Type\":\"title_player_account\"").count(), signed_in, "{text}");
-        assert_eq!(text.matches("PeerParty's LAN isn't running").count(), 2 - signed_in, "{text}");
+        assert_eq!(
+            text.matches("\"Type\":\"title_player_account\"").count(),
+            signed_in,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("PeerParty's LAN isn't running").count(),
+            2 - signed_in,
+            "{text}"
+        );
     }
 }

@@ -71,18 +71,60 @@ fn filters_and_sorts_like_playfab() {
     assert_eq!(f.len(), 4);
     assert_eq!(f[1].value, Operand::Text("Capture The Flag".into()));
     let me = PeerId::random();
-    let good = lobby("a", 2, &[("s:string_key1", "Capture The Flag"), ("s:number_key10", "60"), ("lock", "0")]);
-    let locked = lobby("b", 2, &[("s:string_key1", "Capture The Flag"), ("s:number_key10", "60"), ("lock", "1")]);
-    let low = lobby("c", 1, &[("s:string_key1", "Capture The Flag"), ("s:number_key10", "7")]);
-    let full = lobby("d", 3, &[("s:string_key1", "Capture The Flag"), ("s:number_key10", "99")]);
+    let good = lobby(
+        "a",
+        2,
+        &[
+            ("s:string_key1", "Capture The Flag"),
+            ("s:number_key10", "60"),
+            ("lock", "0"),
+        ],
+    );
+    let locked = lobby(
+        "b",
+        2,
+        &[
+            ("s:string_key1", "Capture The Flag"),
+            ("s:number_key10", "60"),
+            ("lock", "1"),
+        ],
+    );
+    let low = lobby(
+        "c",
+        1,
+        &[
+            ("s:string_key1", "Capture The Flag"),
+            ("s:number_key10", "7"),
+        ],
+    );
+    let full = lobby(
+        "d",
+        3,
+        &[
+            ("s:string_key1", "Capture The Flag"),
+            ("s:number_key10", "99"),
+        ],
+    );
     let holds = |l: &Lobby| f.iter().all(|c| clause_holds(l, me, c));
     assert!(holds(&good));
     assert!(!holds(&locked));
     assert!(!holds(&low));
     assert!(!holds(&full));
-    assert!(parse_filter("lobby/amMember eq false").iter().all(|c| clause_holds(&good, me, c)));
-    assert!(parse_filter("string_key2 ne 'x'").iter().all(|c| clause_holds(&good, me, c)));
-    assert!(!parse_filter("string_key2 eq 'x'").iter().all(|c| clause_holds(&good, me, c)));
+    assert!(
+        parse_filter("lobby/amMember eq false")
+            .iter()
+            .all(|c| clause_holds(&good, me, c))
+    );
+    assert!(
+        parse_filter("string_key2 ne 'x'")
+            .iter()
+            .all(|c| clause_holds(&good, me, c))
+    );
+    assert!(
+        !parse_filter("string_key2 eq 'x'")
+            .iter()
+            .all(|c| clause_holds(&good, me, c))
+    );
     assert!(parse_filter("").is_empty());
 
     let mut ls = vec![
@@ -91,13 +133,25 @@ fn filters_and_sorts_like_playfab() {
         lobby("z", 2, &[("s:number_key1", "6")]),
     ];
     sort_lobbies(&mut ls, me, &parse_sort("distance{number_key1=5} asc"));
-    assert_eq!(ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["y", "z", "x"]);
+    assert_eq!(
+        ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        ["y", "z", "x"]
+    );
     sort_lobbies(&mut ls, me, &parse_sort("lobby/memberCount desc"));
-    assert_eq!(ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["y", "z", "x"]);
+    assert_eq!(
+        ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        ["y", "z", "x"]
+    );
     sort_lobbies(&mut ls, me, &parse_sort("number_key1 asc"));
-    assert_eq!(ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["y", "z", "x"]);
+    assert_eq!(
+        ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        ["y", "z", "x"]
+    );
     sort_lobbies(&mut ls, me, &parse_sort("number_key1 desc"));
-    assert_eq!(ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["x", "z", "y"]);
+    assert_eq!(
+        ls.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+        ["x", "z", "y"]
+    );
 }
 
 #[test]
@@ -113,26 +167,57 @@ fn current_connect_answers_while_state_is_held() {
 fn rest_find_lobbies_filters_like_the_library() {
     let me = PeerId::random();
     let ls = vec![
-        lobby("a", 1, &[("s:string_key5", "CA3"), ("s:string_key4", "GoG")]),
-        lobby("b", 1, &[("s:string_key5", "N9W"), ("s:string_key4", "GoG")]),
+        lobby(
+            "a",
+            1,
+            &[("s:string_key5", "CA3"), ("s:string_key4", "GoG")],
+        ),
+        lobby(
+            "b",
+            1,
+            &[("s:string_key5", "N9W"), ("s:string_key4", "GoG")],
+        ),
     ];
-    let found = summaries(ls, me, "string_key5 eq 'CA3' and string_key4 eq 'GoG'", "", 50);
+    let found = summaries(
+        ls,
+        me,
+        "string_key5 eq 'CA3' and string_key4 eq 'GoG'",
+        "",
+        50,
+    );
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].connection, "LBL-a");
-    assert!(found[0].search.contains(&("string_key5".into(), "CA3".into())));
+    assert!(
+        found[0]
+            .search
+            .contains(&("string_key5".into(), "CA3".into()))
+    );
 }
 
 #[test]
 fn diffs_name_what_changed() {
     let a = lobby("a", 1, &[("s:mode", "race"), ("l:seed", "1")]);
-    let mut b = lobby("a", 2, &[("s:mode", "battle"), ("l:seed", "1"), ("l:map", "3")]);
-    b.members[0].attrs.push(str_attr("m:ready".into(), "1", false));
+    let mut b = lobby(
+        "a",
+        2,
+        &[("s:mode", "battle"), ("l:seed", "1"), ("l:map", "3")],
+    );
+    b.members[0]
+        .attrs
+        .push(str_attr("m:ready".into(), "1", false));
     let d = diff(&View::of(&a), &View::of(&b));
     assert_eq!(d.added, vec![("E1".to_string(), ENTITY_TYPE.to_string())]);
     assert!(d.removed.is_empty());
     assert_eq!(d.search, vec!["mode".to_string()]);
     assert_eq!(d.props, vec!["map".to_string()]);
-    assert_eq!(d.members, vec![("E0".to_string(), ENTITY_TYPE.to_string(), vec!["ready".to_string()])]);
+    assert_eq!(
+        d.members,
+        vec![(
+            "E0".to_string(),
+            ENTITY_TYPE.to_string(),
+            vec!["ready".to_string()]
+        )]
+    );
     assert!(!d.owner);
     let back = diff(&View::of(&b), &View::of(&a));
     assert_eq!(back.removed.len(), 1);
@@ -141,10 +226,17 @@ fn diffs_name_what_changed() {
 
 #[test]
 fn arrangement_names_the_creator() {
-    let m = match_mem("t1+t2", &[("AAAA".into(), "{}".into()), ("BBBB".into(), "{}".into())]);
+    let m = match_mem(
+        "t1+t2",
+        &[("AAAA".into(), "{}".into()), ("BBBB".into(), "{}".into())],
+    );
     let s = unsafe { text(m.details.arrangement as *const c_char) };
     assert_eq!(s, "LBA-AAAA-t1+t2");
-    let (creator, rest) = s.strip_prefix(ARRANGED_PREFIX).unwrap().split_once('-').unwrap();
+    let (creator, rest) = s
+        .strip_prefix(ARRANGED_PREFIX)
+        .unwrap()
+        .split_once('-')
+        .unwrap();
     assert_eq!((creator, rest), ("AAAA", "t1+t2"));
     assert_eq!(m.details.member_count, 2);
 }

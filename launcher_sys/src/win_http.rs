@@ -65,20 +65,45 @@ fn open_https_request(
     };
     unsafe {
         let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
-        let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
+        let session = H(WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        ));
         if session.0.is_null() {
             return Err(err("WinHttpOpen"));
         }
         WinHttpSetTimeouts(session.0, timeouts.0, timeouts.1, timeouts.2, timeouts.3);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+        let conn = H(WinHttpConnect(
+            session.0,
+            w(host).as_ptr(),
+            INTERNET_DEFAULT_HTTPS_PORT,
+            0,
+        ));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
-        let req = H(WinHttpOpenRequest(conn.0, w(method).as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        let req = H(WinHttpOpenRequest(
+            conn.0,
+            w(method).as_ptr(),
+            w(&path).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        ));
         if req.0.is_null() {
             return Err(err("WinHttpOpenRequest"));
         }
-        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&redirect_policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
+        if WinHttpSetOption(
+            req.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&redirect_policy as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+        {
             return Err(err("WinHttpSetOption"));
         }
         let headers = w(hdr_text);
@@ -86,16 +111,37 @@ fn open_https_request(
             Some(b) if !b.is_empty() => b.as_ptr().cast(),
             _ => std::ptr::null(),
         };
-        if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, body_ptr, body_len, body_len, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+        if WinHttpSendRequest(
+            req.0,
+            headers.as_ptr(),
+            u32::MAX,
+            body_ptr,
+            body_len,
+            body_len,
+            0,
+        ) == 0
+            || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0
+        {
             return Err(err("the request failed"));
         }
         let mut code = 0u32;
         let mut len = 4u32;
-        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            (&mut code as *mut u32).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+        );
         if !ok_status(code) {
             return Err(format!("HTTP {code}"));
         }
-        Ok(HttpsRequest { req, _conn: conn, _session: session })
+        Ok(HttpsRequest {
+            req,
+            _conn: conn,
+            _session: session,
+        })
     }
 }
 
@@ -104,7 +150,8 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let mut n = 0u32;
-        if unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) } == 0 {
+        if unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) } == 0
+        {
             return Err(err("reading the answer"));
         }
         if n == 0 {
@@ -166,7 +213,11 @@ pub fn download_to_file(
         if total.is_some_and(|t| t > max) {
             return Err("the download is too large".into());
         }
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("create: {e}"))?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)
+            .map_err(|e| format!("create: {e}"))?;
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
         let mut buf = vec![0u8; 64 * 1024];
         let mut downloaded = 0u64;
@@ -175,7 +226,13 @@ pub fn download_to_file(
                 return Err("cancelled".into());
             }
             let mut n = 0u32;
-            if WinHttpReadData(http.req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
+            if WinHttpReadData(
+                http.req.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut n,
+            ) == 0
+            {
                 return Err(err("reading the download"));
             }
             if n == 0 {
@@ -185,7 +242,9 @@ pub fn download_to_file(
             if downloaded > max {
                 return Err("the download is too large".into());
             }
-            writer.write_all(&buf[..n as usize]).map_err(|e| format!("write: {e}"))?;
+            writer
+                .write_all(&buf[..n as usize])
+                .map_err(|e| format!("write: {e}"))?;
             on_progress(downloaded, total);
         }
         writer.flush().map_err(|e| format!("flush: {e}"))?;
@@ -193,7 +252,12 @@ pub fn download_to_file(
     }
 }
 
-pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+pub fn post(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    max: usize,
+) -> Result<Vec<u8>, String> {
     let hdr_text = format_headers(headers)?;
     let http = open_https_request(
         url,
@@ -214,7 +278,10 @@ mod tests {
     #[test]
     fn format_headers_rejects_control_and_nul_bytes() {
         let ok = format_headers(&[("Accept", "application/json")]).unwrap();
-        assert_eq!(ok, "Accept: application/json\r\nCache-Control: no-cache\r\n");
+        assert_eq!(
+            ok,
+            "Accept: application/json\r\nCache-Control: no-cache\r\n"
+        );
         assert!(format_headers(&[("Accept", "application/json\r\nX-Inject: 1")]).is_err());
         assert!(format_headers(&[("Accept", "application/json\0")]).is_err());
         assert!(format_headers(&[("Bad\0Key", "val")]).is_err());

@@ -272,9 +272,15 @@ pub const INPUT_SHM: &str = "PEERPARTY_INPUT_SHM";
 /// around ignored. Anything else (empty included) is None: the caller's default.
 pub fn parse_bool(v: &str) -> Option<bool> {
     let v = v.trim();
-    if ["1", "on", "yes", "true"].iter().any(|t| v.eq_ignore_ascii_case(t)) {
+    if ["1", "on", "yes", "true"]
+        .iter()
+        .any(|t| v.eq_ignore_ascii_case(t))
+    {
         Some(true)
-    } else if ["0", "off", "no", "false"].iter().any(|f| v.eq_ignore_ascii_case(f)) {
+    } else if ["0", "off", "no", "false"]
+        .iter()
+        .any(|f| v.eq_ignore_ascii_case(f))
+    {
         Some(false)
     } else {
         None
@@ -342,23 +348,32 @@ pub fn env_mode(sdk_id: &str) -> SdkMode {
 /// Anything else, unset included, is PeerParty's network.
 pub fn official_network(v: &str) -> bool {
     let v = v.trim();
-    ["official", "online", "off", "0"].iter().any(|w| v.eq_ignore_ascii_case(w))
+    ["official", "online", "off", "0"]
+        .iter()
+        .any(|w| v.eq_ignore_ascii_case(w))
 }
 
 /// A list's items: split at commas, semicolons and white space, each trimmed, empty
 /// ones dropped. Case is kept (`list_contains_ci` compares without it).
 pub fn parse_list(v: &str) -> Vec<&str> {
-    v.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()).collect()
+    v.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// A list of full paths, separated by `;` as `PATH` is (paths hold spaces and commas).
 pub fn path_list(v: &str) -> Vec<&str> {
-    v.split(';').map(str::trim).filter(|s| !s.is_empty()).collect()
+    v.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Whether a list (`parse_list`) holds `item`, ignoring ASCII case.
 pub fn list_contains_ci(list: &str, item: &str) -> bool {
-    parse_list(list).iter().any(|s| s.eq_ignore_ascii_case(item.trim()))
+    parse_list(list)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(item.trim()))
 }
 
 #[cfg(test)]
@@ -408,7 +423,10 @@ mod tests {
 
     #[test]
     fn lists_split_on_any_separator() {
-        assert_eq!(parse_list(" steam, eos;;padblock  present\tdns,"), ["steam", "eos", "padblock", "present", "dns"]);
+        assert_eq!(
+            parse_list(" steam, eos;;padblock  present\tdns,"),
+            ["steam", "eos", "padblock", "present", "dns"]
+        );
         assert!(parse_list("").is_empty());
         assert!(parse_list(" , ; ").is_empty());
         assert!(list_contains_ci("Steam,EOS", "eos"));

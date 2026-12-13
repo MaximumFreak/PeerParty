@@ -29,7 +29,10 @@ use crate::net;
 
 pub const HOST: &str = "api.steampowered.com";
 /// A request passed on: to connect, and the whole exchange at most.
-const WAITS: Waits = Waits { connect: Duration::from_secs(3), answer: Duration::from_secs(5) };
+const WAITS: Waits = Waits {
+    connect: Duration::from_secs(3),
+    answer: Duration::from_secs(5),
+};
 /// After Steam didn't answer, requests passed on get a 503 at once for this long
 /// instead of each waiting out WAITS.
 const RETRY_AFTER: Duration = Duration::from_secs(20);
@@ -38,7 +41,11 @@ static FAILED_AT: Mutex<Option<(Instant, String)>> = Mutex::new("steam.web.faile
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is the Web API's.
 pub fn is_host(host: &str) -> bool {
-    host.split(':').next().unwrap_or_default().trim_end_matches('.').eq_ignore_ascii_case(HOST)
+    host.split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(HOST)
 }
 
 /// Whether the setting, the Steam layer or the game decide before steam_api loads:
@@ -61,8 +68,12 @@ fn wanted() -> Result<(), &'static str> {
     }
     match decided_early() {
         Some(true) => Ok(()),
-        Some(false) => Err("turned off (PEERPARTY_STEAM_WEB=0, the Steam layer off, or Steam's official servers)"),
-        None => Err("not a Unity game, whose TLS may not trust PeerParty's certificate (PEERPARTY_STEAM_WEB=1 answers it anyway)"),
+        Some(false) => Err(
+            "turned off (PEERPARTY_STEAM_WEB=0, the Steam layer off, or Steam's official servers)",
+        ),
+        None => Err(
+            "not a Unity game, whose TLS may not trust PeerParty's certificate (PEERPARTY_STEAM_WEB=1 answers it anyway)",
+        ),
     }
 }
 
@@ -71,9 +82,15 @@ fn wanted() -> Result<(), &'static str> {
 fn unity_game() -> bool {
     static UNITY: OnceLock<bool> = OnceLock::new();
     *UNITY.get_or_init(|| {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return false };
-        dir.join(format!("{}_Data", stem.to_string_lossy())).is_dir() && dir.join("UnityPlayer.dll").is_file()
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
+            return false;
+        };
+        dir.join(format!("{}_Data", stem.to_string_lossy()))
+            .is_dir()
+            && dir.join("UnityPlayer.dll").is_file()
     })
 }
 
@@ -84,13 +101,17 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     if let Err(why) = wanted() {
         crate::log_throttled!(1, |_| {
-            log!("steam-web: the game looks up {HOST}, which goes to Steam as it is: {why}. A game that checks Steam is up this way may drop out of its match when Steam is slow to answer or the PC is offline")
+            log!(
+                "steam-web: the game looks up {HOST}, which goes to Steam as it is: {why}. A game that checks Steam is up this way may drop out of its match when Steam is slow to answer or the PC is offline"
+            )
         });
         return None;
     }
     let ip = crate::https::server()?;
     crate::log_throttled!(2, |n| {
-        log!("steam-web {HOST} -> {ip} (PeerParty answers whether Steam is up; other Web API requests go on to Steam) n={n}")
+        log!(
+            "steam-web {HOST} -> {ip} (PeerParty answers whether Steam is up; other Web API requests go on to Steam) n={n}"
+        )
     });
     Some(ip.to_string())
 }
@@ -105,7 +126,9 @@ fn path_of(req: &Request) -> &str {
 /// Steam is up (`/ISteamWebAPIUtil/GetServerInfo/v1/`, `v0001` the same).
 fn is_server_info(path: &str) -> bool {
     let mut parts = path.trim_matches('/').split('/');
-    let (Some(iface), Some(method), version) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let (Some(iface), Some(method), version) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
     iface.eq_ignore_ascii_case("ISteamWebAPIUtil")
         && method.eq_ignore_ascii_case("GetServerInfo")
         && version.is_none_or(|v| matches!(v.to_ascii_lowercase().as_str(), "v1" | "v0001" | ""))
@@ -116,14 +139,21 @@ fn is_server_info(path: &str) -> bool {
 /// gives.
 fn server_info(now: i64) -> String {
     use crate::util::json::Json;
-    Json::obj(vec![("servertime", Json::int(now)), ("servertimestring", Json::str(crate::util::time::ctime(now)))]).to_string()
+    Json::obj(vec![
+        ("servertime", Json::int(now)),
+        ("servertimestring", Json::str(crate::util::time::ctime(now))),
+    ])
+    .to_string()
 }
 
 pub fn handle(req: &Request) -> (u16, String) {
     let path = path_of(req);
     if is_server_info(path) {
         crate::log_throttled!(2, |n| {
-            log!("steam-web {} {path}: answered here, Steam is up (as BLoggedOn says) n={n}", req.method)
+            log!(
+                "steam-web {} {path}: answered here, Steam is up (as BLoggedOn says) n={n}",
+                req.method
+            )
         });
         return (200, server_info(crate::util::time::unix_now()));
     }
@@ -132,12 +162,24 @@ pub fn handle(req: &Request) -> (u16, String) {
 
 /// The request as Steam answers it, or a 503 when Steam can't be reached.
 fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
-    let unavailable = |why: &str| (503, format!(r#"{{"error":"PeerParty couldn't reach Steam's Web API: {}"}}"#, why.replace(['"', '\\'], "'")));
+    let unavailable = |why: &str| {
+        (
+            503,
+            format!(
+                r#"{{"error":"PeerParty couldn't reach Steam's Web API: {}"}}"#,
+                why.replace(['"', '\\'], "'")
+            ),
+        )
+    };
     if let Some((at, why)) = crate::sys::lock(&FAILED_AT).clone()
         && at.elapsed() < RETRY_AFTER
     {
         crate::log::throttled_key(("steam-web not passed", &path), 1, |n| {
-            log!("steam-web {} {path}: 503 at once, Steam didn't answer {} s ago ({why}) n={n}", req.method, at.elapsed().as_secs())
+            log!(
+                "steam-web {} {path}: 503 at once, Steam didn't answer {} s ago ({why}) n={n}",
+                req.method,
+                at.elapsed().as_secs()
+            )
         });
         return unavailable(&why);
     }
@@ -146,12 +188,21 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
         Ok((status, body)) => {
             *crate::sys::lock(&FAILED_AT) = None;
             crate::log::throttled_key(("steam-web passed", &path), 2, |n| {
-                log!("steam-web {} {path}: passed on to Steam: {status}, {} bytes in {} ms n={n}", req.method, body.len(), started.elapsed().as_millis())
+                log!(
+                    "steam-web {} {path}: passed on to Steam: {status}, {} bytes in {} ms n={n}",
+                    req.method,
+                    body.len(),
+                    started.elapsed().as_millis()
+                )
             });
             (status, body)
         }
         Err(why) => {
-            log!("steam-web {} {path}: Steam didn't answer in {} ms ({why}): 503, as it would have failed without PeerParty", req.method, started.elapsed().as_millis());
+            log!(
+                "steam-web {} {path}: Steam didn't answer in {} ms ({why}): 503, as it would have failed without PeerParty",
+                req.method,
+                started.elapsed().as_millis()
+            );
             *crate::sys::lock(&FAILED_AT) = Some((Instant::now(), why.clone()));
             unavailable(&why)
         }
@@ -163,33 +214,70 @@ mod tests {
     use super::*;
 
     fn get(path: &str) -> Request {
-        Request { method: "GET".into(), path: path.into(), headers: vec![("Host".into(), HOST.into())], body: Vec::new() }
+        Request {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![("Host".into(), HOST.into())],
+            body: Vec::new(),
+        }
     }
 
     #[test]
     fn the_server_time_question_is_known_in_its_spellings() {
-        for p in ["/ISteamWebAPIUtil/GetServerInfo/v1/", "/ISteamWebAPIUtil/GetServerInfo/v1", "/isteamwebapiutil/getserverinfo/v0001/", "/ISteamWebAPIUtil/GetServerInfo/"] {
+        for p in [
+            "/ISteamWebAPIUtil/GetServerInfo/v1/",
+            "/ISteamWebAPIUtil/GetServerInfo/v1",
+            "/isteamwebapiutil/getserverinfo/v0001/",
+            "/ISteamWebAPIUtil/GetServerInfo/",
+        ] {
             assert!(is_server_info(p), "{p}");
         }
-        for p in ["/ISteamWebAPIUtil/GetSupportedAPIList/v1/", "/ISteamUser/GetPlayerSummaries/v2/", "/ISteamWebAPIUtil/GetServerInfo/v2/", "/ISteamWebAPIUtil/GetServerInfo/v1/x", "/"] {
+        for p in [
+            "/ISteamWebAPIUtil/GetSupportedAPIList/v1/",
+            "/ISteamUser/GetPlayerSummaries/v2/",
+            "/ISteamWebAPIUtil/GetServerInfo/v2/",
+            "/ISteamWebAPIUtil/GetServerInfo/v1/x",
+            "/",
+        ] {
             assert!(!is_server_info(p), "{p}");
         }
-        assert_eq!(path_of(&get("/ISteamUser/GetPlayerSummaries/v2/?key=SECRET&steamids=1")), "/ISteamUser/GetPlayerSummaries/v2/");
+        assert_eq!(
+            path_of(&get(
+                "/ISteamUser/GetPlayerSummaries/v2/?key=SECRET&steamids=1"
+            )),
+            "/ISteamUser/GetPlayerSummaries/v2/"
+        );
     }
 
     #[test]
     fn the_server_time_is_answered_as_steam_writes_it() {
-        assert_eq!(server_info(1_793_437_200), r#"{"servertime":1793437200,"servertimestring":"Sat Oct 31 09:00:00 2026"}"#);
+        assert_eq!(
+            server_info(1_793_437_200),
+            r#"{"servertime":1793437200,"servertimestring":"Sat Oct 31 09:00:00 2026"}"#
+        );
         let (status, body) = handle(&get("/ISteamWebAPIUtil/GetServerInfo/v1/"));
         assert_eq!(status, 200);
         let j = crate::util::json::Json::parse(&body).unwrap();
-        assert!(j.get("servertime").as_i64().is_some_and(|t| (t - crate::util::time::unix_now()).abs() < 5), "{body}");
+        assert!(
+            j.get("servertime")
+                .as_i64()
+                .is_some_and(|t| (t - crate::util::time::unix_now()).abs() < 5),
+            "{body}"
+        );
     }
 
     #[test]
     fn the_host_is_the_web_apis_alone() {
-        assert!(is_host("api.steampowered.com") && is_host("API.SteamPowered.com:443") && is_host("api.steampowered.com."));
-        assert!(!is_host("store.steampowered.com") && !is_host("partner.steam-api.com") && !is_host("steampowered.com"));
+        assert!(
+            is_host("api.steampowered.com")
+                && is_host("API.SteamPowered.com:443")
+                && is_host("api.steampowered.com.")
+        );
+        assert!(
+            !is_host("store.steampowered.com")
+                && !is_host("partner.steam-api.com")
+                && !is_host("steampowered.com")
+        );
         // Not a lookup this service answers: left alone.
         assert_eq!(redirect("store.steampowered.com"), None);
     }

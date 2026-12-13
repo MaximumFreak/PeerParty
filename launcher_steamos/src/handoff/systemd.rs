@@ -8,7 +8,25 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
     let escaped_pct = raw.replace('%', "%%");
     let needs_quote = escaped_pct.is_empty()
         || escaped_pct.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '>' | '<' | '~' | '|' | '&' | ';' | '$' | '*' | '?' | '#' | '(' | ')' | '`')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '\\'
+                        | '>'
+                        | '<'
+                        | '~'
+                        | '|'
+                        | '&'
+                        | ';'
+                        | '$'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '('
+                        | ')'
+                        | '`'
+                )
         });
     let exec_bin = if needs_quote {
         let mut out = String::with_capacity(escaped_pct.len() + 2);
@@ -92,7 +110,11 @@ pub fn appliance_service_content(exe: &Path) -> String {
 /// Installs transient tmpfs runtime drop-ins and `peerparty-handoff.service` under
 /// `runtime_dir` (`$XDG_RUNTIME_DIR`). Returns the list of written paths for diagnostic
 /// logging. Never writes outside `runtime_dir` and auto-clears on reboot.
-pub fn install_appliance_runtime(runtime_dir: &Path, exe: &Path, extra_suppressed: &[&str]) -> Result<Vec<PathBuf>, String> {
+pub fn install_appliance_runtime(
+    runtime_dir: &Path,
+    exe: &Path,
+    extra_suppressed: &[&str],
+) -> Result<Vec<PathBuf>, String> {
     let mut created = Vec::new();
     let sentinel = runtime_dir.join(APPLIANCE_SENTINEL_FILENAME);
     fs::write(&sentinel, format!("pid={}\n", std::process::id()))
@@ -104,7 +126,10 @@ pub fn install_appliance_runtime(runtime_dir: &Path, exe: &Path, extra_suppresse
     fs::create_dir_all(&sd_user).map_err(|e| format!("{}: {e}", sd_user.display()))?;
 
     let dropin_body = appliance_dropin_content();
-    for unit in APPLIANCE_SUPPRESSED_UNITS.iter().chain(extra_suppressed.iter()) {
+    for unit in APPLIANCE_SUPPRESSED_UNITS
+        .iter()
+        .chain(extra_suppressed.iter())
+    {
         let dir = sd_user.join(format!("{unit}.d"));
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let conf = dir.join(APPLIANCE_DROPIN_NAME);
@@ -113,7 +138,8 @@ pub fn install_appliance_runtime(runtime_dir: &Path, exe: &Path, extra_suppresse
     }
 
     let svc = sd_user.join(APPLIANCE_SERVICE_NAME);
-    fs::write(&svc, appliance_service_content(exe)).map_err(|e| format!("{}: {e}", svc.display()))?;
+    fs::write(&svc, appliance_service_content(exe))
+        .map_err(|e| format!("{}: {e}", svc.display()))?;
     created.push(svc);
 
     for wants in APPLIANCE_TARGET_WANTS {
@@ -152,7 +178,10 @@ pub fn remove_appliance_service(runtime_dir: &Path) {
 /// directly on disk without invoking `systemctl --user unmask` (which triggers an implicit
 /// `daemon-reload` while `--resume-handoff` is exiting).
 pub fn remove_legacy_kscreen_osd_mask(runtime_dir: &Path) -> bool {
-    let mask = runtime_dir.join("systemd").join("user").join("plasma-kscreen-osd.service");
+    let mask = runtime_dir
+        .join("systemd")
+        .join("user")
+        .join("plasma-kscreen-osd.service");
     if let Ok(target) = fs::read_link(&mask)
         && target == Path::new("/dev/null")
     {
@@ -169,7 +198,10 @@ pub fn cleanup_appliance_runtime(runtime_dir: &Path, extra_suppressed: &[&str]) 
     remove_appliance_service(runtime_dir);
     let _ = remove_legacy_kscreen_osd_mask(runtime_dir);
     let sd_user = runtime_dir.join("systemd").join("user");
-    for unit in APPLIANCE_SUPPRESSED_UNITS.iter().chain(extra_suppressed.iter()) {
+    for unit in APPLIANCE_SUPPRESSED_UNITS
+        .iter()
+        .chain(extra_suppressed.iter())
+    {
         let dir = sd_user.join(format!("{unit}.d"));
         let _ = fs::remove_file(dir.join(APPLIANCE_DROPIN_NAME));
         let _ = fs::remove_dir(&dir);
@@ -179,7 +211,10 @@ pub fn cleanup_appliance_runtime(runtime_dir: &Path, extra_suppressed: &[&str]) 
 /// Resolves the executable path written into the autostart entry: prefers `$APPIMAGE` when
 /// running as an AppImage (where `current_exe()` points into an ephemeral FUSE mount),
 /// rejecting paths containing newlines.
-pub fn handoff_exec_path(appimage_env: Option<&Path>, current_exe: Option<&Path>) -> Option<PathBuf> {
+pub fn handoff_exec_path(
+    appimage_env: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
     let clean = |p: &Path| {
         let s = p.to_string_lossy();
         !s.is_empty() && !s.contains(['\r', '\n'])
@@ -195,13 +230,27 @@ pub fn handoff_exec_path(appimage_env: Option<&Path>, current_exe: Option<&Path>
 /// Prefers `steamosctl` (SteamOS 3.8+/3.9+, which switches to the default Plasma Wayland
 /// Desktop Mode instead of legacy X11) and falls back to `steamos-session-select` on older
 /// SteamOS / handheld distros.
-pub fn session_switch_commands(has_steamosctl: bool, has_session_select: bool, to_desktop: bool) -> Vec<(&'static str, &'static str)> {
+pub fn session_switch_commands(
+    has_steamosctl: bool,
+    has_session_select: bool,
+    to_desktop: bool,
+) -> Vec<(&'static str, &'static str)> {
     let mut cmds = Vec::with_capacity(2);
     if has_steamosctl {
-        cmds.push(("steamosctl", if to_desktop { "switch-to-desktop-mode" } else { "switch-to-game-mode" }));
+        cmds.push((
+            "steamosctl",
+            if to_desktop {
+                "switch-to-desktop-mode"
+            } else {
+                "switch-to-game-mode"
+            },
+        ));
     }
     if has_session_select {
-        cmds.push(("steamos-session-select", if to_desktop { "plasma" } else { "gamescope" }));
+        cmds.push((
+            "steamos-session-select",
+            if to_desktop { "plasma" } else { "gamescope" },
+        ));
     }
     cmds
 }
@@ -231,7 +280,8 @@ pub(super) fn find_executable(name: &str) -> Option<PathBuf> {
 pub fn can_handoff_to_plasma() -> bool {
     #[cfg(unix)]
     {
-        find_executable("steamosctl").is_some() || find_executable("steamos-session-select").is_some()
+        find_executable("steamosctl").is_some()
+            || find_executable("steamos-session-select").is_some()
     }
     #[cfg(not(unix))]
     {
@@ -252,7 +302,9 @@ pub(super) fn handoff_log(msg: &str) {
 #[cfg(unix)]
 pub(super) fn reload_systemd_user(context: &str) {
     let Some(systemctl) = find_executable("systemctl") else {
-        handoff_log(&format!("handoff[{context}]: systemctl not found; skipped daemon-reload"));
+        handoff_log(&format!(
+            "handoff[{context}]: systemctl not found; skipped daemon-reload"
+        ));
         return;
     };
     match std::process::Command::new(&systemctl)
@@ -264,19 +316,29 @@ pub(super) fn reload_systemd_user(context: &str) {
             let err = String::from_utf8_lossy(&out.stderr);
             let detail = err.trim();
             if detail.is_empty() {
-                handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload -> {}", out.status));
+                handoff_log(&format!(
+                    "handoff[{context}]: systemctl --user daemon-reload -> {}",
+                    out.status
+                ));
             } else {
-                handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload -> {} ({detail})", out.status));
+                handoff_log(&format!(
+                    "handoff[{context}]: systemctl --user daemon-reload -> {} ({detail})",
+                    out.status
+                ));
             }
         }
-        Err(e) => handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload error: {e}")),
+        Err(e) => handoff_log(&format!(
+            "handoff[{context}]: systemctl --user daemon-reload error: {e}"
+        )),
     }
 }
 
 /// Logs `systemctl --user is-active` states for key Plasma/Steam units for field diagnostics.
 #[cfg(unix)]
 pub(super) fn log_systemd_unit_states(context: &str, units: &[&str]) {
-    let Some(systemctl) = find_executable("systemctl") else { return };
+    let Some(systemctl) = find_executable("systemctl") else {
+        return;
+    };
     let mut parts = Vec::with_capacity(units.len());
     for &unit in units {
         let state = std::process::Command::new(&systemctl)
@@ -285,7 +347,11 @@ pub(super) fn log_systemd_unit_states(context: &str, units: &[&str]) {
             .output()
             .map(|o| {
                 let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if s.is_empty() { format!("exit({})", o.status) } else { s }
+                if s.is_empty() {
+                    format!("exit({})", o.status)
+                } else {
+                    s
+                }
             })
             .unwrap_or_else(|_| "err".into());
         parts.push(format!("{unit}={state}"));
@@ -296,7 +362,9 @@ pub(super) fn log_systemd_unit_states(context: &str, units: &[&str]) {
 #[cfg(unix)]
 pub(super) fn restore_plasmashell_fallback() {
     reload_systemd_user("restore-desktop");
-    let Some(systemctl) = find_executable("systemctl") else { return };
+    let Some(systemctl) = find_executable("systemctl") else {
+        return;
+    };
     handoff_log("handoff: restoring plasma-plasmashell.service so desktop stays usable");
     match std::process::Command::new(&systemctl)
         .args(["--user", "start", "plasma-plasmashell.service"])
@@ -311,7 +379,9 @@ pub(super) fn restore_plasmashell_fallback() {
                 err.trim()
             ));
         }
-        Err(e) => handoff_log(&format!("handoff: start plasma-plasmashell.service error: {e}")),
+        Err(e) => handoff_log(&format!(
+            "handoff: start plasma-plasmashell.service error: {e}"
+        )),
     }
 }
 
@@ -322,10 +392,18 @@ pub(super) fn restore_plasmashell_fallback() {
 pub(super) fn kde_logout_fallback() {
     for (prog, args) in [
         ("qdbus6", &["org.kde.Shutdown", "/Shutdown", "logout"][..]),
-        ("qdbus", &["org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown.logout"][..]),
+        (
+            "qdbus",
+            &["org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown.logout"][..],
+        ),
     ] {
-        let Some(bin) = find_executable(prog) else { continue };
-        handoff_log(&format!("handoff: trying KDE logout fallback: {prog} {}", args.join(" ")));
+        let Some(bin) = find_executable(prog) else {
+            continue;
+        };
+        handoff_log(&format!(
+            "handoff: trying KDE logout fallback: {prog} {}",
+            args.join(" ")
+        ));
         match std::process::Command::new(&bin)
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -366,7 +444,9 @@ pub(super) fn kde_logout_fallback() {
                 (!id.is_empty()).then_some(id)
             });
         if let Some(session_id) = session_id {
-            handoff_log(&format!("handoff: trying loginctl terminate-session {session_id}"));
+            handoff_log(&format!(
+                "handoff: trying loginctl terminate-session {session_id}"
+            ));
             match std::process::Command::new(&loginctl)
                 .args(["terminate-session", &session_id])
                 .stdin(std::process::Stdio::null())
@@ -398,7 +478,11 @@ pub(super) fn switch_session(to_desktop: bool) -> Result<(), String> {
     }
     let mut last_err = String::new();
     for (prog, arg) in cmds {
-        let Some(bin) = (if prog == "steamosctl" { steamosctl.as_ref() } else { session_select.as_ref() }) else {
+        let Some(bin) = (if prog == "steamosctl" {
+            steamosctl.as_ref()
+        } else {
+            session_select.as_ref()
+        }) else {
             continue;
         };
         handoff_log(&format!("handoff: running {prog} {arg}"));
@@ -423,7 +507,11 @@ pub(super) fn switch_session(to_desktop: bool) -> Result<(), String> {
                 let err = String::from_utf8_lossy(&out.stderr);
                 let detail = err.trim();
                 last_err = if detail.is_empty() {
-                    format!("{prog} {arg} exited with {} (stdout={:?})", out.status, stdout.trim())
+                    format!(
+                        "{prog} {arg} exited with {} (stdout={:?})",
+                        out.status,
+                        stdout.trim()
+                    )
                 } else {
                     format!("{prog} {arg} exited with {}: {detail}", out.status)
                 };
@@ -437,4 +525,3 @@ pub(super) fn switch_session(to_desktop: bool) -> Result<(), String> {
     }
     Err(last_err)
 }
-

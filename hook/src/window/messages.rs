@@ -8,7 +8,8 @@ pub(super) const WM_SYSKEYDOWN: u32 = 0x0104;
 /// session's window forwarded (`session::FORWARDED_KEY`), which came with its character
 /// already.
 pub fn forwarded_key(msg: u32, lparam: isize) -> bool {
-    matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & peerparty_protocol::session::FORWARDED_KEY != 0
+    matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && lparam & peerparty_protocol::session::FORWARDED_KEY != 0
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -103,7 +104,11 @@ pub(super) fn count_dispatched(msg: *const Msg) {
 }
 
 fn dispatch_impl(cell: &OnceLock<GenericDetour<DispatchMessageFn>>, msg: *const Msg) -> isize {
-    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+    if !msg.is_null()
+        && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe {
+            (*msg).wparam
+        })
+    {
         return 0;
     }
     count_dispatched(msg);
@@ -138,16 +143,33 @@ pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     }
 }
 
-fn peek_message_impl(cell: &OnceLock<GenericDetour<PeekMessageFn>>, msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
-    let rc = cell.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+fn peek_message_impl(
+    cell: &OnceLock<GenericDetour<PeekMessageFn>>,
+    msg: *mut Msg,
+    hwnd: isize,
+    min: u32,
+    max: u32,
+    remove: u32,
+) -> i32 {
+    let rc = cell
+        .get()
+        .map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
     if rc != 0 && (remove & PM_REMOVE) != 0 {
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
     rc
 }
 
-fn get_message_impl(cell: &OnceLock<GenericDetour<GetMessageFn>>, msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
-    let rc = cell.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+fn get_message_impl(
+    cell: &OnceLock<GenericDetour<GetMessageFn>>,
+    msg: *mut Msg,
+    hwnd: isize,
+    min: u32,
+    max: u32,
+) -> i32 {
+    let rc = cell
+        .get()
+        .map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
     if rc > 0 {
         unsafe { refresh_dequeued_mouse_move(msg) };
     }
@@ -213,7 +235,12 @@ pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
     }
     let game = live_primary();
     if parent == game {
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         if unsafe { GetClientRect(parent as HWND, &mut r) } != 0 && point_in_rect(pt, r) {
             return parent;
         }
@@ -305,12 +332,22 @@ pub fn log_mouse() {
         take(&RAW_MSGS),
     );
     let last = LAST_MOVE.load(Ordering::Relaxed);
-    let at = if last == usize::MAX { "none".to_string() } else { format!("({}, {})", last as u16 as i16, (last >> 16) as u16 as i16) };
+    let at = if last == usize::MAX {
+        "none".to_string()
+    } else {
+        format!("({}, {})", last as u16 as i16, (last >> 16) as u16 as i16)
+    };
     let mut cursor = POINT_ZERO;
-    let got = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) } != 0;
+    let got =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) } != 0;
     let hwnd = PRIMARY_HWND.load(Ordering::Relaxed);
     let mut client = POINT_ZERO;
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if hwnd != 0 {
         unsafe {
             windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd as HWND, &mut client);
@@ -319,7 +356,11 @@ pub fn log_mouse() {
     }
     log!(
         "window: the game window got {moves} mouse moves (the last at {at}), {buttons} mouse buttons, {pointer} pointer messages, {leaves} mouse-left notices, {keys} key downs, {raw} Raw Input messages; GetCursorPos says {} and its client area is {}x{} at ({}, {})",
-        if got { format!("({}, {})", cursor.x, cursor.y) } else { "nothing".into() },
+        if got {
+            format!("({}, {})", cursor.x, cursor.y)
+        } else {
+            "nothing".into()
+        },
         rc.right,
         rc.bottom,
         client.x,
@@ -340,7 +381,9 @@ const WM_XBUTTONUP_ID: u32 = 0x020C;
 
 /// Converts PeerParty `MOUSE_*` button bits into Win32 `MK_*` `wParam` flags.
 pub(crate) fn mk_wparam(buttons: u32) -> usize {
-    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    use peerparty_protocol::input_shm::{
+        MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2,
+    };
     let mut mk = 0usize;
     if buttons & MOUSE_LEFT != 0 {
         mk |= 0x0001; // MK_LBUTTON
@@ -367,13 +410,50 @@ pub(crate) fn point_lparam(x: i32, y: i32) -> isize {
 
 /// Maps a PeerParty `MOUSE_*` button bit + press/release state to `(WM_*BUTTON*, extra_wparam)`.
 pub(crate) fn mouse_button_msg(bit: u32, down: bool) -> Option<(u32, usize)> {
-    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    use peerparty_protocol::input_shm::{
+        MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2,
+    };
     match bit {
-        MOUSE_LEFT => Some((if down { WM_LBUTTONDOWN_ID } else { WM_LBUTTONUP_ID }, 0)),
-        MOUSE_RIGHT => Some((if down { WM_RBUTTONDOWN_ID } else { WM_RBUTTONUP_ID }, 0)),
-        MOUSE_MIDDLE => Some((if down { WM_MBUTTONDOWN_ID } else { WM_MBUTTONUP_ID }, 0)),
-        MOUSE_X1 => Some((if down { WM_XBUTTONDOWN_ID } else { WM_XBUTTONUP_ID }, 1 << 16)),
-        MOUSE_X2 => Some((if down { WM_XBUTTONDOWN_ID } else { WM_XBUTTONUP_ID }, 2 << 16)),
+        MOUSE_LEFT => Some((
+            if down {
+                WM_LBUTTONDOWN_ID
+            } else {
+                WM_LBUTTONUP_ID
+            },
+            0,
+        )),
+        MOUSE_RIGHT => Some((
+            if down {
+                WM_RBUTTONDOWN_ID
+            } else {
+                WM_RBUTTONUP_ID
+            },
+            0,
+        )),
+        MOUSE_MIDDLE => Some((
+            if down {
+                WM_MBUTTONDOWN_ID
+            } else {
+                WM_MBUTTONUP_ID
+            },
+            0,
+        )),
+        MOUSE_X1 => Some((
+            if down {
+                WM_XBUTTONDOWN_ID
+            } else {
+                WM_XBUTTONUP_ID
+            },
+            1 << 16,
+        )),
+        MOUSE_X2 => Some((
+            if down {
+                WM_XBUTTONDOWN_ID
+            } else {
+                WM_XBUTTONUP_ID
+            },
+            2 << 16,
+        )),
         _ => None,
     }
 }
@@ -392,7 +472,10 @@ pub(crate) fn key_wparam(vk: u8) -> usize {
 /// Builds a Win32 `WM_KEYDOWN` / `WM_KEYUP` `LPARAM` from a virtual key and scan code.
 /// Leaves `FORWARDED_KEY` clear so `TranslateMessage` still generates `WM_CHAR`.
 pub(crate) fn key_lparam(vk: u8, scan: u32, down: bool) -> isize {
-    let extended = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0x6F | 0xA3 | 0xA5);
+    let extended = matches!(
+        vk,
+        0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0x6F | 0xA3 | 0xA5
+    );
     let mut lp = 1u32 | ((scan & 0xff) << 16);
     if extended {
         lp |= 1 << 24;
@@ -420,12 +503,23 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
         WinInput::MouseMove { x, y, buttons } => {
             unsafe { PostMessageW(h, WM_MOUSEMOVE_ID, mk_wparam(buttons), point_lparam(x, y)) };
         }
-        WinInput::MouseButton { x, y, bit, down, buttons } => {
+        WinInput::MouseButton {
+            x,
+            y,
+            bit,
+            down,
+            buttons,
+        } => {
             if let Some((msg, extra)) = mouse_button_msg(bit, down) {
                 unsafe { PostMessageW(h, msg, mk_wparam(buttons) | extra, point_lparam(x, y)) };
             }
         }
-        WinInput::MouseWheel { x, y, delta, buttons } => {
+        WinInput::MouseWheel {
+            x,
+            y,
+            delta,
+            buttons,
+        } => {
             let mut pt = POINT { x, y };
             unsafe { ClientToScreen(h, &mut pt) };
             let wp = (((delta as i16 as u16) as usize) << 16) | mk_wparam(buttons);
@@ -438,4 +532,3 @@ pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
         }
     }
 }
-

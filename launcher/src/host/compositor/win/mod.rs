@@ -5,10 +5,10 @@ mod maintain;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
 use peerparty_core::sync::Mutex;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -16,16 +16,18 @@ use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObj
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub(crate) use cursor::{desired_cursor_at, drain_deferred_cursors, drain_deferred_cursors_except};
-pub(crate) use input::handle_session_msg;
 #[cfg(test)]
 pub(super) use cursor::moved;
+pub(crate) use cursor::{desired_cursor_at, drain_deferred_cursors, drain_deferred_cursors_except};
 #[cfg(test)]
 pub(super) use dwm::{PaneState, dialog_spot, pane_labels};
+pub(crate) use input::handle_session_msg;
 pub(super) use input::{Held, drain_input, released, unpack};
 #[cfg(test)]
 pub(super) use maintain::dialog_closed_focus;
 
+use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect};
+use crate::host::gpu::{Gpu, RingBlock, SharedSurface};
 use cursor::{
     CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, defer_drop_game_cursor, drop_game_cursor,
     has_borrowed_window, post_borrowed_cursor_update, register_borrowed_window,
@@ -33,15 +35,19 @@ use cursor::{
 };
 use dwm::{Thumbnail, dwm};
 use input::{NO_CLICK, proc};
-use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect};
-use crate::host::gpu::{Gpu, RingBlock, SharedSurface};
 
 /// Borderless fullscreen style for the compositor window: zero non-client border.
-pub(crate) const COMPOSITOR_STYLE: u32 = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+pub(crate) const COMPOSITOR_STYLE: u32 =
+    WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
 
 /// Chrome flags stripped from contained split-screen game windows.
-const GAME_CHROME: u32 = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
-
+const GAME_CHROME: u32 = WS_CAPTION
+    | WS_THICKFRAME
+    | WS_BORDER
+    | WS_DLGFRAME
+    | WS_MAXIMIZEBOX
+    | WS_MINIMIZEBOX
+    | WS_SYSMENU;
 
 /// Ends process `pid` with exit code 1 (ended, not finished).
 pub(in super::super) fn terminate(pid: u32) {
@@ -80,8 +86,20 @@ pub(in super::super) fn notify_active(hwnd: u64) {
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum ForwardedInput {
-    Mouse { monitor: usize, msg: u32, w: WPARAM, cx: i32, cy: i32, is_wheel: bool, is_button_down: bool },
-    Key { msg: u32, w: WPARAM, l: LPARAM },
+    Mouse {
+        monitor: usize,
+        msg: u32,
+        w: WPARAM,
+        cx: i32,
+        cy: i32,
+        is_wheel: bool,
+        is_button_down: bool,
+    },
+    Key {
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+    },
     /// The session's window lost the keyboard (Alt+Tab, a menu, a dialog): what's
     /// down in the games is let go, as its releases go elsewhere now.
     ReleaseAll,
@@ -91,7 +109,11 @@ pub(in super::super) enum ForwardedInput {
 fn release_of(held: Held, lp: LPARAM) -> (u32, WPARAM, LPARAM) {
     match held {
         // A key's release: the previous state and transition bits set.
-        Held::Key(vk) => (WM_KEYUP, vk, lp | 0xC000_0000u32 as i32 as LPARAM | peerparty_protocol::session::FORWARDED_KEY),
+        Held::Key(vk) => (
+            WM_KEYUP,
+            vk,
+            lp | 0xC000_0000u32 as i32 as LPARAM | peerparty_protocol::session::FORWARDED_KEY,
+        ),
         Held::Button(msg, x) => (msg, (x as WPARAM) << 16, lp),
     }
 }
@@ -99,7 +121,10 @@ fn release_of(held: Held, lp: LPARAM) -> (u32, WPARAM, LPARAM) {
 /// Whether client point `(x, y)` is on the frames drawn in `dest` (not in the bars
 /// beside them, or an empty grid cell).
 fn on_frames(dest: PaneRect, x: i32, y: i32) -> bool {
-    x >= dest.x && y >= dest.y && i64::from(x) < i64::from(dest.x) + i64::from(dest.width) && i64::from(y) < i64::from(dest.y) + i64::from(dest.height)
+    x >= dest.x
+        && y >= dest.y
+        && i64::from(x) < i64::from(dest.x) + i64::from(dest.width)
+        && i64::from(y) < i64::from(dest.y) + i64::from(dest.height)
 }
 
 /// Runs `f` with this thread's DPI awareness the game window `h`'s own, so window
@@ -107,7 +132,9 @@ fn on_frames(dest: PaneRect, x: i32, y: i32) -> bool {
 /// in scaled pixels, and a mouse message or cursor position in real ones would land
 /// off where the player pointed.
 fn in_dpi_of<T>(h: HWND, f: impl FnOnce() -> T) -> T {
-    use windows_sys::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
+    use windows_sys::Win32::UI::HiDpi::{
+        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    };
     let ctx = unsafe { GetWindowDpiAwarenessContext(h) };
     if ctx.is_null() {
         return f();
@@ -178,13 +205,23 @@ fn is_peer_compositor(hwnd: usize) -> bool {
 }
 
 fn compositor_monitor(hwnd: usize) -> Option<usize> {
-    (hwnd != 0).then(|| compositor_hwnds().lock().iter().find_map(|&(h, m)| (h == hwnd).then_some(m))).flatten()
+    (hwnd != 0)
+        .then(|| {
+            compositor_hwnds()
+                .lock()
+                .iter()
+                .find_map(|&(h, m)| (h == hwnd).then_some(m))
+        })
+        .flatten()
 }
 
 fn primary_compositor_hwnd() -> Option<usize> {
-    compositor_hwnds().lock().first().map(|&(h, _)| h).filter(|&h| h != 0)
+    compositor_hwnds()
+        .lock()
+        .first()
+        .map(|&(h, _)| h)
+        .filter(|&h| h != 0)
 }
-
 
 fn extract_icon(exe: &Path, size: i32) -> HICON {
     use std::os::windows::ffi::OsStrExt;
@@ -192,9 +229,12 @@ fn extract_icon(exe: &Path, size: i32) -> HICON {
     let mut icon: HICON = std::ptr::null_mut();
     let mut id = 0u32;
     let n = unsafe { PrivateExtractIconsW(path.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
-    if n == 0 || n == u32::MAX { std::ptr::null_mut() } else { icon }
+    if n == 0 || n == u32::MAX {
+        std::ptr::null_mut()
+    } else {
+        icon
+    }
 }
-
 
 /// A copy shown in a pane: its window, thumbnail, layout pane, monitor bounds, and fitted rect.
 struct Shown {
@@ -260,7 +300,13 @@ pub struct HostWindow {
     confined: Option<usize>,
     /// Each copy's display pane, fit, z, rotation, and virtual aspect, as `show`/`preview_pane`
     /// last saw them (whether or not its window is known yet).
-    display: Vec<(PaneRect, PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect)>,
+    display: Vec<(
+        PaneRect,
+        PaneFit,
+        u8,
+        u8,
+        peerparty_protocol::session::VirtualAspect,
+    )>,
     /// Keys and buttons down in a game window, where (and how) they went.
     pressed: Vec<(Held, isize, LPARAM)>,
     /// What changed in each copy's pane, for its log (`take_notes`).
@@ -296,12 +342,17 @@ pub struct HostWindow {
     zorder_checked_at: Option<Instant>,
 }
 
-
 impl HostWindow {
     /// Borrows the main thread's persistent `shell_win` window and its live `Gpu` for
     /// monitor 0, morphing it in-place to borderless fullscreen with the game's title
     /// and icon — zero window hide/recreate and zero D3D11 teardown.
-    pub fn attach_persistent(monitor: usize, hwnd: HWND, bounds: MonitorBounds, title: &str, exe: &Path) -> Option<HostWindow> {
+    pub fn attach_persistent(
+        monitor: usize,
+        hwnd: HWND,
+        bounds: MonitorBounds,
+        title: &str,
+        exe: &Path,
+    ) -> Option<HostWindow> {
         if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
             return None;
         }
@@ -310,9 +361,14 @@ impl HostWindow {
         if first_output {
             reset_session_pointer_statics();
         }
-        let title_text = if title.trim().is_empty() { "PeerParty" } else { title.trim() };
+        let title_text = if title.trim().is_empty() {
+            "PeerParty"
+        } else {
+            title.trim()
+        };
         let title_w: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
-        let hidden = std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
+        let hidden =
+            std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
         let wdata_val = WindowData::new(monitor);
         if crate::host::is_unified_shell_mode() {
             wdata_val.stage_active.store(true, Ordering::Release);
@@ -341,7 +397,9 @@ impl HostWindow {
         }
         if !params.accepted {
             unregister_borrowed_window(hwnd);
-            compositor_hwnds().lock().retain(|&(h, _)| h != hwnd as usize);
+            compositor_hwnds()
+                .lock()
+                .retain(|&(h, _)| h != hwnd as usize);
             unsafe {
                 drop(Box::from_raw(wdata));
                 if !icon_big.is_null() {
@@ -356,15 +414,36 @@ impl HostWindow {
         let gpu = params.out_gpu.take().or_else(|| Gpu::start(hwnd));
         // Ownership of game icons transferred to `shell_win` so they are destroyed
         // safely only after PeerParty's own icons are restored.
-        Some(HostWindow::new_with_handles(hwnd, true, false, wdata, gpu, std::ptr::null_mut(), std::ptr::null_mut()))
+        Some(HostWindow::new_with_handles(
+            hwnd,
+            true,
+            false,
+            wdata,
+            gpu,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ))
     }
 
     /// A borderless fullscreen top-level window over `bounds` for `monitor` (secondary
     /// outputs use `WS_EX_TOOLWINDOW` so only the primary output shows on the taskbar).
-    pub fn create_for_monitor(monitor: usize, bounds: MonitorBounds, title: &str, exe: &Path, secondary: bool) -> Option<HostWindow> {
+    pub fn create_for_monitor(
+        monitor: usize,
+        bounds: MonitorBounds,
+        title: &str,
+        exe: &Path,
+        secondary: bool,
+    ) -> Option<HostWindow> {
         static CLASS: std::sync::Once = std::sync::Once::new();
-        let class: Vec<u16> = "peerparty-compositor".encode_utf16().chain(Some(0)).collect();
-        let title_text = if title.trim().is_empty() { "PeerParty" } else { title.trim() };
+        let class: Vec<u16> = "peerparty-compositor"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let title_text = if title.trim().is_empty() {
+            "PeerParty"
+        } else {
+            title.trim()
+        };
         let title_w: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
         let module = unsafe { GetModuleHandleW(std::ptr::null()) };
         CLASS.call_once(|| {
@@ -382,16 +461,28 @@ impl HostWindow {
         if first_output {
             reset_session_pointer_statics();
         }
-        let (w, h) = (i32::try_from(bounds.width).unwrap_or(i32::MAX), i32::try_from(bounds.height).unwrap_or(i32::MAX));
+        let (w, h) = (
+            i32::try_from(bounds.width).unwrap_or(i32::MAX),
+            i32::try_from(bounds.height).unwrap_or(i32::MAX),
+        );
         // A test's session stays out of sight (PEERPARTY_SESSION_HIDDEN).
-        let hidden = std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
-        let ex_style = if secondary { WS_EX_TOOLWINDOW } else { WS_EX_APPWINDOW };
+        let hidden =
+            std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
+        let ex_style = if secondary {
+            WS_EX_TOOLWINDOW
+        } else {
+            WS_EX_APPWINDOW
+        };
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
                 class.as_ptr(),
                 title_w.as_ptr(),
-                if hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE },
+                if hidden {
+                    COMPOSITOR_STYLE & !WS_VISIBLE
+                } else {
+                    COMPOSITOR_STYLE
+                },
                 bounds.x,
                 bounds.y,
                 w,
@@ -418,19 +509,47 @@ impl HostWindow {
                 SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
             }
             if hidden {
-                SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    bounds.x,
+                    bounds.y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                );
                 if !secondary {
-                    eprintln!("peerparty: session: its window is hidden (PEERPARTY_SESSION_HIDDEN=1)");
+                    eprintln!(
+                        "peerparty: session: its window is hidden (PEERPARTY_SESSION_HIDDEN=1)"
+                    );
                 }
             } else if secondary {
-                SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    bounds.x,
+                    bounds.y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                );
             } else {
-                SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    bounds.x,
+                    bounds.y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
                 SetForegroundWindow(hwnd);
             }
         }
         let gpu = Gpu::start(hwnd);
-        Some(HostWindow::new_with_handles(hwnd, false, secondary, wdata, gpu, icon_big, icon_small))
+        Some(HostWindow::new_with_handles(
+            hwnd, false, secondary, wdata, gpu, icon_big, icon_small,
+        ))
     }
 
     fn new_with_handles(
@@ -499,14 +618,28 @@ impl HostWindow {
                     // `s.style.1` may already carry `WS_EX_TOOLWINDOW` from the hook's
                     // `CreateWindowEx` containment: always clear it and toggle visibility
                     // so Windows Shell restores the game's taskbar button.
-                    let want_ex = (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
+                    let want_ex =
+                        (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
                     let visible = IsWindowVisible(src) != 0;
                     if visible {
                         ShowWindowAsync(src, SW_HIDE);
                     }
                     SetWindowLongW(src, GWL_STYLE, s.style.0 as i32);
                     SetWindowLongW(src, GWL_EXSTYLE, want_ex as i32);
-                    SetWindowPos(src, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+                    SetWindowPos(
+                        src,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_FRAMECHANGED
+                            | SWP_ASYNCWINDOWPOS,
+                    );
                     ShowWindowAsync(src, SW_SHOWNOACTIVATE);
                 }
             }
@@ -526,7 +659,6 @@ impl HostWindow {
             unsafe { ClipCursor(std::ptr::null()) };
         }
     }
-
 
     pub fn set_upscale(&mut self, on: bool) {
         if self.upscale != on {
@@ -573,9 +705,12 @@ impl HostWindow {
     }
 
     pub fn source_hwnd(&self, i: usize) -> Option<isize> {
-        self.shown.get(i).and_then(|s| s.as_ref()).map(|s| s.source as isize).filter(|&h| h != 0)
+        self.shown
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .map(|s| s.source as isize)
+            .filter(|&h| h != 0)
     }
-
 
     /// The client area on screen, with the window's monitor's DPI.
     pub fn client_bounds(&self) -> Option<MonitorBounds> {
@@ -592,12 +727,21 @@ impl HostWindow {
         }
         unsafe { ClientToScreen(self.hwnd, &mut tl) };
         let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) };
-        Some(MonitorBounds { x: tl.x, y: tl.y, width: (r.right - r.left).max(0) as u32, height: (r.bottom - r.top).max(0) as u32, dpi: if dpi == 0 { 96 } else { dpi } })
+        Some(MonitorBounds {
+            x: tl.x,
+            y: tl.y,
+            width: (r.right - r.left).max(0) as u32,
+            height: (r.bottom - r.top).max(0) as u32,
+            dpi: if dpi == 0 { 96 } else { dpi },
+        })
     }
 
     /// Whether it was resized or moved since the last look.
     pub fn take_resized(&mut self) -> Option<()> {
-        self.data().resized.swap(false, Ordering::AcqRel).then_some(())
+        self.data()
+            .resized
+            .swap(false, Ordering::AcqRel)
+            .then_some(())
     }
 
     /// The last click since the last look.
@@ -608,7 +752,6 @@ impl HostWindow {
     pub fn take_close_requested(&mut self) -> bool {
         self.data().close_requested.swap(false, Ordering::AcqRel)
     }
-
 }
 
 impl Drop for HostWindow {
@@ -646,8 +789,12 @@ impl Drop for HostWindow {
             }
             self.restore_shown_windows();
             self.data().shell_cursor.store(0, Ordering::Relaxed);
-            self.data().overlay_owns_pointer.store(false, Ordering::Relaxed);
-            self.data().idle_hide_pointer.store(false, Ordering::Relaxed);
+            self.data()
+                .overlay_owns_pointer
+                .store(false, Ordering::Relaxed);
+            self.data()
+                .idle_hide_pointer
+                .store(false, Ordering::Relaxed);
             let mut params = crate::ui::shell_win::RestoreParams {
                 gpu: self.gpu.take(),
                 keep_fullscreen: crate::host::has_pending_split_switch(),
@@ -700,4 +847,3 @@ impl Drop for HostWindow {
         }
     }
 }
-

@@ -8,16 +8,16 @@ pub use super::Rgba;
 use std::{mem, ptr};
 
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GetDIBits, GetObjectW, HBITMAP,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+};
 
 pub use crate::backend::windows::invite::close_game;
-pub use peerparty_launcher_rt::os::windows::{
-    local_time, logs_dir, process_exe, quiet, user_name,
-};
 use crate::backend::windows::wide;
+pub use peerparty_launcher_rt::os::windows::{local_time, logs_dir, process_exe, quiet, user_name};
 
 /// A program's own icon at about `size` pixels.
 pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {
@@ -37,7 +37,10 @@ unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>
     if bmp.is_null() || width <= 0 || height <= 0 {
         return None;
     }
-    let len = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?.checked_mul(4)?;
+    let len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
     unsafe {
         let dc = CreateCompatibleDC(ptr::null_mut());
         if dc.is_null() {
@@ -54,7 +57,15 @@ unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>
             ..mem::zeroed()
         };
         let mut buf = vec![0u8; len];
-        let lines = GetDIBits(dc, bmp, 0, height as u32, buf.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            dc,
+            bmp,
+            0,
+            height as u32,
+            buf.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
         DeleteDC(dc);
         (lines == height).then_some(buf)
     }
@@ -79,7 +90,12 @@ unsafe fn icon_pixels(icon: HICON) -> Option<Rgba> {
             return None;
         }
         let mut bm: BITMAP = mem::zeroed();
-        if GetObjectW(ii.hbmColor, mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) == 0 {
+        if GetObjectW(
+            ii.hbmColor,
+            mem::size_of::<BITMAP>() as i32,
+            (&mut bm as *mut BITMAP).cast(),
+        ) == 0
+        {
             cleanup(&ii);
             return None;
         }
@@ -131,9 +147,17 @@ pub fn open_url(url: &str) {
     }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open"), wide(url));
-    unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
 }
-
 
 /// This thread's window is the foreground window: Windows gives the keyboard (and so
 /// the player's attention) to it, not to a game started from it or anything else.
@@ -185,7 +209,9 @@ pub fn first_launcher(after_update: bool) -> bool {
     // The other may be starting and not have its window yet.
     for _ in 0..30 {
         if let Some(w) = launcher_window() {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+            };
             unsafe {
                 if IsIconic(w) != 0 {
                     ShowWindow(w, SW_RESTORE);
@@ -203,12 +229,17 @@ pub fn first_launcher(after_update: bool) -> bool {
 /// process runs an exe of the same name as this one (a browser tab or a folder called
 /// PeerParty isn't). The overlay's windows have their own title.
 fn is_launcher(title: &str, exe: Option<&Path>, ours: &Path) -> bool {
-    title == "PeerParty" && exe.and_then(|e| e.file_name()).is_some_and(|n| ours.file_name().is_some_and(|o| n.eq_ignore_ascii_case(o)))
+    title == "PeerParty"
+        && exe
+            .and_then(|e| e.file_name())
+            .is_some_and(|n| ours.file_name().is_some_and(|o| n.eq_ignore_ascii_case(o)))
 }
 
 fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    };
     struct Find {
         ours: PathBuf,
         found: HWND,
@@ -226,7 +257,10 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
         }
         1
     }
-    let mut f = Find { ours: std::env::current_exe().ok()?, found: ptr::null_mut() };
+    let mut f = Find {
+        ours: std::env::current_exe().ok()?,
+        found: ptr::null_mut(),
+    };
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
     (!f.found.is_null()).then_some(f.found)
 }
@@ -234,8 +268,20 @@ fn launcher_window() -> Option<windows_sys::Win32::Foundation::HWND> {
 /// Background mode: this process's CPU, disk and memory priority drop below a game's.
 /// The window takes it while a game it started runs and the window isn't in front.
 pub fn background(on: bool) {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END, SetPriorityClass};
-    unsafe { SetPriorityClass(GetCurrentProcess(), if on { PROCESS_MODE_BACKGROUND_BEGIN } else { PROCESS_MODE_BACKGROUND_END }) };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, PROCESS_MODE_BACKGROUND_END,
+        SetPriorityClass,
+    };
+    unsafe {
+        SetPriorityClass(
+            GetCurrentProcess(),
+            if on {
+                PROCESS_MODE_BACKGROUND_BEGIN
+            } else {
+                PROCESS_MODE_BACKGROUND_END
+            },
+        )
+    };
 }
 
 /// Whether a physical pixel coordinate `(x, y)` is on any currently connected monitor.
@@ -251,18 +297,27 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
 #[allow(dead_code)]
 pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    let scale = dpi
-        .filter(|&d| (48..=576).contains(&d))
-        .map_or_else(|| unsafe { GetDpiForSystem() } as f32 / 96.0, |d| d as f32 / 96.0);
+    let scale = dpi.filter(|&d| (48..=576).contains(&d)).map_or_else(
+        || unsafe { GetDpiForSystem() } as f32 / 96.0,
+        |d| d as f32 / 96.0,
+    );
     physical_on_screen((x * scale).round() as i32, (y * scale).round() as i32)
 }
 
 /// How many other processes run the program `exe` (by its full path, case ignored).
 pub fn copies_running(exe: &Path) -> usize {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
     let mine = exe.to_string_lossy().to_ascii_lowercase();
-    let Some(name) = exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) else { return 0 };
+    let Some(name) = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return 0;
+    };
     let own = std::process::id();
     let mut n = 0;
     unsafe {
@@ -274,10 +329,15 @@ pub fn copies_running(exe: &Path) -> usize {
         e.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap, &mut e) != 0;
         while more {
-            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
             if e.th32ProcessID != own
                 && String::from_utf16_lossy(&e.szExeFile[..len]).to_ascii_lowercase() == name
-                && process_exe(e.th32ProcessID).is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == mine)
+                && process_exe(e.th32ProcessID)
+                    .is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == mine)
             {
                 n += 1;
             }
@@ -307,8 +367,16 @@ mod tests {
     #[test]
     fn only_a_launcher_window_is_brought_up() {
         let ours = Path::new(r"C:\Apps\PeerParty\peerparty.exe");
-        assert!(is_launcher("PeerParty", Some(Path::new(r"D:\Other\PEERPARTY.EXE")), ours));
-        assert!(!is_launcher("PeerParty", Some(Path::new(r"C:\Browser\browser.exe")), ours));
+        assert!(is_launcher(
+            "PeerParty",
+            Some(Path::new(r"D:\Other\PEERPARTY.EXE")),
+            ours
+        ));
+        assert!(!is_launcher(
+            "PeerParty",
+            Some(Path::new(r"C:\Browser\browser.exe")),
+            ours
+        ));
         assert!(!is_launcher("PeerParty", None, ours));
         assert!(!is_launcher("PeerParty overlay", Some(ours), ours));
     }

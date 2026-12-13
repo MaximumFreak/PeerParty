@@ -6,7 +6,10 @@ pub(super) fn current_pane() -> Option<PaneRect> {
         return None;
     }
     let guard = crate::sys::lock(&SPEC);
-    guard.as_ref().and_then(|s| s.pane).filter(|p| p.width > 0 && p.height > 0)
+    guard
+        .as_ref()
+        .and_then(|s| s.pane)
+        .filter(|p| p.width > 0 && p.height > 0)
 }
 
 /// Finds this process's biggest visible unowned top-level window when `PRIMARY_HWND`
@@ -15,7 +18,14 @@ pub(super) fn current_pane() -> Option<PaneRect> {
 /// session puts it over the pane at its own size; it's never the game's window.
 pub(super) fn is_dialog(h: HWND) -> bool {
     let mut class = [0u16; 16];
-    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    let n = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
+            h,
+            class.as_mut_ptr(),
+            class.len() as i32,
+        )
+    }
+    .max(0) as usize;
     class[..n] == *wide("#32770").strip_suffix(&[0]).unwrap_or_default()
 }
 
@@ -49,7 +59,11 @@ pub(super) fn find_own_window() -> usize {
             1
         }
     }
-    let mut f = Find { pid: unsafe { GetCurrentProcessId() }, best: std::ptr::null_mut(), area: 0 };
+    let mut f = Find {
+        pid: unsafe { GetCurrentProcessId() },
+        best: std::ptr::null_mut(),
+        area: 0,
+    };
     unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
     f.best as usize
 }
@@ -80,19 +94,25 @@ pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
     if REPOSITIONING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("peerparty-pane".into()).spawn(|| {
-        loop {
+    let spawned = std::thread::Builder::new()
+        .name("peerparty-pane".into())
+        .spawn(|| {
             loop {
-                let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() else { break };
-                put_in_pane(p, notify);
+                loop {
+                    let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() else {
+                        break;
+                    };
+                    put_in_pane(p, notify);
+                }
+                REPOSITIONING.store(false, Ordering::Release);
+                // One asked for between the last look and the flag going down.
+                if crate::sys::lock(&PENDING_PANE).is_none()
+                    || REPOSITIONING.swap(true, Ordering::AcqRel)
+                {
+                    break;
+                }
             }
-            REPOSITIONING.store(false, Ordering::Release);
-            // One asked for between the last look and the flag going down.
-            if crate::sys::lock(&PENDING_PANE).is_none() || REPOSITIONING.swap(true, Ordering::AcqRel) {
-                break;
-            }
-        }
-    });
+        });
     if spawned.is_err() {
         REPOSITIONING.store(false, Ordering::Release);
         let pending = crate::sys::lock(&PENDING_PANE).take();
@@ -119,22 +139,35 @@ pub fn restore_from_compositor() {
     }
     let h = hwnd as HWND;
     unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, ShowWindowAsync};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, ShowWindowAsync,
+        };
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         let want_ex = (ex & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
-        let toggle = IsWindowVisible(h) != 0 && ((ex & WS_EX_TOOLWINDOW) != 0 || (ex & WS_EX_APPWINDOW) == 0);
+        let toggle = IsWindowVisible(h) != 0
+            && ((ex & WS_EX_TOOLWINDOW) != 0 || (ex & WS_EX_APPWINDOW) == 0);
         if toggle {
             ShowWindowAsync(h, SW_HIDE);
         }
         if want_ex != ex {
             SetWindowLongW(h, GWL_EXSTYLE, want_ex as i32);
         }
-        SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+        SetWindowPos(
+            h,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+        );
         if toggle {
             ShowWindowAsync(h, SW_SHOWNOACTIVATE);
         }
     }
-    log!("window: the session's window went away: restored taskbar visibility for game window 0x{hwnd:x}");
+    log!(
+        "window: the session's window went away: restored taskbar visibility for game window 0x{hwnd:x}"
+    );
 }
 
 /// Re-applies the game window's pane placement and size asynchronously on the pane thread
@@ -177,7 +210,9 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
             // made): not seen being made, so taken up as the game's window here, focus
             // wrapper included, or it's told of every focus loss and never asked for its
             // cursor (WM_SETCURSOR), and the session's pointer shows over its own.
-            log!("window: the game's window 0x{hwnd:x} was found in the process's windows (it wasn't contained as it was made): it's the game's window now");
+            log!(
+                "window: the game's window 0x{hwnd:x} was found in the process's windows (it wasn't contained as it was made): it's the game's window now"
+            );
             set_primary_window(hwnd, false);
         }
     }
@@ -189,7 +224,10 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
     unsafe {
         let mut cur: RECT = std::mem::zeroed();
         let (cur_w, cur_h) = if GetClientRect(h, &mut cur) != 0 {
-            (cur.right.saturating_sub(cur.left), cur.bottom.saturating_sub(cur.top))
+            (
+                cur.right.saturating_sub(cur.left),
+                cur.bottom.saturating_sub(cur.top),
+            )
         } else {
             (0, 0)
         };
@@ -212,7 +250,15 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
         }
         // Topmost isn't a style SetWindowLong changes.
         if ex & WS_EX_TOPMOST != 0 {
-            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            SetWindowPos(
+                h,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
         }
         if toggle {
             ShowWindowAsync(h, SW_SHOWNOACTIVATE);
@@ -235,7 +281,9 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
         );
         if send_sizemove {
             PostMessageW(h, WM_EXITSIZEMOVE, 0, 0);
-            log!("window: resized game window 0x{hwnd:x} from {cur_w}x{cur_h} to {tw}x{th} (with WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE)");
+            log!(
+                "window: resized game window 0x{hwnd:x} from {cur_w}x{cur_h} to {tw}x{th} (with WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE)"
+            );
         }
     }
 }
@@ -247,7 +295,13 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
 /// the physical pane size, offsetting both the image in the pane and mouse projection.
 /// A game that already declared DPI awareness gets `ERROR_ACCESS_DENIED` (harmless no-op).
 
-pub fn should_contain_created_window(ex_style: u32, style: u32, w: i32, h: i32, parent: isize) -> bool {
+pub fn should_contain_created_window(
+    ex_style: u32,
+    style: u32,
+    w: i32,
+    h: i32,
+    parent: isize,
+) -> bool {
     if parent != 0 {
         return false;
     }
@@ -297,15 +351,32 @@ pub(super) fn is_dialog_class_a(class_name: *const u8) -> bool {
 /// Pure helper: whether `CreateWindowEx` should strip `WS_VISIBLE` so a newly created
 /// top-level window does not surface at `HWND_TOP` above the fullscreen compositor before
 /// being shown atomically behind it.
-pub fn should_defer_create_visible(is_contained_create: bool, style: u32, has_live_compositor: bool) -> bool {
-    is_contained_create && (style & WS_VISIBLE) != 0 && (style & WS_CHILD) == 0 && has_live_compositor
+pub fn should_defer_create_visible(
+    is_contained_create: bool,
+    style: u32,
+    has_live_compositor: bool,
+) -> bool {
+    is_contained_create
+        && (style & WS_VISIBLE) != 0
+        && (style & WS_CHILD) == 0
+        && has_live_compositor
 }
 
 /// Pure helper: whether a non-contained, non-dialog, non-child top-level helper/splash
 /// window should be sunk behind the fullscreen compositor while split-screen containment
 /// is active.
-pub fn should_sink_helper_window(is_contained: bool, is_dialog: bool, style: u32, containment_active: bool, has_live_compositor: bool) -> bool {
-    !is_contained && !is_dialog && (style & WS_CHILD) == 0 && containment_active && has_live_compositor
+pub fn should_sink_helper_window(
+    is_contained: bool,
+    is_dialog: bool,
+    style: u32,
+    containment_active: bool,
+    has_live_compositor: bool,
+) -> bool {
+    !is_contained
+        && !is_dialog
+        && (style & WS_CHILD) == 0
+        && containment_active
+        && has_live_compositor
 }
 
 /// Restores visibility for a top-level window whose `WS_VISIBLE` was stripped during
@@ -318,7 +389,9 @@ pub(super) fn show_deferred_created_window(hwnd: isize) {
     if let Some(show) = SHOW_WINDOW.get() {
         unsafe { show.call(hwnd, SW_SHOWNOACTIVATE) };
     } else {
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE) };
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE)
+        };
     }
 }
 
@@ -336,7 +409,16 @@ fn create_window_ex_impl<C: Copy + PartialEq + From<u8>>(
 ) -> isize {
     let (mut ex_style, mut style, mut x, mut y, mut w, mut h) = (ex_style, style, x, y, w, h);
     let is_dlg = is_dialog_class(class_name);
-    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let is_contained = !is_dlg
+        && contain_created(
+            &mut ex_style,
+            &mut style,
+            &mut x,
+            &mut y,
+            &mut w,
+            &mut h,
+            parent,
+        );
     let asked = (x, y);
     if !is_contained {
         place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
@@ -346,7 +428,13 @@ fn create_window_ex_impl<C: Copy + PartialEq + From<u8>>(
     let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
         || ((style & WS_VISIBLE) != 0
             && parent != HWND_MESSAGE
-            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
+            && should_sink_helper_window(
+                is_contained,
+                is_dlg,
+                style,
+                current_pane().is_some(),
+                has_comp,
+            ));
     if defer_visible {
         style &= !WS_VISIBLE;
     }
@@ -390,14 +478,29 @@ crate::sys::ffi::ffi_fn! {
 
 /// A window the game is making goes straight into its pane, as `reposition_window`
 /// puts one already there (the pane's size: the window is the pane). Whether it did.
-pub(super) fn contain_created(ex_style: &mut u32, style: &mut u32, x: &mut i32, y: &mut i32, w: &mut i32, h: &mut i32, parent: isize) -> bool {
-    let Some(pane) = current_pane() else { return false };
+pub(super) fn contain_created(
+    ex_style: &mut u32,
+    style: &mut u32,
+    x: &mut i32,
+    y: &mut i32,
+    w: &mut i32,
+    h: &mut i32,
+    parent: isize,
+) -> bool {
+    let Some(pane) = current_pane() else {
+        return false;
+    };
     if !should_contain_created_window(*ex_style, *style, *w, *h, parent) {
         return false;
     }
     *style = (*style & !CHROME_STYLES) | WS_POPUP;
     *ex_style = contained_ex_style(*ex_style, crate::sys::wine::is_wine());
-    (*x, *y, *w, *h) = (pane.x, pane.y, clamp_i32(pane.width), clamp_i32(pane.height));
+    (*x, *y, *w, *h) = (
+        pane.x,
+        pane.y,
+        clamp_i32(pane.width),
+        clamp_i32(pane.height),
+    );
     true
 }
 
@@ -441,7 +544,11 @@ pub(super) struct MoveTell {
     pub(super) told: u32,
 }
 
-pub(super) static MOVE_TELL: Mutex<MoveTell> = Mutex::new(MoveTell { owed: None, since: None, told: 0 });
+pub(super) static MOVE_TELL: Mutex<MoveTell> = Mutex::new(MoveTell {
+    owed: None,
+    since: None,
+    told: 0,
+});
 
 /// A posted `WM_MOVE` not handled in this long (a window procedure PeerParty doesn't
 /// wrap) no longer holds the next one back.
@@ -453,7 +560,9 @@ pub(super) const MOVE_TELLS_PER_SECOND: u32 = 8;
 /// Pure helper: whether another `WM_MOVE` is posted at `now` (and notes it). Several
 /// moves before the first is handled share it; it says where the window is when handled.
 pub(super) fn move_tell_due(t: &mut MoveTell, now: Instant) -> bool {
-    if t.owed.is_some_and(|at| now.saturating_duration_since(at) < MOVE_OWED_FOR) {
+    if t.owed
+        .is_some_and(|at| now.saturating_duration_since(at) < MOVE_OWED_FOR)
+    {
         return false;
     }
     match t.since {
@@ -480,7 +589,8 @@ pub(super) fn move_lparam((x, y): (i32, i32)) -> isize {
 /// Where window `h`'s client area starts on the screen.
 pub(super) fn client_origin(h: isize) -> Option<(i32, i32)> {
     let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    (unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h as HWND, &mut pt) } != 0).then_some((pt.x, pt.y))
+    (unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h as HWND, &mut pt) } != 0)
+        .then_some((pt.x, pt.y))
 }
 
 /// The game moved its window to `asked` and it was kept in its pane instead: if it was
@@ -500,12 +610,22 @@ pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
         return;
     }
     let Some(o) = client_origin(h) else { return };
-    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as HWND, WM_MOVE, 0, move_lparam(o)) } != 0;
+    let ok = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            h as HWND,
+            WM_MOVE,
+            0,
+            move_lparam(o),
+        )
+    } != 0;
     static TOLD: AtomicUsize = AtomicUsize::new(0);
     if ok && TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
         log!(
             "window: the game asked for its window at ({}, {}); kept in its pane, it's told it's at ({}, {}) (WM_MOVE), so its mouse and cursor clip are worked out from where it is",
-            asked.0, asked.1, o.0, o.1
+            asked.0,
+            asked.1,
+            o.0,
+            o.1
         );
     }
 }
@@ -529,9 +649,24 @@ pub(super) const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
 /// Pure helper: a `SetWindowPos` on the game's window in pane `p`: its place and size
 /// are the pane's, and it isn't put in front of anything (it stays behind the session's
 /// window). Returns the call's x, y, width, height and flags.
-pub fn kept_window_pos(p: PaneRect, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> (i32, i32, i32, i32, u32) {
-    let (x, y) = if flags & SWP_NOMOVE == 0 { (p.x, p.y) } else { (x, y) };
-    let (cx, cy) = if flags & SWP_NOSIZE == 0 { (clamp_i32(p.width), clamp_i32(p.height)) } else { (cx, cy) };
+pub fn kept_window_pos(
+    p: PaneRect,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    flags: u32,
+) -> (i32, i32, i32, i32, u32) {
+    let (x, y) = if flags & SWP_NOMOVE == 0 {
+        (p.x, p.y)
+    } else {
+        (x, y)
+    };
+    let (cx, cy) = if flags & SWP_NOSIZE == 0 {
+        (clamp_i32(p.width), clamp_i32(p.height))
+    } else {
+        (cx, cy)
+    };
     (x, y, cx, cy, flags | SWP_NOZORDER_FLAG)
 }
 
@@ -541,7 +676,10 @@ pub fn kept_window_pos(p: PaneRect, x: i32, y: i32, cx: i32, cy: i32, flags: u32
 /// keeping `SWP_NOZORDER` (which leaves a newly created hidden window at `HWND_TOP`).
 pub fn kept_window_pos_zorder(h: isize, nflags: u32, comp: isize) -> (isize, u32) {
     if (nflags & SWP_SHOWWINDOW_FLAG) != 0 && comp != 0 && comp != h {
-        (comp, (nflags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+        (
+            comp,
+            (nflags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG,
+        )
     } else {
         (0, nflags)
     }
@@ -554,9 +692,15 @@ pub fn helper_window_pos_zorder(h: isize, after: isize, flags: u32, comp: isize)
     const HWND_NOTOPMOST: isize = -2;
     const HWND_BOTTOM: isize = 1;
     let showing = (flags & SWP_SHOWWINDOW_FLAG) != 0;
-    let raising = (flags & SWP_HIDEWINDOW_FLAG) == 0 && (flags & SWP_NOZORDER_FLAG) == 0 && after != HWND_NOTOPMOST && after != HWND_BOTTOM;
+    let raising = (flags & SWP_HIDEWINDOW_FLAG) == 0
+        && (flags & SWP_NOZORDER_FLAG) == 0
+        && after != HWND_NOTOPMOST
+        && after != HWND_BOTTOM;
     if (showing || raising) && comp != 0 && comp != h {
-        (comp, (flags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+        (
+            comp,
+            (flags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG,
+        )
     } else {
         (after, flags)
     }
@@ -691,7 +835,13 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-fn set_window_long_impl(cell: &OnceLock<GenericDetour<SetWindowLongFn>>, wide: bool, h: isize, index: i32, v: i32) -> i32 {
+fn set_window_long_impl(
+    cell: &OnceLock<GenericDetour<SetWindowLongFn>>,
+    wide: bool,
+    h: isize,
+    index: i32,
+    v: i32,
+) -> i32 {
     let Some(hook) = cell.get() else { return 0 };
     // x86's SetWindowLongW/A is its SetWindowLongPtrW/A (on x64 it refuses GWL_WNDPROC).
     if cfg!(target_pointer_width = "32")
@@ -703,11 +853,21 @@ fn set_window_long_impl(cell: &OnceLock<GenericDetour<SetWindowLongFn>>, wide: b
     if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
         maybe_promote_contained(h);
     }
-    let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
+    let v = if contained(h).is_some() {
+        kept_style(index, v as u32) as i32
+    } else {
+        v
+    };
     unsafe { hook.call(h, index, v) }
 }
 
-fn set_window_long_ptr_impl(cell: &OnceLock<GenericDetour<SetWindowLongPtrFn>>, wide: bool, h: isize, index: i32, v: isize) -> isize {
+fn set_window_long_ptr_impl(
+    cell: &OnceLock<GenericDetour<SetWindowLongPtrFn>>,
+    wide: bool,
+    h: isize,
+    index: i32,
+    v: isize,
+) -> isize {
     let Some(hook) = cell.get() else { return 0 };
     if index == GWLP_WNDPROC
         && let Some(prev) = proc_set_by_game(h, wide, v)
@@ -717,11 +877,20 @@ fn set_window_long_ptr_impl(cell: &OnceLock<GenericDetour<SetWindowLongPtrFn>>, 
     if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
         maybe_promote_contained(h);
     }
-    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
+    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        kept_style(index, v as u32) as isize
+    } else {
+        v
+    };
     unsafe { hook.call(h, index, v) }
 }
 
-fn get_window_long_ptr_impl(cell: &OnceLock<GenericDetour<GetWindowLongPtrFn>>, wide: bool, h: isize, index: i32) -> isize {
+fn get_window_long_ptr_impl(
+    cell: &OnceLock<GenericDetour<GetWindowLongPtrFn>>,
+    wide: bool,
+    h: isize,
+    index: i32,
+) -> isize {
     let Some(hook) = cell.get() else { return 0 };
     if index == GWLP_WNDPROC
         && let Some(p) = proc_seen_by_game(h, wide)
@@ -773,12 +942,19 @@ mod placement_tests {
 
     #[test]
     fn exclusive_window_size_keeps_valid_backbuffer() {
-        let pane = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+        let pane = peerparty_protocol::session::PaneRect {
+            x: 0,
+            y: 0,
+            width: 1720,
+            height: 1440,
+        };
         assert_eq!(target_window_size(pane, None), (1720, 1440));
         assert_eq!(target_window_size(pane, Some((720, 576))), (720, 576));
         assert_eq!(target_window_size(pane, Some((1024, 768))), (1024, 768));
-        assert_eq!(target_window_size(pane, Some((64, 64))), (1720, 1440), "tiny throwaway ignored");
+        assert_eq!(
+            target_window_size(pane, Some((64, 64))),
+            (1720, 1440),
+            "tiny throwaway ignored"
+        );
     }
 }
-
-

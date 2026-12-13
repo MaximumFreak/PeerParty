@@ -3,13 +3,13 @@ use std::ffi::c_char;
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
 
+use super::{
+    GET_AUTH_SESSION_TICKET_RESPONSE, GET_TICKET_FOR_WEB_API_RESPONSE, RESULT_OK, TicketResponse,
+    WebTicketResponse, bytes, method_of, my_steam_id, real,
+};
 use crate::log;
 use crate::net;
 use crate::steam::obj::{call_real, unwrap};
-use super::{
-    GET_AUTH_SESSION_TICKET_RESPONSE, GET_TICKET_FOR_WEB_API_RESPONSE, RESULT_OK,
-    TicketResponse, WebTicketResponse, bytes, method_of, my_steam_id, real,
-};
 
 // ---- ISteamUser ----
 
@@ -40,9 +40,21 @@ pub fn auth_ticket_issued(ticket: u32) -> u32 {
     if real_steam_client() {
         return ticket;
     }
-    let ticket = if ticket == 0 { SYNTH_AUTH_TICKET } else { ticket };
-    log!("steam-lan auth ticket {ticket:#x}: nothing else answers it, answering GetAuthSessionTicketResponse_t");
-    crate::steam::inject(GET_AUTH_SESSION_TICKET_RESPONSE, bytes(&TicketResponse { ticket, result: RESULT_OK }));
+    let ticket = if ticket == 0 {
+        SYNTH_AUTH_TICKET
+    } else {
+        ticket
+    };
+    log!(
+        "steam-lan auth ticket {ticket:#x}: nothing else answers it, answering GetAuthSessionTicketResponse_t"
+    );
+    crate::steam::inject(
+        GET_AUTH_SESSION_TICKET_RESPONSE,
+        bytes(&TicketResponse {
+            ticket,
+            result: RESULT_OK,
+        }),
+    );
     ticket
 }
 
@@ -60,14 +72,18 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
     if real_steam_client() || ticket.is_null() || len.is_null() {
         return;
     }
-    let Some(proof) = net::lan().and_then(|l| l.auth_ticket()) else { return };
+    let Some(proof) = net::lan().and_then(|l| l.auth_ticket()) else {
+        return;
+    };
     let n = unsafe { *len } as usize;
     let Some(end) = n.checked_add(proof.len()) else {
         log!("steam-lan auth: ticket buffer length overflow (len={n}, max={max})");
         return;
     };
     if end > max.max(0) as usize {
-        log!("steam-lan auth: ticket buffer too small for PeerParty proof (len={n}, max={max}, need={end})");
+        log!(
+            "steam-lan auth: ticket buffer too small for PeerParty proof (len={n}, max={max}, need={end})"
+        );
         return;
     }
     unsafe {
@@ -82,17 +98,28 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
 /// on its tickets (it has a real Steam client, whose tickets can't be checked here).
 pub fn auth_verdict(ticket: *const u8, len: i32, user: u64, peer: PeerId) -> i32 {
     let Some(lan) = net::lan() else { return 0 };
-    let bytes = if ticket.is_null() || len <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(ticket, len as usize) } };
+    let bytes = if ticket.is_null() || len <= 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ticket, len as usize) }
+    };
     let proves = lan.check_auth_ticket(bytes, peer);
-    let wants_proof = lan.presence(peer).iter().any(|(k, v)| k == KEY_TICKETS && v == "1");
+    let wants_proof = lan
+        .presence(peer)
+        .iter()
+        .any(|(k, v)| k == KEY_TICKETS && v == "1");
     match proves {
         Some(true) => 0,
         Some(false) => {
-            log!("steam-lan auth: a ticket for {user} isn't that player's (signed by someone else): refused");
+            log!(
+                "steam-lan auth: a ticket for {user} isn't that player's (signed by someone else): refused"
+            );
             1
         }
         None if wants_proof => {
-            log!("steam-lan auth: a ticket for {user} (len={len}) without that player's proof: refused");
+            log!(
+                "steam-lan auth: a ticket for {user} (len={len}) without that player's proof: refused"
+            );
             1
         }
         None => 0,
@@ -105,9 +132,20 @@ pub fn web_ticket_issued(ticket: u32) -> u32 {
     if real_steam_client() {
         return ticket;
     }
-    let ticket = if ticket == 0 { SYNTH_WEB_TICKET } else { ticket };
-    log!("steam-lan web API ticket {ticket:#x}: nothing else answers it, answering GetTicketForWebApiResponse_t");
-    let mut r = Box::new(WebTicketResponse { ticket, result: RESULT_OK, len: 16, data: [0; 2560] });
+    let ticket = if ticket == 0 {
+        SYNTH_WEB_TICKET
+    } else {
+        ticket
+    };
+    log!(
+        "steam-lan web API ticket {ticket:#x}: nothing else answers it, answering GetTicketForWebApiResponse_t"
+    );
+    let mut r = Box::new(WebTicketResponse {
+        ticket,
+        result: RESULT_OK,
+        len: 16,
+        data: [0; 2560],
+    });
     r.data[..8].copy_from_slice(&my_steam_id().to_le_bytes());
     r.data[8..16].copy_from_slice(b"peerpart");
     crate::steam::inject(GET_TICKET_FOR_WEB_API_RESPONSE, bytes(&*r));
@@ -196,10 +234,17 @@ pub fn encrypted_ticket_requested(data: *const u8, len: i32) -> Option<u64> {
     } else {
         unsafe { std::slice::from_raw_parts(data, len.min(1024) as usize) }.to_vec()
     };
-    log!("steam-lan encrypted app ticket requested ({} bytes of the game's inside): PeerParty's, for its Demonware service", included.len());
+    log!(
+        "steam-lan encrypted app ticket requested ({} bytes of the game's inside): PeerParty's, for its Demonware service",
+        included.len()
+    );
     *crate::sys::lock(&TICKET_DATA) = included;
     let call = crate::steam::new_call();
-    crate::steam::complete(call, ENCRYPTED_APP_TICKET_RESPONSE, RESULT_OK.to_le_bytes().to_vec());
+    crate::steam::complete(
+        call,
+        ENCRYPTED_APP_TICKET_RESPONSE,
+        RESULT_OK.to_le_bytes().to_vec(),
+    );
     Some(call)
 }
 
@@ -214,7 +259,10 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
     }
     let t = crate::demonware::auth::app_ticket(my_steam_id(), &crate::sys::lock(&TICKET_DATA));
     if ticket.is_null() || max < 0 || t.len() > max as usize {
-        log!("steam-lan encrypted app ticket: {} bytes don't fit the game's {max}", t.len());
+        log!(
+            "steam-lan encrypted app ticket: {} bytes don't fit the game's {max}",
+            t.len()
+        );
         return Some(false);
     }
     unsafe {
@@ -224,7 +272,10 @@ pub unsafe fn encrypted_ticket(ticket: *mut u8, max: i32, len: *mut u32) -> Opti
         }
     }
     crate::log_throttled!(2, |n| {
-        log!("steam-lan encrypted app ticket handed to the game ({} bytes) n={n}", t.len())
+        log!(
+            "steam-lan encrypted app ticket handed to the game ({} bytes) n={n}",
+            t.len()
+        )
     });
     Some(true)
 }

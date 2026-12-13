@@ -1,4 +1,4 @@
-﻿//! Injected into the game before its entry point: watches SDK modules load and gives
+//! Injected into the game before its entry point: watches SDK modules load and gives
 //! each one's multiplayer calls PeerParty's backend (watch.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos/mod.rs).
 
@@ -6,8 +6,8 @@
 pub use peerparty_hook_rt::{log, log_gap, log_throttled, util};
 mod config;
 mod curl;
-mod hub;
 mod https;
+mod hub;
 mod sys;
 
 // The process: module watching, the launcher's pipe, the overlay, the LAN engine.
@@ -101,9 +101,7 @@ pub(crate) fn register_host_services() {
         child_sdk_loaded: child::sdk_loaded,
         config_modes_official: config::modes::official,
         config_modes_official_now: config::modes::official_now,
-        config_modes_is_official_mode: |l| {
-            config::modes::mode(l) == config::modes::Mode::Official
-        },
+        config_modes_is_official_mode: |l| config::modes::mode(l) == config::modes::Mode::Official,
         curl_trace: curl::trace,
         curl_xcurl_traced: curl::xcurl_traced,
         demonware_active: demonware::active,
@@ -113,7 +111,10 @@ pub(crate) fn register_host_services() {
         https_serving: https::serving,
         https_add_header: https::server::add_header,
         https_pass_on: |host, req, waits| {
-            let w = https::client::Waits { connect: waits.connect, answer: waits.answer };
+            let w = https::client::Waits {
+                connect: waits.connect,
+                answer: waits.answer,
+            };
             https::client::pass_on(host, req, w)
         },
         https_tls_is_peerparty: https::tls::is_peerparty,
@@ -216,8 +217,15 @@ pub extern "system" fn DllMain(
 /// launcher/src/main.rs `watch_hook_load`). Nothing when it didn't make one.
 fn loaded() {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, GetCurrentProcessId, OpenEventW, SetEvent};
-    let name: Vec<u16> = format!("Local\\peerparty-loaded-{}", unsafe { GetCurrentProcessId() }).encode_utf16().chain(Some(0)).collect();
+    use windows_sys::Win32::System::Threading::{
+        EVENT_MODIFY_STATE, GetCurrentProcessId, OpenEventW, SetEvent,
+    };
+    let name: Vec<u16> = format!("Local\\peerparty-loaded-{}", unsafe {
+        GetCurrentProcessId()
+    })
+    .encode_utf16()
+    .chain(Some(0))
+    .collect();
     let e = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
     if !e.is_null() {
         unsafe {

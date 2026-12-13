@@ -96,7 +96,11 @@ impl Keys {
         if !dh.was_contributory() {
             return None;
         }
-        let (lo, hi) = if mine.blob < *peer { (&mine.blob, peer) } else { (peer, &mine.blob) };
+        let (lo, hi) = if mine.blob < *peer {
+            (&mine.blob, peer)
+        } else {
+            (peer, &mine.blob)
+        };
         // The HKDF state holds the PRK and doesn't wipe it on drop: it's wiped here (it
         // is plain arrays, so all zeros is still a valid value, and it is never used or
         // dropped again).
@@ -121,7 +125,13 @@ impl Keys {
 
     pub fn seal(&self, counter: u64, ad: &[u8], plain: &[u8]) -> Vec<u8> {
         self.send
-            .encrypt(&nonce(counter), Payload { msg: plain, aad: ad })
+            .encrypt(
+                &nonce(counter),
+                Payload {
+                    msg: plain,
+                    aad: ad,
+                },
+            )
             .expect("ChaCha20-Poly1305 sealing can't fail")
     }
 
@@ -140,7 +150,13 @@ impl Keys {
     /// Like `seal_in_place`, over a caller-owned slice with at least `ad_len + plain_len + 16`
     /// bytes: `buf[ad_len..ad_len + plain_len]` is sealed in place, the 16-byte tag is written
     /// right after it, and the total sealed length is returned.
-    pub fn seal_in_place_slice(&self, counter: u64, buf: &mut [u8], ad_len: usize, plain_len: usize) -> usize {
+    pub fn seal_in_place_slice(
+        &self,
+        counter: u64,
+        buf: &mut [u8],
+        ad_len: usize,
+        plain_len: usize,
+    ) -> usize {
         let end = ad_len + plain_len;
         let (head_and_plain, tag_out) = buf.split_at_mut(end);
         let (ad, msg) = head_and_plain.split_at_mut(ad_len);
@@ -154,14 +170,25 @@ impl Keys {
 
     pub fn open(&self, counter: u64, ad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         self.recv
-            .decrypt(&nonce(counter), Payload { msg: sealed, aad: ad })
+            .decrypt(
+                &nonce(counter),
+                Payload {
+                    msg: sealed,
+                    aad: ad,
+                },
+            )
             .ok()
     }
 
     /// Like `open`, decrypting `sealed` (`ciphertext || 16-byte tag`) in place with no
     /// heap allocation and returning the decrypted plaintext prefix on success. On tag
     /// failure, Poly1305 verification fails before decryption, leaving `sealed` untouched.
-    pub fn open_in_place_slice<'a>(&self, counter: u64, ad: &[u8], sealed: &'a mut [u8]) -> Option<&'a [u8]> {
+    pub fn open_in_place_slice<'a>(
+        &self,
+        counter: u64,
+        ad: &[u8],
+        sealed: &'a mut [u8],
+    ) -> Option<&'a [u8]> {
         let plain_len = sealed.len().checked_sub(16)?;
         let (msg, tag) = sealed.split_at_mut(plain_len);
         self.recv
@@ -243,7 +270,10 @@ mod tests {
         assert_eq!(kb.open(7, b"ad", &sealed).as_deref(), Some(&b"hello"[..]));
         assert!(kb.open(8, b"ad", &sealed).is_none(), "wrong counter");
         assert!(kb.open(7, b"AD", &sealed).is_none(), "wrong ad");
-        assert!(ka.open(7, b"ad", &sealed).is_none(), "keys are per direction");
+        assert!(
+            ka.open(7, b"ad", &sealed).is_none(),
+            "keys are per direction"
+        );
         let mut bent = sealed.clone();
         bent[0] ^= 1;
         assert!(kb.open(7, b"ad", &bent).is_none(), "tampered");
@@ -273,7 +303,10 @@ mod tests {
         assert_eq!(buf, sealed);
         assert!(kx.open_in_place_slice(42, b"header", &mut buf).is_none());
         assert_eq!(buf, sealed);
-        assert!(kb.open_in_place_slice(42, b"header", &mut buf[..15]).is_none());
+        assert!(
+            kb.open_in_place_slice(42, b"header", &mut buf[..15])
+                .is_none()
+        );
         assert_eq!(buf, sealed);
 
         // Valid open decrypts in place and matches `open`.

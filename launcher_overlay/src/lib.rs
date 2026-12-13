@@ -13,7 +13,6 @@
 //! split-screen session has a third, Split screen, first. A player's page and the
 //! connection details open from them, and B goes back.
 
-
 mod render;
 mod rows;
 #[cfg(test)]
@@ -39,14 +38,22 @@ use peerparty_launcher_ui_kit::theme::{self, TEXT};
 /// game page's (`catalog::game_page_layers`), each with its `layer.<id>` text.
 pub fn layers() -> Vec<(&'static str, &'static str)> {
     peerparty_protocol::catalog::game_page_layers()
-        .map(|l| (l.id, peerparty_launcher_rt::i18n::tr_key(&format!("layer.{}", l.id)).unwrap_or(l.id)))
+        .map(|l| {
+            (
+                l.id,
+                peerparty_launcher_rt::i18n::tr_key(&format!("layer.{}", l.id)).unwrap_or(l.id),
+            )
+        })
         .collect()
 }
 
 /// A layer's name as the game page lists it; a name it doesn't list (one only
 /// `PEERPARTY_SKIP` can turn off) as written.
 pub fn layer_name(layer: &str) -> String {
-    layers().iter().find(|(l, _)| *l == layer).map_or_else(|| layer.to_string(), |(_, name)| name.to_string())
+    layers()
+        .iter()
+        .find(|(l, _)| *l == layer)
+        .map_or_else(|| layer.to_string(), |(_, name)| name.to_string())
 }
 
 /// What a turned-off layer costs while it's off, for the overlay (None for a layer the
@@ -65,7 +72,10 @@ const DIM: Color32 = theme::TEXT2;
 
 /// The game's side, from the hook's `state` messages.
 #[derive(Default, Clone, Debug, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "orthogonal hook-reported game/network capability flags")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal hook-reported game/network capability flags"
+)]
 pub struct GameState {
     pub me: String,
     /// This copy's own PeerId hex string (used to match local copies across isolated prefixes).
@@ -160,9 +170,14 @@ fn no_ip(s: &str) -> String {
     s.split(' ')
         .map(|w| {
             let core = w.trim_matches(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':'));
-            let ip = core.parse::<std::net::IpAddr>().ok().or_else(|| core.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()));
+            let ip = core
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .or_else(|| core.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()));
             match ip {
-                Some(ip) if !peerparty_core::inet::redact::is_local(ip) => w.replace(core, "hidden"),
+                Some(ip) if !peerparty_core::inet::redact::is_local(ip) => {
+                    w.replace(core, "hidden")
+                }
                 _ => w.to_string(),
             }
         })
@@ -220,7 +235,14 @@ impl Peer {
 
     pub fn connection(&self) -> String {
         match self.via.as_str() {
-            "public" => t!("overlay.conn_public", key = if self.fp.is_empty() { t!("overlay.unknown") } else { &self.fp }),
+            "public" => t!(
+                "overlay.conn_public",
+                key = if self.fp.is_empty() {
+                    t!("overlay.unknown")
+                } else {
+                    &self.fp
+                }
+            ),
             "room" => t!("overlay.conn_room").into(),
             _ => match self.shown_ip() {
                 Some(ip) => t!("overlay.conn_lan_at", ip = ip),
@@ -261,22 +283,60 @@ impl GameState {
     }
 
     pub fn from_json(v: &Value) -> GameState {
-        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        let arr = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+        let s = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let arr = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
         let internet_list = arr(v, "internet");
         GameState {
             // An older hook sends neither: on, and set up when it reports any.
-            internet_on: v.get("internet_on").and_then(Value::as_bool).unwrap_or(true),
-            internet_configured: v.get("internet_configured").and_then(Value::as_bool).unwrap_or(!internet_list.is_empty()),
-            lan_unreachable: v.get("lan_unreachable").and_then(Value::as_f64).map(|n| n.max(0.0) as u64),
-            other_version: v.get("lan_other_version").and_then(Value::as_f64).map_or(0, |n| n.max(0.0) as u64),
-            newer_version: v.get("lan_newer_version").and_then(Value::as_bool).unwrap_or(false),
+            internet_on: v
+                .get("internet_on")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            internet_configured: v
+                .get("internet_configured")
+                .and_then(Value::as_bool)
+                .unwrap_or(!internet_list.is_empty()),
+            lan_unreachable: v
+                .get("lan_unreachable")
+                .and_then(Value::as_f64)
+                .map(|n| n.max(0.0) as u64),
+            other_version: v
+                .get("lan_other_version")
+                .and_then(Value::as_f64)
+                .map_or(0, |n| n.max(0.0) as u64),
+            newer_version: v
+                .get("lan_newer_version")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             me: v.get("me").map(|m| s(m, "name")).unwrap_or_default(),
             me_id: v.get("me").map(|m| s(m, "id")).unwrap_or_default(),
-            me_slot: v.get("me").and_then(|m| m.get("slot")).and_then(Value::as_u64).map_or(0, |n| n as u32),
-            me_ip: v.get("me").map(|m| local_ip_only(&s(m, "ip"))).unwrap_or_default(),
-            me_stand_in: v.get("me").map(|m| local_ip_only(&s(m, "stand_in"))).unwrap_or_default(),
-            official_servers: v.get("official_servers").and_then(Value::as_bool).unwrap_or(false),
+            me_slot: v
+                .get("me")
+                .and_then(|m| m.get("slot"))
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n as u32),
+            me_ip: v
+                .get("me")
+                .map(|m| local_ip_only(&s(m, "ip")))
+                .unwrap_or_default(),
+            me_stand_in: v
+                .get("me")
+                .map(|m| local_ip_only(&s(m, "stand_in")))
+                .unwrap_or_default(),
+            official_servers: v
+                .get("official_servers")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             peers: arr(v, "peers")
                 .iter()
                 .map(|p| Peer {
@@ -293,15 +353,29 @@ impl GameState {
                     muted: p.get("muted").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect(),
-            voice_in_use: v.get("voice").and_then(|x| x.get("in_use")).and_then(Value::as_bool).unwrap_or(false),
-            mic_on: v.get("voice").and_then(|x| x.get("mic")).and_then(Value::as_bool).unwrap_or(true),
+            voice_in_use: v
+                .get("voice")
+                .and_then(|x| x.get("in_use"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            mic_on: v
+                .get("voice")
+                .and_then(|x| x.get("mic"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             lobby: v.get("lobby").filter(|l| l.is_object()).map(|l| LobbyInfo {
                 id: s(l, "id"),
                 kind: s(l, "kind"),
                 max: l.get("max").and_then(Value::as_u64).unwrap_or(0) as u32,
                 members: arr(l, "members")
                     .iter()
-                    .map(|m| (s(m, "id"), s(m, "name"), m.get("owner").and_then(Value::as_bool).unwrap_or(false)))
+                    .map(|m| {
+                        (
+                            s(m, "id"),
+                            s(m, "name"),
+                            m.get("owner").and_then(Value::as_bool).unwrap_or(false),
+                        )
+                    })
                     .collect(),
             }),
             pending: arr(v, "pending")
@@ -314,17 +388,33 @@ impl GameState {
                     code: s(p, "code"),
                 })
                 .collect(),
-            can_invite: v.get("can_invite").and_then(Value::as_bool).unwrap_or(false),
+            can_invite: v
+                .get("can_invite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             codes: v.get("codes").and_then(Value::as_bool).unwrap_or(false),
-            invite_block: v.get("invite_block").and_then(|b| peerparty_protocol::json::Json::parse(&b.to_string())).and_then(|b| InviteBlock::from_json(&b)),
+            invite_block: v
+                .get("invite_block")
+                .and_then(|b| peerparty_protocol::json::Json::parse(&b.to_string()))
+                .and_then(|b| InviteBlock::from_json(&b)),
             invite_note: s(v, "invite_note"),
-            sdks: arr(v, "sdks").iter().filter_map(|x| x.as_str().map(String::from)).collect(),
-            foreign: arr(v, "foreign").iter().filter_map(|x| x.as_str().map(String::from)).collect(),
-            layers_off: arr(v, "layers_off").iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            sdks: arr(v, "sdks")
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
+            foreign: arr(v, "foreign")
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
+            layers_off: arr(v, "layers_off")
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
             internet: internet_list
                 .iter()
                 .map(|n| {
-                    let num = |k: &str| n.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u64;
+                    let num =
+                        |k: &str| n.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u64;
                     NetInfo {
                         mode: s(n, "mode"),
                         room: no_ip(&s(n, "room")),
@@ -337,7 +427,11 @@ impl GameState {
                         peers: arr(n, "peers")
                             .iter()
                             .map(|p| {
-                                let rtt = p.get("rtt_ms").and_then(Value::as_f64).filter(|r| *r >= 0.0).map(|r| r as u64);
+                                let rtt = p
+                                    .get("rtt_ms")
+                                    .and_then(Value::as_f64)
+                                    .filter(|r| *r >= 0.0)
+                                    .map(|r| r as u64);
                                 (
                                     no_ip(&s(p, "name")),
                                     rtt,
@@ -353,7 +447,6 @@ impl GameState {
         }
     }
 }
-
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Page {
@@ -395,7 +488,10 @@ fn tab_icon(p: &Page) -> Icon {
 
 /// One frame's navigation, as edges (pressed this frame).
 #[derive(Default, Clone, Copy, Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "per-frame edge-triggered directional and action inputs")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "per-frame edge-triggered directional and action inputs"
+)]
 pub struct Nav {
     pub up: bool,
     pub down: bool,
@@ -413,7 +509,17 @@ pub struct Nav {
 
 impl Nav {
     pub fn any(&self) -> bool {
-        self.up || self.down || self.left || self.right || self.select || self.second || self.third || self.back || self.prev_tab || self.next_tab || self.close
+        self.up
+            || self.down
+            || self.left
+            || self.right
+            || self.select
+            || self.second
+            || self.third
+            || self.back
+            || self.prev_tab
+            || self.next_tab
+            || self.close
     }
 }
 
@@ -548,28 +654,72 @@ impl Row {
     /// round it. Its action can't be the key (`Accept(1)` is another invite once the
     /// first one is gone); its id, or else its title and button, can.
     fn key(&self) -> String {
-        if self.id.is_empty() { format!("{}\u{1f}{}", self.title, self.main_label) } else { self.id.clone() }
+        if self.id.is_empty() {
+            format!("{}\u{1f}{}", self.title, self.main_label)
+        } else {
+            self.id.clone()
+        }
     }
 
     fn header(title: impl Into<String>) -> Row {
-        Row { header: true, ..Row::info(title, "") }
+        Row {
+            header: true,
+            ..Row::info(title, "")
+        }
     }
 
     fn note(text: impl Into<String>) -> Row {
-        Row { note: true, ..Row::info(text, "") }
+        Row {
+            note: true,
+            ..Row::info(text, "")
+        }
     }
 
-    fn action(title: impl Into<String>, detail: impl Into<String>, main: Action, main_label: &'static str) -> Row {
-        Row { main, main_label, selectable: true, ..Row::info(title, detail) }
+    fn action(
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        main: Action,
+        main_label: &'static str,
+    ) -> Row {
+        Row {
+            main,
+            main_label,
+            selectable: true,
+            ..Row::info(title, detail)
+        }
     }
 
-    fn setting(title: impl Into<String>, detail: impl Into<String>, value: impl Into<String>, main: Action, change: (Action, Action)) -> Row {
-        Row { value: value.into(), main, main_label: t!("overlay.change"), change: Some(change), selectable: true, ..Row::info(title, detail) }
+    fn setting(
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        value: impl Into<String>,
+        main: Action,
+        change: (Action, Action),
+    ) -> Row {
+        Row {
+            value: value.into(),
+            main,
+            main_label: t!("overlay.change"),
+            change: Some(change),
+            selectable: true,
+            ..Row::info(title, detail)
+        }
     }
 
     /// An On / Off setting: Select flips it, and left / right stay free for switching pages.
     fn toggle(title: impl Into<String>, detail: impl Into<String>, on: bool, main: Action) -> Row {
-        Row { value: if on { t!("common.on") } else { t!("common.off") }.into(), main, main_label: t!("overlay.change"), selectable: true, ..Row::info(title, detail) }
+        Row {
+            value: if on {
+                t!("common.on")
+            } else {
+                t!("common.off")
+            }
+            .into(),
+            main,
+            main_label: t!("overlay.change"),
+            selectable: true,
+            ..Row::info(title, detail)
+        }
     }
 
     fn icon(mut self, icon: Icon, tone: Tone) -> Row {
@@ -603,7 +753,11 @@ const LIST_ROOM: f32 = 12.0;
 /// A small left (`dir` -1) or right (1) pointing triangle centred on `c`.
 fn arrow(p: &egui::Painter, c: Pos2, dir: f32) {
     let (w, h) = (4.0, 5.0);
-    let pts = vec![Pos2::new(c.x + dir * w, c.y), Pos2::new(c.x - dir * w, c.y - h), Pos2::new(c.x - dir * w, c.y + h)];
+    let pts = vec![
+        Pos2::new(c.x + dir * w, c.y),
+        Pos2::new(c.x - dir * w, c.y - h),
+        Pos2::new(c.x - dir * w, c.y + h),
+    ];
     p.add(egui::Shape::convex_polygon(pts, TEXT, Stroke::NONE));
 }
 
@@ -630,9 +784,16 @@ enum BlockState {
     Idle,
     /// Block pressed once for this player (by id): a second press within `BLOCK_ARMED`
     /// blocks them.
-    Armed { id: String, at: Instant },
+    Armed {
+        id: String,
+        at: Instant,
+    },
     /// The player just blocked: the Players page offers Undo for `BLOCK_UNDO`.
-    Blocked { id: String, name: String, at: Instant },
+    Blocked {
+        id: String,
+        name: String,
+        at: Instant,
+    },
 }
 
 pub struct Overlay {
@@ -722,7 +883,11 @@ pub fn arrival_text(p: &Peer) -> Option<String> {
     if p.this_pc && !p.server {
         return None;
     }
-    Some(if p.server { t!("toast.server_running", name = p.name) } else { t!("toast.playing_too", name = p.name) })
+    Some(if p.server {
+        t!("toast.server_running", name = p.name)
+    } else {
+        t!("toast.playing_too", name = p.name)
+    })
 }
 
 /// Players of this game who run another PeerParty: they never show up as players, and
@@ -732,7 +897,12 @@ pub fn other_version_title(st: &GameState) -> String {
 }
 
 pub fn other_version_detail(st: &GameState) -> String {
-    if st.newer_version { t!("overlay.other_version_newer") } else { t!("overlay.other_version_older") }.into()
+    if st.newer_version {
+        t!("overlay.other_version_newer")
+    } else {
+        t!("overlay.other_version_older")
+    }
+    .into()
 }
 
 /// An invite's wording from the hook ("invited you", "asks to join you"), translated.
@@ -759,10 +929,21 @@ pub fn layer_off_text(layer: &str) -> (String, String) {
 /// hook's labels; layers are named as the game page names them.
 pub fn block_text(b: &InviteBlock) -> String {
     match b {
-        InviteBlock::Official(names) => t!("hook.official", names = names.join(" and "), mode = t!("mode.lan")),
+        InviteBlock::Official(names) => t!(
+            "hook.official",
+            names = names.join(" and "),
+            mode = t!("mode.lan")
+        ),
         InviteBlock::OfficialServers => t!("hook.official_servers").into(),
         InviteBlock::PhotonRoom(room) => t!("hook.photon_room", room = room),
-        InviteBlock::LayersOff(layers) => t!("hook.layers_off", names = layers.iter().map(|l| layer_name(l)).collect::<Vec<_>>().join(", ")),
+        InviteBlock::LayersOff(layers) => t!(
+            "hook.layers_off",
+            names = layers
+                .iter()
+                .map(|l| layer_name(l))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         InviteBlock::Unsupported(names) => t!("hook.unsupported", names = names.join(" or ")),
         InviteBlock::LearnFirst => t!("hook.learn_invite").into(),
         InviteBlock::HostFirst => t!("overlay.host_first").into(),
@@ -785,9 +966,18 @@ pub fn notice_text(note: &Notice) -> (String, String) {
         NoticeCode::CantInvite => (t!("hook.cant_invite").into(), reason()),
         NoticeCode::NobodyToInvite => (t!("hook.nobody").into(), t!("hook.nobody_detail").into()),
         NoticeCode::JoinAsked => (t!("hook.asked_to_join").into(), reason()),
-        NoticeCode::AlreadyTogether => (t!("hook.already_together").into(), t!("hook.together_detail", name = name)),
-        NoticeCode::CantJoin => (t!("hook.cant_join").into(), t!("hook.nowhere_detail", name = name)),
-        NoticeCode::JoinInBrowser => (t!("hook.join_in_browser").into(), t!("hook.browser_detail", name = name)),
+        NoticeCode::AlreadyTogether => (
+            t!("hook.already_together").into(),
+            t!("hook.together_detail", name = name),
+        ),
+        NoticeCode::CantJoin => (
+            t!("hook.cant_join").into(),
+            t!("hook.nowhere_detail", name = name),
+        ),
+        NoticeCode::JoinInBrowser => (
+            t!("hook.join_in_browser").into(),
+            t!("hook.browser_detail", name = name),
+        ),
         NoticeCode::NoCodeToPaste => (t!("hook.no_code").into(), t!("hook.no_code_detail").into()),
         NoticeCode::Achievement => (t!("hook.achievement").into(), name),
         NoticeCode::Text => (note.title(), note.detail()),
@@ -830,7 +1020,9 @@ impl Overlay {
 
     /// Zero-based player slot for this overlay (used for accent color and `P{n}` badge).
     pub fn player_slot(&self) -> usize {
-        self.seats.as_ref().map_or(self.state.me_slot as usize, |s| s.me)
+        self.seats
+            .as_ref()
+            .map_or(self.state.me_slot as usize, |s| s.me)
     }
 
     /// Distinct player accent color matching Layout Studio and Shell UI.
@@ -841,7 +1033,11 @@ impl Overlay {
 
     pub fn open(&mut self, page: Page, invite_mode: bool) {
         self.page = page;
-        self.players_mode = if invite_mode { PlayersMode::Invite } else { PlayersMode::Normal };
+        self.players_mode = if invite_mode {
+            PlayersMode::Invite
+        } else {
+            PlayersMode::Normal
+        };
         self.sel = 0;
         self.scroll_to_sel = true;
         self.sel_key = None;
@@ -852,15 +1048,23 @@ impl Overlay {
     /// state adds and removes invites and problem rows above it). A row that is gone
     /// leaves the selection on the nearest one, for which Select waits a moment.
     fn follow(&mut self, rows: &[Row]) {
-        let Some(key) = self.sel_key.as_deref() else { return };
-        if rows.get(self.sel).is_some_and(|r| r.selectable && r.key() == key) {
+        let Some(key) = self.sel_key.as_deref() else {
+            return;
+        };
+        if rows
+            .get(self.sel)
+            .is_some_and(|r| r.selectable && r.key() == key)
+        {
             return;
         }
         if let Some(i) = rows.iter().position(|r| r.selectable && r.key() == key) {
             self.sel = i;
         } else {
             let at = self.sel;
-            if let Some(i) = (0..rows.len()).filter(|&i| rows[i].selectable).min_by_key(|&i| i.abs_diff(at)) {
+            if let Some(i) = (0..rows.len())
+                .filter(|&i| rows[i].selectable)
+                .min_by_key(|&i| i.abs_diff(at))
+            {
                 self.sel = i;
             }
             self.sel_moved = Some(Instant::now());
@@ -890,7 +1094,11 @@ impl Overlay {
         let d = toast_duration(&title, &detail);
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
-        self.toasts.push(Toast { title, detail, until: now + d });
+        self.toasts.push(Toast {
+            title,
+            detail,
+            until: now + d,
+        });
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }

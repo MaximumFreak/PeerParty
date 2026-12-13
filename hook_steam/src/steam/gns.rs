@@ -18,11 +18,11 @@
 //! `RunCallbacks`, else Steam's `SteamNetConnectionStatusChangedCallback_t`. The relay
 //! network and authentication always report available.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 use std::time::Instant;
 
 use peerparty_core::{CloseReason, Event, Lan, PeerId};
@@ -237,7 +237,11 @@ static SERVER_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 /// Our own SteamID on a connection: the game server's for a game server's (once it
 /// has logged on), else the player's.
 fn local_id(server: bool) -> u64 {
-    let id = if server { crate::steam::gs::my_server_id() } else { 0 };
+    let id = if server {
+        crate::steam::gs::my_server_id()
+    } else {
+        0
+    };
     if id != 0 { id } else { my_steam_id() }
 }
 
@@ -333,7 +337,9 @@ fn text_into(dst: &mut [u8], s: &str) {
 
 /// A ptr-valued config callback in an options array.
 unsafe fn option_callback(n: i32, opts: *const ConfigValue, which: i32) -> usize {
-    let Ok(count) = usize::try_from(n) else { return 0 };
+    let Ok(count) = usize::try_from(n) else {
+        return 0;
+    };
     if opts.is_null() || count == 0 || count > (isize::MAX as usize) / size_of::<ConfigValue>() {
         return 0;
     }
@@ -361,7 +367,11 @@ fn info_of(c: &Conn) -> ConnInfo {
         reserved: [0; 63],
     };
     text_into(&mut info.end_debug, &c.end_debug);
-    let desc = if c.name.is_empty() { format!("LAN {}", c.socket) } else { c.name.clone() };
+    let desc = if c.name.is_empty() {
+        format!("LAN {}", c.socket)
+    } else {
+        c.name.clone()
+    };
     text_into(&mut info.description, &desc);
     info
 }
@@ -375,7 +385,11 @@ fn set_state(s: &mut State, h: u32, state: i32) {
         return;
     }
     c.state = state;
-    let cb = if c.status_cb != 0 { c.status_cb } else { global };
+    let cb = if c.status_cb != 0 {
+        c.status_cb
+    } else {
+        global
+    };
     let ev = StatusChanged {
         conn: h,
         info: info_of(c),
@@ -394,12 +408,18 @@ fn flush() {
             // Nothing comes for a handle once the game has closed it (Steam promises
             // that, and the game may have freed what its user data points at).
             let s = &mut *s;
-            while s.pending.front().is_some_and(|(_, ev, _)| !s.conns.contains_key(&ev.conn)) {
+            while s
+                .pending
+                .front()
+                .is_some_and(|(_, ev, _)| !s.conns.contains_key(&ev.conn))
+            {
                 s.pending.pop_front();
             }
             s.pending.pop_front()
         };
-        let Some((cb, mut ev, server)) = next else { break };
+        let Some((cb, mut ev, server)) = next else {
+            break;
+        };
         log!(
             "steam-lan gns connection {:#x} state {} -> {}",
             ev.conn,
@@ -415,7 +435,13 @@ fn flush() {
     }
 }
 
-fn new_conn(peer: Option<PeerId>, socket: String, listen: u32, status_cb: usize, addr: IpAddr) -> Conn {
+fn new_conn(
+    peer: Option<PeerId>,
+    socket: String,
+    listen: u32,
+    status_cb: usize,
+    addr: IpAddr,
+) -> Conn {
     Conn {
         peer,
         socket,
@@ -467,7 +493,10 @@ fn find_local_listen(
         {
             return Some((*h, l.status_cb, l.server));
         }
-        s.listens.iter().find(|(_, l)| pred(l)).map(|(h, l)| (*h, l.status_cb, l.server))
+        s.listens
+            .iter()
+            .find(|(_, l)| pred(l))
+            .map(|(h, l)| (*h, l.status_cb, l.server))
     };
     pick(&exact).or_else(|| pick(&wildcard))
 }
@@ -475,13 +504,10 @@ fn find_local_listen(
 /// Whether `ip` refers to this host (loopback, unspecified, our LAN IPv4, or the IP
 /// reported by ISteamGameServer::GetPublicIP).
 fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip == crate::steam::gs::local_ipv4()
-        || {
-            let pub_ip = crate::steam::gs::public_ip_v4();
-            pub_ip != 0 && u32::from(ip) == pub_ip
-        }
+    ip.is_loopback() || ip.is_unspecified() || ip == crate::steam::gs::local_ipv4() || {
+        let pub_ip = crate::steam::gs::public_ip_v4();
+        pub_ip != 0 && u32::from(ip) == pub_ip
+    }
 }
 
 /// Connects a client and a listen socket in the same process (listen-server host joining
@@ -506,7 +532,11 @@ fn connect_loopback(
     let mut cc = new_conn(None, socket.clone(), 0, client_cb, addr);
     cc.pair = Some(hs);
     cc.server = client_server;
-    cc.remote_id = if remote_id != 0 { remote_id } else { local_id(listen_server) };
+    cc.remote_id = if remote_id != 0 {
+        remote_id
+    } else {
+        local_id(listen_server)
+    };
     let scb = if listen_cb != 0 { listen_cb } else { global };
     let mut cs = new_conn(None, socket.clone(), listen_h, scb, addr);
     cs.pair = Some(hc);
@@ -528,7 +558,15 @@ fn connect_loopback(
 /// when not the player's (0).
 /// `wait_for`: an IP connection with nobody listening there yet waits for them (see
 /// IP_WAIT) instead of failing at once.
-fn connect(peer: Option<PeerId>, socket: String, cb: usize, addr: IpAddr, server: bool, remote_id: u64, wait_for: Option<Wait>) -> u32 {
+fn connect(
+    peer: Option<PeerId>,
+    socket: String,
+    cb: usize,
+    addr: IpAddr,
+    server: bool,
+    remote_id: u64,
+    wait_for: Option<Wait>,
+) -> u32 {
     crate::steam::gs::note_join_activity();
     let mut s = crate::sys::lock(&S);
     let h = new_handle(&mut s);
@@ -550,7 +588,10 @@ fn connect(peer: Option<PeerId>, socket: String, cb: usize, addr: IpAddr, server
             if let Some(c) = s.conns.get_mut(&h) {
                 c.waiting = Some((wait, Instant::now() + IP_WAIT));
             }
-            log!("steam-lan gns connect {h:#x} on {socket}: nobody there yet ({wait:?}), waiting up to {}s", IP_WAIT.as_secs());
+            log!(
+                "steam-lan gns connect {h:#x} on {socket}: nobody there yet ({wait:?}), waiting up to {}s",
+                IP_WAIT.as_secs()
+            );
         }
         _ => {
             if let Some(c) = s.conns.get_mut(&h) {
@@ -573,7 +614,10 @@ fn retry_waiting() {
     let Some(lan) = lan() else { return };
     let waiting: Vec<(u32, Wait, Instant)> = {
         let s = crate::sys::lock(&S);
-        s.conns.iter().filter_map(|(h, c)| c.waiting.map(|(w, until)| (*h, w, until))).collect()
+        s.conns
+            .iter()
+            .filter_map(|(h, c)| c.waiting.map(|(w, until)| (*h, w, until)))
+            .collect()
     };
     if waiting.is_empty() {
         return;
@@ -585,10 +629,19 @@ fn retry_waiting() {
                 let peer = find_ip_listener(ip, port);
                 (peer, peer.map_or(0, |p| ip_listener_server(p, port)))
             }
-            Wait::Steam(id) => (peer_of(id), if crate::steam::gs::is_server(id) { id } else { 0 }),
+            Wait::Steam(id) => (
+                peer_of(id),
+                if crate::steam::gs::is_server(id) {
+                    id
+                } else {
+                    0
+                },
+            ),
         };
         let mut s = crate::sys::lock(&S);
-        let Some(c) = s.conns.get_mut(&h) else { continue };
+        let Some(c) = s.conns.get_mut(&h) else {
+            continue;
+        };
         if c.waiting.is_none() || c.state != CONNECTING {
             c.waiting = None;
             continue;
@@ -612,7 +665,10 @@ fn retry_waiting() {
                 c.end_debug = "No LAN player there".into();
                 let socket = c.socket.clone();
                 set_state(&mut s, h, PROBLEM);
-                log!("steam-lan gns connect {h:#x} on {socket}: nobody on the LAN there after {}s", IP_WAIT.as_secs());
+                log!(
+                    "steam-lan gns connect {h:#x} on {socket}: nobody on the LAN there after {}s",
+                    IP_WAIT.as_secs()
+                );
             }
             None => {}
         }
@@ -652,7 +708,10 @@ fn find_ip_listener(ip: Option<std::net::Ipv4Addr>, port: u16) -> Option<PeerId>
         .into_iter()
         .filter_map(|(p, _)| {
             let presence = lan.presence(p);
-            let ports = presence.iter().find(|(k, _)| k == KEY_IP_PORTS).map(|(_, v)| v.as_str())?;
+            let ports = presence
+                .iter()
+                .find(|(k, _)| k == KEY_IP_PORTS)
+                .map(|(_, v)| v.as_str())?;
             let exact = ports.split(',').any(|x| x == port.to_string());
             (exact || lists_port(ports, port)).then(|| Listener {
                 peer: p,
@@ -683,7 +742,11 @@ fn choose_listener(c: &[Listener]) -> Option<PeerId> {
         return Some(l.peer);
     }
     let exact: Vec<&Listener> = c.iter().filter(|l| l.exact).collect();
-    let set: Vec<&Listener> = if exact.is_empty() { c.iter().collect() } else { exact };
+    let set: Vec<&Listener> = if exact.is_empty() {
+        c.iter().collect()
+    } else {
+        exact
+    };
     match set.as_slice() {
         [one] => Some(one.peer),
         _ => None,
@@ -698,8 +761,15 @@ fn lists_port(ports: &str, port: u16) -> bool {
 /// theirs listens there, else 0 (the player's own).
 fn ip_listener_server(peer: PeerId, port: u16) -> u64 {
     let Some(lan) = lan() else { return 0 };
-    let gs = lan.presence(peer).iter().any(|(k, v)| k == KEY_GS_IP_PORTS && lists_port(v, port));
-    if gs { crate::steam::gs::server_id_of(peer).unwrap_or(0) } else { 0 }
+    let gs = lan
+        .presence(peer)
+        .iter()
+        .any(|(k, v)| k == KEY_GS_IP_PORTS && lists_port(v, port));
+    if gs {
+        crate::steam::gs::server_id_of(peer).unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 // ---- messages handed to the game ----
@@ -718,7 +788,14 @@ struct Owned {
     data: Vec<u8>,
 }
 
-fn hand_out(data: Vec<u8>, conn: u32, peer: u64, channel: i32, number: i64, user: i64) -> *mut Message {
+fn hand_out(
+    data: Vec<u8>,
+    conn: u32,
+    peer: u64,
+    channel: i32,
+    number: i64,
+    user: i64,
+) -> *mut Message {
     let mut o = Box::new(Owned {
         msg: Message {
             data: std::ptr::null_mut(),
@@ -755,7 +832,9 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
         for h in handles {
             while n < max {
                 let Some(c) = s.conns.get_mut(&h) else { break };
-                let Some(data) = c.local.pop_front() else { break };
+                let Some(data) = c.local.pop_front() else {
+                    break;
+                };
                 c.received += 1;
                 let (num, user, from) = (c.received, c.user_data, remote_of(c));
                 unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user) };
@@ -784,11 +863,17 @@ fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u32) -> bool)
         let h = sockets[&p.socket];
         let (num, user, remote) = {
             let mut s = crate::sys::lock(&S);
-            let Some(c) = s.conns.get_mut(&h) else { continue };
+            let Some(c) = s.conns.get_mut(&h) else {
+                continue;
+            };
             c.received += 1;
             (c.received, c.user_data, c.remote_id)
         };
-        let from = if remote != 0 { remote } else { steam_id(p.peer) };
+        let from = if remote != 0 {
+            remote
+        } else {
+            steam_id(p.peer)
+        };
         unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user) };
         n += 1;
     }
@@ -820,7 +905,15 @@ fn send(h: u32, data: &[u8], flags: i32) -> (i32, i64) {
     match (peer, lan()) {
         (Some(p), Some(lan)) => {
             let data = crate::steam::lan::ids_out(p, data);
-            lan.send(p, &socket, DATA, &data, flags & SEND_RELIABLE != 0, true, false);
+            lan.send(
+                p,
+                &socket,
+                DATA,
+                &data,
+                flags & SEND_RELIABLE != 0,
+                true,
+                false,
+            );
             (OK, number)
         }
         _ => (NO_CONNECTION, 0),
@@ -861,7 +954,9 @@ fn listen(p2p_port: Option<i32>, ip_port: Option<u16>, cb: usize, server: bool) 
 
 /// Ends a connection from our side: the peer hears why, the handle is gone.
 fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> bool {
-    let Some(c) = s.conns.remove(&h) else { return false };
+    let Some(c) = s.conns.remove(&h) else {
+        return false;
+    };
     if let Some(other) = c.pair {
         if s.conns.contains_key(&other) {
             if let Some(o) = s.conns.get_mut(&other) {
@@ -900,7 +995,11 @@ fn send_many(n: i32, msgs: *const *mut Message, out: *mut i64, release_failed: b
         let (r, number) = if size < 0 || size as u32 > MAX_MESSAGE || (data.is_null() && size > 0) {
             (INVALID_PARAM, 0)
         } else {
-            let body = if size == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, size as usize) } };
+            let body = if size == 0 {
+                &[][..]
+            } else {
+                unsafe { std::slice::from_raw_parts(data, size as usize) }
+            };
             send(conn, body, flags)
         };
         if !out.is_null() {
@@ -934,7 +1033,13 @@ fn status_of(state: i32) -> RealTimeStatus {
     }
 }
 
-fn make_socket_pair(this: usize, a: *mut u32, b: *mut u32, ia: *const Identity, ib: *const Identity) -> bool {
+fn make_socket_pair(
+    this: usize,
+    a: *mut u32,
+    b: *mut u32,
+    ia: *const Identity,
+    ib: *const Identity,
+) -> bool {
     if a.is_null() || b.is_null() {
         return false;
     }
@@ -1251,7 +1356,13 @@ vtable_group! {
 // ---- ISteamNetworkingMessages ----
 
 fn session_conn_info(p: PeerId, state: i32) -> ConnInfo {
-    let mut c = new_conn(Some(p), MSG_SOCKET.into(), 0, 0, ip_addr(lan().and_then(|l| l.peer_ip(p)), 0));
+    let mut c = new_conn(
+        Some(p),
+        MSG_SOCKET.into(),
+        0,
+        0,
+        ip_addr(lan().and_then(|l| l.peer_ip(p)), 0),
+    );
     c.state = state;
     info_of(&c)
 }
@@ -1415,7 +1526,11 @@ vtable_group! {
 
 /// The game-side callback for `which`, set globally, or 0 for Steam's callback.
 fn global_cb(which: i32) -> usize {
-    crate::sys::lock(&S).global.get(&which).copied().unwrap_or(0)
+    crate::sys::lock(&S)
+        .global
+        .get(&which)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn post(which: i32, id: i32, data: Vec<u8>) {
@@ -1444,7 +1559,12 @@ fn announce_ready(server: bool) {
 /// restarted listen server in the same process receives ready callbacks again and stale
 /// server listen sockets don't linger.
 fn cleanup_server(s: &mut State) -> bool {
-    let conns: Vec<u32> = s.conns.iter().filter(|(_, c)| c.server).map(|(h, _)| *h).collect();
+    let conns: Vec<u32> = s
+        .conns
+        .iter()
+        .filter(|(_, c)| c.server)
+        .map(|(h, _)| *h)
+        .collect();
     for h in conns {
         close_conn(s, h, END_APP_GENERIC, "server shut down");
     }
@@ -1479,7 +1599,11 @@ pub fn tick() {
     if let Some(lan) = lan() {
         while let Some(p) = lan.receive_where(Some(CONTROL), |s| s.starts_with(PREFIX)) {
             let mut s = crate::sys::lock(&S);
-            let h = s.conns.iter().find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket).map(|(h, _)| *h);
+            let h = s
+                .conns
+                .iter()
+                .find(|(_, c)| c.peer == Some(p.peer) && c.socket == p.socket)
+                .map(|(h, _)| *h);
             if let Some(h) = h
                 && p.data.len() >= 4
                 && let Some(c) = s.conns.get_mut(&h)
@@ -1495,16 +1619,24 @@ pub fn tick() {
 
 pub fn on_event(ev: &Event) {
     match ev {
-        Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => incoming(*peer, socket),
+        Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => {
+            incoming(*peer, socket)
+        }
         Event::ChanOpen { peer, socket } if socket.starts_with(PREFIX) => {
             let mut s = crate::sys::lock(&S);
             if let Some(h) = find(&s, *peer, socket) {
                 set_state(&mut s, h, CONNECTED);
             }
         }
-        Event::ChanClosed { peer, socket, reason } if socket.starts_with(PREFIX) => {
+        Event::ChanClosed {
+            peer,
+            socket,
+            reason,
+        } if socket.starts_with(PREFIX) => {
             let mut s = crate::sys::lock(&S);
-            let Some(h) = find(&s, *peer, socket) else { return };
+            let Some(h) = find(&s, *peer, socket) else {
+                return;
+            };
             let Some(c) = s.conns.get_mut(&h) else { return };
             let (state, end) = match reason {
                 CloseReason::Lost => (PROBLEM, END_REMOTE_TIMEOUT),
@@ -1518,7 +1650,11 @@ pub fn on_event(ev: &Event) {
         }
         Event::ChanRequest { peer, socket } if socket == MSG_SOCKET => {
             log!("steam-lan messages session request from {peer}");
-            post(CB_SESSION_REQUEST, SESSION_REQUEST, bytes(&steam_identity(steam_id(*peer))));
+            post(
+                CB_SESSION_REQUEST,
+                SESSION_REQUEST,
+                bytes(&steam_identity(steam_id(*peer))),
+            );
         }
         Event::ChanClosed {
             peer,
@@ -1526,7 +1662,10 @@ pub fn on_event(ev: &Event) {
             reason: CloseReason::Lost,
         } if socket == MSG_SOCKET => {
             crate::sys::lock(&S).sessions.remove(peer);
-            log!("steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)", steam_id(*peer));
+            log!(
+                "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
+                steam_id(*peer)
+            );
             let mut info = session_conn_info(*peer, PROBLEM);
             info.end_reason = END_REMOTE_TIMEOUT;
             post(CB_SESSION_FAILED, SESSION_FAILED, bytes(&info));
@@ -1547,8 +1686,15 @@ fn find(s: &State, peer: PeerId, socket: &str) -> Option<u32> {
 fn incoming(peer: PeerId, socket: &str) {
     let Some(lan) = lan() else { return };
     let mut parts = socket[PREFIX.len()..].split(':');
-    let (kind, port) = (parts.next().unwrap_or(""), parts.next().and_then(|p| p.parse::<i64>().ok()));
-    let prefer_server = if kind == "p2p" && parts.next() == Some("gs") { Some(true) } else { None };
+    let (kind, port) = (
+        parts.next().unwrap_or(""),
+        parts.next().and_then(|p| p.parse::<i64>().ok()),
+    );
+    let prefer_server = if kind == "p2p" && parts.next() == Some("gs") {
+        Some(true)
+    } else {
+        None
+    };
     let mut s = crate::sys::lock(&S);
     let listen = port.and_then(|p| find_local_listen(&s, kind, p, prefer_server, true));
     let Some((listen, cb, server)) = listen else {
@@ -1557,8 +1703,19 @@ fn incoming(peer: PeerId, socket: &str) {
         lan.close(peer, Some(socket));
         return;
     };
-    let cb = if cb != 0 { cb } else { s.global.get(&CB_STATUS).copied().unwrap_or(0) };
-    let addr = ip_addr(lan.peer_ip(peer), if kind == "ip" { port.unwrap_or(0) as u16 } else { 0 });
+    let cb = if cb != 0 {
+        cb
+    } else {
+        s.global.get(&CB_STATUS).copied().unwrap_or(0)
+    };
+    let addr = ip_addr(
+        lan.peer_ip(peer),
+        if kind == "ip" {
+            port.unwrap_or(0) as u16
+        } else {
+            0
+        },
+    );
     let h = new_handle(&mut s);
     let mut c = new_conn(Some(peer), socket.into(), listen, cb, addr);
     c.server = server;
@@ -1579,13 +1736,40 @@ mod tests {
         let (a, b, c) = (PeerId([1; 16]), PeerId([2; 16]), PeerId([3; 16]));
         let l = |peer, exact, at_ip| Listener { peer, exact, at_ip };
         assert_eq!(choose_listener(&[]), None);
-        assert_eq!(choose_listener(&[l(a, true, false)]), Some(a), "the only one");
-        assert_eq!(choose_listener(&[l(a, true, false), l(b, true, true)]), Some(b), "the one at the address");
-        assert_eq!(choose_listener(&[l(a, false, true), l(b, true, true)]), Some(b), "on that very port first");
-        assert_eq!(choose_listener(&[l(a, true, false), l(b, true, false)]), None, "two, nothing to tell them apart");
-        assert_eq!(choose_listener(&[l(a, false, false), l(b, true, false)]), Some(b), "an announced port beats a chosen one");
-        assert_eq!(choose_listener(&[l(a, false, false)]), Some(a), "a port of the system's choosing, alone");
-        assert_eq!(choose_listener(&[l(a, false, false), l(c, false, false)]), None);
+        assert_eq!(
+            choose_listener(&[l(a, true, false)]),
+            Some(a),
+            "the only one"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, true, false), l(b, true, true)]),
+            Some(b),
+            "the one at the address"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, false, true), l(b, true, true)]),
+            Some(b),
+            "on that very port first"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, true, false), l(b, true, false)]),
+            None,
+            "two, nothing to tell them apart"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, false, false), l(b, true, false)]),
+            Some(b),
+            "an announced port beats a chosen one"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, false, false)]),
+            Some(a),
+            "a port of the system's choosing, alone"
+        );
+        assert_eq!(
+            choose_listener(&[l(a, false, false), l(c, false, false)]),
+            None
+        );
     }
 
     #[test]
@@ -1618,7 +1802,11 @@ mod tests {
     #[test]
     fn socket_pairs_carry_messages_between_their_ends() {
         let (mut a, mut b) = (0u32, 0u32);
-        assert!(unsafe { create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null()) } != 0);
+        assert!(
+            unsafe {
+                create_socket_pair(0, &mut a, &mut b, true, std::ptr::null(), std::ptr::null())
+            } != 0
+        );
         assert_eq!(send(a, b"ping", SEND_RELIABLE).0, OK);
         let mut out = [std::ptr::null_mut::<Message>(); 4];
         // Without a LAN, only the pair's own queue is read.
@@ -1631,7 +1819,10 @@ mod tests {
         };
         assert_eq!(n, 1);
         let m = unsafe { &*out[0] };
-        assert_eq!(unsafe { std::slice::from_raw_parts(m.data, m.size as usize) }, b"ping");
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
+            b"ping"
+        );
         unsafe { (m.release.unwrap())(out[0]) };
     }
 
@@ -1668,8 +1859,16 @@ mod tests {
         let (srv, game) = {
             let mut s = crate::sys::lock(&S);
             let (srv, game) = (add_conn_to(&mut s, true, 0), add_conn_to(&mut s, false, 0));
-            assert!(s.pending.iter().any(|(_, ev, server)| ev.conn == srv && *server));
-            assert!(s.pending.iter().any(|(_, ev, server)| ev.conn == game && !*server));
+            assert!(
+                s.pending
+                    .iter()
+                    .any(|(_, ev, server)| ev.conn == srv && *server)
+            );
+            assert!(
+                s.pending
+                    .iter()
+                    .any(|(_, ev, server)| ev.conn == game && !*server)
+            );
             (srv, game)
         };
         flush();
@@ -1689,7 +1888,12 @@ mod tests {
 
     #[test]
     fn a_game_servers_ip_ports_are_announced_apart() {
-        let l = |ip_port: Option<u16>, server| Listen { p2p_port: None, ip_port, status_cb: 0, server };
+        let l = |ip_port: Option<u16>, server| Listen {
+            p2p_port: None,
+            ip_port,
+            status_cb: 0,
+            server,
+        };
         let ls = [l(Some(2456), true), l(Some(7777), false), l(None, true)];
         assert_eq!(
             ports_presence(ls.iter()),
@@ -1699,9 +1903,14 @@ mod tests {
             ]
         );
         // No game server: exactly what older copies announce.
-        assert_eq!(ports_presence(ls[1..2].iter()), vec![(KEY_IP_PORTS.to_string(), "7777".to_string())]);
+        assert_eq!(
+            ports_presence(ls[1..2].iter()),
+            vec![(KEY_IP_PORTS.to_string(), "7777".to_string())]
+        );
         assert!(ports_presence([].iter()).is_empty());
-        assert!(lists_port("2456,7777", 7777) && lists_port("0", 2456) && !lists_port("24560", 2456));
+        assert!(
+            lists_port("2456,7777", 7777) && lists_port("0", 2456) && !lists_port("24560", 2456)
+        );
     }
 
     #[test]
@@ -1714,7 +1923,10 @@ mod tests {
     fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
         let port = 43540u16;
         let lh = listen(None, Some(port), 0, false);
-        let addr = ip_addr(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)), port);
+        let addr = ip_addr(
+            Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            port,
+        );
         let hc = unsafe { connect_ip(0, &addr, 0, std::ptr::null()) };
         let hs = {
             let s = crate::sys::lock(&S);
@@ -1731,7 +1943,10 @@ mod tests {
         let mut out = [std::ptr::null_mut::<Message>(); 4];
         assert_eq!(receive(out.as_mut_ptr(), 4, |_, h| h == hs), 1);
         let m = unsafe { &*out[0] };
-        assert_eq!(unsafe { std::slice::from_raw_parts(m.data, m.size as usize) }, b"hello");
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(m.data, m.size as usize) },
+            b"hello"
+        );
         unsafe { (m.release.unwrap())(out[0]) };
 
         assert!(close_conn(&mut crate::sys::lock(&S), hc, 0, "done"));
@@ -1754,9 +1969,35 @@ mod tests {
         let mut s = State::default();
         let ls = new_handle(&mut s);
         let lc = new_handle(&mut s);
-        s.listens.insert(ls, Listen { p2p_port: Some(27099), ip_port: Some(33540), status_cb: 0, server: true });
-        s.listens.insert(lc, Listen { p2p_port: None, ip_port: Some(33541), status_cb: 0, server: false });
-        let hc = connect_loopback(&mut s, format!("{PREFIX}ip:33540:test"), 0, IpAddr::default(), false, 0, ls, 0, true);
+        s.listens.insert(
+            ls,
+            Listen {
+                p2p_port: Some(27099),
+                ip_port: Some(33540),
+                status_cb: 0,
+                server: true,
+            },
+        );
+        s.listens.insert(
+            lc,
+            Listen {
+                p2p_port: None,
+                ip_port: Some(33541),
+                status_cb: 0,
+                server: false,
+            },
+        );
+        let hc = connect_loopback(
+            &mut s,
+            format!("{PREFIX}ip:33540:test"),
+            0,
+            IpAddr::default(),
+            false,
+            0,
+            ls,
+            0,
+            true,
+        );
         let hs = s.conns[&hc].pair.unwrap();
         assert!(cleanup_server(&mut s));
         assert!(!s.listens.contains_key(&ls));
@@ -1776,7 +2017,16 @@ mod tests {
 
         msg_num = 99;
         assert_eq!(
-            unsafe { send_message(0, 1, std::ptr::null(), MAX_MESSAGE + 1, SEND_RELIABLE, &mut msg_num) },
+            unsafe {
+                send_message(
+                    0,
+                    1,
+                    std::ptr::null(),
+                    MAX_MESSAGE + 1,
+                    SEND_RELIABLE,
+                    &mut msg_num,
+                )
+            },
             INVALID_PARAM
         );
         assert_eq!(msg_num, 0);

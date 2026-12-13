@@ -11,31 +11,92 @@
 //! players stay in English.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The languages there are: code, the language's own name, its file (stripped of
 /// comments by build.rs and embedded as plain UTF-8 text).
 pub const LANGS: &[(&str, &str, &str)] = &[
-    ("en", "English", include_str!(concat!(env!("OUT_DIR"), "/locales/en.txt"))),
-    ("de", "Deutsch", include_str!(concat!(env!("OUT_DIR"), "/locales/de.txt"))),
-    ("es", "Español", include_str!(concat!(env!("OUT_DIR"), "/locales/es.txt"))),
-    ("fr", "Français", include_str!(concat!(env!("OUT_DIR"), "/locales/fr.txt"))),
-    ("it", "Italiano", include_str!(concat!(env!("OUT_DIR"), "/locales/it.txt"))),
-    ("nl", "Nederlands", include_str!(concat!(env!("OUT_DIR"), "/locales/nl.txt"))),
-    ("pl", "Polski", include_str!(concat!(env!("OUT_DIR"), "/locales/pl.txt"))),
-    ("pt-BR", "Português (Brasil)", include_str!(concat!(env!("OUT_DIR"), "/locales/pt-BR.txt"))),
-    ("ru", "Русский", include_str!(concat!(env!("OUT_DIR"), "/locales/ru.txt"))),
-    ("uk", "Українська", include_str!(concat!(env!("OUT_DIR"), "/locales/uk.txt"))),
-    ("tr", "Türkçe", include_str!(concat!(env!("OUT_DIR"), "/locales/tr.txt"))),
-    ("ja", "日本語", include_str!(concat!(env!("OUT_DIR"), "/locales/ja.txt"))),
-    ("ko", "한국어", include_str!(concat!(env!("OUT_DIR"), "/locales/ko.txt"))),
-    ("zh-CN", "简体中文", include_str!(concat!(env!("OUT_DIR"), "/locales/zh-CN.txt"))),
-    ("zh-TW", "繁體中文", include_str!(concat!(env!("OUT_DIR"), "/locales/zh-TW.txt"))),
+    (
+        "en",
+        "English",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/en.txt")),
+    ),
+    (
+        "de",
+        "Deutsch",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/de.txt")),
+    ),
+    (
+        "es",
+        "Español",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/es.txt")),
+    ),
+    (
+        "fr",
+        "Français",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/fr.txt")),
+    ),
+    (
+        "it",
+        "Italiano",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/it.txt")),
+    ),
+    (
+        "nl",
+        "Nederlands",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/nl.txt")),
+    ),
+    (
+        "pl",
+        "Polski",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/pl.txt")),
+    ),
+    (
+        "pt-BR",
+        "Português (Brasil)",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/pt-BR.txt")),
+    ),
+    (
+        "ru",
+        "Русский",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/ru.txt")),
+    ),
+    (
+        "uk",
+        "Українська",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/uk.txt")),
+    ),
+    (
+        "tr",
+        "Türkçe",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/tr.txt")),
+    ),
+    (
+        "ja",
+        "日本語",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/ja.txt")),
+    ),
+    (
+        "ko",
+        "한국어",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/ko.txt")),
+    ),
+    (
+        "zh-CN",
+        "简体中文",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/zh-CN.txt")),
+    ),
+    (
+        "zh-TW",
+        "繁體中文",
+        include_str!(concat!(env!("OUT_DIR"), "/locales/zh-TW.txt")),
+    ),
 ];
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; LANGS.len()] = [const { OnceLock::new() }; LANGS.len()];
+static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; LANGS.len()] =
+    [const { OnceLock::new() }; LANGS.len()];
 
 /// A language's embedded text.
 pub fn text(i: usize) -> &'static str {
@@ -50,13 +111,19 @@ pub fn parse(text: &'static str) -> HashMap<&'static str, &'static str> {
         if line.trim_start().starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let (k, v) = (k.trim(), v.trim());
         if k.is_empty() {
             continue;
         }
         // Only lines with escapes are copied (once per language, for the program's life).
-        let v: &'static str = if v.contains('\\') { Box::leak(v.replace("\\n", "\n").replace("\\t", "\t").into_boxed_str()) } else { v };
+        let v: &'static str = if v.contains('\\') {
+            Box::leak(v.replace("\\n", "\n").replace("\\t", "\t").into_boxed_str())
+        } else {
+            v
+        };
         out.insert(k, v);
     }
     out
@@ -76,7 +143,12 @@ pub fn closest(tag: &str) -> Option<usize> {
     }
     let primary = lower.split('-').next().unwrap_or_default();
     let code = match primary {
-        "zh" if ["hant", "tw", "hk", "mo"].iter().any(|t| lower.split('-').any(|p| p == *t)) => "zh-TW",
+        "zh" if ["hant", "tw", "hk", "mo"]
+            .iter()
+            .any(|t| lower.split('-').any(|p| p == *t)) =>
+        {
+            "zh-TW"
+        }
         "zh" => "zh-CN",
         "pt" => "pt-BR",
         // Ukrainian speakers who set Russian get Russian; nothing else stands in.
@@ -88,10 +160,18 @@ pub fn closest(tag: &str) -> Option<usize> {
 /// Sets the language: a code from `LANGS`, or "" (or "auto") for the system's.
 /// `PEERPARTY_LANG` wins over both.
 pub fn set(choice: &str) {
-    let env = std::env::var(peerparty_protocol::env::LANG).ok().filter(|v| !v.trim().is_empty());
+    let env = std::env::var(peerparty_protocol::env::LANG)
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     let pick = env.as_deref().unwrap_or(choice);
-    let i = if pick.is_empty() || pick.eq_ignore_ascii_case("auto") { None } else { closest(pick) };
-    let i = i.or_else(|| crate::os::languages().iter().find_map(|t| closest(t))).unwrap_or(0);
+    let i = if pick.is_empty() || pick.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        closest(pick)
+    };
+    let i = i
+        .or_else(|| crate::os::languages().iter().find_map(|t| closest(t)))
+        .unwrap_or(0);
     CURRENT.store(i, Ordering::Relaxed);
 }
 
@@ -113,7 +193,11 @@ pub fn font_lang() -> &'static str {
 /// A key's text in the language in use, else English, else the key itself.
 pub fn tr(key: &'static str) -> &'static str {
     let i = CURRENT.load(Ordering::Relaxed);
-    table(i).get(key).or_else(|| table(0).get(key)).copied().unwrap_or(key)
+    table(i)
+        .get(key)
+        .or_else(|| table(0).get(key))
+        .copied()
+        .unwrap_or(key)
 }
 
 /// A key made at run time (`layer.<id>`): its text in the language in use, else English;
@@ -129,7 +213,13 @@ pub fn plural(lang: &str, n: i64) -> &'static str {
     let (m10, m100) = (n % 10, n % 100);
     match lang {
         "ja" | "ko" | "zh-CN" | "zh-TW" => "other",
-        "fr" | "pt-BR" => if n <= 1 { "one" } else { "other" },
+        "fr" | "pt-BR" => {
+            if n <= 1 {
+                "one"
+            } else {
+                "other"
+            }
+        }
         "ru" | "uk" => {
             if m10 == 1 && m100 != 11 {
                 "one"
@@ -148,7 +238,13 @@ pub fn plural(lang: &str, n: i64) -> &'static str {
                 "many"
             }
         }
-        _ => if n == 1 { "one" } else { "other" },
+        _ => {
+            if n == 1 {
+                "one"
+            } else {
+                "other"
+            }
+        }
     }
 }
 
@@ -160,7 +256,10 @@ fn lookup(i: usize, key: &str) -> Option<&'static str> {
 /// plural form for it.
 pub fn trf(key: &'static str, args: &[(&str, String)]) -> String {
     let i = CURRENT.load(Ordering::Relaxed);
-    let n = args.iter().find(|(k, _)| *k == "n").and_then(|(_, v)| v.parse::<i64>().ok());
+    let n = args
+        .iter()
+        .find(|(k, _)| *k == "n")
+        .and_then(|(_, v)| v.parse::<i64>().ok());
     let pick = |i: usize| -> Option<&'static str> {
         match n {
             Some(n) => {
@@ -179,12 +278,16 @@ pub fn trf(key: &'static str, args: &[(&str, String)]) -> String {
 /// `text` with each `{name}` that `args` has replaced by its value, in one pass (a value
 /// that itself holds a `{name}` stays as it is). Other braces are kept.
 fn fill(text: &str, args: &[(&str, String)]) -> String {
-    let mut out = String::with_capacity(text.len() + args.iter().map(|(_, v)| v.len()).sum::<usize>());
+    let mut out =
+        String::with_capacity(text.len() + args.iter().map(|(_, v)| v.len()).sum::<usize>());
     let mut rest = text;
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        match after.find('}').and_then(|close| Some((close, args.iter().find(|(k, _)| *k == &after[..close])?))) {
+        match after
+            .find('}')
+            .and_then(|close| Some((close, args.iter().find(|(k, _)| *k == &after[..close])?)))
+        {
             Some((close, (_, v))) => {
                 out.push_str(v);
                 rest = &after[close + 1..];
@@ -219,9 +322,19 @@ mod tests {
     #[test]
     fn values_fill_their_holes_once() {
         let a = |k: &'static str, v: &str| (k, v.to_string());
-        assert_eq!(fill("{n} of {total}", &[a("n", "2"), a("total", "5")]), "2 of 5");
-        assert_eq!(fill("{name} joined {name}", &[a("name", "Ann")]), "Ann joined Ann");
-        assert_eq!(fill("{a}", &[a("a", "{b}"), a("b", "x")]), "{b}", "a value isn't filled in again");
+        assert_eq!(
+            fill("{n} of {total}", &[a("n", "2"), a("total", "5")]),
+            "2 of 5"
+        );
+        assert_eq!(
+            fill("{name} joined {name}", &[a("name", "Ann")]),
+            "Ann joined Ann"
+        );
+        assert_eq!(
+            fill("{a}", &[a("a", "{b}"), a("b", "x")]),
+            "{b}",
+            "a value isn't filled in again"
+        );
         assert_eq!(fill("{missing} {} {", &[a("n", "1")]), "{missing} {} {");
         assert_eq!(fill("no holes", &[]), "no holes");
         assert_eq!(fill("{n}{n}", &[a("n", "é")]), "éé");
@@ -278,7 +391,11 @@ mod tests {
         }
         // Keys always have a dot ("area.thing"); the macro's own docs don't.
         let re = regex::Regex::new(r#"t!\(\s*"([a-z0-9_]+\.[a-z0-9_.]+)""#).unwrap();
-        let mut missing: Vec<String> = re.captures_iter(&src).map(|c| c[1].to_string()).filter(|k| !en_bases.contains(k.as_str())).collect();
+        let mut missing: Vec<String> = re
+            .captures_iter(&src)
+            .map(|c| c[1].to_string())
+            .filter(|k| !en_bases.contains(k.as_str()))
+            .collect();
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "keys missing from en.txt: {missing:?}");
@@ -287,13 +404,20 @@ mod tests {
             for (k, v) in &t {
                 let b = base(k);
                 assert!(en_bases.contains(b), "{code}: {k} isn't an English key");
-                let english = en.get(k).or_else(|| en.get(format!("{b}.other").as_str())).or_else(|| en.get(b)).unwrap();
+                let english = en
+                    .get(k)
+                    .or_else(|| en.get(format!("{b}.other").as_str()))
+                    .or_else(|| en.get(b))
+                    .unwrap();
                 let (mut want, got) = (holes(english), holes(v));
                 // A plural form may leave the count out ("one player"), never add one.
                 if b != *k {
                     want.insert("n".into());
                 }
-                assert!(got.is_subset(&want), "{code}: {k} has {got:?}, English {want:?}");
+                assert!(
+                    got.is_subset(&want),
+                    "{code}: {k} has {got:?}, English {want:?}"
+                );
             }
         }
     }
@@ -344,6 +468,9 @@ mod tests {
     fn values_and_plurals_fill_in() {
         CURRENT.store(0, Ordering::Relaxed);
         assert!(crate::t!("overlay.players_here", n = 1).contains('1'));
-        assert_ne!(crate::t!("overlay.players_here", n = 1), crate::t!("overlay.players_here", n = 2));
+        assert_ne!(
+            crate::t!("overlay.players_here", n = 1),
+            crate::t!("overlay.players_here", n = 2)
+        );
     }
 }

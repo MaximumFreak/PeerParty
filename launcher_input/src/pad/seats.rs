@@ -38,7 +38,9 @@ impl Pads {
                 self.seats[k] = None;
                 self.tentative[k] = false;
                 self.clear_claim_press(k);
-                self.notes.push(format!("input: {name} let go of seat {k}: that player takes no controller now"));
+                self.notes.push(format!(
+                    "input: {name} let go of seat {k}: that player takes no controller now"
+                ));
             }
         }
         self.open = open;
@@ -89,7 +91,8 @@ impl Pads {
     /// Whether seat `k` currently holds a tentative boot-placed Auto controller that has
     /// not yet received real input.
     pub fn is_tentative(&self, k: usize) -> bool {
-        self.tentative.get(k).copied().unwrap_or(false) && self.seats.get(k).is_some_and(Option::is_some)
+        self.tentative.get(k).copied().unwrap_or(false)
+            && self.seats.get(k).is_some_and(Option::is_some)
     }
 
     /// Whether at least one physical controller is currently connected on this PC.
@@ -97,7 +100,11 @@ impl Pads {
         self.last_live_count > 0
             || self.connected.iter().any(|&c| c)
             || !self.wgi_snap.is_empty()
-            || self.hid.lock().iter().any(|h| h.alive.load(Ordering::Relaxed))
+            || self
+                .hid
+                .lock()
+                .iter()
+                .any(|h| h.alive.load(Ordering::Relaxed))
     }
 
     /// Runs/waits for the initial HID + `&IG_` device scan synchronously (bounded to
@@ -107,7 +114,8 @@ impl Pads {
         let start = Instant::now();
         if !self.scanned() && self.scan.is_none() {
             self.last_scan = Some(start);
-            let (hid, scanned, threads) = (self.hid.clone(), self.scanned.clone(), self.threads.clone());
+            let (hid, scanned, threads) =
+                (self.hid.clone(), self.scanned.clone(), self.threads.clone());
             #[cfg(windows)]
             let x_ig = self.x_ig.clone();
             self.scan = std::thread::Builder::new()
@@ -131,7 +139,12 @@ impl Pads {
         }
         self.poll();
         let x_count = self.connected.iter().filter(|&&c| c).count();
-        let hid_count = self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)).count();
+        let hid_count = self
+            .hid
+            .lock()
+            .iter()
+            .filter(|h| h.alive.load(Ordering::Relaxed))
+            .count();
         let wgi_count = self.wgi_snap.len();
         self.notes.push(format!(
             "input: pre-launch controller scan finished in {} ms (scanned={}, xinput={x_count}, hid={hid_count}, wgi={wgi_count})",
@@ -210,11 +223,19 @@ impl Pads {
                 let s = s.as_ref()?;
                 let k = self.known.iter().find(|k| k.id.same(s))?;
                 let here = match s {
-                    Seat::XInput(slot) => self.connected.get(*slot as usize).copied().unwrap_or(false),
+                    Seat::XInput(slot) => {
+                        self.connected.get(*slot as usize).copied().unwrap_or(false)
+                    }
                     Seat::Wgi(id) => self.wgi_snap.iter().any(|w| w.id == *id),
-                    Seat::Device { .. } => hid.iter().any(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)),
+                    Seat::Device { .. } => hid
+                        .iter()
+                        .any(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)),
                 };
-                Some(SeatInfo { style: k.style, name: k.name.clone(), here })
+                Some(SeatInfo {
+                    style: k.style,
+                    name: k.name.clone(),
+                    here,
+                })
             })
             .collect()
     }
@@ -227,7 +248,9 @@ impl Pads {
             Seat::Wgi(id) => DevicePin::Wgi(*id),
             Seat::Device { .. } => {
                 let hid = self.hid.lock();
-                let h = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
+                let h = hid
+                    .iter()
+                    .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
                 DevicePin::Hid(hid_pin_key(h, &hid))
             }
         };
@@ -241,11 +264,18 @@ impl Pads {
     pub(super) fn xinput_slot_product(&self, slot: u32) -> String {
         let key = self.x_hid_keys.get(slot as usize).copied().unwrap_or(0);
         if key != 0
-            && let Some(p) = self.x_ig.lock().iter().find(|h| h.inst_key == key && !h.product.is_empty()).map(|h| h.product.clone())
+            && let Some(p) = self
+                .x_ig
+                .lock()
+                .iter()
+                .find(|h| h.inst_key == key && !h.product.is_empty())
+                .map(|h| h.product.clone())
         {
             return p;
         }
-        xinput_ids(slot).and_then(|(vid, pid)| xinput_product(vid, pid)).unwrap_or_default()
+        xinput_ids(slot)
+            .and_then(|(vid, pid)| xinput_product(vid, pid))
+            .unwrap_or_default()
     }
 
     /// Seat `k`'s controller's name for its player ("XBOX 360 For Windows"): the
@@ -253,13 +283,24 @@ impl Pads {
     /// seating: an XInput controller's means a look through the HID devices.
     pub fn product_name(&self, k: usize) -> Option<String> {
         let s = self.seats.get(k)?.as_ref()?;
-        let style = self.known.iter().find(|c| c.id.same(s)).map_or(Style::Xbox, |c| c.style);
+        let style = self
+            .known
+            .iter()
+            .find(|c| c.id.same(s))
+            .map_or(Style::Xbox, |c| c.style);
         let (product, kind) = match s {
             #[cfg(windows)]
             Seat::XInput(slot) => (self.xinput_slot_product(*slot), DeviceKind::Gamepad),
             #[cfg(not(windows))]
             Seat::XInput(_) => (String::new(), DeviceKind::Gamepad),
-            Seat::Wgi(id) => (self.wgi_snap.iter().find(|w| w.id == *id).map(|w| w.product.clone()).unwrap_or_default(), DeviceKind::Gamepad),
+            Seat::Wgi(id) => (
+                self.wgi_snap
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .map(|w| w.product.clone())
+                    .unwrap_or_default(),
+                DeviceKind::Gamepad,
+            ),
             Seat::Device { .. } => {
                 let hid = self.hid.lock();
                 hid.iter()
@@ -273,13 +314,16 @@ impl Pads {
 
     /// A seat's controller's name for the log.
     pub(super) fn name_of(&self, s: Option<&Seat>) -> String {
-        s.and_then(|s| self.known.iter().find(|k| k.id.same(s))).map_or_else(|| "a controller".to_string(), |k| k.name.clone())
+        s.and_then(|s| self.known.iter().find(|k| k.id.same(s)))
+            .map_or_else(|| "a controller".to_string(), |k| k.name.clone())
     }
 
     /// Every pad's buttons together, the stick folded into the d-pad.
 
     pub(super) fn seat_of(&self, id: &Seat) -> Option<usize> {
-        self.seats.iter().position(|s| s.as_ref().is_some_and(|s| s.same(id)))
+        self.seats
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.same(id)))
     }
 
     /// The seat a controller used for the first time takes: the first open one free, then
@@ -289,10 +333,18 @@ impl Pads {
     /// controller of the same kind can claim it so a shifted wireless slot never bricks
     /// the session.
     pub(super) fn free_seat(&mut self, live: &[Live], pin: DevicePin) -> Option<usize> {
-        let away = |s: &Option<Seat>| s.as_ref().is_some_and(|s| !live.iter().any(|l| l.id.same(s)));
+        let away = |s: &Option<Seat>| {
+            s.as_ref()
+                .is_some_and(|s| !live.iter().any(|l| l.id.same(s)))
+        };
         let pinned = |k: usize| self.pins.get(k).is_some_and(Option::is_some);
         if self.open.is_empty() {
-            if let Some(k) = self.seats.iter().enumerate().position(|(k, s)| s.is_none() && !pinned(k)) {
+            if let Some(k) = self
+                .seats
+                .iter()
+                .enumerate()
+                .position(|(k, s)| s.is_none() && !pinned(k))
+            {
                 return Some(k);
             }
             self.seats.push(None);
@@ -312,17 +364,28 @@ impl Pads {
         let same_kind = |a: DevicePin, b: DevicePin| {
             matches!(
                 (a, b),
-                (DevicePin::XInput(_), DevicePin::XInput(_)) | (DevicePin::Wgi(_), DevicePin::Wgi(_)) | (DevicePin::Hid(_), DevicePin::Hid(_))
+                (DevicePin::XInput(_), DevicePin::XInput(_))
+                    | (DevicePin::Wgi(_), DevicePin::Wgi(_))
+                    | (DevicePin::Hid(_), DevicePin::Hid(_))
             )
         };
         for k in 0..self.seats.len() {
             if self.open.get(k) == Some(&Open::No) {
                 continue;
             }
-            let Some(seat_pin) = self.pins.get(k).copied().flatten() else { continue };
+            let Some(seat_pin) = self.pins.get(k).copied().flatten() else {
+                continue;
+            };
             let pin_online = live.iter().any(|l| l.pin == seat_pin);
-            if !pin_online && same_kind(pin, seat_pin) && (self.seats[k].is_none() || away(&self.seats[k])) {
-                self.notes.push(format!("input: pinned device {} for seat {k} is offline; allowing {} to claim it", seat_pin.to_token(), pin.to_token()));
+            if !pin_online
+                && same_kind(pin, seat_pin)
+                && (self.seats[k].is_none() || away(&self.seats[k]))
+            {
+                self.notes.push(format!(
+                    "input: pinned device {} for seat {k} is offline; allowing {} to claim it",
+                    seat_pin.to_token(),
+                    pin.to_token()
+                ));
                 return Some(k);
             }
         }
@@ -333,7 +396,10 @@ impl Pads {
     /// Pins on closed or exited seats do not block a controller from claiming another
     /// player's open seat or an offline-pinned seat.
     pub(super) fn pinned_to_open_seat(&self, pin: DevicePin) -> bool {
-        self.pins.iter().enumerate().any(|(k, p)| *p == Some(pin) && self.open.get(k) != Some(&Open::No))
+        self.pins
+            .iter()
+            .enumerate()
+            .any(|(k, p)| *p == Some(pin) && self.open.get(k) != Some(&Open::No))
     }
 
     /// Seats pinned controllers immediately, pre-seats unambiguous explicit `Controller`
@@ -346,7 +412,16 @@ impl Pads {
         for l in live {
             match self.known.iter_mut().find(|k| k.id.same(&l.id)) {
                 Some(k) => k.id = l.id.clone(),
-                None => self.known.push(Known { id: l.id.clone(), name: l.name.to_string(), style: l.style, used: false, buttons: 0, active_at: 0, twin_of: None, disagrees: 0 }),
+                None => self.known.push(Known {
+                    id: l.id.clone(),
+                    name: l.name.to_string(),
+                    style: l.style,
+                    used: false,
+                    buttons: 0,
+                    active_at: 0,
+                    twin_of: None,
+                    disagrees: 0,
+                }),
             }
         }
         for s in self.seats.iter_mut().flatten() {
@@ -356,11 +431,15 @@ impl Pads {
         }
         // 1. Pinned devices bind immediately as soon as they are connected (no button press needed).
         for seat_idx in 0..self.pins.len() {
-            let Some(pin) = self.pins[seat_idx] else { continue };
+            let Some(pin) = self.pins[seat_idx] else {
+                continue;
+            };
             if self.open.get(seat_idx) == Some(&Open::No) {
                 continue;
             }
-            let Some(l) = live.iter().find(|l| l.pin == pin) else { continue };
+            let Some(l) = live.iter().find(|l| l.pin == pin) else {
+                continue;
+            };
             if self.seats.len() <= seat_idx {
                 self.seats.resize(seat_idx + 1, None);
             }
@@ -388,14 +467,17 @@ impl Pads {
         //        open seat without a misleading boot toast.
         if !self.open.is_empty() && self.scanned() {
             let has_builtin_deck = live.iter().any(|l| is_steam_deck_builtin(&l.name));
-            let has_physical_hid = live.iter().any(|l| matches!(l.id, Seat::Device { .. }) && !is_steam_virtual_pad(&l.name));
+            let has_physical_hid = live
+                .iter()
+                .any(|l| matches!(l.id, Seat::Device { .. }) && !is_steam_virtual_pad(&l.name));
             // Skip Steam Input virtual pads (`28de:11ff`) during boot pre-seating when the
             // built-in Deck pad (`28de:1205`) is present (so `28de:1205` takes Seat 0 and
             // hands off on first input) or on non-SteamOS hosts alongside physical pads.
             // On SteamOS when Steam Input suppresses `28de:1205` and exposes the Deck only
             // as `28de:11ff`, keep `28de:11ff` eligible so it takes Seat 0 (priority 1)
             // ahead of external TV controllers (priority 2) instead of giving Seat 0 away.
-            let skip_steam_vpad = has_builtin_deck || (has_physical_hid && !peerparty_launcher_rt::steamos::is_steamos());
+            let skip_steam_vpad = has_builtin_deck
+                || (has_physical_hid && !peerparty_launcher_rt::steamos::is_steamos());
             let empty_explicit: Vec<usize> = (0..self.seats.len())
                 .filter(|&k| {
                     self.explicit_pads.get(k) == Some(&true)
@@ -411,7 +493,10 @@ impl Pads {
                         self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
                             && !(skip_steam_vpad && is_steam_virtual_pad(&l.name))
-                            && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
+                            && !self
+                                .known
+                                .iter()
+                                .any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
                 unseated.sort_by_key(|l| boot_seat_priority(&l.name));
@@ -449,14 +534,24 @@ impl Pads {
                             && self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
                             && !(skip_steam_vpad && is_steam_virtual_pad(&l.name))
-                            && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
+                            && !self
+                                .known
+                                .iter()
+                                .any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
                 unseated.sort_by_key(|l| boot_seat_priority(&l.name));
-                let has_xinput = unseated.iter().any(|l| matches!(l.id, Seat::XInput(_) | Seat::Wgi(_)));
-                let has_non_xbox_hid = unseated.iter().any(|l| matches!(l.id, Seat::Device { .. }) && l.style != Style::Xbox);
+                let has_xinput = unseated
+                    .iter()
+                    .any(|l| matches!(l.id, Seat::XInput(_) | Seat::Wgi(_)));
+                let has_non_xbox_hid = unseated
+                    .iter()
+                    .any(|l| matches!(l.id, Seat::Device { .. }) && l.style != Style::Xbox);
                 let ambiguous_twin_pair = has_xinput && has_non_xbox_hid;
-                if !unseated.is_empty() && unseated.len() <= empty_auto.len() && !ambiguous_twin_pair {
+                if !unseated.is_empty()
+                    && unseated.len() <= empty_auto.len()
+                    && !ambiguous_twin_pair
+                {
                     let count = unseated.len();
                     let empty_len = empty_auto.len();
                     let is_tentative = count < empty_len;
@@ -488,13 +583,21 @@ impl Pads {
                 k.active_at = polls;
             }
         }
-        let known = |me: &Pads, id: &Seat| me.known.iter().position(|k| k.id.same(id)).expect("every live controller is known");
+        let known = |me: &Pads, id: &Seat| {
+            me.known
+                .iter()
+                .position(|k| k.id.same(id))
+                .expect("every live controller is known")
+        };
         for l in live {
             let i = known(self, &l.id);
             let fresh_button = l.state.buttons & !self.known[i].buttons != 0;
             if let Some(of) = self.known[i].twin_of.clone() {
                 self.twin(i, l, &of, live);
-            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button) && self.seat_of(&l.id).is_none() && !self.pinned_to_open_seat(l.pin) {
+            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button)
+                && self.seat_of(&l.id).is_none()
+                && !self.pinned_to_open_seat(l.pin)
+            {
                 self.first_use(i, l, live);
             } else if l.state.in_use()
                 && let Some(seat_idx) = self.seat_of(&l.id)
@@ -502,7 +605,10 @@ impl Pads {
             {
                 self.tentative[seat_idx] = false;
                 self.newly_confirmed.push((seat_idx, l.name.to_string()));
-                self.notes.push(format!("input: {} confirmed tentative seat {seat_idx} on first input", l.name));
+                self.notes.push(format!(
+                    "input: {} confirmed tentative seat {seat_idx} on first input",
+                    l.name
+                ));
             }
             let k = &mut self.known[i];
             k.used = l.state.in_use();
@@ -523,7 +629,10 @@ impl Pads {
                 && !matches!((&l.id, &o.id), (Seat::XInput(_), Seat::XInput(_)))
                 && self.seat_of(&o.id).is_some()
                 && state_alike(o.state, l.state)
-                && self.known.iter().any(|k| k.id.same(&o.id) && k.twin_of.is_none() && k.active_at + 1 >= polls)
+                && self
+                    .known
+                    .iter()
+                    .any(|k| k.id.same(&o.id) && k.twin_of.is_none() && k.active_at + 1 >= polls)
         });
         if let Some(o) = partner {
             self.known[i].twin_of = Some(o.id.clone());
@@ -545,7 +654,11 @@ impl Pads {
                     && self.pins.get(k).is_none_or(Option::is_none)
                     && self.seats[k].as_ref().is_some_and(|s| {
                         live.iter().any(|lv| lv.id.same(s))
-                            && self.known.iter().any(|kn| kn.id.same(s) && is_steam_deck_builtin(&kn.name) && kn.active_at == 0)
+                            && self.known.iter().any(|kn| {
+                                kn.id.same(s)
+                                    && is_steam_deck_builtin(&kn.name)
+                                    && kn.active_at == 0
+                            })
                     })
             })
         } else {
@@ -562,7 +675,10 @@ impl Pads {
             if muted_deck_seat == Some(k) {
                 self.notes.push(format!("input: seat {k}'s controller ({name}) is quiet under Steam Input, so {} takes it", l.name));
             } else {
-                self.notes.push(format!("input: seat {k}'s controller ({name}) is away, so {} takes it", l.name));
+                self.notes.push(format!(
+                    "input: seat {k}'s controller ({name}) is away, so {} takes it",
+                    l.name
+                ));
             }
         }
         self.seats[k] = Some(l.id.clone());
@@ -586,7 +702,11 @@ impl Pads {
             if let Some(k) = self.seat_of(of) {
                 self.seats[k] = Some(l.id.clone());
                 self.clear_claim_press(k);
-                self.notes.push(format!("input: {} went away; {}, the same pad seen twice, keeps its seat {k}", self.name_of(Some(of)), l.name));
+                self.notes.push(format!(
+                    "input: {} went away; {}, the same pad seen twice, keeps its seat {k}",
+                    self.name_of(Some(of)),
+                    l.name
+                ));
             }
             return;
         };
@@ -600,9 +720,8 @@ impl Pads {
             k.twin_of = None;
             k.disagrees = 0;
             self.notes.push(format!("input: {} isn't {} seen twice after all (their inputs differ): it takes a seat of its own at its next use", l.name, o.name));
+        }
     }
-}
-
 }
 
 /// Whether `name` identifies the Steam Deck's built-in physical controller (`28de:1205`).
@@ -630,7 +749,11 @@ fn boot_seat_priority(name: &str) -> u8 {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn clear_claim_press_for_slot(seats: &[Option<Seat>], claim_press: &mut [Option<Instant>], slot: u32) {
+pub(super) fn clear_claim_press_for_slot(
+    seats: &[Option<Seat>],
+    claim_press: &mut [Option<Instant>],
+    slot: u32,
+) {
     for (k, s) in seats.iter().enumerate() {
         if matches!(s, Some(Seat::XInput(x)) if *x == slot)
             && let Some(c) = claim_press.get_mut(k)
@@ -647,14 +770,22 @@ pub(super) fn hid_pin_key(h: &Hid, all: &[Hid]) -> u64 {
     if k != 0 {
         return k;
     }
-    let hash = peerparty_core::hash::fnv1a64(format!("hid-path:{:04x}:{:04x}:{}", h.vid, h.pid, h.path).as_bytes());
+    let hash = peerparty_core::hash::fnv1a64(
+        format!("hid-path:{:04x}:{:04x}:{}", h.vid, h.pid, h.path).as_bytes(),
+    );
     hash.max(1)
 }
 
 /// A HID (evdev) device's seat: its path, and its serial's key unless another device
 /// that's there has the same one (identical pads with one serial number).
 pub(super) fn device_seat(h: &Hid, all: &[Hid]) -> Seat {
-    let shared = all.iter().any(|o| !Arc::ptr_eq(&o.alive, &h.alive) && o.alive.load(Ordering::Relaxed) && o.serial_key == h.serial_key);
-    Seat::Device { path: Arc::from(h.path.as_str()), serial: if shared { 0 } else { h.serial_key } }
+    let shared = all.iter().any(|o| {
+        !Arc::ptr_eq(&o.alive, &h.alive)
+            && o.alive.load(Ordering::Relaxed)
+            && o.serial_key == h.serial_key
+    });
+    Seat::Device {
+        path: Arc::from(h.path.as_str()),
+        serial: if shared { 0 } else { h.serial_key },
+    }
 }
-

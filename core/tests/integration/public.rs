@@ -55,8 +55,12 @@ fn base_port(offset: u16) -> u16 {
     // This file's own block of ports, claimed for this process from every other test
     // on this PC (core/src/test_ports.rs).
     static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(offset < peerparty_core::test_ports::BLOCK, "port offset {offset} is past the block");
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK)) + offset
+    assert!(
+        offset < peerparty_core::test_ports::BLOCK,
+        "port offset {offset} is past the block"
+    );
+    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
+        + offset
 }
 
 struct Node {
@@ -68,7 +72,8 @@ struct Node {
 impl Node {
     fn start() -> Node {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
         let addr = sock.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
@@ -83,7 +88,11 @@ impl Node {
                 }
             }
         });
-        Node { addr, stop, t: Some(t) }
+        Node {
+            addr,
+            stop,
+            t: Some(t),
+        }
     }
 }
 
@@ -133,7 +142,12 @@ fn pump(lans: &[&Lan], seen: &mut [Vec<Event>]) {
     }
 }
 
-fn wait_all(lans: &[&Lan], seen: &mut [Vec<Event>], secs: u64, done: impl Fn(&[Vec<Event>]) -> bool) {
+fn wait_all(
+    lans: &[&Lan],
+    seen: &mut [Vec<Event>],
+    secs: u64,
+    done: impl Fn(&[Vec<Event>]) -> bool,
+) {
     assert!(
         super::wait_until(Duration::from_secs(secs), || {
             if done(seen) {
@@ -162,9 +176,24 @@ fn three_public_players_find_each_other_and_their_lobbies() {
     let game = format!("test:public:{}", std::process::id());
     let ports = [base_port(0), base_port(1), base_port(2)];
     // LAN-side names hold an address and junk: public peers must never see them.
-    let a = start(&game, "10.1.2.3", base_port(3), public_cfg("Alice", ports[0], Some(node.addr), Vec::new()));
-    let b = start(&game, "bob\u{202e}evil", base_port(4), public_cfg("Bob", ports[1], Some(node.addr), Vec::new()));
-    let c = start(&game, "carol", base_port(5), public_cfg("Carol", ports[2], Some(node.addr), Vec::new()));
+    let a = start(
+        &game,
+        "10.1.2.3",
+        base_port(3),
+        public_cfg("Alice", ports[0], Some(node.addr), Vec::new()),
+    );
+    let b = start(
+        &game,
+        "bob\u{202e}evil",
+        base_port(4),
+        public_cfg("Bob", ports[1], Some(node.addr), Vec::new()),
+    );
+    let c = start(
+        &game,
+        "carol",
+        base_port(5),
+        public_cfg("Carol", ports[2], Some(node.addr), Vec::new()),
+    );
     let lans = [&a, &b, &c];
     let mut seen = vec![Vec::new(), Vec::new(), Vec::new()];
     let ids = [a.me(), b.me(), c.me()];
@@ -176,7 +205,11 @@ fn three_public_players_find_each_other_and_their_lobbies() {
     let names = ["Alice", "Bob", "Carol"];
     for (i, l) in lans.iter().enumerate() {
         for j in (0..3).filter(|&j| j != i) {
-            assert_eq!(l.peer_name(ids[j]).as_deref(), Some(names[j]), "{i} sees {j}");
+            assert_eq!(
+                l.peer_name(ids[j]).as_deref(),
+                Some(names[j]),
+                "{i} sees {j}"
+            );
             assert_eq!(l.peer_trust(ids[j]), Some(Trust::Public));
             assert!(l.peer_key(ids[j]).is_some());
             let ip = l.peer_ip(ids[j]).unwrap();
@@ -185,7 +218,11 @@ fn three_public_players_find_each_other_and_their_lobbies() {
         let st = l.public_status().unwrap();
         assert!(st.public_mode);
         assert!(st.dht_replies > 0, "{st:#?}");
-        assert_eq!(st.peers.iter().filter(|p| p.connected).count(), 2, "{st:#?}");
+        assert_eq!(
+            st.peers.iter().filter(|p| p.connected).count(),
+            2,
+            "{st:#?}"
+        );
     }
 
     // A hosts; B and C find it in a search, and join.
@@ -194,13 +231,17 @@ fn three_public_players_find_each_other_and_their_lobbies() {
     let hosted = a.create_lobby(spec).unwrap();
     for (k, l) in [(1usize, &b), (2, &c)] {
         let mut q = Query::new("eos.lobby");
-        q.filters.push(Filter::Bucket { op: Op::Eq, value: "pub".into() });
+        q.filters.push(Filter::Bucket {
+            op: Op::Eq,
+            value: "pub".into(),
+        });
         let search = l.search(q);
         let deadline = Instant::now() + Duration::from_secs(15);
         let results = loop {
             pump(&lans, &mut seen);
-            if let Some(Event::SearchDone { results, .. }) =
-                seen[k].iter().find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == search))
+            if let Some(Event::SearchDone { results, .. }) = seen[k]
+                .iter()
+                .find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == search))
             {
                 break results.clone();
             }
@@ -211,12 +252,20 @@ fn three_public_players_find_each_other_and_their_lobbies() {
         assert_eq!(results[0].id, hosted.id);
         // Nothing in the lobby a game sees holds an address.
         let shown = format!("{:?}", results[0]);
-        assert!(!redact::has_address(&shown) && !shown.contains("127.0.0.1"), "{shown}");
+        assert!(
+            !redact::has_address(&shown) && !shown.contains("127.0.0.1"),
+            "{shown}"
+        );
         l.join(&results[0]).unwrap();
     }
     wait_all(&lans, &mut seen, 15, |s| {
         [1usize, 2].iter().all(|&k| {
-            s[k].iter().any(|e| *e == Event::JoinDone { lobby: hosted.id.clone(), result: JoinResult::Ok })
+            s[k].iter().any(|e| {
+                *e == Event::JoinDone {
+                    lobby: hosted.id.clone(),
+                    result: JoinResult::Ok,
+                }
+            })
         })
     });
 
@@ -230,9 +279,15 @@ fn three_public_players_find_each_other_and_their_lobbies() {
     }
     let logs = own.lock().unwrap().join("\n");
     for p in ports {
-        assert!(!logs.contains(&format!("127.0.0.1:{p}")), "a public address in the log");
+        assert!(
+            !logs.contains(&format!("127.0.0.1:{p}")),
+            "a public address in the log"
+        );
     }
-    assert!(logs.contains("connected to public player"), "no connect line logged");
+    assert!(
+        logs.contains("connected to public player"),
+        "no connect line logged"
+    );
     for l in lans {
         l.shutdown();
     }
@@ -242,18 +297,43 @@ fn three_public_players_find_each_other_and_their_lobbies() {
 fn a_blocked_player_is_dropped_and_stays_out() {
     let game = format!("test:public-block:{}", std::process::id());
     let (pa, pb, pc) = (base_port(6), base_port(7), base_port(8));
-    let peers = |me: u16| [pa, pb, pc].iter().filter(|&&p| p != me).map(|p| format!("127.0.0.1:{p}")).collect();
-    let a = start(&game, "a", base_port(9), public_cfg("Ann", pa, None, peers(pa)));
-    let b = start(&game, "b", base_port(10), public_cfg("Ben", pb, None, peers(pb)));
-    let c = start(&game, "c", base_port(11), public_cfg("Cat", pc, None, peers(pc)));
+    let peers = |me: u16| {
+        [pa, pb, pc]
+            .iter()
+            .filter(|&&p| p != me)
+            .map(|p| format!("127.0.0.1:{p}"))
+            .collect()
+    };
+    let a = start(
+        &game,
+        "a",
+        base_port(9),
+        public_cfg("Ann", pa, None, peers(pa)),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(10),
+        public_cfg("Ben", pb, None, peers(pb)),
+    );
+    let c = start(
+        &game,
+        "c",
+        base_port(11),
+        public_cfg("Cat", pc, None, peers(pc)),
+    );
     let lans = [&a, &b, &c];
     let mut seen = vec![Vec::new(), Vec::new(), Vec::new()];
     let (ida, idb, idc) = (a.me(), b.me(), c.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[0], idc) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[0], idc) && joined(&s[1], ida)
+    });
 
     let fp = a.block_peer(idb).expect("block");
     assert!(!fp.is_empty());
-    wait_all(&lans, &mut seen, 15, |s| s[0].contains(&Event::PeerLeft(idb)));
+    wait_all(&lans, &mut seen, 15, |s| {
+        s[0].contains(&Event::PeerLeft(idb))
+    });
     assert_eq!(a.public_status().unwrap().blocked, 1);
     // B keeps trying (it has A as a static peer); A never lets it back.
     for s in seen.iter_mut() {
@@ -264,8 +344,15 @@ fn a_blocked_player_is_dropped_and_stays_out() {
         pump(&lans, &mut seen);
         std::thread::sleep(Duration::from_millis(30));
     }
-    assert!(!joined(&seen[0], idb), "a blocked player came back: {:#?}", seen[0]);
-    assert!(a.peers().iter().any(|(id, _)| *id == idc), "C should still be there");
+    assert!(
+        !joined(&seen[0], idb),
+        "a blocked player came back: {:#?}",
+        seen[0]
+    );
+    assert!(
+        a.peers().iter().any(|(id, _)| *id == idc),
+        "C should still be there"
+    );
     assert!(!a.peers().iter().any(|(id, _)| *id == idb));
     // A LAN-side lan_name is never what a public peer sees.
     assert_eq!(c.peer_name(ida).as_deref(), Some("Ann"));
@@ -288,12 +375,18 @@ fn a_blocked_player_is_dropped_and_stays_out() {
 fn forged_and_tampered_adverts_never_connect() {
     let game = format!("test:public-forge:{}", std::process::id());
     let pa = base_port(12);
-    let a = start(&game, "a", base_port(13), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(13),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let room_id = room.room_id();
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
     let key = public::IdentityKey::generate();
     let other = public::IdentityKey::generate();
     // A player's id is its key's.
@@ -343,7 +436,10 @@ fn forged_and_tampered_adverts_never_connect() {
             v
         }),
     ));
-    attempts.push(("another player's id", Box::new(|e, theirs| public::advert(&key, &room_id, &e.blob, theirs, &as_another))));
+    attempts.push((
+        "another player's id",
+        Box::new(|e, theirs| public::advert(&key, &room_id, &e.blob, theirs, &as_another)),
+    ));
     attempts.push((
         "another handshake's",
         Box::new(|e, _| public::advert(&key, &room_id, &e.blob, &[9; 48], &info)),
@@ -369,7 +465,10 @@ fn forged_and_tampered_adverts_never_connect() {
         while Instant::now() < until {
             a.tick();
             for e in a.poll() {
-                assert!(!matches!(e, Event::PeerJoined(_)), "{what}: a forged advert connected");
+                assert!(
+                    !matches!(e, Event::PeerJoined(_)),
+                    "{what}: a forged advert connected"
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -382,16 +481,27 @@ fn forged_and_tampered_adverts_never_connect() {
     let eph = crypto::Ephemeral::new();
     let theirs = handshake(&eph);
     let good = public::advert(&key, &room_id, &eph.blob, &theirs, &info);
-    sock.send_to(&inet::testing::confirm(&room, &eph, &theirs, &good).unwrap(), target).unwrap();
+    sock.send_to(
+        &inet::testing::confirm(&room, &eph, &theirs, &good).unwrap(),
+        target,
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         a.tick();
         a.poll();
         let st = a.public_status().unwrap();
-        if st.peers.iter().any(|p| p.connected && p.key.as_deref() == Some(&public::fingerprint(&key.public()))) {
+        if st
+            .peers
+            .iter()
+            .any(|p| p.connected && p.key.as_deref() == Some(&public::fingerprint(&key.public())))
+        {
             break;
         }
-        assert!(Instant::now() < deadline, "a valid advert didn't connect: {st:#?}");
+        assert!(
+            Instant::now() < deadline,
+            "a valid advert didn't connect: {st:#?}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -402,7 +512,9 @@ fn forged_and_tampered_adverts_never_connect() {
         x ^= x >> 17;
         x ^= x << 5;
         let n = (x % 300) as usize;
-        let mut d: Vec<u8> = (0..n).map(|i| (x.rotate_left(i as u32 % 32) as u8) ^ i as u8).collect();
+        let mut d: Vec<u8> = (0..n)
+            .map(|i| (x.rotate_left(i as u32 % 32) as u8) ^ i as u8)
+            .collect();
         if d.len() > 3 {
             d[0] = 0xC7;
             d[1] = 1;
@@ -428,15 +540,39 @@ struct Raw {
     connected: bool,
 }
 
-fn raw_connect(a: &Lan, target: SocketAddr, game: &str, key: &public::IdentityKey, name: &str, secs: u64) -> Raw {
-    raw_connect_as(a, target, game, key, PeerId::of_key(&key.public()), name, secs)
+fn raw_connect(
+    a: &Lan,
+    target: SocketAddr,
+    game: &str,
+    key: &public::IdentityKey,
+    name: &str,
+    secs: u64,
+) -> Raw {
+    raw_connect_as(
+        a,
+        target,
+        game,
+        key,
+        PeerId::of_key(&key.public()),
+        name,
+        secs,
+    )
 }
 
 /// `raw_connect` with a given peer id (the same player started again).
-fn raw_connect_as(a: &Lan, target: SocketAddr, game: &str, key: &public::IdentityKey, id: PeerId, name: &str, secs: u64) -> Raw {
+fn raw_connect_as(
+    a: &Lan,
+    target: SocketAddr,
+    game: &str,
+    key: &public::IdentityKey,
+    id: PeerId,
+    name: &str,
+    secs: u64,
+) -> Raw {
     let room = RoomCode::public();
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
     let eph = crypto::Ephemeral::new();
     let mut buf = [0u8; 2048];
     let deadline = Instant::now() + Duration::from_secs(secs);
@@ -454,22 +590,55 @@ fn raw_connect_as(a: &Lan, target: SocketAddr, game: &str, key: &public::Identit
             }
         }
         if Instant::now() >= deadline {
-            return Raw { id, sock, eph, theirs: [0; 48], connected: false };
+            return Raw {
+                id,
+                sock,
+                eph,
+                theirs: [0; 48],
+                connected: false,
+            };
         }
     };
     let info = inet::testing::peer_info(id, game, name);
-    let body = public::advert(key, &RoomCode::public().room_id(), &eph.blob, &theirs, &info);
-    sock.send_to(&inet::testing::confirm(&room, &eph, &theirs, &body).unwrap(), target).unwrap();
+    let body = public::advert(
+        key,
+        &RoomCode::public().room_id(),
+        &eph.blob,
+        &theirs,
+        &info,
+    );
+    sock.send_to(
+        &inet::testing::confirm(&room, &eph, &theirs, &body).unwrap(),
+        target,
+    )
+    .unwrap();
     let fp = public::fingerprint(&key.public());
     while Instant::now() < deadline {
         a.tick();
         a.poll();
-        if a.public_status().unwrap().peers.iter().any(|p| p.connected && p.key.as_deref() == Some(&fp)) {
-            return Raw { id, sock, eph, theirs, connected: true };
+        if a.public_status()
+            .unwrap()
+            .peers
+            .iter()
+            .any(|p| p.connected && p.key.as_deref() == Some(&fp))
+        {
+            return Raw {
+                id,
+                sock,
+                eph,
+                theirs,
+                connected: true,
+            };
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Raw { id, sock, eph, theirs, connected: false }
+    Raw {
+        id,
+        sock,
+        eph,
+        theirs,
+        connected: false,
+    }
 }
 
 /// The first handshake packet, which anyone can send to a public player: mutated INITs,
@@ -480,7 +649,12 @@ fn raw_connect_as(a: &Lan, target: SocketAddr, game: &str, key: &public::Identit
 fn junk_first_handshake_packets_get_nowhere() {
     let game = format!("test:public-initfuzz:{}", std::process::id());
     let pa = base_port(40);
-    let a = start(&game, "a", base_port(41), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(41),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -499,8 +673,9 @@ fn junk_first_handshake_packets_get_nowhere() {
     odd.push(one);
     let mut order8 = [0u8; 48];
     order8[..32].copy_from_slice(&[
-        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1,
-        0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
     ]);
     odd.push(order8);
     for i in 0..3000 {
@@ -540,7 +715,10 @@ fn junk_first_handshake_packets_get_nowhere() {
     // this address has refilled).
     std::thread::sleep(Duration::from_secs(3));
     let key = public::IdentityKey::generate();
-    assert!(raw_connect(&a, target, &game, &key, "Real", 15).connected, "a real player couldn't connect after the junk");
+    assert!(
+        raw_connect(&a, target, &game, &key, "Real", 15).connected,
+        "a real player couldn't connect after the junk"
+    );
     a.shutdown();
 }
 
@@ -553,7 +731,12 @@ fn junk_first_handshake_packets_get_nowhere() {
 fn first_packets_get_a_cookie_and_no_session() {
     let game = format!("test:public-cookie:{}", std::process::id());
     let pa = base_port(50);
-    let a = start(&game, "a", base_port(51), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(51),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let mut buf = [0u8; 2048];
@@ -561,7 +744,8 @@ fn first_packets_get_a_cookie_and_no_session() {
     let socks: Vec<UdpSocket> = (0..24)
         .map(|_| {
             let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-            s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
             s
         })
         .collect();
@@ -571,16 +755,28 @@ fn first_packets_get_a_cookie_and_no_session() {
         let init = inet::testing::init(&room, e);
         s.send_to(&init, target).unwrap();
         let (n, _) = s.recv_from(&mut buf).expect("no answer to a first INIT");
-        assert!(n <= init.len(), "the answer ({n} bytes) is bigger than the INIT ({})", init.len());
-        assert!(inet::testing::confirm_sender(&room, e, &buf[..n]).is_none(), "a first INIT was answered with a CONFIRM");
-        cookies.push(inet::testing::cookie_in(&room, &e.blob, &buf[..n]).expect("the answer isn't a cookie"));
+        assert!(
+            n <= init.len(),
+            "the answer ({n} bytes) is bigger than the INIT ({})",
+            init.len()
+        );
+        assert!(
+            inet::testing::confirm_sender(&room, e, &buf[..n]).is_none(),
+            "a first INIT was answered with a CONFIRM"
+        );
+        cookies.push(
+            inet::testing::cookie_in(&room, &e.blob, &buf[..n]).expect("the answer isn't a cookie"),
+        );
     }
     // One wait for a second answer to any of them (each socket waiting its own 500 ms
     // took 12 s).
     std::thread::sleep(Duration::from_millis(500));
     for (i, s) in socks.iter().enumerate() {
         s.set_nonblocking(true).unwrap();
-        assert!(s.recv_from(&mut buf).is_err(), "more than one answer to INIT {i}");
+        assert!(
+            s.recv_from(&mut buf).is_err(),
+            "more than one answer to INIT {i}"
+        );
         s.set_nonblocking(false).unwrap();
     }
     a.tick();
@@ -591,21 +787,40 @@ fn first_packets_get_a_cookie_and_no_session() {
     // A cookie works only from where it was sent and for the key it was sent for.
     let (s0, s1) = (&socks[0], &socks[1]);
     let wrong: [(&UdpSocket, Vec<u8>); 3] = [
-        (s1, inet::testing::init_with_cookie(&room, &ephs[0].blob, &cookies[0])),
-        (s0, inet::testing::init_with_cookie(&room, &ephs[1].blob, &cookies[0])),
-        (s0, inet::testing::init_with_cookie(&room, &ephs[0].blob, &[0x5a; 16])),
+        (
+            s1,
+            inet::testing::init_with_cookie(&room, &ephs[0].blob, &cookies[0]),
+        ),
+        (
+            s0,
+            inet::testing::init_with_cookie(&room, &ephs[1].blob, &cookies[0]),
+        ),
+        (
+            s0,
+            inet::testing::init_with_cookie(&room, &ephs[0].blob, &[0x5a; 16]),
+        ),
     ];
     for (i, (s, p)) in wrong.iter().enumerate() {
         s.send_to(p, target).unwrap();
         let (n, _) = s.recv_from(&mut buf).expect("no answer");
-        assert!(inet::testing::confirm_sender(&room, &ephs[0], &buf[..n]).is_none(), "attempt {i} got a CONFIRM");
-        assert!(inet::testing::confirm_sender(&room, &ephs[1], &buf[..n]).is_none(), "attempt {i} got a CONFIRM");
+        assert!(
+            inet::testing::confirm_sender(&room, &ephs[0], &buf[..n]).is_none(),
+            "attempt {i} got a CONFIRM"
+        );
+        assert!(
+            inet::testing::confirm_sender(&room, &ephs[1], &buf[..n]).is_none(),
+            "attempt {i} got a CONFIRM"
+        );
         let st = a.public_status().unwrap();
         assert!(st.peers.is_empty(), "attempt {i} made a session: {st:#?}");
     }
 
     // The right one does get a CONFIRM, and the session.
-    s0.send_to(&inet::testing::init_with_cookie(&room, &ephs[0].blob, &cookies[0]), target).unwrap();
+    s0.send_to(
+        &inet::testing::init_with_cookie(&room, &ephs[0].blob, &cookies[0]),
+        target,
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok((n, _)) = s0.recv_from(&mut buf)
@@ -613,13 +828,19 @@ fn first_packets_get_a_cookie_and_no_session() {
         {
             break;
         }
-        assert!(Instant::now() < deadline, "the INIT with its cookie got no CONFIRM");
+        assert!(
+            Instant::now() < deadline,
+            "the INIT with its cookie got no CONFIRM"
+        );
     }
     assert_eq!(a.public_status().unwrap().peers.len(), 1);
 
     // And a real player gets in.
     let key = public::IdentityKey::generate();
-    assert!(raw_connect(&a, target, &game, &key, "Real", 15).connected, "a real player couldn't connect");
+    assert!(
+        raw_connect(&a, target, &game, &key, "Real", 15).connected,
+        "a real player couldn't connect"
+    );
     a.shutdown();
 }
 
@@ -635,14 +856,30 @@ fn a_blocked_player_with_a_new_key_is_held_off() {
     cfg.public = Some(p.clone());
     let a = start(&game, "a", base_port(15), cfg);
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
-    let (k1, k2, k3) = (public::IdentityKey::generate(), public::IdentityKey::generate(), public::IdentityKey::generate());
+    let (k1, k2, k3) = (
+        public::IdentityKey::generate(),
+        public::IdentityKey::generate(),
+        public::IdentityKey::generate(),
+    );
     p.blocked.add(&k1.fingerprint(), "griefer").unwrap();
-    assert!(!raw_connect(&a, target, &game, &k1, "Grief", 2).connected, "a blocked key connected");
-    assert!(!raw_connect(&a, target, &game, &k2, "Grief2", 2).connected, "a new key right after a block connected");
+    assert!(
+        !raw_connect(&a, target, &game, &k1, "Grief", 2).connected,
+        "a blocked key connected"
+    );
+    assert!(
+        !raw_connect(&a, target, &game, &k2, "Grief2", 2).connected,
+        "a new key right after a block connected"
+    );
     p.friends.add(&k3.fingerprint(), "pal").unwrap();
-    assert!(raw_connect(&a, target, &game, &k3, "Pal", 5).connected, "a friend was held off");
+    assert!(
+        raw_connect(&a, target, &game, &k3, "Pal", 5).connected,
+        "a friend was held off"
+    );
     let logs = own.lock().unwrap().join("\n");
-    assert!(logs.contains("from the address of a player blocked lately"), "no cooldown line");
+    assert!(
+        logs.contains("from the address of a player blocked lately"),
+        "no cooldown line"
+    );
     a.shutdown();
 }
 
@@ -656,10 +893,19 @@ fn friends_only_lets_only_friends_in() {
     cfg.public = Some(p.clone());
     let a = start(&game, "a", base_port(17), cfg);
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
-    let (stranger, pal) = (public::IdentityKey::generate(), public::IdentityKey::generate());
+    let (stranger, pal) = (
+        public::IdentityKey::generate(),
+        public::IdentityKey::generate(),
+    );
     p.friends.add(&pal.fingerprint(), "pal").unwrap();
-    assert!(!raw_connect(&a, target, &game, &stranger, "Stranger", 2).connected, "a stranger got into friends-only");
-    assert!(raw_connect(&a, target, &game, &pal, "Pal", 5).connected, "a friend was refused");
+    assert!(
+        !raw_connect(&a, target, &game, &stranger, "Stranger", 2).connected,
+        "a stranger got into friends-only"
+    );
+    assert!(
+        raw_connect(&a, target, &game, &pal, "Pal", 5).connected,
+        "a friend was refused"
+    );
     a.shutdown();
 }
 
@@ -671,7 +917,12 @@ fn friends_only_lets_only_friends_in() {
 fn malformed_frames_in_a_live_public_session() {
     let game = format!("test:public-fuzz:{}", std::process::id());
     let pa = base_port(18);
-    let a = start(&game, "a", base_port(19), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(19),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let mut x = 0x9E37_79B9_7F4A_7C15u64;
@@ -696,7 +947,11 @@ fn malformed_frames_in_a_live_public_session() {
                 let lie = (next() % 70_000) as u16;
                 plain[5..7].copy_from_slice(&lie.to_le_bytes());
             }
-            let counter = if next() % 10 == 0 { u64::MAX - (next() % 3) } else { c + 1 };
+            let counter = if next() % 10 == 0 {
+                u64::MAX - (next() % 3)
+            } else {
+                c + 1
+            };
             if let Some(p) = inet::testing::data(&room, &r.eph, &r.theirs, counter, &plain) {
                 let _ = r.sock.send_to(&p, target);
             }
@@ -712,7 +967,14 @@ fn malformed_frames_in_a_live_public_session() {
     a.tick();
     a.poll();
     // Still standing, and still lets a well-behaved player in.
-    let ok = raw_connect(&a, target, &game, &public::IdentityKey::generate(), "Fine", 5);
+    let ok = raw_connect(
+        &a,
+        target,
+        &game,
+        &public::IdentityKey::generate(),
+        "Fine",
+        5,
+    );
     assert!(ok.connected, "{:#?}", a.public_status());
     a.shutdown();
 }
@@ -727,13 +989,22 @@ fn hostile_mesh_messages_in_a_live_public_session() {
     let own = own_log!();
     let game = format!("test:public-hostile:{}", std::process::id());
     let pa = base_port(24);
-    let a = start(&game, "a", base_port(25), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(25),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let room = RoomCode::public();
     let mut spec = Lobby::new("eos.lobby");
     // Not a lobby a stranger may simply join (asking is one of the things it sends).
     spec.permission = Permission::InviteOnly;
-    spec.attrs = vec![Attr { key: "host".into(), value: Value::Str("mine".into()), public: true }];
+    spec.attrs = vec![Attr {
+        key: "host".into(),
+        value: Value::Str("mine".into()),
+        public: true,
+    }];
     let victim = a.create_lobby(spec).unwrap();
     let mut joined_any = false;
     for round in 0..4u64 {
@@ -751,7 +1022,18 @@ fn hostile_mesh_messages_in_a_live_public_session() {
         let nonce = loop {
             // Again until it is answered: nothing here acknowledges or resends.
             if sent.elapsed() > Duration::from_millis(300) {
-                let _ = r.sock.send_to(&inet::testing::segment(&room, &r.eph, &r.theirs, 1 + got.len() as u64, 0, &hello).unwrap(), target);
+                let _ = r.sock.send_to(
+                    &inet::testing::segment(
+                        &room,
+                        &r.eph,
+                        &r.theirs,
+                        1 + got.len() as u64,
+                        0,
+                        &hello,
+                    )
+                    .unwrap(),
+                    target,
+                );
                 sent = Instant::now();
             }
             a.tick();
@@ -762,12 +1044,32 @@ fn hostile_mesh_messages_in_a_live_public_session() {
             if let Some(n) = inet::testing::hello_nonce(&room, &r.eph, &r.theirs, &got) {
                 break n;
             }
-            assert!(Instant::now() < deadline, "round {round}: the engine's hello never came");
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the engine's hello never came"
+            );
         };
-        let stream = inet::testing::hostile_mesh_stream(&key, &game, &mine, a.me(), &nonce, &victim.id, 0xC0FFEE + round, 400);
+        let stream = inet::testing::hostile_mesh_stream(
+            &key,
+            &game,
+            &mine,
+            a.me(),
+            &nonce,
+            &victim.id,
+            0xC0FFEE + round,
+            400,
+        );
         let first = 10_000 + got.len() as u64;
         for (seq, chunk) in stream.chunks(1100).enumerate() {
-            let p = inet::testing::segment(&room, &r.eph, &r.theirs, first + seq as u64, seq as u32 + 1, chunk).unwrap();
+            let p = inet::testing::segment(
+                &room,
+                &r.eph,
+                &r.theirs,
+                first + seq as u64,
+                seq as u32 + 1,
+                chunk,
+            )
+            .unwrap();
             let _ = r.sock.send_to(&p, target);
             if seq % 16 == 15 {
                 a.tick();
@@ -780,16 +1082,35 @@ fn hostile_mesh_messages_in_a_live_public_session() {
         while !own.lock().unwrap().iter().any(|l| l.contains(&line)) {
             a.tick();
             joined_any |= a.poll().contains(&Event::PeerJoined(r.id));
-            assert!(Instant::now() < deadline, "round {round}: the stream never reached its end");
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the stream never reached its end"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let l = a.lobby(&victim.id).expect("the lobby is gone");
         assert_eq!(l.owner, a.me(), "round {round}: the owner changed");
-        assert_eq!(l.attrs.iter().find(|x| x.key == "host").map(|x| x.value.clone()), Some(Value::Str("mine".into())));
-        assert!(!l.members.iter().any(|m| m.id == r.id), "round {round}: a stranger became a member");
+        assert_eq!(
+            l.attrs
+                .iter()
+                .find(|x| x.key == "host")
+                .map(|x| x.value.clone()),
+            Some(Value::Str("mine".into()))
+        );
+        assert!(
+            !l.members.iter().any(|m| m.id == r.id),
+            "round {round}: a stranger became a member"
+        );
     }
     assert!(joined_any, "the hostile players never reached the mesh");
-    let ok = raw_connect(&a, target, &game, &public::IdentityKey::generate(), "Fine", 5);
+    let ok = raw_connect(
+        &a,
+        target,
+        &game,
+        &public::IdentityKey::generate(),
+        "Fine",
+        5,
+    );
     assert!(ok.connected, "{:#?}", a.public_status());
     a.shutdown();
 }
@@ -801,17 +1122,29 @@ fn hostile_mesh_messages_in_a_live_public_session() {
 #[test]
 fn typed_ip_games_reach_a_public_player() {
     let own = own_log!();
+    use peerparty_core::fwd::Forwarder;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-    use peerparty_core::fwd::Forwarder;
     let node = Node::start();
     let game = format!("test:public-typed:{}", std::process::id());
-    let a = start(&game, "a", base_port(26), public_cfg("Ann", base_port(27), Some(node.addr), Vec::new()));
-    let b = start(&game, "b", base_port(28), public_cfg("Ben", base_port(29), Some(node.addr), Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(26),
+        public_cfg("Ann", base_port(27), Some(node.addr), Vec::new()),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(28),
+        public_cfg("Ben", base_port(29), Some(node.addr), Vec::new()),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ia, ib) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 60, |s| joined(&s[0], ib) && joined(&s[1], ia));
+    wait_all(&lans, &mut seen, 60, |s| {
+        joined(&s[0], ib) && joined(&s[1], ia)
+    });
     let (sa, sb) = (Forwarder::address_of(ia), Forwarder::address_of(ib));
     let at = std::net::IpAddr::V4(sa);
     assert_eq!(b.peer_direct_ip(ia), None);
@@ -837,21 +1170,32 @@ fn typed_ip_games_reach_a_public_player() {
         s.write_all(&buf).unwrap();
         who
     });
-    let to = fb.tcp_dest(SocketAddrV4::new(sa, sport)).expect("a stand-in");
+    let to = fb
+        .tcp_dest(SocketAddrV4::new(sa, sport))
+        .expect("a stand-in");
     let mut c = TcpStream::connect(to).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
     c.write_all(b"hello").unwrap();
     let mut back = [0u8; 5];
     c.read_exact(&mut back).unwrap();
     assert_eq!(&back, b"hello");
-    assert_eq!(echo.join().unwrap(), Some(ib), "the server couldn't tell who connected");
+    assert_eq!(
+        echo.join().unwrap(),
+        Some(ib),
+        "the server couldn't tell who connected"
+    );
 
     // UDP: B's game sends to A's stand-in; A's game sees B at its stand-in and answers.
     let ga = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let gb = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    ga.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    gb.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    let (pp, pb) = (ga.local_addr().unwrap().port(), gb.local_addr().unwrap().port());
+    ga.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    gb.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let (pp, pb) = (
+        ga.local_addr().unwrap().port(),
+        gb.local_addr().unwrap().port(),
+    );
     let mut buf = [0u8; 2048];
     let deadline = Instant::now() + Duration::from_secs(15);
     let alias = loop {
@@ -883,7 +1227,8 @@ fn typed_ip_games_reach_a_public_player() {
     private.set_nonblocking(true).unwrap();
     let tq = private.local_addr().unwrap().port();
     let gq = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    gq.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    gq.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
     let pq = gq.local_addr().unwrap().port();
     // Sockets opened in the last 50 ms aren't looked for (fwd.rs OWNER_REFRESH): these
     // are refused for being kept to this PC, not for being too new.
@@ -891,13 +1236,22 @@ fn typed_ip_games_reach_a_public_player() {
     let to = fb.tcp_dest(SocketAddrV4::new(sa, tq)).unwrap();
     let mut c = TcpStream::connect(to).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    assert!(matches!(c.read(&mut back), Ok(0) | Err(_)), "a stream to a loopback-only listener stayed open");
-    assert!(private.accept().is_err(), "a public player was connected to a loopback-only listener");
+    assert!(
+        matches!(c.read(&mut back), Ok(0) | Err(_)),
+        "a stream to a loopback-only listener stayed open"
+    );
+    assert!(
+        private.accept().is_err(),
+        "a public player was connected to a loopback-only listener"
+    );
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         let via = fb.udp_dest(SocketAddrV4::new(sa, pq), pb).unwrap();
         gb.send_to(b"poke", via).unwrap();
-        assert!(gq.recv_from(&mut buf).is_err(), "a public player's datagram reached a loopback-only socket");
+        assert!(
+            gq.recv_from(&mut buf).is_err(),
+            "a public player's datagram reached a loopback-only socket"
+        );
     }
     // A conversation under way keeps going (with the check on from the start, as it is
     // outside the tests, only one the game started: a stranger's first datagram to a
@@ -910,23 +1264,46 @@ fn typed_ip_games_reach_a_public_player() {
         {
             break;
         }
-        assert!(Instant::now() < deadline, "the game's own conversation stopped");
+        assert!(
+            Instant::now() < deadline,
+            "the game's own conversation stopped"
+        );
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        gb.send_to(b"answer", fb.udp_dest(SocketAddrV4::new(sa, pp), pb).unwrap()).unwrap();
+        gb.send_to(
+            b"answer",
+            fb.udp_dest(SocketAddrV4::new(sa, pp), pb).unwrap(),
+        )
+        .unwrap();
         if let Ok((n, _)) = ga.recv_from(&mut buf)
             && &buf[..n] == b"answer"
         {
             break;
         }
-        assert!(Instant::now() < deadline, "an answer to the game's own datagrams was dropped");
+        assert!(
+            Instant::now() < deadline,
+            "an answer to the game's own datagrams was dropped"
+        );
     }
     let logs = own.lock().unwrap().join("\n");
-    assert!(logs.contains(&format!("refused a TCP stream to port {tq}: the game keeps that port to this PC")), "no TCP refusal line");
-    assert!(logs.contains(&format!("dropped datagrams for port {pq}: the game keeps that port to this PC")), "no UDP refusal line");
+    assert!(
+        logs.contains(&format!(
+            "refused a TCP stream to port {tq}: the game keeps that port to this PC"
+        )),
+        "no TCP refusal line"
+    );
+    assert!(
+        logs.contains(&format!(
+            "dropped datagrams for port {pq}: the game keeps that port to this PC"
+        )),
+        "no UDP refusal line"
+    );
     for p in [base_port(27), base_port(29)] {
-        assert!(!logs.contains(&format!("127.0.0.1:{p}")), "a public address in the log");
+        assert!(
+            !logs.contains(&format!("127.0.0.1:{p}")),
+            "a public address in the log"
+        );
     }
     for l in lans {
         l.shutdown();
@@ -941,12 +1318,24 @@ fn typed_ip_games_reach_a_public_player() {
 fn public_lobby_data_never_carries_an_address() {
     let node = Node::start();
     let game = format!("test:public-scrub:{}", std::process::id());
-    let a = start(&game, "a", base_port(20), public_cfg("Ann", base_port(21), Some(node.addr), Vec::new()));
-    let b = start(&game, "b", base_port(22), public_cfg("Ben", base_port(23), Some(node.addr), Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(20),
+        public_cfg("Ann", base_port(21), Some(node.addr), Vec::new()),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(22),
+        public_cfg("Ben", base_port(23), Some(node.addr), Vec::new()),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ia, ib) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 60, |s| joined(&s[0], ib) && joined(&s[1], ia));
+    wait_all(&lans, &mut seen, 60, |s| {
+        joined(&s[0], ib) && joined(&s[1], ia)
+    });
     let a_at = b.peer_ip(ia).unwrap().to_string();
     assert!(is_stand_in(b.peer_ip(ia).unwrap()));
 
@@ -954,18 +1343,31 @@ fn public_lobby_data_never_carries_an_address() {
         ("connect".into(), "+connect 192.168.1.20:27015".into()),
         ("status".into(), "In a match on 1.0.7.2".into()),
     ]);
-    let attr = |k: &str, v: &str| Attr { key: k.into(), value: Value::Str(v.into()), public: true };
+    let attr = |k: &str, v: &str| Attr {
+        key: k.into(),
+        value: Value::Str(v.into()),
+        public: true,
+    };
     let mut spec = Lobby::new("eos.lobby");
     spec.bucket = "scrub".into();
-    spec.attrs = vec![attr("host", "203.0.113.5:7777"), attr("lan", "10.0.0.4"), attr("v6", "[2001:db8::7]:7777"), attr("version", "1.0.7.2")];
+    spec.attrs = vec![
+        attr("host", "203.0.113.5:7777"),
+        attr("lan", "10.0.0.4"),
+        attr("v6", "[2001:db8::7]:7777"),
+        attr("version", "1.0.7.2"),
+    ];
     let hosted = a.create_lobby(spec).unwrap();
     a.invite(Some(ib), "+connect 10.0.0.4:27015", Some(&hosted));
 
     let mut q = Query::new("eos.lobby");
-    q.filters.push(Filter::Bucket { op: Op::Eq, value: "scrub".into() });
+    q.filters.push(Filter::Bucket {
+        op: Op::Eq,
+        value: "scrub".into(),
+    });
     let search = b.search(q);
     wait_all(&lans, &mut seen, 15, |s| {
-        s[1].iter().any(|e| matches!(e, Event::SearchDone { search: x, .. } if *x == search))
+        s[1].iter()
+            .any(|e| matches!(e, Event::SearchDone { search: x, .. } if *x == search))
             && s[1].iter().any(|e| matches!(e, Event::Invite { .. }))
             && !b.presence(ia).is_empty()
     });
@@ -977,21 +1379,46 @@ fn public_lobby_data_never_carries_an_address() {
         })
         .unwrap();
     assert_eq!(results.len(), 1, "{results:#?}");
-    let get = |k: &str| results[0].attrs.iter().find(|x| x.key == k).map(|x| x.value.clone());
+    let get = |k: &str| {
+        results[0]
+            .attrs
+            .iter()
+            .find(|x| x.key == k)
+            .map(|x| x.value.clone())
+    };
     assert_eq!(get("host"), Some(Value::Str(format!("{a_at}:7777"))));
     assert_eq!(get("lan"), Some(Value::Str(a_at.clone())));
     assert_eq!(get("v6"), Some(Value::Str(format!("{a_at}:7777"))));
     assert_eq!(get("version"), Some(Value::Str("1.0.7.2".into())));
     let pres = b.presence(ia);
-    assert!(pres.contains(&("connect".into(), format!("+connect {a_at}:27015"))), "{pres:?}");
-    assert!(pres.contains(&("status".into(), "In a match on 1.0.7.2".into())), "{pres:?}");
-    let inv = seen[1].iter().find(|e| matches!(e, Event::Invite { .. })).unwrap();
-    let Event::Invite { connect, lobby, .. } = inv else { unreachable!() };
+    assert!(
+        pres.contains(&("connect".into(), format!("+connect {a_at}:27015"))),
+        "{pres:?}"
+    );
+    assert!(
+        pres.contains(&("status".into(), "In a match on 1.0.7.2".into())),
+        "{pres:?}"
+    );
+    let inv = seen[1]
+        .iter()
+        .find(|e| matches!(e, Event::Invite { .. }))
+        .unwrap();
+    let Event::Invite { connect, lobby, .. } = inv else {
+        unreachable!()
+    };
     assert_eq!(connect, &format!("+connect {a_at}:27015"));
     let shown = format!("{lobby:?}");
-    assert!(!shown.contains("203.0.113.5") && !shown.contains("10.0.0.4") && !shown.contains("2001:db8"), "{shown}");
+    assert!(
+        !shown.contains("203.0.113.5")
+            && !shown.contains("10.0.0.4")
+            && !shown.contains("2001:db8"),
+        "{shown}"
+    );
     // The host's own copy is untouched: only what crosses to strangers changes.
-    assert_eq!(a.lobby(&hosted.id).unwrap().attrs[0].value, Value::Str("203.0.113.5:7777".into()));
+    assert_eq!(
+        a.lobby(&hosted.id).unwrap().attrs[0].value,
+        Value::Str("203.0.113.5:7777".into())
+    );
     for l in lans {
         l.shutdown();
     }
@@ -1004,8 +1431,19 @@ fn public_lobby_data_never_carries_an_address() {
 #[ignore = "needs the internet"]
 fn real_dht_two_public_players_on_this_pc() {
     let own = own_log!();
-    assert_eq!(std::env::var("PEERPARTY_LOOPBACK").as_deref(), Ok("0"), "run with PEERPARTY_LOOPBACK=0");
-    let game = format!("test:public-real:{}:{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    assert_eq!(
+        std::env::var("PEERPARTY_LOOPBACK").as_deref(),
+        Ok("0"),
+        "run with PEERPARTY_LOOPBACK=0"
+    );
+    let game = format!(
+        "test:public-real:{}:{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
     let cfg = |name: &str| {
         let mut c = inet::Config::public(public::PublicCfg::ephemeral(name));
         c.node_cache = None;
@@ -1017,13 +1455,20 @@ fn real_dht_two_public_players_on_this_pc() {
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ia, ib) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 150, |s| joined(&s[0], ib) && joined(&s[1], ia));
+    wait_all(&lans, &mut seen, 150, |s| {
+        joined(&s[0], ib) && joined(&s[1], ia)
+    });
     assert_eq!(a.peer_trust(ib), Some(Trust::Public));
     assert!(is_stand_in(a.peer_ip(ib).unwrap()));
     let st = format!("{:?}", a.public_status().unwrap());
     assert!(!redact::has_address(&st), "{st}");
     println!("{st}");
-    for l in own.lock().unwrap().iter().filter(|l| l.contains("connected to public player")) {
+    for l in own
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("connected to public player"))
+    {
         println!("{l}");
     }
     a.shutdown();
@@ -1060,52 +1505,145 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     let own = own_log!();
     let game = format!("test:public-party:{}", std::process::id());
     let (pa, pb) = (base_port(30), base_port(31));
-    let a = start(&game, "a", base_port(32), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(33), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(32),
+        public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(33),
+        public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[1], ida)
+    });
     assert_eq!(a.peer_trust(idb), Some(Trust::Public));
-    assert!(!a.public_voice() && !b.public_voice(), "voice with public players is off until it's turned on");
+    assert!(
+        !a.public_voice() && !b.public_voice(),
+        "voice with public players is off until it's turned on"
+    );
 
     // Party game data, both ways (reliable and not).
     let game_sock = "party:6a1f2c3d-0000-4000-8000-000000000001";
-    assert_ne!(a.send(idb, game_sock, 0, b"\x01host says hi", true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 1, game_sock, 10).as_deref(), Some(&b"\x01host says hi"[..]));
-    assert_ne!(b.send(ida, game_sock, 0, b"\x01client says hi", true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 0, game_sock, 10).as_deref(), Some(&b"\x01client says hi"[..]));
-    assert_eq!(b.send(ida, game_sock, 0, b"\x00datagram", false, true, true), SendResult::Sent);
-    assert_eq!(arrives(&lans, 0, game_sock, 10).as_deref(), Some(&b"\x00datagram"[..]));
+    assert_ne!(
+        a.send(idb, game_sock, 0, b"\x01host says hi", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 1, game_sock, 10).as_deref(),
+        Some(&b"\x01host says hi"[..])
+    );
+    assert_ne!(
+        b.send(ida, game_sock, 0, b"\x01client says hi", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 0, game_sock, 10).as_deref(),
+        Some(&b"\x01client says hi"[..])
+    );
+    assert_eq!(
+        b.send(ida, game_sock, 0, b"\x00datagram", false, true, true),
+        SendResult::Sent
+    );
+    assert_eq!(
+        arrives(&lans, 0, game_sock, 10).as_deref(),
+        Some(&b"\x00datagram"[..])
+    );
 
     // Voice (PlayFab Party chat's room): not as things start, at either end.
     let voice_sock = "rtc:party:6a1f2c3d-0000-4000-8000-000000000001";
-    assert_eq!(a.send(idb, "rtc:early", 1, b"early", true, true, true), SendResult::Dropped);
+    assert_eq!(
+        a.send(idb, "rtc:early", 1, b"early", true, true, true),
+        SendResult::Dropped
+    );
     a.set_public_voice(true);
     let _ = a.send(idb, "rtc:early", 1, b"early", true, true, true);
-    assert_eq!(arrives(&lans, 1, "rtc:early", 2), None, "voice got through to a player who hasn't turned it on");
+    assert_eq!(
+        arrives(&lans, 1, "rtc:early", 2),
+        None,
+        "voice got through to a player who hasn't turned it on"
+    );
     // Both turn it on.
     b.set_public_voice(true);
-    assert_ne!(a.send(idb, voice_sock, 1, b"audio", true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 1, voice_sock, 10).as_deref(), Some(&b"audio"[..]));
+    assert_ne!(
+        a.send(idb, voice_sock, 1, b"audio", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 1, voice_sock, 10).as_deref(),
+        Some(&b"audio"[..])
+    );
 
     // Voice off at B: B sends none and takes none, on open channels or new ones.
     b.set_public_voice(false);
-    assert_eq!(b.send(ida, voice_sock, 1, b"mine", true, true, true), SendResult::Dropped);
-    assert_eq!(b.send(ida, "rtc:lobby:peerparty-voice", 1, b"mine", true, true, true), SendResult::Dropped);
-    assert_eq!(a.send(idb, voice_sock, 1, b"more audio", true, true, true), SendResult::Sent);
+    assert_eq!(
+        b.send(ida, voice_sock, 1, b"mine", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        b.send(
+            ida,
+            "rtc:lobby:peerparty-voice",
+            1,
+            b"mine",
+            true,
+            true,
+            true
+        ),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        a.send(idb, voice_sock, 1, b"more audio", true, true, true),
+        SendResult::Sent
+    );
     let _ = a.send(idb, "rtc:other-room", 1, b"new room", true, true, true);
-    assert_eq!(arrives(&lans, 1, voice_sock, 3), None, "voice got through with voice off");
-    assert_eq!(arrives(&lans, 1, "rtc:other-room", 1), None, "voice got through with voice off");
+    assert_eq!(
+        arrives(&lans, 1, voice_sock, 3),
+        None,
+        "voice got through with voice off"
+    );
+    assert_eq!(
+        arrives(&lans, 1, "rtc:other-room", 1),
+        None,
+        "voice got through with voice off"
+    );
     // ... while game data still flows both ways.
-    assert_eq!(a.send(idb, game_sock, 0, b"\x01still here", true, true, true), SendResult::Sent);
-    assert_eq!(arrives(&lans, 1, game_sock, 10).as_deref(), Some(&b"\x01still here"[..]));
-    assert_eq!(b.send(ida, game_sock, 0, b"\x01me too", true, true, true), SendResult::Sent);
-    assert_eq!(arrives(&lans, 0, game_sock, 10).as_deref(), Some(&b"\x01me too"[..]));
+    assert_eq!(
+        a.send(idb, game_sock, 0, b"\x01still here", true, true, true),
+        SendResult::Sent
+    );
+    assert_eq!(
+        arrives(&lans, 1, game_sock, 10).as_deref(),
+        Some(&b"\x01still here"[..])
+    );
+    assert_eq!(
+        b.send(ida, game_sock, 0, b"\x01me too", true, true, true),
+        SendResult::Sent
+    );
+    assert_eq!(
+        arrives(&lans, 0, game_sock, 10).as_deref(),
+        Some(&b"\x01me too"[..])
+    );
     // Each drop is logged, once per player and socket.
     let logs = own.lock().unwrap();
-    let dropped = |sock: &str| logs.iter().filter(|l| l.contains(sock) && l.contains("voice chat with public players is off")).count();
-    assert!(dropped(voice_sock) >= 1 && dropped(voice_sock) <= 2, "{:?}", logs.iter().filter(|l| l.contains("rtc:")).collect::<Vec<_>>());
+    let dropped = |sock: &str| {
+        logs.iter()
+            .filter(|l| l.contains(sock) && l.contains("voice chat with public players is off"))
+            .count()
+    };
+    assert!(
+        dropped(voice_sock) >= 1 && dropped(voice_sock) <= 2,
+        "{:?}",
+        logs.iter()
+            .filter(|l| l.contains("rtc:"))
+            .collect::<Vec<_>>()
+    );
     drop(logs);
     for l in lans {
         l.shutdown();
@@ -1121,10 +1659,20 @@ fn many_dead_addresses_dont_lock_out_a_live_player() {
     let own = own_log!();
     let game = format!("test:public:stale:{}", std::process::id());
     // Bound but silent, so no "port unreachable" ends the punches early.
-    let dead: Vec<UdpSocket> = (0..30).map(|_| UdpSocket::bind("127.0.0.1:0").unwrap()).collect();
-    let dead_addrs: Vec<String> = dead.iter().map(|s| s.local_addr().unwrap().to_string()).collect();
+    let dead: Vec<UdpSocket> = (0..30)
+        .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let dead_addrs: Vec<String> = dead
+        .iter()
+        .map(|s| s.local_addr().unwrap().to_string())
+        .collect();
     let (pa, pb) = (base_port(34), base_port(35));
-    let b = start(&game, "b", base_port(36), public_cfg("Bob", pb, None, dead_addrs));
+    let b = start(
+        &game,
+        "b",
+        base_port(36),
+        public_cfg("Bob", pb, None, dead_addrs),
+    );
     let mut seen = vec![Vec::new(), Vec::new()];
     // Let B start punching the dead addresses first.
     let t0 = Instant::now();
@@ -1132,14 +1680,24 @@ fn many_dead_addresses_dont_lock_out_a_live_player() {
         pump(&[&b], &mut seen[1..]);
         std::thread::sleep(Duration::from_millis(20));
     }
-    let a = start(&game, "a", base_port(37), public_cfg("Alice", pa, None, vec![format!("127.0.0.1:{pb}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(37),
+        public_cfg("Alice", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
     let (ia, ib) = (a.me(), b.me());
-    wait_all(&[&a, &b], &mut seen, 12, |s| joined(&s[0], ib) && joined(&s[1], ia));
+    wait_all(&[&a, &b], &mut seen, 12, |s| {
+        joined(&s[0], ib) && joined(&s[1], ia)
+    });
     let st = b.public_status().unwrap();
     assert!(st.peers.len() <= 16, "{st:#?}");
     assert!(st.peers.iter().any(|p| p.connected), "{st:#?}");
     let logs = own.lock().unwrap();
-    assert!(!logs.iter().any(|l| l.contains("sessions are in use")), "a handshake was turned away");
+    assert!(
+        !logs.iter().any(|l| l.contains("sessions are in use")),
+        "a handshake was turned away"
+    );
     drop(dead);
 }
 
@@ -1151,10 +1709,18 @@ fn a_restarted_player_replaces_its_quiet_old_session() {
     let own = own_log!();
     // Production waits 10s of silence. The same rule, on a shorter interval.
     let quiet = Duration::from_millis(500);
-    let _timing = TestTiming::install(TestIntervals { replace_quiet: Some(quiet), ..TestIntervals::NONE });
+    let _timing = TestTiming::install(TestIntervals {
+        replace_quiet: Some(quiet),
+        ..TestIntervals::NONE
+    });
     let game = format!("test:public:restart:{}", std::process::id());
     let pa = base_port(38);
-    let a = start(&game, "a", base_port(39), public_cfg("Ann", pa, None, Vec::new()));
+    let a = start(
+        &game,
+        "a",
+        base_port(39),
+        public_cfg("Ann", pa, None, Vec::new()),
+    );
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
     let key = public::IdentityKey::generate();
     let id = PeerId::of_key(&key.public());
@@ -1172,8 +1738,14 @@ fn a_restarted_player_replaces_its_quiet_old_session() {
     assert!(first.connected, "{:#?}", a.public_status());
     // At once: the old session is fresh, so the new copy is turned away.
     let _second = raw_connect_as(&a, target, &game, &key, id, "Relaunch", 1);
-    assert!(wait_log("is Relaunch again (already connected", 5), "a second copy wasn't turned away");
-    assert!(!has("is Relaunch again; its old session"), "a fresh session was replaced");
+    assert!(
+        wait_log("is Relaunch again (already connected", 5),
+        "a second copy wasn't turned away"
+    );
+    assert!(
+        !has("is Relaunch again; its old session"),
+        "a fresh session was replaced"
+    );
     // The first copy says nothing more (its game is gone); once it has been quiet past
     // the limit, a third copy takes its place.
     let t0 = Instant::now();
@@ -1183,10 +1755,17 @@ fn a_restarted_player_replaces_its_quiet_old_session() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _third = raw_connect_as(&a, target, &game, &key, id, "Relaunch", 2);
-    assert!(wait_log("is Relaunch again; its old session", 5), "the quiet old session wasn't replaced");
+    assert!(
+        wait_log("is Relaunch again; its old session", 5),
+        "the quiet old session wasn't replaced"
+    );
     let fp = public::fingerprint(&key.public());
     let st = a.public_status().unwrap();
-    let n = st.peers.iter().filter(|p| p.connected && p.key.as_deref() == Some(&fp)).count();
+    let n = st
+        .peers
+        .iter()
+        .filter(|p| p.connected && p.key.as_deref() == Some(&fp))
+        .count();
     assert_eq!(n, 1, "{st:#?}");
     a.shutdown();
 }
@@ -1196,7 +1775,10 @@ fn search(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, q: Query) -> Vec<L
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         pump(lans, seen);
-        if let Some(Event::SearchDone { results, .. }) = seen[who].iter().find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == id)) {
+        if let Some(Event::SearchDone { results, .. }) = seen[who]
+            .iter()
+            .find(|e| matches!(e, Event::SearchDone { search: s, .. } if *s == id))
+        {
             return results.clone();
         }
         assert!(Instant::now() < deadline, "no search result");
@@ -1204,12 +1786,21 @@ fn search(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, q: Query) -> Vec<L
     }
 }
 
-fn join_result(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, lobby: &str, secs: u64) -> JoinResult {
+fn join_result(
+    lans: &[&Lan],
+    seen: &mut [Vec<Event>],
+    who: usize,
+    lobby: &str,
+    secs: u64,
+) -> JoinResult {
     let from = seen[who].len();
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         pump(lans, seen);
-        if let Some(Event::JoinDone { result, .. }) = seen[who][from..].iter().find(|e| matches!(e, Event::JoinDone { lobby: l, .. } if l == lobby)) {
+        if let Some(Event::JoinDone { result, .. }) = seen[who][from..]
+            .iter()
+            .find(|e| matches!(e, Event::JoinDone { lobby: l, .. } if l == lobby))
+        {
             return *result;
         }
         assert!(Instant::now() < deadline, "the join never finished");
@@ -1219,7 +1810,14 @@ fn join_result(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, lobby: &str, 
 
 /// The results of joins to `lobbies` sent at once, in that order: what `who` heard since
 /// event `from`.
-fn join_results(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, from: usize, lobbies: &[&Lobby], secs: u64) -> Vec<JoinResult> {
+fn join_results(
+    lans: &[&Lan],
+    seen: &mut [Vec<Event>],
+    who: usize,
+    from: usize,
+    lobbies: &[&Lobby],
+    secs: u64,
+) -> Vec<JoinResult> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         pump(lans, seen);
@@ -1247,21 +1845,50 @@ fn join_results(lans: &[&Lan], seen: &mut [Vec<Event>], who: usize, from: usize,
 fn a_public_players_messages_stop_at_the_public_frame_size() {
     let game = format!("test:public-frames:{}", std::process::id());
     let (pa, pb) = (base_port(56), base_port(57));
-    let a = start(&game, "a", base_port(58), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(59), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(58),
+        public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(59),
+        public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[1], ida)
+    });
     let sock = "test:big";
     let big = vec![7u8; 1 << 20];
-    assert_ne!(a.send(idb, sock, 0, &big, true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 1, sock, 30).map(|d| d.len()), Some(big.len()), "a 1 MiB message didn't arrive");
+    assert_ne!(
+        a.send(idb, sock, 0, &big, true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 1, sock, 30).map(|d| d.len()),
+        Some(big.len()),
+        "a 1 MiB message didn't arrive"
+    );
     let _ = a.send(idb, sock, 0, &vec![8u8; 3 << 20], true, true, true);
-    assert_ne!(a.send(idb, sock, 0, b"after", true, true, true), SendResult::Dropped);
+    assert_ne!(
+        a.send(idb, sock, 0, b"after", true, true, true),
+        SendResult::Dropped
+    );
     let got = arrives(&lans, 1, sock, 30);
-    assert!(got.as_deref() == Some(&b"after"[..]), "a 3 MiB message went through to a public player (got {:?} bytes)", got.map(|d| d.len()));
-    assert!(b.peers().iter().any(|(p, _)| *p == ida), "the session was cut");
+    assert!(
+        got.as_deref() == Some(&b"after"[..]),
+        "a 3 MiB message went through to a public player (got {:?} bytes)",
+        got.map(|d| d.len())
+    );
+    assert!(
+        b.peers().iter().any(|(p, _)| *p == ida),
+        "the session was cut"
+    );
     for l in lans {
         l.shutdown();
     }
@@ -1291,12 +1918,24 @@ fn a_stranger_cant_answer_a_join_for_a_friends_lobby() {
         .expect("start")
     };
     let o = lan("o", base_port(52), true, None);
-    let j = lan("j", base_port(52), true, Some(public_cfg("Jo", pj, None, vec![format!("127.0.0.1:{ps}")])));
-    let s = lan("s", base_port(53), false, Some(public_cfg("Sam", ps, None, vec![format!("127.0.0.1:{pj}")])));
+    let j = lan(
+        "j",
+        base_port(52),
+        true,
+        Some(public_cfg("Jo", pj, None, vec![format!("127.0.0.1:{ps}")])),
+    );
+    let s = lan(
+        "s",
+        base_port(53),
+        false,
+        Some(public_cfg("Sam", ps, None, vec![format!("127.0.0.1:{pj}")])),
+    );
     let lans = [&o, &j, &s];
     let mut seen = vec![Vec::new(), Vec::new(), Vec::new()];
     let (io, ij, is) = (o.me(), j.me(), s.me());
-    wait_all(&lans, &mut seen, 60, |e| joined(&e[1], io) && joined(&e[1], is));
+    wait_all(&lans, &mut seen, 60, |e| {
+        joined(&e[1], io) && joined(&e[1], is)
+    });
     assert_eq!(j.peer_trust(io), Some(Trust::Lan));
     assert_eq!(j.peer_trust(is), Some(Trust::Public));
     assert!(o.peer_trust(is).is_none(), "the friend met the stranger");
@@ -1314,14 +1953,25 @@ fn a_stranger_cant_answer_a_join_for_a_friends_lobby() {
     s.create_lobby(lobby(4)).unwrap();
     let t0 = Instant::now();
     j.join_by_id("test.lobby", &id).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 1, &id, 10), JoinResult::Full, "the stranger's answer was taken");
-    assert!(t0.elapsed() < Duration::from_secs(3), "a full lobby took {:?} to say so", t0.elapsed());
+    assert_eq!(
+        join_result(&lans, &mut seen, 1, &id, 10),
+        JoinResult::Full,
+        "the stranger's answer was taken"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "a full lobby took {:?} to say so",
+        t0.elapsed()
+    );
     assert!(j.lobby(&id).is_none());
     let left = |e: &[Vec<Event>]| {
         e[2].iter().any(|e| matches!(e, Event::MemberStatus { lobby, member, status: MemberStatus::Left } if *lobby == id && *member == ij))
     };
     wait_all(&lans, &mut seen, 10, left);
-    assert!(s.lobby(&id).unwrap().member(ij).is_none(), "a ghost member in the stranger's lobby");
+    assert!(
+        s.lobby(&id).unwrap().member(ij).is_none(),
+        "a ghost member in the stranger's lobby"
+    );
 
     // A lobby only the stranger has: its answer counts once nobody else's did.
     let own = format!("strangers-{}", std::process::id());
@@ -1363,7 +2013,9 @@ fn a_join_by_id_two_lan_players_answer_for_goes_nowhere() {
     let lans = [&o, &f, &j];
     let mut seen = vec![Vec::new(), Vec::new(), Vec::new()];
     let (io, i_f, ij) = (o.me(), f.me(), j.me());
-    wait_all(&lans, &mut seen, 60, |e| joined(&e[2], io) && joined(&e[2], i_f) && joined(&e[1], io));
+    wait_all(&lans, &mut seen, 60, |e| {
+        joined(&e[2], io) && joined(&e[2], i_f) && joined(&e[1], io)
+    });
     let id = format!("disputed-{}", std::process::id());
     let lobby = || {
         let mut l = Lobby::new("test.lobby");
@@ -1375,17 +2027,26 @@ fn a_join_by_id_two_lan_players_answer_for_goes_nowhere() {
     o.create_lobby(lobby()).unwrap();
     f.create_lobby(lobby()).unwrap();
     j.join_by_id("test.lobby", &id).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 2, &id, 10), JoinResult::NotFound, "one of two answers was taken");
+    assert_eq!(
+        join_result(&lans, &mut seen, 2, &id, 10),
+        JoinResult::NotFound,
+        "one of two answers was taken"
+    );
     assert!(j.lobby(&id).is_none());
     wait_all(&lans, &mut seen, 10, |_| {
-        o.lobby(&id).is_some_and(|l| l.member(ij).is_none()) && f.lobby(&id).is_some_and(|l| l.member(ij).is_none())
+        o.lobby(&id).is_some_and(|l| l.member(ij).is_none())
+            && f.lobby(&id).is_some_and(|l| l.member(ij).is_none())
     });
 
     f.leave(&id).unwrap();
     let t0 = Instant::now();
     j.join_by_id("test.lobby", &id).unwrap();
     assert_eq!(join_result(&lans, &mut seen, 2, &id, 10), JoinResult::Ok);
-    assert!(t0.elapsed() < Duration::from_secs(2), "everyone answered, yet it took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "everyone answered, yet it took {:?}",
+        t0.elapsed()
+    );
     assert_eq!(j.lobby(&id).map(|l| l.owner), Some(io));
     for l in lans {
         l.shutdown();
@@ -1399,12 +2060,24 @@ fn a_join_by_id_two_lan_players_answer_for_goes_nowhere() {
 fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
     let game = format!("test:public-private:{}", std::process::id());
     let (pa, pb) = (base_port(42), base_port(43));
-    let a = start(&game, "a", base_port(44), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(45), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(44),
+        public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(45),
+        public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[1], ida)
+    });
     assert!(!a.knows(idb) && !b.knows(ida));
 
     let make = |permission: Permission| {
@@ -1413,21 +2086,32 @@ fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
         l.join_by_id = true;
         a.create_lobby(l).unwrap()
     };
-    let (invite_only, friends, open) = (make(Permission::InviteOnly), make(Permission::Presence), make(Permission::Public));
+    let (invite_only, friends, open) = (
+        make(Permission::InviteOnly),
+        make(Permission::Presence),
+        make(Permission::Public),
+    );
     // "Friends" is listed like a public lobby, for everyone but strangers.
     let listed = make(Permission::Friends);
 
     // Looking for the host's lobbies, or for one by its id, finds only the public one.
     let mut by_member = Query::new("steam.lobby");
     by_member.member = Some(ida);
-    let found: Vec<String> = search(&lans, &mut seen, 1, by_member.clone()).into_iter().map(|l| l.id).collect();
+    let found: Vec<String> = search(&lans, &mut seen, 1, by_member.clone())
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
     assert_eq!(found, std::slice::from_ref(&open.id));
     let mut by_id = Query::new("steam.lobby");
     by_id.lobby_id = Some(invite_only.id.clone());
     assert!(search(&lans, &mut seen, 1, by_id).is_empty());
 
     // Knowing the id anyway (ids get about) doesn't get a stranger in.
-    assert!(search(&lans, &mut seen, 1, Query::new("steam.lobby")).iter().all(|l| l.id == open.id));
+    assert!(
+        search(&lans, &mut seen, 1, Query::new("steam.lobby"))
+            .iter()
+            .all(|l| l.id == open.id)
+    );
     // All three at once, each way: a refused join waits out the host's JOIN_WAIT, and
     // one after another they took 12 s.
     let private = [&invite_only, &friends, &listed];
@@ -1435,14 +2119,20 @@ fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
     for l in private {
         b.join(l).unwrap();
     }
-    for (l, r) in private.iter().zip(join_results(&lans, &mut seen, 1, from, &private, 10)) {
+    for (l, r) in private
+        .iter()
+        .zip(join_results(&lans, &mut seen, 1, from, &private, 10))
+    {
         assert_eq!(r, JoinResult::NotAllowed, "{}", l.id);
     }
     let from = seen[1].len();
     for l in private {
         b.join_by_id("steam.lobby", &l.id).unwrap();
     }
-    for (l, r) in private.iter().zip(join_results(&lans, &mut seen, 1, from, &private, 10)) {
+    for (l, r) in private
+        .iter()
+        .zip(join_results(&lans, &mut seen, 1, from, &private, 10))
+    {
         assert_ne!(r, JoinResult::Ok, "{}", l.id);
         assert_eq!(a.lobby(&l.id).unwrap().members.len(), 1);
     }
@@ -1451,23 +2141,39 @@ fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
     assert_eq!(a.invite(Some(idb), "", Some(&invite_only)), 1);
     assert!(a.knows(idb));
     b.join_by_id("steam.lobby", &invite_only.id).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 1, &invite_only.id, 10), JoinResult::Ok);
+    assert_eq!(
+        join_result(&lans, &mut seen, 1, &invite_only.id, 10),
+        JoinResult::Ok
+    );
     // ... and being kicked takes the invite back (the lobby they shared is gone too).
     a.kick(&invite_only.id, idb).unwrap();
     wait_all(&lans, &mut seen, 10, |_| b.lobby(&invite_only.id).is_none());
     assert!(!a.knows(idb));
     b.join(&friends).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 1, &friends.id, 10), JoinResult::NotAllowed);
+    assert_eq!(
+        join_result(&lans, &mut seen, 1, &friends.id, 10),
+        JoinResult::NotAllowed
+    );
 
     // From a lobby they share (the public one), the others open: a game's voice or
     // party network behind its public lobby.
     b.join(&open).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 1, &open.id, 10), JoinResult::Ok);
+    assert_eq!(
+        join_result(&lans, &mut seen, 1, &open.id, 10),
+        JoinResult::Ok
+    );
     assert!(a.knows(idb) && b.knows(ida));
     assert_eq!(search(&lans, &mut seen, 1, by_member).len(), 4);
-    assert_eq!(search(&lans, &mut seen, 1, Query::new("steam.lobby")).len(), 2, "the public one and the friends one");
+    assert_eq!(
+        search(&lans, &mut seen, 1, Query::new("steam.lobby")).len(),
+        2,
+        "the public one and the friends one"
+    );
     b.join(&friends).unwrap();
-    assert_eq!(join_result(&lans, &mut seen, 1, &friends.id, 10), JoinResult::Ok);
+    assert_eq!(
+        join_result(&lans, &mut seen, 1, &friends.id, 10),
+        JoinResult::Ok
+    );
     for l in lans {
         l.shutdown();
     }
@@ -1480,20 +2186,45 @@ fn strangers_get_into_private_lobbies_only_when_invited_or_from_a_shared_one() {
 fn a_public_player_cant_send_datagrams_as_another() {
     let game = format!("test:public-forged:{}", std::process::id());
     let (pa, pb) = (base_port(46), base_port(47));
-    let a = start(&game, "a", base_port(48), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(49), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base_port(48),
+        public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base_port(49),
+        public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[1], ida)
+    });
     // Ben and Ann talk on a channel of the game's.
     let sock = "game:forged";
-    assert_ne!(b.send(ida, sock, 0, b"really Ben", true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 0, sock, 10).as_deref(), Some(&b"really Ben"[..]));
+    assert_ne!(
+        b.send(ida, sock, 0, b"really Ben", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 0, sock, 10).as_deref(),
+        Some(&b"really Ben"[..])
+    );
 
     // A third player, connected to Ann, sends datagrams that say they are Ben's.
     let target: SocketAddr = format!("127.0.0.1:{pa}").parse().unwrap();
-    let r = raw_connect(&a, target, &game, &public::IdentityKey::generate(), "Mallory", 10);
+    let r = raw_connect(
+        &a,
+        target,
+        &game,
+        &public::IdentityKey::generate(),
+        "Mallory",
+        10,
+    );
     assert!(r.connected);
     let room = RoomCode::public();
     for c in 1..=20u64 {
@@ -1506,10 +2237,20 @@ fn a_public_player_cant_send_datagrams_as_another() {
         pump(&lans, &mut seen);
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(arrives(&lans, 0, sock, 2), None, "a datagram naming another player was taken as theirs");
+    assert_eq!(
+        arrives(&lans, 0, sock, 2),
+        None,
+        "a datagram naming another player was taken as theirs"
+    );
     // Ben is still heard.
-    assert_ne!(b.send(ida, sock, 0, b"still Ben", true, true, true), SendResult::Dropped);
-    assert_eq!(arrives(&lans, 0, sock, 10).as_deref(), Some(&b"still Ben"[..]));
+    assert_ne!(
+        b.send(ida, sock, 0, b"still Ben", true, true, true),
+        SendResult::Dropped
+    );
+    assert_eq!(
+        arrives(&lans, 0, sock, 10).as_deref(),
+        Some(&b"still Ben"[..])
+    );
     for l in lans {
         l.shutdown();
     }
@@ -1527,12 +2268,24 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     let game = format!("test:public-vlan:{}", std::process::id());
     let base = peerparty_core::test_ports::claim(4);
     let (pa, pb) = (base, base + 1);
-    let a = start(&game, "a", base + 2, public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base + 3, public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let a = start(
+        &game,
+        "a",
+        base + 2,
+        public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]),
+    );
+    let b = start(
+        &game,
+        "b",
+        base + 3,
+        public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]),
+    );
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
-    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+    wait_all(&lans, &mut seen, 30, |s| {
+        joined(&s[0], idb) && joined(&s[1], ida)
+    });
 
     let fa = fwd::Forwarder::new(a.clone(), None, test_log());
     let fb = fwd::Forwarder::new(b.clone(), None, test_log());
@@ -1547,36 +2300,53 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     // Ann binds a network-exposed virtual LAN backing UDP + TCP port (127.100.0.1) AND
     // a private slot-namespaced loopback bridge port (127.19.1.2).
     let ann_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 1), 0)).unwrap();
-    ann_udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ann_udp
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let ann_udp_port = ann_udp.local_addr().unwrap().port();
 
     let ann_priv_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 19, 1, 2), 0)).unwrap();
-    ann_priv_udp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    ann_priv_udp
+        .set_read_timeout(Some(Duration::from_millis(400)))
+        .unwrap();
     let ann_priv_port = ann_priv_udp.local_addr().unwrap().port();
 
     let ann_tcp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 1), 0)).unwrap();
     let ann_tcp_port = ann_tcp.local_addr().unwrap().port();
 
-    let ann_priv_tcp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 19, 1, 2), 0)).unwrap();
+    let ann_priv_tcp =
+        TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 19, 1, 2), 0)).unwrap();
     let ann_priv_tcp_port = ann_priv_tcp.local_addr().unwrap().port();
 
     // 1. Broadcast relay from Ben -> Ann arrives on Ann's virtual LAN backing socket and
     //    reports Ben's synthetic virtual LAN IP (10.241..255.x.y).
     let ben_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 2), 0)).unwrap();
-    ben_udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ben_udp
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let ben_udp_port = ben_udp.local_addr().unwrap().port();
-    fb.relay_broadcast(ben_udp_port, SocketAddrV4::new(Ipv4Addr::new(10, 255, 255, 255), ann_udp_port), b"lan-ping");
+    fb.relay_broadcast(
+        ben_udp_port,
+        SocketAddrV4::new(Ipv4Addr::new(10, 255, 255, 255), ann_udp_port),
+        b"lan-ping",
+    );
 
     let mut buf = [0u8; 64];
-    let (n, from) = ann_udp.recv_from(&mut buf).expect("relayed broadcast arrives on 127.100.0.1");
+    let (n, from) = ann_udp
+        .recv_from(&mut buf)
+        .expect("relayed broadcast arrives on 127.100.0.1");
     assert_eq!(&buf[..n], b"lan-ping");
-    let shown = fa.udp_from(from).expect("alias maps to peer virtual LAN address");
+    let shown = fa
+        .udp_from(from)
+        .expect("alias maps to peer virtual LAN address");
     assert_eq!(*shown.ip(), fwd::Forwarder::vlan_address_of(idb));
     assert!(fwd::is_vlan_ip(*shown.ip()));
     assert_eq!(shown.port(), ben_udp_port);
 
     // 2. Direct UDP reply to Ben's virtual LAN address reaches Ben cleanly.
-    let via_ben = fa.udp_dest(shown, ann_udp_port).expect("routes back to Ben");
+    let via_ben = fa
+        .udp_dest(shown, ann_udp_port)
+        .expect("routes back to Ben");
     ann_udp.send_to(b"lan-pong", via_ben).unwrap();
     let (n, from_ann) = ben_udp.recv_from(&mut buf).expect("reply arrives on Ben");
     assert_eq!(&buf[..n], b"lan-pong");
@@ -1585,9 +2355,13 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
 
     // 3. TCP connection to Ann's virtual LAN IP reaches Ann's 127.100.0.1 listener.
     let ann_vlan = fwd::Forwarder::vlan_address_of(ida);
-    let via_tcp = fb.tcp_dest(SocketAddrV4::new(ann_vlan, ann_tcp_port)).expect("tcp dest");
+    let via_tcp = fb
+        .tcp_dest(SocketAddrV4::new(ann_vlan, ann_tcp_port))
+        .expect("tcp dest");
     let mut client = TcpStream::connect(via_tcp).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let (mut server, srv_peer) = ann_tcp.accept().unwrap();
     assert_eq!(fa.forwarded_tcp_peer(srv_peer), Some(idb));
     client.write_all(b"join-match").unwrap();
@@ -1596,15 +2370,27 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     assert_eq!(&tcp_buf, b"join-match");
 
     // 4. Public peer CANNOT reach Ann's private loopback bridge (127.19.1.2) via UDP or TCP.
-    let via_priv_udp = fb.udp_dest(SocketAddrV4::new(ann_vlan, ann_priv_port), ben_udp_port).unwrap();
+    let via_priv_udp = fb
+        .udp_dest(SocketAddrV4::new(ann_vlan, ann_priv_port), ben_udp_port)
+        .unwrap();
     ben_udp.send_to(b"blocked", via_priv_udp).unwrap();
-    assert!(ann_priv_udp.recv_from(&mut buf).is_err(), "public peer must not reach 127.19.1.2 UDP");
+    assert!(
+        ann_priv_udp.recv_from(&mut buf).is_err(),
+        "public peer must not reach 127.19.1.2 UDP"
+    );
 
-    let via_priv_tcp = fb.tcp_dest(SocketAddrV4::new(ann_vlan, ann_priv_tcp_port)).unwrap();
+    let via_priv_tcp = fb
+        .tcp_dest(SocketAddrV4::new(ann_vlan, ann_priv_tcp_port))
+        .unwrap();
     let mut blocked_tcp = TcpStream::connect(via_priv_tcp).unwrap();
-    blocked_tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    blocked_tcp
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
     let mut b1 = [0u8; 1];
-    assert!(matches!(blocked_tcp.read(&mut b1), Ok(0) | Err(_)), "public peer must not reach 127.19.1.2 TCP");
+    assert!(
+        matches!(blocked_tcp.read(&mut b1), Ok(0) | Err(_)),
+        "public peer must not reach 127.19.1.2 TCP"
+    );
 
     drop(fa);
     drop(fb);

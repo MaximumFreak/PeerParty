@@ -33,11 +33,11 @@
 
 pub mod tls;
 
+use peerparty_core::sync::{Mutex, traced};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::{Mutex, traced};
 
 use retour::GenericDetour;
 
@@ -105,7 +105,12 @@ struct Copy {
 
 impl Copy {
     const fn new() -> Copy {
-        Copy { what: OnceLock::new(), setopt: OnceLock::new(), cleanup: OnceLock::new(), reset: OnceLock::new() }
+        Copy {
+            what: OnceLock::new(),
+            setopt: OnceLock::new(),
+            cleanup: OnceLock::new(),
+            reset: OnceLock::new(),
+        }
     }
 
     fn kind(&self) -> Option<Kind> {
@@ -146,7 +151,11 @@ struct Call {
 
 impl Call {
     fn method(&self) -> &'static str {
-        self.custom.unwrap_or(if self.base.is_empty() { "GET" } else { self.base })
+        self.custom.unwrap_or(if self.base.is_empty() {
+            "GET"
+        } else {
+            self.base
+        })
     }
 
     /// Whether the call went out: a body was sent or received.
@@ -161,14 +170,24 @@ impl Call {
         if !self.done() {
             return None;
         }
-        let next = Call { url: self.url.clone(), base: self.base, custom: self.custom, harvest: self.harvest, ..Call::default() };
+        let next = Call {
+            url: self.url.clone(),
+            base: self.base,
+            custom: self.custom,
+            harvest: self.harvest,
+            ..Call::default()
+        };
         Some(std::mem::replace(self, next))
     }
 }
 
 /// A `CURLOPT_CUSTOMREQUEST` method, as the trace names it.
 fn custom_method(value: usize) -> &'static str {
-    match crate::sys::read::cstr(value).unwrap_or_default().to_ascii_uppercase().as_str() {
+    match crate::sys::read::cstr(value)
+        .unwrap_or_default()
+        .to_ascii_uppercase()
+        .as_str()
+    {
         "GET" => "GET",
         "DELETE" => "DELETE",
         "PUT" => "PUT",
@@ -211,8 +230,10 @@ struct Calls {
     slots: HashMap<usize, &'static Slot>,
 }
 
-static CALLS: LazyLock<traced::Mutex<Calls>> = LazyLock::new(|| traced::Mutex::new("curl.calls", Default::default()));
-static TLS: LazyLock<traced::Mutex<tls::Handles>> = LazyLock::new(|| traced::Mutex::new("curl.tls", Default::default()));
+static CALLS: LazyLock<traced::Mutex<Calls>> =
+    LazyLock::new(|| traced::Mutex::new("curl.calls", Default::default()));
+static TLS: LazyLock<traced::Mutex<tls::Handles>> =
+    LazyLock::new(|| traced::Mutex::new("curl.tls", Default::default()));
 
 /// Whether the game's calls are traced (curl's here, WinHTTP's in xboxlive/winhttp.rs).
 pub fn trace() -> bool {
@@ -227,23 +248,42 @@ pub fn enabled() -> bool {
 
 /// Whether XCurl's calls are traced here (xboxlive/winhttp.rs then leaves them to this module).
 pub fn xcurl_traced() -> bool {
-    COPIES.iter().any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.get().is_some())
+    COPIES
+        .iter()
+        .any(|c| c.kind() == Some(Kind::XCurl) && c.setopt.get().is_some())
 }
 
 fn export(exports: &[Export], name: &str) -> usize {
-    exports.iter().find(|e| e.name == name).map_or(0, |e| e.addr as usize)
+    exports
+        .iter()
+        .find(|e| e.name == name)
+        .map_or(0, |e| e.addr as usize)
 }
 
 /// XCurl.dll loaded (watch/mod.rs). The number of functions hooked.
 pub fn attach_xcurl(module: &str, exports: &[Export]) -> usize {
     let f = |n| export(exports, n);
-    install(Kind::XCurl, module, f("curl_easy_setopt"), f("curl_easy_cleanup"), f("curl_easy_reset"), false)
+    install(
+        Kind::XCurl,
+        module,
+        f("curl_easy_setopt"),
+        f("curl_easy_cleanup"),
+        f("curl_easy_reset"),
+        false,
+    )
 }
 
 /// A DLL that exports `curl_easy_setopt` loaded (watch/mod.rs). The number hooked.
 pub fn attach_library(module: &str, exports: &[Export]) -> usize {
     let f = |n| export(exports, n);
-    install(Kind::Library, module, f("curl_easy_setopt"), f("curl_easy_cleanup"), f("curl_easy_reset"), false)
+    install(
+        Kind::Library,
+        module,
+        f("curl_easy_setopt"),
+        f("curl_easy_cleanup"),
+        f("curl_easy_reset"),
+        false,
+    )
 }
 
 /// How long a module with a hooks file is searched again for what it didn't
@@ -262,25 +302,30 @@ pub fn attach_listed(base: usize, module: &str, hooks: ModuleHooks) {
     if install_listed(base, module, &hooks, false, true) {
         return;
     }
-    log!("curl {module}: not found yet; searching again for {}s (a packed module unpacks as it starts)", RETRY_FOR.as_secs());
+    log!(
+        "curl {module}: not found yet; searching again for {}s (a packed module unpacks as it starts)",
+        RETRY_FOR.as_secs()
+    );
     let name = module.to_string();
-    let started = std::thread::Builder::new().name("peerparty-curl-scan".into()).spawn(move || {
-        let module = name;
-        let until = std::time::Instant::now() + RETRY_FOR;
-        while std::time::Instant::now() < until {
-            std::thread::sleep(RETRY_EVERY);
-            if crate::sys::win::module_of(base) != base {
-                log!("curl {module}: module unloaded; stopped searching");
-                return;
+    let started = std::thread::Builder::new()
+        .name("peerparty-curl-scan".into())
+        .spawn(move || {
+            let module = name;
+            let until = std::time::Instant::now() + RETRY_FOR;
+            while std::time::Instant::now() < until {
+                std::thread::sleep(RETRY_EVERY);
+                if crate::sys::win::module_of(base) != base {
+                    log!("curl {module}: module unloaded; stopped searching");
+                    return;
+                }
+                if install_listed(base, &module, &hooks, true, false) {
+                    return;
+                }
             }
-            if install_listed(base, &module, &hooks, true, false) {
-                return;
+            if !install_listed(base, &module, &hooks, true, true) {
+                log!("curl {module}: gave up searching; its curl isn't hooked");
             }
-        }
-        if !install_listed(base, &module, &hooks, true, true) {
-            log!("curl {module}: gave up searching; its curl isn't hooked");
-        }
-    });
+        });
     if let Err(e) = started {
         log!("curl {module}: no thread to search again: {e}");
     }
@@ -288,36 +333,78 @@ pub fn attach_listed(base: usize, module: &str, hooks: ModuleHooks) {
 
 /// Finds the listed functions and hooks them once setopt and cleanup are both found.
 /// False to search again later. `report`: log each pattern's outcome.
-fn install_listed(base: usize, module: &str, hooks: &ModuleHooks, late: bool, report: bool) -> bool {
+fn install_listed(
+    base: usize,
+    module: &str,
+    hooks: &ModuleHooks,
+    late: bool,
+    report: bool,
+) -> bool {
     let find = |f: Function| -> Option<usize> {
         let patterns = hooks.patterns(f);
         for (i, p) in patterns.iter().enumerate() {
             match scan::find(base, p) {
                 Found::At(at) => {
-                    log!("curl {module}: {} at +{:#x} (pattern {})", f.name(), at - base, i + 1);
+                    log!(
+                        "curl {module}: {} at +{:#x} (pattern {})",
+                        f.name(),
+                        at - base,
+                        i + 1
+                    );
                     return Some(at);
                 }
-                Found::Many(n) if report => log!("curl {module}: {} pattern {} matches {n} places; not used", f.name(), i + 1),
-                Found::Nowhere if report => log!("curl {module}: {} pattern {} matches nowhere", f.name(), i + 1),
+                Found::Many(n) if report => log!(
+                    "curl {module}: {} pattern {} matches {n} places; not used",
+                    f.name(),
+                    i + 1
+                ),
+                Found::Nowhere if report => log!(
+                    "curl {module}: {} pattern {} matches nowhere",
+                    f.name(),
+                    i + 1
+                ),
                 _ => {}
             }
         }
         None
     };
-    let (Some(setopt), Some(cleanup)) = (find(Function::CurlEasySetopt), find(Function::CurlEasyCleanup)) else {
+    let (Some(setopt), Some(cleanup)) = (
+        find(Function::CurlEasySetopt),
+        find(Function::CurlEasyCleanup),
+    ) else {
         if report && hooks.patterns(Function::CurlEasyCleanup).is_empty() {
-            log!("curl {module}: the hooks file lists no curl_easy_cleanup_patterns: curl_easy_setopt alone isn't hooked (a handle's address comes back after cleanup)");
+            log!(
+                "curl {module}: the hooks file lists no curl_easy_cleanup_patterns: curl_easy_setopt alone isn't hooked (a handle's address comes back after cleanup)"
+            );
         }
         return false;
     };
-    let reset = if hooks.patterns(Function::CurlEasyReset).is_empty() { None } else { find(Function::CurlEasyReset) };
-    install(Kind::Listed, module, setopt, cleanup, reset.unwrap_or(0), late);
+    let reset = if hooks.patterns(Function::CurlEasyReset).is_empty() {
+        None
+    } else {
+        find(Function::CurlEasyReset)
+    };
+    install(
+        Kind::Listed,
+        module,
+        setopt,
+        cleanup,
+        reset.unwrap_or(0),
+        late,
+    );
     true
 }
 
 /// Hooks one curl's functions; `late`: found after the game started, so its other
 /// threads are held while each is patched. The number hooked.
-fn install(kind: Kind, module: &str, setopt: usize, cleanup: usize, reset: usize, late: bool) -> usize {
+fn install(
+    kind: Kind,
+    module: &str,
+    setopt: usize,
+    cleanup: usize,
+    reset: usize,
+    late: bool,
+) -> usize {
     if setopt == 0 {
         log!("curl {module}: no curl_easy_setopt");
         return 0;
@@ -344,7 +431,15 @@ fn install(kind: Kind, module: &str, setopt: usize, cleanup: usize, reset: usize
     let copy = &COPIES[i];
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &OnceLock<GenericDetour<Cleanup>>, at: usize, detour: Cleanup, label: &str| {
-        at != 0 && crate::sys::detour::try_arm(slot, unsafe { std::mem::transmute::<usize, Cleanup>(at) }, detour, "curl", label, late) == Armed::Hooked
+        at != 0
+            && crate::sys::detour::try_arm(
+                slot,
+                unsafe { std::mem::transmute::<usize, Cleanup>(at) },
+                detour,
+                "curl",
+                label,
+                late,
+            ) == Armed::Hooked
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, CLEANUPS[i], "curl_easy_cleanup") {
@@ -354,7 +449,16 @@ fn install(kind: Kind, module: &str, setopt: usize, cleanup: usize, reset: usize
     }
     let mut n = 1 + usize::from(arm(&copy.reset, reset, RESETS[i], "curl_easy_reset"));
     let target: SetOpt = unsafe { std::mem::transmute::<usize, SetOpt>(setopt) };
-    n += usize::from(crate::sys::detour::try_arm(&copy.setopt, target, SETOPTS[i], "curl", "curl_easy_setopt", late) == Armed::Hooked);
+    n += usize::from(
+        crate::sys::detour::try_arm(
+            &copy.setopt,
+            target,
+            SETOPTS[i],
+            "curl",
+            "curl_easy_setopt",
+            late,
+        ) == Armed::Hooked,
+    );
     let what = match kind {
         Kind::XCurl => "its calls are traced",
         _ if trace() => "PeerParty's hosts take PeerParty's certificate; calls traced",
@@ -375,7 +479,15 @@ pub(crate) fn split_url(url: &str) -> (&str, &str) {
 }
 
 fn host_of(url: &str) -> String {
-    split_url(url).0.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default().to_ascii_lowercase()
+    split_url(url)
+        .0
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 fn is_xbox(url: &str) -> bool {
@@ -388,17 +500,36 @@ fn traced(kind: Kind, url: &str) -> bool {
 }
 
 fn new_slot(h: usize) -> &'static Slot {
-    Box::leak(Box::new(Slot { handle: h, read: Mutex::new(Side::default()), write: Mutex::new(Side::default()) }))
+    Box::leak(Box::new(Slot {
+        handle: h,
+        read: Mutex::new(Side::default()),
+        write: Mutex::new(Side::default()),
+    }))
 }
 
 /// A body option set on a handle (`func`: its callback, else its data pointer): what
 /// curl is given instead, and the other option of the pair to set too when this one
 /// starts or ends the wrapping.
-fn body_option(slot: &'static Slot, write: bool, func: bool, value: usize) -> (usize, Option<(u32, usize)>) {
+fn body_option(
+    slot: &'static Slot,
+    write: bool,
+    func: bool,
+    value: usize,
+) -> (usize, Option<(u32, usize)>) {
     let (side, wrapper, func_opt, data_opt) = if write {
-        (&slot.write, write_wrap as DataFn as usize, OPT_WRITEFUNCTION, OPT_WRITEDATA)
+        (
+            &slot.write,
+            write_wrap as DataFn as usize,
+            OPT_WRITEFUNCTION,
+            OPT_WRITEDATA,
+        )
     } else {
-        (&slot.read, read_wrap as DataFn as usize, OPT_READFUNCTION, OPT_READDATA)
+        (
+            &slot.read,
+            read_wrap as DataFn as usize,
+            OPT_READFUNCTION,
+            OPT_READDATA,
+        )
     };
     let mut s = crate::sys::lock(side);
     let was = s.wrapped();
@@ -425,21 +556,37 @@ fn body_option(slot: &'static Slot, write: bool, func: bool, value: usize) -> (u
     (value, other)
 }
 
-unsafe extern "C" fn setopt<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
-    crate::sys::ffi::catch_ffi(BAD_ARGUMENT, || unsafe { setopt_inner::<I>(h, option, value, high) })
+unsafe extern "C" fn setopt<const I: usize>(
+    h: usize,
+    option: u32,
+    value: usize,
+    high: usize,
+) -> u32 {
+    crate::sys::ffi::catch_ffi(BAD_ARGUMENT, || unsafe {
+        setopt_inner::<I>(h, option, value, high)
+    })
 }
 
 unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high: usize) -> u32 {
     let copy = &COPIES[I];
-    let Some(hook) = copy.setopt.get() else { return BAD_ARGUMENT };
+    let Some(hook) = copy.setopt.get() else {
+        return BAD_ARGUMENT;
+    };
     let kind = copy.kind().unwrap_or(Kind::XCurl);
     let mut value = value;
     // A replacement for a string option, kept alive until curl has copied it.
     let mut text_value = None;
-    let url = (option == OPT_URL && value != 0).then(|| crate::sys::read::utf8(value, URL_MAX).unwrap_or_default());
-    let body_opt = matches!(option, OPT_READFUNCTION | OPT_WRITEFUNCTION | OPT_READDATA | OPT_WRITEDATA);
+    let url = (option == OPT_URL && value != 0)
+        .then(|| crate::sys::read::utf8(value, URL_MAX).unwrap_or_default());
+    let body_opt = matches!(
+        option,
+        OPT_READFUNCTION | OPT_WRITEFUNCTION | OPT_READDATA | OPT_WRITEDATA
+    );
     let harvesting = (url.is_some() || body_opt) && crate::rallyhere::harvest::active();
-    let watched = harvesting && url.as_deref().is_some_and(|u| crate::rallyhere::harvest::watches(&host_of(u), split_url(u).1));
+    let watched = harvesting
+        && url
+            .as_deref()
+            .is_some_and(|u| crate::rallyhere::harvest::watches(&host_of(u), split_url(u).1));
     if kind != Kind::XCurl {
         if let Some(url) = &url {
             certificates(copy, h, url);
@@ -447,7 +594,9 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
             let text = (option == tls::OPT_PINNEDPUBLICKEY && value != 0)
                 .then(|| crate::sys::read::utf8(value, URL_MAX).and_then(|t| CString::new(t).ok()))
                 .flatten();
-            if let Some(v) = crate::sys::lock(&TLS).set(h, option, value, text, crate::https::tls::curl_pin) {
+            if let Some(v) =
+                crate::sys::lock(&TLS).set(h, option, value, text, crate::https::tls::curl_pin)
+            {
                 value = v.arg();
                 text_value = Some(v);
             }
@@ -456,7 +605,10 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
                 certificates(copy, h, "");
             }
             crate::log::throttled_key(("curl curlu", copy.label()), 1, |_| {
-                log!("gap: curl {}: a URL given as CURLOPT_CURLU; its host isn't read, so its certificate is left to curl", copy.label());
+                log!(
+                    "gap: curl {}: a URL given as CURLOPT_CURLU; its host isn't read, so its certificate is left to curl",
+                    copy.label()
+                );
             });
         }
     }
@@ -527,17 +679,26 @@ unsafe fn setopt_inner<const I: usize>(h: usize, option: u32, value: usize, high
 /// key; when it was and isn't any more, the game's settings go back (tls.rs).
 fn certificates(copy: &Copy, h: usize, url: &str) {
     let local = tls::https_host(url).is_some_and(|host| answered_here(&host));
-    let Some(pin) = (if local || crate::sys::lock(&TLS).is_ours(h) { crate::https::tls::curl_pin() } else { None }) else {
+    let Some(pin) = (if local || crate::sys::lock(&TLS).is_ours(h) {
+        crate::https::tls::curl_pin()
+    } else {
+        None
+    }) else {
         return;
     };
     let plan = crate::sys::lock(&TLS).url(h, local, pin);
-    let Some(hook) = copy.setopt.get() else { return };
+    let Some(hook) = copy.setopt.get() else {
+        return;
+    };
     for (i, (option, v)) in plan.iter().enumerate() {
         let code = unsafe { hook.call(h, *option, v.arg(), 0) };
         if i == 0 && local && code != 0 {
             crate::sys::lock(&TLS).unpinned(h);
             crate::log::throttled_key(("curl no pin", copy.label()), 1, |_| {
-                log!("gap: curl {} can't pin a public key (CURLcode {code}): its certificate check is left as it is, and refuses PeerParty's", copy.label());
+                log!(
+                    "gap: curl {} can't pin a public key (CURLcode {code}): its certificate check is left as it is, and refuses PeerParty's",
+                    copy.label()
+                );
             });
             return;
         }
@@ -545,7 +706,10 @@ fn certificates(copy: &Copy, h: usize, url: &str) {
     if local {
         let host = tls::https_host(url).unwrap_or_default();
         crate::log::throttled_key(("curl pin", copy.label(), &host), 1, |_| {
-            log!("curl {}: {host} is answered here; that request accepts PeerParty's certificate only", copy.label());
+            log!(
+                "curl {}: {host} is answered here; that request accepts PeerParty's certificate only",
+                copy.label()
+            );
         });
     }
 }
@@ -567,7 +731,13 @@ fn original(data: usize, write: bool) -> Option<(usize, DataFn, usize)> {
     }
     let slot = unsafe { &*(data as *const Slot) };
     let s = *crate::sys::lock(if write { &slot.write } else { &slot.read });
-    (s.func != 0).then(|| (slot.handle, unsafe { std::mem::transmute::<usize, DataFn>(s.func) }, s.data))
+    (s.func != 0).then(|| {
+        (
+            slot.handle,
+            unsafe { std::mem::transmute::<usize, DataFn>(s.func) },
+            s.data,
+        )
+    })
 }
 
 fn keep(h: usize, bytes: &[u8], write: bool) {
@@ -591,7 +761,9 @@ fn keep(h: usize, bytes: &[u8], write: bool) {
 const READ_ABORT: usize = 0x1000_0000;
 
 unsafe extern "C" fn read_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    let Some((h, f, game_data)) = original(data, false) else { return READ_ABORT };
+    let Some((h, f, game_data)) = original(data, false) else {
+        return READ_ABORT;
+    };
     let got = unsafe { f(buf, size, n, game_data) };
     // CURL_READFUNC_ABORT / PAUSE are large sentinels, not lengths.
     if got <= size.saturating_mul(n) && !buf.is_null() {
@@ -601,7 +773,9 @@ unsafe extern "C" fn read_wrap(buf: *mut u8, size: usize, n: usize, data: usize)
 }
 
 unsafe extern "C" fn write_wrap(buf: *mut u8, size: usize, n: usize, data: usize) -> usize {
-    let Some((h, f, game_data)) = original(data, true) else { return 0 };
+    let Some((h, f, game_data)) = original(data, true) else {
+        return 0;
+    };
     let len = size.saturating_mul(n);
     if !buf.is_null() {
         keep(h, unsafe { std::slice::from_raw_parts(buf, len) }, true);
@@ -629,7 +803,11 @@ unsafe extern "C" fn reset<const I: usize>(h: usize) {
 
 fn text(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(&bytes[..bytes.len().min(BODY_MAX)]).replace(['\r', '\n'], " ");
-    if bytes.len() >= BODY_MAX { format!("{s}...") } else { s }
+    if bytes.len() >= BODY_MAX {
+        format!("{s}...")
+    } else {
+        s
+    }
 }
 
 unsafe extern "C" fn cleanup<const I: usize>(h: usize) {
@@ -661,12 +839,23 @@ fn finish(copy: &Copy, kind: Kind, call: Call) {
             crate::xboxlive::learn(x);
         }
         if trace() {
-            log!("http-trace {} {} {} sent {} got {}", copy.label(), method, call.url, text(&call.sent), text(&call.got));
+            log!(
+                "http-trace {} {} {} sent {} got {}",
+                copy.label(),
+                method,
+                call.url,
+                text(&call.sent),
+                text(&call.got)
+            );
         } else {
             let host = host_of(&call.url);
             let shape = crate::xboxlive::shape(path);
             crate::log::throttled_key(("curl", copy.label(), method, &host, &shape), 2, |n| {
-                log!("curl {} {} https://{host}{shape} n={n}", copy.label(), method);
+                log!(
+                    "curl {} {} https://{host}{shape} n={n}",
+                    copy.label(),
+                    method
+                );
             });
         }
     }
@@ -698,9 +887,17 @@ mod tests {
             eprintln!("skipped: PPTEST_LIBCURL not set");
             return;
         };
-        use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
+        };
         let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_WITH_ALTERED_SEARCH_PATH,
+            )
+        };
         assert!(!module.is_null(), "{path} doesn't load");
         let table = unsafe { crate::sys::pe::exports(module as *const u8).unwrap() };
         let f = |n: &str| export(&table.code, n);
@@ -715,7 +912,11 @@ mod tests {
         let perform: Perform = unsafe { std::mem::transmute(f("curl_easy_perform")) };
         let getinfo: GetInfo = unsafe { std::mem::transmute(f("curl_easy_getinfo")) };
         let done: Done = unsafe { std::mem::transmute(f("curl_easy_cleanup")) };
-        assert_eq!(attach_library("libcurl-test.dll", &table.code), 3, "setopt, cleanup and reset");
+        assert_eq!(
+            attach_library("libcurl-test.dll", &table.code),
+            3,
+            "setopt, cleanup and reset"
+        );
 
         let ip = crate::https::server().expect("server").to_string();
         *crate::sys::lock(&LOCAL_HOST) = Some(ip.clone());
@@ -732,7 +933,10 @@ mod tests {
             // CURLOPT_TIMEOUT.
             assert_eq!(setopt(h, 13, 10 as std::ffi::c_long), 0);
         }
-        assert!(crate::sys::lock(&TLS).is_ours(h), "the hook read the URL through the ellipsis");
+        assert!(
+            crate::sys::lock(&TLS).is_ours(h),
+            "the hook read the URL through the ellipsis"
+        );
         let code = unsafe { perform(h) };
         let mut status: std::ffi::c_long = 0;
         // CURLINFO_RESPONSE_CODE.
@@ -756,18 +960,35 @@ mod tests {
         assert!(!crate::sys::lock(&TLS).is_ours(h));
         let code = unsafe { perform(h) };
         // CURLE_PEER_FAILED_VERIFICATION, or CURLE_SSL_CONNECT_ERROR from some back ends.
-        assert!(matches!(code, 60 | 35), "without the pin curl must refuse: CURLcode {code}");
+        assert!(
+            matches!(code, 60 | 35),
+            "without the pin curl must refuse: CURLcode {code}"
+        );
         unsafe { done(h) };
     }
 
     #[test]
     fn splits_urls() {
-        assert_eq!(split_url("https://social.xboxlive.com/users/xuid(1)/people?view=All"), ("social.xboxlive.com", "/users/xuid(1)/people?view=All"));
-        assert_eq!(split_url("https://rta.xboxlive.com"), ("rta.xboxlive.com", "/"));
-        assert_eq!(split_url("https://rta.xboxlive.com?redirect=https://other.example/x"), ("rta.xboxlive.com", "/"));
-        assert_eq!(split_url("https://rta.xboxlive.com#frag"), ("rta.xboxlive.com", "/"));
+        assert_eq!(
+            split_url("https://social.xboxlive.com/users/xuid(1)/people?view=All"),
+            ("social.xboxlive.com", "/users/xuid(1)/people?view=All")
+        );
+        assert_eq!(
+            split_url("https://rta.xboxlive.com"),
+            ("rta.xboxlive.com", "/")
+        );
+        assert_eq!(
+            split_url("https://rta.xboxlive.com?redirect=https://other.example/x"),
+            ("rta.xboxlive.com", "/")
+        );
+        assert_eq!(
+            split_url("https://rta.xboxlive.com#frag"),
+            ("rta.xboxlive.com", "/")
+        );
         assert!(is_xbox("https://social.xboxlive.com?view=All"));
-        assert!(is_xbox("https://sessiondirectory.xboxlive.com/handles/query"));
+        assert!(is_xbox(
+            "https://sessiondirectory.xboxlive.com/handles/query"
+        ));
         assert!(is_xbox("https://user@Social.XboxLive.com:443/x"));
         assert!(!is_xbox("https://telemetry.example.net/x"));
         assert!(!is_xbox("https://xboxlive.com.example.org/"));
@@ -777,18 +998,34 @@ mod tests {
     /// pin on), reaches PeerParty's server; with another key pinned it doesn't connect.
     #[test]
     fn a_real_curl_takes_peerpartys_server_by_its_pin_alone() {
-        let curl = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_default()).join(r"System32\curl.exe");
+        let curl = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_default())
+            .join(r"System32\curl.exe");
         if !curl.is_file() {
             eprintln!("skipped: no curl.exe");
             return;
         }
         let ip = crate::https::server().expect("server");
-        let pin = crate::https::tls::curl_pin().expect("pin").to_str().unwrap().to_string();
+        let pin = crate::https::tls::curl_pin()
+            .expect("pin")
+            .to_str()
+            .unwrap()
+            .to_string();
         let run = |pin: &str| {
             use std::os::windows::process::CommandExt;
             std::process::Command::new(&curl)
                 .creation_flags(0x0800_0000)
-                .args(["-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", "10", "-k", "--pinnedpubkey", pin])
+                .args([
+                    "-s",
+                    "-o",
+                    "NUL",
+                    "-w",
+                    "%{http_code}",
+                    "--max-time",
+                    "10",
+                    "-k",
+                    "--pinnedpubkey",
+                    pin,
+                ])
                 .arg(format!("https://{ip}/"))
                 .output()
                 .expect("curl.exe")
@@ -800,19 +1037,35 @@ mod tests {
             eprintln!("skipped: this curl.exe can't pin ({:?})", out.status.code());
             return;
         }
-        assert!(out.status.success(), "curl failed: {:?} {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "curl failed: {:?} {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(code.len() == 3 && code != "000", "an HTTP answer: {code}");
         let wrong = format!("sha256//{}", crate::util::encoding::base64(&[7u8; 32]));
         let out = run(&wrong);
         // CURLE_SSL_PINNEDPUBKEYNOTMATCH.
-        assert_eq!(out.status.code(), Some(90), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(90),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
     fn the_trace_keeps_to_known_services() {
         assert!(traced(Kind::XCurl, "https://social.xboxlive.com/x"));
-        assert!(!traced(Kind::XCurl, "https://a1b2.playfabapi.com/Client/Login"), "XCurl's trace is Xbox Live's");
-        assert!(traced(Kind::Listed, "https://a1b2.playfabapi.com/Client/Login"));
+        assert!(
+            !traced(Kind::XCurl, "https://a1b2.playfabapi.com/Client/Login"),
+            "XCurl's trace is Xbox Live's"
+        );
+        assert!(traced(
+            Kind::Listed,
+            "https://a1b2.playfabapi.com/Client/Login"
+        ));
         assert!(traced(Kind::Library, "https://profile.xboxlive.com/users"));
         assert!(!traced(Kind::Listed, "https://telemetry.example.net/x"));
     }
@@ -824,14 +1077,26 @@ mod tests {
         // Callback first: passed on as it is until the data comes, then both swap.
         let s = new_slot(1);
         assert_eq!(body_option(s, true, true, 0x1111), (0x1111, None));
-        assert_eq!(body_option(s, true, false, 0x2222), (ours(s), Some((OPT_WRITEFUNCTION, wrapper))));
-        assert_eq!(original(ours(s), true).map(|(h, f, d)| (h, f as usize, d)), Some((1, 0x1111, 0x2222)));
+        assert_eq!(
+            body_option(s, true, false, 0x2222),
+            (ours(s), Some((OPT_WRITEFUNCTION, wrapper)))
+        );
+        assert_eq!(
+            original(ours(s), true).map(|(h, f, d)| (h, f as usize, d)),
+            Some((1, 0x1111, 0x2222))
+        );
         // Data first.
         let s = new_slot(2);
         assert_eq!(body_option(s, true, false, 0x2222), (0x2222, None));
-        assert_eq!(body_option(s, true, true, 0x1111), (wrapper, Some((OPT_WRITEDATA, ours(s)))));
+        assert_eq!(
+            body_option(s, true, true, 0x1111),
+            (wrapper, Some((OPT_WRITEDATA, ours(s))))
+        );
         // Back to curl's own callback: the game's data pointer goes back too.
-        assert_eq!(body_option(s, true, true, 0), (0, Some((OPT_WRITEDATA, 0x2222))));
+        assert_eq!(
+            body_option(s, true, true, 0),
+            (0, Some((OPT_WRITEDATA, 0x2222)))
+        );
         // Data alone never becomes the slot (curl's default callback would write to it).
         let s = new_slot(3);
         assert_eq!(body_option(s, false, false, 0x3333), (0x3333, None));
@@ -844,7 +1109,11 @@ mod tests {
     /// A curl that only notes its options, with a prologue long enough for a detour.
     #[inline(never)]
     unsafe extern "C" fn fake_setopt(h: usize, option: u32, value: usize, high: usize) -> u32 {
-        let (h, option, value) = (std::hint::black_box(h), std::hint::black_box(option), std::hint::black_box(value));
+        let (h, option, value) = (
+            std::hint::black_box(h),
+            std::hint::black_box(option),
+            std::hint::black_box(value),
+        );
         let _ = std::hint::black_box(high);
         crate::sys::lock(&FAKE).push((h, option, value));
         0
@@ -867,7 +1136,11 @@ mod tests {
 
     /// What the fake curl holds for `h`'s `option`.
     fn fake_value(h: usize, option: u32) -> Option<usize> {
-        crate::sys::lock(&FAKE).iter().rev().find(|(x, o, _)| *x == h && *o == option).map(|(_, _, v)| *v)
+        crate::sys::lock(&FAKE)
+            .iter()
+            .rev()
+            .find(|(x, o, _)| *x == h && *o == option)
+            .map(|(_, _, v)| *v)
     }
 
     const GAME_DATA: usize = 0x6A3E;
@@ -879,10 +1152,16 @@ mod tests {
 
     /// The fake curl answering `h`'s call: `body` through the write callback it holds, in pieces.
     fn answer(h: usize, body: &[u8]) {
-        let f = unsafe { std::mem::transmute::<usize, DataFn>(fake_value(h, OPT_WRITEFUNCTION).unwrap()) };
+        let f = unsafe {
+            std::mem::transmute::<usize, DataFn>(fake_value(h, OPT_WRITEFUNCTION).unwrap())
+        };
         let data = fake_value(h, OPT_WRITEDATA).unwrap();
         for piece in body.chunks(10) {
-            assert_eq!(unsafe { f(piece.as_ptr() as *mut u8, 1, piece.len(), data) }, piece.len(), "the game's callback got its data");
+            assert_eq!(
+                unsafe { f(piece.as_ptr() as *mut u8, 1, piece.len(), data) },
+                piece.len(),
+                "the game's callback got its data"
+            );
         }
     }
 
@@ -893,14 +1172,29 @@ mod tests {
     #[test]
     fn an_official_call_to_the_title_reaches_the_harvest_through_the_hooked_curl() {
         let dir = crate::rallyhere::tests_support::temp_dir("curl-harvest");
-        crate::rallyhere::harvest::TEST.with(|t| *t.borrow_mut() = Some(("api.example.test".into(), dir.clone())));
-        let hooked = install(Kind::Library, "fake-curl.dll", fake_setopt as SetOpt as usize, fake_cleanup as Cleanup as usize, fake_reset as Cleanup as usize, false);
+        crate::rallyhere::harvest::TEST
+            .with(|t| *t.borrow_mut() = Some(("api.example.test".into(), dir.clone())));
+        let hooked = install(
+            Kind::Library,
+            "fake-curl.dll",
+            fake_setopt as SetOpt as usize,
+            fake_cleanup as Cleanup as usize,
+            fake_reset as Cleanup as usize,
+            false,
+        );
         assert_eq!(hooked, 3, "setopt, cleanup and reset");
         let setopt = std::hint::black_box(fake_setopt as SetOpt);
         let cleanup = std::hint::black_box(fake_cleanup as Cleanup);
         let reset = std::hint::black_box(fake_reset as Cleanup);
         let method = |h: usize| crate::sys::lock(&CALLS).by_handle.get(&h).map(Call::method);
-        let custom = |h: usize, m: Option<&std::ffi::CStr>| unsafe { setopt(h, OPT_CUSTOMREQUEST, m.map_or(0, |m| m.as_ptr() as usize), 0) };
+        let custom = |h: usize, m: Option<&std::ffi::CStr>| unsafe {
+            setopt(
+                h,
+                OPT_CUSTOMREQUEST,
+                m.map_or(0, |m| m.as_ptr() as usize),
+                0,
+            )
+        };
         let start = |h: usize, url: &str| {
             let url = CString::new(url).unwrap();
             unsafe {
@@ -912,22 +1206,46 @@ mod tests {
 
         let h = 0x7E57_0001;
         start(h, "https://api.example.test/session/v1/template");
-        assert_eq!(fake_value(h, OPT_WRITEFUNCTION), Some(write_wrap as DataFn as usize), "curl was given the wrapper");
-        answer(h, br#"{"templates":{"example_party":{"joinable":true,"owner":"someone"}}}"#);
-        assert!(!crate::rallyhere::config::TEMPLATE_FILE.path(&dir).exists(), "not before the call is over");
+        assert_eq!(
+            fake_value(h, OPT_WRITEFUNCTION),
+            Some(write_wrap as DataFn as usize),
+            "curl was given the wrapper"
+        );
+        answer(
+            h,
+            br#"{"templates":{"example_party":{"joinable":true,"owner":"someone"}}}"#,
+        );
+        assert!(
+            !crate::rallyhere::config::TEMPLATE_FILE.path(&dir).exists(),
+            "not before the call is over"
+        );
         unsafe { cleanup(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(), r#"{"example_party":{"joinable":true}}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(),
+            r#"{"example_party":{"joinable":true}}"#
+        );
 
         // A handle used again: its first call is over when it is given its next URL.
         let h = 0x7E57_0002;
         start(h, "https://api.example.test/config/v2/kv");
-        answer(h, br#"{"kvs":{"motd":"hello"},"kick_before_hint":"2020-01-01T00:00:00Z"}"#);
+        answer(
+            h,
+            br#"{"kvs":{"motd":"hello"},"kick_before_hint":"2020-01-01T00:00:00Z"}"#,
+        );
         let login = CString::new("https://api.example.test/users/v1/login").unwrap();
         unsafe { setopt(h, OPT_URL, login.as_ptr() as usize, 0) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(), r#"{"motd":"hello"}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
         // Sign-in holds no title data: its answer isn't even held.
         answer(h, br#"{"access_token":"made-up"}"#);
-        assert!(crate::sys::lock(&CALLS).by_handle.get(&h).is_some_and(|c| !c.harvest && c.got.is_empty()));
+        assert!(
+            crate::sys::lock(&CALLS)
+                .by_handle
+                .get(&h)
+                .is_some_and(|c| !c.harvest && c.got.is_empty())
+        );
         unsafe { cleanup(h) };
 
         // Another host isn't watched.
@@ -935,15 +1253,24 @@ mod tests {
         start(h, "https://other.example.test/config/v2/kv");
         answer(h, br#"{"kvs":{"motd":"other"}}"#);
         unsafe { cleanup(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(), r#"{"motd":"hello"}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
 
         // curl_easy_reset ends the handle's call.
         let h = 0x7E57_0004;
         start(h, "https://api.example.test/session/v1/regions");
-        answer(h, br#"{"regions":[{"region_id":"eu","ping_host":"x"}],"cursor":0}"#);
+        answer(
+            h,
+            br#"{"regions":[{"region_id":"eu","ping_host":"x"}],"cursor":0}"#,
+        );
         assert!(!crate::rallyhere::config::REGIONS_FILE.path(&dir).exists());
         unsafe { reset(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::REGIONS_FILE.path(&dir)).unwrap(), r#"[{"region_id":"eu"}]"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::REGIONS_FILE.path(&dir)).unwrap(),
+            r#"[{"region_id":"eu"}]"#
+        );
         unsafe { cleanup(h) };
 
         // A POST to a read-only route isn't taken; CURLOPT_HTTPGET makes the handle's call a GET again.
@@ -952,7 +1279,10 @@ mod tests {
         start(h, "https://api.example.test/config/v2/kv");
         answer(h, br#"{"kvs":{"motd":"posted"}}"#);
         unsafe { cleanup(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(), r#"{"motd":"hello"}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
         let h = 0x7E57_0006;
         unsafe {
             setopt(h, OPT_POST, 1, 0);
@@ -962,7 +1292,10 @@ mod tests {
         assert_eq!(method(h), Some("GET"));
         answer(h, br#"{"kvs":{"motd":"again"}}"#);
         unsafe { cleanup(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(), r#"{"motd":"again"}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::KV_FILE.path(&dir)).unwrap(),
+            r#"{"motd":"again"}"#
+        );
 
         // A handle used again with only a new method: the GET that went out is over first,
         // and the PATCH that follows (same URL) is its own call.
@@ -971,11 +1304,18 @@ mod tests {
         answer(h, br#"{"templates":{"example_match":{"num_teams":2}}}"#);
         let patch = CString::new("PATCH").unwrap();
         custom(h, Some(&patch));
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(), r#"{"example_match":{"num_teams":2}}"#);
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(),
+            r#"{"example_match":{"num_teams":2}}"#
+        );
         assert_eq!(method(h), Some("PATCH"));
         answer(h, br#"{"templates":{"example_other":{}}}"#);
         unsafe { cleanup(h) };
-        assert_eq!(std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(), r#"{"example_match":{"num_teams":2}}"#, "a PATCH isn't taken");
+        assert_eq!(
+            std::fs::read_to_string(crate::rallyhere::config::TEMPLATE_FILE.path(&dir)).unwrap(),
+            r#"{"example_match":{"num_teams":2}}"#,
+            "a PATCH isn't taken"
+        );
 
         // Turning a method option off goes back to the method the others make.
         let h = 0x7E57_0008;
@@ -984,7 +1324,11 @@ mod tests {
         assert_eq!(method(h), Some("DELETE"));
         custom(h, None);
         assert_eq!(method(h), Some("GET"));
-        for (opt, m) in [(OPT_POST, "POST"), (OPT_NOBODY, "HEAD"), (OPT_UPLOAD, "PUT")] {
+        for (opt, m) in [
+            (OPT_POST, "POST"),
+            (OPT_NOBODY, "HEAD"),
+            (OPT_UPLOAD, "PUT"),
+        ] {
             unsafe { setopt(h, opt, 1, 0) };
             assert_eq!(method(h), Some(m));
             unsafe { setopt(h, opt, 0, 0) };
@@ -1010,13 +1354,33 @@ mod tests {
             unsafe { cleanup(h) };
         }
 
-        let list = |d: &std::path::Path| -> Vec<String> { std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() };
+        let list = |d: &std::path::Path| -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
         let mut apis = list(&dir);
         apis.sort();
         assert_eq!(apis, ["config", "session"]);
-        let mut names: Vec<String> = apis.iter().flat_map(|a| list(&dir.join(a)).into_iter().map(move |n| format!("{a}/{n}"))).collect();
+        let mut names: Vec<String> = apis
+            .iter()
+            .flat_map(|a| {
+                list(&dir.join(a))
+                    .into_iter()
+                    .map(move |n| format!("{a}/{n}"))
+            })
+            .collect();
         names.sort();
-        assert_eq!(names, ["config/kv.json", "session/regions.json", "session/template.json"], "each in the folder of its API");
+        assert_eq!(
+            names,
+            [
+                "config/kv.json",
+                "session/regions.json",
+                "session/template.json"
+            ],
+            "each in the folder of its API"
+        );
 
         crate::rallyhere::harvest::TEST.with(|t| *t.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);

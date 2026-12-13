@@ -19,15 +19,37 @@ use std::path::{Component, Path, PathBuf};
 
 /// Folder names a game's program sits in below the game's own folder.
 const BUILD_DIRS: [&str; 18] = [
-    "bin", "bin32", "bin64", "binaries", "win32", "win64", "x64", "x86", "x86_64", "compat", "game", "content", "wingdk", "shipping", "release", "retail", "windows", "windowsnoeditor",
+    "bin",
+    "bin32",
+    "bin64",
+    "binaries",
+    "win32",
+    "win64",
+    "x64",
+    "x86",
+    "x86_64",
+    "compat",
+    "game",
+    "content",
+    "wingdk",
+    "shipping",
+    "release",
+    "retail",
+    "windows",
+    "windowsnoeditor",
 ];
 
 fn lower(p: &Path) -> String {
-    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 fn name_of(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 /// Folders too wide to be one game's.
@@ -48,13 +70,27 @@ fn too_wide(dir: &Path) -> bool {
         return true;
     }
     // A drive's root, or a folder libraries are made of.
-    let parts = dir.components().filter(|c| !matches!(c, Component::RootDir)).count();
+    let parts = dir
+        .components()
+        .filter(|c| !matches!(c, Component::RootDir))
+        .count();
     if parts <= 1 {
         return true;
     }
     matches!(
         name_of(dir).as_str(),
-        "games" | "common" | "steamapps" | "steamlibrary" | "steam" | "epic games" | "gog games" | "gog galaxy" | "xboxgames" | "program files" | "program files (x86)" | "users"
+        "games"
+            | "common"
+            | "steamapps"
+            | "steamlibrary"
+            | "steam"
+            | "epic games"
+            | "gog games"
+            | "gog galaxy"
+            | "xboxgames"
+            | "program files"
+            | "program files (x86)"
+            | "users"
     )
 }
 
@@ -73,22 +109,36 @@ pub fn find(exe: &Path, folders: &[PathBuf]) -> Option<(PathBuf, &'static str)> 
 /// `<library>\steamapps\common\<game>`.
 fn steam(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
-        .find(|a| a.parent().is_some_and(|p| name_of(p) == "common" && p.parent().is_some_and(|s| name_of(s) == "steamapps")))
+        .find(|a| {
+            a.parent().is_some_and(|p| {
+                name_of(p) == "common" && p.parent().is_some_and(|s| name_of(s) == "steamapps")
+            })
+        })
         .map(Path::to_path_buf)
 }
 
 /// The install folder from Epic's manifests that holds `dir`.
 fn epic(dir: &Path) -> Option<PathBuf> {
-    let data = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let data = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
     let manifests = data.join(r"Epic\EpicGamesLauncher\Data\Manifests");
     let d = lower(dir) + "\\";
     std::fs::read_dir(manifests)
         .ok()?
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("item")))
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("item"))
+        })
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .filter_map(|v| v.get("InstallLocation").and_then(|l| l.as_str()).map(PathBuf::from))
+        .filter_map(|v| {
+            v.get("InstallLocation")
+                .and_then(|l| l.as_str())
+                .map(PathBuf::from)
+        })
         .filter(|l| d.starts_with(&(lower(l) + "\\")))
         .max_by_key(|l| lower(l).len())
 }
@@ -102,7 +152,9 @@ fn under_folders(dir: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
         .filter(|f| d.starts_with(&(lower(f) + "\\")))
         .max_by_key(|f| lower(f).len())?;
     let f = lower(folder);
-    dir.ancestors().find(|a| a.parent().is_some_and(|p| lower(p) == f)).map(Path::to_path_buf)
+    dir.ancestors()
+        .find(|a| a.parent().is_some_and(|p| lower(p) == f))
+        .map(Path::to_path_buf)
 }
 
 /// `<root>\<Project>\Binaries\<Platform>` with `<root>\Engine` beside the project.
@@ -136,11 +188,20 @@ mod tests {
     #[test]
     fn steam_and_game_folders() {
         let p = Path::new(r"D:\SteamLibrary\steamapps\common\Some Game\Binaries\Win64");
-        assert_eq!(steam(p).unwrap(), Path::new(r"D:\SteamLibrary\steamapps\common\Some Game"));
+        assert_eq!(
+            steam(p).unwrap(),
+            Path::new(r"D:\SteamLibrary\steamapps\common\Some Game")
+        );
         assert!(steam(Path::new(r"D:\Games\Some Game")).is_none());
         let folders = [PathBuf::from(r"C:\Games"), PathBuf::from(r"D:\Games\")];
-        assert_eq!(under_folders(Path::new(r"c:\games\Some Game\bin"), &folders).unwrap(), Path::new(r"c:\games\Some Game"));
-        assert_eq!(under_folders(Path::new(r"D:\Games\Other\x64\Release"), &folders).unwrap(), Path::new(r"D:\Games\Other"));
+        assert_eq!(
+            under_folders(Path::new(r"c:\games\Some Game\bin"), &folders).unwrap(),
+            Path::new(r"c:\games\Some Game")
+        );
+        assert_eq!(
+            under_folders(Path::new(r"D:\Games\Other\x64\Release"), &folders).unwrap(),
+            Path::new(r"D:\Games\Other")
+        );
         assert!(under_folders(Path::new(r"C:\Games"), &folders).is_none());
         assert!(under_folders(Path::new(r"C:\Gamesish\X"), &folders).is_none());
     }
@@ -148,11 +209,20 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn climbs_out_of_build_folders_but_not_too_far() {
-        assert_eq!(climb(Path::new(r"E:\Stuff\Some Game\bin\x64")), Path::new(r"E:\Stuff\Some Game"));
-        assert_eq!(climb(Path::new(r"E:\Stuff\Some Game")), Path::new(r"E:\Stuff\Some Game"));
+        assert_eq!(
+            climb(Path::new(r"E:\Stuff\Some Game\bin\x64")),
+            Path::new(r"E:\Stuff\Some Game")
+        );
+        assert_eq!(
+            climb(Path::new(r"E:\Stuff\Some Game")),
+            Path::new(r"E:\Stuff\Some Game")
+        );
         // A drive's root is never the game's folder.
         assert_eq!(climb(Path::new(r"E:\bin")), Path::new(r"E:\bin"));
-        assert_eq!(find(Path::new(r"E:\bin\game.exe"), &[]).unwrap().0, Path::new(r"E:\bin"));
+        assert_eq!(
+            find(Path::new(r"E:\bin\game.exe"), &[]).unwrap().0,
+            Path::new(r"E:\bin")
+        );
         assert!(find(Path::new(r"E:\game.exe"), &[]).is_none());
         assert!(too_wide(Path::new(r"D:\SteamLibrary\steamapps\common")));
         assert!(too_wide(Path::new(r"C:\Games")));

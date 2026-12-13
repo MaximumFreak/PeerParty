@@ -73,7 +73,14 @@ pub struct Handles {
 }
 
 pub fn is_option(option: u32) -> bool {
-    matches!(option, OPT_SSL_VERIFYPEER | OPT_SSL_VERIFYHOST | OPT_SSL_VERIFYSTATUS | OPT_SSL_CTX_FUNCTION | OPT_PINNEDPUBLICKEY)
+    matches!(
+        option,
+        OPT_SSL_VERIFYPEER
+            | OPT_SSL_VERIFYHOST
+            | OPT_SSL_VERIFYSTATUS
+            | OPT_SSL_CTX_FUNCTION
+            | OPT_PINNEDPUBLICKEY
+    )
 }
 
 impl Handles {
@@ -96,7 +103,14 @@ impl Handles {
     /// handle is PeerParty's. `pin` is only asked when this handle is ours and the
     /// option is `OPT_PINNEDPUBLICKEY`, so non-PeerParty curl calls never trigger
     /// certificate creation.
-    pub fn set<'a>(&mut self, h: usize, option: u32, value: usize, text: Option<CString>, pin: impl FnOnce() -> Option<&'a CStr>) -> Option<Value> {
+    pub fn set<'a>(
+        &mut self,
+        h: usize,
+        option: u32,
+        value: usize,
+        text: Option<CString>,
+        pin: impl FnOnce() -> Option<&'a CStr>,
+    ) -> Option<Value> {
         let handle = self.entry(h);
         let g = &mut handle.game;
         match option {
@@ -124,10 +138,16 @@ impl Handles {
         match (handle.ours, local) {
             (false, true) => {
                 handle.ours = true;
-                [OPT_PINNEDPUBLICKEY, OPT_SSL_VERIFYPEER, OPT_SSL_VERIFYHOST, OPT_SSL_VERIFYSTATUS, OPT_SSL_CTX_FUNCTION]
-                    .into_iter()
-                    .map(|o| (o, ours(o, pin)))
-                    .collect()
+                [
+                    OPT_PINNEDPUBLICKEY,
+                    OPT_SSL_VERIFYPEER,
+                    OPT_SSL_VERIFYHOST,
+                    OPT_SSL_VERIFYSTATUS,
+                    OPT_SSL_CTX_FUNCTION,
+                ]
+                .into_iter()
+                .map(|o| (o, ours(o, pin)))
+                .collect()
             }
             (true, false) => {
                 handle.ours = false;
@@ -195,10 +215,22 @@ mod tests {
 
     #[test]
     fn hosts_come_from_https_urls_only() {
-        assert_eq!(https_host("https://ABCD.PlayFabAPI.com/Client/Login?x=1").as_deref(), Some("abcd.playfabapi.com"));
-        assert_eq!(https_host("HTTPS://user:pw@host.example:8443/").as_deref(), Some("host.example"));
-        assert_eq!(https_host("https://host.example.?q").as_deref(), Some("host.example"));
-        assert_eq!(https_host("https://host.example#frag").as_deref(), Some("host.example"));
+        assert_eq!(
+            https_host("https://ABCD.PlayFabAPI.com/Client/Login?x=1").as_deref(),
+            Some("abcd.playfabapi.com")
+        );
+        assert_eq!(
+            https_host("HTTPS://user:pw@host.example:8443/").as_deref(),
+            Some("host.example")
+        );
+        assert_eq!(
+            https_host("https://host.example.?q").as_deref(),
+            Some("host.example")
+        );
+        assert_eq!(
+            https_host("https://host.example#frag").as_deref(),
+            Some("host.example")
+        );
         assert_eq!(https_host("http://host.example/"), None);
         assert_eq!(https_host("host.example/path"), None);
         assert_eq!(https_host("https://[::1]:443/"), None);
@@ -213,17 +245,35 @@ mod tests {
         // The game's own settings before the URL: passed on as they are, without asking for the pin.
         assert_eq!(t.set(1, OPT_SSL_VERIFYPEER, 1, None, no_pin), None);
         assert_eq!(t.set(1, OPT_SSL_CTX_FUNCTION, 0x5000, None, no_pin), None);
-        assert_eq!(t.set(1, OPT_PINNEDPUBLICKEY, 0x6000, Some(CString::new("sha256//GAME").unwrap()), no_pin), None);
+        assert_eq!(
+            t.set(
+                1,
+                OPT_PINNEDPUBLICKEY,
+                0x6000,
+                Some(CString::new("sha256//GAME").unwrap()),
+                no_pin
+            ),
+            None
+        );
         // A local host: the pin first, then the checks off.
         let plan = t.url(1, true, &pin);
-        assert_eq!(plan[0], (OPT_PINNEDPUBLICKEY, Value::Text(Some(pin.clone()))));
+        assert_eq!(
+            plan[0],
+            (OPT_PINNEDPUBLICKEY, Value::Text(Some(pin.clone())))
+        );
         assert!(plan[1..].iter().all(|(_, v)| *v == Value::Num(0)));
         assert_eq!(plan.len(), 5);
         assert!(t.is_ours(1));
         // Another local URL changes nothing; the game's later settings are kept, not used.
         assert!(t.url(1, true, &pin).is_empty());
-        assert_eq!(t.set(1, OPT_SSL_VERIFYHOST, 2, None, no_pin), Some(Value::Num(0)));
-        assert_eq!(t.set(1, OPT_PINNEDPUBLICKEY, 0, None, || Some(pin.as_c_str())), Some(Value::Text(Some(pin.clone()))));
+        assert_eq!(
+            t.set(1, OPT_SSL_VERIFYHOST, 2, None, no_pin),
+            Some(Value::Num(0))
+        );
+        assert_eq!(
+            t.set(1, OPT_PINNEDPUBLICKEY, 0, None, || Some(pin.as_c_str())),
+            Some(Value::Text(Some(pin.clone())))
+        );
         // Another host: the game's values (or curl's defaults) go back.
         let back = t.url(1, false, &pin);
         assert_eq!(
@@ -237,7 +287,11 @@ mod tests {
             ]
         );
         assert!(!t.is_ours(1));
-        assert_eq!(t.set(1, OPT_SSL_VERIFYPEER, 0, None, no_pin), None, "the game's own again");
+        assert_eq!(
+            t.set(1, OPT_SSL_VERIFYPEER, 0, None, no_pin),
+            None,
+            "the game's own again"
+        );
     }
 
     #[test]
@@ -292,6 +346,9 @@ mod tests {
         assert_eq!(Value::Text(None).arg(), 0);
         let v = Value::Text(Some(pin()));
         let p = v.arg() as *const std::ffi::c_char;
-        assert_eq!(unsafe { CStr::from_ptr(p) }.to_str().unwrap(), "sha256//AAAA");
+        assert_eq!(
+            unsafe { CStr::from_ptr(p) }.to_str().unwrap(),
+            "sha256//AAAA"
+        );
     }
 }

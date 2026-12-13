@@ -133,7 +133,10 @@ impl Stream {
     /// Borrows the payload bytes of an in-flight segment emitted by `poll_into`.
     pub fn segment_data(&self, seq: u32) -> Option<&[u8]> {
         let off = seq.wrapping_sub(self.tx_base) as usize;
-        self.tx_ring.get(off).and_then(Option::as_ref).map(|s| s.data.as_slice())
+        self.tx_ring
+            .get(off)
+            .and_then(Option::as_ref)
+            .map(|s| s.data.as_slice())
     }
 
     fn trim_tx_front(&mut self) {
@@ -154,7 +157,10 @@ impl Stream {
     }
 
     fn recycle_tx_buf(tx_pool: &mut Vec<Vec<u8>>, mut buf: Vec<u8>) {
-        if tx_pool.len() < MAX_IN_FLIGHT && buf.capacity() >= MAX_SEG && buf.capacity() <= MAX_SEG * 2 {
+        if tx_pool.len() < MAX_IN_FLIGHT
+            && buf.capacity() >= MAX_SEG
+            && buf.capacity() <= MAX_SEG * 2
+        {
             buf.clear();
             tx_pool.push(buf);
         }
@@ -201,7 +207,10 @@ impl Stream {
             && self.tx_ring.len() < MAX_IN_FLIGHT
         {
             let n = self.queued.len().min(MAX_SEG);
-            let mut data = self.tx_pool.pop().unwrap_or_else(|| Vec::with_capacity(MAX_SEG));
+            let mut data = self
+                .tx_pool
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(MAX_SEG));
             data.clear();
             let (a, b) = self.queued.as_slices();
             if a.len() >= n {
@@ -216,7 +225,12 @@ impl Stream {
             if self.tx_ring.is_empty() {
                 self.tx_base = seq;
             }
-            self.tx_ring.push_back(Some(Sent { data, at: now, tries: 0, fast: false }));
+            self.tx_ring.push_back(Some(Sent {
+                data,
+                at: now,
+                tries: 0,
+                fast: false,
+            }));
             self.in_flight_count += 1;
             out.push(TxItem::Seg { seq });
         }
@@ -230,7 +244,10 @@ impl Stream {
         items
             .into_iter()
             .filter_map(|item| match item {
-                TxItem::Seg { seq } => self.segment_data(seq).map(|d| Out::Seg { seq, data: Arc::from(d) }),
+                TxItem::Seg { seq } => self.segment_data(seq).map(|d| Out::Seg {
+                    seq,
+                    data: Arc::from(d),
+                }),
                 TxItem::Ack { next, sack } => Some(Out::Ack { next, sack }),
             })
             .collect()
@@ -249,7 +266,10 @@ impl Stream {
                 }
             }
         }
-        TxItem::Ack { next: self.expected, sack }
+        TxItem::Ack {
+            next: self.expected,
+            sack,
+        }
     }
 
     /// A segment arrived: passes in-order byte slices directly to `deliver` without
@@ -391,7 +411,8 @@ impl Stream {
             self.rtt_sample(r);
         }
         if let Some(r) = self.recovery
-            && (self.tx_ring.is_empty() || r.wrapping_sub(self.tx_base).wrapping_sub(1) >= (1 << 30))
+            && (self.tx_ring.is_empty()
+                || r.wrapping_sub(self.tx_base).wrapping_sub(1) >= (1 << 30))
         {
             self.recovery = None;
         }
@@ -450,7 +471,10 @@ impl Stream {
     #[cfg(test)]
     fn ahead_segment(&self, seq: u32) -> Option<&[u8]> {
         let off = seq.wrapping_sub(self.ahead_base) as usize;
-        self.ahead.get(off).and_then(Option::as_ref).map(|v| v.as_slice())
+        self.ahead
+            .get(off)
+            .and_then(Option::as_ref)
+            .map(|v| v.as_slice())
     }
 
     fn rtt_sample(&mut self, r: Duration) {
@@ -504,7 +528,11 @@ mod tests {
         let mut got = Vec::new();
         let mut written = 0;
         while got.len() < total {
-            assert!(now - t0 < Duration::from_secs(600), "stalled at {} of {total}", got.len());
+            assert!(
+                now - t0 < Duration::from_secs(600),
+                "stalled at {} of {total}",
+                got.len()
+            );
             if written < total && a.backlog() < 256 * 1024 {
                 let n = (total - written).min(50_000);
                 a.write(&data[written..written + n]);
@@ -575,7 +603,17 @@ mod tests {
         let mut a = Stream::default();
         let now = Instant::now();
         a.write(&vec![1u8; MAX_SEG * 4]);
-        let sent: Vec<u32> = a.poll(now).into_iter().filter_map(|o| if let Out::Seg { seq, .. } = o { Some(seq) } else { None }).collect();
+        let sent: Vec<u32> = a
+            .poll(now)
+            .into_iter()
+            .filter_map(|o| {
+                if let Out::Seg { seq, .. } = o {
+                    Some(seq)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(sent, [0, 1, 2, 3]);
         // 0 in order, 2 selectively (bit 0 is next + 1).
         a.on_ack(1, 0b1, now);
@@ -586,8 +624,14 @@ mod tests {
 
     #[test]
     fn sequence_numbers_wrap() {
-        let mut a = Stream { next_seq: u32::MAX - 2, ..Default::default() };
-        let mut b = Stream { expected: u32::MAX - 2, ..Default::default() };
+        let mut a = Stream {
+            next_seq: u32::MAX - 2,
+            ..Default::default()
+        };
+        let mut b = Stream {
+            expected: u32::MAX - 2,
+            ..Default::default()
+        };
         let now = Instant::now();
         a.write(&vec![5u8; MAX_SEG * 6]);
         let mut got = Vec::new();
@@ -597,7 +641,9 @@ mod tests {
             }
         }
         assert_eq!(got.len(), MAX_SEG * 6);
-        let Some(Out::Ack { next, sack }) = b.poll(now).into_iter().next() else { panic!() };
+        let Some(Out::Ack { next, sack }) = b.poll(now).into_iter().next() else {
+            panic!()
+        };
         assert_eq!(next, 3);
         a.on_ack(next, sack, now);
         assert!(a.idle());
@@ -649,7 +695,10 @@ mod tests {
         a.poll_into(t3, &mut out);
         assert_eq!(out, [TxItem::Seg { seq: 4 }]);
         let reused_ptr = a.segment_data(4).unwrap().as_ptr();
-        assert!(pooled_ptrs.contains(&reused_ptr), "new segment must reuse a pooled TX buffer");
+        assert!(
+            pooled_ptrs.contains(&reused_ptr),
+            "new segment must reuse a pooled TX buffer"
+        );
     }
 
     #[test]
@@ -663,7 +712,11 @@ mod tests {
             delivered.extend_from_slice(chunk);
             Ok(())
         });
-        assert_eq!(saw_ptr, Some(payload0.as_ptr()), "in-order fast path must pass input slice directly");
+        assert_eq!(
+            saw_ptr,
+            Some(payload0.as_ptr()),
+            "in-order fast path must pass input slice directly"
+        );
         assert_eq!(delivered, payload0);
 
         // Out-of-order segments (2, 3) buffered, then gap (1) fills and drains both,
@@ -689,8 +742,15 @@ mod tests {
 
     #[test]
     fn poll_into_respects_max_in_flight_and_wraps_ring_queue() {
-        let mut a = Stream { cwnd: (MAX_IN_FLIGHT * 2) as f64, next_seq: u32::MAX - 2, ..Default::default() };
-        let mut b = Stream { expected: u32::MAX - 2, ..Default::default() };
+        let mut a = Stream {
+            cwnd: (MAX_IN_FLIGHT * 2) as f64,
+            next_seq: u32::MAX - 2,
+            ..Default::default()
+        };
+        let mut b = Stream {
+            expected: u32::MAX - 2,
+            ..Default::default()
+        };
         let now = Instant::now();
         let mut out = Vec::new();
 
@@ -722,14 +782,23 @@ mod tests {
 
     #[test]
     fn ahead_ring_handles_reverse_out_of_order_prepend_and_wrap() {
-        let mut s = Stream { expected: u32::MAX - 1, ..Default::default() };
+        let mut s = Stream {
+            expected: u32::MAX - 1,
+            ..Default::default()
+        };
         // Arrive in reverse order across u32 wrap: 2, 1, 0, u32::MAX, then fill u32::MAX - 1.
         assert!(s.on_segment(2, b"e").is_empty());
         assert!(s.on_segment(1, b"d").is_empty());
         assert!(s.on_segment(0, b"c").is_empty());
         assert!(s.on_segment(u32::MAX, b"b").is_empty());
         assert_eq!(s.ahead_count, 4);
-        assert_eq!(s.poll(Instant::now()), vec![Out::Ack { next: u32::MAX - 1, sack: 0b1111 }]);
+        assert_eq!(
+            s.poll(Instant::now()),
+            vec![Out::Ack {
+                next: u32::MAX - 1,
+                sack: 0b1111
+            }]
+        );
         assert_eq!(s.on_segment(u32::MAX - 1, b"a"), b"abcde");
         assert!(s.ahead.is_empty());
         assert_eq!(s.ahead_count, 0);

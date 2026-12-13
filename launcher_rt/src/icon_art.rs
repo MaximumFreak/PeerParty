@@ -9,12 +9,20 @@
 type Rgb = [f32; 3];
 
 fn hex(c: u32) -> Rgb {
-    [((c >> 16) & 0xff) as f32, ((c >> 8) & 0xff) as f32, (c & 0xff) as f32]
+    [
+        ((c >> 16) & 0xff) as f32,
+        ((c >> 8) & 0xff) as f32,
+        (c & 0xff) as f32,
+    ]
 }
 
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 fn dist(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
@@ -41,9 +49,27 @@ struct Detail {
 
 fn detail(n: usize) -> Detail {
     match n {
-        0..=24 => Detail { at: [(15.0, 21.0), (49.0, 21.0), (32.0, 49.0)], node: 7.5, gap: 0.0, link: 3.0, confetti: false },
-        25..=32 => Detail { at: [(17.0, 23.0), (47.0, 23.0), (32.0, 47.0)], node: 7.0, gap: 1.5, link: 2.6, confetti: false },
-        _ => Detail { at: [(19.0, 24.0), (45.0, 24.0), (32.0, 46.0)], node: 6.5, gap: 1.5, link: 2.2, confetti: n >= 48 },
+        0..=24 => Detail {
+            at: [(15.0, 21.0), (49.0, 21.0), (32.0, 49.0)],
+            node: 7.5,
+            gap: 0.0,
+            link: 3.0,
+            confetti: false,
+        },
+        25..=32 => Detail {
+            at: [(17.0, 23.0), (47.0, 23.0), (32.0, 47.0)],
+            node: 7.0,
+            gap: 1.5,
+            link: 2.6,
+            confetti: false,
+        },
+        _ => Detail {
+            at: [(19.0, 24.0), (45.0, 24.0), (32.0, 46.0)],
+            node: 6.5,
+            gap: 1.5,
+            link: 2.2,
+            confetti: n >= 48,
+        },
     }
 }
 
@@ -72,7 +98,12 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
             if a > 0.0 {
                 let i = (y * n + x) * 4;
                 let k = (S * S) as f32;
-                rgba[i..i + 4].copy_from_slice(&[(r / a).round() as u8, (g / a).round() as u8, (b / a).round() as u8, (255.0 * a / k).round() as u8]);
+                rgba[i..i + 4].copy_from_slice(&[
+                    (r / a).round() as u8,
+                    (g / a).round() as u8,
+                    (b / a).round() as u8,
+                    (255.0 * a / k).round() as u8,
+                ]);
             }
         }
     }
@@ -88,7 +119,11 @@ fn sample(x: f32, y: f32, d: Detail) -> Option<Rgb> {
     }
     // The tile: deep navy to deep violet, top left to bottom right.
     let bg = mix(hex(0x111a33), hex(0x231a44), (x + y) / 128.0);
-    let nodes = [(d.at[0], hex(0x4fe0ff)), (d.at[1], hex(0xff5ca8)), (d.at[2], hex(0xffd23f))];
+    let nodes = [
+        (d.at[0], hex(0x4fe0ff)),
+        (d.at[1], hex(0xff5ca8)),
+        (d.at[2], hex(0xffd23f)),
+    ];
     for (c, col) in nodes {
         let dn = dist(x, y, c.0, c.1);
         if dn <= d.node {
@@ -105,7 +140,13 @@ fn sample(x: f32, y: f32, d: Detail) -> Option<Rgb> {
         }
     }
     if d.confetti {
-        let confetti = [((10.5, 49.0), 2.2, hex(0xff5ca8)), ((53.5, 50.0), 2.2, hex(0x4fe0ff)), ((51.0, 9.5), 1.8, hex(0xffd23f)), ((12.0, 11.0), 1.6, hex(0x9a7bff)), ((32.0, 10.0), 1.5, hex(0x4fe0ff))];
+        let confetti = [
+            ((10.5, 49.0), 2.2, hex(0xff5ca8)),
+            ((53.5, 50.0), 2.2, hex(0x4fe0ff)),
+            ((51.0, 9.5), 1.8, hex(0xffd23f)),
+            ((12.0, 11.0), 1.6, hex(0x9a7bff)),
+            ((32.0, 10.0), 1.5, hex(0x4fe0ff)),
+        ];
         for (c, r, col) in confetti {
             if dist(x, y, c.0, c.1) <= r {
                 return Some(col);

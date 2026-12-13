@@ -16,7 +16,9 @@ pub const MAX_KEPT_LOGS: usize = 30;
 /// Keeps the newest `keep` `.log` files in `dir` and removes older ones. Non-`.log` files,
 /// subdirectories, and files currently held open by a running game are left untouched.
 pub fn prune_logs(dir: &Path, keep: usize) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
     let mut logs: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
@@ -24,10 +26,17 @@ pub fn prune_logs(dir: &Path, keep: usize) -> usize {
             continue;
         }
         let path = entry.path();
-        if !path.extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("log")) {
+        if !path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|e| e.eq_ignore_ascii_case("log"))
+        {
             continue;
         }
-        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         logs.push((path, modified));
     }
     if logs.len() <= keep {
@@ -68,11 +77,15 @@ pub fn exit_meaning(code: u32) -> Option<&'static str> {
 
 /// The line PeerParty logs when the game exits.
 pub fn exit_line(code: Option<u32>, ran: Option<std::time::Duration>) -> String {
-    let ran = ran.map(|d| format!(" after {:.1} s", d.as_secs_f64())).unwrap_or_default();
+    let ran = ran
+        .map(|d| format!(" after {:.1} s", d.as_secs_f64()))
+        .unwrap_or_default();
     match code {
         None => format!("game exited{ran}; its exit code couldn't be read"),
         Some(c) => {
-            let what = exit_meaning(c).map(|m| format!(", {m}")).unwrap_or_default();
+            let what = exit_meaning(c)
+                .map(|m| format!(", {m}"))
+                .unwrap_or_default();
             format!("game exited{ran} with exit code {c} ({c:#010X}){what}")
         }
     }
@@ -80,7 +93,13 @@ pub fn exit_line(code: Option<u32>, ran: Option<std::time::Duration>) -> String 
 
 /// Says how the game ended (`exit_line`) on the command line and in the hook's log for
 /// its process, and hands back that end.
-pub fn report_exit(log_dir: &Path, exe: &Path, pid: u32, code: Option<u32>, ran: Option<std::time::Duration>) -> Exited {
+pub fn report_exit(
+    log_dir: &Path,
+    exe: &Path,
+    pid: u32,
+    code: Option<u32>,
+    ran: Option<std::time::Duration>,
+) -> Exited {
     let line = exit_line(code, ran);
     eprintln!("peerparty: {line}");
     log_exit(log_dir, exe, pid, &line);
@@ -92,9 +111,16 @@ pub fn report_exit(log_dir: &Path, exe: &Path, pid: u32, code: Option<u32>, ran:
 /// a log of that name is started for the line alone.
 pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
     use std::io::Write;
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let [year, month, day, hour, minute, second] = platform::local_time();
-    let path = find_log(log_dir, pid).unwrap_or_else(|| log_dir.join(format!("{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log")));
+    let path = find_log(log_dir, pid).unwrap_or_else(|| {
+        log_dir.join(format!(
+            "{stem}-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"
+        ))
+    });
     let clock = format!("{hour:02}:{minute:02}:{second:02}");
     // What PeerParty didn't answer this run (the hook's `gap:` lines), in one place.
     let gaps: Vec<String> = fs::read_to_string(&path)
@@ -106,7 +132,11 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = write!(f, "[launcher {clock}] {line}\r\n");
         if !gaps.is_empty() {
-            let _ = write!(f, "[launcher {clock}] peerparty didn't answer {} kind(s) of call this run:\r\n", gaps.len());
+            let _ = write!(
+                f,
+                "[launcher {clock}] peerparty didn't answer {} kind(s) of call this run:\r\n",
+                gaps.len()
+            );
             for g in &gaps {
                 let g = peerparty_core::redact::log_line(g);
                 let _ = write!(f, "[launcher {clock}]   gap: {g}\r\n");
@@ -116,7 +146,8 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 }
 
 /// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
-pub(super) static LOG_DIR: peerparty_core::sync::RwLock<Option<PathBuf>> = peerparty_core::sync::RwLock::new(None);
+pub(super) static LOG_DIR: peerparty_core::sync::RwLock<Option<PathBuf>> =
+    peerparty_core::sync::RwLock::new(None);
 
 /// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
 /// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
@@ -195,7 +226,11 @@ pub(super) mod crash_log {
         if LOG_PATH_READY.load(Ordering::Acquire) {
             unsafe {
                 let path = std::ptr::addr_of!(LOG_PATH_BUF) as *const libc::c_char;
-                let fd = libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o644 as libc::c_uint);
+                let fd = libc::open(
+                    path,
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                    0o644 as libc::c_uint,
+                );
                 if fd >= 0 {
                     let mut line = [0u8; 128];
                     let mut n = 0usize;
@@ -217,7 +252,14 @@ pub(super) mod crash_log {
     }
 
     pub(super) fn install_signal_handlers() {
-        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTERM] {
+        for sig in [
+            libc::SIGSEGV,
+            libc::SIGBUS,
+            libc::SIGABRT,
+            libc::SIGILL,
+            libc::SIGFPE,
+            libc::SIGTERM,
+        ] {
             unsafe {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = handle_fatal_signal as *const () as usize;
@@ -268,7 +310,9 @@ pub fn set_log_dir(dir: &Path) {
 pub fn shell_note(line: &str) {
     use std::io::Write;
     let path = SHELL_LOG.get_or_init(|| {
-        let explicit = env::var_os(penv::LOG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let explicit = env::var_os(penv::LOG_DIR)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         if explicit.is_none() && peerparty_core::loopback_only() {
             return None;
         }
@@ -277,7 +321,9 @@ pub fn shell_note(line: &str) {
         let _ = prune_logs(&dir, MAX_KEPT_LOGS);
         let [year, month, day, hour, minute, second] = platform::local_time();
         let pid = std::process::id();
-        let p = dir.join(format!("peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"));
+        let p = dir.join(format!(
+            "peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"
+        ));
         #[cfg(unix)]
         crash_log::publish_path(&p);
         Some(p)
@@ -296,7 +342,9 @@ pub fn shell_note(line: &str) {
 pub fn note(pid: u32, line: &str) {
     use std::io::Write;
     let dir = LOG_DIR.read().clone();
-    let Some(path) = dir.and_then(|d| find_log(&d, pid)) else { return };
+    let Some(path) = dir.and_then(|d| find_log(&d, pid)) else {
+        return;
+    };
     let [_, _, _, hour, minute, second] = platform::local_time();
     let line = peerparty_core::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
@@ -334,7 +382,11 @@ pub fn remember(exe: &Path) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    note_recent(&dir.join("recent.tsv"), &format!("{now}\t{}", exe.display()), RECENT_KEEP);
+    note_recent(
+        &dir.join("recent.tsv"),
+        &format!("{now}\t{}", exe.display()),
+        RECENT_KEEP,
+    );
 }
 
 /// How many launches recent.tsv keeps (trimmed back to that once it has twice as many).
@@ -348,14 +400,17 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());
     }
-    let Ok(text) = fs::read_to_string(file) else { return };
+    let Ok(text) = fs::read_to_string(file) else {
+        return;
+    };
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     if lines.len() < keep * 2 {
         return;
     }
     let tmp = file.with_extension(format!("tsv.{}.tmp", std::process::id()));
-    if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err() || fs::rename(&tmp, file).is_err() {
+    if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err()
+        || fs::rename(&tmp, file).is_err()
+    {
         let _ = fs::remove_file(&tmp);
     }
 }
-

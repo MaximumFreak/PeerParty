@@ -8,7 +8,10 @@
 //! The translation (`Translate`) is plain code with tests; opening and reading devices
 //! is Unix-only.
 
-use crate::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+use crate::pad::{
+    BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP,
+    WEST,
+};
 
 /// Registers a callback invoked immediately whenever any Linux evdev/hidraw gamepad
 /// reader publishes a changed `State` (e.g. waking the session host condvar).
@@ -193,7 +196,9 @@ pub(crate) fn plan_virtual_pads(
         }
     }
     for p in new_virtual {
-        if is_virtual_xbox_pad(p.bus, &p.product) && !all_virtual.iter().any(|(e, _)| e.path == p.path) {
+        if is_virtual_xbox_pad(p.bus, &p.product)
+            && !all_virtual.iter().any(|(e, _)| e.path == p.path)
+        {
             all_virtual.push((p, false));
         }
     }
@@ -202,7 +207,11 @@ pub(crate) fn plan_virtual_pads(
         virtual_xbox_pad_index(&a.product)
             .unwrap_or(u32::MAX)
             .cmp(&virtual_xbox_pad_index(&b.product).unwrap_or(u32::MAX))
-            .then_with(|| event_node_num(&a.path).unwrap_or(u32::MAX).cmp(&event_node_num(&b.path).unwrap_or(u32::MAX)))
+            .then_with(|| {
+                event_node_num(&a.path)
+                    .unwrap_or(u32::MAX)
+                    .cmp(&event_node_num(&b.path).unwrap_or(u32::MAX))
+            })
             .then_with(|| a.path.cmp(&b.path))
     });
 
@@ -219,7 +228,8 @@ pub(crate) fn plan_virtual_pads(
     let physical_covered = external_physical + usize::from(has_hidraw_deck && !has_steam_companion);
 
     let total_virtual = all_virtual.len();
-    let keep_virtual = total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(physical_covered)));
+    let keep_virtual =
+        total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(physical_covered)));
 
     let mut plan = VirtualPadPlan::default();
     for (idx, (pad, is_existing)) in all_virtual.into_iter().enumerate() {
@@ -245,8 +255,20 @@ pub fn button_for(code: u16, xbox_labels: bool) -> Option<u32> {
     Some(match code {
         0x130 => SOUTH,
         0x131 => EAST,
-        0x133 => if xbox_labels { WEST } else { NORTH },
-        0x134 => if xbox_labels { NORTH } else { WEST },
+        0x133 => {
+            if xbox_labels {
+                WEST
+            } else {
+                NORTH
+            }
+        }
+        0x134 => {
+            if xbox_labels {
+                NORTH
+            } else {
+                WEST
+            }
+        }
         0x136 => LB,
         0x137 => RB,
         0x13a => BACK,
@@ -284,7 +306,10 @@ pub fn uses_xbox_labels(bus: u16, vid: u16, product: &str) -> bool {
     if bus == 0x06 && (lower.contains("x-box") || lower.contains("xbox")) {
         return true;
     }
-    lower.contains("x-box") || lower.contains("xbox") || lower.contains("xinput") || lower.contains("x-input")
+    lower.contains("x-box")
+        || lower.contains("xbox")
+        || lower.contains("xinput")
+        || lower.contains("x-input")
 }
 
 /// An absolute axis's range (`EVIOCGABS`).
@@ -320,9 +345,19 @@ pub struct Ranges {
 
 impl Default for Ranges {
     fn default() -> Ranges {
-        let r = AbsRange { min: -32768, max: 32767 };
+        let r = AbsRange {
+            min: -32768,
+            max: 32767,
+        };
         let t = AbsRange { min: 0, max: 255 };
-        Ranges { x: r, y: r, rx: r, ry: r, z: t, rz: t }
+        Ranges {
+            x: r,
+            y: r,
+            rx: r,
+            ry: r,
+            z: t,
+            rz: t,
+        }
     }
 }
 
@@ -357,11 +392,18 @@ pub struct Translate {
 impl Translate {
     #[cfg(test)]
     pub fn new(ranges: Ranges) -> Translate {
-        Translate { ranges, ..Default::default() }
+        Translate {
+            ranges,
+            ..Default::default()
+        }
     }
 
     pub fn with_xbox_labels(ranges: Ranges, xbox_labels: bool) -> Translate {
-        Translate { ranges, xbox_labels, ..Default::default() }
+        Translate {
+            ranges,
+            xbox_labels,
+            ..Default::default()
+        }
     }
 
     /// Takes one event; at the end of a packet, the state it leaves.
@@ -382,13 +424,21 @@ impl Translate {
             _ if self.dropped => None,
             (EV_KEY, code @ (BTN_TL2 | BTN_TR2)) => {
                 let v = if e.value != 0 { 1.0 } else { 0.0 };
-                if code == BTN_TL2 { self.lt = v } else { self.rt = v }
+                if code == BTN_TL2 {
+                    self.lt = v
+                } else {
+                    self.rt = v
+                }
                 None
             }
             (EV_KEY, code) => {
                 if let Some(b) = button_for(code, self.xbox_labels) {
                     // 1 down, 2 autorepeat (still down), 0 up.
-                    if e.value != 0 { self.buttons |= b } else { self.buttons &= !b }
+                    if e.value != 0 {
+                        self.buttons |= b
+                    } else {
+                        self.buttons &= !b
+                    }
                 }
                 None
             }
@@ -439,14 +489,22 @@ impl Translate {
             1 => DOWN,
             _ => 0,
         };
-        State { buttons: self.buttons | hat, lx: self.lx, ly: self.ly, rx: self.rx, ry: self.ry, lt: self.lt, rt: self.rt }
+        State {
+            buttons: self.buttons | hat,
+            lx: self.lx,
+            ly: self.ly,
+            rx: self.rx,
+            ry: self.ry,
+            lt: self.lt,
+            rt: self.rt,
+        }
     }
 }
 
-#[cfg(unix)]
-pub(crate) use device::{list_kbm_devices, scan};
 #[cfg(target_os = "linux")]
 pub(crate) use device::{FfHandle, watch_hotplug};
+#[cfg(unix)]
+pub(crate) use device::{list_kbm_devices, scan};
 
 /// Linux UAPI `<linux/input.h>` force-feedback structs for `EVIOCSFF` (`FF_RUMBLE`).
 #[cfg(any(target_os = "linux", test))]
@@ -499,14 +557,27 @@ pub struct FfEffect {
 
 #[cfg(any(target_os = "linux", test))]
 impl FfEffect {
-    pub fn rumble(id: i16, duration_ms: u16, strong_magnitude: u16, weak_magnitude: u16) -> FfEffect {
+    pub fn rumble(
+        id: i16,
+        duration_ms: u16,
+        strong_magnitude: u16,
+        weak_magnitude: u16,
+    ) -> FfEffect {
         // Zero-initialize all struct padding and unused union tail bytes before handing
         // the buffer to `ioctl(EVIOCSFF)`.
         let mut eff: FfEffect = unsafe { std::mem::zeroed() };
         eff.kind = FF_RUMBLE;
         eff.id = id;
-        eff.replay = FfReplay { length: duration_ms, delay: 0 };
-        eff.u = FfUnion { rumble: FfRumbleEffect { strong_magnitude, weak_magnitude } };
+        eff.replay = FfReplay {
+            length: duration_ms,
+            delay: 0,
+        };
+        eff.u = FfUnion {
+            rumble: FfRumbleEffect {
+                strong_magnitude,
+                weak_magnitude,
+            },
+        };
         eff
     }
 }
@@ -519,7 +590,8 @@ pub const fn eviocsff_ioctl() -> u32 {
 
 /// True if a `/dev/input` entry name is an evdev event node (`event0`, `event12`, ...).
 pub fn is_event_node_name(name: &str) -> bool {
-    name.strip_prefix("event").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    name.strip_prefix("event")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Stable 64-bit FNV-1a hash for `EVIOCGUNIQ` / `EVIOCGPHYS` device pinning keys.
@@ -530,11 +602,11 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// Finding and reading the devices.
 #[cfg(unix)]
 mod device {
+    use peerparty_core::sync::Mutex;
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use peerparty_core::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{AbsRange, BTN_SOUTH, EVENT_SIZE, Ranges, Translate, events, fnv1a64};
     use crate::input_hub::{KbmDeviceInfo, KbmKind};
@@ -585,7 +657,14 @@ mod device {
     pub(super) fn is_fatal_ff_errno(errno: i32) -> bool {
         matches!(
             errno,
-            libc::ENODEV | libc::ENXIO | libc::EBADF | libc::EACCES | libc::EPERM | libc::EIO | libc::ENOTTY | libc::EOPNOTSUPP
+            libc::ENODEV
+                | libc::ENXIO
+                | libc::EBADF
+                | libc::EACCES
+                | libc::EPERM
+                | libc::EIO
+                | libc::ENOTTY
+                | libc::EOPNOTSUPP
         )
     }
 
@@ -608,14 +687,19 @@ mod device {
             }
             let now = std::time::Instant::now();
             if haptic == crate::pad::Haptic::Tick
-                && self.last_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(40))
+                && self.last_at.is_some_and(|t| {
+                    now.saturating_duration_since(t) < std::time::Duration::from_millis(40)
+                })
             {
                 return;
             }
             let (ms, strong, weak) = haptic.params();
             let mut effect = super::FfEffect::rumble(self.effect_id, ms, strong, weak);
             if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
-                if std::io::Error::last_os_error().raw_os_error().is_some_and(is_fatal_ff_errno) {
+                if std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .is_some_and(is_fatal_ff_errno)
+                {
                     self.disabled = true;
                     return;
                 }
@@ -624,7 +708,10 @@ mod device {
                     self.effect_id = -1;
                     effect = super::FfEffect::rumble(-1, ms, strong, weak);
                     if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
-                        if std::io::Error::last_os_error().raw_os_error().is_some_and(is_fatal_ff_errno) {
+                        if std::io::Error::last_os_error()
+                            .raw_os_error()
+                            .is_some_and(is_fatal_ff_errno)
+                        {
                             self.disabled = true;
                         }
                         return;
@@ -668,7 +755,12 @@ mod device {
         let lower = product.to_ascii_lowercase();
         let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
         // BTN_GEAR_DOWN (0x150) / BTN_GEAR_UP (0x151) or steering-wheel product names.
-        if has(0x150) || has(0x151) || lower.contains("wheel") || lower.contains("driving force") || lower.contains("fanatec") {
+        if has(0x150)
+            || has(0x151)
+            || lower.contains("wheel")
+            || lower.contains("driving force")
+            || lower.contains("fanatec")
+        {
             return DeviceKind::Wheel;
         }
         if lower.contains("hotas") || lower.contains("flight") || lower.contains("joystick") {
@@ -679,16 +771,24 @@ mod device {
 
     /// Enumerates physical keyboards and mice visible in `/dev/input/event*` (static descriptors only).
     fn enumerate_kbm_devices() -> Vec<KbmDeviceInfo> {
-        let Ok(dir) = std::fs::read_dir("/dev/input") else { return Vec::new() };
+        let Ok(dir) = std::fs::read_dir("/dev/input") else {
+            return Vec::new();
+        };
         let mut paths: Vec<String> = dir
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
-        paths.sort_by(|a, b| super::event_node_num(a).cmp(&super::event_node_num(b)).then_with(|| a.cmp(b)));
+        paths.sort_by(|a, b| {
+            super::event_node_num(a)
+                .cmp(&super::event_node_num(b))
+                .then_with(|| a.cmp(b))
+        });
         let mut out = Vec::new();
         for path in paths {
-            let Ok(file) = std::fs::File::open(&path) else { continue };
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
             let fd = file.as_raw_fd();
             let mut ev_bits = [0u8; 4];
             let mut keys = [0u8; 96];
@@ -709,26 +809,42 @@ mod device {
                 continue;
             }
             let mut id = [0u16; 4];
-            let (bustype, vendor, product) = if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
-                (id[0], id[1], id[2])
-            } else {
-                (0, 0, 0)
-            };
+            let (bustype, vendor, product) =
+                if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
+                    (id[0], id[1], id[2])
+                } else {
+                    (0, 0, 0)
+                };
             let label = read_ioctl_str(fd, EVIOCGNAME);
             if crate::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
                 continue;
             }
             let phys = read_ioctl_str(fd, EVIOCGPHYS);
             let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-            let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };
-            let (kb_key, ms_key) = crate::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
+            let key_seed = if !uniq.is_empty() {
+                uniq.as_str()
+            } else if !phys.is_empty() {
+                phys.as_str()
+            } else {
+                path.as_str()
+            };
+            let (kb_key, ms_key) =
+                crate::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
             if let Some(key) = kb_key {
                 out.push(KbmDeviceInfo {
                     key,
                     token: format!("kb:{key:016x}"),
                     kind: KbmKind::Keyboard,
-                    label: if label.is_empty() { format!("Keyboard ({path})") } else { label.clone() },
-                    badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
+                    label: if label.is_empty() {
+                        format!("Keyboard ({path})")
+                    } else {
+                        label.clone()
+                    },
+                    badge: if phys.contains("usb") {
+                        "USB".into()
+                    } else {
+                        "evdev".into()
+                    },
                     active: false,
                     last_activity: String::new(),
                 });
@@ -738,8 +854,16 @@ mod device {
                     key: mkey,
                     token: format!("mouse:{mkey:016x}"),
                     kind: KbmKind::Mouse,
-                    label: if label.is_empty() { format!("Mouse ({path})") } else { label },
-                    badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
+                    label: if label.is_empty() {
+                        format!("Mouse ({path})")
+                    } else {
+                        label
+                    },
+                    badge: if phys.contains("usb") {
+                        "USB".into()
+                    } else {
+                        "evdev".into()
+                    },
                     active: false,
                     last_activity: String::new(),
                 });
@@ -752,7 +876,8 @@ mod device {
     /// Static device descriptors are cached for 2 s so UI frames never re-open and `ioctl()`
     /// every `/dev/input/event*` node; live Touch-to-Identify activity is overlaid on every call.
     pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
-        static CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, Vec<KbmDeviceInfo>)>>> = std::sync::OnceLock::new();
+        static CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, Vec<KbmDeviceInfo>)>>> =
+            std::sync::OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(None));
         let mut out = {
             let guard = cache.lock();
@@ -779,13 +904,19 @@ mod device {
 
     /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
     pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
-        let Ok(dir) = std::fs::read_dir("/dev/input") else { return };
+        let Ok(dir) = std::fs::read_dir("/dev/input") else {
+            return;
+        };
         let mut paths: Vec<String> = dir
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
-        paths.sort_by(|a, b| super::event_node_num(a).cmp(&super::event_node_num(b)).then_with(|| a.cmp(b)));
+        paths.sort_by(|a, b| {
+            super::event_node_num(a)
+                .cmp(&super::event_node_num(b))
+                .then_with(|| a.cmp(b))
+        });
 
         let mut physical = Vec::new();
         let mut virtual_xbox = Vec::new();
@@ -793,7 +924,11 @@ mod device {
             if threads.stopping() {
                 return;
             }
-            if list.lock().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
+            if list
+                .lock()
+                .iter()
+                .any(|h| h.alive.load(Ordering::Acquire) && h.path == path)
+            {
                 continue;
             }
             #[cfg(target_os = "linux")]
@@ -843,7 +978,11 @@ mod device {
                     super::virtual_xbox_pad_index(&a.product)
                         .unwrap_or(u32::MAX)
                         .cmp(&super::virtual_xbox_pad_index(&b.product).unwrap_or(u32::MAX))
-                        .then_with(|| super::event_node_num(&a.path).unwrap_or(u32::MAX).cmp(&super::event_node_num(&b.path).unwrap_or(u32::MAX)))
+                        .then_with(|| {
+                            super::event_node_num(&a.path)
+                                .unwrap_or(u32::MAX)
+                                .cmp(&super::event_node_num(&b.path).unwrap_or(u32::MAX))
+                        })
                         .then_with(|| a.path.cmp(&b.path))
                 })
                 .map(|(idx, _)| idx);
@@ -888,7 +1027,8 @@ mod device {
                     product: p.product.clone(),
                 })
                 .collect();
-            let plan = super::plan_virtual_pads(&existing, &new_virtual, has_deck_hw, has_steam_companion);
+            let plan =
+                super::plan_virtual_pads(&existing, &new_virtual, has_deck_hw, has_steam_companion);
             if !plan.evict_paths.is_empty() {
                 guard.retain(|h| {
                     if plan.evict_paths.iter().any(|p| p == &h.path) {
@@ -951,10 +1091,19 @@ mod device {
                     }
                     None => POLL_MS,
                 };
-                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
                 match unsafe { libc::poll(&mut pfd, 1, wait_ms) } {
                     0 => continue,
-                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0
+                        && std::io::Error::last_os_error().kind()
+                            == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
                     n if n < 0 => break,
                     _ => {}
                 }
@@ -970,7 +1119,11 @@ mod device {
                     let mut off = 0usize;
                     let total = n as usize;
                     while off + hdr_size <= total {
-                        let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<libc::inotify_event>()) };
+                        let ev = unsafe {
+                            std::ptr::read_unaligned(
+                                buf.as_ptr().add(off).cast::<libc::inotify_event>(),
+                            )
+                        };
                         let name_len = ev.len as usize;
                         let next = off.saturating_add(hdr_size).saturating_add(name_len);
                         if next > total {
@@ -1002,7 +1155,8 @@ mod device {
                     // Bluetooth reconnects whose ACLs arrive after IN_CREATE.
                     std::thread::sleep(std::time::Duration::from_millis(35));
                     dirty.store(true, Ordering::Release);
-                    acl_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(180));
+                    acl_retry_at =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(180));
                 }
             }
             unsafe { libc::close(fd) };
@@ -1048,31 +1202,68 @@ mod device {
         let product = read_ioctl_str(fd, EVIOCGNAME);
         let phys = read_ioctl_str(fd, EVIOCGPHYS);
         let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-        Some(ProbedPad { file, path, keys, bus, vid, pid, product, phys, uniq })
+        Some(ProbedPad {
+            file,
+            path,
+            keys,
+            bus,
+            vid,
+            pid,
+            product,
+            phys,
+            uniq,
+        })
     }
 
     fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: ProbedPad) {
-        let ProbedPad { mut file, path, keys, bus, vid, pid, product, phys, uniq } = probed;
+        let ProbedPad {
+            mut file,
+            path,
+            keys,
+            bus,
+            vid,
+            pid,
+            product,
+            phys,
+            uniq,
+        } = probed;
         let fd = file.as_raw_fd();
         // Skip duplicate kernel hid-steam evdev 28de:1205 when direct hidraw reader owns it.
         if bus != 0x06
             && vid == crate::steamdeck_hid::VALVE_VID
             && pid == crate::steamdeck_hid::STEAM_DECK_PID
             && list.lock().iter().any(|h| {
-                h.alive.load(Ordering::Acquire) && h.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX)
+                h.alive.load(Ordering::Acquire)
+                    && h.path.starts_with(crate::steamdeck_hid::HIDRAW_PATH_PREFIX)
             })
         {
             return;
         }
-        let serial_key = if !uniq.is_empty() { fnv1a64(uniq.as_bytes()) } else { 0 };
-        let inst_key = if !phys.is_empty() { fnv1a64(phys.as_bytes()) } else { fnv1a64(path.as_bytes()) };
+        let serial_key = if !uniq.is_empty() {
+            fnv1a64(uniq.as_bytes())
+        } else {
+            0
+        };
+        let inst_key = if !phys.is_empty() {
+            fnv1a64(phys.as_bytes())
+        } else {
+            fnv1a64(path.as_bytes())
+        };
         let kind = classify_kind(&product, &keys);
         let style = style_of(vid);
         let xbox_labels = super::uses_xbox_labels(bus, vid, &product);
 
         let range = |axis: u16| {
             let mut info = [0i32; 6];
-            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1]).then_some((AbsRange { min: info[1], max: info[2] }, info[0]))
+            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0
+                && info[2] > info[1])
+                .then_some((
+                    AbsRange {
+                        min: info[1],
+                        max: info[2],
+                    },
+                    info[0],
+                ))
         };
         let default = Ranges::default();
         let ax_x = range(super::ABS_X);
@@ -1098,7 +1289,11 @@ mod device {
         if unsafe { libc::ioctl(fd, EVIOCGKEY, live_keys.as_mut_ptr()) } >= 0 {
             for code in (0x130u16..=0x13e).chain(0x220u16..=0x223) {
                 if live_keys[usize::from(code / 8)] & (1 << (code % 8)) != 0 {
-                    init_t.apply(super::Event { kind: super::EV_KEY, code, value: 1 });
+                    init_t.apply(super::Event {
+                        kind: super::EV_KEY,
+                        code,
+                        value: 1,
+                    });
                 }
             }
         }
@@ -1113,7 +1308,11 @@ mod device {
             (super::ABS_HAT0Y, ax_haty.map(|r| r.1)),
         ] {
             if let Some(v) = val {
-                init_t.apply(super::Event { kind: super::EV_ABS, code, value: v });
+                init_t.apply(super::Event {
+                    kind: super::EV_ABS,
+                    code,
+                    value: v,
+                });
             }
         }
         let state = Arc::new(Mutex::new(init_t.state()));
@@ -1134,7 +1333,14 @@ mod device {
                     .custom_flags(libc::O_NONBLOCK)
                     .open(&path)
                     .ok()
-                    .map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None, disabled: false })))
+                    .map(|f| {
+                        Arc::new(Mutex::new(FfHandle {
+                            file: f,
+                            effect_id: -1,
+                            last_at: None,
+                            disabled: false,
+                        }))
+                    })
             } else {
                 None
             }
@@ -1169,10 +1375,19 @@ mod device {
             // evicted by a matching physical pad, or when the pads are dropped: a quiet
             // device is waited on in short `poll`s.
             while !stop.stopping() && alive.load(Ordering::Acquire) {
-                let mut ready = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let mut ready = libc::pollfd {
+                    fd: file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
                 match unsafe { libc::poll(&mut ready, 1, POLL_MS) } {
                     0 => continue,
-                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0
+                        && std::io::Error::last_os_error().kind()
+                            == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
                     n if n < 0 => break,
                     _ => {}
                 }
@@ -1206,12 +1421,22 @@ mod device {
     /// Input events through `DeckInputBlender` so custom Steam Input mappings work whenever
     /// Gamepad Mode is active while `hidraw` stays ready as an instant fallback.
     #[cfg(target_os = "linux")]
-    fn attach_deck_steam_companion(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: ProbedPad) {
+    fn attach_deck_steam_companion(
+        list: &Arc<Mutex<Vec<Hid>>>,
+        threads: &Arc<Threads>,
+        probed: ProbedPad,
+    ) {
         use std::os::unix::fs::OpenOptionsExt;
 
-        let ProbedPad { mut file, path, bus, vid, product, .. } = probed;
-        let Some((blender, state, deck_alive)) =
-            crate::steamdeck_hid::claim_steam_companion(&path)
+        let ProbedPad {
+            mut file,
+            path,
+            bus,
+            vid,
+            product,
+            ..
+        } = probed;
+        let Some((blender, state, deck_alive)) = crate::steamdeck_hid::claim_steam_companion(&path)
         else {
             return;
         };
@@ -1220,8 +1445,12 @@ mod device {
         let xbox_labels = super::uses_xbox_labels(bus, vid, &product);
         let range = |axis: u16| {
             let mut info = [0i32; 6];
-            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1])
-                .then_some(AbsRange { min: info[1], max: info[2] })
+            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0
+                && info[2] > info[1])
+                .then_some(AbsRange {
+                    min: info[1],
+                    max: info[2],
+                })
         };
         let default = Ranges::default();
         let ranges = Ranges {
@@ -1246,7 +1475,14 @@ mod device {
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&path)
                 .ok()
-                .map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None, disabled: false })))
+                .map(|f| {
+                    Arc::new(Mutex::new(FfHandle {
+                        file: f,
+                        effect_id: -1,
+                        last_at: None,
+                        disabled: false,
+                    }))
+                })
         } else {
             None
         };
@@ -1271,10 +1507,19 @@ mod device {
             let mut t = init_t;
             let mut buf = [0u8; EVENT_SIZE * 64];
             while !stop.stopping() && deck_alive.load(Ordering::Acquire) {
-                let mut ready = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let mut ready = libc::pollfd {
+                    fd: file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
                 match unsafe { libc::poll(&mut ready, 1, POLL_MS) } {
                     0 => continue,
-                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0
+                        && std::io::Error::last_os_error().kind()
+                            == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
                     n if n < 0 => break,
                     _ => {}
                 }
@@ -1318,7 +1563,21 @@ mod tests {
         buf.extend(raw(EV_SYN, SYN_REPORT, 0));
         buf.extend_from_slice(&[1, 2, 3]);
         let got: Vec<Event> = events(&buf).collect();
-        assert_eq!(got, [Event { kind: EV_KEY, code: 0x130, value: 1 }, Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        assert_eq!(
+            got,
+            [
+                Event {
+                    kind: EV_KEY,
+                    code: 0x130,
+                    value: 1
+                },
+                Event {
+                    kind: EV_SYN,
+                    code: SYN_REPORT,
+                    value: 0
+                }
+            ]
+        );
     }
 
     /// Buttons, the hat and the stick into the layout, handed out at each report.
@@ -1326,7 +1585,10 @@ mod tests {
     fn a_packet_becomes_the_layouts_state() {
         let mut t = Translate::new(Ranges::default());
         let feed = |t: &mut Translate, kind, code, value| t.apply(Event { kind, code, value });
-        assert!(feed(&mut t, EV_KEY, 0x130, 1).is_none(), "nothing until the report");
+        assert!(
+            feed(&mut t, EV_KEY, 0x130, 1).is_none(),
+            "nothing until the report"
+        );
         feed(&mut t, EV_KEY, 0x13c, 1);
         feed(&mut t, EV_ABS, ABS_HAT0X, 1);
         feed(&mut t, EV_ABS, ABS_HAT0Y, -1);
@@ -1351,7 +1613,10 @@ mod tests {
         feed(&mut t, EV_ABS, ABS_Z, 255);
         feed(&mut t, EV_KEY, 0x13e, 1);
         let s = feed(&mut t, EV_SYN, SYN_REPORT, 0).unwrap();
-        assert!(s.rx > 0.99 && s.ry > 0.99 && s.lt > 0.99 && s.rt == 0.0, "{s:?}");
+        assert!(
+            s.rx > 0.99 && s.ry > 0.99 && s.lt > 0.99 && s.rt == 0.0,
+            "{s:?}"
+        );
         assert_eq!(s.buttons, SOUTH | RSTICK);
         // A pad whose triggers are buttons.
         feed(&mut t, EV_KEY, BTN_TR2, 1);
@@ -1362,11 +1627,36 @@ mod tests {
     #[test]
     fn dropped_events_start_again_from_rest() {
         let mut t = Translate::new(Ranges::default());
-        t.apply(Event { kind: EV_KEY, code: 0x131, value: 1 });
-        t.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 });
-        t.apply(Event { kind: EV_SYN, code: SYN_DROPPED, value: 0 });
-        t.apply(Event { kind: EV_KEY, code: 0x130, value: 1 });
-        assert_eq!(t.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }).unwrap().buttons, 0);
+        t.apply(Event {
+            kind: EV_KEY,
+            code: 0x131,
+            value: 1,
+        });
+        t.apply(Event {
+            kind: EV_SYN,
+            code: SYN_REPORT,
+            value: 0,
+        });
+        t.apply(Event {
+            kind: EV_SYN,
+            code: SYN_DROPPED,
+            value: 0,
+        });
+        t.apply(Event {
+            kind: EV_KEY,
+            code: 0x130,
+            value: 1,
+        });
+        assert_eq!(
+            t.apply(Event {
+                kind: EV_SYN,
+                code: SYN_REPORT,
+                value: 0
+            })
+            .unwrap()
+            .buttons,
+            0
+        );
     }
 
     #[test]
@@ -1374,21 +1664,74 @@ mod tests {
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         let u8r = AbsRange { min: 0, max: 255 };
         assert!(near(u8r.unit(0), -1.0) && near(u8r.unit(255), 1.0) && near(u8r.unit(128), 0.0));
-        let s16 = AbsRange { min: -32768, max: 32767 };
-        assert!(near(s16.unit(0), 0.0) && near(s16.unit(-32768), -1.0) && near(s16.unit(99_999), 1.0));
+        let s16 = AbsRange {
+            min: -32768,
+            max: 32767,
+        };
+        assert!(
+            near(s16.unit(0), 0.0) && near(s16.unit(-32768), -1.0) && near(s16.unit(99_999), 1.0)
+        );
         assert_eq!(AbsRange { min: 5, max: 5 }.unit(5), 0.0);
-        assert_eq!((button(0x134), button(0x133), button(0x13b), button(0x999)), (Some(WEST), Some(NORTH), Some(START), None));
-        assert_eq!((button_for(0x133, true), button_for(0x134, true)), (Some(WEST), Some(NORTH)));
+        assert_eq!(
+            (button(0x134), button(0x133), button(0x13b), button(0x999)),
+            (Some(WEST), Some(NORTH), Some(START), None)
+        );
+        assert_eq!(
+            (button_for(0x133, true), button_for(0x134, true)),
+            (Some(WEST), Some(NORTH))
+        );
         let mut xt = Translate::with_xbox_labels(Ranges::default(), true);
-        xt.apply(Event { kind: EV_KEY, code: 0x133, value: 1 });
-        assert_eq!(xt.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }).unwrap().buttons, WEST);
-        xt.apply(Event { kind: EV_KEY, code: 0x133, value: 0 });
-        xt.apply(Event { kind: EV_KEY, code: 0x134, value: 1 });
-        assert_eq!(xt.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }).unwrap().buttons, NORTH);
+        xt.apply(Event {
+            kind: EV_KEY,
+            code: 0x133,
+            value: 1,
+        });
+        assert_eq!(
+            xt.apply(Event {
+                kind: EV_SYN,
+                code: SYN_REPORT,
+                value: 0
+            })
+            .unwrap()
+            .buttons,
+            WEST
+        );
+        xt.apply(Event {
+            kind: EV_KEY,
+            code: 0x133,
+            value: 0,
+        });
+        xt.apply(Event {
+            kind: EV_KEY,
+            code: 0x134,
+            value: 1,
+        });
+        assert_eq!(
+            xt.apply(Event {
+                kind: EV_SYN,
+                code: SYN_REPORT,
+                value: 0
+            })
+            .unwrap()
+            .buttons,
+            NORTH
+        );
         assert!(uses_xbox_labels(0x06, 0x28de, "Microsoft X-Box 360 pad 0"));
-        assert!(uses_xbox_labels(0x03, 0x045e, "Microsoft X-Box Series X pad"));
-        assert!(!uses_xbox_labels(0x03, 0x28de, "Valve Software Steam Deck Controller"));
-        assert!(!uses_xbox_labels(0x05, 0x054c, "DualSense Wireless Controller"));
+        assert!(uses_xbox_labels(
+            0x03,
+            0x045e,
+            "Microsoft X-Box Series X pad"
+        ));
+        assert!(!uses_xbox_labels(
+            0x03,
+            0x28de,
+            "Valve Software Steam Deck Controller"
+        ));
+        assert!(!uses_xbox_labels(
+            0x05,
+            0x054c,
+            "DualSense Wireless Controller"
+        ));
         assert!(!uses_xbox_labels(0x05, 0x057e, "Pro Controller"));
         assert!(!uses_xbox_labels(0x03, 0x2dc8, "8BitDo Pro 2"));
         assert!(is_event_node_name("event0"));
@@ -1403,7 +1746,10 @@ mod tests {
         assert_eq!(event_node_num("/dev/input/js0"), None);
         assert!(is_virtual_xbox_pad(0x06, "Microsoft X-Box 360 pad 0"));
         assert!(!is_virtual_xbox_pad(0x03, "Microsoft X-Box 360 pad 0"));
-        assert!(!is_virtual_xbox_pad(0x06, "Valve Steam Deck Virtual Gamepad"));
+        assert!(!is_virtual_xbox_pad(
+            0x06,
+            "Valve Steam Deck Virtual Gamepad"
+        ));
     }
 
     #[test]
@@ -1418,8 +1764,14 @@ mod tests {
         assert_eq!(eff.id, -1);
         assert_eq!(eff.replay.length, 16);
         assert_eq!(unsafe { eff.u.rumble.weak_magnitude }, 0x1800);
-        assert_eq!(crate::pad::Haptic::from_u8(1), Some(crate::pad::Haptic::Tick));
-        assert_eq!(crate::pad::Haptic::from_u8(2), Some(crate::pad::Haptic::Launch));
+        assert_eq!(
+            crate::pad::Haptic::from_u8(1),
+            Some(crate::pad::Haptic::Tick)
+        );
+        assert_eq!(
+            crate::pad::Haptic::from_u8(2),
+            Some(crate::pad::Haptic::Launch)
+        );
         assert_eq!(crate::pad::Haptic::from_u8(0), None);
         #[cfg(target_os = "linux")]
         {
@@ -1459,7 +1811,13 @@ mod tests {
 
     #[test]
     fn steam_deck_with_one_external_dualsense_suppresses_virtual_mirror() {
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Edge Wireless Controller",
+        );
         let pad0 = vpad("/dev/input/event10", 0);
         let pad1 = vpad("/dev/input/event16", 1);
 
@@ -1471,22 +1829,43 @@ mod tests {
         assert!(!is_external_physical_pad(0x06, 0x28de, 0x11ff));
 
         // Simultaneous scan: physical opened first, then virtuals reconciled -> open pad 0 only.
-        let plan = plan_virtual_pads(std::slice::from_ref(&dualsense), &[pad0.clone(), pad1.clone()], true, false);
+        let plan = plan_virtual_pads(
+            std::slice::from_ref(&dualsense),
+            &[pad0.clone(), pad1.clone()],
+            true,
+            false,
+        );
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
         // Physical-before-virtual hotplug: pad 0 + DualSense already open, pad 1 arrives -> suppressed.
-        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], std::slice::from_ref(&pad1), true, false);
+        let plan = plan_virtual_pads(
+            &[pad0.clone(), dualsense.clone()],
+            std::slice::from_ref(&pad1),
+            true,
+            false,
+        );
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // Virtual-before-physical hotplug: pad 0 + pad 1 already open, DualSense arrives -> evict pad 1.
-        let plan = plan_virtual_pads(&[pad0.clone(), pad1.clone(), dualsense.clone()], &[], true, false);
+        let plan = plan_virtual_pads(
+            &[pad0.clone(), pad1.clone(), dualsense.clone()],
+            &[],
+            true,
+            false,
+        );
         assert!(plan.open_paths.is_empty());
         assert_eq!(plan.evict_paths, vec!["/dev/input/event16"]);
 
         // Also works when virtual mirror reports 045e:028e instead of 28de:11ff.
-        let pad1_ms = pad("/dev/input/event17", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 1");
+        let pad1_ms = pad(
+            "/dev/input/event17",
+            0x06,
+            0x045e,
+            0x028e,
+            "Microsoft X-Box 360 pad 1",
+        );
         let plan = plan_virtual_pads(&[pad0, dualsense], &[pad1_ms], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
@@ -1494,7 +1873,13 @@ mod tests {
 
     #[test]
     fn steam_deck_with_two_external_controllers_keeps_only_deck_virtual_pad() {
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Edge Wireless Controller",
+        );
         let switch_pro = pad("/dev/input/event16", 0x05, 0x057e, 0x2009, "Pro Controller");
         let pad0 = vpad("/dev/input/event10", 0);
         let pad1 = vpad("/dev/input/event11", 1);
@@ -1512,16 +1897,30 @@ mod tests {
 
         // Virtual-before-physical: all 3 virtuals open, then 2 physicals arrive -> evict pad 1 and pad 2.
         let plan = plan_virtual_pads(
-            &[pad0.clone(), pad1.clone(), pad2, dualsense.clone(), switch_pro.clone()],
+            &[
+                pad0.clone(),
+                pad1.clone(),
+                pad2,
+                dualsense.clone(),
+                switch_pro.clone(),
+            ],
             &[],
             true,
             false,
         );
         assert!(plan.open_paths.is_empty());
-        assert_eq!(plan.evict_paths, vec!["/dev/input/event11", "/dev/input/event12"]);
+        assert_eq!(
+            plan.evict_paths,
+            vec!["/dev/input/event11", "/dev/input/event12"]
+        );
 
         // Only 1 of the 2 external pads uses Steam Input (pad 0 + pad 1) -> still keep pad 0, drop pad 1.
-        let plan = plan_virtual_pads(&[dualsense.clone(), switch_pro.clone()], &[pad0.clone(), pad1], true, false);
+        let plan = plan_virtual_pads(
+            &[dualsense.clone(), switch_pro.clone()],
+            &[pad0.clone(), pad1],
+            true,
+            false,
+        );
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
@@ -1532,13 +1931,25 @@ mod tests {
     }
 
     #[test]
-    fn desktop_linux_with_steam_input_suppresses_virtual_mirrors_without_hiding_standalone_virtuals() {
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Wireless Controller");
+    fn desktop_linux_with_steam_input_suppresses_virtual_mirrors_without_hiding_standalone_virtuals()
+     {
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Wireless Controller",
+        );
         let pad0 = vpad("/dev/input/event10", 0);
         let pad1 = vpad("/dev/input/event11", 1);
 
         // Physical-before-virtual: 1 DualSense + Steam Input pad 0 -> suppress pad 0 (1 controller total).
-        let plan = plan_virtual_pads(std::slice::from_ref(&dualsense), std::slice::from_ref(&pad0), false, false);
+        let plan = plan_virtual_pads(
+            std::slice::from_ref(&dualsense),
+            std::slice::from_ref(&pad0),
+            false,
+            false,
+        );
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1562,8 +1973,20 @@ mod tests {
     fn steam_deck_builtin_only_and_hidraw_handoff_behavior() {
         let pad0 = vpad("/dev/input/event10", 0);
         let pad1 = vpad("/dev/input/event11", 1);
-        let hidraw_deck = pad("hidraw:/dev/hidraw3", 0x03, 0x28de, 0x1205, "Valve Steam Deck Controller (HID)");
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let hidraw_deck = pad(
+            "hidraw:/dev/hidraw3",
+            0x03,
+            0x28de,
+            0x1205,
+            "Valve Steam Deck Controller (HID)",
+        );
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Edge Wireless Controller",
+        );
 
         // Steam Deck with ONLY built-in controller and no hidraw fallback -> keep pad 0.
         let plan = plan_virtual_pads(&[], std::slice::from_ref(&pad0), true, false);
@@ -1571,12 +1994,22 @@ mod tests {
         assert!(plan.evict_paths.is_empty());
 
         // Direct hidraw active + Steam Input 28de:11ff pad 0 arrives -> suppress pad 0 (hidraw owns Deck).
-        let plan = plan_virtual_pads(std::slice::from_ref(&hidraw_deck), std::slice::from_ref(&pad0), true, false);
+        let plan = plan_virtual_pads(
+            std::slice::from_ref(&hidraw_deck),
+            std::slice::from_ref(&pad0),
+            true,
+            false,
+        );
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
         // Direct hidraw + external DualSense + 2 Steam Input virtual mirrors -> suppress both mirrors.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad0.clone(), pad1], true, false);
+        let plan = plan_virtual_pads(
+            &[hidraw_deck.clone(), dualsense.clone()],
+            &[pad0.clone(), pad1],
+            true,
+            false,
+        );
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1586,27 +2019,56 @@ mod tests {
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
         // Active hidraw + external DualSense + non-Steam 045e:028e virtual mirror -> suppress mirror.
-        let non_steam_vpad = pad("/dev/input/event16", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 0");
+        let non_steam_vpad = pad(
+            "/dev/input/event16",
+            0x06,
+            0x045e,
+            0x028e,
+            "Microsoft X-Box 360 pad 0",
+        );
         let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[non_steam_vpad], true, false);
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
     }
 
     #[test]
-    fn steam_deck_with_attached_companion_keeps_extra_virtual_pads_and_suppresses_external_mirrors() {
-        let hidraw_deck = pad("hidraw:/dev/hidraw3", 0x03, 0x28de, 0x1205, "Valve Steam Deck Controller (HID)");
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+    fn steam_deck_with_attached_companion_keeps_extra_virtual_pads_and_suppresses_external_mirrors()
+    {
+        let hidraw_deck = pad(
+            "hidraw:/dev/hidraw3",
+            0x03,
+            0x28de,
+            0x1205,
+            "Valve Steam Deck Controller (HID)",
+        );
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Edge Wireless Controller",
+        );
         let pad1 = vpad("/dev/input/event11", 1);
         let pad2 = vpad("/dev/input/event12", 2);
 
         // Deck hidraw + attached companion (pad 0 already excluded from virtual list) + Remote Play pad 1
         // -> must open pad 1 rather than double-counting hidraw_deck and dropping it.
-        let plan = plan_virtual_pads(std::slice::from_ref(&hidraw_deck), std::slice::from_ref(&pad1), true, true);
+        let plan = plan_virtual_pads(
+            std::slice::from_ref(&hidraw_deck),
+            std::slice::from_ref(&pad1),
+            true,
+            true,
+        );
         assert_eq!(plan.open_paths, vec!["/dev/input/event11"]);
         assert!(plan.evict_paths.is_empty());
 
         // Deck hidraw + attached companion + external DualSense + DualSense mirror (pad 1) -> suppress pad 1.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], std::slice::from_ref(&pad1), true, true);
+        let plan = plan_virtual_pads(
+            &[hidraw_deck.clone(), dualsense.clone()],
+            std::slice::from_ref(&pad1),
+            true,
+            true,
+        );
         assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
@@ -1619,13 +2081,24 @@ mod tests {
 
     #[test]
     fn hotplug_reverse_order_and_unplug_recovery() {
-        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let dualsense = pad(
+            "/dev/input/event15",
+            0x05,
+            0x054c,
+            0x0df2,
+            "DualSense Edge Wireless Controller",
+        );
         let pad1_early = vpad("/dev/input/event10", 1);
         let pad0_late = vpad("/dev/input/event16", 0);
 
         // If pad 1 somehow opened first on a lower event node alongside DualSense and pad 0 arrives later,
         // converge to keeping pad 0 and evicting pad 1.
-        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], std::slice::from_ref(&pad0_late), true, false);
+        let plan = plan_virtual_pads(
+            &[pad1_early.clone(), dualsense],
+            std::slice::from_ref(&pad0_late),
+            true,
+            false,
+        );
         assert_eq!(plan.open_paths, vec!["/dev/input/event16"]);
         assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
 
@@ -1656,7 +2129,10 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
 
         // Actual state transition must bump seq and fire the wake callback once.
-        let pressed = State { buttons: SOUTH, ..State::default() };
+        let pressed = State {
+            buttons: SOUTH,
+            ..State::default()
+        };
         assert!(publish_state(&state, pressed));
         assert!(input_seq() > seq0);
         assert_eq!(wakes.load(Ordering::Relaxed), 1);

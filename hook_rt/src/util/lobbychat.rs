@@ -27,7 +27,9 @@ pub struct Log<T> {
 
 impl<T> Default for Log<T> {
     fn default() -> Self {
-        Log { lists: HashMap::new() }
+        Log {
+            lists: HashMap::new(),
+        }
     }
 }
 
@@ -69,11 +71,19 @@ impl Inbox {
     /// now, in order. `member(lobby, sender)` says whether we're in that lobby and the
     /// sender is a member of it. Bodies over `max_len` bytes are dropped. A sender's
     /// later message never overtakes one of theirs that is still held.
-    pub fn sort(&mut self, fresh: Vec<Msg>, now: Instant, max_len: usize, member: impl Fn(u64, PeerId) -> bool) -> Vec<Msg> {
+    pub fn sort(
+        &mut self,
+        fresh: Vec<Msg>,
+        now: Instant,
+        max_len: usize,
+        member: impl Fn(u64, PeerId) -> bool,
+    ) -> Vec<Msg> {
         let mut take = Vec::new();
         let mut keep: VecDeque<(Instant, Msg)> = VecDeque::new();
         let earlier = std::mem::take(&mut self.held);
-        let all = earlier.into_iter().chain(fresh.into_iter().map(|m| (now, m)));
+        let all = earlier
+            .into_iter()
+            .chain(fresh.into_iter().map(|m| (now, m)));
         for (at, m) in all {
             if m.2.len() > max_len {
                 continue;
@@ -110,7 +120,10 @@ mod tests {
         assert_eq!(log.get(7, 0), None, "the oldest went");
         assert_eq!(log.get(7, 9), None);
         assert_eq!(log.get(7, 10), Some(&10));
-        assert_eq!(log.get(7, MAX_KEPT as u32 + 9), Some(&(MAX_KEPT as u32 + 9)));
+        assert_eq!(
+            log.get(7, MAX_KEPT as u32 + 9),
+            Some(&(MAX_KEPT as u32 + 9))
+        );
         assert_eq!(log.get(7, MAX_KEPT as u32 + 10), None);
         assert_eq!(log.get(8, 0), None);
         log.forget(7);
@@ -123,7 +136,11 @@ mod tests {
         let mut inbox = Inbox::default();
         let t0 = Instant::now();
         let member = |lobby: u64, who: PeerId| lobby == 1 && who == p(2);
-        let fresh = vec![(1, p(2), b"hi".to_vec()), (1, p(3), b"not a member".to_vec()), (5, p(2), b"another lobby".to_vec())];
+        let fresh = vec![
+            (1, p(2), b"hi".to_vec()),
+            (1, p(3), b"not a member".to_vec()),
+            (5, p(2), b"another lobby".to_vec()),
+        ];
         let got = inbox.sort(fresh, t0, 4096, member);
         assert_eq!(got, vec![(1, p(2), b"hi".to_vec())]);
         // The others wait, and are dropped once they've waited too long.
@@ -131,7 +148,11 @@ mod tests {
         assert!(inbox.sort(vec![], t0 + HOLD_FOR, 4096, member).is_empty());
         assert!(inbox.held.is_empty());
         // Too long: dropped at once.
-        assert!(inbox.sort(vec![(1, p(2), vec![0; 4097])], t0, 4096, member).is_empty());
+        assert!(
+            inbox
+                .sort(vec![(1, p(2), vec![0; 4097])], t0, 4096, member)
+                .is_empty()
+        );
         assert!(inbox.held.is_empty());
     }
 
@@ -143,17 +164,24 @@ mod tests {
         assert!(first.is_empty());
         // Their join is known now: what waited comes first, then what's new.
         let later = t0 + Duration::from_millis(300);
-        let got = inbox.sort(vec![(1, p(4), b"again".to_vec())], later, 64, |_, who| who == p(4));
-        assert_eq!(got, vec![(1, p(4), b"hello".to_vec()), (1, p(4), b"again".to_vec())]);
+        let got = inbox.sort(vec![(1, p(4), b"again".to_vec())], later, 64, |_, who| {
+            who == p(4)
+        });
+        assert_eq!(
+            got,
+            vec![(1, p(4), b"hello".to_vec()), (1, p(4), b"again".to_vec())]
+        );
     }
 
     #[test]
     fn held_messages_are_bounded() {
         let mut inbox = Inbox::default();
         let t0 = Instant::now();
-        let flood: Vec<Msg> = (0..1000u32).map(|i| (u64::from(i), p(9), vec![1])).collect();
+        let flood: Vec<Msg> = (0..1000u32)
+            .map(|i| (u64::from(i), p(9), vec![1]))
+            .collect();
         assert!(inbox.sort(flood, t0, 64, |_, _| false).is_empty());
         assert_eq!(inbox.held.len(), MAX_HELD);
-        assert_eq!(inbox.held.back().unwrap().1 .0, 999, "the newest are kept");
+        assert_eq!(inbox.held.back().unwrap().1.0, 999, "the newest are kept");
     }
 }

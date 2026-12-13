@@ -10,7 +10,9 @@
 
 use std::sync::Arc;
 
-use peerparty_protocol::frame_ring::{BLOCK_SIZE, RingHeader, SLOTS, bytes_per_pixel, pixels_size, slot_bytes};
+use peerparty_protocol::frame_ring::{
+    BLOCK_SIZE, RingHeader, SLOTS, bytes_per_pixel, pixels_size, slot_bytes,
+};
 use peerparty_protocol::ipc::SurfaceMsg;
 use peerparty_protocol::transport::{FileShm, ShmBacking};
 
@@ -24,7 +26,10 @@ pub fn pixel_frames(compositor: Option<&str>) -> bool {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_core::inet::crypto::random_array::<8>().iter().map(|b| format!("{b:02x}")).collect()
+    peerparty_core::inet::crypto::random_array::<8>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// What keeps the block mapped (and its file, removed with it).
@@ -79,9 +84,20 @@ impl RingBlock {
     #[cfg(windows)]
     pub fn create(pid: u32) -> Option<Arc<RingBlock>> {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+        };
         let name = format!(r"Local\peerparty-ring-{pid}-{}", token());
-        let map = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, 4096, wide(&name).as_ptr()) };
+        let map = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                4096,
+                wide(&name).as_ptr(),
+            )
+        };
         if map.is_null() {
             return None;
         }
@@ -95,7 +111,12 @@ impl RingBlock {
             unsafe { CloseHandle(map) };
             return None;
         }
-        let b = RingBlock { name, view, keep: Keep::Mapping(map), pace: create_pace_event(pid) };
+        let b = RingBlock {
+            name,
+            view,
+            keep: Keep::Mapping(map),
+            pace: create_pace_event(pid),
+        };
         b.header().init();
         Some(Arc::new(b))
     }
@@ -103,19 +124,35 @@ impl RingBlock {
     /// A fresh block in a file of its own in `dir` (where the hook makes its pixel files
     /// too), for the copy with process id `pid`.
     pub fn create_file(dir: &std::path::Path, pid: u32) -> Option<Arc<RingBlock>> {
-        let file = FileShm::create(&dir.join(format!("peerparty-ring-{pid}-{}", token())), 4096).ok()?;
-        let name = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() }.to_env_string();
+        let file =
+            FileShm::create(&dir.join(format!("peerparty-ring-{pid}-{}", token())), 4096).ok()?;
+        let name = ShmBacking::FileMmap {
+            path: file.path.to_string_lossy().into_owned(),
+        }
+        .to_env_string();
         #[cfg(windows)]
         let (view, keep) = {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Foundation::CloseHandle;
-            use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
-            let map = unsafe { CreateFileMappingW(file.file.as_raw_handle(), std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()) };
+            use windows_sys::Win32::System::Memory::{
+                CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+            };
+            let map = unsafe {
+                CreateFileMappingW(
+                    file.file.as_raw_handle(),
+                    std::ptr::null(),
+                    PAGE_READWRITE,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
             if map.is_null() {
                 let _ = file.remove();
                 return None;
             }
-            let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
+            let view =
+                unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096) }.Value as *mut u8;
             if view.is_null() {
                 unsafe { CloseHandle(map) };
                 let _ = file.remove();
@@ -205,7 +242,8 @@ impl RingBlock {
 
 impl Drop for RingBlock {
     fn drop(&mut self) {
-        self.header().set_flag(peerparty_protocol::frame_ring::FLAG_COMPOSITOR_LIVE, false);
+        self.header()
+            .set_flag(peerparty_protocol::frame_ring::FLAG_COMPOSITOR_LIVE, false);
         self.signal_pace();
         #[cfg(windows)]
         {
@@ -214,7 +252,11 @@ impl Drop for RingBlock {
             if let Some((_, h)) = self.pace.take() {
                 unsafe { CloseHandle(h) };
             }
-            unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() }) };
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.view.cast(),
+                })
+            };
             match &mut self.keep {
                 Keep::Mapping(map) => unsafe {
                     CloseHandle(*map);
@@ -255,8 +297,19 @@ impl ReadMap {
         {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Foundation::CloseHandle;
-            use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
-            let map = unsafe { CreateFileMappingW(f.file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()) };
+            use windows_sys::Win32::System::Memory::{
+                CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+            };
+            let map = unsafe {
+                CreateFileMappingW(
+                    f.file.as_raw_handle(),
+                    std::ptr::null(),
+                    PAGE_READONLY,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
             if map.is_null() {
                 return None;
             }
@@ -270,8 +323,20 @@ impl ReadMap {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.file.as_raw_fd(), 0) };
-            (ptr != libc::MAP_FAILED).then(|| ReadMap { ptr: ptr as *const u8, len })
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    f.file.as_raw_fd(),
+                    0,
+                )
+            };
+            (ptr != libc::MAP_FAILED).then(|| ReadMap {
+                ptr: ptr as *const u8,
+                len,
+            })
         }
     }
 }
@@ -281,7 +346,9 @@ impl Drop for ReadMap {
         #[cfg(windows)]
         unsafe {
             use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr as *mut _ });
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr as *mut _,
+            });
             windows_sys::Win32::Foundation::CloseHandle(self.map);
         }
         #[cfg(unix)]
@@ -315,14 +382,28 @@ impl PixelFrames {
     pub fn open(m: &SurfaceMsg) -> Option<PixelFrames> {
         let path = m.pixels.as_ref()?;
         let bpp = bytes_per_pixel(m.format)?;
-        if m.width == 0 || m.height == 0 || u64::from(m.stride) < u64::from(m.width) * u64::from(bpp) {
-            eprintln!("peerparty: session: a copy's pixel frames ({}x{}, stride {}) don't add up; its pane stays on its window", m.width, m.height, m.stride);
+        if m.width == 0
+            || m.height == 0
+            || u64::from(m.stride) < u64::from(m.width) * u64::from(bpp)
+        {
+            eprintln!(
+                "peerparty: session: a copy's pixel frames ({}x{}, stride {}) don't add up; its pane stays on its window",
+                m.width, m.height, m.stride
+            );
             return None;
         }
-        let (Some(size), Some(slot)) = (pixels_size(m.stride, m.height), slot_bytes(m.stride, m.height)) else { return None };
+        let (Some(size), Some(slot)) = (
+            pixels_size(m.stride, m.height),
+            slot_bytes(m.stride, m.height),
+        ) else {
+            return None;
+        };
         let map = ReadMap::open(std::path::Path::new(path))?;
         if map.len < size {
-            eprintln!("peerparty: session: a copy's pixel file is {} bytes, smaller than its {size} bytes of frames", map.len);
+            eprintln!(
+                "peerparty: session: a copy's pixel file is {} bytes, smaller than its {size} bytes of frames",
+                map.len
+            );
             return None;
         }
         Some(PixelFrames {
@@ -340,7 +421,12 @@ impl PixelFrames {
     /// Slot `i`'s rows (`stride` bytes each, `height` of them).
     pub fn slot(&self, i: usize) -> &[u8] {
         let i = i % SLOTS;
-        unsafe { std::slice::from_raw_parts(self.map.ptr.add(i * self.slot), self.stride as usize * self.height as usize) }
+        unsafe {
+            std::slice::from_raw_parts(
+                self.map.ptr.add(i * self.slot),
+                self.stride as usize * self.height as usize,
+            )
+        }
     }
 }
 
@@ -376,18 +462,50 @@ mod tests {
         let p = PixelFrames::open(&m).expect("mapped");
         assert_eq!(p.slot(1)[0], 0xab);
         assert_eq!(p.slot(0).len(), (stride * h) as usize);
-        assert!(PixelFrames::open(&SurfaceMsg { height: 4000, ..m.clone() }).is_none(), "a file too small for its frames");
-        assert!(PixelFrames::open(&SurfaceMsg { width: 0, ..m.clone() }).is_none(), "an empty frame");
-        assert!(PixelFrames::open(&SurfaceMsg { height: 0, ..m.clone() }).is_none(), "an empty frame");
-        assert!(PixelFrames::open(&SurfaceMsg { pixels: None, ..m.clone() }).is_none());
+        assert!(
+            PixelFrames::open(&SurfaceMsg {
+                height: 4000,
+                ..m.clone()
+            })
+            .is_none(),
+            "a file too small for its frames"
+        );
+        assert!(
+            PixelFrames::open(&SurfaceMsg {
+                width: 0,
+                ..m.clone()
+            })
+            .is_none(),
+            "an empty frame"
+        );
+        assert!(
+            PixelFrames::open(&SurfaceMsg {
+                height: 0,
+                ..m.clone()
+            })
+            .is_none(),
+            "an empty frame"
+        );
+        assert!(
+            PixelFrames::open(&SurfaceMsg {
+                pixels: None,
+                ..m.clone()
+            })
+            .is_none()
+        );
         drop(p);
 
         let ring = RingBlock::create_file(&dir, 1).expect("a ring file");
         assert!(ring.is_file() && ring.header().valid());
-        let Some(ShmBacking::FileMmap { path: rp }) = ShmBacking::parse(&ring.name) else { panic!("{}", ring.name) };
+        let Some(ShmBacking::FileMmap { path: rp }) = ShmBacking::parse(&ring.name) else {
+            panic!("{}", ring.name)
+        };
         assert!(std::path::Path::new(&rp).is_file());
         drop(ring);
-        assert!(!std::path::Path::new(&rp).exists(), "removed with the block");
+        assert!(
+            !std::path::Path::new(&rp).exists(),
+            "removed with the block"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -407,7 +525,10 @@ mod tests {
             wake_ring.signal_pace();
         });
 
-        let ts = libc::timespec { tv_sec: 1, tv_nsec: 0 };
+        let ts = libc::timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        };
         let start = std::time::Instant::now();
         let rc = unsafe {
             libc::syscall(

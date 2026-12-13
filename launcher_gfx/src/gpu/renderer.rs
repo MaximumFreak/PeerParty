@@ -137,10 +137,29 @@ impl Renderer {
         let mut adapter = 0usize;
         if f4 != 0 {
             // IDXGIFactory4::EnumAdapterByLuid is slot 26.
-            vcall!(f4, 26, fn(Luid, *const Guid, *mut usize) -> i32, luid, &IID_IDXGIADAPTER, &mut adapter);
+            vcall!(
+                f4,
+                26,
+                fn(Luid, *const Guid, *mut usize) -> i32,
+                luid,
+                &IID_IDXGIADAPTER,
+                &mut adapter
+            );
         }
-        type Create = unsafe extern "system" fn(usize, u32, usize, u32, *const u32, u32, u32, *mut usize, *mut u32, *mut usize) -> i32;
-        let create: Option<Create> = system_proc("d3d11.dll", c"D3D11CreateDevice").map(|p| unsafe { std::mem::transmute(p) });
+        type Create = unsafe extern "system" fn(
+            usize,
+            u32,
+            usize,
+            u32,
+            *const u32,
+            u32,
+            u32,
+            *mut usize,
+            *mut u32,
+            *mut usize,
+        ) -> i32;
+        let create: Option<Create> = system_proc("d3d11.dll", c"D3D11CreateDevice")
+            .map(|p| unsafe { std::mem::transmute(p) });
         let mut r = Renderer {
             hwnd,
             luid,
@@ -185,7 +204,9 @@ impl Renderer {
             release(o);
         }
         if !ok {
-            eprintln!("peerparty: session: the window can't draw the copies' frames itself; their windows are shown instead");
+            eprintln!(
+                "peerparty: session: the window can't draw the copies' frames itself; their windows are shown instead"
+            );
         }
         ok.then_some(r)
     }
@@ -215,17 +236,48 @@ impl Renderer {
         if self.dev1 == 0 || self.dev5 == 0 || self.ctx4 == 0 || f2 == 0 {
             return false;
         }
-        let (Some(vs), Some(ps), Some(cursor_ps)) = (compile(c"vs", c"vs_4_0"), compile(c"ps", c"ps_4_0"), compile(c"cursor_ps", c"ps_4_0")) else {
+        let (Some(vs), Some(ps), Some(cursor_ps)) = (
+            compile(c"vs", c"vs_4_0"),
+            compile(c"ps", c"ps_4_0"),
+            compile(c"cursor_ps", c"ps_4_0"),
+        ) else {
             return false;
         };
         let ok = |hr: i32| hr >= 0;
         // D3D11_BUFFER_DESC: 16 bytes, DEFAULT, CONSTANT_BUFFER.
         let cb: [u32; 6] = [std::mem::size_of::<PaneParams>() as u32, 0, 0x4, 0, 0, 0];
-        if !ok(vcall!(self.dev, 12, fn(*const u8, usize, usize, *mut usize) -> i32, vs.as_ptr(), vs.len(), 0, &mut self.vs))
-            || !ok(vcall!(self.dev, 15, fn(*const u8, usize, usize, *mut usize) -> i32, ps.as_ptr(), ps.len(), 0, &mut self.ps))
-            || !ok(vcall!(self.dev, 15, fn(*const u8, usize, usize, *mut usize) -> i32, cursor_ps.as_ptr(), cursor_ps.len(), 0, &mut self.cursor_ps))
-            || !ok(vcall!(self.dev, 3, fn(*const u32, usize, *mut usize) -> i32, cb.as_ptr(), 0, &mut self.cb))
-        {
+        if !ok(vcall!(
+            self.dev,
+            12,
+            fn(*const u8, usize, usize, *mut usize) -> i32,
+            vs.as_ptr(),
+            vs.len(),
+            0,
+            &mut self.vs
+        )) || !ok(vcall!(
+            self.dev,
+            15,
+            fn(*const u8, usize, usize, *mut usize) -> i32,
+            ps.as_ptr(),
+            ps.len(),
+            0,
+            &mut self.ps
+        )) || !ok(vcall!(
+            self.dev,
+            15,
+            fn(*const u8, usize, usize, *mut usize) -> i32,
+            cursor_ps.as_ptr(),
+            cursor_ps.len(),
+            0,
+            &mut self.cursor_ps
+        )) || !ok(vcall!(
+            self.dev,
+            3,
+            fn(*const u32, usize, *mut usize) -> i32,
+            cb.as_ptr(),
+            0,
+            &mut self.cb
+        )) {
             return false;
         }
         // D3D11_BLEND_DESC: opaque overwrite on render target 0, all colour channels on.
@@ -262,13 +314,43 @@ impl Renderer {
         sampler[5] = 1;
         sampler[6] = 1;
         sampler[12] = f32::MAX.to_bits();
-        if !ok(vcall!(self.dev, 20, fn(*const u32, *mut usize) -> i32, blend.as_ptr(), &mut self.blend))
-            || !ok(vcall!(self.dev, 20, fn(*const u32, *mut usize) -> i32, cursor_blend.as_ptr(), &mut self.cursor_blend))
-            || !ok(vcall!(self.dev, 21, fn(*const u32, *mut usize) -> i32, depth.as_ptr(), &mut self.depth))
-            || !ok(vcall!(self.dev, 22, fn(*const u32, *mut usize) -> i32, raster.as_ptr(), &mut self.raster))
-            || !ok(vcall!(self.dev, 22, fn(*const u32, *mut usize) -> i32, raster_scissor.as_ptr(), &mut self.raster_scissor))
-            || !ok(vcall!(self.dev, 23, fn(*const u32, *mut usize) -> i32, sampler.as_ptr(), &mut self.sampler))
-        {
+        if !ok(vcall!(
+            self.dev,
+            20,
+            fn(*const u32, *mut usize) -> i32,
+            blend.as_ptr(),
+            &mut self.blend
+        )) || !ok(vcall!(
+            self.dev,
+            20,
+            fn(*const u32, *mut usize) -> i32,
+            cursor_blend.as_ptr(),
+            &mut self.cursor_blend
+        )) || !ok(vcall!(
+            self.dev,
+            21,
+            fn(*const u32, *mut usize) -> i32,
+            depth.as_ptr(),
+            &mut self.depth
+        )) || !ok(vcall!(
+            self.dev,
+            22,
+            fn(*const u32, *mut usize) -> i32,
+            raster.as_ptr(),
+            &mut self.raster
+        )) || !ok(vcall!(
+            self.dev,
+            22,
+            fn(*const u32, *mut usize) -> i32,
+            raster_scissor.as_ptr(),
+            &mut self.raster_scissor
+        )) || !ok(vcall!(
+            self.dev,
+            23,
+            fn(*const u32, *mut usize) -> i32,
+            sampler.as_ptr(),
+            &mut self.sampler
+        )) {
             return false;
         }
         note_external_osd();
@@ -277,7 +359,10 @@ impl Renderer {
             return false;
         }
         if self.display.hdr {
-            eprintln!("peerparty: session: the window's display is in HDR; it draws in scRGB (SDR white {:.0} nits)", self.display.sdr_white * 80.0);
+            eprintln!(
+                "peerparty: session: the window's display is in HDR; it draws in scRGB (SDR white {:.0} nits)",
+                self.display.sdr_white * 80.0
+            );
         }
         true
     }
@@ -285,7 +370,12 @@ impl Renderer {
     /// Creates and binds either a premultiplied DirectComposition flip swap chain (when
     /// GDI labels or fallback DWM thumbnails need to show through) or an opaque HWND
     /// flip-model swap chain (allowing Windows Independent Flip and tearing).
-    pub(super) fn attach_swap_chain(&mut self, f2: usize, use_composition: bool, allow_no_tearing: bool) -> bool {
+    pub(super) fn attach_swap_chain(
+        &mut self,
+        f2: usize,
+        use_composition: bool,
+        allow_no_tearing: bool,
+    ) -> bool {
         let (w, h) = client_size(self.hwnd);
         let (w, h) = (w.max(1), h.max(1));
         let (format, space) = self.display.swap_format();
@@ -337,7 +427,13 @@ impl Renderer {
             vcall!(self.ctx, 110, fn() -> ()); // ClearState
             vcall!(self.ctx, 111, fn() -> ()); // Flush
         }
-        for o in [&mut self.dcomp_visual, &mut self.dcomp_target, &mut self.dcomp_dev, &mut self.rtv, &mut self.swap] {
+        for o in [
+            &mut self.dcomp_visual,
+            &mut self.dcomp_target,
+            &mut self.dcomp_dev,
+            &mut self.rtv,
+            &mut self.swap,
+        ] {
             release(*o);
             *o = 0;
         }
@@ -354,7 +450,11 @@ impl Renderer {
         self.switch_swap_chain_for(use_composition, true)
     }
 
-    pub(super) fn switch_swap_chain_for(&mut self, use_composition: bool, allow_no_tearing: bool) -> bool {
+    pub(super) fn switch_swap_chain_for(
+        &mut self,
+        use_composition: bool,
+        allow_no_tearing: bool,
+    ) -> bool {
         if self.composition == use_composition && self.swap != 0 {
             return true;
         }
@@ -374,7 +474,14 @@ impl Renderer {
     /// `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` when supported. When `allow_no_tearing_fallback`
     /// is false (switching specifically for unsynced tearing), a tearing rejection fails so
     /// the caller stays on DirectComposition instead of creating a throwaway swap chain.
-    pub(super) fn setup_hwnd_flip(&mut self, f2: usize, w: u32, h: u32, format: u32, allow_no_tearing_fallback: bool) -> bool {
+    pub(super) fn setup_hwnd_flip(
+        &mut self,
+        f2: usize,
+        w: u32,
+        h: u32,
+        format: u32,
+        allow_no_tearing_fallback: bool,
+    ) -> bool {
         let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         if self.allow_tearing {
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
@@ -383,7 +490,17 @@ impl Renderer {
         // DXGI_SWAP_EFFECT_FLIP_DISCARD (4), DXGI_ALPHA_MODE_UNSPECIFIED (0).
         let mut desc: [u32; 12] = [w, h, format, 0, 1, 0, 0x20, 3, 0, 4, 0, flags];
         // IDXGIFactory2::CreateSwapChainForHwnd is slot 15.
-        let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
+        let hr = vcall!(
+            f2,
+            15,
+            fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32,
+            self.dev,
+            self.hwnd,
+            desc.as_ptr(),
+            0,
+            0,
+            &mut self.swap
+        );
         if hr >= 0 && self.swap != 0 {
             self.composition = false;
             return true;
@@ -393,7 +510,17 @@ impl Renderer {
             self.allow_tearing = false;
             if allow_no_tearing_fallback {
                 desc[11] = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-                let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
+                let hr = vcall!(
+                    f2,
+                    15,
+                    fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32,
+                    self.dev,
+                    self.hwnd,
+                    desc.as_ptr(),
+                    0,
+                    0,
+                    &mut self.swap
+                );
                 if hr >= 0 && self.swap != 0 {
                     self.composition = false;
                     return true;
@@ -408,7 +535,9 @@ impl Renderer {
     /// binds it to `self.hwnd` via `dcomp.dll` from System32.
     pub(super) fn setup_composition(&mut self, f2: usize, w: u32, h: u32, format: u32) -> bool {
         type CreateDComp = unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32;
-        let Some(create_fn) = system_proc("dcomp.dll", c"DCompositionCreateDevice") else { return false };
+        let Some(create_fn) = system_proc("dcomp.dll", c"DCompositionCreateDevice") else {
+            return false;
+        };
         let create: CreateDComp = unsafe { std::mem::transmute(create_fn) };
         let dxgi_dev = query(self.dev, &IID_IDXGIDEVICE);
         if dxgi_dev == 0 {
@@ -423,7 +552,20 @@ impl Renderer {
         // DXGI_SWAP_CHAIN_DESC1: 3 buffers, DXGI_SCALING_STRETCH (0),
         // DXGI_SWAP_EFFECT_FLIP_DISCARD (4), DXGI_ALPHA_MODE_PREMULTIPLIED (1),
         // DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT (0x40).
-        let desc: [u32; 12] = [w, h, format, 0, 1, 0, 0x20, 3, 0, 4, 1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT];
+        let desc: [u32; 12] = [
+            w,
+            h,
+            format,
+            0,
+            1,
+            0,
+            0x20,
+            3,
+            0,
+            4,
+            1,
+            DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+        ];
         let mut swap = 0usize;
         let mut target = 0usize;
         let mut visual = 0usize;
@@ -431,9 +573,24 @@ impl Renderer {
         // IDCompositionDevice::CreateTargetForHwnd (6, topmost=TRUE) & CreateVisual (7),
         // IDCompositionVisual::SetContent (15), IDCompositionTarget::SetRoot (3).
         // `Commit()` is deferred until immediately after `Present()` draws a valid frame.
-        let ok = vcall!(f2, 24, fn(usize, *const u32, usize, *mut usize) -> i32, self.dev, desc.as_ptr(), 0, &mut swap) >= 0
+        let ok = vcall!(
+            f2,
+            24,
+            fn(usize, *const u32, usize, *mut usize) -> i32,
+            self.dev,
+            desc.as_ptr(),
+            0,
+            &mut swap
+        ) >= 0
             && swap != 0
-            && vcall!(dcomp_dev, 6, fn(HWND, i32, *mut usize) -> i32, self.hwnd, 1, &mut target) >= 0
+            && vcall!(
+                dcomp_dev,
+                6,
+                fn(HWND, i32, *mut usize) -> i32,
+                self.hwnd,
+                1,
+                &mut target
+            ) >= 0
             && target != 0
             && vcall!(dcomp_dev, 7, fn(*mut usize) -> i32, &mut visual) >= 0
             && visual != 0
@@ -477,7 +634,9 @@ impl Renderer {
         let monitor = monitor_of(self.hwnd);
         let d = if monitor != self.monitor {
             self.monitor = monitor;
-            self.probe.monitor.store(monitor, std::sync::atomic::Ordering::Release);
+            self.probe
+                .monitor
+                .store(monitor, std::sync::atomic::Ordering::Release);
             display_of(monitor)
         } else {
             match self.probe.take(monitor) {
@@ -491,7 +650,14 @@ impl Renderer {
         let was = std::mem::replace(&mut self.display, d);
         self.params = None;
         if was.hdr != d.hdr {
-            eprintln!("peerparty: session: the window's display is {}", if d.hdr { "in HDR now; it draws in scRGB" } else { "in SDR now" });
+            eprintln!(
+                "peerparty: session: the window's display is {}",
+                if d.hdr {
+                    "in HDR now; it draws in scRGB"
+                } else {
+                    "in SDR now"
+                }
+            );
             // Resized at the next `target`, in the new format.
             self.size = (0, 0);
         }
@@ -501,7 +667,11 @@ impl Renderer {
     /// The back buffer's view, the buffers resized first if the window's client area was
     /// (or the display wants another format, or a DirectComposition `size_override` is active).
     pub(super) fn target(&mut self, size_override: Option<(u32, u32)>) -> Option<usize> {
-        let (w, h) = resolve_target_size(self.composition && self.dcomp_dev != 0, client_size(self.hwnd), size_override);
+        let (w, h) = resolve_target_size(
+            self.composition && self.dcomp_dev != 0,
+            client_size(self.hwnd),
+            size_override,
+        );
         if (w, h) != self.size && w > 0 && h > 0 {
             release(self.rtv);
             self.rtv = 0;
@@ -510,7 +680,17 @@ impl Renderer {
             // IDXGISwapChain::ResizeBuffers (13), same count, the display's format, the
             // same flags (`ALLOW_TEARING` must be preserved when created with it).
             let flags = self.swap_flags();
-            if vcall!(self.swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, w, h, format, flags) < 0 {
+            if vcall!(
+                self.swap,
+                13,
+                fn(u32, u32, u32, u32, u32) -> i32,
+                0,
+                w,
+                h,
+                format,
+                flags
+            ) < 0
+            {
                 return None;
             }
             self.set_color_space(space);
@@ -521,10 +701,25 @@ impl Renderer {
         }
         if self.rtv == 0 {
             let mut tex = 0usize;
-            if vcall!(self.swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D11TEXTURE2D, &mut tex) < 0 {
+            if vcall!(
+                self.swap,
+                9,
+                fn(u32, *const Guid, *mut usize) -> i32,
+                0,
+                &IID_ID3D11TEXTURE2D,
+                &mut tex
+            ) < 0
+            {
                 return None;
             }
-            vcall!(self.dev, 9, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut self.rtv);
+            vcall!(
+                self.dev,
+                9,
+                fn(usize, usize, *mut usize) -> i32,
+                tex,
+                0,
+                &mut self.rtv
+            );
             release(tex);
         }
         (self.rtv != 0).then_some(self.rtv)
@@ -532,15 +727,34 @@ impl Renderer {
 
     /// A pixel pane's frame in `slot` (sequence `seq`) uploaded, unless it already is.
     pub(super) fn upload(&self, o: &mut Opened, slot: usize, seq: u32) {
-        let Some(p) = o.surface.pixels.as_ref().filter(|_| o.uploaded != Some((slot, seq))) else { return };
+        let Some(p) = o
+            .surface
+            .pixels
+            .as_ref()
+            .filter(|_| o.uploaded != Some((slot, seq)))
+        else {
+            return;
+        };
         let mut mapped = [0usize; 2];
         // ID3D11DeviceContext::Map (14), WRITE_DISCARD; Unmap (15).
-        if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, o.tex[0], 0, 4, 0, &mut mapped) < 0 {
+        if vcall!(
+            self.ctx,
+            14,
+            fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
+            o.tex[0],
+            0,
+            4,
+            0,
+            &mut mapped
+        ) < 0
+        {
             return;
         }
         let pitch = mapped[1] & 0xffff_ffff;
         let rows = p.slot(slot);
-        let n = (p.width as usize).saturating_mul(peerparty_protocol::frame_ring::bytes_per_pixel(p.format).unwrap_or(4) as usize);
+        let n = (p.width as usize).saturating_mul(
+            peerparty_protocol::frame_ring::bytes_per_pixel(p.format).unwrap_or(4) as usize,
+        );
         let stride = p.stride as usize;
         let height = p.height as usize;
         let valid = mapped[0] != 0
@@ -550,7 +764,13 @@ impl Renderer {
         if valid {
             for y in 0..height {
                 let from = &rows[y * stride..y * stride + n];
-                unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (mapped[0] + y * pitch) as *mut u8, n) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        from.as_ptr(),
+                        (mapped[0] + y * pitch) as *mut u8,
+                        n,
+                    )
+                };
             }
         }
         vcall!(self.ctx, 15, fn(usize, u32) -> (), o.tex[0], 0);
@@ -561,14 +781,46 @@ impl Renderer {
 
     /// A copy's textures and fences, opened here; for pixels, a texture to upload them to.
     pub(super) fn open(&self, s: &Arc<SharedSurface>) -> Option<Opened> {
-        let format = if s.pixels.is_some() { view_format(s.format) } else { shared_srv_format(s.format) };
+        let format = if s.pixels.is_some() {
+            view_format(s.format)
+        } else {
+            shared_srv_format(s.format)
+        };
         let input = input_of(format, s.color_space);
-        let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, armed_fence: 0, last_submitted_fence: 0, stall_cooldown: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
+        let mut o = Opened {
+            surface: s.clone(),
+            tex: [0; SLOTS],
+            srv: [0; SLOTS],
+            content: 0,
+            armed_fence: 0,
+            last_submitted_fence: 0,
+            stall_cooldown: 0,
+            release: 0,
+            released: 0,
+            input,
+            pixels: false,
+            uploaded: None,
+            last: None,
+        };
         if let Some(p) = &s.pixels {
             // D3D11_TEXTURE2D_DESC: DYNAMIC, SHADER_RESOURCE, CPU_ACCESS_WRITE.
             let desc: [u32; 11] = [p.width, p.height, 1, 1, format, 1, 0, 2, 0x8, 0x10000, 0];
-            if vcall!(self.dev, 5, fn(*const u32, usize, *mut usize) -> i32, desc.as_ptr(), 0, &mut o.tex[0]) < 0
-                || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, o.tex[0], 0, &mut o.srv[0]) < 0
+            if vcall!(
+                self.dev,
+                5,
+                fn(*const u32, usize, *mut usize) -> i32,
+                desc.as_ptr(),
+                0,
+                &mut o.tex[0]
+            ) < 0
+                || vcall!(
+                    self.dev,
+                    7,
+                    fn(usize, usize, *mut usize) -> i32,
+                    o.tex[0],
+                    0,
+                    &mut o.srv[0]
+                ) < 0
             {
                 return None;
             }
@@ -577,18 +829,42 @@ impl Renderer {
         }
         for i in 0..SLOTS {
             // ID3D11Device1::OpenSharedResource1 is slot 48.
-            if vcall!(self.dev1, 48, fn(HANDLE, *const Guid, *mut usize) -> i32, s.textures[i], &IID_ID3D11TEXTURE2D, &mut o.tex[i]) < 0 {
+            if vcall!(
+                self.dev1,
+                48,
+                fn(HANDLE, *const Guid, *mut usize) -> i32,
+                s.textures[i],
+                &IID_ID3D11TEXTURE2D,
+                &mut o.tex[i]
+            ) < 0
+            {
                 return None;
             }
             // D3D11_SHADER_RESOURCE_VIEW_DESC: TEXTURE2D, mip 0, one level.
             let desc: [u32; 6] = [format, 4, 0, 1, 0, 0];
-            if vcall!(self.dev, 7, fn(usize, *const u32, *mut usize) -> i32, o.tex[i], desc.as_ptr(), &mut o.srv[i]) < 0 {
+            if vcall!(
+                self.dev,
+                7,
+                fn(usize, *const u32, *mut usize) -> i32,
+                o.tex[i],
+                desc.as_ptr(),
+                &mut o.srv[i]
+            ) < 0
+            {
                 return None;
             }
         }
         // ID3D11Device5::OpenSharedFence is slot 67.
         for (h, out) in [(s.content, &mut o.content), (s.release, &mut o.release)] {
-            if vcall!(self.dev5, 67, fn(HANDLE, *const Guid, *mut usize) -> i32, h, &IID_ID3D11FENCE, out) < 0 {
+            if vcall!(
+                self.dev5,
+                67,
+                fn(HANDLE, *const Guid, *mut usize) -> i32,
+                h,
+                &IID_ID3D11FENCE,
+                out
+            ) < 0
+            {
                 return None;
             }
         }

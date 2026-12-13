@@ -4,12 +4,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Seconds since 1970 (0 before it).
 pub fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Milliseconds since 1970 (0 before it).
 pub fn millis(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// (year, month, day) of a day counted from 1970-01-01 (Howard Hinnant's
@@ -46,7 +51,9 @@ pub fn iso(t: SystemTime) -> String {
 /// the way Steam's Web API tells its server time.
 pub fn ctime(secs: i64) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let secs = secs.max(0);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let (year, month, day) = civil(days);
@@ -75,11 +82,17 @@ mod tests {
         assert_eq!(iso(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
         let t = UNIX_EPOCH + Duration::from_millis(1_793_437_200_123);
         assert_eq!(iso(t), "2026-10-31T09:00:00.123Z");
-        assert_eq!(iso(UNIX_EPOCH + Duration::from_millis(1_793_352_900_123)), "2026-10-30T09:35:00.123Z");
+        assert_eq!(
+            iso(UNIX_EPOCH + Duration::from_millis(1_793_352_900_123)),
+            "2026-10-30T09:35:00.123Z"
+        );
         let leap = UNIX_EPOCH + Duration::from_secs(951_782_400); // 2000-02-29
         assert_eq!(iso(leap), "2000-02-29T00:00:00.000Z");
         // Before 1970 is 1970.
-        assert_eq!(iso(UNIX_EPOCH - Duration::from_secs(5)), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            iso(UNIX_EPOCH - Duration::from_secs(5)),
+            "1970-01-01T00:00:00.000Z"
+        );
     }
 
     #[test]

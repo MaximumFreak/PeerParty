@@ -15,9 +15,9 @@
 //!   (split screen seats gamepads) and read at rest. Vibration reaches the copy's own
 //!   controller alone: its gamepad once learnt, else its XInput slot.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::{Mutex, traced};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_protocol::input_shm::VirtualPad;
 use retour::GenericDetour;
@@ -26,7 +26,8 @@ use super::{Policy, arm_once as arm, module, policy, proc_addr, release, slot};
 use crate::log;
 
 type GamepadReading = unsafe extern "system" fn(usize, *mut u8) -> i32;
-type RawReading = unsafe extern "system" fn(usize, u32, *mut u8, u32, *mut i32, u32, *mut f64, *mut u64) -> i32;
+type RawReading =
+    unsafe extern "system" fn(usize, u32, *mut u8, u32, *mut i32, u32, *mut f64, *mut u64) -> i32;
 type PutVibration = unsafe extern "system" fn(usize, Vibration) -> i32;
 type RoGetFactory = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32;
 type GetVectorView = unsafe extern "system" fn(usize, *mut usize) -> i32;
@@ -67,10 +68,12 @@ pub(super) fn take_reads() -> u32 {
     WGI_READS.swap(0, Ordering::Relaxed)
 }
 /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).
-static AXES: traced::Mutex<Vec<(usize, Vec<f64>)>> = traced::Mutex::new("input.wgi.axes", Vec::new());
+static AXES: traced::Mutex<Vec<(usize, Vec<f64>)>> =
+    traced::Mutex::new("input.wgi.axes", Vec::new());
 const MAX_HELD_RAW: usize = 16;
 /// Where each raw controller's axes sit while passing through.
-static REST: traced::Mutex<Vec<(usize, Vec<Rest>)>> = traced::Mutex::new("input.wgi.rest", Vec::new());
+static REST: traced::Mutex<Vec<(usize, Vec<Rest>)>> =
+    traced::Mutex::new("input.wgi.rest", Vec::new());
 
 /// How often an axis was seen in each twentieth of its range (0..=1).
 #[derive(Clone, Copy, Default)]
@@ -111,20 +114,90 @@ fn held_axis(rest: Option<f64>, at_open: f64) -> f64 {
     }
 }
 
-const IID_GAMEPAD_STATICS: [u8; 16] = super::guid(0x8BBCE529, 0xD49C, 0x39E9, [0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8]);
-const IID_RAW_STATICS: [u8; 16] = super::guid(0xEB8D0792, 0xE95A, 0x4B19, [0xAF, 0xC7, 0x0A, 0x59, 0xF8, 0xBF, 0x75, 0x9E]);
-const IID_NAV_STATICS: [u8; 16] = super::guid(0x2F14930A, 0xF6F8, 0x4A48, [0x8D, 0x89, 0x94, 0x78, 0x6C, 0xCA, 0x0C, 0x2E]);
-const IID_ARCADE_STATICS: [u8; 16] = super::guid(0x5C37B8C8, 0x37B1, 0x4AD8, [0x94, 0x58, 0x20, 0x0F, 0x1A, 0x30, 0x01, 0x8E]);
-const IID_FLIGHT_STATICS: [u8; 16] = super::guid(0x5514924A, 0xFECC, 0x435E, [0x83, 0xDC, 0x5C, 0xEC, 0x8A, 0x18, 0xA5, 0x20]);
-const IID_WHEEL_STATICS: [u8; 16] = super::guid(0x3AC12CD5, 0x581B, 0x4936, [0x9F, 0x94, 0x69, 0xF1, 0xE6, 0x51, 0x4C, 0x7D]);
-const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = super::guid(0x43C0C035, 0xBB73, 0x4756, [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD]);
-const IID_IUNKNOWN: [u8; 16] = super::guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
-const IID_IINSPECTABLE: [u8; 16] = super::guid(0xAF86E2E0, 0xB12D, 0x4C6A, [0x9C, 0x5A, 0xD7, 0xAA, 0x65, 0x10, 0x1E, 0x90]);
-const IID_IWEAK_REFERENCE_SOURCE: [u8; 16] = super::guid(0x00000038, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
-const IID_IAGILEOBJECT: [u8; 16] = super::guid(0x94EA2B94, 0xE9CC, 0x49E0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
-const IID_EVENT_HANDLER_GAMEPAD: [u8; 16] = super::guid(0x8A7639EE, 0x624A, 0x501A, [0xBB, 0x53, 0x56, 0x2D, 0x1E, 0xC1, 0x1B, 0x52]);
-const IID_EVENT_HANDLER_RAW: [u8; 16] = super::guid(0x00621C22, 0x42E8, 0x529F, [0x92, 0x70, 0x83, 0x6B, 0x32, 0x93, 0x1D, 0x72]);
-const IID_EVENT_HANDLER_NAV: [u8; 16] = super::guid(0x9EAEC424, 0x75C1, 0x5871, [0x8D, 0xA9, 0xCE, 0x59, 0x0C, 0x65, 0x30, 0x45]);
+const IID_GAMEPAD_STATICS: [u8; 16] = super::guid(
+    0x8BBCE529,
+    0xD49C,
+    0x39E9,
+    [0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8],
+);
+const IID_RAW_STATICS: [u8; 16] = super::guid(
+    0xEB8D0792,
+    0xE95A,
+    0x4B19,
+    [0xAF, 0xC7, 0x0A, 0x59, 0xF8, 0xBF, 0x75, 0x9E],
+);
+const IID_NAV_STATICS: [u8; 16] = super::guid(
+    0x2F14930A,
+    0xF6F8,
+    0x4A48,
+    [0x8D, 0x89, 0x94, 0x78, 0x6C, 0xCA, 0x0C, 0x2E],
+);
+const IID_ARCADE_STATICS: [u8; 16] = super::guid(
+    0x5C37B8C8,
+    0x37B1,
+    0x4AD8,
+    [0x94, 0x58, 0x20, 0x0F, 0x1A, 0x30, 0x01, 0x8E],
+);
+const IID_FLIGHT_STATICS: [u8; 16] = super::guid(
+    0x5514924A,
+    0xFECC,
+    0x435E,
+    [0x83, 0xDC, 0x5C, 0xEC, 0x8A, 0x18, 0xA5, 0x20],
+);
+const IID_WHEEL_STATICS: [u8; 16] = super::guid(
+    0x3AC12CD5,
+    0x581B,
+    0x4936,
+    [0x9F, 0x94, 0x69, 0xF1, 0xE6, 0x51, 0x4C, 0x7D],
+);
+const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = super::guid(
+    0x43C0C035,
+    0xBB73,
+    0x4756,
+    [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD],
+);
+const IID_IUNKNOWN: [u8; 16] = super::guid(
+    0x00000000,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+const IID_IINSPECTABLE: [u8; 16] = super::guid(
+    0xAF86E2E0,
+    0xB12D,
+    0x4C6A,
+    [0x9C, 0x5A, 0xD7, 0xAA, 0x65, 0x10, 0x1E, 0x90],
+);
+const IID_IWEAK_REFERENCE_SOURCE: [u8; 16] = super::guid(
+    0x00000038,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+const IID_IAGILEOBJECT: [u8; 16] = super::guid(
+    0x94EA2B94,
+    0xE9CC,
+    0x49E0,
+    [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90],
+);
+const IID_EVENT_HANDLER_GAMEPAD: [u8; 16] = super::guid(
+    0x8A7639EE,
+    0x624A,
+    0x501A,
+    [0xBB, 0x53, 0x56, 0x2D, 0x1E, 0xC1, 0x1B, 0x52],
+);
+const IID_EVENT_HANDLER_RAW: [u8; 16] = super::guid(
+    0x00621C22,
+    0x42E8,
+    0x529F,
+    [0x92, 0x70, 0x83, 0x6B, 0x32, 0x93, 0x1D, 0x72],
+);
+const IID_EVENT_HANDLER_NAV: [u8; 16] = super::guid(
+    0x9EAEC424,
+    0x75C1,
+    0x5871,
+    [0x8D, 0xA9, 0xCE, 0x59, 0x0C, 0x65, 0x30, 0x45],
+);
 
 /// Tiny COM proxy wrapping a WinRT `ITypedEventHandler<IInspectable*, T*>` passed to
 /// `add_*Added`: hooks the controller class's vtable synchronously when WinRT fires
@@ -155,7 +228,8 @@ static EVENT_PROXY_VTBL: EventProxyVtbl = EventProxyVtbl {
 
 unsafe fn add_ref_raw(obj: usize) {
     if obj != 0 {
-        let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 1)) };
+        let f: unsafe extern "system" fn(usize) -> u32 =
+            unsafe { std::mem::transmute(slot(obj, 1)) };
         unsafe { f(obj) };
     }
 }
@@ -164,9 +238,14 @@ unsafe fn query_interface_raw(obj: usize, iid: &[u8; 16]) -> usize {
     if obj == 0 {
         return 0;
     }
-    let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 = unsafe { std::mem::transmute(slot(obj, 0)) };
+    let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(obj, 0)) };
     let mut out = 0usize;
-    if unsafe { qi(obj, iid, &mut out) } >= 0 { out } else { 0 }
+    if unsafe { qi(obj, iid, &mut out) } >= 0 {
+        out
+    } else {
+        0
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -250,7 +329,13 @@ fn wrap_event_handler(inner: usize, expected_iid: [u8; 16], on_item: fn(usize) -
         return 0;
     }
     unsafe { add_ref_raw(inner) };
-    Box::into_raw(Box::new(EventProxy { vtbl: &EVENT_PROXY_VTBL, refs: AtomicU32::new(1), inner, expected_iid, on_item })) as usize
+    Box::into_raw(Box::new(EventProxy {
+        vtbl: &EVENT_PROXY_VTBL,
+        refs: AtomicU32::new(1),
+        inner,
+        expected_iid,
+        on_item,
+    })) as usize
 }
 
 /// Cached identity metadata for an `IRawGameController` COM object pointer.
@@ -279,7 +364,9 @@ struct RawMetaCache {
 
 impl RawMetaCache {
     const fn new() -> Self {
-        Self { entries: Mutex::new(Vec::new()) }
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
     }
 
     fn get_or_query(
@@ -336,7 +423,11 @@ impl RawMetaCache {
                 } else {
                     None
                 };
-                entries.push(RawMetaEntry { raw, weak_ref, meta });
+                entries.push(RawMetaEntry {
+                    raw,
+                    weak_ref,
+                    meta,
+                });
                 ev
             };
             if let Some(wr) = evicted {
@@ -365,7 +456,8 @@ unsafe fn get_weak_ref(obj: usize) -> usize {
     if src == 0 {
         return 0;
     }
-    let get_weak: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(src, 3)) };
+    let get_weak: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(src, 3)) };
     let mut weak = 0usize;
     let ok = unsafe { get_weak(src, &mut weak) } >= 0;
     release(src);
@@ -377,7 +469,8 @@ unsafe fn weak_ref_alive(weak: usize) -> bool {
     if weak == 0 {
         return false;
     }
-    let resolve: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 = unsafe { std::mem::transmute(slot(weak, 3)) };
+    let resolve: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(weak, 3)) };
     let mut resolved = 0usize;
     let hr = unsafe { resolve(weak, &IID_IINSPECTABLE, &mut resolved) };
     if hr >= 0 && resolved != 0 {
@@ -429,8 +522,10 @@ fn raw_meta_of(raw: usize) -> Option<RawMeta> {
 }
 
 unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
-    let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 = unsafe { std::mem::transmute(slot(raw, 9)) };
-    let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 = unsafe { std::mem::transmute(slot(raw, 10)) };
+    let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+        unsafe { std::mem::transmute(slot(raw, 9)) };
+    let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+        unsafe { std::mem::transmute(slot(raw, 10)) };
     let (mut vid, mut pid) = (0u16, 0u16);
     if unsafe { get_vid(raw, &mut vid) } < 0 || unsafe { get_pid(raw, &mut pid) } < 0 {
         return None;
@@ -438,7 +533,8 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
     let mut nrid = String::new();
     let raw2 = unsafe { query_interface_raw(raw, &IID_IRAW_GAME_CONTROLLER2) };
     if raw2 != 0 {
-        let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(raw2, 7)) };
+        let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(slot(raw2, 7)) };
         let mut hs = 0usize;
         if unsafe { get_id(raw2, &mut hs) } >= 0 && hs != 0 {
             if let Some(combase) = module("combase.dll") {
@@ -453,7 +549,9 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
                     let mut len = 0u32;
                     let ptr = unsafe { get_buf(hs, &mut len) };
                     if !ptr.is_null() && len > 0 {
-                        nrid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len as usize) });
+                        nrid = String::from_utf16_lossy(unsafe {
+                            std::slice::from_raw_parts(ptr, len as usize)
+                        });
                     }
                     unsafe { del_str(hs) };
                 }
@@ -461,9 +559,18 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
         }
         release(raw2);
     }
-    let wgi_id = if nrid.trim().is_empty() { 0 } else { peerparty_protocol::input_shm::wgi_stable_id(&nrid, vid, pid, 0) };
+    let wgi_id = if nrid.trim().is_empty() {
+        0
+    } else {
+        peerparty_protocol::input_shm::wgi_stable_id(&nrid, vid, pid, 0)
+    };
     let hid_inst = hid_key_from_non_roamable(vid, pid, &nrid);
-    Some(RawMeta { vid, pid, wgi_id, hid_inst })
+    Some(RawMeta {
+        vid,
+        pid,
+        wgi_id,
+        hid_inst,
+    })
 }
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -481,9 +588,16 @@ pub(super) fn hook_factory() {
     if RO_FACTORY.get().is_some() {
         return;
     }
-    let Some(combase) = module("combase.dll") else { return };
+    let Some(combase) = module("combase.dll") else {
+        return;
+    };
     if let Some(a) = proc_addr(combase, c"RoGetActivationFactory".as_ptr().cast()) {
-        arm(&RO_FACTORY, a, ro_get_activation_factory as RoGetFactory, "RoGetActivationFactory");
+        arm(
+            &RO_FACTORY,
+            a,
+            ro_get_activation_factory as RoGetFactory,
+            "RoGetActivationFactory",
+        );
     }
 }
 
@@ -556,17 +670,31 @@ unsafe fn first_in_view(view: usize) -> Option<usize> {
     if view == 0 {
         return None;
     }
-    let size: unsafe extern "system" fn(usize, *mut u32) -> i32 = unsafe { std::mem::transmute(slot(view, 7)) };
-    let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(view, 6)) };
+    let size: unsafe extern "system" fn(usize, *mut u32) -> i32 =
+        unsafe { std::mem::transmute(slot(view, 7)) };
+    let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(view, 6)) };
     let mut n = 0u32;
     let mut item = 0usize;
-    let found = unsafe { size(view, &mut n) } >= 0 && n > 0 && unsafe { at(view, 0, &mut item) } >= 0 && item != 0;
+    let found = unsafe { size(view, &mut n) } >= 0
+        && n > 0
+        && unsafe { at(view, 0, &mut item) } >= 0
+        && item != 0;
     found.then_some(item)
 }
 
 fn hook_gamepad_item(pad: usize) -> usize {
-    let k = arm(&GAMEPAD, slot(pad, 8), gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading")
-        + arm(&VIBRATION, slot(pad, 7), put_vibration as PutVibration, "Gamepad.Vibration (put)");
+    let k = arm(
+        &GAMEPAD,
+        slot(pad, 8),
+        gamepad_reading as GamepadReading,
+        "Gamepad.GetCurrentReading",
+    ) + arm(
+        &VIBRATION,
+        slot(pad, 7),
+        put_vibration as PutVibration,
+        "Gamepad.Vibration (put)",
+    );
     if k > 0 {
         ENABLED.fetch_or(GAMEPAD_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input Gamepad hooked synchronously ({k} methods)");
@@ -575,7 +703,12 @@ fn hook_gamepad_item(pad: usize) -> usize {
 }
 
 fn hook_raw_item(c: usize) -> usize {
-    let k = arm(&RAW, slot(c, 13), raw_reading as RawReading, "RawGameController.GetCurrentReading");
+    let k = arm(
+        &RAW,
+        slot(c, 13),
+        raw_reading as RawReading,
+        "RawGameController.GetCurrentReading",
+    );
     if k > 0 {
         ENABLED.fetch_or(RAW_BIT, Ordering::Relaxed);
         log!("input: Windows.Gaming.Input RawGameController hooked synchronously ({k} methods)");
@@ -584,10 +717,17 @@ fn hook_raw_item(c: usize) -> usize {
 }
 
 fn hook_nav_item(c: usize) -> usize {
-    let k = arm(&NAV, slot(c, 6), nav_reading as GamepadReading, "UINavigationController.GetCurrentReading");
+    let k = arm(
+        &NAV,
+        slot(c, 6),
+        nav_reading as GamepadReading,
+        "UINavigationController.GetCurrentReading",
+    );
     if k > 0 {
         ENABLED.fetch_or(4, Ordering::Relaxed);
-        log!("input: Windows.Gaming.Input UINavigationController hooked synchronously ({k} methods)");
+        log!(
+            "input: Windows.Gaming.Input UINavigationController hooked synchronously ({k} methods)"
+        );
     }
     k
 }
@@ -688,24 +828,30 @@ pub fn install() -> usize {
     if BUSY.swap(true, Ordering::Relaxed) {
         return 0;
     }
-    let spawned = std::thread::Builder::new().name("peerparty-wgi".into()).spawn(|| {
-        // Its controller lists fill in a moment after it starts (and stay empty until a
-        // controller is plugged in): tried for 20 s, then again at the next call.
-        let mut n = 0;
-        for i in 0..40 {
-            if i > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(if i == 1 { 300 } else { 500 }));
+    let spawned = std::thread::Builder::new()
+        .name("peerparty-wgi".into())
+        .spawn(|| {
+            // Its controller lists fill in a moment after it starts (and stay empty until a
+            // controller is plugged in): tried for 20 s, then again at the next call.
+            let mut n = 0;
+            for i in 0..40 {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(if i == 1 {
+                        300
+                    } else {
+                        500
+                    }));
+                }
+                n += unsafe { install_on_own_thread() };
+                if both() {
+                    break;
+                }
             }
-            n += unsafe { install_on_own_thread() };
-            if both() {
-                break;
+            if n > 0 {
+                log!("input: Windows.Gaming.Input: {n} hooked");
             }
-        }
-        if n > 0 {
-            log!("input: Windows.Gaming.Input: {n} hooked");
-        }
-        BUSY.store(false, Ordering::Relaxed);
-    });
+            BUSY.store(false, Ordering::Relaxed);
+        });
     if spawned.is_err() {
         BUSY.store(false, Ordering::Relaxed);
     }
@@ -729,7 +875,9 @@ pub(super) fn devices_changed() {
 }
 
 unsafe fn install_on_own_thread() -> usize {
-    let Some(combase) = module("combase.dll") else { return 0 };
+    let Some(combase) = module("combase.dll") else {
+        return 0;
+    };
     let (Some(init), Some(uninit), Some(create_string), Some(delete_string), Some(factory)) = (
         proc_addr(combase, c"RoInitialize".as_ptr().cast()),
         proc_addr(combase, c"RoUninitialize".as_ptr().cast()),
@@ -741,9 +889,12 @@ unsafe fn install_on_own_thread() -> usize {
     };
     let init: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(init) };
     let uninit: unsafe extern "system" fn() = unsafe { std::mem::transmute(uninit) };
-    let create_string: unsafe extern "system" fn(*const u16, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(create_string) };
-    let delete_string: unsafe extern "system" fn(usize) -> i32 = unsafe { std::mem::transmute(delete_string) };
-    let factory: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 = unsafe { std::mem::transmute(factory) };
+    let create_string: unsafe extern "system" fn(*const u16, u32, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(create_string) };
+    let delete_string: unsafe extern "system" fn(usize) -> i32 =
+        unsafe { std::mem::transmute(delete_string) };
+    let factory: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
+        unsafe { std::mem::transmute(factory) };
     // RO_INIT_MULTITHREADED; undone at the end when it was this call's to undo.
     let inited = unsafe { init(1) } >= 0;
     let n = unsafe { hook_classes(create_string, delete_string, factory) };
@@ -757,7 +908,11 @@ type CreateString = unsafe extern "system" fn(*const u16, u32, *mut usize) -> i3
 type DeleteString = unsafe extern "system" fn(usize) -> i32;
 type Factory = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32;
 
-unsafe fn hook_classes(create_string: CreateString, delete_string: DeleteString, factory: Factory) -> usize {
+unsafe fn hook_classes(
+    create_string: CreateString,
+    delete_string: DeleteString,
+    factory: Factory,
+) -> usize {
     let statics = |class: &str, iid: &[u8; 16]| -> usize {
         let wide: Vec<u16> = class.encode_utf16().collect();
         let mut hs = 0usize;
@@ -781,14 +936,44 @@ unsafe fn hook_classes(create_string: CreateString, delete_string: DeleteString,
         let s = statics(class, iid);
         if s != 0 {
             if bit == GAMEPAD_BIT {
-                arm(&GET_GAMEPADS, slot(s, 10), get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
-                arm(&ADD_GAMEPAD_ADDED, slot(s, 6), add_gamepad_added as AddEventHandler, "IGamepadStatics::add_GamepadAdded");
+                arm(
+                    &GET_GAMEPADS,
+                    slot(s, 10),
+                    get_gamepads as GetVectorView,
+                    "IGamepadStatics::get_Gamepads",
+                );
+                arm(
+                    &ADD_GAMEPAD_ADDED,
+                    slot(s, 6),
+                    add_gamepad_added as AddEventHandler,
+                    "IGamepadStatics::add_GamepadAdded",
+                );
             } else if bit == RAW_BIT {
-                arm(&GET_RAWS, slot(s, 10), get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
-                arm(&ADD_RAW_ADDED, slot(s, 6), add_raw_added as AddEventHandler, "IRawGameControllerStatics::add_RawGameControllerAdded");
+                arm(
+                    &GET_RAWS,
+                    slot(s, 10),
+                    get_raws as GetVectorView,
+                    "IRawGameControllerStatics::get_RawGameControllers",
+                );
+                arm(
+                    &ADD_RAW_ADDED,
+                    slot(s, 6),
+                    add_raw_added as AddEventHandler,
+                    "IRawGameControllerStatics::add_RawGameControllerAdded",
+                );
             } else if bit == 4 {
-                arm(&GET_NAVS, slot(s, 10), get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
-                arm(&ADD_NAV_ADDED, slot(s, 6), add_nav_added as AddEventHandler, "IUINavigationControllerStatics::add_UINavigationControllerAdded");
+                arm(
+                    &GET_NAVS,
+                    slot(s, 10),
+                    get_navs as GetVectorView,
+                    "IUINavigationControllerStatics::get_UINavigationControllers",
+                );
+                arm(
+                    &ADD_NAV_ADDED,
+                    slot(s, 6),
+                    add_nav_added as AddEventHandler,
+                    "IUINavigationControllerStatics::add_UINavigationControllerAdded",
+                );
             }
         }
         if let Some(c) = unsafe { first_of(s, 10) } {
@@ -798,20 +983,97 @@ unsafe fn hook_classes(create_string: CreateString, delete_string: DeleteString,
             }
             n += k;
             release(c);
-        } else if TRIED.fetch_or(bit, Ordering::Relaxed) & bit == 0 && bit & (GAMEPAD_BIT | RAW_BIT) != 0 {
+        } else if TRIED.fetch_or(bit, Ordering::Relaxed) & bit == 0
+            && bit & (GAMEPAD_BIT | RAW_BIT) != 0
+        {
             log!("input: Windows.Gaming.Input has no {class} connected yet; retried next time");
         }
         release(s);
     };
-    each("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS, GAMEPAD_BIT, &mut |pad| {
-        let k = arm(&GAMEPAD, slot(pad, 8), gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading");
-        k + arm(&VIBRATION, slot(pad, 7), put_vibration as PutVibration, "Gamepad.Vibration (put)")
-    });
-    each("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS, RAW_BIT, &mut |c| arm(&RAW, slot(c, 13), raw_reading as RawReading, "RawGameController.GetCurrentReading"));
-    each("Windows.Gaming.Input.UINavigationController", &IID_NAV_STATICS, 4, &mut |c| arm(&NAV, slot(c, 6), nav_reading as GamepadReading, "UINavigationController.GetCurrentReading"));
-    each("Windows.Gaming.Input.ArcadeStick", &IID_ARCADE_STATICS, 8, &mut |c| arm(&ARCADE, slot(c, 7), arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading"));
-    each("Windows.Gaming.Input.FlightStick", &IID_FLIGHT_STATICS, 16, &mut |c| arm(&FLIGHT, slot(c, 8), flight_reading as GamepadReading, "FlightStick.GetCurrentReading"));
-    each("Windows.Gaming.Input.RacingWheel", &IID_WHEEL_STATICS, 32, &mut |c| arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading"));
+    each(
+        "Windows.Gaming.Input.Gamepad",
+        &IID_GAMEPAD_STATICS,
+        GAMEPAD_BIT,
+        &mut |pad| {
+            let k = arm(
+                &GAMEPAD,
+                slot(pad, 8),
+                gamepad_reading as GamepadReading,
+                "Gamepad.GetCurrentReading",
+            );
+            k + arm(
+                &VIBRATION,
+                slot(pad, 7),
+                put_vibration as PutVibration,
+                "Gamepad.Vibration (put)",
+            )
+        },
+    );
+    each(
+        "Windows.Gaming.Input.RawGameController",
+        &IID_RAW_STATICS,
+        RAW_BIT,
+        &mut |c| {
+            arm(
+                &RAW,
+                slot(c, 13),
+                raw_reading as RawReading,
+                "RawGameController.GetCurrentReading",
+            )
+        },
+    );
+    each(
+        "Windows.Gaming.Input.UINavigationController",
+        &IID_NAV_STATICS,
+        4,
+        &mut |c| {
+            arm(
+                &NAV,
+                slot(c, 6),
+                nav_reading as GamepadReading,
+                "UINavigationController.GetCurrentReading",
+            )
+        },
+    );
+    each(
+        "Windows.Gaming.Input.ArcadeStick",
+        &IID_ARCADE_STATICS,
+        8,
+        &mut |c| {
+            arm(
+                &ARCADE,
+                slot(c, 7),
+                arcade_reading as GamepadReading,
+                "ArcadeStick.GetCurrentReading",
+            )
+        },
+    );
+    each(
+        "Windows.Gaming.Input.FlightStick",
+        &IID_FLIGHT_STATICS,
+        16,
+        &mut |c| {
+            arm(
+                &FLIGHT,
+                slot(c, 8),
+                flight_reading as GamepadReading,
+                "FlightStick.GetCurrentReading",
+            )
+        },
+    );
+    each(
+        "Windows.Gaming.Input.RacingWheel",
+        &IID_WHEEL_STATICS,
+        32,
+        &mut |c| {
+            arm(
+                &WHEEL,
+                slot(c, 13),
+                wheel_reading as GamepadReading,
+                "RacingWheel.GetCurrentReading",
+            )
+        },
+    );
     n
 }
 
@@ -819,16 +1081,22 @@ unsafe fn first_of(statics: usize, getter: usize) -> Option<usize> {
     if statics == 0 {
         return None;
     }
-    let get: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(statics, getter)) };
+    let get: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(statics, getter)) };
     let mut view = 0usize;
     if unsafe { get(statics, &mut view) } < 0 || view == 0 {
         return None;
     }
-    let size: unsafe extern "system" fn(usize, *mut u32) -> i32 = unsafe { std::mem::transmute(slot(view, 7)) };
-    let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(view, 6)) };
+    let size: unsafe extern "system" fn(usize, *mut u32) -> i32 =
+        unsafe { std::mem::transmute(slot(view, 7)) };
+    let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(slot(view, 6)) };
     let mut n = 0u32;
     let mut item = 0usize;
-    let found = unsafe { size(view, &mut n) } >= 0 && n > 0 && unsafe { at(view, 0, &mut item) } >= 0 && item != 0;
+    let found = unsafe { size(view, &mut n) } >= 0
+        && n > 0
+        && unsafe { at(view, 0, &mut item) } >= 0
+        && item != 0;
     release(view);
     found.then_some(item)
 }
@@ -870,7 +1138,9 @@ pub(super) fn wgi_buttons(xinput: u16) -> u32 {
         (0x0040, 0x1000), // LeftThumbstick
         (0x0080, 0x2000), // RightThumbstick
     ];
-    MAP.iter().filter(|(x, _)| xinput & x != 0).fold(0, |acc, (_, w)| acc | w)
+    MAP.iter()
+        .filter(|(x, _)| xinput & x != 0)
+        .fold(0, |acc, (_, w)| acc | w)
 }
 
 /// Writes `VirtualPad` into a 64-byte `Windows.Gaming.Input.GamepadReading` (bytes 8..64,
@@ -911,7 +1181,8 @@ fn own_pad(snap: &peerparty_protocol::input_shm::InputSnapshot) -> VirtualPad {
 
 /// Multi-pad mapping from `IGamepad` COM object `this` -> `(port, last_read)` when a
 /// split-screen instance has >1 controllers assigned.
-static MULTI_GAMEPADS: traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)> = traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new()));
+static MULTI_GAMEPADS: traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)> =
+    traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new()));
 
 fn assign_multi_gamepad(this: usize, port_count: usize, now: std::time::Instant) -> Option<usize> {
     let stamp = super::seat_stamp();
@@ -991,7 +1262,8 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Each gamepad's last reading handed out: (gamepad, what it said, its timestamp).
-static STAMPS: traced::Mutex<Vec<(usize, VirtualPad, u64)>> = traced::Mutex::new("input.wgi.stamps", Vec::new());
+static STAMPS: traced::Mutex<Vec<(usize, VirtualPad, u64)>> =
+    traced::Mutex::new("input.wgi.stamps", Vec::new());
 
 /// The timestamp for gamepad `this`'s reading of `pad`: a new one whenever what it says
 /// changed, else the last one. The real timestamp is the real pad's, which moves only
@@ -1001,8 +1273,25 @@ static STAMPS: traced::Mutex<Vec<(usize, VirtualPad, u64)>> = traced::Mutex::new
 fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
     let mut stamps = STAMPS.lock();
     let same = |a: &VirtualPad, b: &VirtualPad| {
-        (a.connected, a.buttons, a.left_trigger, a.right_trigger, a.thumb_lx, a.thumb_ly, a.thumb_rx, a.thumb_ry)
-            == (b.connected, b.buttons, b.left_trigger, b.right_trigger, b.thumb_lx, b.thumb_ly, b.thumb_rx, b.thumb_ry)
+        (
+            a.connected,
+            a.buttons,
+            a.left_trigger,
+            a.right_trigger,
+            a.thumb_lx,
+            a.thumb_ly,
+            a.thumb_rx,
+            a.thumb_ry,
+        ) == (
+            b.connected,
+            b.buttons,
+            b.left_trigger,
+            b.right_trigger,
+            b.thumb_lx,
+            b.thumb_ly,
+            b.thumb_rx,
+            b.thumb_ry,
+        )
     };
     match stamps.iter_mut().find(|(p, _, _)| *p == this) {
         Some((_, last, ts)) => {
@@ -1067,7 +1356,10 @@ impl Learner {
                 if (real != 0 || own != 0) && real != own {
                     *disagrees += 1;
                     if *disagrees >= LEARNER_DISAGREES {
-                        log!("input: Windows.Gaming.Input {} {this:#x} disagreed with this copy's controller ({LEARNER_DISAGREES} reads): forgetting and re-learning", self.what);
+                        log!(
+                            "input: Windows.Gaming.Input {} {this:#x} disagreed with this copy's controller ({LEARNER_DISAGREES} reads): forgetting and re-learning",
+                            self.what
+                        );
                         *l = None;
                         self.write_cache(0, 0);
                     }
@@ -1080,7 +1372,10 @@ impl Learner {
         if own == 0 || real != own {
             return;
         }
-        log!("input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)", self.what);
+        log!(
+            "input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)",
+            self.what
+        );
         *l = Some((stamp, this, 0));
         self.write_cache(stamp, this);
     }
@@ -1098,7 +1393,8 @@ impl Learner {
             }
         }
         let l = *self.learnt.lock();
-        l.filter(|(s, _, _)| *s == super::seat_stamp()).map(|(_, d, _)| d == this)
+        l.filter(|(s, _, _)| *s == super::seat_stamp())
+            .map(|(_, d, _)| d == this)
     }
 
     fn forget(&self) {
@@ -1114,14 +1410,20 @@ static RAWS: Learner = Learner::new("raw controller");
 
 /// The gamepad or UI navigation controller that carries a split-screen copy's controller,
 /// and when it was last read.
-static ONE: traced::Mutex<Option<(usize, std::time::Instant)>> = traced::Mutex::new("input.wgi.one", None);
-static NAV_ONE: traced::Mutex<Option<(usize, std::time::Instant)>> = traced::Mutex::new("input.wgi.nav_one", None);
+static ONE: traced::Mutex<Option<(usize, std::time::Instant)>> =
+    traced::Mutex::new("input.wgi.one", None);
+static NAV_ONE: traced::Mutex<Option<(usize, std::time::Instant)>> =
+    traced::Mutex::new("input.wgi.nav_one", None);
 
 /// Whether controller `this` in `slot` is the one standing in for the copy's controller:
 /// Windows lists every pad connected to the PC, and each answering with it would be a
 /// second controller. The first one read takes it, and another once it hasn't been read
 /// for two seconds (the game let it go).
-fn stand_in(slot: &traced::Mutex<Option<(usize, std::time::Instant)>>, this: usize, now: std::time::Instant) -> bool {
+fn stand_in(
+    slot: &traced::Mutex<Option<(usize, std::time::Instant)>>,
+    this: usize,
+    now: std::time::Instant,
+) -> bool {
     let mut one = slot.lock();
     match *one {
         Some((p, _)) if p == this => {}
@@ -1379,9 +1681,22 @@ fn nav_one(this: usize, now: std::time::Instant) -> bool {
 /// XInput buttons as UI navigation's (required, optional): Menu, View, Accept (A),
 /// Cancel (B), the d-pad; Context1/2 (X, Y), PageUp/Down (the shoulders).
 pub(super) fn nav_buttons(b: u16) -> (u32, u32) {
-    const REQ: [(u16, u32); 8] = [(0x0010, 1), (0x0020, 2), (0x1000, 4), (0x2000, 8), (0x0001, 16), (0x0002, 32), (0x0004, 64), (0x0008, 128)];
+    const REQ: [(u16, u32); 8] = [
+        (0x0010, 1),
+        (0x0020, 2),
+        (0x1000, 4),
+        (0x2000, 8),
+        (0x0001, 16),
+        (0x0002, 32),
+        (0x0004, 64),
+        (0x0008, 128),
+    ];
     const OPT: [(u16, u32); 4] = [(0x4000, 1), (0x8000, 2), (0x0100, 16), (0x0200, 32)];
-    let pick = |map: &[(u16, u32)]| map.iter().filter(|(x, _)| b & x != 0).fold(0, |acc, (_, w)| acc | w);
+    let pick = |map: &[(u16, u32)]| {
+        map.iter()
+            .filter(|(x, _)| b & x != 0)
+            .fold(0, |acc, (_, w)| acc | w)
+    };
     (pick(&REQ), pick(&OPT))
 }
 
@@ -1389,7 +1704,13 @@ pub(super) fn nav_buttons(b: u16) -> (u32, u32) {
 /// at rest while the overlay has the controllers (`BlockAll`), or in split screen when
 /// this copy doesn't own a wheel or native HID controller; passes through for a copy
 /// that was assigned one.
-fn at_rest(h: &GenericDetour<GamepadReading>, this: usize, out: *mut u8, is_wheel: bool, rest: impl FnOnce(*mut u8)) -> i32 {
+fn at_rest(
+    h: &GenericDetour<GamepadReading>,
+    this: usize,
+    out: *mut u8,
+    is_wheel: bool,
+    rest: impl FnOnce(*mut u8),
+) -> i32 {
     let hr = unsafe { h.call(this, out) };
     if hr >= 0 && !out.is_null() {
         let hold = match policy() {
@@ -1404,7 +1725,10 @@ fn at_rest(h: &GenericDetour<GamepadReading>, this: usize, out: *mut u8, is_whee
             }
         };
         if hold {
-            super::first_use(&super::USED_WGI_OTHER, "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)");
+            super::first_use(
+                &super::USED_WGI_OTHER,
+                "Windows.Gaming.Input arcade sticks, flight sticks or wheels (held at rest when not assigned to this copy)",
+            );
             rest(out);
         }
     }
@@ -1445,8 +1769,16 @@ mod tests {
 
     #[test]
     fn ui_navigation_reads_the_pad() {
-        assert_eq!(nav_buttons(0x1000 | 0x0001 | 0x0010), (4 | 16 | 1, 0), "A, up, Start: Accept, Up, Menu");
-        assert_eq!(nav_buttons(0x4000 | 0x0200), (0, 1 | 32), "X, RB: Context1, PageDown");
+        assert_eq!(
+            nav_buttons(0x1000 | 0x0001 | 0x0010),
+            (4 | 16 | 1, 0),
+            "A, up, Start: Accept, Up, Menu"
+        );
+        assert_eq!(
+            nav_buttons(0x4000 | 0x0200),
+            (0, 1 | 32),
+            "X, RB: Context1, PageDown"
+        );
         assert_eq!(size_of::<Vibration>(), 32);
     }
 
@@ -1454,9 +1786,12 @@ mod tests {
     fn first(class: &str, iid: &[u8; 16]) -> Option<usize> {
         let combase = module("combase.dll")?;
         let get = |n: &std::ffi::CStr| proc_addr(combase, n.as_ptr().cast());
-        let init: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(get(c"RoInitialize")?) };
-        let create_string: CreateString = unsafe { std::mem::transmute(get(c"WindowsCreateString")?) };
-        let delete_string: DeleteString = unsafe { std::mem::transmute(get(c"WindowsDeleteString")?) };
+        let init: unsafe extern "system" fn(i32) -> i32 =
+            unsafe { std::mem::transmute(get(c"RoInitialize")?) };
+        let create_string: CreateString =
+            unsafe { std::mem::transmute(get(c"WindowsCreateString")?) };
+        let delete_string: DeleteString =
+            unsafe { std::mem::transmute(get(c"WindowsDeleteString")?) };
         let factory: Factory = unsafe { std::mem::transmute(get(c"RoGetActivationFactory")?) };
         unsafe { init(1) };
         let wide: Vec<u16> = class.encode_utf16().collect();
@@ -1481,7 +1816,10 @@ mod tests {
     /// to the real ones.
     #[test]
     fn hooks_sit_where_the_metadata_says() {
-        let wide: Vec<u16> = "Windows.Gaming.Input.dll".encode_utf16().chain(Some(0)).collect();
+        let wide: Vec<u16> = "Windows.Gaming.Input.dll"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
         install();
         let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
@@ -1494,19 +1832,32 @@ mod tests {
             crate::skip("no gamepad connected");
             return;
         };
-        assert!(GAMEPAD.get().is_some() && VIBRATION.get().is_some(), "gamepad reading and vibration hooked");
+        assert!(
+            GAMEPAD.get().is_some() && VIBRATION.get().is_some(),
+            "gamepad reading and vibration hooked"
+        );
         let read: GamepadReading = unsafe { std::mem::transmute(slot(pad, 8)) };
         let mut r = [0u8; 64];
         assert!(unsafe { read(pad, r.as_mut_ptr()) } >= 0);
         let vibrate: PutVibration = unsafe { std::mem::transmute(slot(pad, 7)) };
-        assert!(unsafe { vibrate(pad, Vibration::default()) } >= 0, "no vibration, through the hook");
+        assert!(
+            unsafe { vibrate(pad, Vibration::default()) } >= 0,
+            "no vibration, through the hook"
+        );
         // get_Vibration (slot 6) reads back what was put.
-        let get: unsafe extern "system" fn(usize, *mut Vibration) -> i32 = unsafe { std::mem::transmute(slot(pad, 6)) };
-        let mut v = Vibration { left: 9.0, ..Default::default() };
+        let get: unsafe extern "system" fn(usize, *mut Vibration) -> i32 =
+            unsafe { std::mem::transmute(slot(pad, 6)) };
+        let mut v = Vibration {
+            left: 9.0,
+            ..Default::default()
+        };
         assert!(unsafe { get(pad, &mut v) } >= 0);
         assert_eq!(v.left, 0.0);
         release(pad);
-        if let Some(nav) = first("Windows.Gaming.Input.UINavigationController", &IID_NAV_STATICS) {
+        if let Some(nav) = first(
+            "Windows.Gaming.Input.UINavigationController",
+            &IID_NAV_STATICS,
+        ) {
             assert!(NAV.get().is_some(), "UI navigation hooked");
             let read: GamepadReading = unsafe { std::mem::transmute(slot(nav, 6)) };
             let mut r = [0u8; 16];
@@ -1545,7 +1896,11 @@ mod tests {
         assert_eq!(stick.rest(), Some(0.5));
         assert_eq!(trigger.rest(), Some(0.0));
         assert_eq!(Rest::default().rest(), None, "not seen enough");
-        assert_eq!(held_axis(Some(0.5), 0.0), 0.5, "a stick held hard left at opening");
+        assert_eq!(
+            held_axis(Some(0.5), 0.0),
+            0.5,
+            "a stick held hard left at opening"
+        );
         assert_eq!(held_axis(None, 0.58), 0.5);
         assert_eq!(held_axis(None, 1.0), 1.0);
         let mut busy = Rest::default();
@@ -1572,13 +1927,29 @@ mod tests {
     /// pad underneath does.
     #[test]
     fn a_changed_reading_gets_a_new_timestamp() {
-        let pad = |lx| VirtualPad { connected: true, thumb_lx: lx, ..Default::default() };
+        let pad = |lx| VirtualPad {
+            connected: true,
+            thumb_lx: lx,
+            ..Default::default()
+        };
         assert_eq!(stamp(0x51, &pad(0), 100), 100, "the first: the real one");
         assert_eq!(stamp(0x51, &pad(0), 100), 100, "unchanged");
-        assert_eq!(stamp(0x51, &pad(9000), 100), 101, "the stick moved, the real pad didn't");
+        assert_eq!(
+            stamp(0x51, &pad(9000), 100),
+            101,
+            "the stick moved, the real pad didn't"
+        );
         assert_eq!(stamp(0x51, &pad(0), 100), 102, "and back");
-        assert_eq!(stamp(0x51, &pad(0), 500), 102, "the real pad moved, the reading didn't");
-        assert_eq!(stamp(0x51, &pad(5), 500), 500, "a later real timestamp is kept");
+        assert_eq!(
+            stamp(0x51, &pad(0), 500),
+            102,
+            "the real pad moved, the reading didn't"
+        );
+        assert_eq!(
+            stamp(0x51, &pad(5), 500),
+            500,
+            "a later real timestamp is kept"
+        );
         assert_eq!(stamp(0x52, &pad(5), 7), 7, "each gamepad on its own");
     }
 
@@ -1599,8 +1970,16 @@ mod tests {
         let mut buf = [0u8; 64];
         buf[0..8].copy_from_slice(&0x1234_5678u64.to_le_bytes());
         pack_wgi_gamepad(&pad, &mut buf);
-        assert_eq!(u64::from_le_bytes(buf[0..8].try_into().unwrap()), 0x1234_5678, "timestamp preserved");
-        assert_eq!(u32::from_le_bytes(buf[8..12].try_into().unwrap()), 0x0001 | 0x0004, "Menu | A");
+        assert_eq!(
+            u64::from_le_bytes(buf[0..8].try_into().unwrap()),
+            0x1234_5678,
+            "timestamp preserved"
+        );
+        assert_eq!(
+            u32::from_le_bytes(buf[8..12].try_into().unwrap()),
+            0x0001 | 0x0004,
+            "Menu | A"
+        );
         assert!((f64::from_le_bytes(buf[16..24].try_into().unwrap()) - 1.0).abs() < 1e-6);
         assert!((f64::from_le_bytes(buf[32..40].try_into().unwrap()) - 1.0).abs() < 1e-6);
         assert!((f64::from_le_bytes(buf[40..48].try_into().unwrap()) + 1.0).abs() < 1e-6);
@@ -1611,8 +1990,18 @@ mod tests {
         let path = r"\\?\HID#VID_045E&PID_028E&IG_00#7&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         let want = peerparty_protocol::input_shm::hid_instance_key(0x045e, 0x028e, path).unwrap();
         assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, path), want);
-        assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, r"HID\VID_045E&PID_028E&IG_00\7&12345678&0&0000"), want);
-        assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, r"USB\VID_045E&PID_028E\1234"), 0);
+        assert_eq!(
+            hid_key_from_non_roamable(
+                0x045e,
+                0x028e,
+                r"HID\VID_045E&PID_028E&IG_00\7&12345678&0&0000"
+            ),
+            want
+        );
+        assert_eq!(
+            hid_key_from_non_roamable(0x045e, 0x028e, r"USB\VID_045E&PID_028E\1234"),
+            0
+        );
     }
 
     #[test]
@@ -1628,7 +2017,12 @@ mod tests {
         let weaks: RefCell<HashMap<usize, MockWeak>> = RefCell::new(HashMap::new());
         let next_wr = RefCell::new(100usize);
         let queries = RefCell::new(0usize);
-        let current_meta = RefCell::new(Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
+        let current_meta = RefCell::new(Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 111,
+            hid_inst: 1,
+        }));
         let cache = RawMetaCache::new();
 
         let lookup = |raw: usize, give_weak: bool| {
@@ -1648,7 +2042,13 @@ mod tests {
                     }
                     let id = *next_wr.borrow();
                     *next_wr.borrow_mut() += 1;
-                    weaks.borrow_mut().insert(id, MockWeak { refs: 1, alive: true });
+                    weaks.borrow_mut().insert(
+                        id,
+                        MockWeak {
+                            refs: 1,
+                            alive: true,
+                        },
+                    );
                     id
                 },
                 |_| {
@@ -1659,23 +2059,72 @@ mod tests {
         };
 
         // 1. Initial lookup queries once and caches while alive.
-        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
-        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
+        assert_eq!(
+            lookup(0x1000, true),
+            Some(RawMeta {
+                vid: 0x045e,
+                pid: 0x028e,
+                wgi_id: 111,
+                hid_inst: 1
+            })
+        );
+        assert_eq!(
+            lookup(0x1000, true),
+            Some(RawMeta {
+                vid: 0x045e,
+                pid: 0x028e,
+                wgi_id: 111,
+                hid_inst: 1
+            })
+        );
         assert_eq!(*queries.borrow(), 1);
         assert_eq!(weaks.borrow()[&100].refs, 1);
 
         // 2. Original COM object dies and a new controller (same VID/PID, different wgi_id)
         //    is allocated at the exact same address 0x1000 (ABA reuse).
         weaks.borrow_mut().get_mut(&100).unwrap().alive = false;
-        *current_meta.borrow_mut() = Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 });
-        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
+        *current_meta.borrow_mut() = Some(RawMeta {
+            vid: 0x045e,
+            pid: 0x028e,
+            wgi_id: 222,
+            hid_inst: 2,
+        });
+        assert_eq!(
+            lookup(0x1000, true),
+            Some(RawMeta {
+                vid: 0x045e,
+                pid: 0x028e,
+                wgi_id: 222,
+                hid_inst: 2
+            })
+        );
         assert_eq!(*queries.borrow(), 2);
-        assert_eq!(weaks.borrow()[&100].refs, 0, "stale weak ref must be released");
+        assert_eq!(
+            weaks.borrow()[&100].refs,
+            0,
+            "stale weak ref must be released"
+        );
         assert_eq!(weaks.borrow()[&101].refs, 1);
 
         // 3. Object without IWeakReferenceSource returns metadata without poisoning the cache.
-        assert_eq!(lookup(0x2000, false), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
-        assert_eq!(lookup(0x2000, false), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
+        assert_eq!(
+            lookup(0x2000, false),
+            Some(RawMeta {
+                vid: 0x045e,
+                pid: 0x028e,
+                wgi_id: 222,
+                hid_inst: 2
+            })
+        );
+        assert_eq!(
+            lookup(0x2000, false),
+            Some(RawMeta {
+                vid: 0x045e,
+                pid: 0x028e,
+                wgi_id: 222,
+                hid_inst: 2
+            })
+        );
         assert_eq!(*queries.borrow(), 4);
 
         // 4. Failed query (None) is cached while alive (avoiding repeated 1000Hz COM queries)
@@ -1685,16 +2134,37 @@ mod tests {
         assert_eq!(lookup(0x3000, true), None);
         assert_eq!(*queries.borrow(), 5);
         weaks.borrow_mut().get_mut(&102).unwrap().alive = false;
-        *current_meta.borrow_mut() = Some(RawMeta { vid: 0x054c, pid: 0x0ce6, wgi_id: 333, hid_inst: 3 });
-        assert_eq!(lookup(0x3000, true), Some(RawMeta { vid: 0x054c, pid: 0x0ce6, wgi_id: 333, hid_inst: 3 }));
+        *current_meta.borrow_mut() = Some(RawMeta {
+            vid: 0x054c,
+            pid: 0x0ce6,
+            wgi_id: 333,
+            hid_inst: 3,
+        });
+        assert_eq!(
+            lookup(0x3000, true),
+            Some(RawMeta {
+                vid: 0x054c,
+                pid: 0x0ce6,
+                wgi_id: 333,
+                hid_inst: 3
+            })
+        );
         assert_eq!(*queries.borrow(), 6);
-        assert_eq!(weaks.borrow()[&102].refs, 0, "stale negative-cache weak ref released");
+        assert_eq!(
+            weaks.borrow()[&102].refs,
+            0,
+            "stale negative-cache weak ref released"
+        );
 
         // 5. Capacity eviction at 32 entries releases the oldest weak ref cleanly.
         for i in 0..34usize {
             assert!(lookup(0x4000 + i * 8, true).is_some());
         }
-        assert_eq!(weaks.borrow()[&101].refs, 0, "oldest entry evicted and weak ref released");
+        assert_eq!(
+            weaks.borrow()[&101].refs,
+            0,
+            "oldest entry evicted and weak ref released"
+        );
 
         // 6. Clearing releases all remaining held weak refs.
         cache.clear(|wr| {
@@ -1703,6 +2173,9 @@ mod tests {
             assert!(w.refs > 0);
             w.refs -= 1;
         });
-        assert!(weaks.borrow().values().all(|w| w.refs == 0), "all weak refs released on clear");
+        assert!(
+            weaks.borrow().values().all(|w| w.refs == 0),
+            "all weak refs released on clear"
+        );
     }
 }

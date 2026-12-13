@@ -28,9 +28,9 @@
 
 pub(crate) mod typing;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Once;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lobby, PeerId};
@@ -51,14 +51,25 @@ const FRONT_MAP: &str = "Local\\peerparty.front";
 /// Where the last game in front writes its process id (null if it couldn't be shared).
 fn front_slot() -> *mut u32 {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+    };
     let name: Vec<u16> = FRONT_MAP.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        let map = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, 4, name.as_ptr());
+        let map = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            std::ptr::null(),
+            PAGE_READWRITE,
+            0,
+            4,
+            name.as_ptr(),
+        );
         if map.is_null() {
             return std::ptr::null_mut();
         }
-        MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4).Value.cast()
+        MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4)
+            .Value
+            .cast()
     }
 }
 
@@ -95,12 +106,18 @@ pub struct JoinRequests {
 
 /// The carrier whose join request `connect` is.
 fn join_request(connect: &str) -> Option<&'static JoinRequests> {
-    carriers().iter().filter_map(|c| c.join_requests.as_ref()).find(|j| (j.is_request)(connect))
+    carriers()
+        .iter()
+        .filter_map(|c| c.join_requests.as_ref())
+        .find(|j| (j.is_request)(connect))
 }
 
 /// Whether `connect` is a reply to a join request of ours (it waits for no answer).
 fn is_reply(connect: &str) -> bool {
-    carriers().iter().filter_map(|c| c.join_requests.as_ref()).any(|j| (j.is_reply)(connect))
+    carriers()
+        .iter()
+        .filter_map(|c| c.join_requests.as_ref())
+        .any(|j| (j.is_reply)(connect))
 }
 
 /// How strongly a carrier claims an invite, weakest first.
@@ -140,17 +157,28 @@ pub fn taker(connect: &str, ns: Option<&str>, fronts: &[Front]) -> Option<Front>
 
 /// The lobbies the carriers keep on the LAN that we're in.
 pub fn my_carrier_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
-    carriers().iter().flat_map(|c| c.namespaces.iter()).flat_map(|ns| lan.my_lobbies(ns)).collect()
+    carriers()
+        .iter()
+        .flat_map(|c| c.namespaces.iter())
+        .flat_map(|ns| lan.my_lobbies(ns))
+        .collect()
 }
 
 /// Whether `connect` is where one of the carriers' presence already points.
 pub fn is_my_connect(connect: &str) -> bool {
-    !connect.is_empty() && carriers().iter().any(|c| (c.my_connect)().is_some_and(|m| m == connect))
+    !connect.is_empty()
+        && carriers()
+            .iter()
+            .any(|c| (c.my_connect)().is_some_and(|m| m == connect))
 }
 
 /// Where a friend joining us through `front`'s presence should go (empty: nowhere).
 pub fn connect_of(front: Front) -> String {
-    carriers().iter().find(|c| c.front == front).and_then(|c| (c.my_connect)()).unwrap_or_default()
+    carriers()
+        .iter()
+        .find(|c| c.front == front)
+        .and_then(|c| (c.my_connect)())
+        .unwrap_or_default()
 }
 
 /// The lobby we're in, by an SDK's own account of it (EOS's, Steam's).
@@ -206,7 +234,12 @@ fn learned() -> Option<String> {
 /// The template of an invite that names `lobby_id`: the id swapped for the mark.
 fn template_of(connect: &str, lobby_id: &str) -> Option<String> {
     let c = connect.trim();
-    if c.is_empty() || lobby_id.len() < 4 || c.starts_with(CODE_PREFIX) || c == JOIN_REQUEST || !c.contains(lobby_id) {
+    if c.is_empty()
+        || lobby_id.len() < 4
+        || c.starts_with(CODE_PREFIX)
+        || c == JOIN_REQUEST
+        || !c.contains(lobby_id)
+    {
         return None;
     }
     Some(c.replace(lobby_id, LOBBY_MARK))
@@ -220,17 +253,25 @@ fn fill(template: &str, lobby_id: &str) -> String {
 /// Keeps the game's own invite as this game's template when it names the lobby we're in.
 fn learn(connect: &str) {
     let Some(lobby) = current_lobby() else { return };
-    let Some(t) = template_of(connect, &lobby.id) else { return };
+    let Some(t) = template_of(connect, &lobby.id) else {
+        return;
+    };
     if learned().as_deref() == Some(t.as_str()) {
         return;
     }
     let saved = learned_path().is_some_and(|p| {
-        p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::saves::write_whole(&p, t.as_bytes()).is_ok()
+        p.parent()
+            .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && crate::saves::write_whole(&p, t.as_bytes()).is_ok()
     });
     *crate::sys::lock(&LEARNED) = LearnState::Learned(t);
     log!(
         "invite: learned this game's invite from its own (the lobby id in it){}; peerparty's Invite and Join use it from now on",
-        if saved { ", kept for next time" } else { ", for this run only (couldn't save it)" }
+        if saved {
+            ", kept for next time"
+        } else {
+            ", for this run only (couldn't save it)"
+        }
     );
 }
 
@@ -249,7 +290,10 @@ pub fn send_lobby(to: Option<PeerId>, lobby: Lobby) -> usize {
 /// Where a friend joining us through an SDK's presence or learned invite should go
 /// (never a Photon room code).
 fn real_connect() -> Option<String> {
-    if let Some(c) = carriers().iter().find_map(|c| (c.my_connect)().filter(|c| !c.is_empty())) {
+    if let Some(c) = carriers()
+        .iter()
+        .find_map(|c| (c.my_connect)().filter(|c| !c.is_empty()))
+    {
         return Some(c);
     }
     learned_connect()
@@ -266,7 +310,9 @@ fn pick_connect(real: Option<String>, has_lobby: bool, room_code: Option<String>
     if has_lobby {
         return String::new();
     }
-    room_code.map(|code| format!("{CODE_PREFIX}{code}")).unwrap_or_default()
+    room_code
+        .map(|code| format!("{CODE_PREFIX}{code}"))
+        .unwrap_or_default()
 }
 
 /// Where a friend joining us should go: the first carrier's presence (Steam's `connect`,
@@ -275,7 +321,11 @@ fn pick_connect(real: Option<String>, has_lobby: bool, room_code: Option<String>
 fn my_connect() -> String {
     let real = real_connect();
     let has_lobby = here().is_some();
-    let room = if real.is_none() && !has_lobby { crate::photon::room_view().map(|r| r.code) } else { None };
+    let room = if real.is_none() && !has_lobby {
+        crate::photon::room_view().map(|r| r.code)
+    } else {
+        None
+    };
     pick_connect(real, has_lobby, room)
 }
 
@@ -290,7 +340,14 @@ fn room_lobby() -> Option<Lobby> {
     l.id = r.code;
     l.owner = r.host;
     l.max_members = r.max;
-    l.members = r.members.into_iter().map(|id| peerparty_core::Member { id, attrs: Vec::new() }).collect();
+    l.members = r
+        .members
+        .into_iter()
+        .map(|id| peerparty_core::Member {
+            id,
+            attrs: Vec::new(),
+        })
+        .collect();
     Some(l)
 }
 
@@ -334,12 +391,18 @@ pub fn in_our_session(peer: PeerId) -> bool {
 /// Whether `peer` is with us already: in the lobby we're in, through any SDK, or in our
 /// game's session.
 fn with_us(peer: PeerId) -> bool {
-    in_our_session(peer) || here().or_else(current_lobby).is_some_and(|l| l.member(peer).is_some())
+    in_our_session(peer)
+        || here()
+            .or_else(current_lobby)
+            .is_some_and(|l| l.member(peer).is_some())
 }
 
 /// A peer's name for the overlay's notes.
 fn name_of(peer: PeerId) -> String {
-    net::lan_if_started().and_then(|l| l.peer_name(peer)).filter(|n| !n.is_empty()).unwrap_or_else(|| "That player".into())
+    net::lan_if_started()
+        .and_then(|l| l.peer_name(peer))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "That player".into())
 }
 
 /// The overlay's Join button: asks `peer` to invite us to where it is. A player we're
@@ -358,7 +421,10 @@ pub fn request_join(peer: PeerId) {
         j.push((peer, Instant::now()));
     }
     let n = lan.invite(Some(peer), JOIN_REQUEST, None);
-    log!("join: asked {peer} to invite us ({})", if n > 0 { "sent" } else { "not reachable" });
+    log!(
+        "join: asked {peer} to invite us ({})",
+        if n > 0 { "sent" } else { "not reachable" }
+    );
 }
 
 /// A player asked us to invite them (net.rs, instead of passing it to the game).
@@ -377,7 +443,9 @@ pub fn join_requested(from: PeerId) {
             }
         };
         if with_us(from) {
-            log!("join: {from} is with us already (our lobby or our game's session); telling them so");
+            log!(
+                "join: {from} is with us already (our lobby or our game's session); telling them so"
+            );
             answer(JOIN_TOGETHER);
             return;
         }
@@ -408,7 +476,9 @@ pub fn join_answered(from: PeerId, what: &str) {
 
 /// Whether we asked this player to invite us a moment ago (peeks; `decision` takes it).
 fn joining(from: PeerId) -> bool {
-    crate::sys::lock(&JOINING).iter().any(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
+    crate::sys::lock(&JOINING)
+        .iter()
+        .any(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
 }
 
 /// Whether there's anywhere to invite to yet (never starts the LAN; see current_lobby).
@@ -432,7 +502,13 @@ pub fn why_not() -> Option<InviteBlock> {
 /// PeerParty can't hand an invite to (Xbox's invites and PlayFab Party only, say) is
 /// told so, instead of being asked to host first.
 fn why_not_with(fronts: &[net::Front]) -> InviteBlock {
-    why_not_for(fronts, &crate::config::modes::official_in_use(), &net::services_off(), crate::photon::local_room(), current_lobby().is_some())
+    why_not_for(
+        fronts,
+        &crate::config::modes::official_in_use(),
+        &net::services_off(),
+        crate::photon::local_room(),
+        current_lobby().is_some(),
+    )
 }
 
 /// `why_not_with`, given the services left on their official servers this run: a game
@@ -447,7 +523,13 @@ fn why_not_with(fronts: &[net::Front]) -> InviteBlock {
 /// are the ones lobbies travel through (catalog.rs `carries_lobbies`: voice and sign-in
 /// layers don't), and the front ends that carry an invite are the catalog's too
 /// (`Front::carries_invites`).
-fn why_not_for(fronts: &[net::Front], official: &[&str], off: &[&str], photon_room: Option<String>, in_lobby: bool) -> InviteBlock {
+fn why_not_for(
+    fronts: &[net::Front],
+    official: &[&str],
+    off: &[&str],
+    photon_room: Option<String>,
+    in_lobby: bool,
+) -> InviteBlock {
     let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     if !official.is_empty() {
         return InviteBlock::Official(names(official));
@@ -456,7 +538,11 @@ fn why_not_for(fronts: &[net::Front], official: &[&str], off: &[&str], photon_ro
         return InviteBlock::PhotonRoom(room);
     }
     let carried = fronts.iter().any(|f| f.carries_invites());
-    let off: Vec<&str> = off.iter().copied().filter(|l| peerparty_protocol::catalog::carries_lobbies(l)).collect();
+    let off: Vec<&str> = off
+        .iter()
+        .copied()
+        .filter(|l| peerparty_protocol::catalog::carries_lobbies(l))
+        .collect();
     if !off.is_empty() && !carried {
         return InviteBlock::LayersOff(names(&off));
     }
@@ -479,12 +565,17 @@ pub fn everyone() -> usize {
 /// Invites one player (or everyone) to wherever we are, with a chime: an error chime
 /// when we aren't anywhere yet.
 pub fn to(target: Option<PeerId>) -> usize {
-    let (connect, lobby) = crate::overlay::dialog_target().unwrap_or_else(|| (my_connect(), here()));
+    let (connect, lobby) =
+        crate::overlay::dialog_target().unwrap_or_else(|| (my_connect(), here()));
     if connect.is_empty() && lobby.is_none() {
         let fronts = net::fronts();
         let why = why_not_with(&fronts);
         log!("invite: nothing to invite to: {}", why.english());
-        for d in carriers().iter().filter(|c| fronts.contains(&c.front)).filter_map(|c| (c.diagnosis)()) {
+        for d in carriers()
+            .iter()
+            .filter(|c| fronts.contains(&c.front))
+            .filter_map(|c| (c.diagnosis)())
+        {
             log!("invite: {d}");
         }
         crate::ipc::note_notice(Notice::cant_invite(why));
@@ -513,8 +604,14 @@ fn deliver(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> usize {
 
 /// `deliver`, saying who it reached.
 fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> Vec<PeerId> {
-    let Some(lan) = net::lan() else { return Vec::new() };
-    let inside = if lobby.is_none() { current_lobby() } else { None };
+    let Some(lan) = net::lan() else {
+        return Vec::new();
+    };
+    let inside = if lobby.is_none() {
+        current_lobby()
+    } else {
+        None
+    };
     let targets: Vec<PeerId> = lan
         .peers()
         .into_iter()
@@ -523,14 +620,27 @@ fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> Vec<Pe
             Some(t) => t == *p,
             None => {
                 !net::has_live_host(*p)
-                    && !matches!(lan.peer_trust(*p), Some(peerparty_core::Trust::Room | peerparty_core::Trust::Public))
+                    && !matches!(
+                        lan.peer_trust(*p),
+                        Some(peerparty_core::Trust::Room | peerparty_core::Trust::Public)
+                    )
             }
         })
         // Whoever is in the lobby we're in, through any SDK, is there already.
-        .filter(|p| lobby.as_ref().or(inside.as_ref()).is_none_or(|l| l.member(*p).is_none()))
-        .filter(|p| !connect.starts_with(CODE_PREFIX) || room_lobby().is_none_or(|r| r.member(*p).is_none()))
+        .filter(|p| {
+            lobby
+                .as_ref()
+                .or(inside.as_ref())
+                .is_none_or(|l| l.member(*p).is_none())
+        })
+        .filter(|p| {
+            !connect.starts_with(CODE_PREFIX) || room_lobby().is_none_or(|r| r.member(*p).is_none())
+        })
         .collect();
-    let reached: Vec<PeerId> = targets.into_iter().filter(|p| lan.invite(Some(*p), connect, lobby.as_ref()) > 0).collect();
+    let reached: Vec<PeerId> = targets
+        .into_iter()
+        .filter(|p| lan.invite(Some(*p), connect, lobby.as_ref()) > 0)
+        .collect();
     log!(
         "invite sent to {} player(s) not already in the lobby: connect={connect:?} lobby={:?}",
         reached.len(),
@@ -614,7 +724,9 @@ const PENDING_MAX: usize = 32;
 /// Adds an invite to the waiting ones, within the limits.
 fn push_pending(p: &mut Vec<Pending>, new: Pending) {
     while p.iter().filter(|x| x.from == new.from).count() >= PENDING_PER_PLAYER {
-        let Some(i) = p.iter().position(|x| x.from == new.from) else { break };
+        let Some(i) = p.iter().position(|x| x.from == new.from) else {
+            break;
+        };
         p.remove(i);
     }
     while p.len() >= PENDING_MAX {
@@ -632,7 +744,10 @@ pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision 
     let k = key(from, connect, lobby);
     {
         let mut j = crate::sys::lock(&JOINING);
-        if let Some(i) = j.iter().position(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT) {
+        if let Some(i) = j
+            .iter()
+            .position(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
+        {
             j.remove(i);
             log!("join: {from} invited us as asked; accepted");
             crate::sys::lock(&FORCED).push((k, Some(Instant::now())));
@@ -647,7 +762,11 @@ pub fn decision(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Decision 
             return Decision::Forced;
         }
     }
-    if auto_for(from) { Decision::Auto } else { Decision::Ask }
+    if auto_for(from) {
+        Decision::Auto
+    } else {
+        Decision::Ask
+    }
 }
 
 /// Invites accepted without asking: when the player said so, or when there's no
@@ -675,7 +794,14 @@ fn overlay_on() -> bool {
 /// A fresh invite from the LAN (net.rs, before it reaches the front ends). Unless
 /// invites are accepted at once, it waits for the player.
 pub fn arrived(ev: &Event) {
-    let Event::Invite { from, connect, lobby } = ev else { return };
+    let Event::Invite {
+        from,
+        connect,
+        lobby,
+    } = ev
+    else {
+        return;
+    };
     if auto_for(*from) || is_reply(connect) || joining(*from) {
         return;
     }
@@ -685,7 +811,16 @@ pub fn arrived(ev: &Event) {
     p.retain(|x| key(x.from, &x.connect, x.lobby.as_ref()) != k);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     log!("invite {id} from {from} waits for the player (auto-accept is off)");
-    push_pending(&mut p, Pending { id, from: *from, connect: connect.clone(), lobby: lobby.clone(), at: Instant::now() });
+    push_pending(
+        &mut p,
+        Pending {
+            id,
+            from: *from,
+            connect: connect.clone(),
+            lobby: lobby.clone(),
+            at: Instant::now(),
+        },
+    );
     CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -700,19 +835,32 @@ impl Pending {
 /// stays in the overlay (overwriting any earlier room code) until replaced by a new one
 /// or dismissed.
 pub fn code_arrived(from: PeerId, code: &str) {
-    let Some(code) = crate::invite::typing::clean_code(code) else { return };
+    let Some(code) = crate::invite::typing::clean_code(code) else {
+        return;
+    };
     let connect = format!("{CODE_PREFIX}{code}");
     let mut p = crate::sys::lock(&PENDING);
     p.retain(|x| x.code().is_none() && x.at.elapsed() < PENDING_FOR);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     log!("room code {code} from {from} waits for the player (pending {id})");
-    push_pending(&mut p, Pending { id, from, connect, lobby: None, at: Instant::now() });
+    push_pending(
+        &mut p,
+        Pending {
+            id,
+            from,
+            connect,
+            lobby: None,
+            at: Instant::now(),
+        },
+    );
     CHANGES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The overlay's "type what's on the clipboard": a code copied from a chat, say.
 pub fn type_clipboard() {
-    match crate::invite::typing::clipboard_text().and_then(|t| crate::invite::typing::clean_code(&t)) {
+    match crate::invite::typing::clipboard_text()
+        .and_then(|t| crate::invite::typing::clean_code(&t))
+    {
         Some(code) => crate::invite::typing::type_code(code),
         None => {
             log!("type: nothing on the clipboard that looks like a room code");
@@ -749,7 +897,10 @@ fn accept_pending(id: u64) -> Option<Accepted> {
     let i = p.iter().position(|x| x.id == id)?;
     if let Some(code) = p[i].code().map(str::to_string) {
         p[i].at = Instant::now();
-        return Some(Accepted::Code { from: p[i].from, code });
+        return Some(Accepted::Code {
+            from: p[i].from,
+            code,
+        });
     }
     CHANGES.fetch_add(1, Ordering::Relaxed);
     Some(Accepted::Invite(p.remove(i)))
@@ -769,7 +920,11 @@ pub fn accept(id: u64) -> bool {
         Some(Accepted::Invite(inv)) => {
             log!("invite {id} from {} accepted by the player", inv.from);
             crate::sys::lock(&FORCED).push((key(inv.from, &inv.connect, inv.lobby.as_ref()), None));
-            net::redeliver(Event::Invite { from: inv.from, connect: inv.connect, lobby: inv.lobby });
+            net::redeliver(Event::Invite {
+                from: inv.from,
+                connect: inv.connect,
+                lobby: inv.lobby,
+            });
             true
         }
     }
@@ -777,7 +932,9 @@ pub fn accept(id: u64) -> bool {
 
 /// The player declined: a request to join hears no, anything else is just dropped.
 pub fn decline(id: u64) -> bool {
-    let Some(inv) = take_pending(id) else { return false };
+    let Some(inv) = take_pending(id) else {
+        return false;
+    };
     log!("invite {id} from {} declined by the player", inv.from);
     if let Some(j) = join_request(&inv.connect) {
         (j.decline)(inv.from);
@@ -820,7 +977,9 @@ pub fn start() {
 /// Waits on the `--invite` event and the launcher's button.
 fn run() {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    };
     // Manual reset: `peerparty --invite` sets it, then clears it a moment later.
     let open = |name: &str| {
         let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -850,10 +1009,18 @@ fn run() {
             }
             // The launcher's button: its window is in front, so the game meant is the
             // one that was before it.
-            let last_set = !last.is_null() && unsafe { WaitForSingleObject(last, 0) } == WAIT_OBJECT_0;
+            let last_set =
+                !last.is_null() && unsafe { WaitForSingleObject(last, 0) } == WAIT_OBJECT_0;
             let mine = in_front || (!front.is_null() && unsafe { front.read_volatile() } == me);
             if (set && !was_set && in_front) || (last_set && !last_was_set && mine) {
-                log!("invite: triggered by {}", if set { "peerparty --invite" } else { "the launcher" });
+                log!(
+                    "invite: triggered by {}",
+                    if set {
+                        "peerparty --invite"
+                    } else {
+                        "the launcher"
+                    }
+                );
                 if !ack.is_null() {
                     unsafe { SetEvent(ack) };
                 }
@@ -878,7 +1045,11 @@ mod tests {
     #[test]
     fn invites_wait_for_the_player() {
         let from = PeerId([7; 16]);
-        let ev = Event::Invite { from, connect: "+connect_lobby 1".into(), lobby: None };
+        let ev = Event::Invite {
+            from,
+            connect: "+connect_lobby 1".into(),
+            lobby: None,
+        };
         crate::config::settings::set("auto_accept", "ask");
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Ask);
         arrived(&ev);
@@ -896,7 +1067,10 @@ mod tests {
         // A second front end handed the same delivery hears the same.
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Forced);
         // Used up a moment later: the next delivery is an ordinary one again.
-        for (_, told) in crate::sys::lock(&FORCED).iter_mut().filter(|(k, _)| k.0 == from) {
+        for (_, told) in crate::sys::lock(&FORCED)
+            .iter_mut()
+            .filter(|(k, _)| k.0 == from)
+        {
             *told = Instant::now().checked_sub(FORCED_FOR);
         }
         assert_eq!(decision(from, "+connect_lobby 1", None), Decision::Ask);
@@ -913,7 +1087,11 @@ mod tests {
         // Asked to be invited: that player's invite is accepted without asking.
         let host = PeerId([9; 16]);
         crate::sys::lock(&JOINING).push((host, Instant::now()));
-        let from_host = Event::Invite { from: host, connect: "x".into(), lobby: None };
+        let from_host = Event::Invite {
+            from: host,
+            connect: "x".into(),
+            lobby: None,
+        };
         arrived(&from_host);
         assert!(pending().iter().all(|x| x.from != host));
         assert_eq!(decision(host, "x", None), Decision::Forced);
@@ -926,17 +1104,29 @@ mod tests {
         use peerparty_core::Trust;
         for trust in [None, Some(Trust::Lan), Some(Trust::Room)] {
             assert!(auto_rule(false, false, trust), "{trust:?}, overlay off");
-            assert!(!auto_rule(false, true, trust), "{trust:?}, overlay on, asking");
+            assert!(
+                !auto_rule(false, true, trust),
+                "{trust:?}, overlay on, asking"
+            );
             assert!(auto_rule(true, true, trust), "{trust:?}, auto-accept on");
         }
         for (auto, overlay) in [(false, false), (false, true), (true, false), (true, true)] {
-            assert!(!auto_rule(auto, overlay, Some(Trust::Public)), "public, {auto} {overlay}");
+            assert!(
+                !auto_rule(auto, overlay, Some(Trust::Public)),
+                "public, {auto} {overlay}"
+            );
         }
     }
 
     #[test]
     fn waiting_invites_are_bounded() {
-        let inv = |from: u8, n: u64| Pending { id: n, from: PeerId([from; 16]), connect: format!("c{n}"), lobby: None, at: Instant::now() };
+        let inv = |from: u8, n: u64| Pending {
+            id: n,
+            from: PeerId([from; 16]),
+            connect: format!("c{n}"),
+            lobby: None,
+            at: Instant::now(),
+        };
         let mut p = Vec::new();
         for n in 0..10 {
             push_pending(&mut p, inv(1, n));
@@ -949,7 +1139,10 @@ mod tests {
         }
         assert_eq!(p.len(), PENDING_MAX);
         assert_eq!(p.last().unwrap().id, 1099);
-        assert!(p.iter().all(|x| x.from != PeerId([1; 16])), "the oldest went first");
+        assert!(
+            p.iter().all(|x| x.from != PeerId([1; 16])),
+            "the oldest went first"
+        );
     }
 
     /// The game's own invite names its lobby: kept with the id as a placeholder, and
@@ -958,11 +1151,20 @@ mod tests {
     fn a_games_own_invite_is_learned_with_its_lobby_id_as_a_placeholder() {
         let own = "gameId:ioKDkLB2F3qPEMW3GfcPqy|isPasswordRequired:False|isPrivate:False|isCrossPlatform:False|maxPlayers:4|currentPlayers:1";
         let t = template_of(own, "ioKDkLB2F3qPEMW3GfcPqy").unwrap();
-        assert_eq!(t, "gameId:{peerparty:lobby}|isPasswordRequired:False|isPrivate:False|isCrossPlatform:False|maxPlayers:4|currentPlayers:1");
-        assert_eq!(fill(&t, "Zz9NewLobby"), own.replace("ioKDkLB2F3qPEMW3GfcPqy", "Zz9NewLobby"));
+        assert_eq!(
+            t,
+            "gameId:{peerparty:lobby}|isPasswordRequired:False|isPrivate:False|isCrossPlatform:False|maxPlayers:4|currentPlayers:1"
+        );
+        assert_eq!(
+            fill(&t, "Zz9NewLobby"),
+            own.replace("ioKDkLB2F3qPEMW3GfcPqy", "Zz9NewLobby")
+        );
         // Nothing to learn from an invite that doesn't name the lobby, from PeerParty's
         // own kinds, or from an id too short to be one.
-        assert_eq!(template_of("+connect 10.0.0.2", "ioKDkLB2F3qPEMW3GfcPqy"), None);
+        assert_eq!(
+            template_of("+connect 10.0.0.2", "ioKDkLB2F3qPEMW3GfcPqy"),
+            None
+        );
         assert_eq!(template_of(JOIN_REQUEST, "join"), None);
         assert_eq!(template_of(&format!("{CODE_PREFIX}ABCD"), "ABCD"), None);
         assert_eq!(template_of("gameId:1|x", "1"), None);
@@ -978,18 +1180,33 @@ mod tests {
         assert!(party.english().contains("PlayFab Party"), "{party:?}");
         // A game with a lobby service just hasn't hosted yet, nor has one that hasn't
         // started any online service.
-        assert_eq!(why_not_for(&[Front::Party, Front::Eos], &[], &[], None, false), InviteBlock::HostFirst);
-        assert_eq!(why_not_for(&[], &[], &[], None, false), InviteBlock::HostFirst);
-        assert_eq!(InviteBlock::HostFirst.english(), "Host or join a game first");
+        assert_eq!(
+            why_not_for(&[Front::Party, Front::Eos], &[], &[], None, false),
+            InviteBlock::HostFirst
+        );
+        assert_eq!(
+            why_not_for(&[], &[], &[], None, false),
+            InviteBlock::HostFirst
+        );
+        assert_eq!(
+            InviteBlock::HostFirst.english(),
+            "Host or join a game first"
+        );
         // In a lobby (a Unity lobby, say) PeerParty can't hand over until the game has
         // shown it an invite of its own.
-        assert_eq!(why_not_for(&[Front::Steam, Front::Ugs], &[], &[], None, true), InviteBlock::LearnFirst);
+        assert_eq!(
+            why_not_for(&[Front::Steam, Front::Ugs], &[], &[], None, true),
+            InviteBlock::LearnFirst
+        );
         // Rooms on Photon's own cloud (a Steam game whose multiplayer is Photon's):
         // no room the player makes is one PeerParty can invite to.
         let photon = why_not_for(&[Front::Steam], &["Photon"], &[], None, false);
         assert_eq!(photon, InviteBlock::Official(names(&["Photon"])));
         let said = photon.english();
-        assert!(said.contains("Photon's own servers") && said.contains("room codes"), "{said}");
+        assert!(
+            said.contains("Photon's own servers") && said.contains("room codes"),
+            "{said}"
+        );
         // A room on PeerParty's own Photon servers: the game has hosted, and its players
         // join from its own menu (Photon has no invites), not "host first".
         let room = why_not_for(&[Front::Steam], &[], &[], Some("EUCSH".into()), false);
@@ -1003,14 +1220,29 @@ mod tests {
     fn a_turned_off_service_is_named() {
         use crate::net::Front;
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(why_not_for(&[], &[], &["steam"], None, false), InviteBlock::LayersOff(names(&["steam"])));
-        assert_eq!(why_not_for(&[Front::Party], &[], &["eos", "galaxy"], None, false), InviteBlock::LayersOff(names(&["eos", "galaxy"])));
+        assert_eq!(
+            why_not_for(&[], &[], &["steam"], None, false),
+            InviteBlock::LayersOff(names(&["steam"]))
+        );
+        assert_eq!(
+            why_not_for(&[Front::Party], &[], &["eos", "galaxy"], None, false),
+            InviteBlock::LayersOff(names(&["eos", "galaxy"]))
+        );
         // RallyHere's sessions are LAN lobbies too.
-        assert_eq!(why_not_for(&[Front::RallyHere], &[], &["rallyhere"], None, false), InviteBlock::LayersOff(names(&["rallyhere"])));
+        assert_eq!(
+            why_not_for(&[Front::RallyHere], &[], &["rallyhere"], None, false),
+            InviteBlock::LayersOff(names(&["rallyhere"]))
+        );
         // Voice off doesn't stop invites.
-        assert_eq!(why_not_for(&[], &[], &["vivox"], None, false), InviteBlock::HostFirst);
+        assert_eq!(
+            why_not_for(&[], &[], &["vivox"], None, false),
+            InviteBlock::HostFirst
+        );
         // Another service PeerParty answers carries the invite: hosting there is what's missing.
-        assert_eq!(why_not_for(&[Front::Eos], &[], &["steam"], None, false), InviteBlock::HostFirst);
+        assert_eq!(
+            why_not_for(&[Front::Eos], &[], &["steam"], None, false),
+            InviteBlock::HostFirst
+        );
     }
 
     /// A game in a real SDK lobby (Steam, EOS, PlayFab, Galaxy) sends that lobby invite
@@ -1018,8 +1250,14 @@ mod tests {
     #[test]
     fn real_lobby_beats_photon_room_code() {
         assert_eq!(pick_connect(None, true, Some("ABCD".into())), "");
-        assert_eq!(pick_connect(Some("+connect 1".into()), true, Some("ABCD".into())), "+connect 1");
-        assert_eq!(pick_connect(None, false, Some("ABCD".into())), format!("{CODE_PREFIX}ABCD"));
+        assert_eq!(
+            pick_connect(Some("+connect 1".into()), true, Some("ABCD".into())),
+            "+connect 1"
+        );
+        assert_eq!(
+            pick_connect(None, false, Some("ABCD".into())),
+            format!("{CODE_PREFIX}ABCD")
+        );
         assert_eq!(pick_connect(None, false, None), "");
     }
 
@@ -1030,7 +1268,11 @@ mod tests {
         let a = PeerId([31; 16]);
         let b = PeerId([32; 16]);
         code_arrived(a, "FIRST1");
-        let first_id = pending().iter().find(|x| x.code() == Some("FIRST1")).expect("first code").id;
+        let first_id = pending()
+            .iter()
+            .find(|x| x.code() == Some("FIRST1"))
+            .expect("first code")
+            .id;
         // Accepting a room code returns it for typing without removing it from PENDING.
         match accept_pending(first_id) {
             Some(Accepted::Code { from, code }) => {
@@ -1039,13 +1281,23 @@ mod tests {
             }
             _ => panic!("expected room code"),
         }
-        assert!(pending().iter().any(|x| x.id == first_id && x.code() == Some("FIRST1")));
+        assert!(
+            pending()
+                .iter()
+                .any(|x| x.id == first_id && x.code() == Some("FIRST1"))
+        );
         // Can be accepted again.
-        assert!(matches!(accept_pending(first_id), Some(Accepted::Code { code, .. }) if code == "FIRST1"));
+        assert!(
+            matches!(accept_pending(first_id), Some(Accepted::Code { code, .. }) if code == "FIRST1")
+        );
         // A new room code overwrites the old one.
         code_arrived(b, "NEXT2");
         assert!(pending().iter().all(|x| x.code() != Some("FIRST1")));
-        let next_id = pending().iter().find(|x| x.code() == Some("NEXT2")).expect("next code").id;
+        let next_id = pending()
+            .iter()
+            .find(|x| x.code() == Some("NEXT2"))
+            .expect("next code")
+            .id;
         // Dismissing still removes it.
         assert!(decline(next_id));
         assert!(pending().iter().all(|x| x.code() != Some("NEXT2")));

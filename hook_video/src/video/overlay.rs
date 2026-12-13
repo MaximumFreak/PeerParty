@@ -23,7 +23,11 @@ struct View {
 
 fn view() -> (usize, usize) {
     let v = VIEW.load(Ordering::Acquire);
-    if v.is_null() { (0, 0) } else { unsafe { ((*v).base, (*v).size) } }
+    if v.is_null() {
+        (0, 0)
+    } else {
+        unsafe { ((*v).base, (*v).size) }
+    }
 }
 
 /// Opens and maps `name` (a `ShmBacking` string or Win32 mapping name). Returns true if
@@ -35,12 +39,18 @@ pub fn attach(name: &str) -> bool {
     }
     match open(name) {
         Some((base, size)) => {
-            VIEW.store(Box::into_raw(Box::new(View { base, size })), Ordering::Release);
+            VIEW.store(
+                Box::into_raw(Box::new(View { base, size })),
+                Ordering::Release,
+            );
             *known = name.to_string();
             true
         }
         None => {
-            log!("video: couldn't open the overlay's frame {name}{}", crate::sys::wine::tag());
+            log!(
+                "video: couldn't open the overlay's frame {name}{}",
+                crate::sys::wine::tag()
+            );
             false
         }
     }
@@ -50,7 +60,8 @@ pub fn attach(name: &str) -> bool {
 /// mapped, so a frame can't be read past the block's end whatever its header says.
 fn open(name: &str) -> Option<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+        OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
     };
     let (base, file_size) = match ShmBacking::parse(name) {
         Some(ShmBacking::FileMmap { path }) => map_file(&path)?,
@@ -70,15 +81,31 @@ fn open(name: &str) -> Option<(usize, usize)> {
         return None;
     }
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let got = unsafe { VirtualQuery(base as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
-    let size = if got == 0 { 0 } else { info.RegionSize.min(file_size) };
+    let got = unsafe {
+        VirtualQuery(
+            base as *const _,
+            &mut info,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    let size = if got == 0 {
+        0
+    } else {
+        info.RegionSize.min(file_size)
+    };
     // SAFETY: mapped and readable for `size` bytes, and never unmapped (see VIEW).
     let header = unsafe { FrameHeader::from_raw(base as *const u8, size) };
     if !header.is_some_and(FrameHeader::valid_magic) {
         // Not a frame block (or not one yet): its view goes, or each retry would map
         // another for the game's life.
-        unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut _ }) };
-        log!("video: overlay frame {name} isn't a frame block ({size} bytes, no PeerParty header); not used");
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: base as *mut _,
+            })
+        };
+        log!(
+            "video: overlay frame {name} isn't a frame block ({size} bytes, no PeerParty header); not used"
+        );
         return None;
     }
     log!("video: overlay frame {name} mapped ({size} bytes)");
@@ -105,7 +132,9 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         GetFileSizeEx, OPEN_EXISTING,
     };
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+    };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let file = unsafe {
         CreateFileW(
@@ -124,7 +153,16 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
     let mut len = 0i64;
     let sized = unsafe { GetFileSizeEx(file, &mut len) } != 0 && len >= HEADER_SIZE as i64;
     let map = if sized {
-        unsafe { CreateFileMappingW(file, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null()) }
+        unsafe {
+            CreateFileMappingW(
+                file,
+                std::ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        }
     } else {
         std::ptr::null_mut()
     };
@@ -134,7 +172,10 @@ fn map_file(path: &str) -> Option<(usize, usize)> {
     }
     let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
     unsafe { CloseHandle(map) };
-    Some((view.Value as usize, usize::try_from(len).unwrap_or(usize::MAX)))
+    Some((
+        view.Value as usize,
+        usize::try_from(len).unwrap_or(usize::MAX),
+    ))
 }
 
 /// The last frame read whole (`Frame::stable`): a 4K frame is 33 MB, so it goes when
@@ -172,7 +213,13 @@ pub fn frame() -> Option<Frame> {
         return None;
     }
     let px = (header as *const FrameHeader as usize + HEADER_SIZE) as *const u32;
-    Some(Frame { seq, w, h, px, header: Some(header) })
+    Some(Frame {
+        seq,
+        w,
+        h,
+        px,
+        header: Some(header),
+    })
 }
 
 impl Frame {
@@ -208,7 +255,9 @@ impl Frame {
     /// # Safety
     /// `dst` must hold `h` rows of `pitch` bytes, `pitch >= w * 4`.
     pub unsafe fn copy_to(&self, dst: *mut u8, pitch: usize) -> bool {
-        let Some(px) = self.stable() else { return false };
+        let Some(px) = self.stable() else {
+            return false;
+        };
         unsafe { self.write_rows(&px, dst, pitch) };
         true
     }
@@ -220,18 +269,30 @@ impl Frame {
     /// # Safety
     /// As `copy_to`; `px` must be this frame's `stable` copy.
     pub unsafe fn write_rows(&self, px: &[u32], dst: *mut u8, pitch: usize) {
-        let Some(row) = (self.w as usize).checked_mul(4) else { return };
-        let Some(need) = (self.w as usize).checked_mul(self.h as usize) else { return };
+        let Some(row) = (self.w as usize).checked_mul(4) else {
+            return;
+        };
+        let Some(need) = (self.w as usize).checked_mul(self.h as usize) else {
+            return;
+        };
         if dst.is_null() || pitch < row || px.len() < need {
             return;
         }
         // Rows back to back (a texture as wide as the frame): one copy.
         if pitch == row {
-            unsafe { std::ptr::copy_nonoverlapping(px.as_ptr() as *const u8, dst, row * self.h as usize) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(px.as_ptr() as *const u8, dst, row * self.h as usize)
+            };
             return;
         }
         for y in 0..self.h as usize {
-            unsafe { std::ptr::copy_nonoverlapping((px.as_ptr() as *const u8).add(y * row), dst.add(y * pitch), row) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (px.as_ptr() as *const u8).add(y * row),
+                    dst.add(y * pitch),
+                    row,
+                )
+            };
         }
     }
 }
@@ -244,32 +305,53 @@ mod tests {
 
     #[test]
     fn a_file_block_maps_at_its_size() {
-        let path = FileShm::path_in(&std::env::temp_dir(), std::process::id(), &[0x5a, 0x11, 0x77, 0x02]);
+        let path = FileShm::path_in(
+            &std::env::temp_dir(),
+            std::process::id(),
+            &[0x5a, 0x11, 0x77, 0x02],
+        );
         let _ = std::fs::remove_file(&path);
         let (w, h) = (4u32, 2u32);
         let size = block_size((w * h) as usize).unwrap();
         let shm = FileShm::create(&path, size as u64).unwrap();
         let writer = FrameHeader::new();
         writer.init(w * h);
-        writer.publish(&FrameWrite { visible: true, w, h, ..Default::default() }, || {});
+        writer.publish(
+            &FrameWrite {
+                visible: true,
+                w,
+                h,
+                ..Default::default()
+            },
+            || {},
+        );
         let header: Vec<u8> = (0..HEADER_SIZE / 4)
-            .flat_map(|i| unsafe { (*(&writer as *const FrameHeader as *const u32).add(i)).to_le_bytes() })
+            .flat_map(|i| unsafe {
+                (*(&writer as *const FrameHeader as *const u32).add(i)).to_le_bytes()
+            })
             .collect();
         {
             use std::io::Write;
             (&shm.file).write_all(&header).unwrap();
         }
-        let name = ShmBacking::FileMmap { path: path.display().to_string() }.to_env_string();
+        let name = ShmBacking::FileMmap {
+            path: path.display().to_string(),
+        }
+        .to_env_string();
         let (base, mapped) = open(&name).expect("the file block maps");
         assert_eq!(mapped, size, "the file's bytes, not the view's whole pages");
-        let read = unsafe { FrameHeader::from_raw(base as *const u8, mapped) }.unwrap().read();
+        let read = unsafe { FrameHeader::from_raw(base as *const u8, mapped) }
+            .unwrap()
+            .read();
         assert!(read.visible && !read.writing());
         assert_eq!((read.w, read.h), (w, h));
         assert!(fits(read.w, read.h, mapped) && !fits(w, h + 1, mapped));
         assert_eq!(open(&format!("file:{}.missing", path.display())), None);
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
-                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut _ },
+                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: base as *mut _,
+                },
             )
         };
         shm.remove().unwrap();
@@ -280,7 +362,13 @@ mod tests {
     #[test]
     fn rows_are_written_at_the_pitch() {
         let px: Vec<u32> = (1..=6).collect();
-        let f = Frame { seq: 2, w: 3, h: 2, px: px.as_ptr(), header: None };
+        let f = Frame {
+            seq: 2,
+            w: 3,
+            h: 2,
+            px: px.as_ptr(),
+            header: None,
+        };
         let copy = f.stable().expect("a frame not in shared memory is whole");
         assert_eq!(&copy[..], &px[..]);
         let mut tight = [0u32; 6];
@@ -301,7 +389,11 @@ mod tests {
     /// A block without a frame header isn't used (and its view is let go).
     #[test]
     fn a_block_with_no_header_is_let_go() {
-        let path = FileShm::path_in(&std::env::temp_dir(), std::process::id(), &[0x5a, 0x11, 0x77, 0x03]);
+        let path = FileShm::path_in(
+            &std::env::temp_dir(),
+            std::process::id(),
+            &[0x5a, 0x11, 0x77, 0x03],
+        );
         let _ = std::fs::remove_file(&path);
         let size = block_size(8).unwrap();
         let shm = FileShm::create(&path, size as u64).unwrap();
@@ -309,7 +401,10 @@ mod tests {
             use std::io::Write;
             (&shm.file).write_all(&vec![0xAB; HEADER_SIZE]).unwrap();
         }
-        let name = ShmBacking::FileMmap { path: path.display().to_string() }.to_env_string();
+        let name = ShmBacking::FileMmap {
+            path: path.display().to_string(),
+        }
+        .to_env_string();
         assert_eq!(open(&name), None);
         shm.remove().unwrap();
     }

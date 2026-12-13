@@ -5,20 +5,22 @@ use eframe::egui::{self, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
 use super::chrome::draw_gpu_cursor;
 use super::geometry::{vk_to_key, vk_to_text};
 use super::inputs::{owner_of_device, step_target_pane};
-use super::{AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellPhase, ShellSessionView, ShellTab, ShellUi};
+use super::{
+    AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellPhase, ShellSessionView, ShellTab, ShellUi,
+};
 use peerparty_launcher_display::desktop;
 use peerparty_launcher_gfx::gpu_egui;
-use peerparty_launcher_layout::{StudioAction, StudioInfo, StudioPad};
 use peerparty_launcher_input::pad;
+use peerparty_launcher_layout::{StudioAction, StudioInfo, StudioPad};
 use peerparty_launcher_perf::PerfSnapshot;
 use peerparty_launcher_rt::t;
 use peerparty_launcher_ui_kit::theme::ACCENT_HI;
 use peerparty_launcher_ui_kit::widgets;
 
-#[cfg(windows)]
-use peerparty_launcher_input::input;
 #[cfg(unix)]
 use peerparty_launcher_display::unix::input;
+#[cfg(windows)]
+use peerparty_launcher_input::input;
 
 #[derive(Clone, Copy)]
 struct TickUiState {
@@ -72,7 +74,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         gpu_mode: bool,
         hwnd: usize,
         accept_input: bool,
-    ) -> (Vec<ShellAction>, Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>, Option<[f32; 4]>) {
+    ) -> (
+        Vec<ShellAction>,
+        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
+        Option<[f32; 4]>,
+    ) {
         if !self.is_visible() {
             return (Vec::new(), None, None);
         }
@@ -87,7 +93,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             let _ = input::take();
             Vec::new()
         };
-        let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Players | ShellTab::Settings) {
+        let embedded_changed = if matches!(
+            self.tab,
+            ShellTab::Library | ShellTab::Players | ShellTab::Settings
+        ) {
             let ctx_step = self.ctx.clone();
             self.ensure_app().step_embedded(&ctx_step)
         } else {
@@ -101,10 +110,20 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         } else {
             self.input.alt_down
         };
-        let esc_now = if accept_input { input::global_esc_down() } else { false };
+        let esc_now = if accept_input {
+            input::global_esc_down()
+        } else {
+            false
+        };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
-        let pad_scrolling = accept_input && self.is_opening() && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
-        let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;
+        let pad_scrolling = accept_input
+            && self.is_opening()
+            && self.tab != ShellTab::Layout
+            && pad.ry.abs() > 0.25;
+        let stick_active = (accept_input
+            && self.tab == ShellTab::Layout
+            && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15))
+            || pad_scrolling;
         let close_holding = accept_input
             && self.is_opening()
             && self.tab == ShellTab::Players
@@ -135,7 +154,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
 
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), studio_info.screen, ppp) else {
+        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), studio_info.screen, ppp)
+        else {
             self.cache.has_rendered_frame = false;
             self.cache.last_stage_px = None;
             return (Vec::new(), None, None);
@@ -187,7 +207,15 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let mut esc_handled = false;
         if accept_input {
             if esc_now && !self.input.esc_prev {
-                self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, true, &mut events, &mut close_reason);
+                self.handle_esc_dismiss(
+                    &mut esc_handled,
+                    modal_open,
+                    popup_open,
+                    wants_kb,
+                    true,
+                    &mut events,
+                    &mut close_reason,
+                );
             }
             self.input.esc_prev = esc_now;
         }
@@ -201,7 +229,13 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.handle_pad_input(pad, studio_info, view, ui_state, &mut out)
         };
         let ptr = {
-            let env = RawInputEnv { screen, ppp, hwnd, studio_info, view };
+            let env = RawInputEnv {
+                screen,
+                ppp,
+                hwnd,
+                studio_info,
+                view,
+            };
             let mut out = TickDispatch {
                 events: &mut events,
                 actions: &mut actions,
@@ -227,8 +261,13 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
 
         self.update_auto_zoom(view, perf, &mut close_reason);
 
-        if let Some(why) = close_reason && self.is_opening() && !view.closing {
-            peerparty_launcher_rt::logging::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
+        if let Some(why) = close_reason
+            && self.is_opening()
+            && !view.closing
+        {
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "shell_ui: begin_close triggered by {why}"
+            ));
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -239,7 +278,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             events,
             ..Default::default()
         };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
 
         let cursor = self.pointer.cursor;
         let show_cursor = accept_input && self.pointer.visible && self.is_opening();
@@ -287,9 +329,17 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
 
         Self::handle_platform_commands(&out.platform_output.commands, hwnd, &mut actions);
-        ask_close_shell |= self.handle_post_frame_transitions(studio_actions, prev_tab, prev_mon, studio_info, &mut actions);
+        ask_close_shell |= self.handle_post_frame_transitions(
+            studio_actions,
+            prev_tab,
+            prev_mon,
+            studio_info,
+            &mut actions,
+        );
         if ask_close_shell && self.is_opening() && !view.closing {
-            peerparty_launcher_rt::logging::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
+            peerparty_launcher_rt::logging::shell_note(
+                "shell_ui: begin_close triggered by UI Resume / stage click",
+            );
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -301,7 +351,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let egui_animating = repaint_delay.is_some_and(|d| d < Duration::from_secs(1));
         self.cache.egui_fast_anim = repaint_delay.is_some_and(|d| d <= Duration::from_millis(16));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
-        self.cache.dirty = self.is_animating() || egui_animating || wakeup_due || (self.is_opening() && (held_dirs != 0 || stick_active || close_holding));
+        self.cache.dirty = self.is_animating()
+            || egui_animating
+            || wakeup_due
+            || (self.is_opening() && (held_dirs != 0 || stick_active || close_holding));
         self.cache.has_rendered_frame = true;
         self.cache.last_tab = self.tab;
         self.cache.last_stage_px = stage_px;
@@ -329,19 +382,30 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
         // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
         let dir_mask = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
-        let pressed_pad = if ui_state.accept_input { pad.buttons & !self.input.pad_prev } else { 0 };
-        self.input.pad_prev = pad.buttons;
-        let held_dirs = if ui_state.accept_input { pad.buttons & dir_mask } else { 0 };
-        let repeat_pad = if ui_state.accept_input && self.is_opening() && self.tab != ShellTab::Layout {
-            self.input.pad_repeat.step(held_dirs, Instant::now())
+        let pressed_pad = if ui_state.accept_input {
+            pad.buttons & !self.input.pad_prev
         } else {
-            self.input.pad_repeat.reset();
             0
         };
+        self.input.pad_prev = pad.buttons;
+        let held_dirs = if ui_state.accept_input {
+            pad.buttons & dir_mask
+        } else {
+            0
+        };
+        let repeat_pad =
+            if ui_state.accept_input && self.is_opening() && self.tab != ShellTab::Layout {
+                self.input.pad_repeat.step(held_dirs, Instant::now())
+            } else {
+                self.input.pad_repeat.reset();
+                0
+            };
         let mut nav_fire = pressed_pad | repeat_pad;
         let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
-        let can_pad_scroll =
-            ui_state.pad_scrolling && !ui_state.wants_kb && (!ui_state.modal_or_popup || (!ui_state.popup_open && self.input_stage_allows_scroll()));
+        let can_pad_scroll = ui_state.pad_scrolling
+            && !ui_state.wants_kb
+            && (!ui_state.modal_or_popup
+                || (!ui_state.popup_open && self.input_stage_allows_scroll()));
         self.input.pad_scroll_y = if can_pad_scroll {
             let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
             pad.ry.signum() * norm.powf(1.5) * 1400.0
@@ -354,7 +418,8 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         if !(ui_state.accept_input && self.is_opening()) {
             return held_dirs;
         }
-        let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || ui_state.stick_active);
+        let layout_pad_active =
+            self.tab == ShellTab::Layout && (pad.lt || pad.rt || ui_state.stick_active);
         if nav_fire != 0 || layout_pad_active || can_pad_scroll {
             widgets::set_nav_mode(true);
             if !self.input.last_nav_was_pad {
@@ -372,7 +437,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         } else {
             None
         };
-        match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
+        match self
+            .close_hold
+            .step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold)
+        {
             peerparty_launcher_ui_kit::shared::HoldStep::Idle => {
                 if self.close_hold.is_animating(now_hold) {
                     self.ctx.request_repaint_after(Duration::from_millis(16));
@@ -396,7 +464,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         if close_target.is_some() {
             nav_fire &= !pad::SOUTH;
         }
-        if pressed_pad & pad::SOUTH != 0 && !ui_state.modal_or_popup && ui_state.wants_kb && self.trigger_osk_now() {
+        if pressed_pad & pad::SOUTH != 0
+            && !ui_state.modal_or_popup
+            && ui_state.wants_kb
+            && self.trigger_osk_now()
+        {
             // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
             nav_fire &= !pad::SOUTH;
         }
@@ -415,15 +487,23 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.switch_tab(next, true);
             self.emit_haptic(pad::Haptic::Tick, out.actions);
         } else if !ui_state.modal_or_popup && self.tab == ShellTab::Layout {
-            if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
+            if layout_adjusting
+                && studio_info.monitor_count > 1
+                && pressed_pad & (pad::LB | pad::RB) != 0
+            {
                 let mut sa = Vec::new();
-                self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
+                self.studio
+                    .move_selected_monitor(studio_info.monitor_count, &mut sa);
                 out.actions.extend(sa.into_iter().map(ShellAction::Studio));
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
                 self.cache.dirty = true;
-            } else if !layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+            } else if !layout_adjusting
+                && studio_info.monitor_count > 1
+                && pressed_pad & pad::BACK != 0
+            {
                 let mc = studio_info.monitor_count;
-                self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+                self.studio
+                    .set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
                 self.cache.dirty = true;
             } else {
@@ -448,13 +528,19 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     self.cache.dirty = true;
                 }
             }
-        } else if !ui_state.modal_or_popup && !ui_state.wants_kb && self.tab == ShellTab::Library && pressed_pad & pad::BACK != 0 {
+        } else if !ui_state.modal_or_popup
+            && !ui_state.wants_kb
+            && self.tab == ShellTab::Library
+            && pressed_pad & pad::BACK != 0
+        {
             self.ensure_app().focus_library_search();
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
-        } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+        } else if !ui_state.modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0
+        {
             let mc = view.monitor_count;
-            self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+            self.studio
+                .set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
             self.emit_haptic(pad::Haptic::Tick, out.actions);
             self.cache.dirty = true;
         } else if pressed_pad & pad::START != 0 {
@@ -465,15 +551,29 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     app.dismiss_embedded_modal();
                 }
             } else if ui_state.popup_open {
-                out.events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                out.events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                out.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+                out.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
             } else if ui_state.wants_kb {
                 if let Some(id) = self.ctx.memory(|m| m.focused()) {
                     self.ctx.memory_mut(|m| m.surrender_focus(id));
                 }
             } else if self.inputs_tab.input_drag.take().is_some() {
                 self.cache.dirty = true;
-            } else if self.inputs_tab.pad_target_pane.is_some() || self.inputs_tab.selected_device.is_some() {
+            } else if self.inputs_tab.pad_target_pane.is_some()
+                || self.inputs_tab.selected_device.is_some()
+            {
                 self.inputs_tab.pad_target_pane = None;
                 self.inputs_tab.selected_device = None;
                 self.arm_panel_focus();
@@ -484,22 +584,42 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 self.close_perf_notices();
                 self.arm_panel_focus();
                 self.cache.dirty = true;
-            } else if self.players_tab.block_armed.take().is_some() || self.players_tab.expanded_peer.take().is_some() {
+            } else if self.players_tab.block_armed.take().is_some()
+                || self.players_tab.expanded_peer.take().is_some()
+            {
                 self.cache.dirty = true;
             } else {
                 *out.close_reason = Some("controller B");
             }
-        } else if self.tab == ShellTab::Inputs && self.inputs_tab.pad_target_pane.is_some() && self.inputs_tab.selected_device.is_some() {
+        } else if self.tab == ShellTab::Inputs
+            && self.inputs_tab.pad_target_pane.is_some()
+            && self.inputs_tab.selected_device.is_some()
+        {
             // Controller pane-targeting mode: D-pad moves the glowing target halo between
             // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
             let total_players = view.total_players.max(view.player_count).max(1);
-            let mut cur_pane = self.inputs_tab.pad_target_pane.unwrap_or(0).min(total_players - 1);
-            if !self.inputs_tab.pane_rects.is_empty() && !self.inputs_tab.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+            let mut cur_pane = self
+                .inputs_tab
+                .pad_target_pane
+                .unwrap_or(0)
+                .min(total_players - 1);
+            if !self.inputs_tab.pane_rects.is_empty()
+                && !self
+                    .inputs_tab
+                    .pane_rects
+                    .iter()
+                    .any(|(i, _)| *i == cur_pane)
+            {
                 cur_pane = self.inputs_tab.pane_rects[0].0;
                 self.inputs_tab.pad_target_pane = Some(cur_pane);
             }
             if nav_fire & dir_mask != 0 {
-                let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.inputs_tab.pane_rects, total_players);
+                let next = step_target_pane(
+                    cur_pane,
+                    nav_fire & dir_mask,
+                    &self.inputs_tab.pane_rects,
+                    total_players,
+                );
                 if next != cur_pane {
                     self.emit_haptic(pad::Haptic::Tick, out.actions);
                 }
@@ -514,12 +634,22 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             }
         } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
             // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
-            if let Some(dev) = self.inputs_tab.focused_device.clone().or_else(|| self.inputs_tab.selected_device.clone())
+            if let Some(dev) = self
+                .inputs_tab
+                .focused_device
+                .clone()
+                .or_else(|| self.inputs_tab.selected_device.clone())
                 && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
             {
                 let (_, label) = dev.name_entry();
-                out.actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
-                self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                out.actions.push(ShellAction::UnassignInputDevice {
+                    target: owner,
+                    device: dev,
+                });
+                self.show_toast(
+                    t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1),
+                    ACCENT_HI,
+                );
                 self.emit_haptic(pad::Haptic::Tick, out.actions);
                 self.cache.dirty = true;
             }
@@ -539,26 +669,69 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     self.input.nav_haptic_armed = true;
                 }
                 for (bit, dir, key) in [
-                    (pad::UP, peerparty_launcher_ui_kit::nav::NavDir::Up, Key::ArrowUp),
-                    (pad::DOWN, peerparty_launcher_ui_kit::nav::NavDir::Down, Key::ArrowDown),
-                    (pad::LEFT, peerparty_launcher_ui_kit::nav::NavDir::Left, Key::ArrowLeft),
-                    (pad::RIGHT, peerparty_launcher_ui_kit::nav::NavDir::Right, Key::ArrowRight),
+                    (
+                        pad::UP,
+                        peerparty_launcher_ui_kit::nav::NavDir::Up,
+                        Key::ArrowUp,
+                    ),
+                    (
+                        pad::DOWN,
+                        peerparty_launcher_ui_kit::nav::NavDir::Down,
+                        Key::ArrowDown,
+                    ),
+                    (
+                        pad::LEFT,
+                        peerparty_launcher_ui_kit::nav::NavDir::Left,
+                        Key::ArrowLeft,
+                    ),
+                    (
+                        pad::RIGHT,
+                        peerparty_launcher_ui_kit::nav::NavDir::Right,
+                        Key::ArrowRight,
+                    ),
                 ] {
                     if nav_fire & bit != 0 {
                         match peerparty_launcher_ui_kit::nav::step(&self.ctx, dir) {
-                            peerparty_launcher_ui_kit::nav::StepOutcome::Moved(_) => self.cache.dirty = true,
+                            peerparty_launcher_ui_kit::nav::StepOutcome::Moved(_) => {
+                                self.cache.dirty = true
+                            }
                             peerparty_launcher_ui_kit::nav::StepOutcome::Blocked => {}
-                            peerparty_launcher_ui_kit::nav::StepOutcome::PassThrough | peerparty_launcher_ui_kit::nav::StepOutcome::Unhandled => {
-                                out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                                out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                            peerparty_launcher_ui_kit::nav::StepOutcome::PassThrough
+                            | peerparty_launcher_ui_kit::nav::StepOutcome::Unhandled => {
+                                out.events.push(egui::Event::Key {
+                                    key,
+                                    physical_key: Some(key),
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: Modifiers::NONE,
+                                });
+                                out.events.push(egui::Event::Key {
+                                    key,
+                                    physical_key: Some(key),
+                                    pressed: false,
+                                    repeat: false,
+                                    modifiers: Modifiers::NONE,
+                                });
                                 self.cache.dirty = true;
                             }
                         }
                     }
                 }
                 if nav_fire & pad::SOUTH != 0 {
-                    out.events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                    out.events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                    out.events.push(egui::Event::Key {
+                        key: Key::Enter,
+                        physical_key: Some(Key::Enter),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                    out.events.push(egui::Event::Key {
+                        key: Key::Enter,
+                        physical_key: Some(Key::Enter),
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
                     self.cache.dirty = true;
                 }
             }
@@ -577,15 +750,24 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         let mut ptr = PointerStep::default();
         for ev in raw_inputs {
             match ev {
-                input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
+                input::Input::Key {
+                    vk: 0x10 | 0xA0 | 0xA1,
+                    down,
+                } => {
                     self.input.shift_down = down;
                     self.input.shift_from_os = false;
                 }
-                input::Input::Key { vk: 0x11 | 0xA2 | 0xA3, down } => {
+                input::Input::Key {
+                    vk: 0x11 | 0xA2 | 0xA3,
+                    down,
+                } => {
                     self.input.ctrl_down = down;
                     self.input.ctrl_from_os = false;
                 }
-                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
+                input::Input::Key {
+                    vk: 0x12 | 0xA4 | 0xA5,
+                    down,
+                } => {
                     if self.input.alt_down != down {
                         self.input.alt_down = down;
                         self.cache.dirty = true;
@@ -610,7 +792,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                             );
                             continue;
                         }
-                        if !ui_state.modal_or_popup && self.handle_inputs_targeting_key(vk, env.view, out.actions) {
+                        if !ui_state.modal_or_popup
+                            && self.handle_inputs_targeting_key(vk, env.view, out.actions)
+                        {
                             continue;
                         }
                         if vk == 0x09 && mods.ctrl && !mods.alt {
@@ -636,21 +820,28 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         if !ui_state.wants_kb && self.tab == ShellTab::Layout {
                             if vk == 0x52 {
                                 let mut sa = Vec::new();
-                                self.studio.rotate_selected(env.studio_info.monitor_count, &mut sa);
+                                self.studio
+                                    .rotate_selected(env.studio_info.monitor_count, &mut sa);
                                 out.actions.extend(sa.into_iter().map(ShellAction::Studio));
                                 self.cache.dirty = true;
                                 continue;
                             }
                             if vk == 0x4D {
                                 let mut sa = Vec::new();
-                                self.studio.move_selected_monitor(env.studio_info.monitor_count, &mut sa);
+                                self.studio
+                                    .move_selected_monitor(env.studio_info.monitor_count, &mut sa);
                                 out.actions.extend(sa.into_iter().map(ShellAction::Studio));
                                 self.cache.dirty = true;
                                 continue;
                             }
                         }
                         if !ui_state.modal_or_popup && self.tab == ShellTab::Library {
-                            if !ui_state.wants_kb && !mods.ctrl && !mods.alt && !mods.shift && vk == 0xBF {
+                            if !ui_state.wants_kb
+                                && !mods.ctrl
+                                && !mods.alt
+                                && !mods.shift
+                                && vk == 0xBF
+                            {
                                 self.ensure_app().focus_library_search();
                                 self.cache.dirty = true;
                                 continue;
@@ -673,7 +864,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                     self.cache.dirty = true;
                                     continue;
                                 }
-                                0x52 if !mods.shift && !ui_state.modal_or_popup && self.tab == ShellTab::Library => {
+                                0x52 if !mods.shift
+                                    && !ui_state.modal_or_popup
+                                    && self.tab == ShellTab::Library =>
+                                {
                                     self.ensure_app().rescan_embedded();
                                     self.cache.dirty = true;
                                     continue;
@@ -688,7 +882,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                 }
                                 0x56 => {
                                     #[cfg(windows)]
-                                    if let Some(txt) = crate::platform::read_clipboard_text(env.hwnd as windows_sys::Win32::Foundation::HWND) {
+                                    if let Some(txt) = crate::platform::read_clipboard_text(
+                                        env.hwnd as windows_sys::Win32::Foundation::HWND,
+                                    ) {
                                         out.events.push(egui::Event::Paste(txt));
                                     }
                                     #[cfg(not(windows))]
@@ -702,10 +898,25 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         }
                     }
                     if let Some(key) = vk_to_key(vk) {
-                        if down && matches!(key, Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+                        if down
+                            && matches!(
+                                key,
+                                Key::Tab
+                                    | Key::ArrowUp
+                                    | Key::ArrowDown
+                                    | Key::ArrowLeft
+                                    | Key::ArrowRight
+                            )
+                        {
                             widgets::set_nav_mode(true);
                         }
-                        out.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: down, repeat: false, modifiers: mods });
+                        out.events.push(egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: down,
+                            repeat: false,
+                            modifiers: mods,
+                        });
                     }
                     self.cache.dirty = true;
                 }
@@ -714,13 +925,20 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         continue;
                     }
                     let next = pos2(
-                        (self.pointer.cursor.x + dx as f32 / env.ppp).clamp(0.0, (env.screen.x - 1.0).max(0.0)),
-                        (self.pointer.cursor.y + dy as f32 / env.ppp).clamp(0.0, (env.screen.y - 1.0).max(0.0)),
+                        (self.pointer.cursor.x + dx as f32 / env.ppp)
+                            .clamp(0.0, (env.screen.x - 1.0).max(0.0)),
+                        (self.pointer.cursor.y + dy as f32 / env.ppp)
+                            .clamp(0.0, (env.screen.y - 1.0).max(0.0)),
                     );
                     if self.input.last_nav_was_pad {
-                        let anchor = *self.pointer.pad_pointer_anchor.get_or_insert(self.pointer.cursor);
+                        let anchor = *self
+                            .pointer
+                            .pad_pointer_anchor
+                            .get_or_insert(self.pointer.cursor);
                         self.pointer.cursor = next;
-                        if anchor.distance(next) < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST {
+                        if anchor.distance(next)
+                            < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST
+                        {
                             continue;
                         }
                         self.pointer.pad_pointer_anchor = Some(next);
@@ -735,16 +953,23 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         self.pointer.mouse_logged = true;
                         peerparty_launcher_rt::logging::shell_note(&format!(
                             "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                            self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                            self.pointer.cursor.x,
+                            self.pointer.cursor.y,
+                            env.screen.x,
+                            env.screen.y
                         ));
                     }
-                    out.events.push(egui::Event::PointerMoved(self.pointer.cursor));
+                    out.events
+                        .push(egui::Event::PointerMoved(self.pointer.cursor));
                     self.cache.dirty = true;
                 }
                 input::Input::Pos { x, y } => {
                     let lx = (x - self.pointer.mon_origin.0) as f32 / env.ppp;
                     let ly = (y - self.pointer.mon_origin.1) as f32 / env.ppp;
-                    let next = pos2(lx.clamp(0.0, (env.screen.x - 1.0).max(0.0)), ly.clamp(0.0, (env.screen.y - 1.0).max(0.0)));
+                    let next = pos2(
+                        lx.clamp(0.0, (env.screen.x - 1.0).max(0.0)),
+                        ly.clamp(0.0, (env.screen.y - 1.0).max(0.0)),
+                    );
                     if self.input.last_nav_was_pad {
                         match self.pointer.pad_pointer_anchor {
                             None => {
@@ -752,7 +977,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                                 self.pointer.cursor = next;
                                 continue;
                             }
-                            Some(anchor) if anchor.distance(next) < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST => {
+                            Some(anchor)
+                                if anchor.distance(next)
+                                    < peerparty_launcher_ui_kit::shared::POINTER_EXIT_PAD_DIST =>
+                            {
                                 continue;
                             }
                             Some(_) => {
@@ -769,10 +997,14 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         self.pointer.mouse_logged = true;
                         peerparty_launcher_rt::logging::shell_note(&format!(
                             "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
-                            self.pointer.cursor.x, self.pointer.cursor.y, env.screen.x, env.screen.y
+                            self.pointer.cursor.x,
+                            self.pointer.cursor.y,
+                            env.screen.x,
+                            env.screen.y
                         ));
                     }
-                    out.events.push(egui::Event::PointerMoved(self.pointer.cursor));
+                    out.events
+                        .push(egui::Event::PointerMoved(self.pointer.cursor));
                     self.cache.dirty = true;
                 }
                 input::Input::Button { left: true, down } => {
@@ -783,7 +1015,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                         ptr.pressed_now = true;
                         if !self.pointer.mouse_logged {
                             self.pointer.mouse_logged = true;
-                            peerparty_launcher_rt::logging::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.pointer.cursor.x, self.pointer.cursor.y));
+                            peerparty_launcher_rt::logging::shell_note(&format!(
+                                "shell_ui: received mouse left-down at ({:.0},{:.0})",
+                                self.pointer.cursor.x, self.pointer.cursor.y
+                            ));
                         }
                     } else if !down && self.pointer.down {
                         ptr.released_now = true;
@@ -828,20 +1063,42 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         ptr
     }
 
-    fn update_auto_zoom(&mut self, view: &ShellSessionView, perf: &PerfSnapshot, close_reason: &mut Option<&'static str>) {
+    fn update_auto_zoom(
+        &mut self,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        close_reason: &mut Option<&'static str>,
+    ) {
         // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
         // live game copies are rendering (cancelled immediately if the user switches tabs).
         if self.tab != ShellTab::Players {
             self.phase.cancel_auto_zoom();
-        } else if let ShellPhase::AutoZoom { launch_started, ready_since, .. } = &mut self.phase {
+        } else if let ShellPhase::AutoZoom {
+            launch_started,
+            ready_since,
+            ..
+        } = &mut self.phase
+        {
             let target = view.total_players.max(view.player_count).max(1);
             let gone = perf.copies.iter().filter(|c| c.gone).count();
             let effective_target = target.saturating_sub(gone).max(1);
-            let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+            let live = perf
+                .copies
+                .iter()
+                .filter(|c| !c.gone && c.fps >= 0.5)
+                .count();
             let elapsed = launch_started.elapsed();
             let all_live = live >= effective_target;
-            let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
-            let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
+            let partial_wait = if effective_target >= 2 {
+                Duration::from_secs(18)
+            } else {
+                Duration::from_secs(5)
+            };
+            let total_wait = if effective_target >= 2 {
+                Duration::from_secs(24)
+            } else {
+                Duration::from_secs(12)
+            };
             let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
             if all_live || fallback_ready {
                 let since = *ready_since.get_or_insert_with(Instant::now);
@@ -854,7 +1111,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
     }
 
-    fn handle_platform_commands(commands: &[OutputCommand], hwnd: usize, actions: &mut Vec<ShellAction>) {
+    fn handle_platform_commands(
+        commands: &[OutputCommand],
+        hwnd: usize,
+        actions: &mut Vec<ShellAction>,
+    ) {
         #[cfg(not(windows))]
         let _ = hwnd;
         // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
@@ -862,7 +1123,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             match cmd {
                 OutputCommand::CopyText(s) if !s.is_empty() => {
                     #[cfg(windows)]
-                    crate::platform::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
+                    crate::platform::write_clipboard_text(
+                        hwnd as windows_sys::Win32::Foundation::HWND,
+                        s,
+                    );
                     actions.push(ShellAction::CopyRoomCode(s.clone()));
                 }
                 OutputCommand::OpenUrl(u) => {
@@ -893,10 +1157,12 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             self.forget_cached_images();
         }
         if self.tab == ShellTab::Layout && prev_tab != ShellTab::Layout {
-            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
+            self.studio
+                .sync_selected_to_monitor(studio_info.monitor_count);
         }
         if self.studio.active_monitor != prev_mon {
-            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
+            self.studio
+                .sync_selected_to_monitor(studio_info.monitor_count);
             let mon = self.studio.active_monitor;
             self.inputs_tab.pad_target_pane = None;
             actions.push(ShellAction::SwitchStageMonitor(mon));
@@ -915,7 +1181,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     ) -> Option<(gpu_egui::EguiLayer, egui::TexturesDelta)> {
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
-            let layer = gpu_egui::EguiLayer { shapes, pixels_per_point: ppp };
+            let layer = gpu_egui::EguiLayer {
+                shapes,
+                pixels_per_point: ppp,
+            };
             Some((layer, out.textures_delta))
         } else {
             self.render.resize(size.0 as usize, size.1 as usize);
@@ -924,7 +1193,13 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             let cursor_icon = out.platform_output.cursor_icon;
             self.render.draw(&self.ctx, out, |_| Vec::new(), &mut rects);
             if show_cursor {
-                self.render.pointer_on(&self.ctx, self.pointer.cursor, self.ppp, cursor_icon, &mut rects);
+                self.render.pointer_on(
+                    &self.ctx,
+                    self.pointer.cursor,
+                    self.ppp,
+                    cursor_icon,
+                    &mut rects,
+                );
             }
             #[cfg(unix)]
             {

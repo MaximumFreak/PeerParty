@@ -9,7 +9,6 @@
 //! in real time. Full controller support with live button prompts is built in alongside
 //! mouse and keyboard editing.
 
-
 mod controls;
 mod draw;
 mod geometry;
@@ -25,7 +24,6 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use peerparty_protocol::session::{LayoutPreset, NORM_SCALE, NormRect, PaneFit, PaneSlot};
 
 use peerparty_launcher_display::desktop::{self, Rect as ScreenRect};
-use peerparty_launcher_ui_kit::shared::{FRAME_GAP, scale_for};
 #[cfg(unix)]
 use peerparty_launcher_display::unix::{input, window};
 #[cfg(windows)]
@@ -35,6 +33,7 @@ use peerparty_launcher_gfx::render;
 use peerparty_launcher_input::input;
 use peerparty_launcher_input::pad;
 use peerparty_launcher_rt::t;
+use peerparty_launcher_ui_kit::shared::{FRAME_GAP, scale_for};
 use peerparty_launcher_ui_kit::theme;
 
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 232);
@@ -316,7 +315,12 @@ const FIXED_RES_TOL_PX: u32 = 16;
 /// Panes on `active_monitor` whose live game picture still differs from the virtual
 /// resolution PeerParty asked for, once a layout edit has settled. Returns
 /// `(pane_index, actual_picture, target_size)`.
-fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, active_monitor: usize, settled: bool) -> Vec<(usize, (u32, u32), (u32, u32))> {
+fn fixed_res_panes(
+    slots: &[PaneSlot],
+    info: &StudioInfo,
+    active_monitor: usize,
+    settled: bool,
+) -> Vec<(usize, (u32, u32), (u32, u32))> {
     if !settled || info.screen.0 == 0 || info.screen.1 == 0 {
         return Vec::new();
     }
@@ -334,7 +338,9 @@ fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, active_monitor: usize,
             continue;
         };
         let phys = slot.rect.to_pane_rect(info.screen.0, info.screen.1);
-        let (vw, vh) = slot.aspect.size_for(phys, slot.fit, info.screen.0, info.screen.1);
+        let (vw, vh) = slot
+            .aspect
+            .size_for(phys, slot.fit, info.screen.0, info.screen.1);
         if pw.abs_diff(vw) > FIXED_RES_TOL_PX || ph.abs_diff(vh) > FIXED_RES_TOL_PX {
             out.push((i, (pw, ph), (vw, vh)));
         }
@@ -393,15 +399,27 @@ impl LayoutStudio {
 
     /// Opens Layout Studio over the live session with `slots`, initial `focus` pane,
     /// current `sync` mode, and initial controller snapshot `pad`.
-    pub fn open(&mut self, slots: Vec<PaneSlot>, focus: usize, _sync: StudioSync, bounds: ScreenRect, overlay_scale: f32, pad: StudioPad) {
+    pub fn open(
+        &mut self,
+        slots: Vec<PaneSlot>,
+        focus: usize,
+        _sync: StudioSync,
+        bounds: ScreenRect,
+        overlay_scale: f32,
+        pad: StudioPad,
+    ) {
         self.active = true;
         self.slots = slots.clone();
         self.initial = slots;
         self.selected = focus.min(self.slots.len().saturating_sub(1));
-        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| usize::from(s.monitor));
+        self.active_monitor = self
+            .slots
+            .get(self.selected)
+            .map_or(0, |s| usize::from(s.monitor));
         self.drag = None;
         self.kbm.pointer_down = false;
-        self.kbm.alt_down = input::allow_global_key_poll() && (input::alt_down() || desktop::key_down(0x12));
+        self.kbm.alt_down =
+            input::allow_global_key_poll() && (input::alt_down() || desktop::key_down(0x12));
         self.kbm.esc_prev = input::global_esc_down();
         self.pad.prev = pad.buttons;
         self.pad.lt_prev = pad.lt;
@@ -411,7 +429,9 @@ impl LayoutStudio {
         // overlay's Arrange panes pressed with it) or on Steam Deck / couch sessions,
         // else the pointer's (a keyboard shortcut, a click); a controller's first press
         // switches over (`update`).
-        self.pad.using_pad = (pad.connected && pad.buttons != 0) || peerparty_launcher_rt::shell_state::is_couch_session() || peerparty_launcher_rt::steamos::is_steamos();
+        self.pad.using_pad = (pad.connected && pad.buttons != 0)
+            || peerparty_launcher_rt::shell_state::is_couch_session()
+            || peerparty_launcher_rt::steamos::is_steamos();
         self.pad.style = pad.style;
         self.pad.connected = pad.connected;
         self.pad.moving = false;
@@ -493,7 +513,8 @@ impl LayoutStudio {
     }
 
     fn fit(&mut self, w: usize, h: usize, ppp: f32) {
-        if (ppp - self.ppp).abs() > 0.001 || self.render.canvas.w != w || self.render.canvas.h != h {
+        if (ppp - self.ppp).abs() > 0.001 || self.render.canvas.w != w || self.render.canvas.h != h
+        {
             self.ppp = ppp;
             self.render.resize(w, h);
             self.render.invalidate();
@@ -507,13 +528,18 @@ impl LayoutStudio {
     }
 
     fn screen_points(&self) -> Vec2 {
-        vec2(self.render.canvas.w as f32 / self.ppp, self.render.canvas.h as f32 / self.ppp)
+        vec2(
+            self.render.canvas.w as f32 / self.ppp,
+            self.render.canvas.h as f32 / self.ppp,
+        )
     }
 
     /// Premultiplied RGBA8 snapshot built from the software canvas (used by
     /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain).
     #[cfg(unix)]
-    fn build_overlay_rgba(c: &peerparty_launcher_gfx::raster::Canvas) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
+    fn build_overlay_rgba(
+        c: &peerparty_launcher_gfx::raster::Canvas,
+    ) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
@@ -525,14 +551,22 @@ impl LayoutStudio {
             let a = ((px >> 24) & 0xff) as u8;
             rgba.extend_from_slice(&[r, g, b, a]);
         }
-        Some(std::sync::Arc::new(peerparty_launcher_gfx::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+        Some(std::sync::Arc::new(
+            peerparty_launcher_gfx::vkblit::OverlayPixels {
+                width: c.w as u32,
+                height: c.h as u32,
+                rgba,
+            },
+        ))
     }
 
     /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
     /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
     /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
     #[cfg(unix)]
-    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
+    pub fn take_overlay_pixels(
+        &mut self,
+    ) -> Option<std::sync::Arc<peerparty_launcher_gfx::vkblit::OverlayPixels>> {
         if !self.overlay_dirty {
             return None;
         }
@@ -565,7 +599,13 @@ impl LayoutStudio {
         time: f64,
         pad: StudioPad,
         info: &StudioInfo,
-    ) -> (Vec<StudioAction>, Option<(peerparty_launcher_gfx::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
+    ) -> (
+        Vec<StudioAction>,
+        Option<(
+            peerparty_launcher_gfx::gpu_egui::EguiLayer,
+            egui::TexturesDelta,
+        )>,
+    ) {
         self.tick_inner(bounds, overlay_scale, time, pad, info, true)
     }
 
@@ -577,7 +617,13 @@ impl LayoutStudio {
         pad: StudioPad,
         info: &StudioInfo,
         gpu_mode: bool,
-    ) -> (Vec<StudioAction>, Option<(peerparty_launcher_gfx::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
+    ) -> (
+        Vec<StudioAction>,
+        Option<(
+            peerparty_launcher_gfx::gpu_egui::EguiLayer,
+            egui::TexturesDelta,
+        )>,
+    ) {
         if !self.active {
             return (Vec::new(), None);
         }
@@ -619,7 +665,10 @@ impl LayoutStudio {
 
         for ev in input::take() {
             match ev {
-                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
+                input::Input::Key {
+                    vk: 0x12 | 0xA4 | 0xA5,
+                    down,
+                } => {
                     if self.kbm.alt_down != down {
                         self.kbm.alt_down = down;
                         self.dirty = true;
@@ -649,16 +698,20 @@ impl LayoutStudio {
                     }
                 }
                 input::Input::Move { dx, dy } => {
-                    self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
-                    self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.cursor.x =
+                        (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y =
+                        (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     moved = true;
                     if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
                     }
                 }
                 input::Input::Pos { x, y } => {
-                    self.cursor.x = ((x - bounds.left) as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
-                    self.cursor.y = ((y - bounds.top) as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.cursor.x =
+                        ((x - bounds.left) as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y =
+                        ((y - bounds.top) as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     moved = true;
                     if self.pad.using_pad {
                         self.leave_pad_mode(&mut actions);
@@ -725,10 +778,17 @@ impl LayoutStudio {
         }
 
         let want_pointer = !self.pad.using_pad;
-        let was_pointer = if gpu_mode { self.gpu_pointer_shown } else { self.render.pointer_shown() };
+        let was_pointer = if gpu_mode {
+            self.gpu_pointer_shown
+        } else {
+            self.render.pointer_shown()
+        };
         let pointer_changed = moved || want_pointer != was_pointer;
         if !self.dirty && !pointer_changed {
-            if actions.iter().any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_))) {
+            if actions
+                .iter()
+                .any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_)))
+            {
                 self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
             }
             return (actions, None);
@@ -753,7 +813,10 @@ impl LayoutStudio {
             let out = ctx.run_ui(raw, |ui| {
                 self.draw_ui(ui, screen, info, pressed_now, released_now, &mut actions);
                 if want_pointer {
-                    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("studio-gpu-cursor")));
+                    let p = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::unique("studio-gpu-cursor"),
+                    ));
                     let tip = cursor_pos;
                     let arrow = vec![
                         tip,
@@ -764,17 +827,31 @@ impl LayoutStudio {
                         tip + vec2(7.0, 11.8),
                         tip + vec2(12.5, 11.8),
                     ];
-                    p.add(egui::Shape::convex_polygon(arrow, Color32::WHITE, Stroke::new(1.5, Color32::BLACK)));
+                    p.add(egui::Shape::convex_polygon(
+                        arrow,
+                        Color32::WHITE,
+                        Stroke::new(1.5, Color32::BLACK),
+                    ));
                 }
             });
-            if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
+            if out
+                .viewport_output
+                .values()
+                .any(|v| v.repaint_delay < Duration::from_millis(100))
+            {
                 self.dirty = true;
             }
-            if actions.iter().any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_))) {
+            if actions
+                .iter()
+                .any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_)))
+            {
                 self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
             }
             let shapes = ctx.tessellate(out.shapes, self.ppp);
-            let layer = peerparty_launcher_gfx::gpu_egui::EguiLayer { shapes, pixels_per_point: self.ppp };
+            let layer = peerparty_launcher_gfx::gpu_egui::EguiLayer {
+                shapes,
+                pixels_per_point: self.ppp,
+            };
             return (actions, Some((layer, out.textures_delta)));
         }
 
@@ -796,17 +873,30 @@ impl LayoutStudio {
                 self.draw_ui(ui, screen, info, pressed_now, released_now, &mut actions);
             });
             self.cursor_icon = out.platform_output.cursor_icon;
-            if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
+            if out
+                .viewport_output
+                .values()
+                .any(|v| v.repaint_delay < Duration::from_millis(100))
+            {
                 self.dirty = true;
             }
             self.render.draw(&ctx, out, |_| Vec::new(), &mut rects);
         }
-        if actions.iter().any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_))) {
+        if actions
+            .iter()
+            .any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_)))
+        {
             self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
         }
 
         if want_pointer {
-            self.render.pointer_on(&self.ctx, self.cursor, self.ppp, self.cursor_icon, &mut rects);
+            self.render.pointer_on(
+                &self.ctx,
+                self.cursor,
+                self.ppp,
+                self.cursor_icon,
+                &mut rects,
+            );
         }
         if !rects.is_empty() {
             #[cfg(unix)]
@@ -823,8 +913,6 @@ impl LayoutStudio {
         }
         (actions, None)
     }
-
-
 }
 
 impl Default for LayoutStudio {

@@ -17,12 +17,12 @@ pub struct RawInput {
 
 #[cfg(windows)]
 pub(crate) mod raw_win {
+    use peerparty_core::sync::Mutex;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ops::{Deref, DerefMut};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use peerparty_core::sync::Mutex;
     use std::time::Instant;
 
     use peerparty_protocol::input_shm::{
@@ -31,10 +31,12 @@ pub(crate) mod raw_win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     // Wake events are signaled via `gpu::WakeHandle::signal`.
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx,
+    };
     use windows_sys::Win32::UI::Input::{
-        GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT, RAWINPUTDEVICELIST,
-        RAWINPUTHEADER, RID_INPUT, RIDI_DEVICENAME,
+        GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT,
+        RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_INPUT, RIDI_DEVICENAME,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, PostMessageW, WM_CHAR, WM_DEVICECHANGE, WM_INPUT, WM_KEYDOWN, WM_KEYUP,
@@ -82,12 +84,21 @@ pub(crate) mod raw_win {
             return None;
         }
         let mut len = 0u32;
-        unsafe { GetRawInputDeviceInfoW(hdev as _, RIDI_DEVICENAME, std::ptr::null_mut(), &mut len) };
+        unsafe {
+            GetRawInputDeviceInfoW(hdev as _, RIDI_DEVICENAME, std::ptr::null_mut(), &mut len)
+        };
         if len == 0 || len > 1024 {
             return None;
         }
         let mut buf = vec![0u16; len as usize + 1];
-        let got = unsafe { GetRawInputDeviceInfoW(hdev as _, RIDI_DEVICENAME, buf.as_mut_ptr().cast(), &mut len) };
+        let got = unsafe {
+            GetRawInputDeviceInfoW(
+                hdev as _,
+                RIDI_DEVICENAME,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
         if got == u32::MAX || got == 0 {
             return None;
         }
@@ -110,7 +121,9 @@ pub(crate) mod raw_win {
                     .next()
                     .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
                     .unwrap_or("");
-                if prod_low.contains(&mfg_low) || (brand_word.len() >= 3 && prod_low.contains(brand_word)) {
+                if prod_low.contains(&mfg_low)
+                    || (brand_word.len() >= 3 && prod_low.contains(brand_word))
+                {
                     Some(prod.to_string())
                 } else {
                     Some(format!("{mfg} {prod}"))
@@ -130,7 +143,8 @@ pub(crate) mod raw_win {
         let lower = path.to_ascii_lowercase();
         let badge = if lower.contains("acpi") || lower.contains("i8042") || lower.contains("ps2") {
             "PS/2"
-        } else if lower.contains("bth") || lower.contains("00001124") || lower.contains("00001812") {
+        } else if lower.contains("bth") || lower.contains("00001124") || lower.contains("00001812")
+        {
             "Bluetooth"
         } else if lower.contains("hid#") {
             "USB"
@@ -139,25 +153,57 @@ pub(crate) mod raw_win {
         }
         .to_string();
         if lower.contains("hid#") {
-            use windows_sys::Win32::Devices::HumanInterfaceDevice::{HidD_GetManufacturerString, HidD_GetProductString};
+            use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+                HidD_GetManufacturerString, HidD_GetProductString,
+            };
             use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-            use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+            use windows_sys::Win32::Storage::FileSystem::{
+                CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            };
             let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-            let h = unsafe { CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+            let h = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
             if h != INVALID_HANDLE_VALUE {
                 let mut mfg_buf = [0u16; 128];
                 let mut prod_buf = [0u16; 128];
-                let mfg_ok = unsafe { HidD_GetManufacturerString(h, mfg_buf.as_mut_ptr().cast(), (mfg_buf.len() * 2) as u32) };
-                let prod_ok = unsafe { HidD_GetProductString(h, prod_buf.as_mut_ptr().cast(), (prod_buf.len() * 2) as u32) };
+                let mfg_ok = unsafe {
+                    HidD_GetManufacturerString(
+                        h,
+                        mfg_buf.as_mut_ptr().cast(),
+                        (mfg_buf.len() * 2) as u32,
+                    )
+                };
+                let prod_ok = unsafe {
+                    HidD_GetProductString(
+                        h,
+                        prod_buf.as_mut_ptr().cast(),
+                        (prod_buf.len() * 2) as u32,
+                    )
+                };
                 unsafe { CloseHandle(h) };
                 let mfg = if mfg_ok {
-                    let n = mfg_buf.iter().position(|&c| c == 0).unwrap_or(mfg_buf.len());
+                    let n = mfg_buf
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(mfg_buf.len());
                     String::from_utf16_lossy(&mfg_buf[..n])
                 } else {
                     String::new()
                 };
                 let prod = if prod_ok {
-                    let n = prod_buf.iter().position(|&c| c == 0).unwrap_or(prod_buf.len());
+                    let n = prod_buf
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(prod_buf.len());
                     String::from_utf16_lossy(&prod_buf[..n])
                 } else {
                     String::new()
@@ -178,8 +224,15 @@ pub(crate) mod raw_win {
     /// RDP / Terminal Services, and virtual HID drivers) so only real hardware appears in Input Stage.
     pub(crate) fn is_virtual_ghost(path: &str) -> bool {
         let l = path.to_ascii_lowercase();
-        let body = l.strip_prefix(r"\\?\").or_else(|| l.strip_prefix(r"\??\")).unwrap_or(&l);
-        if body.starts_with("root#") || body.starts_with("root\\") || body.starts_with("swd#") || body.starts_with("swd\\") {
+        let body = l
+            .strip_prefix(r"\\?\")
+            .or_else(|| l.strip_prefix(r"\??\"))
+            .unwrap_or(&l);
+        if body.starts_with("root#")
+            || body.starts_with("root\\")
+            || body.starts_with("swd#")
+            || body.starts_with("swd\\")
+        {
             return true;
         }
         l.contains("rdp_kbd")
@@ -196,12 +249,26 @@ pub(crate) mod raw_win {
     /// Enumerates all physical keyboards and mice (static hardware descriptors only).
     fn enumerate_devices_static() -> Vec<KbmDeviceInfo> {
         let mut n = 0u32;
-        if unsafe { GetRawInputDeviceList(std::ptr::null_mut(), &mut n, size_of::<RAWINPUTDEVICELIST>() as u32) } == u32::MAX || n == 0 {
+        if unsafe {
+            GetRawInputDeviceList(
+                std::ptr::null_mut(),
+                &mut n,
+                size_of::<RAWINPUTDEVICELIST>() as u32,
+            )
+        } == u32::MAX
+            || n == 0
+        {
             return Vec::new();
         }
         let mut list: Vec<RAWINPUTDEVICELIST> = vec![unsafe { std::mem::zeroed() }; n as usize + 8];
         let mut cap = list.len() as u32;
-        let got = unsafe { GetRawInputDeviceList(list.as_mut_ptr(), &mut cap, size_of::<RAWINPUTDEVICELIST>() as u32) };
+        let got = unsafe {
+            GetRawInputDeviceList(
+                list.as_mut_ptr(),
+                &mut cap,
+                size_of::<RAWINPUTDEVICELIST>() as u32,
+            )
+        };
         if got == u32::MAX {
             return Vec::new();
         }
@@ -215,7 +282,9 @@ pub(crate) mod raw_win {
                 RIM_TYPEMOUSE => KbmKind::Mouse,
                 _ => continue,
             };
-            let Some(path) = device_path_of(d.hDevice as isize) else { continue };
+            let Some(path) = device_path_of(d.hDevice as isize) else {
+                continue;
+            };
             if is_virtual_ghost(&path) {
                 continue;
             }
@@ -238,7 +307,15 @@ pub(crate) mod raw_win {
                 KbmKind::Keyboard => format!("kb:{key:016x}"),
                 KbmKind::Mouse => format!("mouse:{key:016x}"),
             };
-            out.push(KbmDeviceInfo { key, token, kind, label, badge, active: false, last_activity: String::new() });
+            out.push(KbmDeviceInfo {
+                key,
+                token,
+                kind,
+                label,
+                badge,
+                active: false,
+                last_activity: String::new(),
+            });
         }
         // Disambiguate identical product names ("Logitech G502" -> "Logitech G502 #1", "#2").
         let mut counts: HashMap<(KbmKind, String), usize> = HashMap::new();
@@ -324,24 +401,61 @@ pub(crate) mod raw_win {
     pub(crate) fn key_event(device: u64, vkey: u16, make: u16, flags: u16) -> Option<RawEvent> {
         let e0 = flags & RI_KEY_E0 != 0;
         let vk = match vkey {
-            0x10 => if make == 0x36 { 0xA1 } else { 0xA0 },
-            0x11 => if e0 { 0xA3 } else { 0xA2 },
-            0x12 => if e0 { 0xA5 } else { 0xA4 },
+            0x10 => {
+                if make == 0x36 {
+                    0xA1
+                } else {
+                    0xA0
+                }
+            }
+            0x11 => {
+                if e0 {
+                    0xA3
+                } else {
+                    0xA2
+                }
+            }
+            0x12 => {
+                if e0 {
+                    0xA5
+                } else {
+                    0xA4
+                }
+            }
             0xFF => return None,
             v => u8::try_from(v).ok()?,
         };
-        Some(RawEvent::Key { device, vk, down: flags & RI_KEY_BREAK == 0 })
+        Some(RawEvent::Key {
+            device,
+            vk,
+            down: flags & RI_KEY_BREAK == 0,
+        })
     }
 
     /// The events in a mouse's raw report: its button changes, wheel and motion.
-    pub(crate) fn mouse_events(device: u64, flags: u16, button_flags: u16, button_data: u16, dx: i32, dy: i32) -> Vec<RawEvent> {
+    pub(crate) fn mouse_events(
+        device: u64,
+        flags: u16,
+        button_flags: u16,
+        button_data: u16,
+        dx: i32,
+        dy: i32,
+    ) -> Vec<RawEvent> {
         let mut out = Vec::new();
-        let (down, up) = BUTTONS.iter().fold((0, 0), |(d, u), (bd, bu, b)| (d | if button_flags & bd != 0 { *b } else { 0 }, u | if button_flags & bu != 0 { *b } else { 0 }));
+        let (down, up) = BUTTONS.iter().fold((0, 0), |(d, u), (bd, bu, b)| {
+            (
+                d | if button_flags & bd != 0 { *b } else { 0 },
+                u | if button_flags & bu != 0 { *b } else { 0 },
+            )
+        });
         if down | up != 0 {
             out.push(RawEvent::Buttons { device, down, up });
         }
         if button_flags & RI_MOUSE_WHEEL != 0 {
-            out.push(RawEvent::Wheel { device, delta: i32::from(button_data as i16) });
+            out.push(RawEvent::Wheel {
+                device,
+                delta: i32::from(button_data as i16),
+            });
         }
         // A tablet's absolute positions aren't motion.
         if flags & MOUSE_MOVE_ABSOLUTE == 0 && (dx != 0 || dy != 0) {
@@ -388,7 +502,11 @@ pub(crate) mod raw_win {
                     }
                     let scan = unsafe { MapVirtualKeyW(u32::from(vk), 0) } as u16;
                     let lp = make_key_lparam(scan, 0, false);
-                    let msg = if is_alt && vk != 0x12 { WM_SYSKEYUP } else { WM_KEYUP };
+                    let msg = if is_alt && vk != 0x12 {
+                        WM_SYSKEYUP
+                    } else {
+                        WM_KEYUP
+                    };
                     unsafe { PostMessageW(hwnd, msg, vk as WPARAM, lp) };
                 }
             }
@@ -397,20 +515,33 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
-        st.engine.refresh_routing(
-            |cur, old| cur.hwnd == old.hwnd,
-            release_held_keys_state,
-        );
+        st.engine
+            .refresh_routing(|cur, old| cur.hwnd == old.hwnd, release_held_keys_state);
     }
 
     pub(crate) fn make_key_lparam(make: u16, flags: u16, down: bool) -> LPARAM {
         let scan = (make as usize & 0xFF) << 16;
-        let ext = if flags & RI_KEY_E0 != 0 { 1usize << 24 } else { 0 };
-        let up = if down { 0 } else { (1usize << 30) | (1usize << 31) };
+        let ext = if flags & RI_KEY_E0 != 0 {
+            1usize << 24
+        } else {
+            0
+        };
+        let up = if down {
+            0
+        } else {
+            (1usize << 30) | (1usize << 31)
+        };
         (1usize | scan | ext | up | peerparty_protocol::session::FORWARDED_KEY as usize) as LPARAM
     }
 
-    pub(crate) fn direct_keyboard(st: &mut ThreadState, device: u64, vk: u8, make: u16, flags: u16, down: bool) {
+    pub(crate) fn direct_keyboard(
+        st: &mut ThreadState,
+        device: u64,
+        vk: u8,
+        make: u16,
+        flags: u16,
+        down: bool,
+    ) {
         let KbStep::Applied { target, is_alt } = st.engine.apply_keyboard(
             device,
             vk,
@@ -432,13 +563,25 @@ pub(crate) mod raw_win {
         };
         let lp = make_key_lparam(make, flags, down);
         unsafe { PostMessageW(hwnd, msg, vk as WPARAM, lp) };
-        if down
-            && let Some(state) = st.engine.kb_states.get(&device)
-        {
+        if down && let Some(state) = st.engine.kb_states.get(&device) {
             let mut chars = [0u16; 4];
-            let scan = if make != 0 { u32::from(make) } else { unsafe { MapVirtualKeyW(u32::from(vk), 0) } };
+            let scan = if make != 0 {
+                u32::from(make)
+            } else {
+                unsafe { MapVirtualKeyW(u32::from(vk), 0) }
+            };
             let layout = unsafe { GetKeyboardLayout(0) };
-            let n = unsafe { ToUnicodeEx(u32::from(vk), scan, state.as_ptr(), chars.as_mut_ptr(), chars.len() as i32, 0, layout) };
+            let n = unsafe {
+                ToUnicodeEx(
+                    u32::from(vk),
+                    scan,
+                    state.as_ptr(),
+                    chars.as_mut_ptr(),
+                    chars.len() as i32,
+                    0,
+                    layout,
+                )
+            };
             if n > 0 {
                 for &ch in &chars[..(n as usize).min(chars.len())] {
                     if ch >= 0x20 || ch == 0x08 || ch == 0x0D || ch == 0x09 {
@@ -453,17 +596,29 @@ pub(crate) mod raw_win {
         target.mapping.fast_mouse().map_or(0, |fm| {
             let b = fm.buttons.load(Ordering::Relaxed);
             let mut w = 0usize;
-            if b & MOUSE_LEFT != 0 { w |= 0x0001; }
-            if b & MOUSE_RIGHT != 0 { w |= 0x0002; }
-            if b & MOUSE_MIDDLE != 0 { w |= 0x0010; }
-            if b & MOUSE_X1 != 0 { w |= 0x0020; }
-            if b & MOUSE_X2 != 0 { w |= 0x0040; }
+            if b & MOUSE_LEFT != 0 {
+                w |= 0x0001;
+            }
+            if b & MOUSE_RIGHT != 0 {
+                w |= 0x0002;
+            }
+            if b & MOUSE_MIDDLE != 0 {
+                w |= 0x0010;
+            }
+            if b & MOUSE_X1 != 0 {
+                w |= 0x0020;
+            }
+            if b & MOUSE_X2 != 0 {
+                w |= 0x0040;
+            }
             w
         })
     }
 
     pub(crate) fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
-        let Some(applied) = st.engine.apply_mouse(device, events) else { return };
+        let Some(applied) = st.engine.apply_mouse(device, events) else {
+            return;
+        };
         let hwnd = applied.target.hwnd as HWND;
         if applied.target.virtual_cursor && !hwnd.is_null() {
             let (cx, cy) = applied.pos;
@@ -509,13 +664,20 @@ pub(crate) mod raw_win {
                 let mk = mouse_wparam(&applied.target);
                 let post = if let Some(ch) = applied.target.mapping.cursor_channel() {
                     let seq = ch.record_move(mk as u32, cx, cy);
-                    let in_flight = st.mouse_move_posted.get(&applied.pos_key).is_some_and(|&(last, at)| {
-                        ch.coalescing_active() && last != 0 && !ch.is_move_acked(last) && at.elapsed().as_millis() < 16
-                    });
+                    let in_flight =
+                        st.mouse_move_posted
+                            .get(&applied.pos_key)
+                            .is_some_and(|&(last, at)| {
+                                ch.coalescing_active()
+                                    && last != 0
+                                    && !ch.is_move_acked(last)
+                                    && at.elapsed().as_millis() < 16
+                            });
                     if in_flight {
                         false
                     } else {
-                        st.mouse_move_posted.insert(applied.pos_key, (seq, Instant::now()));
+                        st.mouse_move_posted
+                            .insert(applied.pos_key, (seq, Instant::now()));
                         true
                     }
                 } else {
@@ -529,8 +691,10 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { proc_inner(h, m, w, l) }))
-            .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            proc_inner(h, m, w, l)
+        }))
+        .unwrap_or_else(|_| unsafe { DefWindowProcW(h, m, w, l) })
     }
 
     unsafe fn proc_inner(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -540,12 +704,22 @@ pub(crate) mod raw_win {
         } else if m == WM_INPUT {
             let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
             let mut size = size_of::<RAWINPUT>() as u32;
-            let got = unsafe { GetRawInputData(l as HRAWINPUT, RID_INPUT, (&mut raw as *mut RAWINPUT).cast(), &mut size, size_of::<RAWINPUTHEADER>() as u32) };
+            let got = unsafe {
+                GetRawInputData(
+                    l as HRAWINPUT,
+                    RID_INPUT,
+                    (&mut raw as *mut RAWINPUT).cast(),
+                    &mut size,
+                    size_of::<RAWINPUTHEADER>() as u32,
+                )
+            };
             if got != u32::MAX && got as usize >= size_of::<RAWINPUTHEADER>() {
                 let hdev = raw.header.hDevice as isize;
                 let dw_type = raw.header.dwType;
                 TLS.with(|cell| {
-                    let Ok(mut st) = cell.try_borrow_mut() else { return };
+                    let Ok(mut st) = cell.try_borrow_mut() else {
+                        return;
+                    };
                     refresh_routing(&mut st);
                     let device = resolve_key(&mut st, hdev);
                     match dw_type {
@@ -565,7 +739,14 @@ pub(crate) mod raw_win {
                         RIM_TYPEMOUSE => {
                             let ms = unsafe { raw.data.mouse };
                             let b = unsafe { ms.Anonymous.Anonymous };
-                            let events = mouse_events(device, ms.usFlags, b.usButtonFlags, b.usButtonData, ms.lLastX, ms.lLastY);
+                            let events = mouse_events(
+                                device,
+                                ms.usFlags,
+                                b.usButtonFlags,
+                                b.usButtonData,
+                                ms.lLastX,
+                                ms.lLastY,
+                            );
                             if !events.is_empty() {
                                 for &ev in &events {
                                     match ev {
@@ -601,10 +782,15 @@ impl RawInput {
     pub(crate) fn start() -> Option<RawInput> {
         use std::sync::mpsc;
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
-        use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        use windows_sys::Win32::UI::Input::{
+            RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, RegisterClassW, WNDCLASSW,
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
+            RegisterClassW, WNDCLASSW,
         };
         let (tx, rx) = mpsc::channel::<Option<u32>>();
         let join = std::thread::Builder::new()
@@ -615,16 +801,48 @@ impl RawInput {
                 let class: Vec<u16> = "peerparty-rawinput".encode_utf16().chain(Some(0)).collect();
                 let module = unsafe { GetModuleHandleW(std::ptr::null()) };
                 CLASS.call_once(|| {
-                    let wc = WNDCLASSW { lpfnWndProc: Some(raw::proc), hInstance: module, lpszClassName: class.as_ptr(), ..unsafe { std::mem::zeroed() } };
+                    let wc = WNDCLASSW {
+                        lpfnWndProc: Some(raw::proc),
+                        hInstance: module,
+                        lpszClassName: class.as_ptr(),
+                        ..unsafe { std::mem::zeroed() }
+                    };
                     unsafe { RegisterClassW(&wc) };
                 });
-                let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), module, std::ptr::null()) };
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        class.as_ptr(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        std::ptr::null_mut(),
+                        module,
+                        std::ptr::null(),
+                    )
+                };
                 if hwnd.is_null() {
                     let _ = tx.send(None);
                     return;
                 }
-                let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd });
-                if unsafe { RegisterRawInputDevices(devices.as_ptr(), devices.len() as u32, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
+                let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: usage,
+                    dwFlags: RIDEV_INPUTSINK,
+                    hwndTarget: hwnd,
+                });
+                if unsafe {
+                    RegisterRawInputDevices(
+                        devices.as_ptr(),
+                        devices.len() as u32,
+                        size_of::<RAWINPUTDEVICE>() as u32,
+                    )
+                } == 0
+                {
                     unsafe { DestroyWindow(hwnd) };
                     let _ = tx.send(None);
                     return;
@@ -635,15 +853,27 @@ impl RawInput {
                 while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                     unsafe { DispatchMessageW(&msg) };
                 }
-                let remove = [2u16, 6].map(|usage| RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: RIDEV_REMOVE, hwndTarget: std::ptr::null_mut() });
+                let remove = [2u16, 6].map(|usage| RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: usage,
+                    dwFlags: RIDEV_REMOVE,
+                    hwndTarget: std::ptr::null_mut(),
+                });
                 unsafe {
-                    RegisterRawInputDevices(remove.as_ptr(), remove.len() as u32, size_of::<RAWINPUTDEVICE>() as u32);
+                    RegisterRawInputDevices(
+                        remove.as_ptr(),
+                        remove.len() as u32,
+                        size_of::<RAWINPUTDEVICE>() as u32,
+                    );
                     DestroyWindow(hwnd);
                 }
             })
             .ok()?;
         let tid = rx.recv().ok().flatten()?;
-        Some(RawInput { thread_id: tid, join: Some(join) })
+        Some(RawInput {
+            thread_id: tid,
+            join: Some(join),
+        })
     }
 }
 

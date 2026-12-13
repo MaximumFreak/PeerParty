@@ -19,7 +19,10 @@ pub enum FirewallEvent {
     Fixed { message: String, ok: bool },
     /// A check's result, and whether it's a block the last check didn't see (toasted
     /// once).
-    Checked { verdict: firewall::Verdict, newly_blocked: bool },
+    Checked {
+        verdict: firewall::Verdict,
+        newly_blocked: bool,
+    },
 }
 
 pub struct FirewallWatcher {
@@ -41,7 +44,15 @@ pub struct FirewallWatcher {
 
 impl FirewallWatcher {
     pub fn new(exe: PathBuf, packaged: bool) -> FirewallWatcher {
-        FirewallWatcher { exe, packaged, fw_rx: None, fw_checked: None, fw_blocked: false, fixing: None, unreachable: 0 }
+        FirewallWatcher {
+            exe,
+            packaged,
+            fw_rx: None,
+            fw_checked: None,
+            fw_blocked: false,
+            fixing: None,
+            unreachable: 0,
+        }
     }
 
     /// The game is another program now (a starter handed over): checked again soon.
@@ -76,20 +87,32 @@ impl FirewallWatcher {
                     self.fw_rx = None;
                     let newly_blocked = verdict.blocked() && !self.fw_blocked;
                     self.fw_blocked = verdict.blocked();
-                    return Some(FirewallEvent::Checked { verdict, newly_blocked });
+                    return Some(FirewallEvent::Checked {
+                        verdict,
+                        newly_blocked,
+                    });
                 }
                 Err(TryRecvError::Empty) => return None,
                 Err(_) => self.fw_rx = None,
             }
         }
-        if self.packaged || !engine || self.fw_checked.is_some_and(|t| t.elapsed() < FIREWALL_EVERY) {
+        if self.packaged
+            || !engine
+            || self
+                .fw_checked
+                .is_some_and(|t| t.elapsed() < FIREWALL_EVERY)
+        {
             return None;
         }
         self.fw_checked = Some(Instant::now());
         let exe = self.exe.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(firewall::assess(&firewall::rules(), &exe, firewall::profiles()));
+            let _ = tx.send(firewall::assess(
+                &firewall::rules(),
+                &exe,
+                firewall::profiles(),
+            ));
         });
         self.fw_rx = Some(rx);
         None
@@ -102,7 +125,12 @@ impl FirewallWatcher {
             return;
         }
         let peerparty = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peerparty.exe"));
-        self.fixing = Some(crate::ui::shared::spawn_firewall_fix(peerparty, self.exe.clone(), public, || {}));
+        self.fixing = Some(crate::ui::shared::spawn_firewall_fix(
+            peerparty,
+            self.exe.clone(),
+            public,
+            || {},
+        ));
     }
 }
 
@@ -126,7 +154,10 @@ mod tests {
         assert!(w.fixing());
         assert!(w.tick(true).is_none(), "waiting for the fix");
         tx.send(("done".to_string(), true)).unwrap();
-        assert!(matches!(w.tick(true), Some(FirewallEvent::Fixed { ok: true, .. })));
+        assert!(matches!(
+            w.tick(true),
+            Some(FirewallEvent::Fixed { ok: true, .. })
+        ));
         assert!(!w.fixing());
         w.set_exe(PathBuf::from("other.exe"));
         assert_eq!(w.exe, Path::new("other.exe"));
@@ -136,9 +167,18 @@ mod tests {
     #[test]
     fn a_new_block_is_told_once() {
         let mut w = FirewallWatcher::new(PathBuf::from("game.exe"), false);
-        let blocked = || firewall::Verdict { exe: "game.exe".into(), block_all: true, ..Default::default() };
+        let blocked = || firewall::Verdict {
+            exe: "game.exe".into(),
+            block_all: true,
+            ..Default::default()
+        };
         let mut seen = Vec::new();
-        for v in [blocked(), blocked(), firewall::Verdict::default(), blocked()] {
+        for v in [
+            blocked(),
+            blocked(),
+            firewall::Verdict::default(),
+            blocked(),
+        ] {
             let (tx, rx) = channel();
             tx.send(v).unwrap();
             w.fw_rx = Some(rx);

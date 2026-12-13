@@ -10,7 +10,9 @@ fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
 
@@ -42,8 +44,12 @@ pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
 
 #[cfg(windows)]
 pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
     const CF_UNICODETEXT: u32 = 13;
 
     let w = wide(text);
@@ -68,20 +74,44 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
 
 #[cfg(windows)]
 pub(crate) fn open_url(url: &str) {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let dll = wide("shell32.dll");
-    let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let h = unsafe {
+        LoadLibraryExW(
+            dll.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if h.is_null() {
         return;
     }
-    type ShellExec = unsafe extern "system" fn(HWND, *const u16, *const u16, *const u16, *const u16, i32) -> isize;
+    type ShellExec = unsafe extern "system" fn(
+        HWND,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        i32,
+    ) -> isize;
     if let Some(p) = unsafe { GetProcAddress(h, c"ShellExecuteW".as_ptr().cast()) } {
         let f: ShellExec = unsafe { std::mem::transmute(p) };
         let op = wide("open");
         let target = wide(url);
-        unsafe { f(std::ptr::null_mut(), op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        unsafe {
+            f(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
     }
 }
 
@@ -89,13 +119,15 @@ pub(crate) fn open_url(url: &str) {
 pub(crate) fn open_url(url: &str) {
     if url.starts_with("https://") {
         let target = std::ffi::OsString::from(url);
-        let _ = std::thread::Builder::new().name("peerparty-xdg".into()).spawn(move || {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(target)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        });
+        let _ = std::thread::Builder::new()
+            .name("peerparty-xdg".into())
+            .spawn(move || {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(target)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
     }
 }

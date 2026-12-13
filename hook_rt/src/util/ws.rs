@@ -17,7 +17,9 @@ const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /// RFC 6455 section 4.2.2: the server's Sec-WebSocket-Accept for the client's key.
 pub fn accept_key(key: &str) -> String {
-    crate::util::encoding::base64(&crate::util::crypto::sha1(format!("{}{GUID}", key.trim()).as_bytes()))
+    crate::util::encoding::base64(&crate::util::crypto::sha1(
+        format!("{}{GUID}", key.trim()).as_bytes(),
+    ))
 }
 
 /// A server frame (unmasked), FIN set.
@@ -130,18 +132,32 @@ mod tests {
 
     #[test]
     fn accept_key_matches_rfc_6455() {
-        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
-        assert_eq!(accept_key(" dGhlIHNhbXBsZSBub25jZQ== "), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+        assert_eq!(
+            accept_key(" dGhlIHNhbXBsZSBub25jZQ== "),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
     }
 
     #[test]
     fn frames_round_trip_with_masks_and_long_lengths() {
         // RFC 6455 section 5.7: a masked "Hello".
-        let masked = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58];
+        let masked = [
+            0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58,
+        ];
         let (fin, op, p, used) = parse_frame(&masked).unwrap();
         assert!(fin && op == OP_TEXT && p == b"Hello" && used == masked.len());
-        assert!(parse_frame(&masked[..6]).is_none(), "incomplete frames wait");
-        assert_eq!(read_frame(&mut io::Cursor::new(masked), 5).unwrap().2, b"Hello");
+        assert!(
+            parse_frame(&masked[..6]).is_none(),
+            "incomplete frames wait"
+        );
+        assert_eq!(
+            read_frame(&mut io::Cursor::new(masked), 5).unwrap().2,
+            b"Hello"
+        );
         for n in [0usize, 125, 126, 300, 65535, 70000] {
             let data = vec![7u8; n];
             let f = frame(OP_BINARY, &data);
@@ -162,6 +178,9 @@ mod tests {
         let mut f = vec![0x82, 0xff];
         f.extend_from_slice(&(usize::MAX as u64 - 2).to_be_bytes());
         f.extend_from_slice(&[1, 2, 3, 4]);
-        assert!(parse_frame(&f).is_none(), "the length plus the header overflows");
+        assert!(
+            parse_frame(&f).is_none(),
+            "the length plus the header overflows"
+        );
     }
 }

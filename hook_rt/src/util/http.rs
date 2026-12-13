@@ -51,7 +51,12 @@ pub struct Dechunk {
 
 impl Dechunk {
     pub fn new(max: usize) -> Dechunk {
-        Dechunk { body: Vec::new(), max, trailers: false, trailer_bytes: 0 }
+        Dechunk {
+            body: Vec::new(),
+            max,
+            trailers: false,
+            trailer_bytes: 0,
+        }
     }
 
     /// Takes what it can from the front of `buf` (what it took is gone from it).
@@ -59,7 +64,9 @@ impl Dechunk {
     /// that isn't one or a body past the limit.
     pub fn feed(&mut self, buf: &mut Vec<u8>) -> io::Result<bool> {
         loop {
-            let Some(line) = find(buf, b"\r\n") else { return Ok(false) };
+            let Some(line) = find(buf, b"\r\n") else {
+                return Ok(false);
+            };
             if self.trailers {
                 let line_bytes = line + 2;
                 buf.drain(..line_bytes);
@@ -87,7 +94,10 @@ impl Dechunk {
                 continue;
             }
             // The size line, the data and its CRLF, all here before any of it is taken.
-            let Some(end) = (line + 2).checked_add(size).filter(|e| e.checked_add(2).is_some()) else {
+            let Some(end) = (line + 2)
+                .checked_add(size)
+                .filter(|e| e.checked_add(2).is_some())
+            else {
                 return Err(bad("body too big"));
             };
             if buf.len() < end + 2 {
@@ -147,7 +157,11 @@ mod tests {
     #[test]
     fn chunked_bodies_decode_with_extensions_and_trailers() {
         let b = b"3\r\nabc\r\n2;x=y\r\nde\r\n0\r\nTrailer: 1\r\n\r\nNEXT";
-        assert_eq!(whole(b, 100).unwrap(), Some((b"abcde".to_vec(), 4)), "what follows is left");
+        assert_eq!(
+            whole(b, 100).unwrap(),
+            Some((b"abcde".to_vec(), 4)),
+            "what follows is left"
+        );
         // Byte by byte, as slowly as a socket may hand it over.
         let (mut d, mut buf) = (Dechunk::new(100), Vec::new());
         let mut done = false;
@@ -163,12 +177,31 @@ mod tests {
     fn hostile_sizes_are_refused() {
         assert!(whole(b"zz\r\n", 100).is_err());
         assert!(whole(b"\xff\r\n", 100).is_err());
-        assert!(whole(b"65\r\n", 100).is_err(), "past the limit before any data");
+        assert!(
+            whole(b"65\r\n", 100).is_err(),
+            "past the limit before any data"
+        );
         // Near the largest number: no sum wraps round.
         assert!(whole(format!("{:x}\r\nab\r\n", usize::MAX).as_bytes(), 100).is_err());
-        assert!(whole(format!("{:x}\r\nab\r\n", usize::MAX - 1).as_bytes(), usize::MAX).is_err());
-        assert!(whole(format!("{:x}\r\nab\r\n", usize::MAX / 2).as_bytes(), usize::MAX).unwrap().is_none());
-        assert!(whole(b"5\r\nab", 100).unwrap().is_none(), "waits for the rest");
+        assert!(
+            whole(
+                format!("{:x}\r\nab\r\n", usize::MAX - 1).as_bytes(),
+                usize::MAX
+            )
+            .is_err()
+        );
+        assert!(
+            whole(
+                format!("{:x}\r\nab\r\n", usize::MAX / 2).as_bytes(),
+                usize::MAX
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            whole(b"5\r\nab", 100).unwrap().is_none(),
+            "waits for the rest"
+        );
         // Many small chunks still can't pass the limit together.
         assert!(whole(&b"1\r\na\r\n".repeat(11), 10).is_err());
         // Missing chunk-data CRLF and signed hex sizes are rejected.

@@ -16,29 +16,31 @@ mod swapchain;
 #[cfg(test)]
 mod tests;
 
+use peerparty_core::sync::Mutex;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::PaneRect;
 
-use peerparty_launcher_rt::display::MonitorBounds;
 use peerparty_launcher_gfx::dmabuf::DmabufReceiver;
 use peerparty_launcher_gfx::gpu_egui::{EguiLayer, EguiTextureCache, TexturesDelta};
 use peerparty_launcher_gfx::ring::{PixelFrames, RingBlock};
 use peerparty_launcher_gfx::vkblit::OverlayPixels;
+use peerparty_launcher_rt::display::MonitorBounds;
 
+pub(super) use focus::{
+    WaylandWindowGuard, set_wayland_focus, should_hide_x11_cursor, wayland_any_focused,
+};
 pub use focus::{peer_focused, set_session_pids};
 pub use gamescope::gamescope_steam_overlay_active;
-pub use input::{ForwardedInput, discard_input_for_monitor, drain_input};
-pub use gamescope::{minimize_steam_windows, set_gamescope_launcher_focus};
-pub(super) use focus::{WaylandWindowGuard, set_wayland_focus, should_hide_x11_cursor, wayland_any_focused};
 pub(super) use gamescope::{demote_xwayland_game_windows, pane_became_live};
+pub use gamescope::{minimize_steam_windows, set_gamescope_launcher_focus};
 use input::WakePipe;
 pub(super) use input::push_forwarded;
+pub use input::{ForwardedInput, discard_input_for_monitor, drain_input};
 pub(super) use swapchain::{
     OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Swap, SwapFns, VK_PRESENT_MODE_MAILBOX_KHR, drop_swap,
     make_swap_for, present_mode_name, vsync_divisor_interval_for,
@@ -80,7 +82,12 @@ fn update_bounds_origin(shared: &Shared, x: i32, y: i32) -> bool {
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
 /// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
 /// rings temporarily hidden while previewing another monitor (`new_preview`).
-pub(super) fn should_detach_old_ring(old_preview: bool, new_preview: bool, same_frames: bool, new_has_frames: bool) -> bool {
+pub(super) fn should_detach_old_ring(
+    old_preview: bool,
+    new_preview: bool,
+    same_frames: bool,
+    new_has_frames: bool,
+) -> bool {
     !old_preview && !new_preview && !same_frames && !new_has_frames
 }
 
@@ -155,7 +162,12 @@ impl LinuxWindow {
     /// A borderless/fullscreen window placed on `bounds` titled `title`, trying native
     /// Wayland (`VK_KHR_wayland_surface` + `wp_fractional_scale_v1` + `wp_viewporter`)
     /// when available and falling back seamlessly to X11/XWayland.
-    pub fn open_named(monitor: usize, bounds: MonitorBounds, output_name: Option<&str>, title: &str) -> Option<LinuxWindow> {
+    pub fn open_named(
+        monitor: usize,
+        bounds: MonitorBounds,
+        output_name: Option<&str>,
+        title: &str,
+    ) -> Option<LinuxWindow> {
         let make_shared = || {
             Arc::new(Shared {
                 want: Mutex::new((0, Vec::new())),
@@ -192,30 +204,58 @@ impl LinuxWindow {
             let out_owned = output_name.map(str::to_string);
             if let Ok(thread) = std::thread::Builder::new()
                 .name("peerparty-wayland".into())
-                .spawn(move || super::wayland::run(&s, monitor, bounds, out_owned.as_deref(), &title_owned, &tx))
+                .spawn(move || {
+                    super::wayland::run(
+                        &s,
+                        monitor,
+                        bounds,
+                        out_owned.as_deref(),
+                        &title_owned,
+                        &tx,
+                    )
+                })
             {
                 if rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
-                    return Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), dmabufs: Vec::new(), panes: Vec::new() });
+                    return Some(LinuxWindow {
+                        shared,
+                        thread: Some(thread),
+                        surfaces: Vec::new(),
+                        dmabufs: Vec::new(),
+                        panes: Vec::new(),
+                    });
                 }
                 shared.quit.store(true, Ordering::Release);
                 shared.wake();
                 let _ = thread.join();
-                eprintln!("peerparty: session: native Wayland compositor unavailable on mon {monitor}; falling back to X11/XWayland");
+                eprintln!(
+                    "peerparty: session: native Wayland compositor unavailable on mon {monitor}; falling back to X11/XWayland"
+                );
             }
         }
         let shared = make_shared();
         let (tx, rx) = mpsc::channel::<bool>();
         let s = shared.clone();
         let title = CString::new(title.replace('\0', "")).unwrap_or_default();
-        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || event_loop::run(&s, monitor, bounds, &title, &tx)).ok()?;
+        let thread = std::thread::Builder::new()
+            .name("peerparty-compositor".into())
+            .spawn(move || event_loop::run(&s, monitor, bounds, &title, &tx))
+            .ok()?;
         if !rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false) {
             shared.quit.store(true, Ordering::Release);
             shared.wake();
             let _ = thread.join();
-            eprintln!("peerparty: session: no window of its own (no X display, or no Vulkan device that can show one); the copies show themselves");
+            eprintln!(
+                "peerparty: session: no window of its own (no X display, or no Vulkan device that can show one); the copies show themselves"
+            );
             return None;
         }
-        Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), dmabufs: Vec::new(), panes: Vec::new() })
+        Some(LinuxWindow {
+            shared,
+            thread: Some(thread),
+            surfaces: Vec::new(),
+            dmabufs: Vec::new(),
+            panes: Vec::new(),
+        })
     }
 
     /// Returns live Wayland `wp_fractional_scale_v1` scale factor (`Some(scale)`) when
@@ -238,7 +278,9 @@ impl LinuxWindow {
     /// Warps the real X11 pointer into the middle of pane `i` on this monitor when it is
     /// currently outside pane `i`'s screen rectangle.
     pub fn pointer_into(&self, i: usize) -> bool {
-        let Some(&(dest, _, _, _)) = self.panes.get(i) else { return false };
+        let Some(&(dest, _, _, _)) = self.panes.get(i) else {
+            return false;
+        };
         if dest.width == 0 || dest.height == 0 {
             return false;
         }
@@ -421,7 +463,11 @@ impl LinuxWindow {
 
     /// Updates both the overlay pixel layer and the stage zoom transform before a single
     /// wake so zoomed game panes and the ShellUi stage bezel never desync by a frame.
-    pub fn set_overlay_and_stage(&self, overlay: Option<Arc<OverlayPixels>>, stage: Option<((u32, u32), [f32; 4])>) {
+    pub fn set_overlay_and_stage(
+        &self,
+        overlay: Option<Arc<OverlayPixels>>,
+        stage: Option<((u32, u32), [f32; 4])>,
+    ) {
         {
             let mut s = lock(&self.shared.stage);
             if s.1 != stage {
@@ -447,7 +493,9 @@ impl LinuxWindow {
     /// Updates whether any pane across the whole session is currently visible (so zooming
     /// on Monitor 0 still sets `FLAG_HIDDEN` on Monitor 1's hidden panes).
     pub fn set_session_any_visible(&self, any: bool) {
-        self.shared.session_any_visible.store(any, Ordering::Release);
+        self.shared
+            .session_any_visible
+            .store(any, Ordering::Release);
     }
 
     /// Hides or restores the native X11 cursor over this monitor's compositor window
@@ -455,7 +503,11 @@ impl LinuxWindow {
     /// or hiding the desktop arrow during controller-idle / hidden-cursor gameplay).
     pub fn set_cursor_hidden(&self, hidden: bool, idle_hide: bool) {
         let hide_changed = self.shared.hide_cursor.swap(hidden, Ordering::AcqRel) != hidden;
-        let idle_changed = self.shared.idle_hide_cursor.swap(idle_hide, Ordering::AcqRel) != idle_hide;
+        let idle_changed = self
+            .shared
+            .idle_hide_cursor
+            .swap(idle_hide, Ordering::AcqRel)
+            != idle_hide;
         if hide_changed || idle_changed {
             self.shared.wake();
         }
@@ -464,7 +516,9 @@ impl LinuxWindow {
     /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
     /// `1` = FIFO VSync, `2`/`3`/`4` = FIFO VSync paced to 1/2, 1/3, or 1/4 of refresh).
     pub fn set_sync_interval(&self, interval: u8) {
-        self.shared.sync_interval.store(interval.min(4), Ordering::Release);
+        self.shared
+            .sync_interval
+            .store(interval.min(4), Ordering::Release);
         self.shared.wake();
     }
 
@@ -478,17 +532,29 @@ impl LinuxWindow {
     /// Updates the hosting monitor's refresh rate (Hz) used to pace fractional VSync
     /// divisors (`1/2`, `1/3`, `1/4`) in FIFO present mode.
     pub fn set_refresh_hz(&self, hz: u32) {
-        self.shared.refresh_hz.store(hz.clamp(30, 480), Ordering::Release);
+        self.shared
+            .refresh_hz
+            .store(hz.clamp(30, 480), Ordering::Release);
     }
 
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
-    pub fn set_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
+    pub fn set_pixels(
+        &mut self,
+        i: usize,
+        frames: Option<Arc<PixelFrames>>,
+        ring: Option<Arc<RingBlock>>,
+    ) {
         self.set_pixels_inner(i, frames, ring, false);
     }
 
     /// Borrows or clears another monitor's copy `i` for cross-monitor Live Stage preview
     /// without altering the owning monitor's ring flags or reader state.
-    pub fn set_preview_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
+    pub fn set_preview_pixels(
+        &mut self,
+        i: usize,
+        frames: Option<Arc<PixelFrames>>,
+        ring: Option<Arc<RingBlock>>,
+    ) {
         self.set_pixels_inner(i, frames, ring, true);
     }
 
@@ -524,7 +590,13 @@ impl LinuxWindow {
         self.push();
     }
 
-    fn set_pixels_inner(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>, preview: bool) {
+    fn set_pixels_inner(
+        &mut self,
+        i: usize,
+        frames: Option<Arc<PixelFrames>>,
+        ring: Option<Arc<RingBlock>>,
+        preview: bool,
+    ) {
         if self.surfaces.len() <= i {
             self.surfaces.resize(i + 1, (None, None, false));
         }
@@ -542,9 +614,7 @@ impl LinuxWindow {
             return;
         }
         self.surfaces[i] = (ring, frames, preview);
-        if !preview
-            && let Some(d) = self.dmabufs.get(i).and_then(Option::as_ref)
-        {
+        if !preview && let Some(d) = self.dmabufs.get(i).and_then(Option::as_ref) {
             d.bind_ring(self.surfaces[i].0.clone());
         }
         self.push();
@@ -559,13 +629,37 @@ impl LinuxWindow {
     }
 
     fn push(&self) {
-        let n = self.panes.len().max(self.surfaces.len()).max(self.dmabufs.len());
+        let n = self
+            .panes
+            .len()
+            .max(self.surfaces.len())
+            .max(self.dmabufs.len());
         let wants: Vec<Want> = (0..n)
             .map(|i| {
-                let (ring, frames, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
+                let (ring, frames, preview) =
+                    self.surfaces.get(i).cloned().unwrap_or((None, None, false));
                 let dmabuf = self.dmabufs.get(i).cloned().flatten();
-                let (dest, uv, z, rotation) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0, 0));
-                Want { dest, uv, z, rotation, ring, frames, dmabuf, preview }
+                let (dest, uv, z, rotation) = self.panes.get(i).copied().unwrap_or((
+                    PaneRect {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    },
+                    [0.0, 0.0, 1.0, 1.0],
+                    0,
+                    0,
+                ));
+                Want {
+                    dest,
+                    uv,
+                    z,
+                    rotation,
+                    ring,
+                    frames,
+                    dmabuf,
+                    preview,
+                }
             })
             .collect();
         let mut w = lock(&self.shared.want);
@@ -670,7 +764,10 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
 /// Resolves the active RGBA overlay layer for Vulkan compositing: a full UI overlay
 /// (`ShellUi`, `LayoutStudio`, or Compact Overlay) always takes precedence over the
 /// lightweight corner-toast fallback.
-pub(super) fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
+pub(super) fn effective_overlay<'a>(
+    overlay: Option<&'a OverlayPixels>,
+    toast: Option<&'a OverlayPixels>,
+) -> Option<&'a OverlayPixels> {
     overlay.or(toast)
 }
 
@@ -703,7 +800,11 @@ fn pending_bounds_moves_window(cur: MonitorBounds, next: MonitorBounds) -> bool 
 /// Applies non-extent fields of a `pending_bounds` update (`dpi`, plus `x`/`y` when moved)
 /// without overwriting `(width, height)` before the WM processes the resize and delivers
 /// `ConfigureNotify` or `VK_ERROR_OUT_OF_DATE_KHR`.
-pub(super) fn apply_pending_bounds_update(shared: &Shared, next: MonitorBounds, geom_changed: bool) {
+pub(super) fn apply_pending_bounds_update(
+    shared: &Shared,
+    next: MonitorBounds,
+    geom_changed: bool,
+) {
     let mut bnd = lock(&shared.bounds);
     let origin_changed = geom_changed && (bnd.x != next.x || bnd.y != next.y);
     if geom_changed {

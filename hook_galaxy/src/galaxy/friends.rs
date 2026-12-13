@@ -5,33 +5,93 @@ use super::*;
 
 pub(super) fn friends() -> Vec<(&'static str, usize)> {
     vec![
-        ("RequestUserInformation", request_user_information as *const () as usize),
-        ("IsUserInformationAvailable", is_user_information_available as *const () as usize),
+        (
+            "RequestUserInformation",
+            request_user_information as *const () as usize,
+        ),
+        (
+            "IsUserInformationAvailable",
+            is_user_information_available as *const () as usize,
+        ),
         ("GetPersonaName", get_persona_name as *const () as usize),
-        ("GetPersonaNameCopy", get_persona_name_copy as *const () as usize),
+        (
+            "GetPersonaNameCopy",
+            get_persona_name_copy as *const () as usize,
+        ),
         ("GetPersonaState", persona_online as *const () as usize),
-        ("GetFriendPersonaName", get_friend_persona_name as *const () as usize),
-        ("GetFriendPersonaNameCopy", get_friend_persona_name_copy as *const () as usize),
-        ("GetFriendPersonaState", get_friend_persona_state as *const () as usize),
-        ("GetFriendAvatarImageID", get_friend_avatar_image_id as *const () as usize),
-        ("IsFriendAvatarImageRGBAAvailable", is_avatar_available as *const () as usize),
-        ("RequestFriendList", request_friend_list as *const () as usize),
+        (
+            "GetFriendPersonaName",
+            get_friend_persona_name as *const () as usize,
+        ),
+        (
+            "GetFriendPersonaNameCopy",
+            get_friend_persona_name_copy as *const () as usize,
+        ),
+        (
+            "GetFriendPersonaState",
+            get_friend_persona_state as *const () as usize,
+        ),
+        (
+            "GetFriendAvatarImageID",
+            get_friend_avatar_image_id as *const () as usize,
+        ),
+        (
+            "IsFriendAvatarImageRGBAAvailable",
+            is_avatar_available as *const () as usize,
+        ),
+        (
+            "RequestFriendList",
+            request_friend_list as *const () as usize,
+        ),
         ("IsFriend", is_friend as *const () as usize),
         ("GetFriendCount", get_friend_count as *const () as usize),
-        ("GetFriendByIndex", get_friend_by_index as *const () as usize),
+        (
+            "GetFriendByIndex",
+            get_friend_by_index as *const () as usize,
+        ),
         ("SetRichPresence", set_rich_presence as *const () as usize),
-        ("DeleteRichPresence", delete_rich_presence as *const () as usize),
-        ("ClearRichPresence", clear_rich_presence as *const () as usize),
-        ("RequestRichPresence", request_rich_presence as *const () as usize),
+        (
+            "DeleteRichPresence",
+            delete_rich_presence as *const () as usize,
+        ),
+        (
+            "ClearRichPresence",
+            clear_rich_presence as *const () as usize,
+        ),
+        (
+            "RequestRichPresence",
+            request_rich_presence as *const () as usize,
+        ),
         ("GetRichPresence", get_rich_presence as *const () as usize),
-        ("GetRichPresenceCopy", get_rich_presence_copy as *const () as usize),
-        ("GetRichPresenceCount", get_rich_presence_count as *const () as usize),
-        ("GetRichPresenceByIndex", get_rich_presence_by_index as *const () as usize),
-        ("GetRichPresenceKeyByIndex", get_rich_presence_key_by_index as *const () as usize),
-        ("GetRichPresenceKeyByIndexCopy", get_rich_presence_key_by_index_copy as *const () as usize),
-        ("ShowOverlayInviteDialog", show_overlay_invite_dialog as *const () as usize),
+        (
+            "GetRichPresenceCopy",
+            get_rich_presence_copy as *const () as usize,
+        ),
+        (
+            "GetRichPresenceCount",
+            get_rich_presence_count as *const () as usize,
+        ),
+        (
+            "GetRichPresenceByIndex",
+            get_rich_presence_by_index as *const () as usize,
+        ),
+        (
+            "GetRichPresenceKeyByIndex",
+            get_rich_presence_key_by_index as *const () as usize,
+        ),
+        (
+            "GetRichPresenceKeyByIndexCopy",
+            get_rich_presence_key_by_index_copy as *const () as usize,
+        ),
+        (
+            "ShowOverlayInviteDialog",
+            show_overlay_invite_dialog as *const () as usize,
+        ),
         ("SendInvitation", send_invitation as *const () as usize),
-        ("IsUserInTheSameGame", is_user_in_the_same_game as *const () as usize),
+        (
+            "IsUserInTheSameGame",
+            is_user_in_the_same_game as *const () as usize,
+        ),
     ]
 }
 
@@ -319,8 +379,6 @@ vmethod! {
         real!(this, "IsUserInTheSameGame", fn(Gid) -> bool, false, user)
     }
 }
-
-
 
 pub(super) fn friends_old_shape(base: &str, args: usize) -> Option<usize> {
     let f: usize = match (base, args) {

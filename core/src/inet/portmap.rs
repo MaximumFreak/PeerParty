@@ -70,7 +70,10 @@ struct Control {
 
 /// An address on the internet: not private, carrier-grade NAT, loopback and the like.
 pub fn is_public(ip: Ipv4Addr) -> bool {
-    !super::redact::is_local(IpAddr::V4(ip)) && !ip.is_broadcast() && !ip.is_multicast() && ip.octets()[0] != 0
+    !super::redact::is_local(IpAddr::V4(ip))
+        && !ip.is_broadcast()
+        && !ip.is_multicast()
+        && ip.octets()[0] != 0
 }
 
 fn is_lan(ip: Ipv4Addr) -> bool {
@@ -82,27 +85,51 @@ impl Mapping {
     /// say its address, or it isn't a public one: another NAT beyond this router, where
     /// the mapping doesn't help.
     pub fn external(&self) -> Option<SocketAddr> {
-        self.external_ip.filter(|ip| is_public(*ip)).map(|ip| SocketAddr::new(ip.into(), self.external_port))
+        self.external_ip
+            .filter(|ip| is_public(*ip))
+            .map(|ip| SocketAddr::new(ip.into(), self.external_port))
     }
 
     /// When it should be renewed: at half the lease (every half hour for a permanent one).
     pub fn renew_at(&self) -> Instant {
-        let half = if self.lease.is_zero() { Duration::from_secs(1800) } else { (self.lease / 2).max(Duration::from_secs(30)) };
+        let half = if self.lease.is_zero() {
+            Duration::from_secs(1800)
+        } else {
+            (self.lease / 2).max(Duration::from_secs(30))
+        };
         self.at + half
     }
 
     /// Asks for the same mapping again.
     pub fn renew(&mut self) -> Result<(), String> {
         let m = match self.method {
-            Method::Pcp => pcp_map(self.gateway, self.client, self.internal_port, self.external_port, self.nonce).map_err(|f| f.text("PCP"))?,
-            Method::NatPmp => natpmp_map(self.gateway, self.client, self.internal_port, self.external_port, 3).map_err(|f| f.text("NAT-PMP"))?,
+            Method::Pcp => pcp_map(
+                self.gateway,
+                self.client,
+                self.internal_port,
+                self.external_port,
+                self.nonce,
+            )
+            .map_err(|f| f.text("PCP"))?,
+            Method::NatPmp => natpmp_map(
+                self.gateway,
+                self.client,
+                self.internal_port,
+                self.external_port,
+                3,
+            )
+            .map_err(|f| f.text("NAT-PMP"))?,
             Method::Upnp => {
                 let c = self.control.clone().ok_or("UPnP: no control URL")?;
-                upnp_one(&c, self.client, self.internal_port, self.external_port).map_err(|e| format!("UPnP: {e}"))?
+                upnp_one(&c, self.client, self.internal_port, self.external_port)
+                    .map_err(|e| format!("UPnP: {e}"))?
             }
         };
         let ip = m.external_ip.or(self.external_ip);
-        *self = Mapping { external_ip: ip, ..m };
+        *self = Mapping {
+            external_ip: ip,
+            ..m
+        };
         Ok(())
     }
 
@@ -110,13 +137,28 @@ impl Mapping {
     pub fn remove(&self) {
         match self.method {
             Method::Pcp => {
-                let req = pcp_request(self.client, &self.nonce, self.internal_port, self.external_port, 0);
+                let req = pcp_request(
+                    self.client,
+                    &self.nonce,
+                    self.internal_port,
+                    self.external_port,
+                    0,
+                );
                 send_twice(self.client, self.gateway, &req);
             }
-            Method::NatPmp => send_twice(self.client, self.gateway, &natpmp_request(self.internal_port, 0, 0)),
+            Method::NatPmp => send_twice(
+                self.client,
+                self.gateway,
+                &natpmp_request(self.internal_port, 0, 0),
+            ),
             Method::Upnp => {
                 if let Some(c) = &self.control {
-                    let _ = soap(c, "DeletePortMapping", &delete_args(self.external_port), Duration::from_secs(1));
+                    let _ = soap(
+                        c,
+                        "DeletePortMapping",
+                        &delete_args(self.external_port),
+                        Duration::from_secs(1),
+                    );
                 }
             }
         }
@@ -149,7 +191,10 @@ pub fn map(client: Ipv4Addr, gateway: Option<Ipv4Addr>, port: u16) -> Result<Map
     } else {
         why.push("PCP/NAT-PMP: no gateway on the LAN".to_string());
     }
-    let found = from_gateway(ssdp_search(client, gateway, Duration::from_secs(2)), gateway);
+    let found = from_gateway(
+        ssdp_search(client, gateway, Duration::from_secs(2)),
+        gateway,
+    );
     if found.is_empty() {
         why.push("UPnP: no router answered".into());
     }
@@ -193,12 +238,19 @@ fn map_pmp(gw: SocketAddr, client: Ipv4Addr, port: u16) -> Result<Mapping, Strin
         Err(Fail::Silent) => 1,
         Err(_) => 3,
     };
-    natpmp_map(gw, client, port, port, tries).map_err(|f| f.text(if tries == 1 { "PCP/NAT-PMP" } else { "NAT-PMP" }))
+    natpmp_map(gw, client, port, port, tries)
+        .map_err(|f| f.text(if tries == 1 { "PCP/NAT-PMP" } else { "NAT-PMP" }))
 }
 
 /// Sends `req` and waits for an answer from `to` that `parse` takes, `tries` times
 /// (250, 500, 1000 ms).
-fn ask<T>(local: Ipv4Addr, to: SocketAddr, req: &[u8], tries: u32, parse: impl Fn(&[u8]) -> Option<T>) -> Result<T, Fail> {
+fn ask<T>(
+    local: Ipv4Addr,
+    to: SocketAddr,
+    req: &[u8],
+    tries: u32,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Result<T, Fail> {
     let sock = UdpSocket::bind((local, 0)).map_err(|e| Fail::No(e.to_string()))?;
     let mut buf = [0u8; 1100];
     for i in 0..tries {
@@ -233,7 +285,13 @@ fn be32(d: &[u8]) -> u32 {
     u32::from_be_bytes([d[0], d[1], d[2], d[3]])
 }
 
-fn pcp_request(client: Ipv4Addr, nonce: &[u8; 12], internal: u16, external: u16, lifetime: u32) -> Vec<u8> {
+fn pcp_request(
+    client: Ipv4Addr,
+    nonce: &[u8; 12],
+    internal: u16,
+    external: u16,
+    lifetime: u32,
+) -> Vec<u8> {
     let mut p = Vec::with_capacity(60);
     p.extend_from_slice(&[2, 1, 0, 0]);
     p.extend_from_slice(&lifetime.to_be_bytes());
@@ -252,17 +310,31 @@ fn parse_pcp(d: &[u8], nonce: &[u8; 12], internal: u16) -> Option<Result<PcpOk, 
     if d.len() >= 2 && d[0] == 0 {
         return Some(Err(Fail::OldVersion));
     }
-    if d.len() < 60 || d[0] != 2 || d[1] != 0x81 || d[24..36] != nonce[..] || d[36] != 17 || be16(&d[40..]) != internal {
+    if d.len() < 60
+        || d[0] != 2
+        || d[1] != 0x81
+        || d[24..36] != nonce[..]
+        || d[36] != 17
+        || be16(&d[40..]) != internal
+    {
         return None;
     }
     if d[3] != 0 {
         return Some(Err(Fail::No(format!("refused (result {})", d[3]))));
     }
-    let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).unwrap()).to_ipv4_mapped().filter(|ip| !ip.is_unspecified());
+    let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).unwrap())
+        .to_ipv4_mapped()
+        .filter(|ip| !ip.is_unspecified());
     Some(Ok((be16(&d[42..]), ip, be32(&d[4..]))))
 }
 
-fn pcp_map(gw: SocketAddr, client: Ipv4Addr, internal: u16, external: u16, nonce: [u8; 12]) -> Result<Mapping, Fail> {
+fn pcp_map(
+    gw: SocketAddr,
+    client: Ipv4Addr,
+    internal: u16,
+    external: u16,
+    nonce: [u8; 12],
+) -> Result<Mapping, Fail> {
     let req = pcp_request(client, &nonce, internal, external, LEASE);
     let (port, ip, life) = ask(client, gw, &req, 2, |d| parse_pcp(d, &nonce, internal))??;
     if port == 0 {
@@ -298,22 +370,41 @@ fn parse_natpmp(d: &[u8], internal: u16) -> Option<Result<(u16, u32), Fail>> {
     match be16(&d[2..]) {
         // Some refusals (unsupported version or opcode) are only the 8-byte header
         // (RFC 6886 3.5), with no ports to match.
-        r if r != 0 && (d.len() < 16 || be16(&d[8..]) == internal) => Some(Err(Fail::No(format!("refused (result {r})")))),
-        0 if d.len() >= 16 && be16(&d[8..]) == internal => Some(Ok((be16(&d[10..]), be32(&d[12..])))),
+        r if r != 0 && (d.len() < 16 || be16(&d[8..]) == internal) => {
+            Some(Err(Fail::No(format!("refused (result {r})"))))
+        }
+        0 if d.len() >= 16 && be16(&d[8..]) == internal => {
+            Some(Ok((be16(&d[10..]), be32(&d[12..]))))
+        }
         _ => None,
     }
 }
 
 fn parse_natpmp_addr(d: &[u8]) -> Option<Ipv4Addr> {
-    (d.len() >= 12 && d[0] == 0 && d[1] == 128 && be16(&d[2..]) == 0).then(|| Ipv4Addr::new(d[8], d[9], d[10], d[11]))
+    (d.len() >= 12 && d[0] == 0 && d[1] == 128 && be16(&d[2..]) == 0)
+        .then(|| Ipv4Addr::new(d[8], d[9], d[10], d[11]))
 }
 
-fn natpmp_map(gw: SocketAddr, client: Ipv4Addr, internal: u16, external: u16, tries: u32) -> Result<Mapping, Fail> {
-    let (port, life) = ask(client, gw, &natpmp_request(internal, external, LEASE), tries, |d| parse_natpmp(d, internal))??;
+fn natpmp_map(
+    gw: SocketAddr,
+    client: Ipv4Addr,
+    internal: u16,
+    external: u16,
+    tries: u32,
+) -> Result<Mapping, Fail> {
+    let (port, life) = ask(
+        client,
+        gw,
+        &natpmp_request(internal, external, LEASE),
+        tries,
+        |d| parse_natpmp(d, internal),
+    )??;
     if port == 0 {
         return Err(Fail::No("no port given".into()));
     }
-    let ip = ask(client, gw, &[0, 0], 2, parse_natpmp_addr).ok().filter(|ip| !ip.is_unspecified());
+    let ip = ask(client, gw, &[0, 0], 2, parse_natpmp_addr)
+        .ok()
+        .filter(|ip| !ip.is_unspecified());
     Ok(Mapping {
         method: Method::NatPmp,
         internal_port: internal,
@@ -339,7 +430,10 @@ fn header<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 /// "http://a.b.c.d[:port]/path" (routers give IP addresses, not names).
 fn parse_url(u: &str) -> Option<(SocketAddr, String)> {
-    let rest = u.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &u[7..])?;
+    let rest = u
+        .get(..7)
+        .filter(|s| s.eq_ignore_ascii_case("http://"))
+        .map(|_| &u[7..])?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -354,20 +448,31 @@ fn parse_url(u: &str) -> Option<(SocketAddr, String)> {
 
 /// Safe to put in a request line or header: printable ASCII, no quotes or brackets.
 fn clean(s: &str) -> bool {
-    !s.is_empty() && s.len() < 512 && s.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>' | b'\\'))
+    !s.is_empty()
+        && s.len() < 512
+        && s.bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>' | b'\\'))
 }
 
 /// The SSDP answers to use: with a default gateway known, only the gateway's (any other
 /// device on the LAN that answers isn't the way out to the internet, and could be
 /// anyone's); without one, any LAN answer.
-fn from_gateway(found: Vec<(Ipv4Addr, String)>, gateway: Option<Ipv4Addr>) -> Vec<(Ipv4Addr, String)> {
+fn from_gateway(
+    found: Vec<(Ipv4Addr, String)>,
+    gateway: Option<Ipv4Addr>,
+) -> Vec<(Ipv4Addr, String)> {
     match gateway {
         Some(gw) => found.into_iter().filter(|(ip, _)| *ip == gw).collect(),
         None => found,
     }
 }
 
-fn take_ssdp_reply(out: &mut Vec<(Ipv4Addr, String)>, ip: Ipv4Addr, text: &str, gateway: Option<Ipv4Addr>) -> bool {
+fn take_ssdp_reply(
+    out: &mut Vec<(Ipv4Addr, String)>,
+    ip: Ipv4Addr,
+    text: &str,
+    gateway: Option<Ipv4Addr>,
+) -> bool {
     if !is_lan(ip) || !gateway.is_none_or(|g| g == ip) || !text.starts_with("HTTP/1.") {
         return false;
     }
@@ -385,8 +490,14 @@ fn take_ssdp_reply(out: &mut Vec<(Ipv4Addr, String)>, ip: Ipv4Addr, text: &str, 
 /// Gateways answering an SSDP search on the LAN: (address, description URL). With the
 /// default `gateway` known, only its answers are kept: other LAN devices answering
 /// first mustn't fill the cap or end the search before the router (MX lets it wait up to 2 s).
-pub fn ssdp_search(lan: Ipv4Addr, gateway: Option<Ipv4Addr>, wait: Duration) -> Vec<(Ipv4Addr, String)> {
-    let Ok(sock) = UdpSocket::bind((lan, 0)) else { return Vec::new() };
+pub fn ssdp_search(
+    lan: Ipv4Addr,
+    gateway: Option<Ipv4Addr>,
+    wait: Duration,
+) -> Vec<(Ipv4Addr, String)> {
+    let Ok(sock) = UdpSocket::bind((lan, 0)) else {
+        return Vec::new();
+    };
     let _ = sock.set_multicast_ttl_v4(2);
     for st in [
         "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
@@ -394,7 +505,9 @@ pub fn ssdp_search(lan: Ipv4Addr, gateway: Option<Ipv4Addr>, wait: Duration) -> 
         "urn:schemas-upnp-org:service:WANIPConnection:1",
         "urn:schemas-upnp-org:service:WANPPPConnection:1",
     ] {
-        let q = format!("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n");
+        let q = format!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
+        );
         let _ = sock.send_to(q.as_bytes(), SSDP);
     }
     let mut out: Vec<(Ipv4Addr, String)> = Vec::new();
@@ -427,7 +540,10 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(i) = find(b, b"\r\n") {
         let line = String::from_utf8_lossy(&b[..i]);
-        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16) else { break };
+        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
+        else {
+            break;
+        };
         b = &b[i + 2..];
         if size == 0 || size > b.len() {
             out.extend_from_slice(&b[..size.min(b.len())]);
@@ -443,10 +559,17 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
 fn parse_http(raw: &[u8]) -> Result<(u16, String), String> {
     let end = find(raw, b"\r\n\r\n").ok_or("no HTTP headers")?;
     let head = String::from_utf8_lossy(&raw[..end]);
-    let status: u16 = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).ok_or("not HTTP")?;
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or("not HTTP")?;
     let mut body = &raw[end + 4..];
     let owned;
-    if header(&head, "transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    if header(&head, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         owned = dechunk(body);
         body = &owned;
     } else if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
@@ -457,7 +580,9 @@ fn parse_http(raw: &[u8]) -> Result<(u16, String), String> {
 
 /// Whether a response has all its body (so we needn't wait for the close).
 fn complete(raw: &[u8]) -> bool {
-    let Some(end) = find(raw, b"\r\n\r\n") else { return false };
+    let Some(end) = find(raw, b"\r\n\r\n") else {
+        return false;
+    };
     let head = String::from_utf8_lossy(&raw[..end]);
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
         // The router's number: one near usize::MAX must mean "not yet", not wrap to done.
@@ -468,8 +593,10 @@ fn complete(raw: &[u8]) -> bool {
 
 fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String), String> {
     let mut s = TcpStream::connect_timeout(&host, timeout).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;
     let mut raw = Vec::new();
@@ -504,11 +631,19 @@ fn elements<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
     let mut i = 0;
     while let Some(off) = s[i..].find('<') {
         let start = i + off + 1;
-        let Some(len) = s[start..].find('>') else { break };
+        let Some(len) = s[start..].find('>') else {
+            break;
+        };
         let tag = &s[start..start + len];
         let after = start + len + 1;
-        let tname = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
-        if !tag.starts_with(['/', '?', '!']) && !tag.ends_with('/') && tname.rsplit(':').next() == Some(name) {
+        let tname = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        if !tag.starts_with(['/', '?', '!'])
+            && !tag.ends_with('/')
+            && tname.rsplit(':').next() == Some(name)
+        {
             let close = format!("</{tname}>");
             if let Some(c) = s[after..].find(&close) {
                 out.push(&s[after..after + c]);
@@ -526,11 +661,17 @@ fn element<'a>(s: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The router's port mapping services, from its description at `location`: WAN IP
@@ -542,15 +683,26 @@ fn describe(location: &str) -> Result<Vec<Control>, String> {
     if code != 200 {
         return Err(format!("description: HTTP {code}"));
     }
-    let base = element(&body, "URLBase").and_then(parse_url).filter(|(h, _)| h.ip() == host.ip()).unwrap_or((host, path));
+    let base = element(&body, "URLBase")
+        .and_then(parse_url)
+        .filter(|(h, _)| h.ip() == host.ip())
+        .unwrap_or((host, path));
     let mut out = Vec::new();
     for svc in elements(&body, "service") {
-        let (Some(ty), Some(url)) = (element(svc, "serviceType"), element(svc, "controlURL")) else { continue };
-        if !(ty.contains(":service:WANIPConnection:") || ty.contains(":service:WANPPPConnection:")) || !clean(ty) {
+        let (Some(ty), Some(url)) = (element(svc, "serviceType"), element(svc, "controlURL"))
+        else {
+            continue;
+        };
+        if !(ty.contains(":service:WANIPConnection:") || ty.contains(":service:WANPPPConnection:"))
+            || !clean(ty)
+        {
             continue;
         }
         let url = unescape(url);
-        let control = if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+        let control = if url
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        {
             parse_url(&url)
         } else if url.starts_with('/') {
             clean(&url).then(|| (base.0, url.clone()))
@@ -561,10 +713,19 @@ fn describe(location: &str) -> Result<Vec<Control>, String> {
         };
         // Stay on the router that answered.
         if let Some((h, p)) = control.filter(|(h, _)| h.ip() == host.ip()) {
-            out.push(Control { host: h, path: p, service: ty.to_string() });
+            out.push(Control {
+                host: h,
+                path: p,
+                service: ty.to_string(),
+            });
         }
     }
-    out.sort_by_key(|c| (!c.service.contains("WANIPConnection"), std::cmp::Reverse(c.service.clone())));
+    out.sort_by_key(|c| {
+        (
+            !c.service.contains("WANIPConnection"),
+            std::cmp::Reverse(c.service.clone()),
+        )
+    });
     if out.is_empty() {
         return Err("the router has no port mapping service".into());
     }
@@ -587,7 +748,12 @@ impl std::fmt::Display for SoapErr {
     }
 }
 
-fn soap(c: &Control, action: &str, args: &[(&str, String)], timeout: Duration) -> Result<String, SoapErr> {
+fn soap(
+    c: &Control,
+    action: &str,
+    args: &[(&str, String)],
+    timeout: Duration,
+) -> Result<String, SoapErr> {
     let mut a = String::new();
     for (k, v) in args {
         a += &format!("<{k}>{}</{k}>", escape(v));
@@ -614,10 +780,20 @@ fn soap(c: &Control, action: &str, args: &[(&str, String)], timeout: Duration) -
 }
 
 fn delete_args(external: u16) -> Vec<(&'static str, String)> {
-    vec![("NewRemoteHost", String::new()), ("NewExternalPort", external.to_string()), ("NewProtocol", "UDP".into())]
+    vec![
+        ("NewRemoteHost", String::new()),
+        ("NewExternalPort", external.to_string()),
+        ("NewProtocol", "UDP".into()),
+    ]
 }
 
-fn add(c: &Control, client: Ipv4Addr, internal: u16, external: u16, lease: u32) -> Result<u32, SoapErr> {
+fn add(
+    c: &Control,
+    client: Ipv4Addr,
+    internal: u16,
+    external: u16,
+    lease: u32,
+) -> Result<u32, SoapErr> {
     let args = |lease: u32| {
         vec![
             ("NewRemoteHost", String::new()),
@@ -633,17 +809,29 @@ fn add(c: &Control, client: Ipv4Addr, internal: u16, external: u16, lease: u32) 
     match soap(c, "AddPortMapping", &args(lease), HTTP_TIMEOUT) {
         Ok(_) => Ok(lease),
         // OnlyPermanentLeasesSupported: we delete it ourselves.
-        Err(SoapErr::Code(725)) if lease != 0 => soap(c, "AddPortMapping", &args(0), HTTP_TIMEOUT).map(|_| 0),
+        Err(SoapErr::Code(725)) if lease != 0 => {
+            soap(c, "AddPortMapping", &args(0), HTTP_TIMEOUT).map(|_| 0)
+        }
         Err(e) => Err(e),
     }
 }
 
 /// Maps `external` to us, taking it over when the router says it's taken but it's ours
 /// (left from an earlier run, or a renewal the router won't take as one).
-fn add_or_reclaim(c: &Control, client: Ipv4Addr, internal: u16, external: u16) -> Result<u32, SoapErr> {
+fn add_or_reclaim(
+    c: &Control,
+    client: Ipv4Addr,
+    internal: u16,
+    external: u16,
+) -> Result<u32, SoapErr> {
     match add(c, client, internal, external, UPNP_LEASE) {
         Err(SoapErr::Code(718)) => {
-            let r = soap(c, "GetSpecificPortMappingEntry", &delete_args(external), HTTP_TIMEOUT)?;
+            let r = soap(
+                c,
+                "GetSpecificPortMappingEntry",
+                &delete_args(external),
+                HTTP_TIMEOUT,
+            )?;
             let ours = element(&r, "NewInternalClient") == Some(client.to_string().as_str())
                 && element(&r, "NewInternalPort").and_then(|p| p.parse().ok()) == Some(internal);
             if !ours {
@@ -656,7 +844,12 @@ fn add_or_reclaim(c: &Control, client: Ipv4Addr, internal: u16, external: u16) -
     }
 }
 
-fn upnp_one(c: &Control, client: Ipv4Addr, internal: u16, external: u16) -> Result<Mapping, SoapErr> {
+fn upnp_one(
+    c: &Control,
+    client: Ipv4Addr,
+    internal: u16,
+    external: u16,
+) -> Result<Mapping, SoapErr> {
     let lease = add_or_reclaim(c, client, internal, external)?;
     let ip = soap(c, "GetExternalIPAddress", &[], HTTP_TIMEOUT)
         .ok()
@@ -701,14 +894,16 @@ fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::Mutex;
     use std::net::TcpListener;
     use std::sync::Arc;
-    use crate::sync::Mutex;
 
     const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
     const PUB: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 5);
 
-    fn fake_udp(answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> (SocketAddr, Arc<Mutex<Vec<Vec<u8>>>>) {
+    fn fake_udp(
+        answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+    ) -> (SocketAddr, Arc<Mutex<Vec<Vec<u8>>>>) {
         let s = UdpSocket::bind((LO, 0)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let addr = s.local_addr().unwrap();
@@ -739,9 +934,13 @@ mod tests {
 
     #[test]
     fn pcp_maps_renews_and_deletes() {
-        let (gw, seen) = fake_udp(|req| (req.len() == 60 && req[0] == 2).then(|| pcp_answer(req, 40000, PUB)));
+        let (gw, seen) =
+            fake_udp(|req| (req.len() == 60 && req[0] == 2).then(|| pcp_answer(req, 40000, PUB)));
         let mut m = map_pmp(gw, LO, 1234).unwrap();
-        assert_eq!((m.method, m.internal_port, m.external_port), (Method::Pcp, 1234, 40000));
+        assert_eq!(
+            (m.method, m.internal_port, m.external_port),
+            (Method::Pcp, 1234, 40000)
+        );
         assert_eq!(m.external(), Some(SocketAddr::new(PUB.into(), 40000)));
         assert_eq!(m.lease, Duration::from_secs(LEASE.into()));
         assert!(m.renew_at() > Instant::now() + Duration::from_secs(3000));
@@ -756,11 +955,19 @@ mod tests {
         m.renew().unwrap();
         assert_eq!(m.external_port, 40000);
         let nonce = seen.lock()[0][24..36].to_vec();
-        assert_eq!(seen.lock().last().unwrap()[24..36], nonce[..], "a renewal keeps the nonce");
+        assert_eq!(
+            seen.lock().last().unwrap()[24..36],
+            nonce[..],
+            "a renewal keeps the nonce"
+        );
         m.remove();
         std::thread::sleep(Duration::from_millis(200));
         let s = seen.lock();
-        assert_eq!(be32(&s.last().unwrap()[4..]), 0, "deleting asks for no lifetime");
+        assert_eq!(
+            be32(&s.last().unwrap()[4..]),
+            0,
+            "deleting asks for no lifetime"
+        );
     }
 
     #[test]
@@ -815,8 +1022,14 @@ mod tests {
 
     #[test]
     fn urls_and_xml() {
-        assert_eq!(parse_url("http://192.168.1.1:1900/igd.xml"), Some(("192.168.1.1:1900".parse().unwrap(), "/igd.xml".into())));
-        assert_eq!(parse_url("HTTP://10.0.0.1"), Some(("10.0.0.1:80".parse().unwrap(), "/".into())));
+        assert_eq!(
+            parse_url("http://192.168.1.1:1900/igd.xml"),
+            Some(("192.168.1.1:1900".parse().unwrap(), "/igd.xml".into()))
+        );
+        assert_eq!(
+            parse_url("HTTP://10.0.0.1"),
+            Some(("10.0.0.1:80".parse().unwrap(), "/".into()))
+        );
         assert_eq!(parse_url("http://router.local/x"), None);
         assert_eq!(parse_url("https://10.0.0.1/x"), None);
         assert_eq!(parse_url("http://10.0.0.1/a b"), None);
@@ -826,7 +1039,10 @@ mod tests {
         assert_eq!(element(x, "serviceType"), Some("A"));
         assert_eq!(elements(x, "serviceType")[1].trim(), "B");
         assert_eq!(element("<a>", "a"), None);
-        assert_eq!(dechunk(b"4\r\nWiki\r\n5;x\r\npedia\r\n0\r\n\r\n"), b"Wikipedia");
+        assert_eq!(
+            dechunk(b"4\r\nWiki\r\n5;x\r\npedia\r\n0\r\n\r\n"),
+            b"Wikipedia"
+        );
         let (code, body) = parse_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiXX").unwrap();
         assert_eq!((code, body.as_str()), (200, "hi"));
         assert!(parse_http(b"garbage").is_err());
@@ -857,27 +1073,46 @@ mod tests {
                 let req = String::from_utf8_lossy(&raw).into_owned();
                 log.lock().push(req.clone());
                 let (code, body) = if req.starts_with("GET /desc.xml") {
-                    let ctl = if foreign_control { "http://192.0.2.9/ctl" } else { "ctl" };
-                    (200, format!(
-                        "<?xml version=\"1.0\"?><root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service></serviceList><deviceList><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>{ctl}</controlURL></service></serviceList></device></deviceList></device></root>"
-                    ))
-                } else if req.contains("#AddPortMapping") && req.contains("<NewExternalPort>1234<") {
+                    let ctl = if foreign_control {
+                        "http://192.0.2.9/ctl"
+                    } else {
+                        "ctl"
+                    };
+                    (
+                        200,
+                        format!(
+                            "<?xml version=\"1.0\"?><root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service></serviceList><deviceList><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>{ctl}</controlURL></service></serviceList></device></deviceList></device></root>"
+                        ),
+                    )
+                } else if req.contains("#AddPortMapping") && req.contains("<NewExternalPort>1234<")
+                {
                     (500, "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>718</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>".to_string())
                 } else if req.contains("#GetSpecificPortMappingEntry") {
                     (200, "<u:R><NewInternalPort>9</NewInternalPort><NewInternalClient>192.168.1.50</NewInternalClient></u:R>".to_string())
                 } else if req.contains("#AddPortMapping") || req.contains("#DeletePortMapping") {
                     (200, "<ok/>".to_string())
                 } else if req.contains("#GetExternalIPAddress") {
-                    (200, "<u:R><NewExternalIPAddress>203.0.113.5</NewExternalIPAddress></u:R>".to_string())
+                    (
+                        200,
+                        "<u:R><NewExternalIPAddress>203.0.113.5</NewExternalIPAddress></u:R>"
+                            .to_string(),
+                    )
                 } else {
                     (404, String::new())
                 };
                 let chunked = req.starts_with("GET");
                 let resp = if chunked {
                     let (a, b) = body.split_at(body.len() / 2);
-                    format!("HTTP/1.1 {code} X\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n", a.len(), b.len())
+                    format!(
+                        "HTTP/1.1 {code} X\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+                        a.len(),
+                        b.len()
+                    )
                 } else {
-                    format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    format!(
+                        "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
                 };
                 let _ = s.write_all(resp.as_bytes());
             }
@@ -894,18 +1129,43 @@ mod tests {
         let m = upnp_map(&cs, LO, 1234).unwrap();
         assert_eq!(m.method, Method::Upnp);
         assert_ne!(m.external_port, 1234, "another PC has 1234");
-        assert_eq!(m.external(), Some(SocketAddr::new(PUB.into(), m.external_port)));
+        assert_eq!(
+            m.external(),
+            Some(SocketAddr::new(PUB.into(), m.external_port))
+        );
         assert_eq!(m.lease, Duration::from_secs(UPNP_LEASE.into()));
         m.remove();
         let s = seen.lock();
-        let add = s.iter().rev().find(|r| r.contains("#AddPortMapping")).unwrap();
-        assert!(add.contains("<NewInternalClient>127.0.0.1<") && add.contains("<NewInternalPort>1234<") && add.contains("<NewProtocol>UDP<"));
-        assert!(s.last().unwrap().contains("#DeletePortMapping") && s.last().unwrap().contains(&format!("<NewExternalPort>{}<", m.external_port)));
+        let add = s
+            .iter()
+            .rev()
+            .find(|r| r.contains("#AddPortMapping"))
+            .unwrap();
+        assert!(
+            add.contains("<NewInternalClient>127.0.0.1<")
+                && add.contains("<NewInternalPort>1234<")
+                && add.contains("<NewProtocol>UDP<")
+        );
+        assert!(
+            s.last().unwrap().contains("#DeletePortMapping")
+                && s.last()
+                    .unwrap()
+                    .contains(&format!("<NewExternalPort>{}<", m.external_port))
+        );
     }
 
     #[test]
     fn upnp_listens_only_to_the_gateway_when_there_is_one() {
-        let answers = vec![(Ipv4Addr::new(192, 168, 1, 50), "http://192.168.1.50:5000/d.xml".to_string()), (Ipv4Addr::new(192, 168, 1, 1), "http://192.168.1.1:1900/d.xml".to_string())];
+        let answers = vec![
+            (
+                Ipv4Addr::new(192, 168, 1, 50),
+                "http://192.168.1.50:5000/d.xml".to_string(),
+            ),
+            (
+                Ipv4Addr::new(192, 168, 1, 1),
+                "http://192.168.1.1:1900/d.xml".to_string(),
+            ),
+        ];
         let kept = from_gateway(answers.clone(), Some(Ipv4Addr::new(192, 168, 1, 1)));
         assert_eq!(kept, vec![answers[1].clone()]);
         assert_eq!(from_gateway(answers.clone(), None), answers);
@@ -914,7 +1174,8 @@ mod tests {
     #[test]
     fn ssdp_filters_non_gateway_replies_before_the_cap() {
         let gw = Ipv4Addr::new(192, 168, 1, 1);
-        let reply = |ip: Ipv4Addr| format!("HTTP/1.1 200 OK\r\nLOCATION: http://{ip}:1900/igd.xml\r\n\r\n");
+        let reply =
+            |ip: Ipv4Addr| format!("HTTP/1.1 200 OK\r\nLOCATION: http://{ip}:1900/igd.xml\r\n\r\n");
         let mut out = Vec::new();
         for host in 10..16u8 {
             let other = Ipv4Addr::new(192, 168, 1, host);
@@ -922,7 +1183,10 @@ mod tests {
         }
         assert!(out.is_empty(), "non-gateway replies must not fill the cap");
         assert!(take_ssdp_reply(&mut out, gw, &reply(gw), Some(gw)));
-        assert_eq!(out, vec![(gw, "http://192.168.1.1:1900/igd.xml".to_string())]);
+        assert_eq!(
+            out,
+            vec![(gw, "http://192.168.1.1:1900/igd.xml".to_string())]
+        );
 
         // Without a known gateway, up to 4 distinct LAN replies are kept.
         let mut any = Vec::new();
@@ -947,15 +1211,26 @@ mod tests {
     fn live_router() {
         let s = UdpSocket::bind("0.0.0.0:0").unwrap();
         s.connect("192.0.2.1:9").unwrap();
-        let IpAddr::V4(lan) = s.local_addr().unwrap().ip() else { panic!("no IPv4") };
-        let port = UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        let IpAddr::V4(lan) = s.local_addr().unwrap().ip() else {
+            panic!("no IPv4")
+        };
+        let port = UdpSocket::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let gw = default_gateway();
         println!("gateway found: {}", gw.is_some());
         let t = Instant::now();
         let mut m = map(lan, gw, port).unwrap_or_else(|e| panic!("no mapping: {e}"));
         println!(
             "{} mapped UDP {port} -> external port {} (same: {}), lease {:?}, public address known: {}, in {:?}",
-            m.method.name(), m.external_port, m.external_port == port, m.lease, m.external().is_some(), t.elapsed()
+            m.method.name(),
+            m.external_port,
+            m.external_port == port,
+            m.lease,
+            m.external().is_some(),
+            t.elapsed()
         );
         m.renew().unwrap();
         println!("renewed: external port {}", m.external_port);

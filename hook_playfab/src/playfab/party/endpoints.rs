@@ -151,7 +151,15 @@ crate::sys::ffi::ffi_fn! {
 impl State {
     /// Tells the game how creating our endpoint `ep` went. Failed, it's forgotten once
     /// the game returns this batch and unpublished from the LAN lobby.
-    pub(super) fn endpoint_done(&mut self, lan: Option<&Lan>, net: usize, ep: usize, user: usize, async_id: usize, result: u32) {
+    pub(super) fn endpoint_done(
+        &mut self,
+        lan: Option<&Lan>,
+        net: usize,
+        ep: usize,
+        user: usize,
+        async_id: usize,
+        result: u32,
+    ) {
         self.push(CreateEndpointCompleted {
             ty: CREATE_ENDPOINT_COMPLETED,
             result,
@@ -162,7 +170,11 @@ impl State {
             endpoint: ep,
         });
         if result == SUCCEEDED {
-            self.push(EndpointCreated { ty: ENDPOINT_CREATED, network: net, endpoint: ep });
+            self.push(EndpointCreated {
+                ty: ENDPOINT_CREATED,
+                network: net,
+                endpoint: ep,
+            });
         } else {
             self.forget.push(ep);
             let guid = self.networks.get_mut(&net).map(|n| {
@@ -170,7 +182,12 @@ impl State {
                 n.guid.clone()
             });
             if let (Some(lan), Some(guid)) = (lan, guid) {
-                let _ = lan.update(&guid, None, &[], &[ENTITY_KEY.to_string(), UID_KEY.to_string()]);
+                let _ = lan.update(
+                    &guid,
+                    None,
+                    &[],
+                    &[ENTITY_KEY.to_string(), UID_KEY.to_string()],
+                );
             }
         }
     }
@@ -178,8 +195,12 @@ impl State {
     /// Our user's authentication in `net` is over (`result`): an endpoint made before it
     /// is told now, after the authentication, as Party orders them.
     pub(super) fn release_endpoint(&mut self, lan: Option<&Lan>, net: usize, result: u32) {
-        let Some(n) = self.networks.get_mut(&net) else { return };
-        let Some((user, async_id)) = n.held_endpoint.take() else { return };
+        let Some(n) = self.networks.get_mut(&net) else {
+            return;
+        };
+        let Some((user, async_id)) = n.held_endpoint.take() else {
+            return;
+        };
         let Some(ep) = n.local_endpoint else { return };
         self.endpoint_done(lan, net, ep, user, async_id, result);
     }
@@ -187,14 +208,22 @@ impl State {
 
 /// Shows the network's other members our endpoint: without it they drop what it sends.
 pub(super) fn publish_endpoint(s: &State, lan: &Lan, net: usize) {
-    let Some(n) = s.networks.get(&net) else { return };
-    let Some(ep) = n.local_endpoint.and_then(|ep| s.endpoints.get(&ep)) else { return };
+    let Some(n) = s.networks.get(&net) else {
+        return;
+    };
+    let Some(ep) = n.local_endpoint.and_then(|ep| s.endpoints.get(&ep)) else {
+        return;
+    };
     let attr = Attr {
         key: ENTITY_KEY.into(),
         value: Value::Str(ep.entity.to_string_lossy().into_owned()),
         public: true,
     };
-    let uid_attr = Attr { key: UID_KEY.into(), value: Value::Str(ep.uid.to_string()), public: true };
+    let uid_attr = Attr {
+        key: UID_KEY.into(),
+        value: Value::Str(ep.uid.to_string()),
+        public: true,
+    };
     if let Err(e) = lan.update(&n.guid, None, &[uid_attr, attr], &[]) {
         log!("party-lan endpoint on {}: {e:?}", n.guid);
     }
@@ -700,4 +729,3 @@ crate::sys::ffi::ffi_fn! {
         OK
     }
 }
-

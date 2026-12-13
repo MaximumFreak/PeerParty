@@ -25,18 +25,18 @@
 //! ordinary convention. MSVC returns a class such as CSteamID from a method through a
 //! hidden pointer after `this`, so those methods take `ret: *mut u64` and return it.
 
+use peerparty_core::sync::RwLock;
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::RwLock;
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
-use crate::sys::hook::with_lock;
 use crate::log;
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
-use crate::sys::vtable::{self, exec_block, vmethod, Names};
+use crate::sys::vtable::{self, Names, exec_block, vmethod};
 
 /// Calls the real object's method `name` for a stand-in `this`, or gives `default`
 /// when this version has no such method.
@@ -132,7 +132,8 @@ struct Proxy {
 /// (real object, for the game server) -> stand-in, so a game asking twice gets the same
 /// object. The server's and the player's are told apart: a game server on the game's own
 /// pipe can be handed the very object the player has.
-static PROXIES: LazyLock<Mutex<HashMap<(usize, bool), usize>>> = LazyLock::new(|| Mutex::new("steam.obj.proxies", Default::default()));
+static PROXIES: LazyLock<Mutex<HashMap<(usize, bool), usize>>> =
+    LazyLock::new(|| Mutex::new("steam.obj.proxies", Default::default()));
 /// stand-in -> real.
 /// Read on every call through a stand-in: a read lock, so game threads never wait on each
 /// other there.
@@ -148,7 +149,9 @@ fn family(version: &str) -> &str {
 
 /// Every version PeerParty has a layout for.
 pub(crate) fn tables() -> impl Iterator<Item = (&'static str, Names)> {
-    crate::steam::vt::TABLES.iter().map(|(v, ix)| (*v, Names::new(crate::steam::vt::NAMES, ix)))
+    crate::steam::vt::TABLES
+        .iter()
+        .map(|(v, ix)| (*v, Names::new(crate::steam::vt::NAMES, ix)))
 }
 
 pub(crate) fn layout(version: &str) -> Option<(&'static str, Names)> {
@@ -164,8 +167,16 @@ pub fn layout_len(version: &str) -> Option<usize> {
 
 pub fn slot(version: &str, name: &str) -> Option<usize> {
     let names = layout(version)?.1;
-    match name.rsplit_once('@').and_then(|(n, k)| Some((n, k.parse::<usize>().ok()?))) {
-        Some((n, k)) => names.iter().enumerate().filter(|(_, x)| **x == n).nth(k).map(|(i, _)| i),
+    match name
+        .rsplit_once('@')
+        .and_then(|(n, k)| Some((n, k.parse::<usize>().ok()?)))
+    {
+        Some((n, k)) => names
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == n)
+            .nth(k)
+            .map(|(i, _)| i),
         None => names.iter().position(|n| *n == name).or_else(|| {
             let alt = SAME_CALL.iter().find(|(n, _)| *n == name)?.1;
             names.iter().position(|n| *n == alt)
@@ -176,7 +187,10 @@ pub fn slot(version: &str, name: &str) -> Option<usize> {
 /// Older shapes that differ from the newest only in how a header spelled a type (the
 /// friend flags as `EFriendFlags`, now `int`): the same call, so the newest name finds
 /// them too.
-const SAME_CALL: &[(&str, &str)] = &[("GetFriendCount", "GetFriendCount~1"), ("HasFriend", "HasFriend~2")];
+const SAME_CALL: &[(&str, &str)] = &[
+    ("GetFriendCount", "GetFriendCount~1"),
+    ("HasFriend", "HasFriend~2"),
+];
 
 /// PeerParty's methods for an interface version, for a client or the game server.
 fn overrides(family: &str, version: &str, server: bool) -> Vec<(&'static str, usize)> {
@@ -241,13 +255,20 @@ fn wrap_as_if(real: usize, version: &str, server: bool, active: bool) -> usize {
     // How many slots of each name came before: an overload's `name@N` (see `slot`).
     let mut before: HashMap<&str, usize> = HashMap::new();
     let note = noted(fam, server).then_some(note_forwarded as vtable::Note);
-    let Some((vtable, ours)) = vtable::build_noted(names.len(), |i| {
-        let n = *names.get(i)?;
-        let k = before.entry(n).or_insert(0);
-        let nth = format!("{n}@{k}");
-        *k += 1;
-        mine.iter().find(|(m, _)| *m == nth).or_else(|| mine.iter().find(|(m, _)| *m == n)).map(|(_, f)| *f)
-    }, note) else {
+    let Some((vtable, ours)) = vtable::build_noted(
+        names.len(),
+        |i| {
+            let n = *names.get(i)?;
+            let k = before.entry(n).or_insert(0);
+            let nth = format!("{n}@{k}");
+            *k += 1;
+            mine.iter()
+                .find(|(m, _)| *m == nth)
+                .or_else(|| mine.iter().find(|(m, _)| *m == n))
+                .map(|(_, f)| *f)
+        },
+        note,
+    ) else {
         return real;
     };
     let proxy = Box::leak(Box::new(Proxy {
@@ -322,14 +343,18 @@ crate::sys::ffi::ffi_fn! {
 /// first time for each stand-in version and method, as `note_forwarded` does for the
 /// methods it doesn't answer at all.
 pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
-    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> = LazyLock::new(|| Mutex::new("steam.obj.seen_passes", Default::default()));
+    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> =
+        LazyLock::new(|| Mutex::new("steam.obj.seen_passes", Default::default()));
     let (version, server) = if REALS.read().contains_key(&this) {
         let p = unsafe { &*(this as *const Proxy) };
         (p.version, p.server)
     } else {
         ("?", false)
     };
-    if !crate::sys::lock(&SEEN_PASSES).insert((version.as_ptr() as usize ^ server as usize, method.to_string())) {
+    if !crate::sys::lock(&SEEN_PASSES).insert((
+        version.as_ptr() as usize ^ server as usize,
+        method.to_string(),
+    )) {
         return;
     }
     log!(
@@ -364,8 +389,16 @@ pub fn invite_diagnosis() -> String {
     let lobbies = have.iter().any(|v| family(v) == "SteamMatchMaking");
     format!(
         "steam stand-ins handed out: {}{}",
-        if have.is_empty() { "none".to_string() } else { have.join(", ") },
-        if lobbies { "" } else { " (none for matchmaking: a lobby the game makes doesn't reach PeerParty)" }
+        if have.is_empty() {
+            "none".to_string()
+        } else {
+            have.join(", ")
+        },
+        if lobbies {
+            ""
+        } else {
+            " (none for matchmaking: a lobby the game makes doesn't reach PeerParty)"
+        }
     )
 }
 
@@ -404,16 +437,28 @@ fn client() -> Vec<(&'static str, usize)> {
     vec![
         ("GetISteamUser", get_user as *const () as usize),
         ("GetISteamFriends", get_friends as *const () as usize),
-        ("GetISteamMatchmaking", get_matchmaking as *const () as usize),
-        ("GetISteamMatchmakingServers", get_matchmaking_servers as *const () as usize),
+        (
+            "GetISteamMatchmaking",
+            get_matchmaking as *const () as usize,
+        ),
+        (
+            "GetISteamMatchmakingServers",
+            get_matchmaking_servers as *const () as usize,
+        ),
         ("GetISteamNetworking", get_networking as *const () as usize),
         ("GetISteamGameServer", get_game_server as *const () as usize),
-        ("GetISteamGenericInterface", get_generic as *const () as usize),
+        (
+            "GetISteamGenericInterface",
+            get_generic as *const () as usize,
+        ),
         ("GetISteamUtils", get_utils as *const () as usize),
         ("GetISteamUserStats", get_user_stats as *const () as usize),
         ("GetISteamApps", get_apps as *const () as usize),
         ("GetISteamUGC", get_ugc as *const () as usize),
-        ("GetISteamRemoteStorage", get_remote_storage as *const () as usize),
+        (
+            "GetISteamRemoteStorage",
+            get_remote_storage as *const () as usize,
+        ),
         ("GetISteamController", get_controller as *const () as usize),
         ("GetISteamInput", get_input as *const () as usize),
     ]
@@ -540,7 +585,10 @@ crate::sys::ffi::ffi_fn! {
 macro_rules! legacy {
     ($fn:ident, $export:literal) => {
         unsafe extern "C" fn $fn() -> usize {
-            let Some(l) = LEGACY.get().and_then(|l| l.iter().find(|l| l.export == $export)) else {
+            let Some(l) = LEGACY
+                .get()
+                .and_then(|l| l.iter().find(|l| l.export == $export))
+            else {
                 return 0;
             };
             let real = match &l.hook {
@@ -636,17 +684,27 @@ pub fn note_flat(exports: &[Export]) {
     let _ = INTERNAL.set(
         INTERNAL_NAMES
             .iter()
-            .filter_map(|n| exports.iter().find(|e| e.name == *n).map(|e| (*n, e.addr as usize)))
+            .filter_map(|n| {
+                exports
+                    .iter()
+                    .find(|e| e.name == *n)
+                    .map(|e| (*n, e.addr as usize))
+            })
             .collect(),
     );
     let found: Vec<_> = exports
         .iter()
-        .filter_map(|e| flat_accessor(&e.name).map(|(v, s)| (e.name.clone(), e.addr as usize, v, s)))
+        .filter_map(|e| {
+            flat_accessor(&e.name).map(|(v, s)| (e.name.clone(), e.addr as usize, v, s))
+        })
         .filter(|(_, _, v, _)| layout(v).is_some())
         .collect();
     let base = unsafe { make_accessor_stubs(found.len()) };
     if base != 0 {
-        log!("steam-lan flat accessors handing out stand-ins: {}", found.len());
+        log!(
+            "steam-lan flat accessors handing out stand-ins: {}",
+            found.len()
+        );
         let _ = FLAT.set((found, base));
     }
     let real: HashMap<String, usize> = exports
@@ -656,11 +714,16 @@ pub fn note_flat(exports: &[Export]) {
         .collect();
     let methods: Vec<_> = exports
         .iter()
-        .filter_map(|e| flat_method(&e.name).map(|m| (e.name.clone(), e.addr as usize, m.to_string())))
+        .filter_map(|e| {
+            flat_method(&e.name).map(|m| (e.name.clone(), e.addr as usize, m.to_string()))
+        })
         .collect();
     let base = unsafe { make_flat_thunks(methods.len()) };
     if base != 0 {
-        log!("steam-lan flat methods served by the stand-ins: {}", methods.len());
+        log!(
+            "steam-lan flat methods served by the stand-ins: {}",
+            methods.len()
+        );
         let _ = FLAT_METHODS.set((methods, base));
     }
     let class = returns_class_flat(exports.iter().map(|e| e.name.as_str()));
@@ -688,7 +751,8 @@ static FLAT_CLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Whether SteamAPI_ISteamGameServer_GetPublicIP returns a 20-byte SteamIPAddress_t
 /// through a hidden pointer before `self` (SDK 1.47+, SteamGameServer013+) rather than
 /// a host-order IPv4 u32 in a register.
-static FLAT_PUBLIC_IP_STRUCT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FLAT_PUBLIC_IP_STRUCT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// How this build's flat functions were seen to return a CSteamID (`ID_*`).
 static FLAT_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ID_UNKNOWN);
@@ -711,7 +775,11 @@ pub(crate) fn flat_returns_class() -> bool {
 /// decoy's method. Either way nothing is called on a wrong object, where the guess
 /// from the export names crashed a build of the first flat API (it took the hidden
 /// pointer for `self`). `arg_bytes`: the size of the arguments after `self`.
-pub(crate) fn flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64, register: &dyn Fn() -> u64) -> u64 {
+pub(crate) fn flat_id(
+    arg_bytes: usize,
+    class: &dyn Fn(*mut u64) -> u64,
+    register: &dyn Fn() -> u64,
+) -> u64 {
     let into = |class: &dyn Fn(*mut u64) -> u64| {
         let mut id = 0u64;
         let _ = class(&mut id);
@@ -745,7 +813,9 @@ static DECOY_CALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
     use std::sync::atomic::Ordering::Relaxed;
     static TRYING: Mutex<()> = Mutex::new("steam.obj.trying", ());
-    let Some(_trying) = TRYING.try_lock() else { return None };
+    let Some(_trying) = TRYING.try_lock() else {
+        return None;
+    };
     match FLAT_ID.load(Relaxed) {
         ID_CLASS => {
             let mut id = 0u64;
@@ -770,7 +840,11 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         FLAT_ID.store(ID_REGISTER, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function took the decoy for self and called its method){}",
-            if FLAT_CLASS.load(Relaxed) { "; not what the export names suggested" } else { "" }
+            if FLAT_CLASS.load(Relaxed) {
+                "; not what the export names suggested"
+            } else {
+                ""
+            }
         );
         return Some(Probe::Register);
     }
@@ -778,7 +852,11 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         FLAT_ID.store(ID_CLASS, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back through a hidden pointer before self (the flat function wrote it into the decoy){}",
-            if FLAT_CLASS.load(Relaxed) { "" } else { "; not what the export names suggested" }
+            if FLAT_CLASS.load(Relaxed) {
+                ""
+            } else {
+                "; not what the export names suggested"
+            }
         );
         return Some(Probe::Class(after));
     }
@@ -786,14 +864,20 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
         FLAT_ID.store(ID_REGISTER, Relaxed);
         log!(
             "steam-lan flat API: a CSteamID comes back in a register (the flat function returned it directly without touching the decoy){}",
-            if FLAT_CLASS.load(Relaxed) { "; not what the export names suggested" } else { "" }
+            if FLAT_CLASS.load(Relaxed) {
+                "; not what the export names suggested"
+            } else {
+                ""
+            }
         );
         return Some(Probe::Register);
     }
     // Neither: the function returned without calling or writing anything. Not
     // recorded, so the next call tries again; fall back to the export-name guess.
     crate::log_throttled!(3, |_| {
-        log!("steam-lan flat API: a CSteamID function neither wrote into the decoy nor called it; tried again on the next call")
+        log!(
+            "steam-lan flat API: a CSteamID function neither wrote into the decoy nor called it; tried again on the next call"
+        )
     });
     None
 }
@@ -802,7 +886,8 @@ fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Pr
 /// writes an invalid SteamID through its hidden return pointer and returns it, popping
 /// on x86 (thiscall) the hidden pointer and `arg_bytes` of arguments. One per size.
 fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
-    static TABLES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(|| Mutex::new("steam.obj.tables", Default::default()));
+    static TABLES: LazyLock<Mutex<HashMap<usize, usize>>> =
+        LazyLock::new(|| Mutex::new("steam.obj.tables", Default::default()));
     let mut tables = crate::sys::lock(&TABLES);
     if let Some(&vt) = tables.get(&arg_bytes) {
         return Some(vt);
@@ -814,7 +899,10 @@ fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
         // ret 4+arg_bytes
         let mut c = vec![0xC6, 0x05];
         c.extend((flag as u32).to_le_bytes());
-        c.extend([0x01, 0x8B, 0x44, 0x24, 0x04, 0xC7, 0x00, 0, 0, 0, 0, 0xC7, 0x40, 0x04, 0, 0, 0, 0, 0xC2]);
+        c.extend([
+            0x01, 0x8B, 0x44, 0x24, 0x04, 0xC7, 0x00, 0, 0, 0, 0, 0xC7, 0x40, 0x04, 0, 0, 0, 0,
+            0xC2,
+        ]);
         c.extend(((4 + arg_bytes) as u16).to_le_bytes());
         c
     };
@@ -823,7 +911,9 @@ fn decoy_vtable(arg_bytes: usize) -> Option<usize> {
         // mov rax,flag; mov byte [rax],1; mov qword [rdx],0; mov rax,rdx; ret
         let mut c = vec![0x48, 0xB8];
         c.extend((flag as u64).to_le_bytes());
-        c.extend([0xC6, 0x00, 0x01, 0x48, 0xC7, 0x02, 0, 0, 0, 0, 0x48, 0x89, 0xD0, 0xC3]);
+        c.extend([
+            0xC6, 0x00, 0x01, 0x48, 0xC7, 0x02, 0, 0, 0, 0, 0x48, 0x89, 0xD0, 0xC3,
+        ]);
         let _ = arg_bytes;
         c
     };
@@ -847,7 +937,9 @@ fn returns_class_flat<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
     !names.any(|n| {
         n.strip_prefix("SteamAPI_Steam")
             .and_then(|rest| rest.rsplit_once("_v"))
-            .is_some_and(|(_, d)| (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|(_, d)| {
+                (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit())
+            })
     })
 }
 
@@ -893,9 +985,19 @@ const FLAT_THUNK: usize = 112;
 /// a hidden pointer before `self`. A trampoline can't bridge that: PeerParty's own get
 /// adapters (`adapters`), the rest stay with steam_api's flat function.
 const RETURNS_CLASS: &[&str] = &[
-    "GetSteamID", "GetFriendByIndex", "GetClanByIndex", "GetClanOwner", "GetClanOfficerByIndex",
-    "GetChatMemberByIndex", "GetCoplayFriend", "GetFriendFromSourceByIndex", "GetLobbyByIndex",
-    "GetLobbyMemberByIndex", "GetLobbyOwner", "CreateUnauthenticatedUserConnection", "GetPublicIP",
+    "GetSteamID",
+    "GetFriendByIndex",
+    "GetClanByIndex",
+    "GetClanOwner",
+    "GetClanOfficerByIndex",
+    "GetChatMemberByIndex",
+    "GetCoplayFriend",
+    "GetFriendFromSourceByIndex",
+    "GetLobbyByIndex",
+    "GetLobbyMemberByIndex",
+    "GetLobbyOwner",
+    "CreateUnauthenticatedUserConnection",
+    "GetPublicIP",
 ];
 
 /// "SteamAPI_ISteamUser_GetSteamID" -> ("SteamUser", "GetSteamID"), for the interfaces
@@ -904,16 +1006,26 @@ fn flat_interface(name: &str) -> Option<(&str, &str)> {
     let (iface, method) = name.strip_prefix("SteamAPI_I")?.split_once('_')?;
     let ours = matches!(
         iface,
-        "SteamUser" | "SteamFriends" | "SteamMatchmaking" | "SteamMatchmakingServers" | "SteamNetworking"
-            | "SteamNetworkingSockets" | "SteamNetworkingMessages" | "SteamNetworkingUtils" | "SteamGameServer"
-            | "SteamClient" | "SteamUtils"
+        "SteamUser"
+            | "SteamFriends"
+            | "SteamMatchmaking"
+            | "SteamMatchmakingServers"
+            | "SteamNetworking"
+            | "SteamNetworkingSockets"
+            | "SteamNetworkingMessages"
+            | "SteamNetworkingUtils"
+            | "SteamGameServer"
+            | "SteamClient"
+            | "SteamUtils"
     );
     (ours && !method.is_empty()).then_some((iface, method))
 }
 
 /// The C++ method a flat function can be trampolined to.
 fn flat_method(name: &str) -> Option<&str> {
-    flat_interface(name).map(|(_, m)| m).filter(|m| !RETURNS_CLASS.contains(m))
+    flat_interface(name)
+        .map(|(_, m)| m)
+        .filter(|m| !RETURNS_CLASS.contains(m))
 }
 
 /// The stand-in's own method `name` (PeerParty's, or the stub to the real one), when
@@ -930,13 +1042,18 @@ unsafe fn member(this: usize, name: &str) -> Option<usize> {
 /// `slot` for a stand-in's version (one of vt.rs's own strings), remembered: every flat
 /// API call through a stand-in asks, and `slot` searches the tables by name.
 fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
-    static SLOTS: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>> = LazyLock::new(RwLock::default);
+    static SLOTS: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>> =
+        LazyLock::new(RwLock::default);
     let key = version.as_ptr() as usize;
     if let Some(&i) = SLOTS.read().get(&key).and_then(|m| m.get(name)) {
         return i;
     }
     let i = slot(version, name);
-    SLOTS.write().entry(key).or_default().insert(name.to_string(), i);
+    SLOTS
+        .write()
+        .entry(key)
+        .or_default()
+        .insert(name.to_string(), i);
     i
 }
 
@@ -945,7 +1062,9 @@ fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
 /// back over the `self` the trampoline saved.
 #[cfg(not(target_arch = "x86"))]
 extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usize {
-    let Some((methods, _)) = FLAT_METHODS.get() else { return 0 };
+    let Some((methods, _)) = FLAT_METHODS.get() else {
+        return 0;
+    };
     let (_, real, method) = &methods[i];
     if let Some(f) = unsafe { member(this, method) } {
         return f;
@@ -958,7 +1077,9 @@ extern "C" fn flat_target(this: usize, i: usize, saved_this: *mut usize) -> usiz
 /// in the high half, else steam_api's own (cdecl) flat function.
 #[cfg(target_arch = "x86")]
 extern "C" fn flat_target32(this: usize, i: usize, saved_this: *mut usize) -> u64 {
-    let Some((methods, _)) = FLAT_METHODS.get() else { return 0 };
+    let Some((methods, _)) = FLAT_METHODS.get() else {
+        return 0;
+    };
     let (_, real, method) = &methods[i];
     if let Some(f) = unsafe { member(this, method) } {
         return 1 << 32 | f as u64;
@@ -979,26 +1100,40 @@ unsafe fn make_flat_thunks(n: usize) -> usize {
         return 0;
     }
     const ARGS: u8 = 24; // dwords copied
-    unsafe { exec_block(n, FLAT_THUNK, |i| {
-        // push ebp; mov ebp,esp; lea eax,[ebp+8]; push eax; push i; push dword [ebp+8]
-        let mut c: Vec<u8> = vec![0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x50, 0x68];
-        c.extend((i as u32).to_le_bytes());
-        c.extend([0xFF, 0x75, 0x08]);
-        // mov eax, flat_target32; call eax; add esp,12; test edx,edx; jnz member
-        c.push(0xB8);
-        c.extend((flat_target32 as *const () as usize as u32).to_le_bytes());
-        c.extend([0xFF, 0xD0, 0x83, 0xC4, 0x0C, 0x85, 0xD2, 0x75, 0x05]);
-        // steam_api's own: mov esp,ebp; pop ebp; jmp eax
-        c.extend([0x89, 0xEC, 0x5D, 0xFF, 0xE0]);
-        // member: push esi; push edi; sub esp,ARGS*4; lea esi,[ebp+12]; mov edi,esp;
-        // mov ecx,ARGS; rep movsd; mov ecx,[ebp+8]; call eax
-        c.extend([0x56, 0x57, 0x83, 0xEC, ARGS * 4, 0x8D, 0x75, 0x0C, 0x89, 0xE7, 0xB9]);
-        c.extend((ARGS as u32).to_le_bytes());
-        c.extend([0xF3, 0xA5, 0x8B, 0x4D, 0x08, 0xFF, 0xD0]);
-        // lea esp,[ebp-8]; pop edi; pop esi; pop ebp; ret (eax, edx and st0 kept)
-        c.extend([0x8D, 0x65, 0xF8, 0x5F, 0x5E, 0x5D, 0xC3]);
-        c
-    }) }
+    unsafe {
+        exec_block(n, FLAT_THUNK, |i| {
+            // push ebp; mov ebp,esp; lea eax,[ebp+8]; push eax; push i; push dword [ebp+8]
+            let mut c: Vec<u8> = vec![0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x50, 0x68];
+            c.extend((i as u32).to_le_bytes());
+            c.extend([0xFF, 0x75, 0x08]);
+            // mov eax, flat_target32; call eax; add esp,12; test edx,edx; jnz member
+            c.push(0xB8);
+            c.extend((flat_target32 as *const () as usize as u32).to_le_bytes());
+            c.extend([0xFF, 0xD0, 0x83, 0xC4, 0x0C, 0x85, 0xD2, 0x75, 0x05]);
+            // steam_api's own: mov esp,ebp; pop ebp; jmp eax
+            c.extend([0x89, 0xEC, 0x5D, 0xFF, 0xE0]);
+            // member: push esi; push edi; sub esp,ARGS*4; lea esi,[ebp+12]; mov edi,esp;
+            // mov ecx,ARGS; rep movsd; mov ecx,[ebp+8]; call eax
+            c.extend([
+                0x56,
+                0x57,
+                0x83,
+                0xEC,
+                ARGS * 4,
+                0x8D,
+                0x75,
+                0x0C,
+                0x89,
+                0xE7,
+                0xB9,
+            ]);
+            c.extend((ARGS as u32).to_le_bytes());
+            c.extend([0xF3, 0xA5, 0x8B, 0x4D, 0x08, 0xFF, 0xD0]);
+            // lea esp,[ebp-8]; pop edi; pop esi; pop ebp; ret (eax, edx and st0 kept)
+            c.extend([0x8D, 0x65, 0xF8, 0x5F, 0x5E, 0x5D, 0xC3]);
+            c
+        })
+    }
 }
 
 /// One trampoline per flat method: keep the argument registers (rcx, rdx, r8, r9,
@@ -1010,27 +1145,31 @@ unsafe fn make_flat_thunks(n: usize) -> usize {
         return 0;
     }
     let xmm = [(0x44u8, 0x20u8), (0x4C, 0x30), (0x54, 0x40), (0x5C, 0x50)];
-    unsafe { exec_block(n, FLAT_THUNK, |i| {
-        // push rcx; push rdx; push r8; push r9; sub rsp,0x68 (aligned for the call)
-        let mut c: Vec<u8> = vec![0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x68];
-        // movdqu [rsp+0x20..0x50], xmm0-3
-        for (r, off) in xmm {
-            c.extend([0xF3, 0x0F, 0x7F, r, 0x24, off]);
-        }
-        // mov rdx, i; lea r8, [rsp+0x80] (the saved rcx); mov rax, flat_target; call rax
-        c.extend([0x48, 0xBA]);
-        c.extend((i as u64).to_le_bytes());
-        c.extend([0x4C, 0x8D, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
-        c.extend([0x48, 0xB8]);
-        c.extend((flat_target as *const () as usize as u64).to_le_bytes());
-        c.extend([0xFF, 0xD0]);
-        for (r, off) in xmm {
-            c.extend([0xF3, 0x0F, 0x6F, r, 0x24, off]);
-        }
-        // add rsp,0x68; pop r9; pop r8; pop rdx; pop rcx; jmp rax
-        c.extend([0x48, 0x83, 0xC4, 0x68, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0xFF, 0xE0]);
-        c
-    }) }
+    unsafe {
+        exec_block(n, FLAT_THUNK, |i| {
+            // push rcx; push rdx; push r8; push r9; sub rsp,0x68 (aligned for the call)
+            let mut c: Vec<u8> = vec![0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x68];
+            // movdqu [rsp+0x20..0x50], xmm0-3
+            for (r, off) in xmm {
+                c.extend([0xF3, 0x0F, 0x7F, r, 0x24, off]);
+            }
+            // mov rdx, i; lea r8, [rsp+0x80] (the saved rcx); mov rax, flat_target; call rax
+            c.extend([0x48, 0xBA]);
+            c.extend((i as u64).to_le_bytes());
+            c.extend([0x4C, 0x8D, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
+            c.extend([0x48, 0xB8]);
+            c.extend((flat_target as *const () as usize as u64).to_le_bytes());
+            c.extend([0xFF, 0xD0]);
+            for (r, off) in xmm {
+                c.extend([0xF3, 0x0F, 0x6F, r, 0x24, off]);
+            }
+            // add rsp,0x68; pop r9; pop r8; pop rdx; pop rcx; jmp rax
+            c.extend([
+                0x48, 0x83, 0xC4, 0x68, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0xFF, 0xE0,
+            ]);
+            c
+        })
+    }
 }
 
 /// A flat method PeerParty answers that returns a CSteamID: the stand-in's method with
@@ -1063,8 +1202,18 @@ macro_rules! flat_returns_id {
     };
 }
 
-flat_returns_id!(flat_user_steam_id, flat_user_steam_id_old, "SteamAPI_ISteamUser_GetSteamID", "GetSteamID");
-flat_returns_id!(flat_server_steam_id, flat_server_steam_id_old, "SteamAPI_ISteamGameServer_GetSteamID", "GetSteamID");
+flat_returns_id!(
+    flat_user_steam_id,
+    flat_user_steam_id_old,
+    "SteamAPI_ISteamUser_GetSteamID",
+    "GetSteamID"
+);
+flat_returns_id!(
+    flat_server_steam_id,
+    flat_server_steam_id_old,
+    "SteamAPI_ISteamGameServer_GetSteamID",
+    "GetSteamID"
+);
 flat_returns_id!(
     flat_unauthenticated,
     flat_unauthenticated_old,
@@ -1106,7 +1255,10 @@ unsafe extern "C" fn flat_server_public_ip_struct(
         }
         return out;
     }
-    if let Some(real) = FLAT_REAL.get().and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied()) {
+    if let Some(real) = FLAT_REAL
+        .get()
+        .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
+    {
         let f: unsafe extern "C" fn(
             *mut crate::steam::gs::SteamIpAddress,
             usize,
@@ -1124,7 +1276,10 @@ unsafe extern "C" fn flat_server_public_ip_u32(this: usize) -> u32 {
     if is_stand_in(this) {
         return crate::steam::gs::public_ip_v4();
     }
-    if let Some(real) = FLAT_REAL.get().and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied()) {
+    if let Some(real) = FLAT_REAL
+        .get()
+        .and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied())
+    {
         let f: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(real) };
         return unsafe { f(unwrap(this)) };
     }
@@ -1149,43 +1304,97 @@ const CFG_PTR: i32 = 5;
 
 /// `SetConfigValue` on the stand-in (PeerParty's), else steam_api's flat one with the
 /// real object.
-fn utils_set_config(this: usize, value: i32, scope: i32, obj: isize, kind: i32, arg: *const u8) -> bool {
+fn utils_set_config(
+    this: usize,
+    value: i32,
+    scope: i32,
+    obj: isize,
+    kind: i32,
+    arg: *const u8,
+) -> bool {
     if let Some(f) = unsafe { member(this, "SetConfigValue") } {
         #[cfg(target_arch = "x86")]
         let f: unsafe extern "thiscall" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
             unsafe { std::mem::transmute(f) };
         #[cfg(not(target_arch = "x86"))]
-        let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool = unsafe { std::mem::transmute(f) };
+        let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
+            unsafe { std::mem::transmute(f) };
         return unsafe { f(this, value, scope, obj, kind, arg) };
     }
-    let Some(real) = FLAT_REAL.get().and_then(|r| r.get("SteamAPI_ISteamNetworkingUtils_SetConfigValue").copied()) else {
+    let Some(real) = FLAT_REAL.get().and_then(|r| {
+        r.get("SteamAPI_ISteamNetworkingUtils_SetConfigValue")
+            .copied()
+    }) else {
         return false;
     };
-    let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool = unsafe { std::mem::transmute(real) };
+    let f: unsafe extern "C" fn(usize, i32, i32, isize, i32, *const u8) -> bool =
+        unsafe { std::mem::transmute(real) };
     unsafe { f(unwrap(this), value, scope, obj, kind, arg) }
 }
 
 unsafe extern "C" fn cfg_global_i32(this: usize, value: i32, v: i32) -> bool {
-    utils_set_config(this, value, CFG_GLOBAL, 0, CFG_INT32, &v as *const i32 as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_GLOBAL,
+        0,
+        CFG_INT32,
+        &v as *const i32 as *const u8,
+    )
 }
 unsafe extern "C" fn cfg_global_f32(this: usize, value: i32, v: f32) -> bool {
-    utils_set_config(this, value, CFG_GLOBAL, 0, CFG_FLOAT, &v as *const f32 as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_GLOBAL,
+        0,
+        CFG_FLOAT,
+        &v as *const f32 as *const u8,
+    )
 }
 unsafe extern "C" fn cfg_global_str(this: usize, value: i32, v: *const c_char) -> bool {
     utils_set_config(this, value, CFG_GLOBAL, 0, CFG_STRING, v as *const u8)
 }
 /// A pointer value is passed as a pointer to the pointer.
 unsafe extern "C" fn cfg_global_ptr(this: usize, value: i32, v: usize) -> bool {
-    utils_set_config(this, value, CFG_GLOBAL, 0, CFG_PTR, &v as *const usize as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_GLOBAL,
+        0,
+        CFG_PTR,
+        &v as *const usize as *const u8,
+    )
 }
 unsafe extern "C" fn cfg_conn_i32(this: usize, conn: u32, value: i32, v: i32) -> bool {
-    utils_set_config(this, value, CFG_CONNECTION, conn as isize, CFG_INT32, &v as *const i32 as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_CONNECTION,
+        conn as isize,
+        CFG_INT32,
+        &v as *const i32 as *const u8,
+    )
 }
 unsafe extern "C" fn cfg_conn_f32(this: usize, conn: u32, value: i32, v: f32) -> bool {
-    utils_set_config(this, value, CFG_CONNECTION, conn as isize, CFG_FLOAT, &v as *const f32 as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_CONNECTION,
+        conn as isize,
+        CFG_FLOAT,
+        &v as *const f32 as *const u8,
+    )
 }
 unsafe extern "C" fn cfg_conn_str(this: usize, conn: u32, value: i32, v: *const c_char) -> bool {
-    utils_set_config(this, value, CFG_CONNECTION, conn as isize, CFG_STRING, v as *const u8)
+    utils_set_config(
+        this,
+        value,
+        CFG_CONNECTION,
+        conn as isize,
+        CFG_STRING,
+        v as *const u8,
+    )
 }
 
 /// `SteamNetworkingConfigValue_t`: the option, its type, and the value (a string's is
@@ -1197,12 +1406,21 @@ struct ConfigValue {
     val: u64,
 }
 
-unsafe extern "C" fn cfg_struct(this: usize, opt: *const ConfigValue, scope: i32, obj: isize) -> bool {
+unsafe extern "C" fn cfg_struct(
+    this: usize,
+    opt: *const ConfigValue,
+    scope: i32,
+    obj: isize,
+) -> bool {
     if opt.is_null() {
         return false;
     }
     let o = unsafe { &*opt };
-    let arg = if o.kind == CFG_STRING { o.val as usize as *const u8 } else { &o.val as *const u64 as *const u8 };
+    let arg = if o.kind == CFG_STRING {
+        o.val as usize as *const u8
+    } else {
+        &o.val as *const u64 as *const u8
+    };
     utils_set_config(this, o.value, scope, obj, o.kind, arg)
 }
 
@@ -1227,43 +1445,103 @@ fn adapters() -> Vec<(&'static str, usize)> {
     }
     let id = |new: usize, old: usize| if flat_returns_class() { old } else { new };
     vec![
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32", cfg_global_i32 as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat", cfg_global_f32 as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueString", cfg_global_str as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValuePtr", cfg_global_ptr as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueInt32", cfg_conn_i32 as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueFloat", cfg_conn_f32 as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueString", cfg_conn_str as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetConfigValueStruct", cfg_struct as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetConnectionStatusChanged", cb_status as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetAuthenticationStatusChanged", cb_auth as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamRelayNetworkStatusChanged", cb_relay as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionRequest", cb_session_request as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionFailed", cb_session_failed as *const () as usize),
-        ("SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_FakeIPResult", cb_fake_ip as *const () as usize),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32",
+            cfg_global_i32 as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat",
+            cfg_global_f32 as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueString",
+            cfg_global_str as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValuePtr",
+            cfg_global_ptr as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueInt32",
+            cfg_conn_i32 as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueFloat",
+            cfg_conn_f32 as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueString",
+            cfg_conn_str as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetConfigValueStruct",
+            cfg_struct as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetConnectionStatusChanged",
+            cb_status as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetAuthenticationStatusChanged",
+            cb_auth as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamRelayNetworkStatusChanged",
+            cb_relay as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionRequest",
+            cb_session_request as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionFailed",
+            cb_session_failed as *const () as usize,
+        ),
+        (
+            "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_FakeIPResult",
+            cb_fake_ip as *const () as usize,
+        ),
         (
             "SteamAPI_ISteamUser_GetSteamID",
-            id(flat_user_steam_id as *const () as usize, flat_user_steam_id_old as *const () as usize),
+            id(
+                flat_user_steam_id as *const () as usize,
+                flat_user_steam_id_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamGameServer_GetSteamID",
-            id(flat_server_steam_id as *const () as usize, flat_server_steam_id_old as *const () as usize),
+            id(
+                flat_server_steam_id as *const () as usize,
+                flat_server_steam_id_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamGameServer_CreateUnauthenticatedUserConnection",
-            id(flat_unauthenticated as *const () as usize, flat_unauthenticated_old as *const () as usize),
+            id(
+                flat_unauthenticated as *const () as usize,
+                flat_unauthenticated_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamMatchmaking_GetLobbyByIndex",
-            id(flat_lobby_by_index as *const () as usize, flat_lobby_by_index_old as *const () as usize),
+            id(
+                flat_lobby_by_index as *const () as usize,
+                flat_lobby_by_index_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex",
-            id(flat_lobby_member as *const () as usize, flat_lobby_member_old as *const () as usize),
+            id(
+                flat_lobby_member as *const () as usize,
+                flat_lobby_member_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamMatchmaking_GetLobbyOwner",
-            id(flat_lobby_owner as *const () as usize, flat_lobby_owner_old as *const () as usize),
+            id(
+                flat_lobby_owner as *const () as usize,
+                flat_lobby_owner_old as *const () as usize,
+            ),
         ),
         (
             "SteamAPI_ISteamGameServer_GetPublicIP",
@@ -1283,14 +1561,22 @@ fn accessor_swap(name: &str) -> Option<usize> {
     let internal: Option<usize> = match name {
         "SteamInternal_CreateInterface" => Some(detour_create as *const () as usize),
         "SteamInternal_FindOrCreateUserInterface" => Some(detour_find_user as *const () as usize),
-        "SteamInternal_FindOrCreateGameServerInterface" => Some(detour_find_server as *const () as usize),
+        "SteamInternal_FindOrCreateGameServerInterface" => {
+            Some(detour_find_server as *const () as usize)
+        }
         _ => None,
     };
     if let Some(f) = internal {
         return self::internal(name).map(|_| f);
     }
-    if LEGACY.get().is_some_and(|l| l.iter().any(|l| l.export == name)) {
-        return LEGACY_FNS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f as usize);
+    if LEGACY
+        .get()
+        .is_some_and(|l| l.iter().any(|l| l.export == name))
+    {
+        return LEGACY_FNS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, f)| *f as usize);
     }
     let (found, base) = FLAT.get()?;
     let i = found.iter().position(|(n, ..)| n == name)?;
@@ -1338,7 +1624,12 @@ unsafe fn make_accessor_stubs(n: usize) -> usize {
 /// for the logging pass to leave alone.
 pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     let mut patched = Vec::new();
-    let find = |n: &str| exports.iter().find(|e| e.name == n).map(|e| e.addr as usize);
+    let find = |n: &str| {
+        exports
+            .iter()
+            .find(|e| e.name == n)
+            .map(|e| e.addr as usize)
+    };
     let unique = |n: &str, a: usize| -> bool {
         let others: Vec<&str> = exports
             .iter()
@@ -1348,14 +1639,20 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
         if others.is_empty() {
             return true;
         }
-        let more = if others.len() > 4 { format!(", and {} more", others.len() - 4) } else { String::new() };
+        let more = if others.len() > 4 {
+            format!(", and {} more", others.len() - 4)
+        } else {
+            String::new()
+        };
         log!(
             "steam-lan: {n}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
             others[..others.len().min(4)].join(", ")
         );
         false
     };
-    if let Some(a) = find("SteamInternal_CreateInterface").filter(|&a| unique("SteamInternal_CreateInterface", a)) {
+    if let Some(a) = find("SteamInternal_CreateInterface")
+        .filter(|&a| unique("SteamInternal_CreateInterface", a))
+    {
         if arm(&CREATE, a, detour_create as CreateFn) {
             patched.push(a);
         }
@@ -1388,21 +1685,86 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     let image = unsafe { data_sections(base) };
     let mut legacy = Vec::new();
     for (export, fam, f, server) in [
-        ("SteamClient", "SteamClient", legacy_client as LegacyFn, false),
+        (
+            "SteamClient",
+            "SteamClient",
+            legacy_client as LegacyFn,
+            false,
+        ),
         ("SteamUser", "SteamUser", legacy_user as LegacyFn, false),
-        ("SteamFriends", "SteamFriends", legacy_friends as LegacyFn, false),
-        ("SteamMatchmaking", "SteamMatchMaking", legacy_matchmaking as LegacyFn, false),
-        ("SteamNetworking", "SteamNetworking", legacy_networking as LegacyFn, false),
-        ("SteamMatchmakingServers", "SteamMatchMakingServers", legacy_matchmaking_servers as LegacyFn, false),
-        ("SteamGameServer", "SteamGameServer", legacy_game_server as LegacyFn, true),
-        ("SteamGameServerNetworking", "SteamNetworking", legacy_game_server_networking as LegacyFn, true),
+        (
+            "SteamFriends",
+            "SteamFriends",
+            legacy_friends as LegacyFn,
+            false,
+        ),
+        (
+            "SteamMatchmaking",
+            "SteamMatchMaking",
+            legacy_matchmaking as LegacyFn,
+            false,
+        ),
+        (
+            "SteamNetworking",
+            "SteamNetworking",
+            legacy_networking as LegacyFn,
+            false,
+        ),
+        (
+            "SteamMatchmakingServers",
+            "SteamMatchMakingServers",
+            legacy_matchmaking_servers as LegacyFn,
+            false,
+        ),
+        (
+            "SteamGameServer",
+            "SteamGameServer",
+            legacy_game_server as LegacyFn,
+            true,
+        ),
+        (
+            "SteamGameServerNetworking",
+            "SteamNetworking",
+            legacy_game_server_networking as LegacyFn,
+            true,
+        ),
         ("SteamUtils", "SteamUtils", legacy_utils as LegacyFn, false),
-        ("SteamGameServerUtils", "SteamUtils", legacy_game_server_utils as LegacyFn, true),
-        ("SteamUserStats", "STEAMUSERSTATS_INTERFACE_VERSION", legacy_user_stats as LegacyFn, false),
-        ("SteamApps", "STEAMAPPS_INTERFACE_VERSION", legacy_apps as LegacyFn, false),
-        ("SteamUGC", "STEAMUGC_INTERFACE_VERSION", legacy_ugc as LegacyFn, false),
-        ("SteamRemoteStorage", "STEAMREMOTESTORAGE_INTERFACE_VERSION", legacy_remote_storage as LegacyFn, false),
-        ("SteamController", "SteamController", legacy_controller as LegacyFn, false),
+        (
+            "SteamGameServerUtils",
+            "SteamUtils",
+            legacy_game_server_utils as LegacyFn,
+            true,
+        ),
+        (
+            "SteamUserStats",
+            "STEAMUSERSTATS_INTERFACE_VERSION",
+            legacy_user_stats as LegacyFn,
+            false,
+        ),
+        (
+            "SteamApps",
+            "STEAMAPPS_INTERFACE_VERSION",
+            legacy_apps as LegacyFn,
+            false,
+        ),
+        (
+            "SteamUGC",
+            "STEAMUGC_INTERFACE_VERSION",
+            legacy_ugc as LegacyFn,
+            false,
+        ),
+        (
+            "SteamRemoteStorage",
+            "STEAMREMOTESTORAGE_INTERFACE_VERSION",
+            legacy_remote_storage as LegacyFn,
+            false,
+        ),
+        (
+            "SteamController",
+            "SteamController",
+            legacy_controller as LegacyFn,
+            false,
+        ),
     ] {
         let Some(a) = find(export) else { continue };
         let named = image.iter().filter_map(|s| newest_named(s, fam)).max();
@@ -1436,8 +1798,15 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
         let each: Vec<String> = legacy
             .iter()
             .map(|l| {
-                let version = l.named.clone().unwrap_or_else(|| "version told from its object".into());
-                let how = if l.hook.is_some() { "" } else { ", not hooked: only by name" };
+                let version = l
+                    .named
+                    .clone()
+                    .unwrap_or_else(|| "version told from its object".into());
+                let how = if l.hook.is_some() {
+                    ""
+                } else {
+                    ", not hooked: only by name"
+                };
                 format!("{} ({version}{how})", l.export)
             })
             .collect();
@@ -1475,10 +1844,12 @@ unsafe fn data_sections(base: usize) -> Vec<&'static [u8]> {
                 let rva = *((h + 12) as *const u32) as usize;
                 let raw = *((h + 16) as *const u32) as usize; // SizeOfRawData
                 let flags = *((h + 36) as *const u32);
-                let data = flags & INITIALIZED != 0 && flags & READ != 0 && flags & (CODE | EXECUTE) == 0;
+                let data =
+                    flags & INITIALIZED != 0 && flags & READ != 0 && flags & (CODE | EXECUTE) == 0;
                 // Past SizeOfRawData a section is zeros: nothing to find there.
                 let len = size.min(raw);
-                (data && len > 0).then(|| std::slice::from_raw_parts((base + rva) as *const u8, len))
+                (data && len > 0)
+                    .then(|| std::slice::from_raw_parts((base + rva) as *const u8, len))
             })
             .collect()
     }
@@ -1522,7 +1893,11 @@ fn legacy_version(l: &Legacy, real: usize) -> Option<&str> {
 /// The family a class name's stem stands for: "SteamMatchmaking" (from
 /// "SteamMatchmaking9", "ISteamMatchmaking009", "CSteamMatchmaking009").
 fn family_of_class(stem: &str) -> Option<&'static str> {
-    let stem = stem.strip_prefix('I').or_else(|| stem.strip_prefix('C')).filter(|s| s.starts_with("Steam")).unwrap_or(stem);
+    let stem = stem
+        .strip_prefix('I')
+        .or_else(|| stem.strip_prefix('C'))
+        .filter(|s| s.starts_with("Steam"))
+        .unwrap_or(stem);
     Some(match stem.to_ascii_lowercase().as_str() {
         "steamclient" => "SteamClient",
         "steamuser" => "SteamUser",
@@ -1544,7 +1919,9 @@ fn family_of_class(stem: &str) -> Option<&'static str> {
 /// The interface version a decorated MSVC class name (".?AVSteamMatchmaking9@@") stands
 /// for, when it names one of PeerParty's layouts.
 fn version_of_class(decorated: &str) -> Option<&'static str> {
-    let name = decorated.strip_prefix(".?AV").or_else(|| decorated.strip_prefix(".?AU"))?;
+    let name = decorated
+        .strip_prefix(".?AV")
+        .or_else(|| decorated.strip_prefix(".?AU"))?;
     let name = name.split('@').next()?;
     let digits_at = name.find(|c: char| c.is_ascii_digit())?;
     let (stem, digits) = name.split_at(digits_at);
@@ -1561,17 +1938,28 @@ fn version_of_class(decorated: &str) -> Option<&'static str> {
 /// can be seen (the next vtable's RTTI), when its length is that version's.
 fn version_from_rtti(real: usize, family: &str) -> Result<&'static str, String> {
     let names = unsafe { rtti::class_names(real) }.ok_or("no MSVC RTTI behind its vtable")?;
-    let mut found: Vec<&'static str> = names.iter().filter_map(|n| version_of_class(n)).filter(|v| self::family(v) == family).collect();
+    let mut found: Vec<&'static str> = names
+        .iter()
+        .filter_map(|n| version_of_class(n))
+        .filter(|v| self::family(v) == family)
+        .collect();
     found.sort_unstable();
     found.dedup();
     let v = match found.as_slice() {
         [v] => *v,
-        [] => return Err(format!("its class ({}) names no {family} version", names.first().map_or("?", |n| n.as_str()))),
+        [] => {
+            return Err(format!(
+                "its class ({}) names no {family} version",
+                names.first().map_or("?", |n| n.as_str())
+            ));
+        }
         many => return Err(format!("its classes name {}", many.join(", "))),
     };
     let want = layout(v).map_or(0, |(_, n)| n.len());
     match unsafe { rtti::vtable_len(real) } {
-        Some(n) if n != want => Err(format!("its class is {v}'s, but its vtable has {n} methods, not {want}")),
+        Some(n) if n != want => Err(format!(
+            "its class is {v}'s, but its vtable has {n} methods, not {want}"
+        )),
         _ => Ok(v),
     }
 }
@@ -1595,7 +1983,11 @@ mod rtti {
     /// offset to find the image); x86 ones hold pointers (signature 0).
     unsafe fn at(p: usize, field: usize, image: usize) -> Option<usize> {
         let v = unsafe { u32_at(p + field) }? as usize;
-        Some(if cfg!(target_pointer_width = "64") { image + v } else { v })
+        Some(if cfg!(target_pointer_width = "64") {
+            image + v
+        } else {
+            v
+        })
     }
 
     /// The image a locator at `col` belongs to, when `col` is one.
@@ -1604,7 +1996,8 @@ mod rtti {
         if cfg!(target_pointer_width = "64") {
             let own = unsafe { u32_at(col + 20) }? as usize;
             let image = col.checked_sub(own)?;
-            (sig == 1 && readable(image, 2) && unsafe { *(image as *const u16) } == 0x5A4D).then_some(image)
+            (sig == 1 && readable(image, 2) && unsafe { *(image as *const u16) } == 0x5A4D)
+                .then_some(image)
         } else {
             (sig == 0).then_some(0)
         }
@@ -1685,7 +2078,11 @@ fn flat_iface(family: &str) -> Option<&'static str> {
 /// equals the oldest (whose changed signatures are forwarded, not served). None when
 /// none counts: a steam_api whose flat functions only call into its objects (Steam's)
 /// leaves the object as is.
-fn version_from_vtable(family: &str, flat: &HashMap<String, usize>, slot: impl Fn(usize) -> Option<usize>) -> Option<&'static str> {
+fn version_from_vtable(
+    family: &str,
+    flat: &HashMap<String, usize>,
+    slot: impl Fn(usize) -> Option<usize>,
+) -> Option<&'static str> {
     let iface = flat_iface(family)?;
     let mut best: Option<(i64, &'static str)> = None;
     for (v, names) in tables().filter(|(v, _)| self::family(v) == family) {
@@ -1747,7 +2144,8 @@ mod tests {
             for n in layout(v).unwrap().1 {
                 let method = n.split('~').next().unwrap();
                 let next = 0x1000 + flat.len() * 16;
-                flat.entry(format!("SteamAPI_{family_iface}_{method}")).or_insert(next);
+                flat.entry(format!("SteamAPI_{family_iface}_{method}"))
+                    .or_insert(next);
             }
         }
         flat
@@ -1764,29 +2162,61 @@ mod tests {
 
     #[test]
     fn an_unnamed_version_is_told_from_the_vtable() {
-        let all: Vec<&str> = tables().map(|(v, _)| v).filter(|v| family(v) == "SteamMatchMaking").collect();
+        let all: Vec<&str> = tables()
+            .map(|(v, _)| v)
+            .filter(|v| family(v) == "SteamMatchMaking")
+            .collect();
         let flat = flat_for("ISteamMatchmaking", &all);
-        for v in ["SteamMatchMaking009", "SteamMatchMaking008", "SteamMatchMaking006"] {
+        for v in [
+            "SteamMatchMaking009",
+            "SteamMatchMaking008",
+            "SteamMatchMaking006",
+        ] {
             let vt = vtable_of(v, "ISteamMatchmaking", &flat);
-            assert_eq!(version_from_vtable("SteamMatchMaking", &flat, |i| vt.get(i).copied()), Some(v), "{v}");
+            assert_eq!(
+                version_from_vtable("SteamMatchMaking", &flat, |i| vt.get(i).copied()),
+                Some(v),
+                "{v}"
+            );
         }
-        let users: Vec<&str> = tables().map(|(v, _)| v).filter(|v| family(v) == "SteamUser").collect();
+        let users: Vec<&str> = tables()
+            .map(|(v, _)| v)
+            .filter(|v| family(v) == "SteamUser")
+            .collect();
         let flat = flat_for("ISteamUser", &users);
         let vt = vtable_of("SteamUser019", "ISteamUser", &flat);
         let got = version_from_vtable("SteamUser", &flat, |i| vt.get(i).copied()).unwrap();
         // Versions that differ only in a changed signature look alike; the oldest is
         // taken, so the changed method is forwarded rather than served.
-        assert_eq!(layout(got).unwrap().1.len(), layout("SteamUser019").unwrap().1.len());
+        assert_eq!(
+            layout(got).unwrap().1.len(),
+            layout("SteamUser019").unwrap().1.len()
+        );
         assert!(got <= "SteamUser019");
     }
 
     #[test]
     fn a_class_name_says_its_version() {
-        assert_eq!(version_of_class(".?AVSteamMatchmaking9@@"), Some("SteamMatchMaking009"));
-        assert_eq!(version_of_class(".?AVISteamFriends015@@"), Some("SteamFriends015"));
-        assert_eq!(version_of_class(".?AVSteamUserStats11@@"), Some("STEAMUSERSTATS_INTERFACE_VERSION011"));
-        assert_eq!(version_of_class(".?AVSteamApps5@@"), Some("STEAMAPPS_INTERFACE_VERSION005"));
-        assert_eq!(version_of_class(".?AVCSteamUser16@ns@@"), Some("SteamUser016"));
+        assert_eq!(
+            version_of_class(".?AVSteamMatchmaking9@@"),
+            Some("SteamMatchMaking009")
+        );
+        assert_eq!(
+            version_of_class(".?AVISteamFriends015@@"),
+            Some("SteamFriends015")
+        );
+        assert_eq!(
+            version_of_class(".?AVSteamUserStats11@@"),
+            Some("STEAMUSERSTATS_INTERFACE_VERSION011")
+        );
+        assert_eq!(
+            version_of_class(".?AVSteamApps5@@"),
+            Some("STEAMAPPS_INTERFACE_VERSION005")
+        );
+        assert_eq!(
+            version_of_class(".?AVCSteamUser16@ns@@"),
+            Some("SteamUser016")
+        );
         // Steam's own classes carry no version; a version PeerParty has no layout for
         // isn't one; other classes aren't Steam's.
         assert_eq!(version_of_class(".?AVCSteamMatchmaking@@"), None);
@@ -1799,8 +2229,14 @@ mod tests {
     fn a_vtable_of_other_functions_is_left_alone() {
         let flat = flat_for("ISteamMatchmaking", &["SteamMatchMaking009"]);
         // Steam's own objects: the flat functions only call into them.
-        assert_eq!(version_from_vtable("SteamMatchMaking", &flat, |i| Some(0x9000_0000 + i * 8)), None);
-        assert_eq!(version_from_vtable("SteamMatchMaking", &flat, |_| None), None);
+        assert_eq!(
+            version_from_vtable("SteamMatchMaking", &flat, |i| Some(0x9000_0000 + i * 8)),
+            None
+        );
+        assert_eq!(
+            version_from_vtable("SteamMatchMaking", &flat, |_| None),
+            None
+        );
         assert_eq!(version_from_vtable("SteamUnknown", &flat, |_| None), None);
     }
 
@@ -1812,9 +2248,15 @@ mod tests {
         assert_eq!(slot("SteamNetworking005", "ReadP2PPacket"), Some(2));
         assert_eq!(slot("SteamUser019", "GetSteamID"), Some(2));
         assert_eq!(slot("SteamClient017", "GetISteamMatchmaking"), Some(10));
-        assert_eq!(slot("SteamFriends015", "ActivateGameOverlayInviteDialog"), Some(33));
+        assert_eq!(
+            slot("SteamFriends015", "ActivateGameOverlayInviteDialog"),
+            Some(33)
+        );
         assert_eq!(slot("SteamNetworkingSockets013", "ConnectP2P"), Some(3));
-        assert_eq!(slot("SteamNetworkingMessages002", "SendMessageToUser"), Some(0));
+        assert_eq!(
+            slot("SteamNetworkingMessages002", "SendMessageToUser"),
+            Some(0)
+        );
         assert!(slot("SteamNetworkingUtils004", "SetConfigValue").is_some());
         // A changed signature is left alone, or taken by its older shape's name.
         assert_eq!(slot("SteamUser019", "GetAuthSessionTicket"), None);
@@ -1828,8 +2270,17 @@ mod tests {
         assert!(slot("SteamNetworkingSockets004", "ConnectP2P~2").is_some());
         assert!(tables().all(|(_, n)| n.len() <= vtable::MAX_SLOTS));
         // The C++ interfaces steamown and Steam Input's gating stand in front of.
-        for v in ["SteamInput001", "SteamInput006", "SteamController003", "SteamController008"] {
-            assert!(slot(v, "GetDigitalActionData").is_some() && slot(v, "GetAnalogActionData").is_some(), "{v}");
+        for v in [
+            "SteamInput001",
+            "SteamInput006",
+            "SteamController003",
+            "SteamController008",
+        ] {
+            assert!(
+                slot(v, "GetDigitalActionData").is_some()
+                    && slot(v, "GetAnalogActionData").is_some(),
+                "{v}"
+            );
         }
         assert!(slot("STEAMAPPS_INTERFACE_VERSION008", "GetAppOwner").is_some());
         assert!(slot("STEAMUGC_INTERFACE_VERSION016", "CreateQueryUserUGCRequest").is_some());
@@ -1837,9 +2288,21 @@ mod tests {
         let a = slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3@0").unwrap();
         let b = slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3@1").unwrap();
         assert_eq!(b, a + 1);
-        assert_eq!(slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3"), Some(a));
-        assert_eq!(slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3@2"), None);
-        assert!(slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserAchievementAndUnlockTime").is_some());
+        assert_eq!(
+            slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3"),
+            Some(a)
+        );
+        assert_eq!(
+            slot("STEAMUSERSTATS_INTERFACE_VERSION012", "GetUserStat~3@2"),
+            None
+        );
+        assert!(
+            slot(
+                "STEAMUSERSTATS_INTERFACE_VERSION012",
+                "GetUserAchievementAndUnlockTime"
+            )
+            .is_some()
+        );
     }
 
     // A fake ISteamNetworking005: each method returns the `this` it was given plus
@@ -1852,16 +2315,29 @@ mod tests {
     #[test]
     fn one_real_object_gets_a_players_and_a_servers_stand_in() {
         let vt = vec![0usize; layout("SteamNetworking006").unwrap().1.len()];
-        let real = Box::leak(Box::new(Box::leak(vt.into_boxed_slice()).as_ptr() as usize)) as *const usize as usize;
+        let real = Box::leak(Box::new(Box::leak(vt.into_boxed_slice()).as_ptr() as usize))
+            as *const usize as usize;
         let player = wrap_as_if(real, "SteamNetworking006", false, true);
         let server = wrap_as_if(real, "SteamNetworking006", true, true);
         assert!(player != real && server != real && player != server);
         assert!(!is_server(player) && is_server(server));
-        assert_eq!(wrap_as_if(real, "SteamNetworking006", true, true), server, "same server stand-in again");
+        assert_eq!(
+            wrap_as_if(real, "SteamNetworking006", true, true),
+            server,
+            "same server stand-in again"
+        );
         assert_eq!((unwrap(player), unwrap(server)), (real, real));
         let first = |p: usize| unsafe { **(p as *const *const usize) };
-        assert_eq!(first(player), networking()[0].1, "the player's SendP2PPacket");
-        assert_eq!(first(server), crate::steam::p2p::server_networking()[0].1, "the server's SendP2PPacket");
+        assert_eq!(
+            first(player),
+            networking()[0].1,
+            "the player's SendP2PPacket"
+        );
+        assert_eq!(
+            first(server),
+            crate::steam::p2p::server_networking()[0].1,
+            "the server's SendP2PPacket"
+        );
     }
 
     #[test]
@@ -1874,7 +2350,11 @@ mod tests {
         let real = Box::leak(Box::new(vt.as_ptr() as usize)) as *const usize as usize;
         let proxy = wrap_for_test(real, "SteamNetworking005");
         assert_ne!(proxy, real, "wrapped");
-        assert_eq!(wrap_for_test(real, "SteamNetworking005"), proxy, "same stand-in again");
+        assert_eq!(
+            wrap_for_test(real, "SteamNetworking005"),
+            proxy,
+            "same stand-in again"
+        );
         assert_eq!(unwrap(proxy), real);
         let pvt = unsafe { *(proxy as *const *const usize) };
         // Slot 0 is PeerParty's SendP2PPacket, not the real one.
@@ -1886,7 +2366,11 @@ mod tests {
         for slot in [20usize, 21] {
             let f: F = unsafe { std::mem::transmute(*pvt.add(slot)) };
             let got = unsafe { f(proxy, 7) };
-            assert_eq!(got, real.wrapping_add(slot * 100 + 7), "slot {slot} reached the real method with the real this");
+            assert_eq!(
+                got,
+                real.wrapping_add(slot * 100 + 7),
+                "slot {slot} reached the real method with the real this"
+            );
         }
         std::mem::forget(vt);
     }
@@ -1899,7 +2383,10 @@ mod tests {
         for (version, names) in tables().filter(|(v, _)| v.starts_with("SteamUser")) {
             let ticket = names.iter().find(|n| n.starts_with("GetAuthSessionTicket"));
             if let Some(ticket) = ticket {
-                assert!(mine.iter().any(|(m, _)| m == ticket), "{version}'s {ticket} isn't answered");
+                assert!(
+                    mine.iter().any(|(m, _)| m == ticket),
+                    "{version}'s {ticket} isn't answered"
+                );
             }
         }
     }
@@ -1912,8 +2399,15 @@ mod tests {
     #[test]
     fn the_older_flat_api_is_the_one_without_versioned_accessors() {
         let class = |names: &[&str]| returns_class_flat(names.iter().copied());
-        assert!(class(&["SteamAPI_Init", "SteamAPI_ISteamUser_GetSteamID", "SteamAPI_ISteamClient_GetISteamUser"]));
-        assert!(!class(&["SteamAPI_ISteamUser_GetSteamID", "SteamAPI_SteamUser_v020"]));
+        assert!(class(&[
+            "SteamAPI_Init",
+            "SteamAPI_ISteamUser_GetSteamID",
+            "SteamAPI_ISteamClient_GetISteamUser"
+        ]));
+        assert!(!class(&[
+            "SteamAPI_ISteamUser_GetSteamID",
+            "SteamAPI_SteamUser_v020"
+        ]));
         // Any interface's accessor counts, ones PeerParty leaves alone too.
         assert!(!class(&["SteamAPI_SteamApps_v008"]));
         assert!(!class(&["SteamAPI_SteamNetworkingSockets_SteamAPI_v012"]));
@@ -1933,12 +2427,22 @@ mod tests {
     type IdMethod = unsafe extern "C" fn(usize, *mut u64, u64, i32) -> *mut u64;
 
     #[cfg(target_arch = "x86")]
-    unsafe extern "thiscall" fn real_id_method(_this: usize, out: *mut u64, lobby: u64, i: i32) -> *mut u64 {
+    unsafe extern "thiscall" fn real_id_method(
+        _this: usize,
+        out: *mut u64,
+        lobby: u64,
+        i: i32,
+    ) -> *mut u64 {
         unsafe { *out = lobby * 10 + i as u64 };
         out
     }
     #[cfg(not(target_arch = "x86"))]
-    unsafe extern "C" fn real_id_method(_this: usize, out: *mut u64, lobby: u64, i: i32) -> *mut u64 {
+    unsafe extern "C" fn real_id_method(
+        _this: usize,
+        out: *mut u64,
+        lobby: u64,
+        i: i32,
+    ) -> *mut u64 {
         unsafe { *out = lobby * 10 + i as u64 };
         out
     }
@@ -1988,14 +2492,38 @@ mod tests {
     #[test]
     fn flat_accessors_name_their_interface_version() {
         let got = |n: &str| flat_accessor(n);
-        assert_eq!(got("SteamAPI_SteamUser_v023"), Some(("SteamUser023".into(), false)));
-        assert_eq!(got("SteamAPI_SteamMatchmaking_v009"), Some(("SteamMatchMaking009".into(), false)));
-        assert_eq!(got("SteamAPI_SteamNetworkingSockets_SteamAPI_v012"), Some(("SteamNetworkingSockets012".into(), false)));
-        assert_eq!(got("SteamAPI_SteamNetworkingSockets_v008"), Some(("SteamNetworkingSockets008".into(), false)));
-        assert_eq!(got("SteamAPI_SteamGameServer_v015"), Some(("SteamGameServer015".into(), true)));
-        assert_eq!(got("SteamAPI_SteamGameServerNetworking_v006"), Some(("SteamNetworking006".into(), true)));
-        assert_eq!(got("SteamAPI_SteamUtils_v010"), Some(("SteamUtils010".into(), false)));
-        assert_eq!(got("SteamAPI_SteamGameServerUtils_v010"), Some(("SteamUtils010".into(), true)));
+        assert_eq!(
+            got("SteamAPI_SteamUser_v023"),
+            Some(("SteamUser023".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamMatchmaking_v009"),
+            Some(("SteamMatchMaking009".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamNetworkingSockets_SteamAPI_v012"),
+            Some(("SteamNetworkingSockets012".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamNetworkingSockets_v008"),
+            Some(("SteamNetworkingSockets008".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamGameServer_v015"),
+            Some(("SteamGameServer015".into(), true))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamGameServerNetworking_v006"),
+            Some(("SteamNetworking006".into(), true))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamUtils_v010"),
+            Some(("SteamUtils010".into(), false))
+        );
+        assert_eq!(
+            got("SteamAPI_SteamGameServerUtils_v010"),
+            Some(("SteamUtils010".into(), true))
+        );
         assert_eq!(
             got("SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002"),
             Some(("SteamNetworkingMessages002".into(), true))
@@ -2005,7 +2533,13 @@ mod tests {
         assert_eq!(got("SteamAPI_ISteamUser_GetSteamID"), None);
         assert_eq!(got("SteamAPI_SteamUser_vX"), None);
         // Every client accessor names a version PeerParty has a layout for.
-        for v in ["SteamUser023", "SteamFriends017", "SteamMatchMaking009", "SteamNetworking006", "SteamUtils010"] {
+        for v in [
+            "SteamUser023",
+            "SteamFriends017",
+            "SteamMatchMaking009",
+            "SteamNetworking006",
+            "SteamUtils010",
+        ] {
             assert!(layout(v).is_some(), "{v}");
         }
     }
@@ -2013,14 +2547,26 @@ mod tests {
     #[test]
     fn finds_the_version_an_old_steam_api_was_built_with() {
         let img = b"..SteamFriends014\0..SteamFriends015\0..SteamFriends0155..SteamUser019\0";
-        assert_eq!(newest_named(img, "SteamFriends").as_deref(), Some("SteamFriends015"));
-        assert_eq!(newest_named(img, "SteamUser").as_deref(), Some("SteamUser019"));
+        assert_eq!(
+            newest_named(img, "SteamFriends").as_deref(),
+            Some("SteamFriends015")
+        );
+        assert_eq!(
+            newest_named(img, "SteamUser").as_deref(),
+            Some("SteamUser019")
+        );
         assert_eq!(newest_named(img, "SteamNetworking"), None);
         // A family name too near the end doesn't hide the versions before it.
         let img = b"..SteamUser019\0..SteamUser01";
-        assert_eq!(newest_named(img, "SteamUser").as_deref(), Some("SteamUser019"));
+        assert_eq!(
+            newest_named(img, "SteamUser").as_deref(),
+            Some("SteamUser019")
+        );
         let img = b"..SteamUser019\0..SteamUser";
-        assert_eq!(newest_named(img, "SteamUser").as_deref(), Some("SteamUser019"));
+        assert_eq!(
+            newest_named(img, "SteamUser").as_deref(),
+            Some("SteamUser019")
+        );
     }
 
     #[test]
@@ -2032,6 +2578,9 @@ mod tests {
         let s = unsafe { data_sections(base) };
         assert!(!s.is_empty());
         let marker = std::hint::black_box("SteamFriends015\0");
-        assert!(s.iter().any(|d| newest_named(d, "SteamFriends").is_some()), "{marker}");
+        assert!(
+            s.iter().any(|d| newest_named(d, "SteamFriends").is_some()),
+            "{marker}"
+        );
     }
 }

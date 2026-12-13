@@ -22,7 +22,14 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 6] = [Tab::General, Tab::Overlay, Tab::Library, Tab::Advanced, Tab::Help, Tab::About];
+    pub(super) const ALL: [Tab; 6] = [
+        Tab::General,
+        Tab::Overlay,
+        Tab::Library,
+        Tab::Advanced,
+        Tab::Help,
+        Tab::About,
+    ];
 
     pub fn step(self, d: i32) -> Tab {
         let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as i32;
@@ -52,7 +59,11 @@ pub fn mode_values() -> [&'static str; 3] {
 
 pub fn mode_labels(sdk: &str) -> [&'static str; 3] {
     if sdk == "steamid" {
-        [t!("mode.steamid_lan"), t!("mode.steamid_auto"), t!("mode.steamid_official")]
+        [
+            t!("mode.steamid_lan"),
+            t!("mode.steamid_auto"),
+            t!("mode.steamid_official"),
+        ]
     } else {
         [t!("mode.lan"), t!("mode.auto"), t!("mode.official")]
     }
@@ -70,7 +81,10 @@ pub fn sdk_name(sdk: &str, label: &'static str) -> &'static str {
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         let before = self.settings.prefs.clone();
-        let (folders_before, after_before) = (self.settings.folders.clone(), self.settings.after_launch.clone());
+        let (folders_before, after_before) = (
+            self.settings.folders.clone(),
+            self.settings.after_launch.clone(),
+        );
         ui.add_space(24.0);
         widgets::page_title(ui, t!("settings.title"), t!("settings.sub"));
         let show_bumpers = self.nav.pad_mode && !self.embedded_live_session;
@@ -79,7 +93,13 @@ impl App {
             if show_bumpers {
                 let gw = super::icons::glyph_width(super::icons::Glyph::Lb);
                 let (gr, _) = ui.allocate_exact_size(egui::vec2(gw, 28.0), egui::Sense::hover());
-                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Lb, g_style, 0.85);
+                super::icons::glyph_alpha(
+                    ui.painter(),
+                    gr.center(),
+                    super::icons::Glyph::Lb,
+                    g_style,
+                    0.85,
+                );
             }
             for tab in Tab::ALL {
                 let r = widgets::chip(ui, tab.name(), None, self.settings_tab == tab);
@@ -90,7 +110,13 @@ impl App {
             if show_bumpers {
                 let gw = super::icons::glyph_width(super::icons::Glyph::Rb);
                 let (gr, _) = ui.allocate_exact_size(egui::vec2(gw, 28.0), egui::Sense::hover());
-                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Rb, g_style, 0.85);
+                super::icons::glyph_alpha(
+                    ui.painter(),
+                    gr.center(),
+                    super::icons::Glyph::Rb,
+                    g_style,
+                    0.85,
+                );
             }
         });
         ui.add_space(14.0);
@@ -103,7 +129,10 @@ impl App {
                     self.settings_tab_anim_at = None;
                 }
                 let ease = 1.0 - (1.0 - t).powi(3);
-                (ease, ((1.0 - ease) * 8.0 * self.settings_tab_slide_dir).round() as i8)
+                (
+                    ease,
+                    ((1.0 - ease) * 8.0 * self.settings_tab_slide_dir).round() as i8,
+                )
             } else {
                 (1.0, 0)
             }
@@ -115,30 +144,52 @@ impl App {
         let room = super::together::CARD_ROOM;
         let base_m = room as i8;
         widgets::bleed(ui, room, |ui| {
-        widgets::vscroll().id_salt(("settings", self.settings_tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
-        if self.nav.pad_scroll_y.abs() > 1.0 {
-            let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
-            ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
-        }
-        egui::Frame::new().inner_margin(egui::Margin { left: (base_m + tab_slide).max(0), right: (base_m - tab_slide).max(0), top: 0, bottom: 0 }).show(ui, |ui| {
-            if tab_ease < 0.999 {
-                ui.multiply_opacity(tab_ease);
-            }
-            // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
-            ui.set_max_width((ui.available_width() - 26.0).min(860.0));
-            match self.settings_tab {
-                Tab::General => self.general(ui),
-                Tab::Overlay => overlay(ui, &mut self.settings.prefs, &mut self.nav.focus_first, &mut self.nav.recording),
-                Tab::Library => self.library_settings(ui),
-                Tab::Advanced => self.advanced_settings(ui),
-                Tab::Help => self.help_settings(ui),
-                Tab::About => self.about(ui),
-            }
-            ui.add_space(30.0);
+            widgets::vscroll()
+                .id_salt(("settings", self.settings_tab as u8))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if self.nav.pad_scroll_y.abs() > 1.0 {
+                        let dy =
+                            self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                        ui.scroll_with_delta_animation(
+                            egui::vec2(0.0, dy),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: (base_m + tab_slide).max(0),
+                            right: (base_m - tab_slide).max(0),
+                            top: 0,
+                            bottom: 0,
+                        })
+                        .show(ui, |ui| {
+                            if tab_ease < 0.999 {
+                                ui.multiply_opacity(tab_ease);
+                            }
+                            // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
+                            ui.set_max_width((ui.available_width() - 26.0).min(860.0));
+                            match self.settings_tab {
+                                Tab::General => self.general(ui),
+                                Tab::Overlay => overlay(
+                                    ui,
+                                    &mut self.settings.prefs,
+                                    &mut self.nav.focus_first,
+                                    &mut self.nav.recording,
+                                ),
+                                Tab::Library => self.library_settings(ui),
+                                Tab::Advanced => self.advanced_settings(ui),
+                                Tab::Help => self.help_settings(ui),
+                                Tab::About => self.about(ui),
+                            }
+                            ui.add_space(30.0);
+                        });
+                });
         });
-        });
-        });
-        if self.settings.prefs != before || self.settings.folders != folders_before || self.settings.after_launch != after_before {
+        if self.settings.prefs != before
+            || self.settings.folders != folders_before
+            || self.settings.after_launch != after_before
+        {
             self.save_settings();
         }
     }
@@ -149,37 +200,59 @@ impl App {
             ui.set_width(ui.available_width());
             let p = &mut self.settings.prefs;
             let focus = &mut self.nav.focus_first;
-            widgets::setting(ui, t!("settings.language"), t!("settings.language_sub"), |ui| {
-                let mut labels = vec![t!("settings.language_auto").to_string()];
-                labels.extend(crate::i18n::LANGS.iter().map(|l| l.1.to_string()));
-                let mut i = crate::i18n::LANGS.iter().position(|l| l.0 == p.language).map_or(0, |i| i + 1);
-                let r = widgets::stepper(ui, "lang", &labels, &mut i, 240.0);
-                first_focus(&r, focus);
-                if r.changed() {
-                    p.language = if i == 0 { String::new() } else { crate::i18n::LANGS[i - 1].0.to_string() };
-                    crate::i18n::set(&p.language);
-                    theme::install_fonts(&ctx);
-                    ctx.request_repaint();
-                }
-            });
+            widgets::setting(
+                ui,
+                t!("settings.language"),
+                t!("settings.language_sub"),
+                |ui| {
+                    let mut labels = vec![t!("settings.language_auto").to_string()];
+                    labels.extend(crate::i18n::LANGS.iter().map(|l| l.1.to_string()));
+                    let mut i = crate::i18n::LANGS
+                        .iter()
+                        .position(|l| l.0 == p.language)
+                        .map_or(0, |i| i + 1);
+                    let r = widgets::stepper(ui, "lang", &labels, &mut i, 240.0);
+                    first_focus(&r, focus);
+                    if r.changed() {
+                        p.language = if i == 0 {
+                            String::new()
+                        } else {
+                            crate::i18n::LANGS[i - 1].0.to_string()
+                        };
+                        crate::i18n::set(&p.language);
+                        theme::install_fonts(&ctx);
+                        ctx.request_repaint();
+                    }
+                },
+            );
             widgets::divider(ui);
             let p = &mut self.settings.prefs;
-            widgets::setting(ui, t!("settings.effects"), t!("settings.effects_sub"), |ui| {
-                if widgets::switch(ui, &mut p.effects).changed() {
-                    theme::set_effects(p.effects);
-                    theme::apply(&ctx);
-                }
-            });
+            widgets::setting(
+                ui,
+                t!("settings.effects"),
+                t!("settings.effects_sub"),
+                |ui| {
+                    if widgets::switch(ui, &mut p.effects).changed() {
+                        theme::set_effects(p.effects);
+                        theme::apply(&ctx);
+                    }
+                },
+            );
             widgets::divider(ui);
             {
                 let haptics_changed = {
                     let p = &mut self.settings.prefs;
                     let mut changed = false;
-                    widgets::setting(ui, t!("settings.haptics"), t!("settings.haptics_sub"), |ui| {
-                        if widgets::switch(ui, &mut p.haptics).changed() {
-                            changed = p.haptics;
-                        }
-                    });
+                    widgets::setting(
+                        ui,
+                        t!("settings.haptics"),
+                        t!("settings.haptics_sub"),
+                        |ui| {
+                            if widgets::switch(ui, &mut p.haptics).changed() {
+                                changed = p.haptics;
+                            }
+                        },
+                    );
                     changed
                 };
                 if haptics_changed && self.nav.pad_mode && !self.embedded_live_session {
@@ -190,18 +263,35 @@ impl App {
             #[cfg(unix)]
             {
                 let p = &mut self.settings.prefs;
-                widgets::setting(ui, t!("settings.audio_per_display"), t!("settings.audio_per_display_sub"), |ui| {
-                    widgets::switch(ui, &mut p.audio_per_display);
-                });
+                widgets::setting(
+                    ui,
+                    t!("settings.audio_per_display"),
+                    t!("settings.audio_per_display_sub"),
+                    |ui| {
+                        widgets::switch(ui, &mut p.audio_per_display);
+                    },
+                );
                 widgets::divider(ui);
             }
             let after = &mut self.settings.after_launch;
-            widgets::setting(ui, t!("settings.after_launch"), t!("settings.after_launch_sub"), |ui| {
-                let mut v = if after == "keep" { "keep" } else { "minimize" };
-                if widgets::segmented(ui, &mut v, &[("minimize", t!("settings.after_minimize")), ("keep", t!("settings.after_keep"))]) {
-                    *after = v.to_string();
-                }
-            });
+            widgets::setting(
+                ui,
+                t!("settings.after_launch"),
+                t!("settings.after_launch_sub"),
+                |ui| {
+                    let mut v = if after == "keep" { "keep" } else { "minimize" };
+                    if widgets::segmented(
+                        ui,
+                        &mut v,
+                        &[
+                            ("minimize", t!("settings.after_minimize")),
+                            ("keep", t!("settings.after_keep")),
+                        ],
+                    ) {
+                        *after = v.to_string();
+                    }
+                },
+            );
         });
         if self.steamos.show_settings_card {
             ui.add_space(12.0);
@@ -215,19 +305,39 @@ impl App {
         let busy = self.steamos.install.is_installing();
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Gamepad, theme::ACCENT, t!("steamos.settings_title"), t!("steamos.settings_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Gamepad,
+                theme::ACCENT,
+                t!("steamos.settings_title"),
+                t!("steamos.settings_sub"),
+            );
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
                 let dot_col = if registered { theme::GOOD } else { TEXT3 };
                 super::fx::dot(ui.painter(), r.center(), 3.6, dot_col);
-                let status_text = if registered { t!("steamos.status_installed") } else { t!("steamos.status_not_installed") };
-                ui.add(egui::Label::new(RichText::new(status_text).color(if registered { TEXT } else { TEXT2 })).wrap());
+                let status_text = if registered {
+                    t!("steamos.status_installed")
+                } else {
+                    t!("steamos.status_not_installed")
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(status_text).color(if registered {
+                        TEXT
+                    } else {
+                        TEXT2
+                    }))
+                    .wrap(),
+                );
             });
             ui.add_space(8.0);
             if busy {
                 ui.horizontal(|ui| {
                     widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                    ui.add(egui::Label::new(RichText::new(t!("steamos.installing")).color(TEXT2)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(t!("steamos.installing")).color(TEXT2))
+                            .wrap(),
+                    );
                 });
             } else {
                 let (label, kind) = if registered {
@@ -251,7 +361,13 @@ impl App {
         let mut rescan = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Folder, theme::ACCENT, t!("settings.folders"), t!("settings.folders_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Folder,
+                theme::ACCENT,
+                t!("settings.folders"),
+                t!("settings.folders_sub"),
+            );
             for (i, f) in self.settings.folders.iter().enumerate() {
                 let row_out = egui::Frame::new()
                     .fill(theme::FIELD)
@@ -262,20 +378,43 @@ impl App {
                         widgets::action_row(
                             ui,
                             |ui| {
-                                if widgets::icon_button(ui, Icon::Close, t!("settings.folder_remove")).clicked() {
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    t!("settings.folder_remove"),
+                                )
+                                .clicked()
+                                {
                                     remove = Some(i);
                                 }
                             },
                             |ui| {
-                                let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                                Icon::Folder.paint(ui.painter(), ir.center(), 14.0, theme::ACCENT_HI);
-                                ui.add(egui::Label::new(RichText::new(f.display().to_string()).color(TEXT)).truncate());
+                                let (ir, _) = ui.allocate_exact_size(
+                                    egui::vec2(16.0, 16.0),
+                                    egui::Sense::hover(),
+                                );
+                                Icon::Folder.paint(
+                                    ui.painter(),
+                                    ir.center(),
+                                    14.0,
+                                    theme::ACCENT_HI,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(f.display().to_string()).color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
                             },
                         );
                     });
                 let rr = row_out.response.rect;
-                let top_hi = egui::Rect::from_min_size(rr.min + egui::vec2(8.0, 1.0), egui::vec2((rr.width() - 16.0).max(0.0), 1.0));
-                ui.painter().rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
+                let top_hi = egui::Rect::from_min_size(
+                    rr.min + egui::vec2(8.0, 1.0),
+                    egui::vec2((rr.width() - 16.0).max(0.0), 1.0),
+                );
+                ui.painter()
+                    .rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
                 ui.add_space(4.0);
             }
             if self.settings.folders.is_empty() {
@@ -283,10 +422,17 @@ impl App {
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let r = widgets::button(ui, Some(Icon::Add), t!("library.add_folder"), Kind::Primary);
+                let r =
+                    widgets::button(ui, Some(Icon::Add), t!("library.add_folder"), Kind::Primary);
                 first_focus(&r, &mut self.nav.focus_first);
                 add = r.clicked();
-                rescan = widgets::button(ui, Some(Icon::Refresh), t!("library.rescan"), Kind::Secondary).clicked();
+                rescan = widgets::button(
+                    ui,
+                    Some(Icon::Refresh),
+                    t!("library.rescan"),
+                    Kind::Secondary,
+                )
+                .clicked();
             });
         });
         ui.add_space(12.0);
@@ -294,11 +440,22 @@ impl App {
         let mut show_hidden = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::setting(ui, &t!("settings.hidden", n = hidden), t!("settings.hidden_sub"), |ui| {
-                if hidden > 0 {
-                    show_hidden = widgets::button(ui, Some(Icon::Hidden), t!("settings.hidden_show"), Kind::Secondary).clicked();
-                }
-            });
+            widgets::setting(
+                ui,
+                &t!("settings.hidden", n = hidden),
+                t!("settings.hidden_sub"),
+                |ui| {
+                    if hidden > 0 {
+                        show_hidden = widgets::button(
+                            ui,
+                            Some(Icon::Hidden),
+                            t!("settings.hidden_show"),
+                            Kind::Secondary,
+                        )
+                        .clicked();
+                    }
+                },
+            );
         });
         if let Some(i) = remove {
             self.settings.folders.remove(i);
@@ -324,7 +481,13 @@ impl App {
         let mut logs = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Wifi, theme::VIOLET, t!("settings.services"), t!("settings.services_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Wifi,
+                theme::VIOLET,
+                t!("settings.services"),
+                t!("settings.services_sub"),
+            );
             let p = &mut self.settings.prefs;
             for (n, (sdk, label, default)) in sdk_modes().enumerate() {
                 if n > 0 {
@@ -332,8 +495,13 @@ impl App {
                 }
                 let focus = &mut self.nav.focus_first;
                 widgets::setting(ui, sdk_name(sdk, label), "", |ui| {
-                    let cur = p.modes.get(sdk).cloned().unwrap_or_else(|| default.to_string());
-                    let labels: Vec<String> = mode_labels(sdk).iter().map(|s| s.to_string()).collect();
+                    let cur = p
+                        .modes
+                        .get(sdk)
+                        .cloned()
+                        .unwrap_or_else(|| default.to_string());
+                    let labels: Vec<String> =
+                        mode_labels(sdk).iter().map(|s| s.to_string()).collect();
                     let mut i = mode_values().iter().position(|m| *m == cur).unwrap_or(0);
                     let r = widgets::stepper(ui, sdk, &labels, &mut i, 250.0);
                     if n == 0 {
@@ -343,17 +511,30 @@ impl App {
                         if mode_values()[i] == default {
                             p.modes.remove(sdk);
                         } else {
-                            p.modes.insert(sdk.to_string(), mode_values()[i].to_string());
+                            p.modes
+                                .insert(sdk.to_string(), mode_values()[i].to_string());
                         }
                     }
                 });
             }
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(t!("settings.services_note")).size(12.0).color(TEXT3)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t!("settings.services_note"))
+                        .size(12.0)
+                        .color(TEXT3),
+                )
+                .wrap(),
+            );
             widgets::divider(ui);
-            widgets::setting(ui, t!("settings.steam_saves"), t!("settings.steam_saves_sub"), |ui| {
-                widgets::switch(ui, &mut p.steam_saves);
-            });
+            widgets::setting(
+                ui,
+                t!("settings.steam_saves"),
+                t!("settings.steam_saves_sub"),
+                |ui| {
+                    widgets::switch(ui, &mut p.steam_saves);
+                },
+            );
         });
         ui.add_space(12.0);
         widgets::card(ui, |ui| {
@@ -361,15 +542,32 @@ impl App {
             widgets::card_title(ui, Icon::Help, theme::WARN, t!("settings.troubleshoot"), "");
             if !in_gaming_mode() {
                 widgets::setting(ui, t!("settings.logs"), t!("settings.logs_sub"), |ui| {
-                    logs = widgets::button(ui, Some(Icon::Open), t!("settings.logs_open"), Kind::Secondary).clicked();
+                    logs = widgets::button(
+                        ui,
+                        Some(Icon::Open),
+                        t!("settings.logs_open"),
+                        Kind::Secondary,
+                    )
+                    .clicked();
                 });
                 widgets::divider(ui);
             }
-            widgets::setting(ui, t!("settings.setup_again"), t!("settings.setup_again_sub"), |ui| {
-                ui.add_enabled_ui(!self.embedded_live_session, |ui| {
-                    setup = widgets::button(ui, Some(Icon::Bolt), t!("settings.setup_again_go"), Kind::Secondary).clicked();
-                });
-            });
+            widgets::setting(
+                ui,
+                t!("settings.setup_again"),
+                t!("settings.setup_again_sub"),
+                |ui| {
+                    ui.add_enabled_ui(!self.embedded_live_session, |ui| {
+                        setup = widgets::button(
+                            ui,
+                            Some(Icon::Bolt),
+                            t!("settings.setup_again_go"),
+                            Kind::Secondary,
+                        )
+                        .clicked();
+                    });
+                },
+            );
             widgets::divider(ui);
             let changed = differs_from_recommended(&self.settings.prefs);
             // What Reset replaced, while nothing has changed since: one click undoes it.
@@ -377,15 +575,36 @@ impl App {
                 self.reset_undo = None;
             }
             let can_undo = self.reset_undo.is_some();
-            widgets::setting(ui, t!("settings.reset"), if changed { t!("settings.reset_sub_changed") } else { t!("settings.reset_sub") }, |ui| {
-                if can_undo {
-                    undo = widgets::button(ui, Some(Icon::Refresh), t!("settings.reset_undo"), Kind::Secondary).clicked();
+            widgets::setting(
+                ui,
+                t!("settings.reset"),
+                if changed {
+                    t!("settings.reset_sub_changed")
                 } else {
-                    ui.add_enabled_ui(changed, |ui| {
-                        reset = widgets::button(ui, Some(Icon::Refresh), t!("settings.reset_go"), Kind::Danger).clicked();
-                    });
-                }
-            });
+                    t!("settings.reset_sub")
+                },
+                |ui| {
+                    if can_undo {
+                        undo = widgets::button(
+                            ui,
+                            Some(Icon::Refresh),
+                            t!("settings.reset_undo"),
+                            Kind::Secondary,
+                        )
+                        .clicked();
+                    } else {
+                        ui.add_enabled_ui(changed, |ui| {
+                            reset = widgets::button(
+                                ui,
+                                Some(Icon::Refresh),
+                                t!("settings.reset_go"),
+                                Kind::Danger,
+                            )
+                            .clicked();
+                        });
+                    }
+                },
+            );
         });
         if logs {
             let dir = crate::platform::logs_dir();
@@ -437,8 +656,21 @@ impl App {
 
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Help, theme::ACCENT, t!("help.upload_title"), t!("help.upload_sub"));
-            ui.add(egui::Label::new(RichText::new(t!("help.upload_privacy")).size(12.0).color(TEXT3)).wrap());
+            widgets::card_title(
+                ui,
+                Icon::Help,
+                theme::ACCENT,
+                t!("help.upload_title"),
+                t!("help.upload_sub"),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t!("help.upload_privacy"))
+                        .size(12.0)
+                        .color(TEXT3),
+                )
+                .wrap(),
+            );
             ui.add_space(8.0);
 
             match &status {
@@ -449,20 +681,38 @@ impl App {
                         ui.add_space(6.0);
                     }
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-                        super::fx::dot(ui.painter(), r.center(), 3.6, if log_count > 0 { theme::GOOD } else { TEXT3 });
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        super::fx::dot(
+                            ui.painter(),
+                            r.center(),
+                            3.6,
+                            if log_count > 0 { theme::GOOD } else { TEXT3 },
+                        );
                         let summary = if log_count > 0 {
                             t!("help.upload_ready", n = log_count)
                         } else {
                             t!("help.upload_none").to_string()
                         };
-                        ui.add(egui::Label::new(RichText::new(summary).color(if log_count > 0 { TEXT } else { TEXT2 })).wrap());
+                        ui.add(
+                            egui::Label::new(RichText::new(summary).color(if log_count > 0 {
+                                TEXT
+                            } else {
+                                TEXT2
+                            }))
+                            .wrap(),
+                        );
                     });
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         let r = ui
                             .add_enabled_ui(log_count > 0, |ui| {
-                                widgets::button(ui, Some(Icon::Link), t!("help.upload_button"), Kind::Primary)
+                                widgets::button(
+                                    ui,
+                                    Some(Icon::Link),
+                                    t!("help.upload_button"),
+                                    Kind::Primary,
+                                )
                             })
                             .inner;
                         if log_count > 0 {
@@ -472,7 +722,12 @@ impl App {
                             start_upload = true;
                         }
                         if !in_gaming_mode() {
-                            let open_r = widgets::button(ui, Some(Icon::Folder), t!("settings.logs_open"), Kind::Secondary);
+                            let open_r = widgets::button(
+                                ui,
+                                Some(Icon::Folder),
+                                t!("settings.logs_open"),
+                                Kind::Secondary,
+                            );
                             if log_count == 0 {
                                 first_focus(&open_r, &mut self.nav.focus_first);
                             }
@@ -481,7 +736,12 @@ impl App {
                             }
                         }
                         if signed_in {
-                            let out_r = widgets::button(ui, Some(Icon::Leave), t!("help.upload_sign_out"), Kind::Ghost);
+                            let out_r = widgets::button(
+                                ui,
+                                Some(Icon::Leave),
+                                t!("help.upload_sign_out"),
+                                Kind::Ghost,
+                            );
                             if log_count == 0 && in_gaming_mode() {
                                 first_focus(&out_r, &mut self.nav.focus_first);
                             }
@@ -494,17 +754,33 @@ impl App {
                 Some(Status::RequestingCode) => {
                     ui.horizontal(|ui| {
                         widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                        ui.add(egui::Label::new(RichText::new(t!("help.upload_connecting")).color(TEXT2)).wrap());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t!("help.upload_connecting")).color(TEXT2),
+                            )
+                            .wrap(),
+                        );
                     });
                     ui.add_space(8.0);
-                    let r = widgets::button(ui, Some(Icon::Close), t!("common.cancel"), Kind::Secondary);
+                    let r = widgets::button(
+                        ui,
+                        Some(Icon::Close),
+                        t!("common.cancel"),
+                        Kind::Secondary,
+                    );
                     first_focus(&r, &mut self.nav.focus_first);
                     if r.clicked() {
                         cancel_upload = true;
                     }
                 }
-                Some(Status::AwaitingAuth { user_code, verification_uri }) => {
-                    ui.add(egui::Label::new(RichText::new(t!("help.upload_scan_auth")).color(TEXT)).wrap());
+                Some(Status::AwaitingAuth {
+                    user_code,
+                    verification_uri,
+                }) => {
+                    ui.add(
+                        egui::Label::new(RichText::new(t!("help.upload_scan_auth")).color(TEXT))
+                            .wrap(),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         paint_qr(ui, verification_uri, 164.0);
@@ -516,27 +792,58 @@ impl App {
                                 .corner_radius(egui::CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(14, 10))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(user_code).font(egui::FontId::monospace(24.0)).strong().color(TEXT));
+                                    ui.label(
+                                        RichText::new(user_code)
+                                            .font(egui::FontId::monospace(24.0))
+                                            .strong()
+                                            .color(TEXT),
+                                    );
                                 });
                             ui.add_space(6.0);
                             ui.label(RichText::new(verification_uri).size(12.0).color(TEXT2));
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                                ui.add(egui::Label::new(RichText::new(t!("help.upload_waiting")).color(TEXT2)).wrap());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t!("help.upload_waiting")).color(TEXT2),
+                                    )
+                                    .wrap(),
+                                );
                             });
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                let r = widgets::button(ui, Some(Icon::Open), t!("help.upload_open_github"), Kind::Primary);
+                                let r = widgets::button(
+                                    ui,
+                                    Some(Icon::Open),
+                                    t!("help.upload_open_github"),
+                                    Kind::Primary,
+                                );
                                 first_focus(&r, &mut self.nav.focus_first);
                                 if r.clicked() {
-                                    copy_text = Some((user_code.clone(), t!("help.upload_code_copied")));
+                                    copy_text =
+                                        Some((user_code.clone(), t!("help.upload_code_copied")));
                                     open_url = Some(verification_uri.clone());
                                 }
-                                if widgets::button(ui, Some(Icon::Copy), t!("help.upload_copy_code"), Kind::Secondary).clicked() {
-                                    copy_text = Some((user_code.clone(), t!("help.upload_code_copied")));
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Copy),
+                                    t!("help.upload_copy_code"),
+                                    Kind::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    copy_text =
+                                        Some((user_code.clone(), t!("help.upload_code_copied")));
                                 }
-                                if widgets::button(ui, Some(Icon::Close), t!("common.cancel"), Kind::Ghost).clicked() {
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Close),
+                                    t!("common.cancel"),
+                                    Kind::Ghost,
+                                )
+                                .clicked()
+                                {
                                     cancel_upload = true;
                                 }
                             });
@@ -546,40 +853,101 @@ impl App {
                 Some(Status::Uploading { file_count }) => {
                     ui.horizontal(|ui| {
                         widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                        ui.add(egui::Label::new(RichText::new(t!("help.upload_sending", n = *file_count)).color(TEXT2)).wrap());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t!("help.upload_sending", n = *file_count))
+                                    .color(TEXT2),
+                            )
+                            .wrap(),
+                        );
                     });
                 }
-                Some(Status::Done { gist_url, issue_url, file_count }) => {
+                Some(Status::Done {
+                    gist_url,
+                    issue_url,
+                    file_count,
+                }) => {
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
                         super::fx::dot(ui.painter(), r.center(), 3.6, theme::GOOD);
-                        ui.add(egui::Label::new(RichText::new(t!("help.upload_done", n = *file_count)).color(TEXT)).wrap());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t!("help.upload_done", n = *file_count)).color(TEXT),
+                            )
+                            .wrap(),
+                        );
                     });
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(t!("help.upload_scan_issue")).size(12.5).color(TEXT2)).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(t!("help.upload_scan_issue"))
+                                .size(12.5)
+                                .color(TEXT2),
+                        )
+                        .wrap(),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         paint_qr(ui, issue_url, 184.0);
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
-                            ui.add(egui::Label::new(RichText::new(gist_url).size(12.0).color(TEXT3)).wrap());
+                            ui.add(
+                                egui::Label::new(RichText::new(gist_url).size(12.0).color(TEXT3))
+                                    .wrap(),
+                            );
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                let r = widgets::button(ui, Some(Icon::Open), t!("help.upload_open_issue"), Kind::Primary);
+                                let r = widgets::button(
+                                    ui,
+                                    Some(Icon::Open),
+                                    t!("help.upload_open_issue"),
+                                    Kind::Primary,
+                                );
                                 first_focus(&r, &mut self.nav.focus_first);
                                 if r.clicked() {
                                     open_url = Some(issue_url.clone());
                                 }
-                                if widgets::button(ui, Some(Icon::Link), t!("help.upload_open_gist"), Kind::Secondary).clicked() {
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Link),
+                                    t!("help.upload_open_gist"),
+                                    Kind::Secondary,
+                                )
+                                .clicked()
+                                {
                                     open_url = Some(gist_url.clone());
                                 }
-                                if widgets::button(ui, Some(Icon::Copy), t!("help.upload_copy_link"), Kind::Secondary).clicked() {
-                                    copy_text = Some((gist_url.clone(), t!("help.upload_link_copied")));
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Copy),
+                                    t!("help.upload_copy_link"),
+                                    Kind::Secondary,
+                                )
+                                .clicked()
+                                {
+                                    copy_text =
+                                        Some((gist_url.clone(), t!("help.upload_link_copied")));
                                 }
-                                if widgets::button(ui, Some(Icon::Refresh), t!("help.upload_again"), Kind::Ghost).clicked() {
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Refresh),
+                                    t!("help.upload_again"),
+                                    Kind::Ghost,
+                                )
+                                .clicked()
+                                {
                                     start_upload = true;
                                 }
-                                if signed_in && widgets::button(ui, Some(Icon::Leave), t!("help.upload_sign_out"), Kind::Ghost).clicked() {
+                                if signed_in
+                                    && widgets::button(
+                                        ui,
+                                        Some(Icon::Leave),
+                                        t!("help.upload_sign_out"),
+                                        Kind::Ghost,
+                                    )
+                                    .clicked()
+                                {
                                     sign_out = true;
                                 }
                             });
@@ -625,16 +993,31 @@ impl App {
                 super::brand_mark(ui.painter(), r);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("PeerParty").font(theme::strong(20.0)).color(TEXT));
+                    ui.label(
+                        RichText::new("PeerParty")
+                            .font(theme::strong(20.0))
+                            .color(TEXT),
+                    );
                     ui.add_space(-6.0);
-                    ui.label(RichText::new(t!("settings.version", version = crate::update::current_version())).color(TEXT2));
+                    ui.label(
+                        RichText::new(t!(
+                            "settings.version",
+                            version = crate::update::current_version()
+                        ))
+                        .color(TEXT2),
+                    );
                 });
             });
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(t!("settings.about_text")).color(TEXT2)).wrap());
             if !in_gaming_mode() {
                 ui.add_space(8.0);
-                let r = widgets::button(ui, Some(Icon::Folder), t!("settings.data_folder"), Kind::Secondary);
+                let r = widgets::button(
+                    ui,
+                    Some(Icon::Folder),
+                    t!("settings.data_folder"),
+                    Kind::Secondary,
+                );
                 first_focus(&r, &mut self.nav.focus_first);
                 data = r.clicked();
             }
@@ -645,12 +1028,17 @@ impl App {
                 let was = crate::portable::mode() == crate::portable::Mode::Portable;
                 let mut on = was;
                 let focus = &mut self.nav.focus_first;
-                widgets::setting(ui, t!("settings.portable"), &t!("settings.portable_sub", folder = crate::portable::FOLDER), |ui| {
-                    let r = widgets::switch(ui, &mut on);
-                    if in_gaming_mode() {
-                        first_focus(&r, focus);
-                    }
-                });
+                widgets::setting(
+                    ui,
+                    t!("settings.portable"),
+                    &t!("settings.portable_sub", folder = crate::portable::FOLDER),
+                    |ui| {
+                        let r = widgets::switch(ui, &mut on);
+                        if in_gaming_mode() {
+                            first_focus(&r, focus);
+                        }
+                    },
+                );
                 if on != was {
                     portable = Some(on);
                 }
@@ -681,10 +1069,26 @@ impl App {
         match crate::portable::switch(on) {
             Ok(dir) => match crate::portable::restart() {
                 Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(e) => self.say(t!("settings.portable_restart", folder = dir.display(), error = e), false),
+                Err(e) => self.say(
+                    t!(
+                        "settings.portable_restart",
+                        folder = dir.display(),
+                        error = e
+                    ),
+                    false,
+                ),
             },
-            Err(SwitchError::InUse(program)) => self.say(t!("settings.portable_in_use", program = program), false),
-            Err(SwitchError::Failed(dir, error)) => self.say(t!("settings.portable_failed", folder = dir.display(), error = error), false),
+            Err(SwitchError::InUse(program)) => {
+                self.say(t!("settings.portable_in_use", program = program), false)
+            }
+            Err(SwitchError::Failed(dir, error)) => self.say(
+                t!(
+                    "settings.portable_failed",
+                    folder = dir.display(),
+                    error = error
+                ),
+                false,
+            ),
         }
     }
 }
@@ -729,12 +1133,21 @@ fn paint_qr(ui: &mut egui::Ui, text: &str, target_size: f32) {
 /// Everything about the overlay: whether it shows, its notifications, what opens it
 /// (the controller chord recorded here), and how it looks. A game running picks changes
 /// up as they're saved.
-fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut Option<(std::time::Instant, u32, std::time::Instant)>) {
+fn overlay(
+    ui: &mut egui::Ui,
+    p: &mut Prefs,
+    focus: &mut bool,
+    recording: &mut Option<(std::time::Instant, u32, std::time::Instant)>,
+) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         // Off, invites from the network and the room are accepted by the hook (nothing in
         // the game could answer them): said where it's turned off.
-        let sub = if p.overlay { t!("settings.overlay_on_sub") } else { t!("settings.overlay_off_sub") };
+        let sub = if p.overlay {
+            t!("settings.overlay_on_sub")
+        } else {
+            t!("settings.overlay_off_sub")
+        };
         widgets::setting(ui, t!("settings.overlay_on"), sub, |ui| {
             let r = widgets::switch(ui, &mut p.overlay);
             first_focus(&r, focus);
@@ -748,26 +1161,54 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
     ui.add_enabled_ui(p.overlay, |ui| {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Keyboard, theme::ACCENT, t!("settings.open_with"), t!("settings.open_with_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Keyboard,
+                theme::ACCENT,
+                t!("settings.open_with"),
+                t!("settings.open_with_sub"),
+            );
             let hk: &mut Hotkeys = &mut p.hotkeys;
-            let keys = [&mut hk.shift_tab, &mut hk.shift_f3, &mut hk.shift_f1, &mut hk.shift_f2];
+            let keys = [
+                &mut hk.shift_tab,
+                &mut hk.shift_f3,
+                &mut hk.shift_f1,
+                &mut hk.shift_f2,
+            ];
             for (k, (label, sub_key)) in keys.into_iter().zip(super::shared::HOTKEY_LABELS) {
-                widgets::setting(ui, label, crate::i18n::tr_key(sub_key).unwrap_or(""), |ui| {
-                    widgets::switch(ui, k);
-                });
+                widgets::setting(
+                    ui,
+                    label,
+                    crate::i18n::tr_key(sub_key).unwrap_or(""),
+                    |ui| {
+                        widgets::switch(ui, k);
+                    },
+                );
                 widgets::divider(ui);
             }
-            widgets::setting(ui, t!("settings.key_guide"), t!("settings.key_guide_sub"), |ui| {
-                widgets::switch(ui, &mut hk.guide);
-            });
+            widgets::setting(
+                ui,
+                t!("settings.key_guide"),
+                t!("settings.key_guide_sub"),
+                |ui| {
+                    widgets::switch(ui, &mut hk.guide);
+                },
+            );
             widgets::divider(ui);
             let c = hk.chord;
             let chord_text = match *recording {
-                Some((_, held, _)) if held != 0 => t!("hint.chord_held", buttons = crate::host::pad::names(held)),
+                Some((_, held, _)) if held != 0 => {
+                    t!("hint.chord_held", buttons = crate::host::pad::names(held))
+                }
                 Some(_) => t!("toast.hold_chord").to_string(),
-                None if c.count_ones() >= 2 => t!("settings.chord_set", buttons = crate::host::pad::names(c)),
+                None if c.count_ones() >= 2 => {
+                    t!("settings.chord_set", buttons = crate::host::pad::names(c))
+                }
                 None if crate::host::is_couch_session() => {
-                    t!("settings.chord_set", buttons = crate::host::pad::names(crate::host::COUCH_DEFAULT_CHORD))
+                    t!(
+                        "settings.chord_set",
+                        buttons = crate::host::pad::names(crate::host::COUCH_DEFAULT_CHORD)
+                    )
                 }
                 None => t!("settings.chord_none").to_string(),
             };
@@ -778,10 +1219,19 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
                     }
                     return;
                 }
-                if c.count_ones() >= 2 && widgets::button(ui, None, t!("common.clear"), Kind::Ghost).clicked() {
+                if c.count_ones() >= 2
+                    && widgets::button(ui, None, t!("common.clear"), Kind::Ghost).clicked()
+                {
                     hk.chord = 0;
                 }
-                if widgets::button(ui, Some(Icon::Gamepad), t!("settings.chord_record"), Kind::Secondary).clicked() {
+                if widgets::button(
+                    ui,
+                    Some(Icon::Gamepad),
+                    t!("settings.chord_record"),
+                    Kind::Secondary,
+                )
+                .clicked()
+                {
                     let now = std::time::Instant::now();
                     *recording = Some((now, 0, now));
                 }
@@ -793,8 +1243,12 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
             widgets::card_title(ui, Icon::Brush, theme::VIOLET, t!("settings.look"), "");
             widgets::setting(ui, t!("settings.size"), "", |ui| {
                 let sizes = super::shared::OVERLAY_SCALES;
-                let labels: Vec<String> = sizes.iter().map(|s| format!("{:.0}%", s * 100.0)).collect();
-                let mut i = sizes.iter().position(|s| (s - p.overlay_scale).abs() < 0.01).unwrap_or(2);
+                let labels: Vec<String> =
+                    sizes.iter().map(|s| format!("{:.0}%", s * 100.0)).collect();
+                let mut i = sizes
+                    .iter()
+                    .position(|s| (s - p.overlay_scale).abs() < 0.01)
+                    .unwrap_or(2);
                 if widgets::stepper(ui, "size", &labels, &mut i, 160.0).changed() {
                     p.overlay_scale = sizes[i];
                 }
@@ -802,7 +1256,10 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
             widgets::divider(ui);
             widgets::setting(ui, t!("settings.glyphs"), t!("settings.glyphs_sub"), |ui| {
                 let values = super::shared::GLYPH_VALUES;
-                let labels: Vec<String> = values.iter().map(|v| super::shared::glyph_label(v).to_string()).collect();
+                let labels: Vec<String> = values
+                    .iter()
+                    .map(|v| super::shared::glyph_label(v).to_string())
+                    .collect();
                 let mut i = values.iter().position(|v| *v == p.glyphs).unwrap_or(0);
                 if widgets::stepper(ui, "glyphs", &labels, &mut i, 220.0).changed() {
                     p.glyphs = values[i].to_string();
@@ -811,7 +1268,11 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
             widgets::divider(ui);
             widgets::setting(ui, t!("settings.draw"), t!("settings.draw_sub"), |ui| {
                 let values = ["auto", "window", "ingame"];
-                let labels = vec![t!("settings.draw_auto").to_string(), t!("settings.draw_window").to_string(), t!("settings.draw_ingame").to_string()];
+                let labels = vec![
+                    t!("settings.draw_auto").to_string(),
+                    t!("settings.draw_window").to_string(),
+                    t!("settings.draw_ingame").to_string(),
+                ];
                 let mut i = values.iter().position(|v| *v == p.draw).unwrap_or(0);
                 if widgets::stepper(ui, "draw", &labels, &mut i, 240.0).changed() {
                     p.draw = values[i].to_string();
@@ -863,12 +1324,29 @@ mod tests {
     /// Reset leaves who you are and who can join alone.
     #[test]
     fn reset_keeps_identity_and_play_together() {
-        let mut p = Prefs { name: "Kim".into(), room: "PP1-x".into(), public: true, auto_accept: true, voice: false, overlay_scale: 1.5, ..Prefs::default() };
+        let mut p = Prefs {
+            name: "Kim".into(),
+            room: "PP1-x".into(),
+            public: true,
+            auto_accept: true,
+            voice: false,
+            overlay_scale: 1.5,
+            ..Prefs::default()
+        };
         p.modes.insert("eos".into(), "official".into());
         assert!(differs_from_recommended(&p));
         reset_to_recommended(&mut p);
         assert!(!differs_from_recommended(&p));
-        assert_eq!((p.name.as_str(), p.room.as_str(), p.public, p.auto_accept, p.voice), ("Kim", "PP1-x", true, true, false));
+        assert_eq!(
+            (
+                p.name.as_str(),
+                p.room.as_str(),
+                p.public,
+                p.auto_accept,
+                p.voice
+            ),
+            ("Kim", "PP1-x", true, true, false)
+        );
         assert!(p.modes.is_empty() && p.overlay_scale == 1.0);
     }
 
@@ -880,11 +1358,34 @@ mod tests {
         let ids: Vec<&str> = layers().iter().map(|(id, _)| *id).collect();
         assert_eq!(
             ids,
-            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns"]
+            [
+                "steam",
+                "eos",
+                "party",
+                "pfmp",
+                "playfab",
+                "galaxy",
+                "photon",
+                "ugs",
+                "rallyhere",
+                "vivox",
+                "xboxlive",
+                "xgameui",
+                "invite",
+                "padblock",
+                "present",
+                "ipfwd",
+                "vlan",
+                "swap",
+                "dns"
+            ]
         );
         for id in ids {
             let (name, effect) = (format!("layer.{id}"), format!("off.{id}"));
-            assert!(en.contains_key(name.as_str()) && en.contains_key(effect.as_str()), "{id} has its texts in en.txt");
+            assert!(
+                en.contains_key(name.as_str()) && en.contains_key(effect.as_str()),
+                "{id} has its texts in en.txt"
+            );
             // In the language in use (other tests may change it meanwhile).
             assert_eq!(Some(layer_name(id).as_str()), crate::i18n::tr_key(&name));
             assert_eq!(layer_off_effect(id), crate::i18n::tr_key(&effect));
@@ -895,16 +1396,33 @@ mod tests {
         let modes: Vec<(&str, &str)> = sdk_modes().map(|(id, _, default)| (id, default)).collect();
         assert_eq!(
             modes,
-            [("photon", "lan"), ("eos", "lan"), ("ugs", "lan"), ("playfab", "lan"), ("rallyhere", "lan"), ("demonware", "lan"), ("steam", "lan"), ("galaxy", "lan"), ("steamid", "auto")]
+            [
+                ("photon", "lan"),
+                ("eos", "lan"),
+                ("ugs", "lan"),
+                ("playfab", "lan"),
+                ("rallyhere", "lan"),
+                ("demonware", "lan"),
+                ("steam", "lan"),
+                ("galaxy", "lan"),
+                ("steamid", "auto")
+            ]
         );
         assert_eq!(sdk_name("demonware", "Demonware"), "Demonware");
-        assert_eq!(Prefs::default().mode(&Default::default(), "steamid"), "auto");
+        assert_eq!(
+            Prefs::default().mode(&Default::default(), "steamid"),
+            "auto"
+        );
     }
 
     /// Undo puts back exactly what Reset changed, the overlay's buttons too.
     #[test]
     fn reset_can_be_undone() {
-        let mut p = Prefs { overlay_scale: 1.5, haptics: false, ..Prefs::default() };
+        let mut p = Prefs {
+            overlay_scale: 1.5,
+            haptics: false,
+            ..Prefs::default()
+        };
         p.hotkeys.shift_f3 = !p.hotkeys.shift_f3;
         p.modes.insert("eos".into(), "official".into());
         let before = p.clone();

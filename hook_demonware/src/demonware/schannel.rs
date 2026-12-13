@@ -15,17 +15,17 @@
 //! values come back for later credentials and contexts once it's freed, and one still
 //! remembered here would put another host's connection on the twin.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Security::Authentication::Identity::{SCHANNEL_CRED, SecBufferDesc};
 use windows_sys::Win32::Security::Credentials::SecHandle;
 
-use crate::sys::hook::with_lock;
 use crate::log;
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
 
 type AcquireA = unsafe extern "system" fn(
@@ -109,7 +109,8 @@ fn key(h: *const SecHandle) -> Option<Handle> {
 }
 
 /// Credential -> its manual-validation twin.
-static TWINS: Mutex<Option<HashMap<Handle, SecHandle>>> = Mutex::new("demonware.schannel.twins", None);
+static TWINS: Mutex<Option<HashMap<Handle, SecHandle>>> =
+    Mutex::new("demonware.schannel.twins", None);
 /// Contexts started on a twin (their later calls use the twin too).
 static OURS: Mutex<Option<HashSet<Handle>>> = Mutex::new("demonware.schannel.ours", None);
 
@@ -123,11 +124,17 @@ pub fn twin_flags(flags: u32) -> Option<u32> {
         | SCH_CRED_REVOCATION_CHECK_END_CERT
         | SCH_CRED_REVOCATION_CHECK_CHAIN
         | SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
-    Some(flags & !off | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_CRED_IGNORE_REVOCATION_OFFLINE)
+    Some(
+        flags & !off
+            | SCH_CRED_MANUAL_CRED_VALIDATION
+            | SCH_CRED_IGNORE_NO_REVOCATION_CHECK
+            | SCH_CRED_IGNORE_REVOCATION_OFFLINE,
+    )
 }
 
 fn is_schannel(package: &str) -> bool {
-    package.eq_ignore_ascii_case("Microsoft Unified Security Protocol Provider") || package.eq_ignore_ascii_case("Schannel")
+    package.eq_ignore_ascii_case("Microsoft Unified Security Protocol Provider")
+        || package.eq_ignore_ascii_case("Schannel")
 }
 
 /// The twin's SCHANNEL_CRED for `auth`, if it's an outbound one with automatic validation.
@@ -145,7 +152,9 @@ fn twin_cred(use_: u32, auth: *const c_void) -> Option<SCHANNEL_CRED> {
 
 fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     let displaced = if let Some(k) = key(real) {
-        crate::sys::lock(&TWINS).get_or_insert_with(HashMap::new).insert(k, twin)
+        crate::sys::lock(&TWINS)
+            .get_or_insert_with(HashMap::new)
+            .insert(k, twin)
     } else {
         Some(twin)
     };
@@ -160,7 +169,9 @@ unsafe fn c_text(p: *const i8) -> String {
     if p.is_null() {
         return String::new();
     }
-    unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    unsafe { std::ffi::CStr::from_ptr(p) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 unsafe fn w_text(p: *const u16) -> String {
@@ -242,7 +253,11 @@ crate::sys::ffi::ffi_fn! {
 /// credential's insert can move the map's entries while SSPI still reads it.
 fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Option<SecHandle> {
     let k = key(cred)?;
-    let started_here = key(ctx).is_some_and(|c| crate::sys::lock(&OURS).as_ref().is_some_and(|s| s.contains(&c)));
+    let started_here = key(ctx).is_some_and(|c| {
+        crate::sys::lock(&OURS)
+            .as_ref()
+            .is_some_and(|s| s.contains(&c))
+    });
     let first_to_demonware = key(ctx).is_none() && super::active() && super::is_host(target);
     if !(started_here || first_to_demonware) {
         return None;
@@ -252,7 +267,9 @@ fn credential_for(cred: *mut SecHandle, ctx: *mut SecHandle, target: &str) -> Op
         Some(t) => {
             if first_to_demonware {
                 crate::log::throttled_key(("demonware tls", &target), 2, |n| {
-                    log!("demonware tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}")
+                    log!(
+                        "demonware tls: {target} is PeerParty's own server; the game's certificate check for it is PeerParty's n={n}"
+                    )
                 });
             }
             Some(*t)
@@ -288,7 +305,9 @@ crate::sys::ffi::ffi_fn! {
 
 fn note_context(new_ctx: *mut SecHandle) {
     if let Some(c) = key(new_ctx) {
-        crate::sys::lock(&OURS).get_or_insert_with(HashSet::new).insert(c);
+        crate::sys::lock(&OURS)
+            .get_or_insert_with(HashSet::new)
+            .insert(c);
     }
 }
 
@@ -346,7 +365,12 @@ crate::sys::ffi::ffi_fn! {
 
 /// sspicli loaded: hooks its credential and client-context calls. How many are hooked.
 pub fn attach(exports: &[Export]) -> usize {
-    let find = |name: &str| exports.iter().find(|e| e.name == name).map(|e| e.addr as usize);
+    let find = |name: &str| {
+        exports
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.addr as usize)
+    };
     let mut n = 0;
     with_lock(|| {
         macro_rules! hook {
@@ -357,7 +381,9 @@ pub fn attach(exports: &[Export]) -> usize {
                         if let Ok(h) = unsafe { GenericDetour::new(target, $detour) } {
                             // Kept before it's on: the detour reads it at once, from
                             // whichever thread calls first.
-                            if $cell.set(h).is_ok() && unsafe { $cell.get().unwrap().enable() }.is_ok() {
+                            if $cell.set(h).is_ok()
+                                && unsafe { $cell.get().unwrap().enable() }.is_ok()
+                            {
                                 n += 1;
                             }
                         }
@@ -382,13 +408,17 @@ mod tests {
     #[test]
     fn only_automatic_validation_gets_a_manual_twin() {
         // libcurl's SChannel with peer verification on.
-        let twin = twin_flags(SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN).unwrap();
+        let twin =
+            twin_flags(SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN).unwrap();
         assert_eq!(twin & SCH_CRED_AUTO_CRED_VALIDATION, 0);
         assert_eq!(twin & SCH_CRED_REVOCATION_CHECK_CHAIN, 0);
         assert_ne!(twin & SCH_CRED_MANUAL_CRED_VALIDATION, 0);
         assert_ne!(twin & SCH_CRED_IGNORE_NO_REVOCATION_CHECK, 0);
         // Other flags stay.
-        assert_ne!(twin_flags(SCH_CRED_AUTO_CRED_VALIDATION | 0x4).unwrap() & 0x4, 0);
+        assert_ne!(
+            twin_flags(SCH_CRED_AUTO_CRED_VALIDATION | 0x4).unwrap() & 0x4,
+            0
+        );
         // A credential that already validates by hand is left alone.
         assert_eq!(twin_flags(SCH_CRED_MANUAL_CRED_VALIDATION), None);
     }
@@ -396,17 +426,32 @@ mod tests {
     #[test]
     fn only_demonware_connections_use_the_twin() {
         crate::demonware::set_active();
-        let mut cred = SecHandle { dwLower: 0x1111, dwUpper: 0x2222 };
-        let twin = SecHandle { dwLower: 0x3333, dwUpper: 0x4444 };
+        let mut cred = SecHandle {
+            dwLower: 0x1111,
+            dwUpper: 0x2222,
+        };
+        let twin = SecHandle {
+            dwLower: 0x3333,
+            dwUpper: 0x4444,
+        };
         remember_twin(&cred, twin);
-        let mut none = SecHandle { dwLower: 0, dwUpper: 0 };
+        let mut none = SecHandle {
+            dwLower: 0,
+            dwUpper: 0,
+        };
         let c = credential_for(&mut cred, &mut none, "title-pc-auth3.prod.demonware.net");
         assert_eq!(c.map(|c| c.dwLower), Some(0x3333));
         assert!(credential_for(&mut cred, &mut none, "www.example.com").is_none());
         // A context started on the twin keeps it, whatever name its later calls give.
-        let mut ctx = SecHandle { dwLower: 0x5555, dwUpper: 1 };
+        let mut ctx = SecHandle {
+            dwLower: 0x5555,
+            dwUpper: 1,
+        };
         note_context(&mut ctx);
-        assert_eq!(credential_for(&mut cred, &mut ctx, "").map(|c| c.dwLower), Some(0x3333));
+        assert_eq!(
+            credential_for(&mut cred, &mut ctx, "").map(|c| c.dwLower),
+            Some(0x3333)
+        );
     }
 
     #[test]

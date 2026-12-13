@@ -31,9 +31,9 @@ pub fn register_host() {
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::Security::Authentication::Identity::{
-        AcquireCredentialsHandleW, FreeCredentialsHandle, SCHANNEL_CRED, SCHANNEL_CRED_VERSION,
-        SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_REVOCATION_CHECK_CHAIN, SECPKG_CRED_OUTBOUND,
-        UNISP_NAME_W,
+        AcquireCredentialsHandleW, FreeCredentialsHandle, SCH_CRED_AUTO_CRED_VALIDATION,
+        SCH_CRED_REVOCATION_CHECK_CHAIN, SCHANNEL_CRED, SCHANNEL_CRED_VERSION,
+        SECPKG_CRED_OUTBOUND, UNISP_NAME_W,
     };
     use windows_sys::Win32::Security::Credentials::SecHandle;
 
@@ -56,7 +56,10 @@ mod tests {
             let mut sc: SCHANNEL_CRED = unsafe { std::mem::zeroed() };
             sc.dwVersion = SCHANNEL_CRED_VERSION;
             sc.dwFlags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_REVOCATION_CHECK_CHAIN;
-            let mut creds = SecHandle { dwLower: 0, dwUpper: 0 };
+            let mut creds = SecHandle {
+                dwLower: 0,
+                dwUpper: 0,
+            };
             let rc = unsafe {
                 AcquireCredentialsHandleW(
                     std::ptr::null(),
@@ -74,13 +77,26 @@ mod tests {
             let mut sock = TcpStream::connect((ip, 443))?;
             sock.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
             let target: Vec<u16> = host.encode_utf16().chain(Some(0)).collect();
-            let mut ctx = SecHandle { dwLower: 0, dwUpper: 0 };
+            let mut ctx = SecHandle {
+                dwLower: 0,
+                dwUpper: 0,
+            };
             let mut incoming = Vec::new();
-            let r = crate::https::client::client_handshake(&mut sock, &creds, &target, &mut ctx, false, &mut incoming);
+            let r = crate::https::client::client_handshake(
+                &mut sock,
+                &creds,
+                &target,
+                &mut ctx,
+                false,
+                &mut incoming,
+            );
             unsafe { FreeCredentialsHandle(&creds) };
             r
         };
         try_host("title-pc-auth3.prod.demonware.net").expect("handshake under a Demonware name");
-        assert!(try_host("www.example.com").is_err(), "any other name keeps Windows' check");
+        assert!(
+            try_host("www.example.com").is_err(),
+            "any other name keeps Windows' check"
+        );
     }
 }

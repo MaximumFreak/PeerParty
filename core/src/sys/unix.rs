@@ -17,13 +17,19 @@ pub fn os_data_dir() -> Option<PathBuf> {
     let absolute = |v: std::ffi::OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
     std::env::var_os("XDG_DATA_HOME")
         .and_then(absolute)
-        .or_else(|| std::env::var_os("HOME").and_then(absolute).map(|h| h.join(".local").join("share")))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .and_then(absolute)
+                .map(|h| h.join(".local").join("share"))
+        })
         .map(|d| d.join("peerparty"))
 }
 
 /// The account's name.
 pub fn user_name() -> Option<String> {
-    std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok()
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok()
 }
 
 /// An exclusive `flock` on `fd`, without waiting.
@@ -37,7 +43,11 @@ fn flock_now(fd: RawFd) -> io::Result<()> {
 /// Opens (creating) `path` with an exclusive lock on it: fails while another open of it
 /// (in this process or another) has the lock, and holds it until the `File` is dropped.
 pub fn lock_exclusive(path: &Path) -> io::Result<File> {
-    let f = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
+    let f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
     flock_now(f.as_raw_fd())?;
     Ok(f)
 }
@@ -46,13 +56,21 @@ pub fn lock_exclusive(path: &Path) -> io::Result<File> {
 /// locked beside `path` and renamed over it, so nobody finds it unlocked and takes its
 /// copy for gone.
 pub fn open_board(path: &Path) -> io::Result<File> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let fresh = path.with_file_name(format!("{name}.{}.new", std::process::id()));
-    let made = OpenOptions::new().create(true).write(true).truncate(true).open(&fresh).and_then(|f| {
-        flock_now(f.as_raw_fd())?;
-        fs::rename(&fresh, path)?;
-        Ok(f)
-    });
+    let made = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&fresh)
+        .and_then(|f| {
+            flock_now(f.as_raw_fd())?;
+            fs::rename(&fresh, path)?;
+            Ok(f)
+        });
     if made.is_err() {
         let _ = fs::remove_file(&fresh);
     }
@@ -83,7 +101,9 @@ pub fn process_exe(pid: u32) -> Option<String> {
     // Not 0, and not a negative pid_t: those name process groups.
     let id = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
     // Signal 0 only asks whether the process exists; EPERM: it does, as another user's.
-    if unsafe { libc::kill(id, 0) } != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+    if unsafe { libc::kill(id, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
+    {
         return None;
     }
     // A zombie still answers kill until its parent reaps it.
@@ -115,7 +135,10 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
         // A node of the list getifaddrs made, freed below.
         let ifa = unsafe { &*p };
         p = ifa.ifa_next;
-        if ifa.ifa_flags & libc::IFF_UP as libc::c_uint == 0 || ifa.ifa_addr.is_null() || ifa.ifa_netmask.is_null() {
+        if ifa.ifa_flags & libc::IFF_UP as libc::c_uint == 0
+            || ifa.ifa_addr.is_null()
+            || ifa.ifa_netmask.is_null()
+        {
             continue;
         }
         if libc::c_int::from(unsafe { (*ifa.ifa_addr).sa_family }) != libc::AF_INET {
@@ -128,7 +151,10 @@ pub fn ipv4_networks() -> Vec<([u8; 4], [u8; 4])> {
                 ifa.ifa_netmask.cast::<libc::sockaddr_in>().read_unaligned(),
             )
         };
-        out.push((a.sin_addr.s_addr.to_ne_bytes(), m.sin_addr.s_addr.to_ne_bytes()));
+        out.push((
+            a.sin_addr.s_addr.to_ne_bytes(),
+            m.sin_addr.s_addr.to_ne_bytes(),
+        ));
     }
     unsafe { libc::freeifaddrs(head) };
     out
@@ -145,16 +171,29 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
 pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
     let mut ours = HashSet::new();
     for e in fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
-        if let Some(inode) = fs::read_link(e.path()).ok().and_then(|l| procfs::socket_inode(&l.to_string_lossy())) {
+        if let Some(inode) = fs::read_link(e.path())
+            .ok()
+            .and_then(|l| procfs::socket_inode(&l.to_string_lossy()))
+        {
             ours.insert(inode);
         }
     }
-    let (v4, v6) = if tcp { ("/proc/net/tcp", "/proc/net/tcp6") } else { ("/proc/net/udp", "/proc/net/udp6") };
+    let (v4, v6) = if tcp {
+        ("/proc/net/tcp", "/proc/net/tcp6")
+    } else {
+        ("/proc/net/udp", "/proc/net/udp6")
+    };
     let v4 = fs::read_to_string(v4).ok()?;
     // No IPv6 table without IPv6.
     let v6 = fs::read_to_string(v6).unwrap_or_default();
-    let rows = procfs::sockets(&v4, tcp).into_iter().chain(procfs::sockets(&v6, tcp));
-    Some(rows.filter(|(_, inode)| ours.contains(inode)).map(|(addr, _)| addr).collect())
+    let rows = procfs::sockets(&v4, tcp)
+        .into_iter()
+        .chain(procfs::sockets(&v6, tcp));
+    Some(
+        rows.filter(|(_, inode)| ours.contains(inode))
+            .map(|(addr, _)| addr)
+            .collect(),
+    )
 }
 
 /// Asks for receive and send buffers of `bytes` on `sock` (best effort: the system may
@@ -165,13 +204,20 @@ pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {
     }
 }
 
-fn sockaddr_from_storage(storage: &libc::sockaddr_storage, len: libc::socklen_t) -> Option<SocketAddr> {
+fn sockaddr_from_storage(
+    storage: &libc::sockaddr_storage,
+    len: libc::socklen_t,
+) -> Option<SocketAddr> {
     match libc::c_int::from(storage.ss_family) {
         libc::AF_INET => {
             if (len as usize) < size_of::<libc::sockaddr_in>() {
                 return None;
             }
-            let sin = unsafe { (storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in>().read_unaligned() };
+            let sin = unsafe {
+                (storage as *const libc::sockaddr_storage)
+                    .cast::<libc::sockaddr_in>()
+                    .read_unaligned()
+            };
             let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
             let port = u16::from_be(sin.sin_port);
             Some(SocketAddr::from((ip, port)))
@@ -180,10 +226,19 @@ fn sockaddr_from_storage(storage: &libc::sockaddr_storage, len: libc::socklen_t)
             if (len as usize) < size_of::<libc::sockaddr_in6>() {
                 return None;
             }
-            let sin6 = unsafe { (storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in6>().read_unaligned() };
+            let sin6 = unsafe {
+                (storage as *const libc::sockaddr_storage)
+                    .cast::<libc::sockaddr_in6>()
+                    .read_unaligned()
+            };
             let ip = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
             let port = u16::from_be(sin6.sin6_port);
-            Some(SocketAddr::V6(SocketAddrV6::new(ip, port, sin6.sin6_flowinfo, sin6.sin6_scope_id)))
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                ip,
+                port,
+                sin6.sin6_flowinfo,
+                sin6.sin6_scope_id,
+            )))
         }
         _ => None,
     }
@@ -192,7 +247,12 @@ fn sockaddr_from_storage(storage: &libc::sockaddr_storage, len: libc::socklen_t)
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
 #[cfg(target_os = "linux")]
-pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+pub fn recv_batch_nonblocking(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     const MAX_BATCH: usize = 32;
     let cap = bufs.len().min(MAX_BATCH);
     if cap == 0 {
@@ -232,7 +292,12 @@ pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: 
 /// Drains up to `bufs.len()` immediately-available datagrams from `sock` without blocking
 /// or mutating socket flags, appending `(base_idx + i, len, from)` to `out`.
 #[cfg(not(target_os = "linux"))]
-pub fn recv_batch_nonblocking(sock: &UdpSocket, bufs: &mut [Vec<u8>], base_idx: usize, out: &mut Vec<(usize, usize, SocketAddr)>) {
+pub fn recv_batch_nonblocking(
+    sock: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+    base_idx: usize,
+    out: &mut Vec<(usize, usize, SocketAddr)>,
+) {
     let fd = sock.as_raw_fd();
     for (i, buf) in bufs.iter_mut().enumerate() {
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
@@ -345,7 +410,10 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
                     continue;
                 }
                 if err.kind() == io::ErrorKind::WouldBlock
-                    || matches!(err.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK | libc::ENOBUFS | libc::ENOMEM))
+                    || matches!(
+                        err.raw_os_error(),
+                        Some(libc::EBADF | libc::ENOTSOCK | libc::ENOBUFS | libc::ENOMEM)
+                    )
                 {
                     return total_sent;
                 }
@@ -377,9 +445,19 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
 
 fn set_int(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: libc::c_int) -> io::Result<()> {
     let r = unsafe {
-        libc::setsockopt(fd, level, opt, (&v as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t)
+        libc::setsockopt(
+            fd,
+            level,
+            opt,
+            (&v as *const libc::c_int).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
     };
-    if r != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if r != 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Turns on TCP keepalive with our timings (to the second; Linux's default waits two

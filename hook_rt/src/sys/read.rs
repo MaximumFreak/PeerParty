@@ -224,6 +224,9 @@ mod tests {
         let mut sa_buf = [0u8; 1 + 8];
         sa_buf[1..3].copy_from_slice(&2u16.to_ne_bytes());
         sa_buf[5..9].copy_from_slice(&[10, 0, 0, 5]);
-        assert_eq!(sockaddr(unsafe { sa_buf.as_ptr().add(1) }).as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            sockaddr(unsafe { sa_buf.as_ptr().add(1) }).as_deref(),
+            Some("10.0.0.5")
+        );
     }
 }

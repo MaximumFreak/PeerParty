@@ -38,11 +38,11 @@ mod launch;
 mod log_upload;
 mod platform;
 pub use peerparty_launcher_rt::portable;
+pub use peerparty_launcher_scan::saves;
+pub use peerparty_launcher_scan::steamid;
+pub use peerparty_launcher_steamos as steamos;
 pub use peerparty_launcher_sys::qr;
 pub use peerparty_launcher_sys::release;
-pub use peerparty_launcher_scan::saves;
-pub use peerparty_launcher_steamos as steamos;
-pub use peerparty_launcher_scan::steamid;
 mod ui;
 mod update;
 
@@ -61,7 +61,9 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     {
         backend::linux::display::init_x11_threads();
-        peerparty_launcher_rt::shell_state::register_gamescope_steam_overlay_hook(host::x11::gamescope_steam_overlay_active);
+        peerparty_launcher_rt::shell_state::register_gamescope_steam_overlay_hook(
+            host::x11::gamescope_steam_overlay_active,
+        );
     }
     launch::install_crash_handlers();
     // No arguments: the window. `--updated`: the window, started by the update that
@@ -90,7 +92,9 @@ fn main() -> ExitCode {
             return cli::execute(exec.args.into_iter().map(OsString::from).collect());
         }
         if backend::linux::handoff::appliance_handoff_active() {
-            launch::shell_note("handoff: ignoring late no-arg launch while appliance handoff is active");
+            launch::shell_note(
+                "handoff: ignoring late no-arg launch while appliance handoff is active",
+            );
             return ExitCode::SUCCESS;
         }
     }

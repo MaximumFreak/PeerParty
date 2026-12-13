@@ -38,15 +38,45 @@ fn route_str(path: Option<String>, intent: Intent) -> Route {
 fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
     use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
     let w: Vec<u16> = p.encode_utf16().collect();
-    let n = unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut()) };
+    let n = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
     if n <= 0 {
         return None;
     }
     let mut out = vec![0u8; n as usize + 1];
     let mut lossy = 0i32;
-    let lossy_ptr = if reject_lossy { &mut lossy as *mut i32 } else { std::ptr::null_mut() };
-    unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), lossy_ptr) };
-    if reject_lossy && lossy != 0 { None } else { Some(out) }
+    let lossy_ptr = if reject_lossy {
+        &mut lossy as *mut i32
+    } else {
+        std::ptr::null_mut()
+    };
+    unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            out.as_mut_ptr(),
+            n,
+            std::ptr::null(),
+            lossy_ptr,
+        )
+    };
+    if reject_lossy && lossy != 0 {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Character-width abstraction for Win32 `W` (`u16`) and `A` (`u8`) file path detours.
@@ -66,7 +96,8 @@ impl PathChar for u16 {
             return Own::Same;
         }
         BUSY.with(|b| b.set(true));
-        let r = std::panic::catch_unwind(|| unsafe { vfs::route_w(name, intent) }).unwrap_or(Route::Same);
+        let r = std::panic::catch_unwind(|| unsafe { vfs::route_w(name, intent) })
+            .unwrap_or(Route::Same);
         BUSY.with(|b| b.set(false));
         match r {
             Route::Same => Own::Same,
@@ -92,7 +123,9 @@ impl PathChar for u16 {
         })
         .unwrap_or(None);
         BUSY.with(|b| b.set(false));
-        r.map_or(Own::Same, |p| Own::To(p.encode_utf16().chain(Some(0)).collect()))
+        r.map_or(Own::Same, |p| {
+            Own::To(p.encode_utf16().chain(Some(0)).collect())
+        })
     }
 
     fn touch(name: *const Self) {
@@ -140,9 +173,13 @@ impl PathChar for u8 {
             return Own::Same;
         }
         BUSY.with(|b| b.set(true));
-        let r = std::panic::catch_unwind(|| ansi(name).and_then(|p| super::screen_ini::route(&p, intent))).unwrap_or(None);
+        let r = std::panic::catch_unwind(|| {
+            ansi(name).and_then(|p| super::screen_ini::route(&p, intent))
+        })
+        .unwrap_or(None);
         BUSY.with(|b| b.set(false));
-        r.and_then(|p| encode_ansi(&p, true)).map_or(Own::Same, Own::To)
+        r.and_then(|p| encode_ansi(&p, true))
+            .map_or(Own::Same, Own::To)
     }
 
     fn touch(name: *const Self) {
@@ -212,7 +249,9 @@ unsafe fn might_be_screen_ini_w(name: *const u16) -> bool {
         }
         *slot = (ch as u8).to_ascii_lowercase();
     }
-    super::screen_learn::TEXT_EXTS.iter().any(|e| e.as_bytes() == &ext[..ext_len])
+    super::screen_learn::TEXT_EXTS
+        .iter()
+        .any(|e| e.as_bytes() == &ext[..ext_len])
 }
 
 /// A move's source the call moved away (vfs.rs `gone`).
@@ -265,7 +304,11 @@ pub fn open_intent(access: u32, disposition: u32, flags: u32) -> Intent {
         // TRUNCATE_EXISTING (5) depend on whether the file already exists in GameDir.
         2 => Intent::Create,
         1 | 4 | 5 => Intent::Write,
-        _ if access & (GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | WRITES) != 0 || flags & DELETE_ON_CLOSE != 0 => Intent::Write,
+        _ if access & (GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | WRITES) != 0
+            || flags & DELETE_ON_CLOSE != 0 =>
+        {
+            Intent::Write
+        }
         _ => Intent::Read,
     }
 }
@@ -300,8 +343,10 @@ type MoveExW = unsafe extern "system" fn(*const u16, *const u16, u32) -> i32;
 type MoveExA = unsafe extern "system" fn(*const u8, *const u8, u32) -> i32;
 type MoveProgressW = unsafe extern "system" fn(*const u16, *const u16, usize, usize, u32) -> i32;
 type MoveProgressA = unsafe extern "system" fn(*const u8, *const u8, usize, usize, u32) -> i32;
-type ReplaceW = unsafe extern "system" fn(*const u16, *const u16, *const u16, u32, usize, usize) -> i32;
-type ReplaceA = unsafe extern "system" fn(*const u8, *const u8, *const u8, u32, usize, usize) -> i32;
+type ReplaceW =
+    unsafe extern "system" fn(*const u16, *const u16, *const u16, u32, usize, usize) -> i32;
+type ReplaceA =
+    unsafe extern "system" fn(*const u8, *const u8, *const u8, u32, usize, usize) -> i32;
 type CopyW = unsafe extern "system" fn(*const u16, *const u16, i32) -> i32;
 type CopyA = unsafe extern "system" fn(*const u8, *const u8, i32) -> i32;
 type CopyExW = unsafe extern "system" fn(*const u16, *const u16, usize, usize, usize, u32) -> i32;
@@ -310,11 +355,14 @@ type Copy2 = unsafe extern "system" fn(*const u16, *const u16, usize) -> i32;
 type HardLinkW = unsafe extern "system" fn(*const u16, *const u16, usize) -> i32;
 type HardLinkA = unsafe extern "system" fn(*const u8, *const u8, usize) -> i32;
 type SetInfo = unsafe extern "system" fn(isize, i32, *mut u8, u32) -> i32;
-type ProfileStringW = unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut u16, u32, *const u16) -> u32;
-type ProfileStringA = unsafe extern "system" fn(*const u8, *const u8, *const u8, *mut u8, u32, *const u8) -> u32;
+type ProfileStringW =
+    unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut u16, u32, *const u16) -> u32;
+type ProfileStringA =
+    unsafe extern "system" fn(*const u8, *const u8, *const u8, *mut u8, u32, *const u8) -> u32;
 type ProfileIntW = unsafe extern "system" fn(*const u16, *const u16, i32, *const u16) -> u32;
 type ProfileIntA = unsafe extern "system" fn(*const u8, *const u8, i32, *const u8) -> u32;
-type WriteProfileW = unsafe extern "system" fn(*const u16, *const u16, *const u16, *const u16) -> i32;
+type WriteProfileW =
+    unsafe extern "system" fn(*const u16, *const u16, *const u16, *const u16) -> i32;
 type WriteProfileA = unsafe extern "system" fn(*const u8, *const u8, *const u8, *const u8) -> i32;
 type ProfileSectionW = unsafe extern "system" fn(*const u16, *mut u16, u32, *const u16) -> u32;
 type ProfileSectionA = unsafe extern "system" fn(*const u8, *mut u8, u32, *const u8) -> u32;
@@ -377,7 +425,13 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Hooks `name` from kernelbase's exports, else kernel32's own (an export kernel32
 /// forwards to kernelbase is kernelbase's).
-fn arm<T>(kb: &[Export], k32: &[Export], name: &str, slot: &OnceLock<GenericDetour<T>>, detour: T) -> usize
+fn arm<T>(
+    kb: &[Export],
+    k32: &[Export],
+    name: &str,
+    slot: &OnceLock<GenericDetour<T>>,
+    detour: T,
+) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
@@ -391,7 +445,10 @@ where
     // others are paused while each prologue is written (not at the hook's own start,
     // before the game has threads: `sys::hook::frozen`).
     let target: T = unsafe { T::from_ptr(e.addr) };
-    usize::from(crate::sys::detour::try_arm(slot, target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked)
+    usize::from(
+        crate::sys::detour::try_arm(slot, target, detour, "saves", name, true)
+            == crate::sys::detour::Armed::Hooked,
+    )
 }
 
 /// kernel32's exports (its own code, forwarders left out by `pe::exports`).
@@ -402,7 +459,9 @@ fn kernel32_exports() -> Vec<Export> {
     if base.is_null() {
         return Vec::new();
     }
-    unsafe { crate::sys::pe::exports(base.cast()) }.map(|t| t.code).unwrap_or_default()
+    unsafe { crate::sys::pe::exports(base.cast()) }
+        .map(|t| t.code)
+        .unwrap_or_default()
 }
 
 /// Arms the file hooks (once).
@@ -467,7 +526,11 @@ pub fn armed() -> bool {
 
 /// A split-screen copy can't open another player's game controller (input/device.rs).
 fn not_there() -> isize {
-    unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND) };
+    unsafe {
+        windows_sys::Win32::Foundation::SetLastError(
+            windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND,
+        )
+    };
     -1
 }
 
@@ -477,7 +540,11 @@ fn done() -> i32 {
     TRUE
 }
 
-fn create_file_impl<C: PathChar>(name: *const C, intent: Intent, call: impl FnOnce(*const C) -> isize) -> isize {
+fn create_file_impl<C: PathChar>(
+    name: *const C,
+    intent: Intent,
+    call: impl FnOnce(*const C) -> isize,
+) -> isize {
     if C::refuse_open(name) {
         return not_there();
     }
@@ -503,7 +570,13 @@ fn find_impl<C: PathChar>(name: *const C, call: impl FnOnce(*const C) -> isize) 
     call(name)
 }
 
-fn one_path_impl<C: PathChar, R>(name: *const C, touch_first: bool, intent: Intent, done_val: R, call: impl FnOnce(*const C) -> R) -> R {
+fn one_path_impl<C: PathChar, R>(
+    name: *const C,
+    touch_first: bool,
+    intent: Intent,
+    done_val: R,
+    call: impl FnOnce(*const C) -> R,
+) -> R {
     if touch_first {
         C::touch(name);
     }
@@ -528,7 +601,11 @@ fn two_path_impl<C: PathChar, R>(
     call(first, second)
 }
 
-fn move_impl<C: PathChar>(from: *const C, to: *const C, call: impl FnOnce(*const C, *const C, bool) -> i32) -> i32 {
+fn move_impl<C: PathChar>(
+    from: *const C,
+    to: *const C,
+    call: impl FnOnce(*const C, *const C, bool) -> i32,
+) -> i32 {
     let asked = from;
     let to_asked = to;
     own!(C::own, from, Intent::MoveFrom, keep_f, done());
@@ -643,7 +720,10 @@ fn in_game_dir_listing(pattern: &str) {
     BUSY.with(|b| b.set(true));
     let _ = std::panic::catch_unwind(|| {
         if let Some(full) = vfs::full_path(pattern) {
-            if matches!(peerparty_protocol::saves::classify(&st.roots, &full), Some((peerparty_protocol::saves::Zone::GameDir, _))) {
+            if matches!(
+                peerparty_protocol::saves::classify(&st.roots, &full),
+                Some((peerparty_protocol::saves::Zone::GameDir, _))
+            ) {
                 vfs::listing_gap(&full);
             }
         }
@@ -862,7 +942,10 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     let root_at = ptr.max(4);
     let len_at = root_at + ptr;
     let name_at = len_at + 4;
-    if info.is_null() || (size as usize) < name_at || !crate::sys::win::readable(info as usize, name_at) {
+    if info.is_null()
+        || (size as usize) < name_at
+        || !crate::sys::win::readable(info as usize, name_at)
+    {
         return None;
     }
     let root = unsafe { std::ptr::read_unaligned(info.add(root_at) as *const usize) };
@@ -875,7 +958,10 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
         return None;
     }
     let raw = unsafe { std::slice::from_raw_parts(info.add(name_at), len) };
-    let w: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let w: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     let name = String::from_utf16_lossy(&w);
     // `\??\C:\...` (NT) and `\\?\C:\...` (Win32 extended-length) both spell a full path.
     let plain = name
@@ -884,7 +970,10 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
         .unwrap_or(&name)
         .to_string();
     let bytes = plain.as_bytes();
-    let full = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    let full = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
     full.then_some((name_at, len, plain))
 }
 
@@ -1001,14 +1090,26 @@ mod tests {
         const READ: u32 = 0x8000_0000;
         const WRITE: u32 = 0x4000_0000;
         assert_eq!(open_intent(READ, 3, 0), Intent::Read);
-        assert_eq!(open_intent(READ, 4, 0), Intent::Write, "OPEN_ALWAYS makes the file");
+        assert_eq!(
+            open_intent(READ, 4, 0),
+            Intent::Write,
+            "OPEN_ALWAYS makes the file"
+        );
         assert_eq!(open_intent(READ | WRITE, 3, 0), Intent::Write);
         assert_eq!(open_intent(0x4, 3, 0), Intent::Write, "append");
         assert_eq!(open_intent(0x1_0000, 3, 0), Intent::Write, "delete access");
-        assert_eq!(open_intent(READ, 3, 0x0400_0000), Intent::Write, "delete on close");
+        assert_eq!(
+            open_intent(READ, 3, 0x0400_0000),
+            Intent::Write,
+            "delete on close"
+        );
         assert_eq!(open_intent(WRITE, 2, 0), Intent::Create, "CREATE_ALWAYS");
         for d in [1, 4, 5] {
-            assert_eq!(open_intent(WRITE, d, 0), Intent::Write, "disposition {d} depends on existing file");
+            assert_eq!(
+                open_intent(WRITE, d, 0),
+                Intent::Write,
+                "disposition {d} depends on existing file"
+            );
         }
         assert_eq!(open_intent(0x80, 3, 0), Intent::Read, "attributes only");
     }
@@ -1024,7 +1125,10 @@ mod tests {
             buf[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
         }
         let (at, len, target) = rename_target(buf.as_ptr(), buf.len() as u32).unwrap();
-        assert_eq!((at, len, target.as_str()), (name_at, name.len() * 2, r"C:\x\save.dat"));
+        assert_eq!(
+            (at, len, target.as_str()),
+            (name_at, name.len() * 2, r"C:\x\save.dat")
+        );
         // Relative to a folder handle: left alone.
         buf[ptr..2 * ptr].copy_from_slice(&1usize.to_le_bytes()[..ptr]);
         assert!(rename_target(buf.as_ptr(), buf.len() as u32).is_none());
@@ -1035,7 +1139,10 @@ mod tests {
     /// handle rename and a listing go to its own folder; player 1's files stay.
     #[test]
     fn the_file_calls_go_to_the_players_folder() {
-        use windows_sys::Win32::Storage::FileSystem::{CopyFile2, CreateFileW, FILE_RENAME_INFO, FindClose, FindFirstFileW, SetFileInformationByHandle, WIN32_FIND_DATAW};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CopyFile2, CreateFileW, FILE_RENAME_INFO, FindClose, FindFirstFileW,
+            SetFileInformationByHandle, WIN32_FIND_DATAW,
+        };
         let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
         let base = std::env::temp_dir().join(format!("peerparty-hooks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -1045,54 +1152,116 @@ mod tests {
         let kb = {
             use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
             let n: Vec<u16> = "kernelbase.dll".encode_utf16().chain(Some(0)).collect();
-            unsafe { crate::sys::pe::exports(GetModuleHandleW(n.as_ptr()).cast()) }.unwrap().code
+            unsafe { crate::sys::pe::exports(GetModuleHandleW(n.as_ptr()).cast()) }
+                .unwrap()
+                .code
         };
         attach_kernelbase(&kb);
-        let w = |p: &std::path::Path| p.to_string_lossy().encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let w = |p: &std::path::Path| {
+            p.to_string_lossy()
+                .encode_utf16()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
+        };
         vfs::tests::install(vfs::tests::test_state(&base, 1, false));
-        let mine = base.join(r"data\saves\test-game-00000000\player-2\fs\LocalLow\PeerPartyTest\Game");
+        let mine =
+            base.join(r"data\saves\test-game-00000000\player-2\fs\LocalLow\PeerPartyTest\Game");
         // Player 2 has none: a copy of the backup onto it fails as player 1's isn't read.
-        let (src, dst) = (w(&real.join("data_full_-99.data")), w(&real.join("data_full_-99.data.bak")));
+        let (src, dst) = (
+            w(&real.join("data_full_-99.data")),
+            w(&real.join("data_full_-99.data.bak")),
+        );
         let hr = unsafe { CopyFile2(src.as_ptr(), dst.as_ptr(), std::ptr::null()) };
         assert!(hr < 0, "player 1's file isn't player 2's");
-        assert!(!unrouted(|| real.join("data_full_-99.data.bak").exists()), "a failed copy made nothing beside player 1's");
+        assert!(
+            !unrouted(|| real.join("data_full_-99.data.bak").exists()),
+            "a failed copy made nothing beside player 1's"
+        );
         // Its own save, written through CreateFileW, then copied with CopyFile2.
-        let h = unsafe { CreateFileW(src.as_ptr(), 0x4000_0000, 0, std::ptr::null(), 2, 0x80, std::ptr::null_mut()) };
+        let h = unsafe {
+            CreateFileW(
+                src.as_ptr(),
+                0x4000_0000,
+                0,
+                std::ptr::null(),
+                2,
+                0x80,
+                std::ptr::null_mut(),
+            )
+        };
         assert_ne!(h as isize, -1);
         unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
-        assert!(unrouted(|| mine.join("data_full_-99.data").exists()), "made in player 2's folder");
-        assert!(!unrouted(|| real.join("data_full_-99.data.bak").exists()), "CreateFileW made nothing beside player 1's");
+        assert!(
+            unrouted(|| mine.join("data_full_-99.data").exists()),
+            "made in player 2's folder"
+        );
+        assert!(
+            !unrouted(|| real.join("data_full_-99.data.bak").exists()),
+            "CreateFileW made nothing beside player 1's"
+        );
         let hr = unsafe { CopyFile2(src.as_ptr(), dst.as_ptr(), std::ptr::null()) };
         assert!(hr >= 0, "{hr:x}");
         assert!(unrouted(|| mine.join("data_full_-99.data.bak").exists()));
-        assert!(!unrouted(|| real.join("data_full_-99.data.bak").exists()), "nothing beside player 1's");
-        assert_eq!(unrouted(|| std::fs::read_to_string(real.join("data_full_-99.data")).unwrap()), "player 1");
+        assert!(
+            !unrouted(|| real.join("data_full_-99.data.bak").exists()),
+            "nothing beside player 1's"
+        );
+        assert_eq!(
+            unrouted(|| std::fs::read_to_string(real.join("data_full_-99.data")).unwrap()),
+            "player 1"
+        );
         // A temporary file renamed onto the save through its handle stays in its folder.
         let tmp = base.join("shared-tmp.dat");
         unrouted(|| std::fs::write(&tmp, "player 2 new").unwrap());
-        let ht = unsafe { CreateFileW(w(&tmp).as_ptr(), 0x8000_0000 | 0x1_0000, 7, std::ptr::null(), 3, 0x80, std::ptr::null_mut()) };
+        let ht = unsafe {
+            CreateFileW(
+                w(&tmp).as_ptr(),
+                0x8000_0000 | 0x1_0000,
+                7,
+                std::ptr::null(),
+                3,
+                0x80,
+                std::ptr::null_mut(),
+            )
+        };
         assert_ne!(ht as isize, -1);
-        let target: Vec<u16> = real.join("data_full_0.data").to_string_lossy().encode_utf16().collect();
+        let target: Vec<u16> = real
+            .join("data_full_0.data")
+            .to_string_lossy()
+            .encode_utf16()
+            .collect();
         let head = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
         let mut info = vec![0u8; head + target.len() * 2 + 2];
         let fi = info.as_mut_ptr() as *mut FILE_RENAME_INFO;
         unsafe {
             (*fi).FileNameLength = (target.len() * 2) as u32;
-            std::ptr::copy_nonoverlapping(target.as_ptr(), std::ptr::addr_of_mut!((*fi).FileName) as *mut u16, target.len());
+            std::ptr::copy_nonoverlapping(
+                target.as_ptr(),
+                std::ptr::addr_of_mut!((*fi).FileName) as *mut u16,
+                target.len(),
+            );
         }
-        let ok = unsafe { SetFileInformationByHandle(ht, 3, info.as_ptr().cast(), info.len() as u32) };
+        let ok =
+            unsafe { SetFileInformationByHandle(ht, 3, info.as_ptr().cast(), info.len() as u32) };
         unsafe { windows_sys::Win32::Foundation::CloseHandle(ht) };
         assert_ne!(ok, 0, "rename");
-        assert_eq!(unrouted(|| std::fs::read_to_string(mine.join("data_full_0.data")).unwrap()), "player 2 new");
+        assert_eq!(
+            unrouted(|| std::fs::read_to_string(mine.join("data_full_0.data")).unwrap()),
+            "player 2 new"
+        );
         assert!(!unrouted(|| real.join("data_full_0.data").exists()));
         // A listing of the game's folder of saves is player 2's.
         let mut fd: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
         let pat = w(&real.join("*.data"));
         let hf = unsafe { FindFirstFileW(pat.as_ptr(), &mut fd) };
         assert_ne!(hf as isize, -1);
-        let mut names = vec![String::from_utf16_lossy(&fd.cFileName[..fd.cFileName.iter().position(|c| *c == 0).unwrap()])];
+        let mut names = vec![String::from_utf16_lossy(
+            &fd.cFileName[..fd.cFileName.iter().position(|c| *c == 0).unwrap()],
+        )];
         while unsafe { windows_sys::Win32::Storage::FileSystem::FindNextFileW(hf, &mut fd) } != 0 {
-            names.push(String::from_utf16_lossy(&fd.cFileName[..fd.cFileName.iter().position(|c| *c == 0).unwrap()]));
+            names.push(String::from_utf16_lossy(
+                &fd.cFileName[..fd.cFileName.iter().position(|c| *c == 0).unwrap()],
+            ));
         }
         unsafe { FindClose(hf) };
         names.sort();
@@ -1125,7 +1294,8 @@ mod tests {
             ("C:/Users/p/save.dat", "C:/Users/p/save.dat"),
         ] {
             let buf = build_info(0, raw);
-            let (_, _, got) = rename_target(buf.as_ptr(), buf.len() as u32).unwrap_or_else(|| panic!("expected match for {raw}"));
+            let (_, _, got) = rename_target(buf.as_ptr(), buf.len() as u32)
+                .unwrap_or_else(|| panic!("expected match for {raw}"));
             assert_eq!(got, want);
         }
 

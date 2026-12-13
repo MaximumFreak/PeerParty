@@ -19,9 +19,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, GetProcessTimes, GetSystemTimes, NORMAL_PRIORITY_CLASS, OpenProcess,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SET_LIMITED_INFORMATION, SetPriorityClass,
+    ABOVE_NORMAL_PRIORITY_CLASS, GetProcessTimes, GetSystemTimes, NORMAL_PRIORITY_CLASS,
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_SET_LIMITED_INFORMATION, SetPriorityClass,
 };
 
 use super::GpuSystemSample;
@@ -118,7 +118,9 @@ impl PlatformGpuSampler {
         }
         self.initialized = true;
         let Some((luid, name, dedicated_mib)) = query_primary_adapter_desc() else {
-            peerparty_launcher_rt::logging::shell_note("perf: DXGI adapter discovery returned no hardware GPU; GPU telemetry unavailable");
+            peerparty_launcher_rt::logging::shell_note(
+                "perf: DXGI adapter discovery returned no hardware GPU; GPU telemetry unavailable",
+            );
             return;
         };
         self.luid = luid;
@@ -134,7 +136,8 @@ impl PlatformGpuSampler {
                 let node_count = qs.u32_at(4).min(MAX_TRACKED_NODES);
                 let mut dedicated_segments = Vec::new();
                 for seg in 0..nb_segments {
-                    let mut sq = D3dkmtQueryStatistics::new(QS_SEGMENT, luid, std::ptr::null_mut(), seg);
+                    let mut sq =
+                        D3dkmtQueryStatistics::new(QS_SEGMENT, luid, std::ptr::null_mut(), seg);
                     if unsafe { f(&mut sq) } >= 0 {
                         // `Aperture` is at offset 0x28: 0 = dedicated local VRAM, non-zero = shared aperture.
                         let aperture = sq.u32_at(0x28);
@@ -195,7 +198,8 @@ impl PlatformGpuSampler {
         let mut sys_vram_used = 0u64;
         let mut sys_vram_limit = 0u64;
         for &seg in &self.dedicated_segments {
-            let mut sq = D3dkmtQueryStatistics::new(QS_SEGMENT, self.luid, std::ptr::null_mut(), seg);
+            let mut sq =
+                D3dkmtQueryStatistics::new(QS_SEGMENT, self.luid, std::ptr::null_mut(), seg);
             if unsafe { query(&mut sq) } >= 0 {
                 let commit_limit = sq.u64_at(0x00);
                 let bytes_committed = sq.u64_at(0x08);
@@ -208,7 +212,11 @@ impl PlatformGpuSampler {
         if sys_vram_limit > 0 {
             out.vram_used_mib = (sys_vram_used / (1024 * 1024)) as u32;
             let limit_mib = (sys_vram_limit / (1024 * 1024)) as u32;
-            out.vram_budget_mib = if self.dedicated_vram_mib > 0 { self.dedicated_vram_mib } else { limit_mib };
+            out.vram_budget_mib = if self.dedicated_vram_mib > 0 {
+                self.dedicated_vram_mib
+            } else {
+                limit_mib
+            };
         } else {
             let (used, budget) = query_dxgi_vram_fallback();
             out.vram_used_mib = used;
@@ -222,7 +230,12 @@ impl PlatformGpuSampler {
         if n_nodes > 0 {
             let mut cur_nodes = vec![0u64; n_nodes];
             for (node, slot) in cur_nodes.iter_mut().enumerate() {
-                let mut nq = D3dkmtQueryStatistics::new(QS_NODE, self.luid, std::ptr::null_mut(), node as u32);
+                let mut nq = D3dkmtQueryStatistics::new(
+                    QS_NODE,
+                    self.luid,
+                    std::ptr::null_mut(),
+                    node as u32,
+                );
                 if unsafe { query(&mut nq) } >= 0 {
                     *slot = nq.i64_at(0).max(0) as u64;
                 }
@@ -248,7 +261,8 @@ impl PlatformGpuSampler {
         self.last_at = Some(now);
 
         // 3. GPU Temperature (deci-Celsius) via WDDM 2.4+ PHYSICAL_ADAPTER query.
-        let mut pq = D3dkmtQueryStatistics::new(QS_PHYSICAL_ADAPTER, self.luid, std::ptr::null_mut(), 0);
+        let mut pq =
+            D3dkmtQueryStatistics::new(QS_PHYSICAL_ADAPTER, self.luid, std::ptr::null_mut(), 0);
         if unsafe { query(&mut pq) } >= 0 {
             // `D3DKMT_ADAPTER_PERFDATA::Temperature` sits at offset 0x38 (deci-Celsius, 1 = 0.1°C).
             let raw_temp = pq.u32_at(0x38);
@@ -275,7 +289,12 @@ impl PlatformGpuSampler {
                 continue;
             }
             // 4a. Per-process dedicated local VRAM via WDDM 2.1 PROCESS_SEGMENT_GROUP (fallback: PROCESS_SEGMENT sum).
-            let mut sgq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT_GROUP, self.luid, h, SEGMENT_GROUP_LOCAL);
+            let mut sgq = D3dkmtQueryStatistics::new(
+                QS_PROCESS_SEGMENT_GROUP,
+                self.luid,
+                h,
+                SEGMENT_GROUP_LOCAL,
+            );
             let sg_st = unsafe { query(&mut sgq) };
             let mut vram_ok = sg_st >= 0;
             let mut vram_bytes = if vram_ok { sgq.u64_at(0x10) } else { 0 };
@@ -295,7 +314,8 @@ impl PlatformGpuSampler {
                 }
             }
             if vram_ok {
-                self.proc_vram_mib.insert(pid, (vram_bytes / (1024 * 1024)) as u32);
+                self.proc_vram_mib
+                    .insert(pid, (vram_bytes / (1024 * 1024)) as u32);
             }
 
             // 4b. Per-process GPU % across engine nodes.
@@ -304,7 +324,8 @@ impl PlatformGpuSampler {
                 let mut any_node_ok = false;
                 let mut first_node_err = 0i32;
                 for (node, slot) in p_nodes.iter_mut().enumerate() {
-                    let mut pnq = D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
+                    let mut pnq =
+                        D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
                     let st = unsafe { query(&mut pnq) };
                     if st >= 0 {
                         any_node_ok = true;
@@ -317,7 +338,8 @@ impl PlatformGpuSampler {
                     if let Some((prev_at, prev_nodes)) = self.prev_proc_nodes.get(&pid)
                         && prev_nodes.len() == n_nodes
                     {
-                        let dt_100ns = now.saturating_duration_since(*prev_at).as_nanos() as f64 / 100.0;
+                        let dt_100ns =
+                            now.saturating_duration_since(*prev_at).as_nanos() as f64 / 100.0;
                         if dt_100ns >= 500_000.0 {
                             let mut max_pct = 0.0f64;
                             for (cur, prev) in p_nodes.iter().zip(prev_nodes.iter()) {
@@ -327,7 +349,8 @@ impl PlatformGpuSampler {
                                     max_pct = pct;
                                 }
                             }
-                            self.proc_gpu_pct.insert(pid, (max_pct as f32).clamp(0.0, 100.0));
+                            self.proc_gpu_pct
+                                .insert(pid, (max_pct as f32).clamp(0.0, 100.0));
                         }
                     }
                     self.prev_proc_nodes.insert(pid, (now, p_nodes));
@@ -389,7 +412,8 @@ pub fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
     let mut exit: FILETIME = unsafe { std::mem::zeroed() };
     let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
     let mut user: FILETIME = unsafe { std::mem::zeroed() };
-    let cpu = if unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) } != 0 {
+    let cpu = if unsafe { GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) } != 0
+    {
         let k = (u64::from(kernel.dwHighDateTime) << 32) | u64::from(kernel.dwLowDateTime);
         let u = (u64::from(user.dwHighDateTime) << 32) | u64::from(user.dwLowDateTime);
         k.saturating_add(u)
@@ -463,7 +487,9 @@ pub fn apply_cpu_balance_live(pids: &[u32], enable: bool) -> usize {
             continue;
         }
         let ok = if enable {
-            parts.get(idx).is_some_and(|ids| cpu::apply_cpu_sets(h, ids))
+            parts
+                .get(idx)
+                .is_some_and(|ids| cpu::apply_cpu_sets(h, ids))
         } else {
             cpu::clear_cpu_sets(h)
         };
@@ -485,17 +511,28 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
         control_mask: u32,
         state_mask: u32,
     }
-    type SetProcInfoFn = unsafe extern "system" fn(HANDLE, u32, *const PowerThrottlingState, u32) -> i32;
+    type SetProcInfoFn =
+        unsafe extern "system" fn(HANDLE, u32, *const PowerThrottlingState, u32) -> i32;
     let set_info: Option<SetProcInfoFn> = system_proc_pub("kernel32.dll", c"SetProcessInformation")
         .map(|p| unsafe { std::mem::transmute(p) });
 
     let mut applied = 0usize;
-    let class = if boost { ABOVE_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
+    let class = if boost {
+        ABOVE_NORMAL_PRIORITY_CLASS
+    } else {
+        NORMAL_PRIORITY_CLASS
+    };
     for &pid in pids {
         if pid == 0 {
             continue;
         }
-        let h = unsafe { OpenProcess(PROCESS_SET_INFORMATION | PROCESS_SET_LIMITED_INFORMATION, 0, pid) };
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_SET_INFORMATION | PROCESS_SET_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
         if h.is_null() {
             continue;
         }
@@ -511,7 +548,14 @@ pub fn apply_priority_boost_live(pids: &[u32], boost: bool) -> usize {
                 control_mask: if boost { 1 } else { 0 },
                 state_mask: 0,
             };
-            unsafe { f(h, 4, &state, std::mem::size_of::<PowerThrottlingState>() as u32) };
+            unsafe {
+                f(
+                    h,
+                    4,
+                    &state,
+                    std::mem::size_of::<PowerThrottlingState>() as u32,
+                )
+            };
         }
         unsafe { CloseHandle(h) };
     }
@@ -534,7 +578,12 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
         luid_high: i32,
         flags: u32,
     }
-    const IID_IDXGIFACTORY1: Guid = Guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
+    const IID_IDXGIFACTORY1: Guid = Guid(
+        0x770aae78,
+        0xf26f,
+        0x4dba,
+        [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    );
     const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
@@ -545,7 +594,8 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
         return None;
     }
     let vt_f = unsafe { *(factory as *const *const usize) };
-    let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt_f.add(12)) };
+    let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut best: Option<((u32, i32), String, u32)> = None;
     for idx in 0..8u32 {
         let mut adapter = 0usize;
@@ -554,12 +604,19 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
         }
         let vt_a = unsafe { *(adapter as *const *const usize) };
         // IDXGIAdapter1::GetDesc1 is slot 10.
-        let get_desc1: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 = unsafe { std::mem::transmute(*vt_a.add(10)) };
+        let get_desc1: unsafe extern "system" fn(usize, *mut AdapterDesc1) -> i32 =
+            unsafe { std::mem::transmute(*vt_a.add(10)) };
         let mut desc: AdapterDesc1 = unsafe { std::mem::zeroed() };
         if unsafe { get_desc1(adapter, &mut desc) } >= 0 {
             let is_sw = desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE != 0;
-            let end = desc.description.iter().position(|&c| c == 0).unwrap_or(desc.description.len());
-            let name = String::from_utf16_lossy(&desc.description[..end]).trim().to_string();
+            let end = desc
+                .description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.description.len());
+            let name = String::from_utf16_lossy(&desc.description[..end])
+                .trim()
+                .to_string();
             let vram_mib = (desc.dedicated_video_memory / (1024 * 1024)) as u32;
             let cand = ((desc.luid_low, desc.luid_high), name, vram_mib);
             if best.is_none() || (!is_sw && best.as_ref().is_some_and(|b| vram_mib > b.2)) {
@@ -581,11 +638,23 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
         available_for_reservation: u64,
         current_reservation: u64,
     }
-    const IID_IDXGIFACTORY1: Guid = Guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
-    const IID_IDXGIADAPTER3: Guid = Guid(0x645967a4, 0x1392, 0x4310, [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd]);
+    const IID_IDXGIFACTORY1: Guid = Guid(
+        0x770aae78,
+        0xf26f,
+        0x4dba,
+        [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    );
+    const IID_IDXGIADAPTER3: Guid = Guid(
+        0x645967a4,
+        0x1392,
+        0x4310,
+        [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
+    );
 
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
-    let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else { return (0, 0) };
+    let Some(p) = system_proc_pub("dxgi.dll", c"CreateDXGIFactory1") else {
+        return (0, 0);
+    };
     let create: CreateFactory1 = unsafe { std::mem::transmute(p) };
     let mut factory = 0usize;
     if unsafe { create(&IID_IDXGIFACTORY1, &mut factory) } < 0 || factory == 0 {
@@ -593,18 +662,24 @@ fn query_dxgi_vram_fallback() -> (u32, u32) {
     }
     let mut adapter = 0usize;
     let vt_f = unsafe { *(factory as *const *const usize) };
-    let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt_f.add(12)) };
+    let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+        unsafe { std::mem::transmute(*vt_f.add(12)) };
     let mut out = (0u32, 0u32);
     if unsafe { enum_adapters1(factory, 0, &mut adapter) } >= 0 && adapter != 0 {
         let mut a3 = 0usize;
         let vt_a = unsafe { *(adapter as *const *const usize) };
-        let qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 = unsafe { std::mem::transmute(*vt_a) };
+        let qi: unsafe extern "system" fn(usize, *const Guid, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(*vt_a) };
         if unsafe { qi(adapter, &IID_IDXGIADAPTER3, &mut a3) } >= 0 && a3 != 0 {
             let mut info: VideoMemoryInfo = unsafe { std::mem::zeroed() };
             let vt_a3 = unsafe { *(a3 as *const *const usize) };
-            let qvmi: unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32 = unsafe { std::mem::transmute(*vt_a3.add(14)) };
+            let qvmi: unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32 =
+                unsafe { std::mem::transmute(*vt_a3.add(14)) };
             if unsafe { qvmi(a3, 0, 0, &mut info) } >= 0 {
-                out = ((info.current_usage / (1024 * 1024)) as u32, (info.budget / (1024 * 1024)) as u32);
+                out = (
+                    (info.current_usage / (1024 * 1024)) as u32,
+                    (info.budget / (1024 * 1024)) as u32,
+                );
             }
             release(a3);
         }
@@ -643,7 +718,10 @@ mod tests {
         assert_eq!(sampler.process_vram_mib(u32::MAX), None);
         // Opening our own process with PROCESS_QUERY_INFORMATION must succeed (required by D3DKMT).
         let self_h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
-        assert!(!self_h.is_null(), "OpenProcess(PROCESS_QUERY_INFORMATION) succeeded for current process");
+        assert!(
+            !self_h.is_null(),
+            "OpenProcess(PROCESS_QUERY_INFORMATION) succeeded for current process"
+        );
         unsafe { CloseHandle(self_h) };
     }
 }

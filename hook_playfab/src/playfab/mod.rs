@@ -126,9 +126,9 @@ macro_rules! pf_getter {
 pub(crate) use pf_getter;
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::net::ToSocketAddrs;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::log;
 
@@ -138,7 +138,12 @@ pub const HOST_SUFFIX: &str = ".playfabapi.com";
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is PlayFab's.
 pub fn is_host(host: &str) -> bool {
-    let h = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let h = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     h.ends_with(HOST_SUFFIX) || h == "playfabapi.com"
 }
 
@@ -152,12 +157,19 @@ pub fn wanted(host: &str) -> bool {
 /// Whether the setting or the game's PlayFab SDKs decide that lookups come here; None
 /// leaves it to whether the real host answers. `PEERPARTY_SKIP=playfab` turns it off.
 pub fn game_wants() -> Option<bool> {
-    if !crate::net::enabled() || crate::net::skip("playfab") || crate::host::modes::official("playfab") {
+    if !crate::net::enabled()
+        || crate::net::skip("playfab")
+        || crate::host::modes::official("playfab")
+    {
         return Some(false);
     }
     match crate::config::HookConfig::global().playfab {
         Some(on) => Some(on),
-        None => (crate::playfab::party::loaded() || crate::playfab::mp::loaded() || CORE.load(Ordering::Relaxed) || ships_sdk()).then_some(true),
+        None => (crate::playfab::party::loaded()
+            || crate::playfab::mp::loaded()
+            || CORE.load(Ordering::Relaxed)
+            || ships_sdk())
+        .then_some(true),
     }
 }
 
@@ -167,17 +179,35 @@ pub fn game_wants() -> Option<bool> {
 fn ships_sdk() -> bool {
     static FOUND: OnceLock<bool> = OnceLock::new();
     *FOUND.get_or_init(|| {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return false };
-        let plugins = dir.join(format!("{}_Data", stem.to_string_lossy())).join("Plugins");
-        for d in [dir.to_path_buf(), plugins.join("x86_64"), plugins.join("x86"), plugins] {
-            let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
+            return false;
+        };
+        let plugins = dir
+            .join(format!("{}_Data", stem.to_string_lossy()))
+            .join("Plugins");
+        for d in [
+            dir.to_path_buf(),
+            plugins.join("x86_64"),
+            plugins.join("x86"),
+            plugins,
+        ] {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_ascii_lowercase();
                 let sdk = name.ends_with(".dll")
-                    && (name.starts_with("party") || name.starts_with("playfabmultiplayer") || name.starts_with("playfabcore"));
+                    && (name.starts_with("party")
+                        || name.starts_with("playfabmultiplayer")
+                        || name.starts_with("playfabcore"));
                 if sdk {
-                    log!("playfab: the game ships {}: PlayFab's web API comes to peerparty", e.file_name().to_string_lossy());
+                    log!(
+                        "playfab: the game ships {}: PlayFab's web API comes to peerparty",
+                        e.file_name().to_string_lossy()
+                    );
                     return true;
                 }
             }
@@ -205,7 +235,9 @@ fn unreachable(host: &str) -> bool {
     static GONE: OnceLock<bool> = OnceLock::new();
     *GONE.get_or_init(|| {
         PROBING.with(|p| p.set(true));
-        let found = (host, 443).to_socket_addrs().is_ok_and(|mut a| a.next().is_some());
+        let found = (host, 443)
+            .to_socket_addrs()
+            .is_ok_and(|mut a| a.next().is_some());
         PROBING.with(|p| p.set(false));
         if !found {
             log!("playfab {host} doesn't resolve: answering PlayFab locally");
@@ -218,10 +250,7 @@ fn unreachable(host: &str) -> bool {
 /// leave the lookup alone.
 pub fn redirect(host: &str) -> Option<String> {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if !is_host(&h)
-        || PROBING.with(|p| p.get())
-        || !wanted(&h)
-    {
+    if !is_host(&h) || PROBING.with(|p| p.get()) || !wanted(&h) {
         return None;
     }
     let ip = crate::https::server()?;
@@ -230,4 +259,3 @@ pub fn redirect(host: &str) -> Option<String> {
     });
     Some(ip.to_string())
 }
-

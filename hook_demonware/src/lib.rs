@@ -8,7 +8,9 @@ pub(crate) use host::{https, hub, net};
 
 mod demonware;
 
-pub use demonware::{active, auth, crypto, is_host, lobby, mm, redirect, schannel, storage, stun, wanted};
 #[cfg(feature = "test-util")]
 pub use demonware::set_active;
+pub use demonware::{
+    active, auth, crypto, is_host, lobby, mm, redirect, schannel, storage, stun, wanted,
+};
 pub use host::{DemonwareHost, Request, set_host};

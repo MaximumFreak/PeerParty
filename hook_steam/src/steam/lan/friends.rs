@@ -5,16 +5,16 @@ use std::time::{Duration, Instant};
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
 
+use super::{
+    BOOK, FRIEND_FLAG_IMMEDIATE, FriendGameInfo, GAME_OVERLAY_ACTIVATED, KEY_PREFIX,
+    KEY_STEAM_LOBBY, KEY_TICKETS, ME, MY_PRESENCE, ON, PERSONA_ONLINE, RELATIONSHIP_FRIEND, app_id,
+    bytes, c_str, ids_in_text, lan_friends, lan_peer, method_of, my_connect, my_steam_id, real,
+    real_steam_client, steam_id,
+};
 use crate::log;
 use crate::net;
 use crate::steam::obj::{call_flat_id, call_real, unwrap};
 use crate::sys::vtable::vmethod;
-use super::{
-    BOOK, FRIEND_FLAG_IMMEDIATE, FriendGameInfo, GAME_OVERLAY_ACTIVATED, KEY_PREFIX,
-    KEY_STEAM_LOBBY, KEY_TICKETS, ME, MY_PRESENCE, ON, PERSONA_ONLINE, RELATIONSHIP_FRIEND,
-    app_id, bytes, c_str, ids_in_text, lan_friends, lan_peer, method_of, my_connect, my_steam_id,
-    real, real_steam_client, steam_id,
-};
 
 /// The real ISteamFriends's friend `index`: the flat function where there is one, else
 /// the C++ method, which returns the CSteamID through a hidden pointer after `this`.
@@ -38,14 +38,18 @@ pub(super) fn real_friend_by_index(this: usize, index: i32, flags: i32) -> u64 {
 /// LAN friends who aren't already Steam friends (who'd be listed twice).
 pub(super) fn extra_friends(this: usize) -> Vec<(PeerId, String)> {
     let real = real_friends(this);
-    lan_friends().into_iter().filter(|(p, _)| !real.contains(&steam_id(*p))).collect()
+    lan_friends()
+        .into_iter()
+        .filter(|(p, _)| !real.contains(&steam_id(*p)))
+        .collect()
 }
 
 /// The real friend list (immediate friends), read through GetFriendByIndex and kept for
 /// a moment: games ask for the count every frame. Not HasFriend: some steam_api builds
 /// answer it yes for every SteamID, and one build's crashes on any call.
 pub(super) fn real_friends(this: usize) -> Vec<u64> {
-    static CACHE: Mutex<Option<(usize, Instant, Vec<u64>)>> = Mutex::new("steam.lan.friends.cache", None);
+    static CACHE: Mutex<Option<(usize, Instant, Vec<u64>)>> =
+        Mutex::new("steam.lan.friends.cache", None);
     let n = real_call!(
         "SteamAPI_ISteamFriends_GetFriendCount",
         fn(usize, i32) -> i32,
@@ -60,7 +64,9 @@ pub(super) fn real_friends(this: usize) -> Vec<u64> {
             return ids.clone();
         }
     }
-    let ids: Vec<u64> = (0..n).map(|i| real_friend_by_index(this, i, FRIEND_FLAG_IMMEDIATE)).collect();
+    let ids: Vec<u64> = (0..n)
+        .map(|i| real_friend_by_index(this, i, FRIEND_FLAG_IMMEDIATE))
+        .collect();
     *cache = Some((this, Instant::now(), ids.clone()));
     ids
 }
@@ -246,7 +252,11 @@ pub(super) fn presence_of(id: u64) -> Option<Vec<(String, String)>> {
     let peer = lan_peer(id)?;
     let mut kv = net::lan().map(|l| l.presence(peer)).unwrap_or_default();
     kv.retain(|(k, _)| !k.starts_with(KEY_PREFIX));
-    Some(kv.into_iter().map(|(k, v)| (k, ids_in_text(peer, v))).collect())
+    Some(
+        kv.into_iter()
+            .map(|(k, v)| (k, ids_in_text(peer, v)))
+            .collect(),
+    )
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -585,35 +595,86 @@ pub fn friends() -> Vec<(&'static str, usize)> {
     vec![
         ("GetPersonaName", v_get_persona_name as *const () as usize),
         ("GetFriendCount", v_get_friend_count as *const () as usize),
-        ("GetFriendByIndex", v_get_friend_by_index as *const () as usize),
-        ("GetFriendRelationship", v_get_friend_relationship as *const () as usize),
-        ("GetFriendPersonaState", v_get_friend_persona_state as *const () as usize),
-        ("GetFriendPersonaName", v_get_friend_persona_name as *const () as usize),
-        ("GetFriendGamePlayed", v_get_friend_game_played as *const () as usize),
-        ("GetFriendSteamLevel", v_get_friend_steam_level as *const () as usize),
-        ("GetPlayerNickname", v_get_player_nickname as *const () as usize),
+        (
+            "GetFriendByIndex",
+            v_get_friend_by_index as *const () as usize,
+        ),
+        (
+            "GetFriendRelationship",
+            v_get_friend_relationship as *const () as usize,
+        ),
+        (
+            "GetFriendPersonaState",
+            v_get_friend_persona_state as *const () as usize,
+        ),
+        (
+            "GetFriendPersonaName",
+            v_get_friend_persona_name as *const () as usize,
+        ),
+        (
+            "GetFriendGamePlayed",
+            v_get_friend_game_played as *const () as usize,
+        ),
+        (
+            "GetFriendSteamLevel",
+            v_get_friend_steam_level as *const () as usize,
+        ),
+        (
+            "GetPlayerNickname",
+            v_get_player_nickname as *const () as usize,
+        ),
         ("HasFriend", v_has_friend as *const () as usize),
         // SteamFriends005-008: the same calls, the flags spelled EFriendFlags
         // (steamobj::SAME_CALL).
         ("GetFriendCount~1", v_get_friend_count as *const () as usize),
         ("HasFriend~2", v_has_friend as *const () as usize),
-        ("ActivateGameOverlayInviteDialog", v_invite_dialog_lobby as *const () as usize),
+        (
+            "ActivateGameOverlayInviteDialog",
+            v_invite_dialog_lobby as *const () as usize,
+        ),
         (
             "ActivateGameOverlayInviteDialogConnectString",
             v_invite_dialog as *const () as usize,
         ),
         ("GetSmallFriendAvatar", v_avatar_small as *const () as usize),
-        ("GetMediumFriendAvatar", v_avatar_medium as *const () as usize),
+        (
+            "GetMediumFriendAvatar",
+            v_avatar_medium as *const () as usize,
+        ),
         ("GetLargeFriendAvatar", v_avatar_large as *const () as usize),
-        ("RequestUserInformation", v_request_user_information as *const () as usize),
+        (
+            "RequestUserInformation",
+            v_request_user_information as *const () as usize,
+        ),
         ("SetRichPresence", v_set_rich_presence as *const () as usize),
-        ("ClearRichPresence", v_clear_rich_presence as *const () as usize),
-        ("GetFriendRichPresence", v_get_friend_rich_presence as *const () as usize),
-        ("GetFriendRichPresenceKeyCount", v_rich_presence_key_count as *const () as usize),
-        ("GetFriendRichPresenceKeyByIndex", v_rich_presence_key_by_index as *const () as usize),
-        ("InviteUserToGame", v_invite_user_to_game as *const () as usize),
-        ("ActivateGameOverlay", v_activate_overlay as *const () as usize),
-        ("ActivateGameOverlayToUser", v_activate_overlay_to_user as *const () as usize),
+        (
+            "ClearRichPresence",
+            v_clear_rich_presence as *const () as usize,
+        ),
+        (
+            "GetFriendRichPresence",
+            v_get_friend_rich_presence as *const () as usize,
+        ),
+        (
+            "GetFriendRichPresenceKeyCount",
+            v_rich_presence_key_count as *const () as usize,
+        ),
+        (
+            "GetFriendRichPresenceKeyByIndex",
+            v_rich_presence_key_by_index as *const () as usize,
+        ),
+        (
+            "InviteUserToGame",
+            v_invite_user_to_game as *const () as usize,
+        ),
+        (
+            "ActivateGameOverlay",
+            v_activate_overlay as *const () as usize,
+        ),
+        (
+            "ActivateGameOverlayToUser",
+            v_activate_overlay_to_user as *const () as usize,
+        ),
     ]
 }
 

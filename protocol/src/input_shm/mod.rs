@@ -36,7 +36,6 @@
 //! then makes it even again; a reader that saw the same even sequence before and after
 //! its copy has a whole snapshot.
 
-
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::shm::{SeqLock, map_at};
@@ -138,7 +137,6 @@ pub const CURSOR_CLIPPED: u32 = 1 << 3;
 pub const CURSOR_RECENTERING: u32 = 1 << 4;
 pub const CURSOR_HAS_CLIP_RECT: u32 = 1 << 5;
 pub const CURSOR_COALESCING: u32 = 1 << 6;
-
 
 /// The pad's words, at 16.
 #[repr(C)]
@@ -255,7 +253,10 @@ impl PadWords {
         put(&self.thumb_rx, i32::from(p.thumb_rx) as u32);
         put(&self.thumb_ry, i32::from(p.thumb_ry) as u32);
         put(&self.packet_number, p.packet_number);
-        put(&self.xinput_slot, p.xinput_slot.map_or(0, |k| u32::from(k) + 1));
+        put(
+            &self.xinput_slot,
+            p.xinput_slot.map_or(0, |k| u32::from(k) + 1),
+        );
         put(&self.hid_key_lo, p.hid_key as u32);
         put(&self.hid_key_hi, (p.hid_key >> 32) as u32);
     }
@@ -271,7 +272,9 @@ impl PadWords {
             thumb_rx: get(&self.thumb_rx) as i16,
             thumb_ry: get(&self.thumb_ry) as i16,
             packet_number: get(&self.packet_number),
-            xinput_slot: get(&self.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
+            xinput_slot: get(&self.xinput_slot)
+                .checked_sub(1)
+                .and_then(|k| u8::try_from(k).ok()),
             hid_key: u64::from(get(&self.hid_key_lo)) | (u64::from(get(&self.hid_key_hi)) << 32),
             wgi_id,
         }
@@ -382,7 +385,11 @@ impl InputHeader {
                 device_key: 0,
                 virtual_cursor: false,
             },
-            keyboard: VirtualKeyboard { active: get(&k.active) != 0, keys, device_key: 0 },
+            keyboard: VirtualKeyboard {
+                active: get(&k.active) != 0,
+                keys,
+                device_key: 0,
+            },
             wheel: VirtualWheel {
                 connected: get(&r.connected) != 0,
                 steer: get(&r.steer) as i32,
@@ -396,8 +403,14 @@ impl InputHeader {
                 dest_y: get(&pn.dest_y) as i32,
                 dest_w: get(&pn.dest_w),
                 dest_h: get(&pn.dest_h),
-                uv_bits: [get(&pn.uv_bits[0]), get(&pn.uv_bits[1]), get(&pn.uv_bits[2]), get(&pn.uv_bits[3])],
-                compositor_hwnd: u64::from(get(&pn.compositor_hwnd_lo)) | (u64::from(get(&pn.compositor_hwnd_hi)) << 32),
+                uv_bits: [
+                    get(&pn.uv_bits[0]),
+                    get(&pn.uv_bits[1]),
+                    get(&pn.uv_bits[2]),
+                    get(&pn.uv_bits[3]),
+                ],
+                compositor_hwnd: u64::from(get(&pn.compositor_hwnd_lo))
+                    | (u64::from(get(&pn.compositor_hwnd_hi)) << 32),
                 flags: get(&pn.flags),
             },
         }

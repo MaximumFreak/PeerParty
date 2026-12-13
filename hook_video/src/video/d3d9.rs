@@ -17,9 +17,9 @@
 //!
 //! Slots are from d3d9.h, IDirect3DDevice9 in declaration order.
 
+use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use peerparty_core::sync::traced::Mutex;
 
 #[path = "d3d9capture.rs"]
 mod d3d9capture;
@@ -31,15 +31,32 @@ use retour::GenericDetour;
 
 use super::com::{self, HiddenWindow, LockedRect, release, vcall};
 use super::frame;
-use crate::sys::hook::with_lock;
 use crate::log;
+use crate::sys::hook::with_lock;
 
 type Present = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> i32;
 type PresentEx = unsafe extern "system" fn(usize, usize, usize, usize, usize, u32) -> i32;
 type Reset = unsafe extern "system" fn(usize, usize) -> i32;
 type ResetEx = unsafe extern "system" fn(usize, usize, usize) -> i32;
-type CreateDevice = unsafe extern "system" fn(usize, u32, u32, usize, u32, *mut PresentParameters, *mut usize) -> i32;
-type CreateDeviceEx = unsafe extern "system" fn(usize, u32, u32, usize, u32, *mut PresentParameters, usize, *mut usize) -> i32;
+type CreateDevice = unsafe extern "system" fn(
+    usize,
+    u32,
+    u32,
+    usize,
+    u32,
+    *mut PresentParameters,
+    *mut usize,
+) -> i32;
+type CreateDeviceEx = unsafe extern "system" fn(
+    usize,
+    u32,
+    u32,
+    usize,
+    u32,
+    *mut PresentParameters,
+    usize,
+    *mut usize,
+) -> i32;
 
 type SwapPresent = unsafe extern "system" fn(usize, usize, usize, usize, usize, u32) -> i32;
 
@@ -130,7 +147,9 @@ struct FpuGuard(u16);
 impl FpuGuard {
     fn enter() -> Self {
         let mut cw: u16 = 0;
-        unsafe { core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags)) };
+        unsafe {
+            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
+        };
         Self(cw)
     }
 }
@@ -138,7 +157,9 @@ impl FpuGuard {
 #[cfg(target_arch = "x86")]
 impl Drop for FpuGuard {
     fn drop(&mut self) {
-        unsafe { core::arch::asm!("fldcw [{}]", in(reg) &self.0, options(nostack, preserves_flags)) };
+        unsafe {
+            core::arch::asm!("fldcw [{}]", in(reg) &self.0, options(nostack, preserves_flags))
+        };
     }
 }
 
@@ -150,7 +171,9 @@ pub fn install() -> bool {
     let _early = d3d9capture::enter_early();
     #[cfg(target_arch = "x86")]
     let _fpu = FpuGuard::enter();
-    let Some(win) = HiddenWindow::new() else { return false };
+    let Some(win) = HiddenWindow::new() else {
+        return false;
+    };
     let pp = PresentParameters {
         width: 64,
         height: 64,
@@ -176,7 +199,18 @@ pub fn install() -> bool {
         if d3d != 0 {
             let mut dev = 0usize;
             for kind in THROWAWAY_DEVTYPES {
-                if vcall!(d3d, 16, fn(u32, u32, usize, u32, *const PresentParameters, *mut usize) -> i32, 0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, &mut dev) >= 0 {
+                if vcall!(
+                    d3d,
+                    16,
+                    fn(u32, u32, usize, u32, *const PresentParameters, *mut usize) -> i32,
+                    0,
+                    kind,
+                    win.0 as usize,
+                    THROWAWAY_BEHAVIOR,
+                    &pp,
+                    &mut dev
+                ) >= 0
+                {
                     break;
                 }
             }
@@ -199,22 +233,45 @@ pub fn install() -> bool {
         }
     }
     if let Some(f) = com::proc(m, c"Direct3DCreate9Ex") {
-        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 = unsafe { std::mem::transmute(f) };
+        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(f) };
         let mut d3d = 0usize;
         if unsafe { create(32, &mut d3d) } >= 0 && d3d != 0 {
             let mut dev = 0usize;
             // IDirect3D9Ex::CreateDeviceEx is slot 20.
             for kind in THROWAWAY_DEVTYPES {
-                if vcall!(d3d, 20, fn(u32, u32, usize, u32, *const PresentParameters, usize, *mut usize) -> i32, 0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, 0, &mut dev) >= 0 {
+                if vcall!(
+                    d3d,
+                    20,
+                    fn(u32, u32, usize, u32, *const PresentParameters, usize, *mut usize) -> i32,
+                    0,
+                    kind,
+                    win.0 as usize,
+                    THROWAWAY_BEHAVIOR,
+                    &pp,
+                    0,
+                    &mut dev
+                ) >= 0
+                {
                     break;
                 }
             }
             if dev != 0 {
                 // Usually the plain device's functions; when not, hooked as their own.
-                for (slot, plain, own) in [(17, "Present", "Present (9Ex)"), (16, "Reset", "Reset (9Ex)")] {
+                for (slot, plain, own) in [
+                    (17, "Present", "Present (9Ex)"),
+                    (16, "Reset", "Reset (9Ex)"),
+                ] {
                     let a = com::slot(dev, slot);
                     let seen = addrs.iter().any(|(x, l)| *x == a && *l == plain);
-                    addrs.push((a, if seen || !addrs.iter().any(|(_, l)| *l == plain) { plain } else { own }));
+                    addrs.push((
+                        a,
+                        if seen || !addrs.iter().any(|(_, l)| *l == plain) {
+                            plain
+                        } else {
+                            own
+                        },
+                    ));
                 }
                 addrs.push((com::slot(dev, 121), "PresentEx"));
                 addrs.push((com::slot(dev, 132), "ResetEx"));
@@ -222,7 +279,10 @@ pub fn install() -> bool {
             }
             if want_split {
                 let create = com::slot(d3d, 16);
-                if !addrs.iter().any(|(a, l)| *a == create && *l == "CreateDevice") {
+                if !addrs
+                    .iter()
+                    .any(|(a, l)| *a == create && *l == "CreateDevice")
+                {
                     addrs.push((create, "CreateDevice (9Ex)"));
                 }
                 addrs.push((com::slot(d3d, 20), "CreateDeviceEx"));
@@ -237,7 +297,9 @@ pub fn install() -> bool {
         n += match label {
             "Present" => arm(&PRESENT, addr, present_hook as Present, label),
             "Present (9Ex)" => arm(&PRESENT_9EX, addr, present_9ex_hook as Present, label),
-            "SwapChain Present" => arm(&SWAP_PRESENT, addr, swap_present_hook as SwapPresent, label),
+            "SwapChain Present" => {
+                arm(&SWAP_PRESENT, addr, swap_present_hook as SwapPresent, label)
+            }
             "PresentEx" => arm(&PRESENT_EX, addr, present_ex_hook as PresentEx, label),
             "Reset" => arm(&RESET, addr, reset_hook as Reset, label),
             "Reset (9Ex)" => arm(&RESET_9EX, addr, reset_9ex_hook as Reset, label),
@@ -251,7 +313,9 @@ pub fn install() -> bool {
         SPLIT_HOOKED.store(true, Ordering::Release);
     }
     if modes > 0 {
-        log!("video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor");
+        log!(
+            "video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor"
+        );
     }
     d3d9capture::mark_early_done();
     n > 0
@@ -281,11 +345,15 @@ pub(super) fn install_split_hooks() {
         }
     }
     if let Some(f) = com::proc(m, c"Direct3DCreate9Ex") {
-        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 = unsafe { std::mem::transmute(f) };
+        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(f) };
         let mut d3d = 0usize;
         if unsafe { create(32, &mut d3d) } >= 0 && d3d != 0 {
             let create = com::slot(d3d, 16);
-            if !addrs.iter().any(|(a, l)| *a == create && *l == "CreateDevice") {
+            if !addrs
+                .iter()
+                .any(|(a, l)| *a == create && *l == "CreateDevice")
+            {
                 addrs.push((create, "CreateDevice (9Ex)"));
             }
             addrs.push((com::slot(d3d, 20), "CreateDeviceEx"));
@@ -295,13 +363,21 @@ pub(super) fn install_split_hooks() {
     }
     for (addr, label) in addrs {
         match label {
-            "CreateDevice" => { arm(&CREATE, addr, create_hook as CreateDevice, label); }
-            "CreateDevice (9Ex)" => { arm(&CREATE_9EX, addr, create_9ex_hook as CreateDevice, label); }
-            _ => { arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label); }
+            "CreateDevice" => {
+                arm(&CREATE, addr, create_hook as CreateDevice, label);
+            }
+            "CreateDevice (9Ex)" => {
+                arm(&CREATE_9EX, addr, create_9ex_hook as CreateDevice, label);
+            }
+            _ => {
+                arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label);
+            }
         }
     }
     if modes > 0 {
-        log!("video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor");
+        log!(
+            "video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor"
+        );
     }
 }
 
@@ -317,7 +393,10 @@ where
         match unsafe { GenericDetour::new(target, detour) } {
             Ok(h) => {
                 let _ = slot.set(h);
-                usize::from(crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() }).is_ok())
+                usize::from(
+                    crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() })
+                        .is_ok(),
+                )
             }
             Err(e) => {
                 log!("present: IDirect3DDevice9::{label} not hooked: {e}");
@@ -355,7 +434,9 @@ fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> 
 
 fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
     let mut g = crate::sys::lock(&TEX);
-    if g.as_ref().is_some_and(|t| t.device != device || t.size != (w, h)) {
+    if g.as_ref()
+        .is_some_and(|t| t.device != device || t.size != (w, h))
+    {
         if let Some(t) = g.take() {
             release(t.sb);
             release(t.tex);
@@ -365,7 +446,21 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
     if g.is_none() {
         let mut tex = 0usize;
         // CreateTexture: 1 level, DYNAMIC, A8R8G8B8, DEFAULT pool.
-        if vcall!(device, 23, fn(u32, u32, u32, u32, u32, u32, *mut usize, usize) -> i32, w, h, 1, 0x200, 21, 0, &mut tex, 0) < 0 || tex == 0 {
+        if vcall!(
+            device,
+            23,
+            fn(u32, u32, u32, u32, u32, u32, *mut usize, usize) -> i32,
+            w,
+            h,
+            1,
+            0x200,
+            21,
+            0,
+            &mut tex,
+            0
+        ) < 0
+            || tex == 0
+        {
             return None;
         }
         let mut sb = 0usize;
@@ -375,7 +470,13 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
             return None;
         }
         vcall!(device, 1, fn() -> u32);
-        *g = Some(Tex { device, tex, sb, size: (w, h), seq: None });
+        *g = Some(Tex {
+            device,
+            tex,
+            sb,
+            size: (w, h),
+            seq: None,
+        });
         HAS_TEX.store(true, Ordering::Release);
     }
     let t = g.as_mut()?;
@@ -383,12 +484,26 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
     // Read again, the frame may have changed size since `draw` sized the texture:
     // copied into this one, it would write past the locked surface.
     // The frame read whole before the lock: a DISCARD lock left unwritten would be drawn.
-    if t.seq != Some(f.seq) && !f.writing() && (f.w, f.h) == t.size
+    if t.seq != Some(f.seq)
+        && !f.writing()
+        && (f.w, f.h) == t.size
         && let Some(px) = f.stable()
     {
-        let mut lr = LockedRect { pitch: 0, bits: std::ptr::null_mut() };
+        let mut lr = LockedRect {
+            pitch: 0,
+            bits: std::ptr::null_mut(),
+        };
         // IDirect3DTexture9::LockRect / UnlockRect are slots 19 / 20; D3DLOCK_DISCARD.
-        if vcall!(t.tex, 19, fn(u32, *mut LockedRect, usize, u32) -> i32, 0, &mut lr, 0, 0x2000) >= 0 {
+        if vcall!(
+            t.tex,
+            19,
+            fn(u32, *mut LockedRect, usize, u32) -> i32,
+            0,
+            &mut lr,
+            0,
+            0x2000
+        ) >= 0
+        {
             let copied = if let Some(pitch) = valid_locked_pitch(lr.bits, lr.pitch, f.w) {
                 unsafe { f.write_rows(&px, lr.bits, pitch) };
                 true
@@ -420,7 +535,12 @@ fn device_hwnd(device: usize, wnd: usize) -> usize {
         focus_window: usize,
         behavior: u32,
     }
-    let mut cp = CreationParams { adapter: 0, dev_type: 0, focus_window: 0, behavior: 0 };
+    let mut cp = CreationParams {
+        adapter: 0,
+        dev_type: 0,
+        focus_window: 0,
+        behavior: 0,
+    };
     if vcall!(device, 9, fn(*mut CreationParams) -> i32, &mut cp) >= 0 {
         cp.focus_window
     } else {
@@ -432,7 +552,17 @@ fn device_hwnd(device: usize, wnd: usize) -> usize {
 fn report_size(device: usize, wnd: usize) {
     let mut back = 0usize;
     // IDirect3DDevice9::GetBackBuffer (slot 18).
-    if vcall!(device, 18, fn(u32, u32, u32, *mut usize) -> i32, 0, 0, 0, &mut back) < 0 || back == 0 {
+    if vcall!(
+        device,
+        18,
+        fn(u32, u32, u32, *mut usize) -> i32,
+        0,
+        0,
+        0,
+        &mut back
+    ) < 0
+        || back == 0
+    {
         return;
     }
     // IDirect3DSurface9::GetDesc (slot 12): width and height are its 7th and 8th fields.
@@ -456,7 +586,9 @@ fn draw(device: usize, wnd: usize) {
         }
         return;
     };
-    let Some((tex, sb)) = texture(device, f.w, f.h) else { return };
+    let Some((tex, sb)) = texture(device, f.w, f.h) else {
+        return;
+    };
     // IDirect3DStateBlock9::Capture is slot 4 (reuses cached state block without allocating).
     if vcall!(sb.0, 4, fn() -> i32) < 0 {
         return;
@@ -464,7 +596,17 @@ fn draw(device: usize, wnd: usize) {
     let mut old_rt = 0usize;
     vcall!(device, 38, fn(u32, *mut usize) -> i32, 0, &mut old_rt);
     let mut back = 0usize;
-    if vcall!(device, 18, fn(u32, u32, u32, *mut usize) -> i32, 0, 0, 0, &mut back) >= 0 && back != 0 {
+    if vcall!(
+        device,
+        18,
+        fn(u32, u32, u32, *mut usize) -> i32,
+        0,
+        0,
+        0,
+        &mut back
+    ) >= 0
+        && back != 0
+    {
         // IDirect3DSurface9::GetDesc (slot 12): width and height are its 7th and 8th fields.
         let mut desc = [0u32; 8];
         vcall!(back, 12, fn(*mut u32) -> i32, desc.as_mut_ptr());
@@ -482,25 +624,68 @@ fn draw(device: usize, wnd: usize) {
             min_z: f32,
             max_z: f32,
         }
-        let vp = Viewport9 { x: 0, y: 0, w: desc[6], h: desc[7], min_z: 0.0, max_z: 1.0 };
+        let vp = Viewport9 {
+            x: 0,
+            y: 0,
+            w: desc[6],
+            h: desc[7],
+            min_z: 0.0,
+            max_z: 1.0,
+        };
         vcall!(device, 47, fn(*const Viewport9) -> i32, &vp);
         if vcall!(device, 41, fn() -> i32) >= 0 {
-            for (state, value) in [(7u32, 0u32), (27, 1), (19, 2), (20, 6), (171, 1), (22, 1), (137, 0), (15, 0), (28, 0), (52, 0), (174, 0), (168, 0xf), (194, 0), (206, 0), (8, 3)] {
+            for (state, value) in [
+                (7u32, 0u32),
+                (27, 1),
+                (19, 2),
+                (20, 6),
+                (171, 1),
+                (22, 1),
+                (137, 0),
+                (15, 0),
+                (28, 0),
+                (52, 0),
+                (174, 0),
+                (168, 0xf),
+                (194, 0),
+                (206, 0),
+                (8, 3),
+            ] {
                 vcall!(device, 57, fn(u32, u32) -> i32, state, value);
             }
             vcall!(device, 107, fn(usize) -> i32, 0);
             vcall!(device, 92, fn(usize) -> i32, 0);
             vcall!(device, 89, fn(u32) -> i32, 0x004 | 0x100); // XYZRHW | TEX1
             vcall!(device, 65, fn(u32, usize) -> i32, 0, tex.0);
-            for (stage, kind, value) in [(0u32, 1u32, 2u32), (0, 2, 2), (0, 4, 2), (0, 5, 2), (1, 1, 1), (1, 4, 1)] {
+            for (stage, kind, value) in [
+                (0u32, 1u32, 2u32),
+                (0, 2, 2),
+                (0, 4, 2),
+                (0, 5, 2),
+                (1, 1, 1),
+                (1, 4, 1),
+            ] {
                 vcall!(device, 67, fn(u32, u32, u32) -> i32, stage, kind, value);
             }
             for (kind, value) in [(5u32, 1u32), (6, 1), (1, 3), (2, 3), (11, 0)] {
                 vcall!(device, 69, fn(u32, u32, u32) -> i32, 0, kind, value);
             }
             let q = |x: f32, y: f32, u: f32, v: f32| [x - 0.5, y - 0.5, 0.0, 1.0, u, v];
-            let quad = [q(0.0, 0.0, 0.0, 0.0), q(w, 0.0, 1.0, 0.0), q(0.0, h, 0.0, 1.0), q(w, h, 1.0, 1.0)];
-            vcall!(device, 83, fn(u32, u32, *const [f32; 6], u32) -> i32, 5, 2, quad.as_ptr(), 24);
+            let quad = [
+                q(0.0, 0.0, 0.0, 0.0),
+                q(w, 0.0, 1.0, 0.0),
+                q(0.0, h, 0.0, 1.0),
+                q(w, h, 1.0, 1.0),
+            ];
+            vcall!(
+                device,
+                83,
+                fn(u32, u32, *const [f32; 6], u32) -> i32,
+                5,
+                2,
+                quad.as_ptr(),
+                24
+            );
             vcall!(device, 42, fn() -> i32);
             super::drew("Direct3D 9");
         }
@@ -572,7 +757,11 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     }
     // S_PRESENT_OCCLUDED (9Ex): a split-screen copy's window is behind the session's, and
     // is answered as shown so it keeps drawing.
-    if hr == 0x0876_0868 && crate::window::in_pane() { 0 } else { hr }
+    if hr == 0x0876_0868 && crate::window::in_pane() {
+        0
+    } else {
+        hr
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -635,7 +824,13 @@ fn note_size(dev: usize, pp: *const PresentParameters, hwnd: usize, hr: i32) {
         return;
     }
     let (w, h, own) = unsafe { ((*pp).width, (*pp).height, (*pp).window) };
-    let wnd = if own != 0 { own } else if hwnd != 0 { hwnd } else { crate::window::game_window() };
+    let wnd = if own != 0 {
+        own
+    } else if hwnd != 0 {
+        hwnd
+    } else {
+        crate::window::game_window()
+    };
     if w > 0 && h > 0 {
         super::fullscreen::note_requested(dev, w, h, wnd, "Direct3D 9");
     } else {
@@ -753,7 +948,10 @@ fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
     if uncap && fixed.interval != D3DPRESENT_INTERVAL_IMMEDIATE {
         fixed.interval = D3DPRESENT_INTERVAL_IMMEDIATE;
         crate::log_throttled!(1, |_| {
-            log!("video: Direct3D 9 hidden window uses D3DPRESENT_INTERVAL_IMMEDIATE (was {:#x}) so it doesn't double-VSync behind the compositor", game.interval);
+            log!(
+                "video: Direct3D 9 hidden window uses D3DPRESENT_INTERVAL_IMMEDIATE (was {:#x}) so it doesn't double-VSync behind the compositor",
+                game.interval
+            );
         });
     }
     if want_fs && (fixed.interval, fixed.format) != (game.interval, game.format) {
@@ -784,7 +982,12 @@ struct Values {
 
 impl PresentParameters {
     fn clone_values(&self) -> Values {
-        Values { windowed: self.windowed, refresh: self.refresh, interval: self.interval, format: self.format }
+        Values {
+            windowed: self.windowed,
+            refresh: self.refresh,
+            interval: self.interval,
+            format: self.format,
+        }
     }
 
     fn set_values(&mut self, v: Values) {
@@ -801,10 +1004,23 @@ impl PresentParameters {
 /// to the desktop's format.
 fn windowed_values(v: Values) -> Values {
     // D3DPRESENT_INTERVAL_TWO, THREE, FOUR.
-    let interval = if matches!(v.interval, 2 | 4 | 8) { 1 } else { v.interval };
+    let interval = if matches!(v.interval, 2 | 4 | 8) {
+        1
+    } else {
+        v.interval
+    };
     // D3DFMT_R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4, X4R4G4B4 -> D3DFMT_UNKNOWN.
-    let format = if matches!(v.format, 23 | 24 | 25 | 26 | 30) { 0 } else { v.format };
-    Values { windowed: 1, refresh: 0, interval, format }
+    let format = if matches!(v.format, 23 | 24 | 25 | 26 | 30) {
+        0
+    } else {
+        v.format
+    };
+    Values {
+        windowed: 1,
+        refresh: 0,
+        interval,
+        format,
+    }
 }
 
 #[cfg(test)]
@@ -813,17 +1029,51 @@ mod tests {
 
     #[test]
     fn fullscreen_only_values_are_made_windowed() {
-        let v = windowed_values(Values { windowed: 0, refresh: 144, interval: 2, format: 23 });
-        assert_eq!(v, Values { windowed: 1, refresh: 0, interval: 1, format: 0 });
-        let v = windowed_values(Values { windowed: 0, refresh: 60, interval: 0x8000_0000, format: 22 });
-        assert_eq!((v.interval, v.format), (0x8000_0000, 22), "immediate and X8R8G8B8 stay");
+        let v = windowed_values(Values {
+            windowed: 0,
+            refresh: 144,
+            interval: 2,
+            format: 23,
+        });
+        assert_eq!(
+            v,
+            Values {
+                windowed: 1,
+                refresh: 0,
+                interval: 1,
+                format: 0
+            }
+        );
+        let v = windowed_values(Values {
+            windowed: 0,
+            refresh: 60,
+            interval: 0x8000_0000,
+            format: 22,
+        });
+        assert_eq!(
+            (v.interval, v.format),
+            (0x8000_0000, 22),
+            "immediate and X8R8G8B8 stay"
+        );
     }
 
     #[test]
     fn throwaway_behavior_sets_fpu_preserve() {
-        assert_ne!(THROWAWAY_BEHAVIOR & 0x02, 0, "D3DCREATE_FPU_PRESERVE must be set");
-        assert_ne!(THROWAWAY_BEHAVIOR & 0x20, 0, "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set");
-        assert_ne!(THROWAWAY_BEHAVIOR & 0x0800, 0, "D3DCREATE_NOWINDOWCHANGES must be set");
+        assert_ne!(
+            THROWAWAY_BEHAVIOR & 0x02,
+            0,
+            "D3DCREATE_FPU_PRESERVE must be set"
+        );
+        assert_ne!(
+            THROWAWAY_BEHAVIOR & 0x20,
+            0,
+            "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set"
+        );
+        assert_ne!(
+            THROWAWAY_BEHAVIOR & 0x0800,
+            0,
+            "D3DCREATE_NOWINDOWCHANGES must be set"
+        );
         assert_eq!(THROWAWAY_DEVTYPES, [4, 1], "probe with NULLREF before HAL");
     }
 
@@ -840,7 +1090,9 @@ mod tests {
     fn fpu_guard_restores_x87_precision_control() {
         fn read_cw() -> u16 {
             let mut cw: u16 = 0;
-            unsafe { core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack, preserves_flags))
+            };
             cw
         }
         let before = read_cw();
@@ -849,9 +1101,15 @@ mod tests {
             // Clear precision control bits (bits 8..=9 -> 00 = 24-bit single precision),
             // as Direct3D 9 CreateDevice does without D3DCREATE_FPU_PRESERVE.
             let single = before & !0x0300;
-            unsafe { core::arch::asm!("fldcw [{}]", in(reg) &single, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!("fldcw [{}]", in(reg) &single, options(nostack, preserves_flags))
+            };
             assert_eq!(read_cw() & 0x0300, 0);
         }
-        assert_eq!(read_cw(), before, "FpuGuard must restore the calling thread's x87 control word");
+        assert_eq!(
+            read_cw(),
+            before,
+            "FpuGuard must restore the calling thread's x87 control word"
+        );
     }
 }

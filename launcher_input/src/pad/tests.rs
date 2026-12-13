@@ -17,7 +17,10 @@ fn known_reports_parse() {
     r[8] = 255;
     let s = parse_known(0x054c, 0x09cc, &r).unwrap();
     assert_eq!(s.buttons, SOUTH | RIGHT | HOME | RSTICK);
-    assert!(s.rx > 0.99 && s.ry.abs() < 0.01 && s.lt > 0.99 && s.rt == 0.0, "{s:?}");
+    assert!(
+        s.rx > 0.99 && s.ry.abs() < 0.01 && s.lt > 0.99 && s.rt == 0.0,
+        "{s:?}"
+    );
     // DualSense over USB: triggers right after the sticks, buttons from byte 7.
     let mut d = vec![0u8; 64];
     d[0] = 0x01;
@@ -26,7 +29,10 @@ fn known_reports_parse() {
     d[8] = 0x20 | 8;
     let s = parse_known(0x054c, 0x0ce6, &d).unwrap();
     assert_eq!(s.buttons, SOUTH);
-    assert!(s.ry > 0.99 && s.rt > 0.78 && s.lt == 0.0, "right stick up, R2 most of the way: {s:?}");
+    assert!(
+        s.ry > 0.99 && s.rt > 0.78 && s.lt == 0.0,
+        "right stick up, R2 most of the way: {s:?}"
+    );
     // Switch Pro simple report: A (east) and home.
     let s = parse_known(0x057e, 0x2009, &[0x3f, 0x02, 0x10, 0x08]).unwrap();
     assert_eq!(s.buttons, EAST | HOME);
@@ -51,22 +57,44 @@ fn known_reports_parse() {
     x[14..16].copy_from_slice(&16384i16.to_le_bytes());
     let s = from_xinput(&x);
     assert_eq!(s.buttons, SOUTH | START | UP | RSTICK);
-    assert!(s.rx == -1.0 && (s.ry - 0.5).abs() < 0.01 && s.lt == 1.0 && s.rt == 0.0, "{s:?}");
+    assert!(
+        s.rx == -1.0 && (s.ry - 0.5).abs() < 0.01 && s.lt == 1.0 && s.rt == 0.0,
+        "{s:?}"
+    );
     // Stick folds into the d-pad.
-    assert_eq!(State { ly: -0.9, ..Default::default() }.with_stick(), DOWN);
+    assert_eq!(
+        State {
+            ly: -0.9,
+            ..Default::default()
+        }
+        .with_stick(),
+        DOWN
+    );
 }
 
 /// A diagonal push is one direction, the axis pushed further; a held direction
 /// lets go only under 0.35, and turning the stick hands over to the next.
 #[test]
 fn the_stick_is_one_direction_with_hysteresis() {
-    let st = |lx: f32, ly: f32| State { lx, ly, ..Default::default() };
-    assert_eq!(st(0.6, -0.8).stick(0), DOWN, "down and a little right is down");
+    let st = |lx: f32, ly: f32| State {
+        lx,
+        ly,
+        ..Default::default()
+    };
+    assert_eq!(
+        st(0.6, -0.8).stick(0),
+        DOWN,
+        "down and a little right is down"
+    );
     assert_eq!(st(0.8, -0.6).stick(0), RIGHT);
     assert_eq!(st(0.0, 0.45).stick(0), 0, "not yet half way");
     assert_eq!(st(0.0, 0.45).stick(UP), UP, "held: still up");
     assert_eq!(st(0.0, 0.3).stick(UP), 0, "let go");
-    assert_eq!(st(0.7, 0.4).stick(UP), UP, "turning: up holds while it's past 0.35");
+    assert_eq!(
+        st(0.7, 0.4).stick(UP),
+        UP,
+        "turning: up holds while it's past 0.35"
+    );
     assert_eq!(st(0.8, 0.2).stick(UP), RIGHT, "then right takes over");
 }
 
@@ -79,7 +107,11 @@ fn generic_values_follow_their_ranges() {
     assert!(near(stick(0, u8r), -1.0) && near(stick(255, u8r), 1.0) && near(stick(128, u8r), 0.0));
     // Signed 16-bit: -1 arrives as 0xFFFF and is centred, not full right.
     let s16 = Some(Range::new(-32768, 32767, 16));
-    assert!(near(stick(0xFFFF, s16), 0.0) && near(stick(0x8000, s16), -1.0) && near(stick(0x7FFF, s16), 1.0));
+    assert!(
+        near(stick(0xFFFF, s16), 0.0)
+            && near(stick(0x8000, s16), -1.0)
+            && near(stick(0x7FFF, s16), 1.0)
+    );
     // 10-bit and 12-bit sticks: their own middle is centred.
     assert!(near(stick(512, Some(Range::new(0, 1023, 10))), 0.0));
     assert!(near(stick(2048, Some(Range::new(0, 4095, 12))), 0.0));
@@ -90,9 +122,20 @@ fn generic_values_follow_their_ranges() {
     assert!(near(stick(128, None), 0.0) && near(stick(32768, None), 0.0));
     // Hat 0-7 with 8 as null, hat 1-8 with 0 as null, and 4-way 0-3.
     let h07 = Some(Range::new(0, 7, 4));
-    assert_eq!((hat_in(0, h07), hat_in(3, h07), hat_in(8, h07), hat_in(15, h07)), (UP, RIGHT | DOWN, 0, 0));
+    assert_eq!(
+        (
+            hat_in(0, h07),
+            hat_in(3, h07),
+            hat_in(8, h07),
+            hat_in(15, h07)
+        ),
+        (UP, RIGHT | DOWN, 0, 0)
+    );
     let h18 = Some(Range::new(1, 8, 4));
-    assert_eq!((hat_in(1, h18), hat_in(8, h18), hat_in(0, h18)), (UP, LEFT | UP, 0));
+    assert_eq!(
+        (hat_in(1, h18), hat_in(8, h18), hat_in(0, h18)),
+        (UP, LEFT | UP, 0)
+    );
     let h03 = Some(Range::new(0, 3, 2));
     assert_eq!((hat_in(1, h03), hat_in(3, h03)), (RIGHT, LEFT));
     assert_eq!((hat_in(2, None), hat_in(258, None)), (RIGHT, 0));
@@ -129,13 +172,25 @@ fn reader_threads_stop_and_are_joined() {
     let pipe_ends = {
         use windows_sys::Win32::System::Pipes::CreatePipe;
         let (mut r, mut w) = (std::ptr::null_mut(), std::ptr::null_mut());
-        assert_ne!(unsafe { CreatePipe(&mut r, &mut w, std::ptr::null(), 0) }, 0);
+        assert_ne!(
+            unsafe { CreatePipe(&mut r, &mut w, std::ptr::null(), 0) },
+            0
+        );
         let (rh, t) = (r as usize, threads.clone());
         // Blocked in a read nothing ever answers, like a quiet controller's.
         assert!(threads.spawn("test-blocked", move || {
             while !t.stopping() {
                 let (mut buf, mut got) = ([0u8; 8], 0u32);
-                if unsafe { windows_sys::Win32::Storage::FileSystem::ReadFile(rh as _, buf.as_mut_ptr(), 8, &mut got, std::ptr::null_mut()) } == 0 {
+                if unsafe {
+                    windows_sys::Win32::Storage::FileSystem::ReadFile(
+                        rh as _,
+                        buf.as_mut_ptr(),
+                        8,
+                        &mut got,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
                     break;
                 }
             }
@@ -143,11 +198,21 @@ fn reader_threads_stop_and_are_joined() {
         (r, w)
     };
     let t0 = Instant::now();
-    assert!(threads.stop_all(Duration::from_secs(5)), "every thread ended");
-    assert!(t0.elapsed() < Duration::from_secs(2), "promptly: {:?}", t0.elapsed());
+    assert!(
+        threads.stop_all(Duration::from_secs(5)),
+        "every thread ended"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "promptly: {:?}",
+        t0.elapsed()
+    );
     assert_eq!(ran.load(Ordering::SeqCst), 3);
     assert!(threads.handles.lock().is_empty());
-    assert!(!threads.spawn("too-late", || {}), "nothing starts once stopping");
+    assert!(
+        !threads.spawn("too-late", || {}),
+        "nothing starts once stopping"
+    );
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::Foundation::CloseHandle(pipe_ends.0);
@@ -178,7 +243,10 @@ fn readings_list_each_controller_apart() {
     let r = pads.readings();
     assert_eq!(r.len(), 1, "{r:?}");
     let r0 = r[0].as_ref().unwrap();
-    assert_eq!((r0.name.as_str(), r0.state.buttons, r0.style), ("XInput slot 1", SOUTH | UP, Style::Xbox));
+    assert_eq!(
+        (r0.name.as_str(), r0.state.buttons, r0.style),
+        ("XInput slot 1", SOUTH | UP, Style::Xbox)
+    );
 }
 
 /// A controller keeps its seat: the first one seen going away leaves seat 0 empty
@@ -190,8 +258,16 @@ fn a_controller_keeps_its_seat_while_another_is_away() {
     let mut pads = Pads::new();
     pads.xinput = Some(fake_two);
     pads.last_scan = Some(Instant::now());
-    let names = |pads: &Pads| pads.readings().iter().map(|r| r.as_ref().map(|r| r.name.clone())).collect::<Vec<_>>();
-    let (s0, s1) = (Some("XInput slot 0".to_string()), Some("XInput slot 1".to_string()));
+    let names = |pads: &Pads| {
+        pads.readings()
+            .iter()
+            .map(|r| r.as_ref().map(|r| r.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (s0, s1) = (
+        Some("XInput slot 0".to_string()),
+        Some("XInput slot 1".to_string()),
+    );
     FAKE_SLOT0.store(true, Ordering::Relaxed);
     pads.poll();
     assert_eq!(names(&pads), [s0.clone(), s1.clone()]);
@@ -220,17 +296,33 @@ fn a_controller_takes_a_seat_when_its_first_used() {
     let mut pads = Pads::new();
     pads.xinput = Some(fake_two);
     pads.last_scan = Some(Instant::now());
-    let names = |pads: &Pads| pads.readings().iter().map(|r| r.as_ref().map(|r| r.name.clone())).collect::<Vec<_>>();
+    let names = |pads: &Pads| {
+        pads.readings()
+            .iter()
+            .map(|r| r.as_ref().map(|r| r.name.clone()))
+            .collect::<Vec<_>>()
+    };
     FAKE_SLOT0.store(true, Ordering::Relaxed);
     FAKE_SLOT0_BUTTONS.store(0, Ordering::Relaxed);
     pads.poll();
-    assert_eq!(names(&pads), [Some("XInput slot 1".to_string())], "slot 0 idle: no seat");
+    assert_eq!(
+        names(&pads),
+        [Some("XInput slot 1".to_string())],
+        "slot 0 idle: no seat"
+    );
     assert_eq!(pads.per, [SOUTH]);
     FAKE_SLOT0_BUTTONS.store(0x2000, Ordering::Relaxed);
     pads.poll();
     FAKE_SLOT0_BUTTONS.store(0, Ordering::Relaxed);
     pads.poll();
-    assert_eq!(names(&pads), [Some("XInput slot 1".to_string()), Some("XInput slot 0".to_string())], "kept once used");
+    assert_eq!(
+        names(&pads),
+        [
+            Some("XInput slot 1".to_string()),
+            Some("XInput slot 0".to_string())
+        ],
+        "kept once used"
+    );
     FAKE_SLOT0_BUTTONS.store(0x2000, Ordering::Relaxed);
 }
 
@@ -242,29 +334,52 @@ fn claim_press_sets_on_first_use_and_clears_on_release_and_swap() {
     FAKE_PADS[1].store(0, Ordering::Relaxed);
     poll(&mut pads);
     let r = pads.readings();
-    assert!(r[0].as_ref().unwrap().claim_press, "first_use button press sets claim_press");
+    assert!(
+        r[0].as_ref().unwrap().claim_press,
+        "first_use button press sets claim_press"
+    );
     assert!(r[1].is_none());
     // Swapping clears claim_press on both seats even while the button stays held.
     pads.swap(0, 1);
     let r = pads.readings();
     assert!(r[0].is_none());
-    assert!(!r[1].as_ref().unwrap().claim_press, "swap clears claim_press");
+    assert!(
+        !r[1].as_ref().unwrap().claim_press,
+        "swap clears claim_press"
+    );
     // Second pad claims seat 0 via first_use, then releasing clears claim_press.
     FAKE_PADS[1].store(0x2000, Ordering::Relaxed);
     poll(&mut pads);
     assert!(pads.readings()[0].as_ref().unwrap().claim_press);
     FAKE_PADS[1].store(0, Ordering::Relaxed);
     poll(&mut pads);
-    assert!(!pads.readings()[0].as_ref().unwrap().claim_press, "button release clears claim_press");
+    assert!(
+        !pads.readings()[0].as_ref().unwrap().claim_press,
+        "button release clears claim_press"
+    );
 }
 
 #[test]
 fn resting_sticks_and_triggers_are_not_use() {
-    let rest = State { lx: 0.1, ly: -0.2, rx: 0.05, ry: 0.0, lt: 0.1, rt: 0.0, buttons: 0 };
+    let rest = State {
+        lx: 0.1,
+        ly: -0.2,
+        rx: 0.05,
+        ry: 0.0,
+        lt: 0.1,
+        rt: 0.0,
+        buttons: 0,
+    };
     assert!(!rest.in_use());
     assert!(State { ly: 0.8, ..rest }.in_use());
     assert!(State { rt: 0.9, ..rest }.in_use());
-    assert!(State { buttons: START, ..rest }.in_use());
+    assert!(
+        State {
+            buttons: START,
+            ..rest
+        }
+        .in_use()
+    );
 }
 
 /// Slot 0 there while `FAKE_SLOT0` says so (holding `FAKE_SLOT0_BUTTONS`), slot 1
@@ -272,7 +387,10 @@ fn resting_sticks_and_triggers_are_not_use() {
 unsafe extern "system" fn fake_two(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
     match pad {
         0 if FAKE_SLOT0.load(Ordering::Relaxed) => {
-            unsafe { (&mut *s)[4..6].copy_from_slice(&FAKE_SLOT0_BUTTONS.load(Ordering::Relaxed).to_le_bytes()) };
+            unsafe {
+                (&mut *s)[4..6]
+                    .copy_from_slice(&FAKE_SLOT0_BUTTONS.load(Ordering::Relaxed).to_le_bytes())
+            };
             0
         }
         1 => {
@@ -319,11 +437,15 @@ fn home_counts_only_after_it_was_seen_up() {
 
 /// XInput slots as the tests set them: `u32::MAX` for an empty slot, else its
 /// `wButtons`.
-static FAKE_PADS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 4];
+static FAKE_PADS: [std::sync::atomic::AtomicU32; 4] =
+    [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 4];
 /// The tests that use FAKE_PADS run one at a time.
 static FAKE_PADS_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
 unsafe extern "system" fn fake_pads(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
-    match FAKE_PADS.get(pad as usize).map(|b| b.load(Ordering::Relaxed)) {
+    match FAKE_PADS
+        .get(pad as usize)
+        .map(|b| b.load(Ordering::Relaxed))
+    {
         Some(b) if b != u32::MAX => {
             unsafe { (&mut *s)[4..6].copy_from_slice(&(b as u16).to_le_bytes()) };
             0
@@ -361,8 +483,18 @@ fn add_hid(pads: &Pads, path: &str, serial_key: u64) -> (Arc<Mutex<State>>, Arc<
     add_hid_styled(pads, path, 0x054c, 0x09cc, Style::PlayStation, serial_key)
 }
 
-fn add_hid_styled(pads: &Pads, path: &str, vid: u16, pid: u16, style: Style, serial_key: u64) -> (Arc<Mutex<State>>, Arc<AtomicBool>) {
-    let (state, alive) = (Arc::new(Mutex::new(State::default())), Arc::new(AtomicBool::new(true)));
+fn add_hid_styled(
+    pads: &Pads,
+    path: &str,
+    vid: u16,
+    pid: u16,
+    style: Style,
+    serial_key: u64,
+) -> (Arc<Mutex<State>>, Arc<AtomicBool>) {
+    let (state, alive) = (
+        Arc::new(Mutex::new(State::default())),
+        Arc::new(AtomicBool::new(true)),
+    );
     let h = Hid {
         path: path.into(),
         #[cfg(unix)]
@@ -387,7 +519,10 @@ fn add_hid_styled(pads: &Pads, path: &str, vid: u16, pid: u16, style: Style, ser
 }
 
 fn names(pads: &Pads) -> Vec<Option<String>> {
-    pads.readings().iter().map(|r| r.as_ref().map(|r| r.name.clone())).collect()
+    pads.readings()
+        .iter()
+        .map(|r| r.as_ref().map(|r| r.name.clone()))
+        .collect()
 }
 
 /// A keyboard player's seat takes no controller; one that has been playing with the
@@ -398,19 +533,39 @@ fn controllers_take_the_open_seats_in_order() {
     pads.set_open(vec![Open::Later, Open::No, Open::Yes]);
     set_x(0, 0x1000);
     poll(&mut pads);
-    assert_eq!(pads.newly_seated, [(2, "XInput slot 0".to_string())], "past the keyboard players, to player 3");
+    assert_eq!(
+        pads.newly_seated,
+        [(2, "XInput slot 0".to_string())],
+        "past the keyboard players, to player 3"
+    );
     set_x(1, 0x2000);
     poll(&mut pads);
-    assert_eq!(pads.newly_seated, [(0, "XInput slot 1".to_string())], "the one who was on the keyboard takes the next");
+    assert_eq!(
+        pads.newly_seated,
+        [(0, "XInput slot 1".to_string())],
+        "the one who was on the keyboard takes the next"
+    );
     set_x(2, 0x4000);
     poll(&mut pads);
     assert!(pads.newly_seated.is_empty(), "no seat left");
     assert_eq!(pads.per, [EAST, 0, SOUTH]);
-    assert_eq!(pads.spare, WEST, "the seatless one works the focused overlay");
-    assert!(pads.notes.iter().any(|n| n.contains("no player's seat is open")), "{:?}", pads.notes);
+    assert_eq!(
+        pads.spare, WEST,
+        "the seatless one works the focused overlay"
+    );
+    assert!(
+        pads.notes
+            .iter()
+            .any(|n| n.contains("no player's seat is open")),
+        "{:?}",
+        pads.notes
+    );
     // A seat closed lets its controller go.
     pads.set_open(vec![Open::No, Open::No, Open::Yes]);
-    assert_eq!(names(&pads), [None, None, Some("XInput slot 0".to_string())]);
+    assert_eq!(
+        names(&pads),
+        [None, None, Some("XInput slot 0".to_string())]
+    );
 }
 
 /// One pad read twice (a remapper's virtual Xbox pad and the real one) takes one
@@ -421,10 +576,21 @@ fn one_pad_seen_twice_takes_one_seat() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (ds4, _alive) = add_hid(&pads, "hid-ds4", 7);
     set_x(0, 0x1000);
-    *ds4.lock() = State { buttons: SOUTH, ..Default::default() };
+    *ds4.lock() = State {
+        buttons: SOUTH,
+        ..Default::default()
+    };
     poll(&mut pads);
-    assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None], "one seat, not two");
-    assert!(pads.notes.iter().any(|n| n.contains("one pad seen twice")), "{:?}", pads.notes);
+    assert_eq!(
+        names(&pads),
+        [Some("XInput slot 0".to_string()), None],
+        "one seat, not two"
+    );
+    assert!(
+        pads.notes.iter().any(|n| n.contains("one pad seen twice")),
+        "{:?}",
+        pads.notes
+    );
     assert!(pads.spare == 0, "the twin works nothing of its own");
     set_x(0, 0);
     *ds4.lock() = State::default();
@@ -432,14 +598,21 @@ fn one_pad_seen_twice_takes_one_seat() {
     // The real one's press a poll behind the virtual one's is the same pad's too.
     set_x(0, 0x2000);
     poll(&mut pads);
-    *ds4.lock() = State { buttons: EAST, ..Default::default() };
+    *ds4.lock() = State {
+        buttons: EAST,
+        ..Default::default()
+    };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     // The remapper closes: its pad goes, the real one keeps the seat.
     set_x(0, u32::MAX);
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("HID 054c:09cc".to_string()), None]);
-    assert!(pads.notes.iter().any(|n| n.contains("keeps its seat 0")), "{:?}", pads.notes);
+    assert!(
+        pads.notes.iter().any(|n| n.contains("keeps its seat 0")),
+        "{:?}",
+        pads.notes
+    );
 }
 
 /// Two players (an XInput pad and a HID pad) who happened to press the same button at
@@ -451,11 +624,17 @@ fn a_twin_that_disagrees_is_a_controller_of_its_own() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (hid, _alive) = add_hid(&pads, "hid-twin-check", 99);
     set_x(0, 0x1000);
-    *hid.lock() = State { buttons: SOUTH, ..Default::default() };
+    *hid.lock() = State {
+        buttons: SOUTH,
+        ..Default::default()
+    };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     set_x(0, 0);
-    *hid.lock() = State { buttons: EAST, ..Default::default() };
+    *hid.lock() = State {
+        buttons: EAST,
+        ..Default::default()
+    };
     let mut told = false;
     for _ in 0..TWIN_DISAGREES {
         poll(&mut pads);
@@ -464,9 +643,18 @@ fn a_twin_that_disagrees_is_a_controller_of_its_own() {
     assert!(told);
     *hid.lock() = State::default();
     poll(&mut pads);
-    *hid.lock() = State { buttons: EAST, ..Default::default() };
+    *hid.lock() = State {
+        buttons: EAST,
+        ..Default::default()
+    };
     poll(&mut pads);
-    assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), Some("HID 054c:09cc".to_string())]);
+    assert_eq!(
+        names(&pads),
+        [
+            Some("XInput slot 0".to_string()),
+            Some("HID 054c:09cc".to_string())
+        ]
+    );
 }
 
 /// Two distinct XInput slots pressing the same button at the exact same poll both
@@ -479,7 +667,13 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     set_x(0, 0x1000);
     set_x(1, 0x1000);
     poll(&mut pads);
-    assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), Some("XInput slot 1".to_string())]);
+    assert_eq!(
+        names(&pads),
+        [
+            Some("XInput slot 0".to_string()),
+            Some("XInput slot 1".to_string())
+        ]
+    );
     // Exact-count Auto pre-seating at boot (3 pads for 3 Auto seats).
     let mut pads3 = Pads::new();
     pads3.xinput = Some(fake_pads);
@@ -491,7 +685,14 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     set_x(1, 0);
     set_x(2, 0);
     poll(&mut pads3);
-    assert_eq!(names(&pads3), [Some("XInput slot 0".into()), Some("XInput slot 1".into()), Some("XInput slot 2".into())]);
+    assert_eq!(
+        names(&pads3),
+        [
+            Some("XInput slot 0".into()),
+            Some("XInput slot 1".into()),
+            Some("XInput slot 2".into())
+        ]
+    );
     // Analog-only remapper twin (stick pushed, no buttons) is suppressed as a twin,
     // and a drifting stick never blocks a fresh button press from claiming a seat.
     let mut pads4 = Pads::new();
@@ -500,7 +701,10 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.last_scan = Some(Instant::now());
     pads4.set_open(vec![Open::Yes, Open::Yes]);
     let (h, _a) = add_hid(&pads4, "hid-drift", 55);
-    *h.lock() = State { lx: 0.7, ..Default::default() };
+    *h.lock() = State {
+        lx: 0.7,
+        ..Default::default()
+    };
     set_x(0, u32::MAX);
     set_x(1, u32::MAX);
     set_x(2, u32::MAX);
@@ -509,7 +713,11 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.set_open(vec![Open::No, Open::No]);
     poll(&mut pads4);
     pads4.set_open(vec![Open::Yes, Open::No]);
-    *h.lock() = State { lx: 0.7, buttons: SOUTH, ..Default::default() };
+    *h.lock() = State {
+        lx: 0.7,
+        buttons: SOUTH,
+        ..Default::default()
+    };
     poll(&mut pads4);
     assert_eq!(names(&pads4)[0], Some("HID 054c:09cc".into()));
 }
@@ -521,7 +729,10 @@ fn seats_follow_serials_and_are_reused_last() {
     let (_g, mut pads) = fake_session();
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (a, a_alive) = add_hid(&pads, "usb-path-a", 42);
-    *a.lock() = State { buttons: NORTH, ..Default::default() };
+    *a.lock() = State {
+        buttons: NORTH,
+        ..Default::default()
+    };
     poll(&mut pads);
     assert_eq!(pads.newly_seated, [(0, "HID 054c:09cc".to_string())]);
     // Unplugged, back over Bluetooth on another path.
@@ -529,10 +740,17 @@ fn seats_follow_serials_and_are_reused_last() {
     poll(&mut pads);
     assert_eq!(names(&pads), [None, None]);
     let (b, b_alive) = add_hid(&pads, "bt-path-b", 42);
-    *b.lock() = State { buttons: NORTH, ..Default::default() };
+    *b.lock() = State {
+        buttons: NORTH,
+        ..Default::default()
+    };
     poll(&mut pads);
     assert!(pads.newly_seated.is_empty(), "{:?}", pads.newly_seated);
-    assert_eq!(names(&pads), [Some("HID 054c:09cc".to_string()), None], "its own seat again");
+    assert_eq!(
+        names(&pads),
+        [Some("HID 054c:09cc".to_string()), None],
+        "its own seat again"
+    );
     // Player 1's pad away and player 2 seated: a third pad takes player 1's seat.
     set_x(0, 0x1000);
     poll(&mut pads);
@@ -542,7 +760,13 @@ fn seats_follow_serials_and_are_reused_last() {
     set_x(1, 0x2000);
     poll(&mut pads);
     assert_eq!(pads.newly_seated, [(0, "XInput slot 1".to_string())]);
-    assert!(pads.notes.iter().any(|n| n.contains("is away, so XInput slot 1 takes it")), "{:?}", pads.notes);
+    assert!(
+        pads.notes
+            .iter()
+            .any(|n| n.contains("is away, so XInput slot 1 takes it")),
+        "{:?}",
+        pads.notes
+    );
 }
 
 /// The overlay swaps two players' controllers, or frees one's for the next pressed.
@@ -556,17 +780,30 @@ fn seats_swap_and_free() {
     poll(&mut pads);
     pads.swap(0, 1);
     poll(&mut pads);
-    assert_eq!(names(&pads), [Some("XInput slot 1".to_string()), Some("XInput slot 0".to_string())]);
+    assert_eq!(
+        names(&pads),
+        [
+            Some("XInput slot 1".to_string()),
+            Some("XInput slot 0".to_string())
+        ]
+    );
     assert_eq!(pads.per, [EAST, SOUTH]);
     let info = pads.seat_info();
-    assert_eq!(info[0].as_ref().map(|i| (i.name.as_str(), i.here)), Some(("XInput slot 1", true)));
+    assert_eq!(
+        info[0].as_ref().map(|i| (i.name.as_str(), i.here)),
+        Some(("XInput slot 1", true))
+    );
     pads.free(1);
     assert_eq!(pads.seat_info()[1], None);
     set_x(0, 0);
     poll(&mut pads);
     set_x(0, 0x1000);
     poll(&mut pads);
-    assert_eq!(pads.newly_seated, [(1, "XInput slot 0".to_string())], "the next one pressed takes it");
+    assert_eq!(
+        pads.newly_seated,
+        [(1, "XInput slot 0".to_string())],
+        "the next one pressed takes it"
+    );
 }
 
 /// Generic pads' triggers: one axis each, or both on one; the Switch Pro's simple
@@ -575,7 +812,9 @@ fn seats_swap_and_free() {
 fn generic_triggers_and_switch_sticks() {
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     let r = Some(Range::new(0, 1023, 10));
-    assert!(near(pulled_by(0, r), 0.0) && near(pulled_by(1023, r), 1.0) && near(pulled_by(512, r), 0.5));
+    assert!(
+        near(pulled_by(0, r), 0.0) && near(pulled_by(1023, r), 1.0) && near(pulled_by(512, r), 0.5)
+    );
     assert!(near(pulled_by(255, None), 1.0) && near(pulled_by(65535, None), 1.0));
     assert_eq!(shared_triggers(0.8), (0.8, 0.0));
     assert_eq!(shared_triggers(-0.5), (0.0, 0.5));
@@ -584,7 +823,10 @@ fn generic_triggers_and_switch_sticks() {
         r.extend_from_slice(&v.to_le_bytes());
     }
     let s = parse_known(0x057e, 0x2009, &r).unwrap();
-    assert!(near(s.lx, 1.0) && near(s.ly, 0.0) && near(s.rx, -1.0) && near(s.ry, 0.0), "{s:?}");
+    assert!(
+        near(s.lx, 1.0) && near(s.ly, 0.0) && near(s.rx, -1.0) && near(s.ry, 0.0),
+        "{s:?}"
+    );
 }
 
 #[test]
@@ -597,12 +839,31 @@ fn device_pins_and_kind_classification() {
     let h = DevicePin::Hid(0xfedc_ba98_7654_3210);
     assert_eq!(DevicePin::parse(&h.to_token()), Some(h));
     assert_eq!(DevicePin::parse("wgi:0"), None);
-    assert_eq!(classify_kind(0x02, 0x02, "", false, false), DeviceKind::Wheel);
-    assert_eq!(classify_kind(0x02, 0x01, "", false, false), DeviceKind::FlightStick);
-    assert_eq!(classify_kind(0x01, 0x04, "G29 Driving Force Racing Wheel", false, false), DeviceKind::Wheel);
-    assert_eq!(classify_kind(0x01, 0x04, "HOTAS Warthog", false, false), DeviceKind::FlightStick);
-    assert_eq!(classify_kind(0x01, 0x05, "Wireless Controller", false, false), DeviceKind::Gamepad);
-    assert!(is_supported_hid_usage(0x01, 0x08) && is_supported_hid_usage(0x02, 0x02) && !is_supported_hid_usage(0x01, 0x06));
+    assert_eq!(
+        classify_kind(0x02, 0x02, "", false, false),
+        DeviceKind::Wheel
+    );
+    assert_eq!(
+        classify_kind(0x02, 0x01, "", false, false),
+        DeviceKind::FlightStick
+    );
+    assert_eq!(
+        classify_kind(0x01, 0x04, "G29 Driving Force Racing Wheel", false, false),
+        DeviceKind::Wheel
+    );
+    assert_eq!(
+        classify_kind(0x01, 0x04, "HOTAS Warthog", false, false),
+        DeviceKind::FlightStick
+    );
+    assert_eq!(
+        classify_kind(0x01, 0x05, "Wireless Controller", false, false),
+        DeviceKind::Gamepad
+    );
+    assert!(
+        is_supported_hid_usage(0x01, 0x08)
+            && is_supported_hid_usage(0x02, 0x02)
+            && !is_supported_hid_usage(0x01, 0x06)
+    );
 }
 
 /// Pinned devices bind immediately without pressing a button and stay protected from
@@ -617,7 +878,14 @@ fn pinned_and_explicit_seats_pre_seat_at_boot() {
     set_x(0, 0);
     set_x(1, 0);
     poll(&mut pads);
-    assert_eq!(names(&pads), [None, Some("XInput slot 1".into()), Some("XInput slot 0".into())]);
+    assert_eq!(
+        names(&pads),
+        [
+            None,
+            Some("XInput slot 1".into()),
+            Some("XInput slot 0".into())
+        ]
+    );
     // A pinned seat rejects other controllers even when its pinned pad is unplugged.
     let mut pads2 = Pads::new();
     pads2.xinput = Some(fake_pads);
@@ -629,7 +897,11 @@ fn pinned_and_explicit_seats_pre_seat_at_boot() {
     set_x(0, 0x1000);
     set_x(1, u32::MAX);
     poll(&mut pads2);
-    assert_eq!(names(&pads2), [None, Some("XInput slot 0".into())], "unpinned pad skips pinned seat 0");
+    assert_eq!(
+        names(&pads2),
+        [None, Some("XInput slot 0".into())],
+        "unpinned pad skips pinned seat 0"
+    );
 }
 
 /// More than 4 Xbox controllers: slots 0..3 use XInput while #5+ route through WGI
@@ -641,7 +913,16 @@ fn more_than_four_xbox_controllers_route_via_wgi() {
     for s in 0..4 {
         set_x(s, 0);
     }
-    let make_wgi = |id: u64, buttons: u32| WgiPad { id, vid: 0x045E, pid: 0x0B12, product: format!("Xbox Pad {id}"), state: State { buttons, ..Default::default() } };
+    let make_wgi = |id: u64, buttons: u32| WgiPad {
+        id,
+        vid: 0x045E,
+        pid: 0x0B12,
+        product: format!("Xbox Pad {id}"),
+        state: State {
+            buttons,
+            ..Default::default()
+        },
+    };
     // 6 Xbox controllers total: 4 visible in XInput + all 6 in WGI.
     pads.wgi.set_fake(vec![
         make_wgi(1, 0),
@@ -654,8 +935,14 @@ fn more_than_four_xbox_controllers_route_via_wgi() {
     poll(&mut pads);
     // Controllers #5 and #6 claim seats 0 and 1 via WGI (`xinput: None` -> VirtualPad).
     let r = pads.readings();
-    assert_eq!(r[0].as_ref().map(|x| (x.xinput.is_none(), x.state.buttons)), Some((true, SOUTH)));
-    assert_eq!(r[1].as_ref().map(|x| (x.xinput.is_none(), x.state.buttons)), Some((true, EAST)));
+    assert_eq!(
+        r[0].as_ref().map(|x| (x.xinput.is_none(), x.state.buttons)),
+        Some((true, SOUTH))
+    );
+    assert_eq!(
+        r[1].as_ref().map(|x| (x.xinput.is_none(), x.state.buttons)),
+        Some((true, EAST))
+    );
     // Pressing A on XInput slot 0 + its WGI mirror #1 at the same moment claims ONE seat, not two.
     set_x(0, 0x1000);
     pads.wgi.set_fake(vec![
@@ -668,13 +955,26 @@ fn more_than_four_xbox_controllers_route_via_wgi() {
     ]);
     poll(&mut pads);
     assert_eq!(names(&pads)[2], Some("XInput slot 0".into()));
-    assert_eq!(names(&pads)[3], None, "WGI mirror of XInput slot 0 suppressed as twin");
+    assert_eq!(
+        names(&pads)[3],
+        None,
+        "WGI mirror of XInput slot 0 suppressed as twin"
+    );
     // Device list exposes XInput 1..4 plus Extended #5 and #6 (no duplicates).
     let list = pads.device_list();
     assert_eq!(list.len(), 6, "{list:?}");
-    assert!(list.iter().any(|d| d.id == "xinput:0" && d.badge == "XInput 1"));
-    assert!(list.iter().any(|d| d.id == DevicePin::Wgi(5).to_token() && d.badge == "Extended #5"));
-    assert!(list.iter().any(|d| d.id == DevicePin::Wgi(6).to_token() && d.badge == "Extended #6"));
+    assert!(
+        list.iter()
+            .any(|d| d.id == "xinput:0" && d.badge == "XInput 1")
+    );
+    assert!(
+        list.iter()
+            .any(|d| d.id == DevicePin::Wgi(5).to_token() && d.badge == "Extended #5")
+    );
+    assert!(
+        list.iter()
+            .any(|d| d.id == DevicePin::Wgi(6).to_token() && d.badge == "Extended #6")
+    );
 }
 
 #[test]
@@ -687,7 +987,10 @@ fn tentative_auto_preseat_migrates_until_confirmed_and_defers_when_ambiguous() {
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".into()), None]);
     assert!(pads.is_tentative(0), "partial Auto pre-seat is tentative");
-    assert!(pads.newly_seated.is_empty(), "tentative pre-seat suppresses boot toast");
+    assert!(
+        pads.newly_seated.is_empty(),
+        "tentative pre-seat suppresses boot toast"
+    );
     assert!(pads.has_any_physical_pad());
 
     // KB/M on Seat 0 migrates the untouched tentative pad to Seat 1.
@@ -700,9 +1003,16 @@ fn tentative_auto_preseat_migrates_until_confirmed_and_defers_when_ambiguous() {
     // First real button press confirms Seat 1 and emits newly_confirmed; migration is then refused.
     set_x(0, 0x1000);
     poll(&mut pads);
-    assert!(!pads.is_tentative(1), "first real input confirms tentative seat");
+    assert!(
+        !pads.is_tentative(1),
+        "first real input confirms tentative seat"
+    );
     assert_eq!(pads.newly_confirmed, [(1, "XInput slot 0".into())]);
-    assert_eq!(pads.migrate_tentative(1), None, "confirmed seat resists migration");
+    assert_eq!(
+        pads.migrate_tentative(1),
+        None,
+        "confirmed seat resists migration"
+    );
 }
 
 #[test]
@@ -714,7 +1024,11 @@ fn three_pads_with_two_auto_seats_defers_to_standby() {
     set_x(1, 0);
     set_x(2, 0);
     poll(&mut pads);
-    assert_eq!(names(&pads), [None, None], "3 pads > 2 Auto seats must not guess");
+    assert_eq!(
+        names(&pads),
+        [None, None],
+        "3 pads > 2 Auto seats must not guess"
+    );
     assert!(pads.has_any_physical_pad());
 }
 
@@ -746,20 +1060,63 @@ fn in_use_non_nav_ignores_dpad_and_left_stick() {
 
     // D-pad directions and Left Stick must NOT trigger in_use_non_nav.
     for dir in [UP, DOWN, LEFT, RIGHT] {
-        let s = State { buttons: dir, ..State::default() };
+        let s = State {
+            buttons: dir,
+            ..State::default()
+        };
         assert!(s.in_use());
-        assert!(!s.in_use_non_nav(), "D-pad {dir:#x} must not light up UI nav");
+        assert!(
+            !s.in_use_non_nav(),
+            "D-pad {dir:#x} must not light up UI nav"
+        );
     }
-    let lstick = State { lx: 0.9, ly: -0.8, ..State::default() };
+    let lstick = State {
+        lx: 0.9,
+        ly: -0.8,
+        ..State::default()
+    };
     assert!(lstick.in_use());
-    assert!(!lstick.in_use_non_nav(), "Left stick must not light up UI nav");
+    assert!(
+        !lstick.in_use_non_nav(),
+        "Left stick must not light up UI nav"
+    );
 
     // Face buttons, triggers, and right stick MUST still trigger in_use_non_nav.
-    assert!(State { buttons: SOUTH, ..State::default() }.in_use_non_nav());
-    assert!(State { lt: 0.8, ..State::default() }.in_use_non_nav());
-    assert!(State { rt: 0.8, ..State::default() }.in_use_non_nav());
-    assert!(State { rx: -0.9, ..State::default() }.in_use_non_nav());
-    assert!(State { ry: 0.9, ..State::default() }.in_use_non_nav());
+    assert!(
+        State {
+            buttons: SOUTH,
+            ..State::default()
+        }
+        .in_use_non_nav()
+    );
+    assert!(
+        State {
+            lt: 0.8,
+            ..State::default()
+        }
+        .in_use_non_nav()
+    );
+    assert!(
+        State {
+            rt: 0.8,
+            ..State::default()
+        }
+        .in_use_non_nav()
+    );
+    assert!(
+        State {
+            rx: -0.9,
+            ..State::default()
+        }
+        .in_use_non_nav()
+    );
+    assert!(
+        State {
+            ry: 0.9,
+            ..State::default()
+        }
+        .in_use_non_nav()
+    );
 }
 
 #[test]
@@ -821,7 +1178,10 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     let mut pads = Pads::new();
     pads.xinput_set = Some(fake_set);
     pads.connected[1] = true;
-    pads.x_state[1] = State { buttons: SOUTH, ..State::default() };
+    pads.x_state[1] = State {
+        buttons: SOUTH,
+        ..State::default()
+    };
     pads.rumble(Haptic::Tick);
     // Immediate second Tick within 40 ms is rate-limited.
     pads.rumble(Haptic::Tick);
@@ -830,7 +1190,10 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     // Switching active slot zeroes the previous slot before starting the new slot.
     pads.x_state[1] = State::default();
     pads.connected[2] = true;
-    pads.x_state[2] = State { buttons: SOUTH, ..State::default() };
+    pads.x_state[2] = State {
+        buttons: SOUTH,
+        ..State::default()
+    };
     pads.rumble(Haptic::Launch);
     // Expiring deadline via tick_rumble() zeroes the active motor.
     pads.x_rumble_until = Some((2, Instant::now() - Duration::from_millis(1)));
@@ -843,7 +1206,11 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     pads.x_last_active = Some(1);
     pads.rumble(Haptic::Launch);
     let calls = CALLS.lock().clone();
-    assert_eq!(calls.len(), 6, "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2), Launch(1): {calls:?}");
+    assert_eq!(
+        calls.len(),
+        6,
+        "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2), Launch(1): {calls:?}"
+    );
     assert_eq!(calls[0], (1, 0, 0x2600));
     assert_eq!(calls[1], (1, 0x1600, 0x3600));
     assert_eq!(calls[2], (1, 0, 0));
@@ -892,26 +1259,37 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
     let (_g, mut pads) = fake_session();
     // External DualSense enumerates before the built-in Steam Deck controller, and a
     // Steam Input virtual pad (28de:11ff) is already present at boot alongside them.
-    let (ps, _ps_alive) = add_hid_styled(&pads, "dev/event5", 0x054c, 0x0df2, Style::PlayStation, 1);
+    let (ps, _ps_alive) =
+        add_hid_styled(&pads, "dev/event5", 0x054c, 0x0df2, Style::PlayStation, 1);
     let (_deck, _deck_alive) = add_hid_styled(&pads, "dev/event9", 0x28de, 0x1205, Style::Xbox, 2);
-    let (vpad_ps, _vpad_ps_alive) = add_hid_styled(&pads, "dev/event11", 0x28de, 0x11ff, Style::Xbox, 3);
-    let (vpad_deck, _vpad_deck_alive) = add_hid_styled(&pads, "dev/event12", 0x28de, 0x11ff, Style::Xbox, 4);
+    let (vpad_ps, _vpad_ps_alive) =
+        add_hid_styled(&pads, "dev/event11", 0x28de, 0x11ff, Style::Xbox, 3);
+    let (vpad_deck, _vpad_deck_alive) =
+        add_hid_styled(&pads, "dev/event12", 0x28de, 0x11ff, Style::Xbox, 4);
     pads.scanned.store(true, Ordering::Release);
     pads.set_open(vec![Open::Yes, Open::Yes]);
     pads.poll();
 
     // Seat 0 (Player 1, built-in screen) gets the Steam Deck; Seat 1 gets the DualSense
     // (Steam Input virtual pads are skipped during boot pre-seating when physical pads exist).
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
+    assert!(
+        matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9")
+    );
+    assert!(
+        matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5")
+    );
 
     // DualSense + its Steam Input virtual pad pressing SOUTH together twins vpad_ps to
     // Seat 1 without stealing Seat 0 from the quiet Steam Deck.
     ps.lock().buttons = SOUTH;
     vpad_ps.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
+    assert!(
+        matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9")
+    );
+    assert!(
+        matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5")
+    );
     ps.lock().buttons = 0;
     vpad_ps.lock().buttons = 0;
     pads.poll();
@@ -920,8 +1298,12 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
     // it seamlessly takes Seat 0 from 28de:1205 while DualSense keeps Seat 1.
     vpad_deck.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
+    assert!(
+        matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12")
+    );
+    assert!(
+        matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5")
+    );
 }
 
 #[test]
@@ -934,14 +1316,18 @@ fn steam_deck_only_hands_off_seat_zero_before_taking_empty_seat_one() {
     pads.poll();
 
     // Only the physical Deck is tentatively seated on Seat 0; Seat 1 stays open.
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
+    assert!(
+        matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9")
+    );
     assert!(pads.seats[1].is_none());
 
     // When Steam Input's virtual pad fires, it replaces the quiet Deck on Seat 0 rather
     // than claiming Seat 1.
     vpad.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12"));
+    assert!(
+        matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12")
+    );
     assert!(pads.seats[1].is_none());
 }
 
@@ -956,7 +1342,8 @@ fn sync_device_list_skips_idle_and_detects_hotplug_and_activity() {
     assert!(cached.is_empty());
 
     // Plugging in a HID controller triggers a change; repeated idle ticks do not.
-    let (state, alive) = add_hid_styled(&pads, "dev/event20", 0x054c, 0x0ce6, Style::PlayStation, 77);
+    let (state, alive) =
+        add_hid_styled(&pads, "dev/event20", 0x054c, 0x0ce6, Style::PlayStation, 77);
     pads.poll();
     assert!(pads.sync_device_list(&mut sig, &mut cached));
     assert_eq!(cached.len(), 1);
@@ -981,13 +1368,33 @@ fn sync_device_list_skips_idle_and_detects_hotplug_and_activity() {
 fn should_keep_ig_prunes_unplugged_metadata_only_entries() {
     let present = vec!["\\\\?\\hid#vid_045e&pid_028e&ig_00#1".to_string()];
     // Live readable entry stays even if temporarily omitted from a snapshot.
-    assert!(hid::should_keep_ig(true, true, "\\\\?\\hid#vid_045e&pid_028e&ig_01#2", &present));
+    assert!(hid::should_keep_ig(
+        true,
+        true,
+        "\\\\?\\hid#vid_045e&pid_028e&ig_01#2",
+        &present
+    ));
     // Dead readable entry is pruned.
-    assert!(!hid::should_keep_ig(false, true, "\\\\?\\hid#vid_045e&pid_028e&ig_00#1", &present));
+    assert!(!hid::should_keep_ig(
+        false,
+        true,
+        "\\\\?\\hid#vid_045e&pid_028e&ig_00#1",
+        &present
+    ));
     // Metadata-only (!readable) entry stays while still present in hid_paths().
-    assert!(hid::should_keep_ig(true, false, "\\\\?\\hid#vid_045e&pid_028e&ig_00#1", &present));
+    assert!(hid::should_keep_ig(
+        true,
+        false,
+        "\\\\?\\hid#vid_045e&pid_028e&ig_00#1",
+        &present
+    ));
     // Metadata-only (!readable) entry is pruned once unplugged (absent from hid_paths()).
-    assert!(!hid::should_keep_ig(true, false, "\\\\?\\hid#vid_045e&pid_028e&ig_01#2", &present));
+    assert!(!hid::should_keep_ig(
+        true,
+        false,
+        "\\\\?\\hid#vid_045e&pid_028e&ig_01#2",
+        &present
+    ));
 }
 
 #[test]
@@ -1006,14 +1413,21 @@ fn publish_hid_state_quantizes_jitter_and_tracks_home_transitions() {
     let home0 = home_seq();
 
     // Sub-LSB analog jitter (< 16/32767) must not wake the session host.
-    let jitter = State { lx: 0.0001, ly: -0.0001, ..State::default() };
+    let jitter = State {
+        lx: 0.0001,
+        ly: -0.0001,
+        ..State::default()
+    };
     assert!(!publish_hid_state(&state, jitter));
     assert_eq!(input_seq(), seq0);
     assert_eq!(home_seq(), home0);
     assert_eq!(wakes.load(Ordering::Relaxed), 0);
 
     // Real button press wakes and bumps input_seq without bumping home_seq.
-    let pressed = State { buttons: SOUTH, ..State::default() };
+    let pressed = State {
+        buttons: SOUTH,
+        ..State::default()
+    };
     assert!(publish_hid_state(&state, pressed));
     assert!(input_seq() > seq0);
     assert_eq!(home_seq(), home0);
@@ -1021,7 +1435,10 @@ fn publish_hid_state_quantizes_jitter_and_tracks_home_transitions() {
 
     // HOME transition bumps both input_seq and home_seq so a full tick runs immediately.
     let seq1 = input_seq();
-    let home_down = State { buttons: SOUTH | HOME, ..State::default() };
+    let home_down = State {
+        buttons: SOUTH | HOME,
+        ..State::default()
+    };
     assert!(publish_hid_state(&state, home_down));
     assert!(input_seq() > seq1);
     assert!(home_seq() > home0);

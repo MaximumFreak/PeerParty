@@ -72,7 +72,11 @@ type GetAddrInfoExA = unsafe extern "system" fn(
     *mut *mut core::ffi::c_void,
 ) -> i32;
 type GetHostByName = unsafe extern "system" fn(*const i8) -> *mut u8;
-type DnsQueryEx = unsafe extern "system" fn(*const DnsQueryRequest, *mut DnsQueryResult, *mut core::ffi::c_void) -> i32;
+type DnsQueryEx = unsafe extern "system" fn(
+    *const DnsQueryRequest,
+    *mut DnsQueryResult,
+    *mut core::ffi::c_void,
+) -> i32;
 type RecordCopyEx = unsafe extern "system" fn(*const DnsRecord, u32, u32) -> *mut DnsRecord;
 
 static GAIEXA: OnceLock<GenericDetour<GetAddrInfoExA>> = OnceLock::new();
@@ -128,7 +132,12 @@ const CHARSET_ANSI: u32 = 3;
 /// A redirected name's answer to a DnsQuery: Some(Ok(record)) for an A query (the
 /// record allocated by dnsapi), Some(Err(code)) for an AAAA one, None to let the query
 /// go on as it is (not redirected, another type, or no DnsRecordCopyEx).
-fn dns_answer(host: &str, ty: u16, name: *const core::ffi::c_void, charset: u32) -> Option<Result<*mut DnsRecord, i32>> {
+fn dns_answer(
+    host: &str,
+    ty: u16,
+    name: *const core::ffi::c_void,
+    charset: u32,
+) -> Option<Result<*mut DnsRecord, i32>> {
     if ty != DNS_TYPE_A && ty != DNS_TYPE_AAAA {
         return None;
     }
@@ -140,13 +149,26 @@ fn dns_answer(host: &str, ty: u16, name: *const core::ffi::c_void, charset: u32)
 }
 
 /// An A record for `name` (a string in `charset`) at `ip`, allocated by dnsapi.
-fn a_record(copy: RecordCopyEx, ip: std::net::Ipv4Addr, name: *const core::ffi::c_void, charset: u32) -> Option<*mut DnsRecord> {
+fn a_record(
+    copy: RecordCopyEx,
+    ip: std::net::Ipv4Addr,
+    name: *const core::ffi::c_void,
+    charset: u32,
+) -> Option<*mut DnsRecord> {
     // Section answer (1), the name's character set in bits 3-4.
-    let rec = DnsRecord { next: std::ptr::null_mut(), name, ty: DNS_TYPE_A, data_len: 4, flags: 1 | (charset << 3), ttl: 60, reserved: 0, ip: u32::from_ne_bytes(ip.octets()) };
+    let rec = DnsRecord {
+        next: std::ptr::null_mut(),
+        name,
+        ty: DNS_TYPE_A,
+        data_len: 4,
+        flags: 1 | (charset << 3),
+        ttl: 60,
+        reserved: 0,
+        ip: u32::from_ne_bytes(ip.octets()),
+    };
     let made = unsafe { copy(&rec, charset, charset) };
     (!made.is_null()).then_some(made)
 }
-
 
 pub fn attach_winsock(exports: &[Export]) -> usize {
     let mut n = 0;
@@ -234,13 +256,16 @@ fn redirect(host: &str) -> Option<String> {
     if crate::net::skip("dns") {
         return None;
     }
-    crate::hub::DNS.iter().filter(|s| (s.is_host)(&h)).find_map(|s| {
-        // A service the player turned off for this game: the overlay says what that costs.
-        if crate::net::enabled() {
-            crate::net::needed_but_off(s.layer);
-        }
-        (s.redirect)(host)
-    })
+    crate::hub::DNS
+        .iter()
+        .filter(|s| (s.is_host)(&h))
+        .find_map(|s| {
+            // A service the player turned off for this game: the overlay says what that costs.
+            if crate::net::enabled() {
+                crate::net::needed_but_off(s.layer);
+            }
+            (s.redirect)(host)
+        })
 }
 
 /// Extracts non-loopback, non-unspecified IPv4 addresses from a `DNS_RECORD` chain.
@@ -294,7 +319,9 @@ fn note_resolved_v4(addrs: &str) {
 /// connection to it reaches PeerParty's certificate. It's the same answer the lookup
 /// itself will get (and, like it, may start the server).
 pub fn answered_here(host: &str) -> bool {
-    let Some(to) = redirect(host) else { return false };
+    let Some(to) = redirect(host) else {
+        return false;
+    };
     crate::https::server().is_some_and(|ip| ip.to_string() == to)
 }
 
@@ -323,8 +350,17 @@ fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return (a, w);
     }
-    let a: &'static std::ffi::CStr = Box::leak(std::ffi::CString::new(ip.clone()).unwrap().into_boxed_c_str());
-    let w: &'static [u16] = Box::leak(ip.encode_utf16().chain(Some(0)).collect::<Vec<u16>>().into_boxed_slice());
+    let a: &'static std::ffi::CStr = Box::leak(
+        std::ffi::CString::new(ip.clone())
+            .unwrap()
+            .into_boxed_c_str(),
+    );
+    let w: &'static [u16] = Box::leak(
+        ip.encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<u16>>()
+            .into_boxed_slice(),
+    );
     t.push((ip, a, w));
     (a, w)
 }
@@ -361,14 +397,22 @@ trait DnsChar: Copy {
 
 impl DnsChar for i8 {
     const CHARSET: u32 = CHARSET_ANSI;
-    fn read_host(p: *const Self) -> String { host_a(p) }
-    fn redirect_ptr(host: &str) -> Option<*const Self> { redirect_a(host) }
+    fn read_host(p: *const Self) -> String {
+        host_a(p)
+    }
+    fn redirect_ptr(host: &str) -> Option<*const Self> {
+        redirect_a(host)
+    }
 }
 
 impl DnsChar for u16 {
     const CHARSET: u32 = CHARSET_UNICODE;
-    fn read_host(p: *const Self) -> String { host_w(p) }
-    fn redirect_ptr(host: &str) -> Option<*const Self> { redirect_w(host) }
+    fn read_host(p: *const Self) -> String {
+        host_w(p)
+    }
+    fn redirect_ptr(host: &str) -> Option<*const Self> {
+        redirect_w(host)
+    }
 }
 
 unsafe fn gai_impl<C: DnsChar>(
@@ -604,15 +648,30 @@ mod tests {
         let lib: Vec<u16> = "dnsapi.dll".encode_utf16().chain(Some(0)).collect();
         let m = unsafe { LoadLibraryW(lib.as_ptr()) };
         assert!(!m.is_null());
-        let copy: RecordCopyEx = unsafe { std::mem::transmute(GetProcAddress(m, c"DnsRecordCopyEx".as_ptr().cast()).unwrap()) };
-        let free: unsafe extern "system" fn(*mut core::ffi::c_void, u32) = unsafe { std::mem::transmute(GetProcAddress(m, c"DnsFree".as_ptr().cast()).unwrap()) };
-        let name: Vec<u16> = "titleid.playfabapi.com".encode_utf16().chain(Some(0)).collect();
-        let r = a_record(copy, std::net::Ipv4Addr::new(127, 80, 1, 2), name.as_ptr().cast(), CHARSET_UNICODE).expect("a record");
+        let copy: RecordCopyEx = unsafe {
+            std::mem::transmute(GetProcAddress(m, c"DnsRecordCopyEx".as_ptr().cast()).unwrap())
+        };
+        let free: unsafe extern "system" fn(*mut core::ffi::c_void, u32) =
+            unsafe { std::mem::transmute(GetProcAddress(m, c"DnsFree".as_ptr().cast()).unwrap()) };
+        let name: Vec<u16> = "titleid.playfabapi.com"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let r = a_record(
+            copy,
+            std::net::Ipv4Addr::new(127, 80, 1, 2),
+            name.as_ptr().cast(),
+            CHARSET_UNICODE,
+        )
+        .expect("a record");
         let rec = unsafe { &*r };
         assert_eq!((rec.ty, rec.data_len), (DNS_TYPE_A, 4));
         assert_eq!(rec.ip.to_ne_bytes(), [127, 80, 1, 2]);
         assert_ne!(rec.name, name.as_ptr().cast(), "the name is dnsapi's copy");
-        assert_eq!(read::wstr(rec.name as usize).as_deref(), Some("titleid.playfabapi.com"));
+        assert_eq!(
+            read::wstr(rec.name as usize).as_deref(),
+            Some("titleid.playfabapi.com")
+        );
         // DnsFreeRecordList.
         unsafe { free(r.cast(), 1) };
     }
@@ -649,11 +708,17 @@ mod tests {
             reserved: 0,
             ip: u32::from_ne_bytes([127, 0, 0, 1]),
         };
-        assert_eq!(extract_dns_record_v4s(&r1), vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]);
+        assert_eq!(
+            extract_dns_record_v4s(&r1),
+            vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
+        );
         assert!(extract_dns_record_v4s(std::ptr::null()).is_empty());
 
         // Self-referential list terminates cleanly.
         r3.next = &mut r3;
-        assert_eq!(extract_dns_record_v4s(&r3), vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]);
+        assert_eq!(
+            extract_dns_record_v4s(&r3),
+            vec![std::net::Ipv4Addr::new(198, 51, 100, 7)]
+        );
     }
 }

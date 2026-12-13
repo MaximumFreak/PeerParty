@@ -1,7 +1,7 @@
 //! X11 forwarded input queue, keysym-to-VK translation, and the non-blocking `WakePipe`.
 
-use std::ffi::c_int;
 use peerparty_core::sync::Mutex;
+use std::ffi::c_int;
 
 use super::ffi::KeySym;
 use super::lock;
@@ -11,10 +11,31 @@ use super::lock;
 /// keyboards/mice are unreadable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardedInput {
-    Key { monitor: usize, vk: u8, down: bool },
-    MouseMove { monitor: usize, cx: i32, cy: i32, dx: i32, dy: i32 },
-    MouseButton { monitor: usize, cx: i32, cy: i32, bit: u32, down: bool },
-    MouseWheel { monitor: usize, cx: i32, cy: i32, delta: i32 },
+    Key {
+        monitor: usize,
+        vk: u8,
+        down: bool,
+    },
+    MouseMove {
+        monitor: usize,
+        cx: i32,
+        cy: i32,
+        dx: i32,
+        dy: i32,
+    },
+    MouseButton {
+        monitor: usize,
+        cx: i32,
+        cy: i32,
+        bit: u32,
+        down: bool,
+    },
+    MouseWheel {
+        monitor: usize,
+        cx: i32,
+        cy: i32,
+        delta: i32,
+    },
     ReleaseAll,
 }
 
@@ -22,7 +43,13 @@ static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
 pub fn push_forwarded(ev: ForwardedInput) {
     let mut q = lock(&FORWARDED);
-    if let ForwardedInput::MouseMove { monitor, cx, cy, dx, dy } = ev
+    if let ForwardedInput::MouseMove {
+        monitor,
+        cx,
+        cy,
+        dx,
+        dy,
+    } = ev
         && let Some(ForwardedInput::MouseMove {
             monitor: pm,
             cx: pcx,
@@ -69,64 +96,64 @@ pub fn discard_input_for_monitor(mon: Option<usize>) {
 pub(super) fn keysym_to_vk(sym: KeySym) -> Option<u32> {
     let s = sym as u32;
     Some(match s {
-        0xFF1B => 0x1B, // Escape
-        0xFF09 | 0xFE20 => 0x09, // Tab / ISO_Left_Tab (Shift+Tab)
-        0xFF08 => 0x08, // BackSpace
-        0xFF0D | 0xFF8D => 0x0D, // Return / KP_Enter
-        0x0020 => 0x20, // Space
-        0xFF63 => 0x2D, // Insert
-        0xFFFF => 0x2E, // Delete
-        0xFF50 => 0x24, // Home
-        0xFF57 => 0x23, // End
-        0xFF51 => 0x25, // Left
-        0xFF52 => 0x26, // Up
-        0xFF53 => 0x27, // Right
-        0xFF54 => 0x28, // Down
-        0xFF55 => 0x21, // Page_Up
-        0xFF56 => 0x22, // Page_Down
-        0xFFE1 => 0xA0, // Shift_L
-        0xFFE2 => 0xA1, // Shift_R
-        0xFFE3 => 0xA2, // Control_L
-        0xFFE4 => 0xA3, // Control_R
-        0xFFE9 => 0xA4, // Alt_L
-        0xFFEA => 0xA5, // Alt_R
-        0xFFEB => 0x5B, // Super_L
-        0xFFEC => 0x5C, // Super_R
-        0xFFE5 => 0x14, // Caps_Lock
-        0xFF7F => 0x90, // Num_Lock
-        0xFF14 => 0x91, // Scroll_Lock
-        0xFF13 => 0x13, // Pause
+        0xFF1B => 0x1B,                         // Escape
+        0xFF09 | 0xFE20 => 0x09,                // Tab / ISO_Left_Tab (Shift+Tab)
+        0xFF08 => 0x08,                         // BackSpace
+        0xFF0D | 0xFF8D => 0x0D,                // Return / KP_Enter
+        0x0020 => 0x20,                         // Space
+        0xFF63 => 0x2D,                         // Insert
+        0xFFFF => 0x2E,                         // Delete
+        0xFF50 => 0x24,                         // Home
+        0xFF57 => 0x23,                         // End
+        0xFF51 => 0x25,                         // Left
+        0xFF52 => 0x26,                         // Up
+        0xFF53 => 0x27,                         // Right
+        0xFF54 => 0x28,                         // Down
+        0xFF55 => 0x21,                         // Page_Up
+        0xFF56 => 0x22,                         // Page_Down
+        0xFFE1 => 0xA0,                         // Shift_L
+        0xFFE2 => 0xA1,                         // Shift_R
+        0xFFE3 => 0xA2,                         // Control_L
+        0xFFE4 => 0xA3,                         // Control_R
+        0xFFE9 => 0xA4,                         // Alt_L
+        0xFFEA => 0xA5,                         // Alt_R
+        0xFFEB => 0x5B,                         // Super_L
+        0xFFEC => 0x5C,                         // Super_R
+        0xFFE5 => 0x14,                         // Caps_Lock
+        0xFF7F => 0x90,                         // Num_Lock
+        0xFF14 => 0x91,                         // Scroll_Lock
+        0xFF13 => 0x13,                         // Pause
         0xFFBE..=0xFFC9 => 0x70 + (s - 0xFFBE), // F1..F12
-        0x0030..=0x0039 => s, // '0'..'9'
-        0x0021 => 0x31, // '!' -> '1'
-        0x0040 => 0x32, // '@' -> '2'
-        0x0023 => 0x33, // '#' -> '3'
-        0x0024 => 0x34, // '$' -> '4'
-        0x0025 => 0x35, // '%' -> '5'
-        0x005E => 0x36, // '^' -> '6'
-        0x0026 => 0x37, // '&' -> '7'
-        0x002A => 0x38, // '*' -> '8'
-        0x0028 => 0x39, // '(' -> '9'
-        0x0029 => 0x30, // ')' -> '0'
+        0x0030..=0x0039 => s,                   // '0'..'9'
+        0x0021 => 0x31,                         // '!' -> '1'
+        0x0040 => 0x32,                         // '@' -> '2'
+        0x0023 => 0x33,                         // '#' -> '3'
+        0x0024 => 0x34,                         // '$' -> '4'
+        0x0025 => 0x35,                         // '%' -> '5'
+        0x005E => 0x36,                         // '^' -> '6'
+        0x0026 => 0x37,                         // '&' -> '7'
+        0x002A => 0x38,                         // '*' -> '8'
+        0x0028 => 0x39,                         // '(' -> '9'
+        0x0029 => 0x30,                         // ')' -> '0'
         0xFFB0..=0xFFB9 => 0x60 + (s - 0xFFB0), // KP_0..KP_9
-        0xFFAA => 0x6A, // KP_Multiply
-        0xFFAB => 0x6B, // KP_Add
-        0xFFAD => 0x6D, // KP_Subtract
-        0xFFAE => 0x6E, // KP_Decimal
-        0xFFAF => 0x6F, // KP_Divide
-        0x0041..=0x005A => s, // 'A'..'Z'
-        0x0061..=0x007A => s - 0x20, // 'a'..'z' -> 'A'..'Z'
-        0x002C | 0x003C => 0xBC, // ',' / '<' (VK_OEM_COMMA)
-        0x002D | 0x005F => 0xBD, // '-' / '_' (VK_OEM_MINUS)
-        0x002E | 0x003E => 0xBE, // '.' / '>' (VK_OEM_PERIOD)
-        0x002F | 0x003F => 0xBF, // '/' / '?' (VK_OEM_2)
-        0x003B | 0x003A => 0xBA, // ';' / ':' (VK_OEM_1)
-        0x003D | 0x002B => 0xBB, // '=' / '+' (VK_OEM_PLUS)
-        0x0027 | 0x0022 => 0xDE, // '\'' / '"' (VK_OEM_7)
-        0x005B | 0x007B => 0xDB, // '[' / '{'
-        0x005D | 0x007D => 0xDD, // ']' / '}'
-        0x005C | 0x007C => 0xDC, // '\\' / '|' (VK_OEM_5)
-        0x0060 | 0x007E => 0xC0, // '`' / '~' (VK_OEM_3)
+        0xFFAA => 0x6A,                         // KP_Multiply
+        0xFFAB => 0x6B,                         // KP_Add
+        0xFFAD => 0x6D,                         // KP_Subtract
+        0xFFAE => 0x6E,                         // KP_Decimal
+        0xFFAF => 0x6F,                         // KP_Divide
+        0x0041..=0x005A => s,                   // 'A'..'Z'
+        0x0061..=0x007A => s - 0x20,            // 'a'..'z' -> 'A'..'Z'
+        0x002C | 0x003C => 0xBC,                // ',' / '<' (VK_OEM_COMMA)
+        0x002D | 0x005F => 0xBD,                // '-' / '_' (VK_OEM_MINUS)
+        0x002E | 0x003E => 0xBE,                // '.' / '>' (VK_OEM_PERIOD)
+        0x002F | 0x003F => 0xBF,                // '/' / '?' (VK_OEM_2)
+        0x003B | 0x003A => 0xBA,                // ';' / ':' (VK_OEM_1)
+        0x003D | 0x002B => 0xBB,                // '=' / '+' (VK_OEM_PLUS)
+        0x0027 | 0x0022 => 0xDE,                // '\'' / '"' (VK_OEM_7)
+        0x005B | 0x007B => 0xDB,                // '[' / '{'
+        0x005D | 0x007D => 0xDD,                // ']' / '}'
+        0x005C | 0x007C => 0xDC,                // '\\' / '|' (VK_OEM_5)
+        0x0060 | 0x007E => 0xC0,                // '`' / '~' (VK_OEM_3)
         _ => return None,
     })
 }
@@ -156,7 +183,10 @@ impl WakePipe {
                 }
             }
         }
-        Some(WakePipe { read_fd: fds[0], write_fd: fds[1] })
+        Some(WakePipe {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        })
     }
 
     pub(super) fn wake(&self) {

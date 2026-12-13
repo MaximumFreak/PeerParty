@@ -27,9 +27,9 @@
 //! The stand-in reads title data per resource from the player's `config\` folder first, then
 //! from these files (`title_data`).
 
+use peerparty_core::sync::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
 
 use super::config::{self, InstanceDefaults, TitleFile};
 use crate::log;
@@ -110,13 +110,18 @@ fn route(path: &str) -> Option<Route> {
         // A later page alone would replace the whole list.
         ["session", "v1", "regions"] if first_page(query) => Some(Route::Regions),
         ["session", "v1", "session", _, "instance"] => Some(Route::Instance),
-        ["session", "v1", "session"] | ["session", "v1", "session", _] | ["session", "v1", "session", _, "player", "me"] => Some(Route::Session),
+        ["session", "v1", "session"]
+        | ["session", "v1", "session", _]
+        | ["session", "v1", "session", _, "player", "me"] => Some(Route::Session),
         _ => None,
     }
 }
 
 fn first_page(query: &str) -> bool {
-    query.split('&').filter_map(|p| p.split_once('=')).all(|(k, v)| k != "cursor" || v.is_empty() || v == "0")
+    query
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .all(|(k, v)| k != "cursor" || v.is_empty() || v == "0")
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -175,16 +180,27 @@ pub fn observed(method: &str, path: &str, answer: &[u8]) {
 
 /// `observed`, with the mode and the folder given.
 fn observe(official: bool, dir: Option<&Path>, method: &str, path: &str, answer: &[u8]) {
-    let Some(dir) = dir.filter(|_| official) else { return };
+    let Some(dir) = dir.filter(|_| official) else {
+        return;
+    };
     match filter(method, path, answer) {
         Ok(None) => {}
         Ok(Some((r, v))) => match keep(dir, r, v) {
-            Ok(true) => log!("rallyhere: harvested the service's {} into {FOLDER}\\{}", r.name(), r.file().shown()),
+            Ok(true) => log!(
+                "rallyhere: harvested the service's {} into {FOLDER}\\{}",
+                r.name(),
+                r.file().shown()
+            ),
             Ok(false) => {}
-            Err(e) => crate::log::throttled_key(("rallyhere harvest write", r.name()), 1, |_| log!("rallyhere: harvested {} not written: {e}", r.name())),
+            Err(e) => crate::log::throttled_key(("rallyhere harvest write", r.name()), 1, |_| {
+                log!("rallyhere: harvested {} not written: {e}", r.name())
+            }),
         },
         Err((r, why)) => crate::log::throttled_key(("rallyhere harvest drop", r.name()), 2, |n| {
-            log!("rallyhere: a {} answer was not harvested: {why} n={n}", r.name());
+            log!(
+                "rallyhere: a {} answer was not harvested: {why} n={n}",
+                r.name()
+            );
         }),
     }
 }
@@ -192,8 +208,14 @@ fn observe(official: bool, dir: Option<&Path>, method: &str, path: &str, answer:
 /// What an answer holds of its resource, reduced and validated: None when the call is no
 /// harvested route or method or has no body (a 304), Err (why) when its body doesn't have
 /// the resource's shape (an error envelope) or breaks a bound.
-pub fn filter(method: &str, path: &str, body: &[u8]) -> Result<Option<(Resource, Json)>, (Resource, String)> {
-    let Some(route) = route(path).filter(|r| r.takes(method)) else { return Ok(None) };
+pub fn filter(
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Option<(Resource, Json)>, (Resource, String)> {
+    let Some(route) = route(path).filter(|r| r.takes(method)) else {
+        return Ok(None);
+    };
     let r = route.resource();
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
@@ -203,7 +225,8 @@ pub fn filter(method: &str, path: &str, body: &[u8]) -> Result<Option<(Resource,
         return Err(fail(format!("larger than {} KiB", MAX_BODY / 1024)));
     }
     let text = std::str::from_utf8(body).map_err(|_| fail("not UTF-8".into()))?;
-    let root = Json::parse(text.trim_start_matches('\u{feff}')).ok_or_else(|| fail("not JSON".into()))?;
+    let root =
+        Json::parse(text.trim_start_matches('\u{feff}')).ok_or_else(|| fail("not JSON".into()))?;
     if !matches!(root, Json::Obj(_)) {
         return Err(fail("not an object".into()));
     }
@@ -224,7 +247,13 @@ pub fn filter(method: &str, path: &str, body: &[u8]) -> Result<Option<(Resource,
 /// `v` without its null fields, `depth` objects down: an absent field, to the validators.
 fn without_nulls(v: &Json, depth: usize) -> Json {
     match v {
-        Json::Obj(pairs) if depth > 0 => Json::Obj(pairs.iter().filter(|(_, x)| !x.is_null()).map(|(k, x)| (k.clone(), without_nulls(x, depth - 1))).collect()),
+        Json::Obj(pairs) if depth > 0 => Json::Obj(
+            pairs
+                .iter()
+                .filter(|(_, x)| !x.is_null())
+                .map(|(k, x)| (k.clone(), without_nulls(x, depth - 1)))
+                .collect(),
+        ),
         _ => v.clone(),
     }
 }
@@ -237,7 +266,9 @@ fn usable_key(k: &str) -> bool {
 /// `{"templates": {"<type>": {...}}}`: each template reduced to its known fields; one that
 /// doesn't validate is left out.
 fn templates(root: &Json) -> Result<Option<Json>, String> {
-    let Json::Obj(all) = root.get("templates") else { return Err("no templates object".into()) };
+    let Json::Obj(all) = root.get("templates") else {
+        return Err("no templates object".into());
+    };
     if all.len() > config::MAX_TEMPLATES {
         return Err(format!("more than {} templates", config::MAX_TEMPLATES));
     }
@@ -250,7 +281,11 @@ fn templates(root: &Json) -> Result<Option<Json>, String> {
         }
     }
     if kept.is_empty() {
-        return if all.is_empty() { Ok(None) } else { Err("no template validates".into()) };
+        return if all.is_empty() {
+            Ok(None)
+        } else {
+            Err("no template validates".into())
+        };
     }
     let v = Json::Obj(kept);
     config::templates_value(&v)?;
@@ -261,7 +296,9 @@ fn templates(root: &Json) -> Result<Option<Json>, String> {
 /// within the bounds. A flat object is not taken: an error body (`{"detail": "Not Found"}`)
 /// has that shape too.
 fn kv(root: &Json) -> Result<Option<Json>, String> {
-    let Json::Obj(pairs) = root.get("kvs") else { return Err("no kvs object".into()) };
+    let Json::Obj(pairs) = root.get("kvs") else {
+        return Err("no kvs object".into());
+    };
     let mut kept: Vec<(String, Json)> = Vec::new();
     for (k, v) in pairs.iter().filter(|(k, _)| usable_key(k)) {
         if let Json::Str(s) = v
@@ -285,13 +322,22 @@ fn kv(root: &Json) -> Result<Option<Json>, String> {
 /// `{"regions": [...], "cursor": ...}`: each region reduced to its known fields; one that
 /// doesn't validate is left out.
 fn regions(root: &Json) -> Result<Option<Json>, String> {
-    let Json::Arr(all) = root.get("regions") else { return Err("no regions list".into()) };
+    let Json::Arr(all) = root.get("regions") else {
+        return Err("no regions list".into());
+    };
     if all.len() > config::MAX_REGIONS {
         return Err(format!("more than {} regions", config::MAX_REGIONS));
     }
-    let kept: Vec<Json> = all.iter().filter_map(|r| config::region(&without_nulls(r, 1)).ok()).collect();
+    let kept: Vec<Json> = all
+        .iter()
+        .filter_map(|r| config::region(&without_nulls(r, 1)).ok())
+        .collect();
     if kept.is_empty() {
-        return if all.is_empty() { Ok(None) } else { Err("no region validates".into()) };
+        return if all.is_empty() {
+            Ok(None)
+        } else {
+            Err("no region validates".into())
+        };
     }
     let v = Json::Arr(kept);
     config::regions_value(&v)?;
@@ -303,11 +349,20 @@ fn regions(root: &Json) -> Result<Option<Json>, String> {
 /// or without a port) or an IPv6 one. Such a key would carry one player's data to disk,
 /// and keys accumulate across sessions (`merged`).
 fn personal_key(k: &str) -> bool {
-    let hex_id = k.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).any(|t| t.chars().filter(char::is_ascii_hexdigit).count() >= 16);
-    let v4 = k.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|t| t.parse::<std::net::Ipv4Addr>().is_ok());
-    let v6 = k.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')).any(|t| {
-        t.matches(':').count() >= 2 && (t.parse::<std::net::Ipv6Addr>().is_ok() || t.rsplit_once(':').is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok()))
-    });
+    let hex_id = k
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .any(|t| t.chars().filter(char::is_ascii_hexdigit).count() >= 16);
+    let v4 = k
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .any(|t| t.parse::<std::net::Ipv4Addr>().is_ok());
+    let v6 = k
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.'))
+        .any(|t| {
+            t.matches(':').count() >= 2
+                && (t.parse::<std::net::Ipv6Addr>().is_ok()
+                    || t.rsplit_once(':')
+                        .is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok()))
+        });
     hex_id || v4 || v6
 }
 
@@ -359,7 +414,9 @@ fn instance(inst: &Json) -> Result<Json, String> {
         for key in ["custom_data", "private_conn_str", "public_conn_str"] {
             match (key, join.get(key)) {
                 ("custom_data", Json::Obj(m)) => d.join.push((key.to_string(), blank_map(m)?)),
-                (_, Json::Str(_)) if key != "custom_data" => d.join.push((key.to_string(), Json::str(""))),
+                (_, Json::Str(_)) if key != "custom_data" => {
+                    d.join.push((key.to_string(), Json::str("")))
+                }
                 _ => {}
             }
         }
@@ -402,7 +459,11 @@ pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, String> {
             Ok(Some(old)) => config::instance_value(&old).unwrap_or_default(),
             _ => InstanceDefaults::default(),
         };
-        InstanceDefaults { startup: merged(old.startup, new.startup), join: merged(old.join, new.join) }.to_json()
+        InstanceDefaults {
+            startup: merged(old.startup, new.startup),
+            join: merged(old.join, new.join),
+        }
+        .to_json()
     } else {
         v
     };
@@ -443,8 +504,12 @@ fn write_file(dir: &Path, file: TitleFile, text: &str) -> Result<bool, String> {
 /// `r`'s file in `dir`, as JSON: None when there is none, Err when it can't be used.
 /// The caller validates it.
 fn read(dir: &Path, r: Resource) -> Result<Option<Json>, String> {
-    let Some(text) = config::read_text(&r.file().path(dir))? else { return Ok(None) };
-    Json::parse(text.trim_start_matches('\u{feff}')).map(Some).ok_or_else(|| "isn't valid JSON (or nests too deeply)".into())
+    let Some(text) = config::read_text(&r.file().path(dir))? else {
+        return Ok(None);
+    };
+    Json::parse(text.trim_start_matches('\u{feff}'))
+        .map(Some)
+        .ok_or_else(|| "isn't valid JSON (or nests too deeply)".into())
 }
 
 /// The title data the stand-in serves.
@@ -461,7 +526,12 @@ pub struct TitleData {
 /// file for it, else nothing. A file that is refused (too big, not valid) counts as absent,
 /// with a log line. The log names the file each resource comes from.
 pub fn resolve(layers: &[(Option<&Path>, &str)]) -> TitleData {
-    fn pick<T>(r: Resource, layers: &[(Option<&Path>, &str)], typed: impl Fn(&Json) -> Result<T, String>, nothing: T) -> T {
+    fn pick<T>(
+        r: Resource,
+        layers: &[(Option<&Path>, &str)],
+        typed: impl Fn(&Json) -> Result<T, String>,
+        nothing: T,
+    ) -> T {
         for (dir, from) in layers {
             let Some(dir) = dir else { continue };
             match read(dir, r).and_then(|v| v.map(|v| typed(&v)).transpose()) {
@@ -476,10 +546,20 @@ pub fn resolve(layers: &[(Option<&Path>, &str)]) -> TitleData {
         nothing
     }
     TitleData {
-        templates: pick(Resource::Templates, layers, config::templates_value, Vec::new()),
+        templates: pick(
+            Resource::Templates,
+            layers,
+            config::templates_value,
+            Vec::new(),
+        ),
         kv: pick(Resource::Kv, layers, config::kv_value, Vec::new()),
         regions: pick(Resource::Regions, layers, config::regions_value, Vec::new()),
-        instance: pick(Resource::Instance, layers, config::instance_value, InstanceDefaults::default()),
+        instance: pick(
+            Resource::Instance,
+            layers,
+            config::instance_value,
+            InstanceDefaults::default(),
+        ),
     }
 }
 
@@ -526,31 +606,74 @@ mod tests {
         assert_eq!(r, Resource::Templates);
         let t = v.get("example_party");
         assert_eq!(t.get("players_per_team").as_i64(), Some(4));
-        assert_eq!(t.get("platform_templates").get("Steam").get("platform_id").as_i64(), Some(5));
+        assert_eq!(
+            t.get("platform_templates")
+                .get("Steam")
+                .get("platform_id")
+                .as_i64(),
+            Some(5)
+        );
         for gone in ["owner_player_uuid", "internal_note", "custom_data"] {
             assert!(t.get(gone).is_null(), "{gone} kept");
         }
-        assert!(t.get("platform_templates").get("Steam").get("secret").is_null());
-        assert!(v.get("example_broken").is_null(), "a template that doesn't validate is left out");
+        assert!(
+            t.get("platform_templates")
+                .get("Steam")
+                .get("secret")
+                .is_null()
+        );
+        assert!(
+            v.get("example_broken").is_null(),
+            "a template that doesn't validate is left out"
+        );
         assert!(v.get("_note").is_null());
         assert!(!v.to_string().contains("1111"), "no id");
         // What is written reads back as a template file of the config folder.
         assert_eq!(config::templates_value(&v).unwrap().len(), 1);
         // The ETag's 304 has no body: nothing to keep.
         assert_eq!(take("GET", "/session/v1/template", ""), None);
-        assert_eq!(take("POST", "/session/v1/template", TEMPLATES), None, "only a read");
+        assert_eq!(
+            take("POST", "/session/v1/template", TEMPLATES),
+            None,
+            "only a read"
+        );
     }
 
     #[test]
     fn kv_comes_from_kvs_and_a_flat_object_is_dropped() {
         let (r, v) = take("GET", "/config/v2/kv?x=1", r#"{"kvs": {"motd": "hello", "n": 5, "_c": "note"}, "kick_before_hint": "2020-01-01T00:00:00Z"}"#).unwrap();
         assert_eq!(r, Resource::Kv);
-        assert_eq!(v.to_string(), r#"{"motd":"hello"}"#, "strings only; the hint is no kv");
-        assert!(dropped("GET", "/config/v2/kv", r#"{"motd": "hello", "feature": "on"}"#).contains("no kvs"), "a flat object can't be told from an error body");
-        assert_eq!(take("GET", "/config/v2/kv", r#"{"kvs": {}}"#), None, "nothing to keep");
+        assert_eq!(
+            v.to_string(),
+            r#"{"motd":"hello"}"#,
+            "strings only; the hint is no kv"
+        );
+        assert!(
+            dropped(
+                "GET",
+                "/config/v2/kv",
+                r#"{"motd": "hello", "feature": "on"}"#
+            )
+            .contains("no kvs"),
+            "a flat object can't be told from an error body"
+        );
+        assert_eq!(
+            take("GET", "/config/v2/kv", r#"{"kvs": {}}"#),
+            None,
+            "nothing to keep"
+        );
         let long = "x".repeat(config::MAX_STR + 1);
-        let (_, v) = take("GET", "/config/v2/kv", &format!(r#"{{"kvs": {{"a": "{long}", "b": "v"}}}}"#)).unwrap();
-        assert_eq!(v.to_string(), r#"{"b":"v"}"#, "an entry over the bound is left out");
+        let (_, v) = take(
+            "GET",
+            "/config/v2/kv",
+            &format!(r#"{{"kvs": {{"a": "{long}", "b": "v"}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            v.to_string(),
+            r#"{"b":"v"}"#,
+            "an entry over the bound is left out"
+        );
     }
 
     #[test]
@@ -559,9 +682,19 @@ mod tests {
             {"sort_order": 3}, {"region_id": "us", "description": null}], "cursor": 2}"#;
         let (r, v) = take("GET", "/session/v1/regions", body).unwrap();
         assert_eq!(r, Resource::Regions);
-        assert_eq!(v.to_string(), r#"[{"region_id":"eu","sort_order":2,"custom_only":false,"description":"Europe"},{"region_id":"us"}]"#);
-        assert_eq!(take("GET", "/session/v1/regions?cursor=0", body).map(|(r, _)| r), Some(Resource::Regions));
-        assert_eq!(take("GET", "/session/v1/regions?cursor=2&page_size=10", body), None, "a later page would replace the list");
+        assert_eq!(
+            v.to_string(),
+            r#"[{"region_id":"eu","sort_order":2,"custom_only":false,"description":"Europe"},{"region_id":"us"}]"#
+        );
+        assert_eq!(
+            take("GET", "/session/v1/regions?cursor=0", body).map(|(r, _)| r),
+            Some(Resource::Regions)
+        );
+        assert_eq!(
+            take("GET", "/session/v1/regions?cursor=2&page_size=10", body),
+            None,
+            "a later page would replace the list"
+        );
     }
 
     /// A made-up instance as the service answers it, every value the session's own.
@@ -579,17 +712,45 @@ mod tests {
             v.to_string(),
             r#"{"instance_startup_params":{"map":"","mode":"","misc_params":"","extra":{"seed":""}},"join_params":{"custom_data":{"rh.SessionSecurityToken":""},"private_conn_str":"","public_conn_str":""}}"#
         );
-        for secret in ["a1b2", "1111", "203.0", "192.168", "0123", "Player1", "m-77", "1.2.3", "2026", "Example"] {
+        for secret in [
+            "a1b2", "1111", "203.0", "192.168", "0123", "Player1", "m-77", "1.2.3", "2026",
+            "Example",
+        ] {
             assert!(!v.to_string().contains(secret), "{secret} kept");
         }
         // A session's instance, on the session routes.
-        let session = format!(r#"{{"session_id": "s-1", "type": "example_party", "instance": {INSTANCE}, "teams": []}}"#);
-        for (m, p) in [("GET", "/session/v1/session/s-1"), ("PATCH", "/session/v1/session/s-1"), ("POST", "/session/v1/session"), ("POST", "/session/v1/session/s-1/player/me")] {
-            assert_eq!(take(m, p, &session), Some((Resource::Instance, v.clone())), "{m} {p}");
+        let session = format!(
+            r#"{{"session_id": "s-1", "type": "example_party", "instance": {INSTANCE}, "teams": []}}"#
+        );
+        for (m, p) in [
+            ("GET", "/session/v1/session/s-1"),
+            ("PATCH", "/session/v1/session/s-1"),
+            ("POST", "/session/v1/session"),
+            ("POST", "/session/v1/session/s-1/player/me"),
+        ] {
+            assert_eq!(
+                take(m, p, &session),
+                Some((Resource::Instance, v.clone())),
+                "{m} {p}"
+            );
         }
-        assert_eq!(take("GET", "/session/v1/session/s-1", r#"{"session_id": "s-1"}"#), None, "no instance yet");
-        assert_eq!(take("DELETE", "/session/v1/session/s-1/instance", INSTANCE), None);
-        assert_eq!(take("POST", "/session/v1/session/s-1/instance/health", r#"{"updated_instance_health": "healthy"}"#), None);
+        assert_eq!(
+            take("GET", "/session/v1/session/s-1", r#"{"session_id": "s-1"}"#),
+            None,
+            "no instance yet"
+        );
+        assert_eq!(
+            take("DELETE", "/session/v1/session/s-1/instance", INSTANCE),
+            None
+        );
+        assert_eq!(
+            take(
+                "POST",
+                "/session/v1/session/s-1/instance/health",
+                r#"{"updated_instance_health": "healthy"}"#
+            ),
+            None
+        );
     }
 
     #[test]
@@ -610,19 +771,41 @@ mod tests {
         ] {
             assert!(personal_key(personal), "{personal}");
         }
-        for field in ["rh.SessionSecurityToken", "map", "misc_params", "deadbeef", "team-1", "version.1.2.3", "v1.2", "a:b:c", "ab:cd", "max_players_16"] {
+        for field in [
+            "rh.SessionSecurityToken",
+            "map",
+            "misc_params",
+            "deadbeef",
+            "team-1",
+            "version.1.2.3",
+            "v1.2",
+            "a:b:c",
+            "ab:cd",
+            "max_players_16",
+        ] {
             assert!(!personal_key(field), "{field}");
         }
         let body = r#"{"instance_startup_params": {"map": "", "203.0.113.9": "x", "extra": {"seed": "1", "11111111-2222-3333-4444-555555555555": "ready"}},
             "join_params": {"custom_data": {"rh.SessionSecurityToken": "t", "0123456789abcdef0123": "p", "[2001:db8::1]:7777": "a"}}}"#;
         let (_, v) = take("PATCH", "/session/v1/session/s/instance", body).unwrap();
-        assert_eq!(v.to_string(), r#"{"instance_startup_params":{"map":"","extra":{"seed":""}},"join_params":{"custom_data":{"rh.SessionSecurityToken":""}}}"#);
+        assert_eq!(
+            v.to_string(),
+            r#"{"instance_startup_params":{"map":"","extra":{"seed":""}},"join_params":{"custom_data":{"rh.SessionSecurityToken":""}}}"#
+        );
     }
 
     #[test]
     fn personal_routes_are_never_watched_or_kept() {
         let tokens = r#"{"access_token": "eyJ.x.y", "refresh_token": "r", "kvs": {"a": "b"}, "templates": {"t": {}}}"#;
-        for path in ["/users/v1/login", "/users/v2/player/x/links", "/inventory/v1/player/me/inventory", "/friends/v2/player/x/friend", "/presence/v1/player/me/presence", "/session/v1/player/me/session", "/notification/v1/player/x/stream/notification/lp"] {
+        for path in [
+            "/users/v1/login",
+            "/users/v2/player/x/links",
+            "/inventory/v1/player/me/inventory",
+            "/friends/v2/player/x/friend",
+            "/presence/v1/player/me/presence",
+            "/session/v1/player/me/session",
+            "/notification/v1/player/x/stream/notification/lp",
+        ] {
             assert_eq!(route(path), None, "{path}");
             assert_eq!(take("GET", path, tokens), None, "{path}");
         }
@@ -631,17 +814,48 @@ mod tests {
     #[test]
     fn an_error_or_a_wrong_shape_is_dropped() {
         let error = r#"{"auth_success": true, "error_code": "session_not_found", "desc": "Session not found."}"#;
-        for path in ["/session/v1/template", "/config/v2/kv", "/session/v1/regions", "/session/v1/session/s/instance"] {
+        for path in [
+            "/session/v1/template",
+            "/config/v2/kv",
+            "/session/v1/regions",
+            "/session/v1/session/s/instance",
+        ] {
             assert!(!dropped("GET", path, error).is_empty(), "{path}");
         }
-        for all_strings in [r#"{"error_code": "x", "desc": "y"}"#, r#"{"detail": "Not Found"}"#, r#"{"message": "Forbidden"}"#] {
-            for path in ["/session/v1/template", "/config/v2/kv", "/session/v1/regions", "/session/v1/session/s/instance"] {
-                assert!(!dropped("GET", path, all_strings).is_empty(), "{path} {all_strings}");
+        for all_strings in [
+            r#"{"error_code": "x", "desc": "y"}"#,
+            r#"{"detail": "Not Found"}"#,
+            r#"{"message": "Forbidden"}"#,
+        ] {
+            for path in [
+                "/session/v1/template",
+                "/config/v2/kv",
+                "/session/v1/regions",
+                "/session/v1/session/s/instance",
+            ] {
+                assert!(
+                    !dropped("GET", path, all_strings).is_empty(),
+                    "{path} {all_strings}"
+                );
             }
         }
         assert!(!dropped("GET", "/session/v1/template", r#"{"templates": []}"#).is_empty());
-        assert!(!dropped("GET", "/session/v1/template", r#"{"templates": {"t": {"num_teams": -1}}}"#).is_empty());
-        assert!(!dropped("GET", "/session/v1/regions", r#"{"regions": [{"region_id": 5}]}"#).is_empty());
+        assert!(
+            !dropped(
+                "GET",
+                "/session/v1/template",
+                r#"{"templates": {"t": {"num_teams": -1}}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            !dropped(
+                "GET",
+                "/session/v1/regions",
+                r#"{"regions": [{"region_id": 5}]}"#
+            )
+            .is_empty()
+        );
         assert!(!dropped("GET", "/session/v1/template", "[1]").is_empty());
         assert!(!dropped("GET", "/session/v1/template", "<html>").is_empty());
         assert!(dropped("GET", "/session/v1/template", "\u{fffd}").contains("not JSON"));
@@ -652,18 +866,85 @@ mod tests {
     fn bounds_refuse_an_answer() {
         let big = format!(r#"{{"kvs": {{"a": "{}"}}}}"#, " ".repeat(MAX_BODY));
         assert!(dropped("GET", "/config/v2/kv", &big).contains("larger"));
-        let kv = |n: usize| format!(r#"{{"kvs": {{{}}}}}"#, (0..n).map(|i| format!("\"k{i}\": \"v\"")).collect::<Vec<_>>().join(","));
+        let kv = |n: usize| {
+            format!(
+                r#"{{"kvs": {{{}}}}}"#,
+                (0..n)
+                    .map(|i| format!("\"k{i}\": \"v\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
         assert!(take("GET", "/config/v2/kv", &kv(config::MAX_KV)).is_some());
         assert!(dropped("GET", "/config/v2/kv", &kv(config::MAX_KV + 1)).contains("more than"));
-        let templates = |n: usize| format!(r#"{{"templates": {{{}}}}}"#, (0..n).map(|i| format!("\"t{i}\": {{}}")).collect::<Vec<_>>().join(","));
-        assert!(take("GET", "/session/v1/template", &templates(config::MAX_TEMPLATES)).is_some());
-        assert!(dropped("GET", "/session/v1/template", &templates(config::MAX_TEMPLATES + 1)).contains("more than"));
-        let regions = |n: usize| format!(r#"{{"regions": [{}]}}"#, (0..n).map(|i| format!("{{\"region_id\": \"r{i}\"}}")).collect::<Vec<_>>().join(","));
+        let templates = |n: usize| {
+            format!(
+                r#"{{"templates": {{{}}}}}"#,
+                (0..n)
+                    .map(|i| format!("\"t{i}\": {{}}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        assert!(
+            take(
+                "GET",
+                "/session/v1/template",
+                &templates(config::MAX_TEMPLATES)
+            )
+            .is_some()
+        );
+        assert!(
+            dropped(
+                "GET",
+                "/session/v1/template",
+                &templates(config::MAX_TEMPLATES + 1)
+            )
+            .contains("more than")
+        );
+        let regions = |n: usize| {
+            format!(
+                r#"{{"regions": [{}]}}"#,
+                (0..n)
+                    .map(|i| format!("{{\"region_id\": \"r{i}\"}}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
         assert!(take("GET", "/session/v1/regions", &regions(config::MAX_REGIONS)).is_some());
-        assert!(dropped("GET", "/session/v1/regions", &regions(config::MAX_REGIONS + 1)).contains("more than"));
-        let params = |n: usize| format!(r#"{{"instance_startup_params": {{{}}}}}"#, (0..n).map(|i| format!("\"k{i}\": \"v\"")).collect::<Vec<_>>().join(","));
-        assert!(take("GET", "/session/v1/session/s/instance", &params(config::MAX_KV)).is_some());
-        assert!(dropped("GET", "/session/v1/session/s/instance", &params(config::MAX_KV + 1)).contains("more than"));
+        assert!(
+            dropped(
+                "GET",
+                "/session/v1/regions",
+                &regions(config::MAX_REGIONS + 1)
+            )
+            .contains("more than")
+        );
+        let params = |n: usize| {
+            format!(
+                r#"{{"instance_startup_params": {{{}}}}}"#,
+                (0..n)
+                    .map(|i| format!("\"k{i}\": \"v\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        assert!(
+            take(
+                "GET",
+                "/session/v1/session/s/instance",
+                &params(config::MAX_KV)
+            )
+            .is_some()
+        );
+        assert!(
+            dropped(
+                "GET",
+                "/session/v1/session/s/instance",
+                &params(config::MAX_KV + 1)
+            )
+            .contains("more than")
+        );
     }
 
     #[test]
@@ -673,17 +954,43 @@ mod tests {
         assert_eq!(keep(&dir, r, v.clone()), Ok(true));
         let path = config::KV_FILE.path(&dir);
         let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"motd":"hello"}"#);
-        assert_eq!(keep(&dir, r, v), Ok(false), "an identical file isn't rewritten");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
+        assert_eq!(
+            keep(&dir, r, v),
+            Ok(false),
+            "an identical file isn't rewritten"
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), stamp);
-        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["kv.json"], "no temporary file left");
         // Never written without validating.
         assert!(keep(&dir, Resource::Kv, Json::parse(r#"{"a": 1}"#).unwrap()).is_err());
-        assert!(keep(&dir, Resource::Regions, Json::parse(r#"[{"description": "x"}]"#).unwrap()).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"motd":"hello"}"#);
+        assert!(
+            keep(
+                &dir,
+                Resource::Regions,
+                Json::parse(r#"[{"description": "x"}]"#).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
         // The instance shape grows with what is seen, and keeps what it had.
-        let first = take("POST", "/session/v1/session/s/instance", r#"{"instance_startup_params": {"map": "m", "extra": {"a": "1"}}}"#).unwrap().1;
+        let first = take(
+            "POST",
+            "/session/v1/session/s/instance",
+            r#"{"instance_startup_params": {"map": "m", "extra": {"a": "1"}}}"#,
+        )
+        .unwrap()
+        .1;
         let then = take("PATCH", "/session/v1/session/s/instance", r#"{"instance_startup_params": {"mode": "x", "extra": {"b": "2"}}, "join_params": {"public_conn_str": "198.51.100.1:1"}}"#).unwrap().1;
         assert_eq!(keep(&dir, Resource::Instance, first), Ok(true));
         assert_eq!(keep(&dir, Resource::Instance, then.clone()), Ok(true));
@@ -691,21 +998,49 @@ mod tests {
             std::fs::read_to_string(config::INSTANCE_FILE.path(&dir)).unwrap(),
             r#"{"instance_startup_params":{"map":"","extra":{"a":"","b":""},"mode":""},"join_params":{"public_conn_str":""}}"#
         );
-        assert_eq!(keep(&dir, Resource::Instance, then), Ok(false), "nothing new");
+        assert_eq!(
+            keep(&dir, Resource::Instance, then),
+            Ok(false),
+            "nothing new"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn nothing_is_written_outside_official_mode() {
         let dir = temp_dir("harvest-lan");
-        observe(false, Some(&dir), "GET", "/config/v2/kv", br#"{"kvs": {"motd": "hello"}}"#);
+        observe(
+            false,
+            Some(&dir),
+            "GET",
+            "/config/v2/kv",
+            br#"{"kvs": {"motd": "hello"}}"#,
+        );
         assert!(!config::KV_FILE.path(&dir).exists());
-        observe(true, Some(&dir), "GET", "/config/v2/kv", br#"{"kvs": {"motd": "hello"}}"#);
-        assert!(config::KV_FILE.path(&dir).exists(), "in the folder of its API");
+        observe(
+            true,
+            Some(&dir),
+            "GET",
+            "/config/v2/kv",
+            br#"{"kvs": {"motd": "hello"}}"#,
+        );
+        assert!(
+            config::KV_FILE.path(&dir).exists(),
+            "in the folder of its API"
+        );
         // A later error answer leaves the file as it was.
-        observe(true, Some(&dir), "GET", "/config/v2/kv", br#"{"auth_success": false, "error_code": "unauthorized"}"#);
+        observe(
+            true,
+            Some(&dir),
+            "GET",
+            "/config/v2/kv",
+            br#"{"auth_success": false, "error_code": "unauthorized"}"#,
+        );
         observe(true, Some(&dir), "GET", "/config/v2/kv", b"");
-        assert_eq!(std::fs::read_to_string(config::KV_FILE.path(&dir)).unwrap(), r#"{"motd":"hello"}"#);
+        assert_eq!(
+            std::fs::read_to_string(config::KV_FILE.path(&dir)).unwrap(),
+            r#"{"motd":"hello"}"#
+        );
         // This thread has no test setup and the run's mode is LAN: nothing is watched.
         assert!(!active());
         assert!(!watches("api.example.test", "/config/v2/kv"));
@@ -725,26 +1060,49 @@ mod tests {
         let (mine, harvested) = (base.join("config"), base.join("harvested"));
         let all = || resolve(&[(Some(&mine), "config"), (Some(&harvested), "harvested")]);
         assert_eq!(all(), TitleData::default(), "nothing anywhere");
-        assert_eq!(resolve(&[(None, "config")]), TitleData::default(), "no folder");
+        assert_eq!(
+            resolve(&[(None, "config")]),
+            TitleData::default(),
+            "no folder"
+        );
         // Only what official mode kept.
         put(&harvested, Resource::Templates, r#"{"harvested_party":{}}"#);
         put(&harvested, Resource::Kv, r#"{"motd":"harvested"}"#);
         put(&harvested, Resource::Regions, r#"[{"region_id":"eu"}]"#);
-        put(&harvested, Resource::Instance, r#"{"join_params":{"public_conn_str":""}}"#);
+        put(
+            &harvested,
+            Resource::Instance,
+            r#"{"join_params":{"public_conn_str":""}}"#,
+        );
         let d = all();
-        assert_eq!((d.templates[0].0.as_str(), d.kv[0].1.as_str(), d.regions.len(), d.instance.join[0].0.as_str()), ("harvested_party", "harvested", 1, "public_conn_str"));
+        assert_eq!(
+            (
+                d.templates[0].0.as_str(),
+                d.kv[0].1.as_str(),
+                d.regions.len(),
+                d.instance.join[0].0.as_str()
+            ),
+            ("harvested_party", "harvested", 1, "public_conn_str")
+        );
         // The player's own file comes first, per resource.
         put(&mine, Resource::Kv, r#"{"motd":"mine"}"#);
         let d = all();
         assert_eq!(d.kv[0].1, "mine");
-        assert_eq!(d.templates[0].0, "harvested_party", "per resource: the player has no templates");
+        assert_eq!(
+            d.templates[0].0, "harvested_party",
+            "per resource: the player has no templates"
+        );
         // A file in the old flat layout is no file.
         std::fs::write(mine.join("template.json"), r#"{"flat_party":{}}"#).unwrap();
         assert_eq!(all().templates[0].0, "harvested_party");
         // A refused file counts as absent; an oversized one too.
         put(&mine, Resource::Kv, r#"{"motd": 1}"#);
         assert_eq!(all().kv[0].1, "harvested");
-        put(&harvested, Resource::Kv, &" ".repeat(config::MAX_FILE as usize + 1));
+        put(
+            &harvested,
+            Resource::Kv,
+            &" ".repeat(config::MAX_FILE as usize + 1),
+        );
         assert!(all().kv.is_empty());
         put(&harvested, Resource::Regions, "[");
         assert!(all().regions.is_empty());

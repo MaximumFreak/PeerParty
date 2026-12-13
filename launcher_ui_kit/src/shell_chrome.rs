@@ -1,15 +1,21 @@
 //! Unified Shell Chrome shared between out-of-game (idle) and in-game (zoom-out overlay)
 //! modes so PeerParty feels like one continuous, cohesive interface.
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2,
+    vec2,
+};
 
-use peerparty_launcher_input::pad::Style;
-use peerparty_launcher_rt::t;
 use crate::fx;
 use crate::icons::{self, Glyph, Icon};
 use crate::shared;
-use crate::theme::{self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, FIELD, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3, VIOLET, WARN};
+use crate::theme::{
+    self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, FIELD, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3,
+    VIOLET, WARN,
+};
 use crate::widgets;
+use peerparty_launcher_input::pad::Style;
+use peerparty_launcher_rt::t;
 
 pub const TOP_BAR_H: f32 = 52.0;
 pub use crate::shared::{BOTTOM_BAR_H, top_bar_divider, top_bar_divider_h};
@@ -20,10 +26,24 @@ pub fn top_bar_backdrop(ui: &egui::Ui, rect: Rect, alpha: u8) {
     let fill = Color32::from_rgba_unmultiplied(SIDEBAR.r(), SIDEBAR.g(), SIDEBAR.b(), alpha);
     p.rect_filled(rect, 0.0, fill);
     if alpha >= 180 {
-        fx::light(p, rect.left_top() + vec2(90.0, 26.0), vec2(340.0, 92.0), ACCENT.gamma_multiply(0.11));
-        fx::light(p, rect.right_top() + vec2(-120.0, 26.0), vec2(260.0, 84.0), theme::VIOLET.gamma_multiply(0.06));
+        fx::light(
+            p,
+            rect.left_top() + vec2(90.0, 26.0),
+            vec2(340.0, 92.0),
+            ACCENT.gamma_multiply(0.11),
+        );
+        fx::light(
+            p,
+            rect.right_top() + vec2(-120.0, 26.0),
+            vec2(260.0, 84.0),
+            theme::VIOLET.gamma_multiply(0.06),
+        );
     }
-    p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.right_bottom()), 0.0, theme::line());
+    p.rect_filled(
+        Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.right_bottom()),
+        0.0,
+        theme::line(),
+    );
 }
 
 /// Renders the left-side PeerParty brand mark + title (with a live green indicator
@@ -38,7 +58,9 @@ pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
         fx::dot(ui.painter(), dot, 3.6, GOOD);
     }
     let display = if title.is_empty() { "PeerParty" } else { title };
-    ui.add(egui::Label::new(RichText::new(display).font(theme::strong(15.5)).color(TEXT)).truncate());
+    ui.add(
+        egui::Label::new(RichText::new(display).font(theme::strong(15.5)).color(TEXT)).truncate(),
+    );
 }
 
 /// Tracks a horizontal row of top-bar tabs so the active glassmorphic pill and glowing
@@ -68,21 +90,37 @@ impl TabStrip {
             return;
         };
         let dt = if theme::effects() { 0.16 } else { 0.0 };
-        let rel_x = ui.ctx().animate_value_with_time(self.id.with("x"), target.min.x - origin_x, dt);
-        let pw = ui.ctx().animate_value_with_time(self.id.with("w"), target.width(), dt);
-        let pill = Rect::from_min_size(pos2(origin_x + rel_x, target.min.y), vec2(pw.max(0.0), target.height()));
+        let rel_x =
+            ui.ctx()
+                .animate_value_with_time(self.id.with("x"), target.min.x - origin_x, dt);
+        let pw = ui
+            .ctx()
+            .animate_value_with_time(self.id.with("w"), target.width(), dt);
+        let pill = Rect::from_min_size(
+            pos2(origin_x + rel_x, target.min.y),
+            vec2(pw.max(0.0), target.height()),
+        );
         let radius = CornerRadius::same(8);
-        let top_hi = Rect::from_min_size(pill.min + vec2(6.0, 1.0), vec2((pill.width() - 12.0).max(0.0), 1.0));
+        let top_hi = Rect::from_min_size(
+            pill.min + vec2(6.0, 1.0),
+            vec2((pill.width() - 12.0).max(0.0), 1.0),
+        );
         let bg_shapes = vec![
             egui::Shape::rect_filled(pill, radius, ACCENT.gamma_multiply(0.24)),
-            egui::Shape::rect_stroke(pill, radius, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)), StrokeKind::Inside),
+            egui::Shape::rect_stroke(
+                pill,
+                radius,
+                Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)),
+                StrokeKind::Inside,
+            ),
             egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(44)),
         ];
         ui.painter().set(self.bg_slot, egui::Shape::Vec(bg_shapes));
 
         let p = ui.painter();
         let ind_w = (pill.width() - 18.0).clamp(12.0, 28.0);
-        let ind = Rect::from_center_size(pos2(pill.center().x, pill.bottom() - 2.0), vec2(ind_w, 2.5));
+        let ind =
+            Rect::from_center_size(pos2(pill.center().x, pill.bottom() - 2.0), vec2(ind_w, 2.5));
         fx::glow(p, ind, 1.25, ACCENT.gamma_multiply(0.55), 6.0);
         p.rect_filled(ind, 1.25, ACCENT_HI);
     }
@@ -126,7 +164,9 @@ fn tab_pill_inner(
     } else {
         TEXT2
     };
-    let label_gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), preliminary_fg);
+    let label_gal =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::strong(12.5), preliminary_fg);
     let badge_gal = badge.map(|b| {
         let col = if !enabled && !active {
             TEXT3
@@ -137,24 +177,50 @@ fn tab_pill_inner(
         } else {
             TEXT2
         };
-        ui.painter().layout_no_wrap(b.to_string(), theme::strong(10.5), col)
+        ui.painter()
+            .layout_no_wrap(b.to_string(), theme::strong(10.5), col)
     });
     let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
     let badge_w = badge_gal.as_ref().map_or(0.0, |g| g.size().x + 14.0);
     let pad_x = 11.0;
     let w = pad_x * 2.0 + icon_w + label_gal.size().x + badge_w;
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
     let resp = ui.interact(rect, id, sense);
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let hov = theme::anim(ui.ctx(), id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
-    let press = theme::anim(ui.ctx(), id.with("d"), enabled && resp.is_pointer_button_down_on());
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let hov = theme::anim(
+        ui.ctx(),
+        id.with("h"),
+        enabled && (resp.hovered() || widgets::is_focused(&resp)),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        id.with("d"),
+        enabled && resp.is_pointer_button_down_on(),
+    );
 
     let p = ui.painter();
     let radius = CornerRadius::same(8);
     if !active && (hov > 0.01 || press > 0.01) {
-        p.rect_filled(rect, radius, CARD_HI.gamma_multiply((hov * 0.85 + press * 0.15).min(1.0)));
-        p.rect_stroke(rect, radius, Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)), StrokeKind::Inside);
+        p.rect_filled(
+            rect,
+            radius,
+            CARD_HI.gamma_multiply((hov * 0.85 + press * 0.15).min(1.0)),
+        );
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)),
+            StrokeKind::Inside,
+        );
     }
 
     let mut x = rect.left() + pad_x;
@@ -165,13 +231,19 @@ fn tab_pill_inner(
         preliminary_fg
     };
     if let Some(ic) = icon {
-        ic.paint(p, pos2(x + 6.5, y), 13.5, if active { ACCENT_HI } else { fg });
+        ic.paint(
+            p,
+            pos2(x + 6.5, y),
+            13.5,
+            if active { ACCENT_HI } else { fg },
+        );
         x += icon_w;
     }
     let label_gal = if fg == preliminary_fg {
         label_gal
     } else {
-        ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), fg)
+        ui.painter()
+            .layout_no_wrap(label.to_string(), theme::strong(12.5), fg)
     };
     p.galley(pos2(x, y - label_gal.size().y * 0.5), label_gal, fg);
     if let Some(bg) = badge_gal {
@@ -197,21 +269,71 @@ fn tab_pill_inner(
 /// global launcher tabs).
 /// Renders a sleek capsule status pill on the right of the top bar (e.g. `2P · 60 FPS`,
 /// `Room AB12`, or `v1.5.4`).
-pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickable: bool) -> Response {
-    let gal = ui.painter().layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
+pub fn status_pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    dot: Option<Color32>,
+    clickable: bool,
+) -> Response {
+    let gal = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
     let dot_w = if dot.is_some() { 12.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + dot_w + 18.0, 26.0), if clickable { Sense::click() } else { Sense::hover() });
-    let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let hot = if clickable { theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp)) } else { 0.0 };
-    let press = if clickable { theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on()) } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(gal.size().x + dot_w + 18.0, 26.0),
+        if clickable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let resp = if clickable {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let hot = if clickable {
+        theme::anim(
+            ui.ctx(),
+            resp.id.with("h"),
+            resp.hovered() || widgets::is_focused(&resp),
+        )
+    } else {
+        0.0
+    };
+    let press = if clickable {
+        theme::anim(
+            ui.ctx(),
+            resp.id.with("d"),
+            resp.is_pointer_button_down_on(),
+        )
+    } else {
+        0.0
+    };
     let fill = theme::mix(theme::mix(CARD, CARD_HI, hot), CARD, 0.35 * press);
-    let base_border = if clickable && dot == Some(GOOD) { GOOD.gamma_multiply(0.55) } else { theme::line() };
+    let base_border = if clickable && dot == Some(GOOD) {
+        GOOD.gamma_multiply(0.55)
+    } else {
+        theme::line()
+    };
     let border = theme::mix(base_border, theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8));
-    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
+    let top_hi = Rect::from_min_size(
+        rect.min + vec2(10.0, 1.0),
+        vec2((rect.width() - 20.0).max(0.0), 1.0),
+    );
+    p.rect_filled(
+        top_hi,
+        0.5,
+        Color32::from_white_alpha((14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(13),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
     let mut x = rect.left() + 9.0;
     let y = rect.center().y + 0.6 * press;
     if let Some(col) = dot {
@@ -227,13 +349,17 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
 
 /// Measures the exact rendered pixel width of a [`status_pill`] using `egui`'s font galley.
 pub fn status_pill_width(ui: &egui::Ui, text: &str, has_dot: bool) -> f32 {
-    let gal = ui.painter().layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
+    let gal = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
     (gal.size().x + if has_dot { 12.0 } else { 0.0 } + 18.0).ceil()
 }
 
 /// Measures the exact rendered pixel width of a [`gamepad_pill`] using `egui`'s font galley.
 pub fn gamepad_pill_width(ui: &egui::Ui, count: usize) -> f32 {
-    let gal = ui.painter().layout_no_wrap(count.to_string(), theme::strong(11.5), TEXT);
+    let gal = ui
+        .painter()
+        .layout_no_wrap(count.to_string(), theme::strong(11.5), TEXT);
     (15.0 + gal.size().x + 18.0).ceil()
 }
 
@@ -242,7 +368,13 @@ pub fn gamepad_pill_width(ui: &egui::Ui, count: usize) -> f32 {
 /// and `PEERPARTY_UI_SCALE` never clip or hide pills prematurely.
 /// Priority: interactive Room pill > Gamepad count pill > informational Version pill.
 /// Returns `(show_version, show_gamepad, show_room)`.
-pub fn fit_idle_top_bar_pills(avail_w: f32, ver_w: f32, pad_w: Option<f32>, room_w: Option<f32>, gap: f32) -> (bool, bool, bool) {
+pub fn fit_idle_top_bar_pills(
+    avail_w: f32,
+    ver_w: f32,
+    pad_w: Option<f32>,
+    room_w: Option<f32>,
+    gap: f32,
+) -> (bool, bool, bool) {
     let mut rem = avail_w;
     let mut placed = false;
     let mut take = |w: f32| -> bool {
@@ -265,7 +397,13 @@ pub fn fit_idle_top_bar_pills(avail_w: f32, ver_w: f32, pad_w: Option<f32>, room
 /// `"2P · 60 FPS"`) using actual measured `egui` galley widths so CJK titles, verbose
 /// locales, and `PEERPARTY_UI_SCALE` never overflow or crowd the 6 session tabs.
 /// Returns `None` if even the compact core pill exceeds `max_pill_w`.
-pub fn fit_session_status(ui: &egui::Ui, game_name: &str, player_count: usize, avg_fps: f32, max_pill_w: f32) -> Option<String> {
+pub fn fit_session_status(
+    ui: &egui::Ui,
+    game_name: &str,
+    player_count: usize,
+    avg_fps: f32,
+    max_pill_w: f32,
+) -> Option<String> {
     let core = if avg_fps >= 1.0 {
         format!("{player_count}P · {avg_fps:.0} FPS")
     } else {
@@ -318,17 +456,42 @@ pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Respon
     let fg = if pad_active { TEXT } else { TEXT2 };
     let gal = ui.painter().layout_no_wrap(label, theme::strong(11.5), fg);
     let icon_w = 15.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
     let p = ui.painter();
-    let fill = if pad_active { theme::mix(CARD, ACCENT, 0.14) } else { CARD };
-    let border = if pad_active { ACCENT_HI.gamma_multiply(0.45) } else { theme::line() };
+    let fill = if pad_active {
+        theme::mix(CARD, ACCENT, 0.14)
+    } else {
+        CARD
+    };
+    let border = if pad_active {
+        ACCENT_HI.gamma_multiply(0.45)
+    } else {
+        theme::line()
+    };
     p.rect_filled(rect, CornerRadius::same(13), fill);
-    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if pad_active { 24 } else { 14 }));
-    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
+    let top_hi = Rect::from_min_size(
+        rect.min + vec2(10.0, 1.0),
+        vec2((rect.width() - 20.0).max(0.0), 1.0),
+    );
+    p.rect_filled(
+        top_hi,
+        0.5,
+        Color32::from_white_alpha(if pad_active { 24 } else { 14 }),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(13),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
     let icon_col = if pad_active { ACCENT_HI } else { TEXT2 };
     Icon::Gamepad.paint(p, pos2(rect.left() + 14.0, rect.center().y), 12.5, icon_col);
-    p.galley(pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5), gal, fg);
+    p.galley(
+        pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5),
+        gal,
+        fg,
+    );
     resp
 }
 
@@ -350,9 +513,19 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     // 1. Close (far right)
     let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
     let resp = ui.interact(r, ui.make_persistent_id("win-close"), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_close"));
-    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(t!("shell.win_close"));
+    let hov = theme::anim(
+        ui.ctx(),
+        resp.id.with("h"),
+        resp.hovered() || widgets::is_focused(&resp),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        resp.id.with("d"),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
     if hov > 0.01 || press > 0.01 {
         let fill = theme::mix(BAD.gamma_multiply(0.88 * hov), BAD, press);
@@ -361,8 +534,14 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let c = r.center() + vec2(0.0, 0.6 * press);
     let fg = theme::mix(TEXT2, Color32::WHITE, hov.max(press));
     let d = 4.5;
-    p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, fg));
-    p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, fg));
+    p.line_segment(
+        [pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)],
+        Stroke::new(1.4, fg),
+    );
+    p.line_segment(
+        [pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)],
+        Stroke::new(1.4, fg),
+    );
     widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Close);
@@ -373,12 +552,28 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let resp = ui.interact(r, ui.make_persistent_id("win-max"), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if maximized { t!("shell.win_restore") } else { t!("shell.win_maximize") });
-    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+        .on_hover_text(if maximized {
+            t!("shell.win_restore")
+        } else {
+            t!("shell.win_maximize")
+        });
+    let hov = theme::anim(
+        ui.ctx(),
+        resp.id.with("h"),
+        resp.hovered() || widgets::is_focused(&resp),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        resp.id.with("d"),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
     if hov > 0.01 || press > 0.01 {
-        p.rect_filled(r, radius, theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)));
+        p.rect_filled(
+            r,
+            radius,
+            theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)),
+        );
     }
     let c = r.center() + vec2(0.0, 0.6 * press);
     let fg = theme::mix(TEXT2, TEXT, hov.max(press));
@@ -386,11 +581,28 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
         // Overlapping double-square restore glyph
         let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
         let back = Rect::from_center_size(c + vec2(1.2, -1.2), vec2(8.0, 8.0));
-        p.line_segment([pos2(back.left(), back.top()), pos2(back.right(), back.top())], Stroke::new(1.3, fg));
-        p.line_segment([pos2(back.right(), back.top()), pos2(back.right(), back.bottom())], Stroke::new(1.3, fg));
+        p.line_segment(
+            [
+                pos2(back.left(), back.top()),
+                pos2(back.right(), back.top()),
+            ],
+            Stroke::new(1.3, fg),
+        );
+        p.line_segment(
+            [
+                pos2(back.right(), back.top()),
+                pos2(back.right(), back.bottom()),
+            ],
+            Stroke::new(1.3, fg),
+        );
         p.rect_stroke(front, 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
     } else {
-        p.rect_stroke(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
+        p.rect_stroke(
+            Rect::from_center_size(c, vec2(9.0, 9.0)),
+            1.5,
+            Stroke::new(1.3, fg),
+            StrokeKind::Middle,
+        );
     }
     widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
@@ -400,16 +612,33 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     // 3. Minimize
     let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
     let resp = ui.interact(r, ui.make_persistent_id("win-min"), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_minimize"));
-    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(t!("shell.win_minimize"));
+    let hov = theme::anim(
+        ui.ctx(),
+        resp.id.with("h"),
+        resp.hovered() || widgets::is_focused(&resp),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        resp.id.with("d"),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
     if hov > 0.01 || press > 0.01 {
-        p.rect_filled(r, radius, theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)));
+        p.rect_filled(
+            r,
+            radius,
+            theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)),
+        );
     }
     let c = r.center() + vec2(0.0, 0.6 * press);
     let fg = theme::mix(TEXT2, TEXT, hov.max(press));
-    p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], Stroke::new(1.4, fg));
+    p.line_segment(
+        [pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)],
+        Stroke::new(1.4, fg),
+    );
     widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Minimize);
@@ -420,28 +649,68 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
 
 /// Renders the primary luminous `▶ Resume` CTA button in the in-game top bar.
 pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
-    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
+    let gal = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
     let id = ui.make_persistent_id(("shell-resume", label));
     let (rect, _) = ui.allocate_exact_size(vec2(gal.size().x + 24.0, 32.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hot = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+    let hot = theme::anim(
+        ui.ctx(),
+        resp.id.with("h"),
+        resp.hovered() || widgets::is_focused(&resp),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        resp.id.with("d"),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
-    fx::glow(p, rect, 8.0, ACCENT.gamma_multiply((0.20 + 0.25 * hot) * (1.0 - 0.35 * press)), (9.0 + 6.0 * hot) * (1.0 - 0.4 * press));
-    let a = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.32 * hot), theme::BG, 0.14 * press);
-    let b = theme::mix(theme::mix(theme::mix(ACCENT, VIOLET, 0.45), ACCENT_HI, 0.2 * hot), theme::BG, 0.14 * press);
+    fx::glow(
+        p,
+        rect,
+        8.0,
+        ACCENT.gamma_multiply((0.20 + 0.25 * hot) * (1.0 - 0.35 * press)),
+        (9.0 + 6.0 * hot) * (1.0 - 0.4 * press),
+    );
+    let a = theme::mix(
+        theme::mix(ACCENT, ACCENT_HI, 0.32 * hot),
+        theme::BG,
+        0.14 * press,
+    );
+    let b = theme::mix(
+        theme::mix(theme::mix(ACCENT, VIOLET, 0.45), ACCENT_HI, 0.2 * hot),
+        theme::BG,
+        0.14 * press,
+    );
     fx::gradient(p, rect, 8.0, false, &[(0.0, a), (1.0, b)]);
-    let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-    p.rect_filled(top_hi, 1.0, Color32::from_white_alpha((76.0 * (1.0 - 0.45 * press)) as u8));
-    p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.8 * press), gal, Color32::WHITE);
+    let top_hi = Rect::from_min_size(
+        rect.min + vec2(4.0, 1.0),
+        vec2((rect.width() - 8.0).max(0.0), 1.0),
+    );
+    p.rect_filled(
+        top_hi,
+        1.0,
+        Color32::from_white_alpha((76.0 * (1.0 - 0.45 * press)) as u8),
+    );
+    p.galley(
+        rect.center() - gal.size() * 0.5 + vec2(0.0, 0.8 * press),
+        gal,
+        Color32::WHITE,
+    );
     widgets::ring(ui, &resp, 8.0);
     resp
 }
 
 /// Renders a refined elevated card with an optional icon + section title header,
 /// matching `widgets::card_with`'s glass sheen, subtle shadow, and specular top hairline.
-pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, body: impl FnOnce(&mut egui::Ui)) {
+pub fn section_card(
+    ui: &mut egui::Ui,
+    title: Option<&str>,
+    icon: Option<Icon>,
+    body: impl FnOnce(&mut egui::Ui),
+) {
     let draw = |ui: &mut egui::Ui| {
         let bg = ui.painter().add(egui::Shape::Noop);
         let out = egui::Frame::new()
@@ -464,11 +733,29 @@ pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, 
             });
         let rect = out.response.rect;
         let r = R_MD as f32;
-        let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+        let top_hi = Rect::from_min_size(
+            rect.min + vec2(r, 1.0),
+            vec2((rect.width() - 2.0 * r).max(0.0), 1.0),
+        );
         let shapes = vec![
-            egui::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(46) }.as_shape(rect, r).into(),
+            egui::Shadow {
+                offset: [0, 3],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(46),
+            }
+            .as_shape(rect, r)
+            .into(),
             egui::Shape::rect_filled(rect, r, CARD),
-            fx::gradient_shape(rect, r, true, &[(0.0, Color32::from_white_alpha(12)), (0.28, Color32::TRANSPARENT)]),
+            fx::gradient_shape(
+                rect,
+                r,
+                true,
+                &[
+                    (0.0, Color32::from_white_alpha(12)),
+                    (0.28, Color32::TRANSPARENT),
+                ],
+            ),
             egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(20)),
             egui::Shape::rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside),
         ];
@@ -491,16 +778,37 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
 /// Like `pill_button`, returning the full `Response` so callers can request focus or attach tooltips.
 pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 18.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let gal = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(gal.size().x + 18.0, 26.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     if enabled {
         crate::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
-        let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
-        let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
+        let hot = theme::anim(
+            ui.ctx(),
+            resp.id.with("h"),
+            enabled && (resp.hovered() || widgets::is_focused(&resp)),
+        );
+        let press = theme::anim(
+            ui.ctx(),
+            resp.id.with("d"),
+            enabled && resp.is_pointer_button_down_on(),
+        );
         let p = ui.painter();
         let r = 7.0;
         let fg = if !enabled {
@@ -508,23 +816,64 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
             p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
             TEXT3
         } else if active {
-            fx::glow(p, rect, r, ACCENT.gamma_multiply((0.18 + 0.22 * hot) * (1.0 - 0.35 * press)), 7.0 + 4.0 * hot);
-            let a = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.30 * hot), theme::BG, 0.14 * press);
-            let b = theme::mix(theme::mix(theme::mix(ACCENT, VIOLET, 0.40), ACCENT_HI, 0.18 * hot), theme::BG, 0.14 * press);
+            fx::glow(
+                p,
+                rect,
+                r,
+                ACCENT.gamma_multiply((0.18 + 0.22 * hot) * (1.0 - 0.35 * press)),
+                7.0 + 4.0 * hot,
+            );
+            let a = theme::mix(
+                theme::mix(ACCENT, ACCENT_HI, 0.30 * hot),
+                theme::BG,
+                0.14 * press,
+            );
+            let b = theme::mix(
+                theme::mix(theme::mix(ACCENT, VIOLET, 0.40), ACCENT_HI, 0.18 * hot),
+                theme::BG,
+                0.14 * press,
+            );
             fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
-            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((58.0 * (1.0 - 0.45 * press)) as u8));
+            let top_hi = Rect::from_min_size(
+                rect.min + vec2(4.0, 1.0),
+                vec2((rect.width() - 8.0).max(0.0), 1.0),
+            );
+            p.rect_filled(
+                top_hi,
+                0.5,
+                Color32::from_white_alpha((58.0 * (1.0 - 0.45 * press)) as u8),
+            );
             Color32::WHITE
         } else {
             let base = theme::mix(CARD_HI, theme::CARD_HOVER, hot);
             p.rect_filled(rect, r, theme::mix(base, CARD, 0.35 * press));
-            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot) as u8));
-            p.rect_stroke(rect, r, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), StrokeKind::Inside);
+            let top_hi = Rect::from_min_size(
+                rect.min + vec2(4.0, 1.0),
+                vec2((rect.width() - 8.0).max(0.0), 1.0),
+            );
+            p.rect_filled(
+                top_hi,
+                0.5,
+                Color32::from_white_alpha((14.0 + 10.0 * hot) as u8),
+            );
+            p.rect_stroke(
+                rect,
+                r,
+                Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)),
+                StrokeKind::Inside,
+            );
             theme::mix(TEXT2, TEXT, hot.max(0.65))
         };
-        let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(11.5), fg) };
-        p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
+        let gal = if fg == TEXT {
+            gal
+        } else {
+            p.layout_no_wrap(label.to_string(), theme::strong(11.5), fg)
+        };
+        p.galley(
+            rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press),
+            gal,
+            fg,
+        );
         if enabled {
             widgets::ring_only(ui, &resp, r);
         }
@@ -542,35 +891,90 @@ pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
 /// Like `danger_button`, returning the full `Response` for focus management.
 pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Response {
     let enabled = ui.is_enabled();
-    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 20.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let gal = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(gal.size().x + 20.0, 28.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     if enabled {
         crate::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
-        let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
-        let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
+        let hot = theme::anim(
+            ui.ctx(),
+            resp.id.with("h"),
+            enabled && (resp.hovered() || widgets::is_focused(&resp)),
+        );
+        let press = theme::anim(
+            ui.ctx(),
+            resp.id.with("d"),
+            enabled && resp.is_pointer_button_down_on(),
+        );
         let p = ui.painter();
         let r = 7.0;
         let fg = if !enabled {
             p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
             TEXT3
         } else if armed {
-            fx::glow(p, rect, r, BAD.gamma_multiply((0.24 + 0.24 * hot) * (1.0 - 0.35 * press)), 8.0 + 4.0 * hot);
-            let fill = theme::mix(theme::mix(BAD, Color32::WHITE, 0.12 * hot), theme::BG, 0.16 * press);
+            fx::glow(
+                p,
+                rect,
+                r,
+                BAD.gamma_multiply((0.24 + 0.24 * hot) * (1.0 - 0.35 * press)),
+                8.0 + 4.0 * hot,
+            );
+            let fill = theme::mix(
+                theme::mix(BAD, Color32::WHITE, 0.12 * hot),
+                theme::BG,
+                0.16 * press,
+            );
             p.rect_filled(rect, r, fill);
-            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((64.0 * (1.0 - 0.45 * press)) as u8));
+            let top_hi = Rect::from_min_size(
+                rect.min + vec2(4.0, 1.0),
+                vec2((rect.width() - 8.0).max(0.0), 1.0),
+            );
+            p.rect_filled(
+                top_hi,
+                0.5,
+                Color32::from_white_alpha((64.0 * (1.0 - 0.45 * press)) as u8),
+            );
             Color32::WHITE
         } else {
-            p.rect_filled(rect, r, BAD.gamma_multiply(0.12 + 0.12 * hot + 0.12 * press));
-            p.rect_stroke(rect, r, Stroke::new(1.0, BAD.gamma_multiply(0.45 + 0.38 * hot)), StrokeKind::Inside);
+            p.rect_filled(
+                rect,
+                r,
+                BAD.gamma_multiply(0.12 + 0.12 * hot + 0.12 * press),
+            );
+            p.rect_stroke(
+                rect,
+                r,
+                Stroke::new(1.0, BAD.gamma_multiply(0.45 + 0.38 * hot)),
+                StrokeKind::Inside,
+            );
             theme::mix(BAD, Color32::WHITE, 0.15 * hot)
         };
-        let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(12.0), fg) };
-        p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
+        let gal = if fg == TEXT {
+            gal
+        } else {
+            p.layout_no_wrap(label.to_string(), theme::strong(12.0), fg)
+        };
+        p.galley(
+            rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press),
+            gal,
+            fg,
+        );
         if enabled {
             widgets::ring_only(ui, &resp, r);
         }
@@ -588,7 +992,11 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
         });
     });
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
-    let anim_frac = ui.ctx().animate_value_with_time(resp.id.with(label), frac.clamp(0.0, 1.0), if theme::effects() { 0.22 } else { 0.0 });
+    let anim_frac = ui.ctx().animate_value_with_time(
+        resp.id.with(label),
+        frac.clamp(0.0, 1.0),
+        if theme::effects() { 0.22 } else { 0.0 },
+    );
     let p = ui.painter();
     p.rect_filled(r, 3.5, FIELD);
     p.rect_stroke(r, 3.5, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
@@ -599,7 +1007,10 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
             fx::glow(p, fill, 3.5, color.gamma_multiply(0.28), 6.0);
         }
         p.rect_filled(fill, 3.5, color);
-        let hi = Rect::from_min_size(fill.min + vec2(2.0, 1.0), vec2((fill.width() - 4.0).max(0.0), 1.0));
+        let hi = Rect::from_min_size(
+            fill.min + vec2(2.0, 1.0),
+            vec2((fill.width() - 4.0).max(0.0), 1.0),
+        );
         p.rect_filled(hi, 0.5, Color32::from_white_alpha(52));
     }
 }
@@ -607,11 +1018,33 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
 /// Compact 60-sample FPS sparkline with target reference hairline, smooth filled area,
 /// live endpoint indicator, and interactive pointer-hover OR gamepad/keyboard Left/Right
 /// sample scrubbing. `sample_secs` is the interval between consecutive samples.
-pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_secs: f32, color: Color32, height: f32) -> Response {
-    let sense = if samples.len() >= 2 { Sense::click() } else { Sense::hover() };
+pub fn sparkline(
+    ui: &mut egui::Ui,
+    samples: &[f32],
+    target_fps: f32,
+    sample_secs: f32,
+    color: Color32,
+    height: f32,
+) -> Response {
+    let sense = if samples.len() >= 2 {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
-    let resp = if samples.len() >= 2 { resp.on_hover_cursor(egui::CursorIcon::Crosshair) } else { resp };
-    crate::nav::register_with(ui, &resp, crate::nav::NavFlags { locks_horizontal: samples.len() >= 2, locks_vertical: false });
+    let resp = if samples.len() >= 2 {
+        resp.on_hover_cursor(egui::CursorIcon::Crosshair)
+    } else {
+        resp
+    };
+    crate::nav::register_with(
+        ui,
+        &resp,
+        crate::nav::NavFlags {
+            locks_horizontal: samples.len() >= 2,
+            locks_vertical: false,
+        },
+    );
     widgets::scroll_focused_into_view(ui, &resp);
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -622,13 +1055,26 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
     p.rect_stroke(
         rect,
         6.0,
-        Stroke::new(1.0, if resp.hovered() || focused { theme::line_strong() } else { theme::line() }),
+        Stroke::new(
+            1.0,
+            if resp.hovered() || focused {
+                theme::line_strong()
+            } else {
+                theme::line()
+            },
+        ),
         StrokeKind::Inside,
     );
 
     if samples.len() < 2 {
         let mid_y = rect.center().y;
-        p.line_segment([pos2(rect.left() + 8.0, mid_y), pos2(rect.right() - 8.0, mid_y)], Stroke::new(1.0, Color32::from_white_alpha(16)));
+        p.line_segment(
+            [
+                pos2(rect.left() + 8.0, mid_y),
+                pos2(rect.right() - 8.0, mid_y),
+            ],
+            Stroke::new(1.0, Color32::from_white_alpha(16)),
+        );
         return resp;
     }
 
@@ -640,7 +1086,15 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
         ui.ctx().data_mut(|d| d.remove_temp::<usize>(scrub_id));
     }
     if resp.has_focus() {
-        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
         let (left, right, home, end) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::ArrowLeft),
@@ -649,7 +1103,11 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
                 i.key_pressed(egui::Key::End),
             )
         });
-        let prev_ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        let prev_ago = ui
+            .ctx()
+            .data(|d| d.get_temp::<usize>(scrub_id))
+            .unwrap_or(0)
+            .min(n - 1);
         let mut ago = prev_ago;
         if home {
             ago = n - 1;
@@ -677,29 +1135,46 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
     let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
 
     // Subtle target-FPS reference hairline.
-    let target_y = (inner.bottom() - (target / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
-    p.line_segment([pos2(inner.left(), target_y), pos2(inner.right(), target_y)], Stroke::new(1.0, Color32::from_white_alpha(20)));
+    let target_y = (inner.bottom() - (target / y_max).clamp(0.0, 1.0) * inner.height())
+        .clamp(inner.top(), inner.bottom());
+    p.line_segment(
+        [pos2(inner.left(), target_y), pos2(inner.right(), target_y)],
+        Stroke::new(1.0, Color32::from_white_alpha(20)),
+    );
 
     let mut pts = Vec::with_capacity(n);
     for (i, &fps) in samples.iter().enumerate() {
         let x = inner.left() + i as f32 * dx;
-        let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
+        let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height())
+            .clamp(inner.top(), inner.bottom());
         pts.push(pos2(x, y));
     }
 
     // Translucent area fill rendered as convex trapezoids per segment (zero concave artifacts).
     let fill_col = color.gamma_multiply(0.18);
     for w in pts.windows(2) {
-        let quad = vec![w[0], w[1], pos2(w[1].x, inner.bottom()), pos2(w[0].x, inner.bottom())];
+        let quad = vec![
+            w[0],
+            w[1],
+            pos2(w[1].x, inner.bottom()),
+            pos2(w[0].x, inner.bottom()),
+        ];
         p.add(egui::Shape::convex_polygon(quad, fill_col, Stroke::NONE));
     }
     let hover_idx = resp
         .hover_pos()
         .filter(|pos| rect.contains(*pos))
-        .map(|pos| (((pos.x - inner.left()) / dx.max(0.001)).round() as isize).clamp(0, (n - 1) as isize) as usize);
+        .map(|pos| {
+            (((pos.x - inner.left()) / dx.max(0.001)).round() as isize).clamp(0, (n - 1) as isize)
+                as usize
+        });
     let inspect_idx = hover_idx.or_else(|| {
         focused.then(|| {
-            let ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+            let ago = ui
+                .ctx()
+                .data(|d| d.get_temp::<usize>(scrub_id))
+                .unwrap_or(0)
+                .min(n - 1);
             n - 1 - ago
         })
     });
@@ -727,7 +1202,10 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
     if let (Some(idx), Some(pt)) = (inspect_idx, inspect_pt) {
         let fps = samples[idx];
         let dot_col = dot_color_for(fps);
-        p.line_segment([pos2(pt.x, inner.top()), pos2(pt.x, inner.bottom())], Stroke::new(1.0, Color32::from_white_alpha(72)));
+        p.line_segment(
+            [pos2(pt.x, inner.top()), pos2(pt.x, inner.bottom())],
+            Stroke::new(1.0, Color32::from_white_alpha(72)),
+        );
         p.circle_filled(pt, 5.5, dot_col.gamma_multiply(0.32));
         p.circle_filled(pt, 3.0, dot_col);
         p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::WHITE));
@@ -746,28 +1224,54 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
             } else {
                 format!("0 FPS · {ago}")
             };
-            let tp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, resp.id.with("spark-tip")));
+            let tp = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                resp.id.with("spark-tip"),
+            ));
             let gal = tp.layout_no_wrap(label, theme::strong(10.5), TEXT);
             let screen = ui.ctx().content_rect();
             let tip_w = gal.size().x + 14.0;
             let tip_h = gal.size().y + 8.0;
-            let tx = (pt.x - tip_w * 0.5).clamp(screen.left() + 6.0, (screen.right() - tip_w - 6.0).max(screen.left() + 6.0));
+            let tx = (pt.x - tip_w * 0.5).clamp(
+                screen.left() + 6.0,
+                (screen.right() - tip_w - 6.0).max(screen.left() + 6.0),
+            );
             let ty = if rect.top() - tip_h - 6.0 >= screen.top() + 4.0 {
                 rect.top() - tip_h - 6.0
             } else {
                 rect.bottom() + 6.0
             };
             let tr = Rect::from_min_size(pos2(tx, ty), vec2(tip_w, tip_h));
-            tp.add(egui::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(tr, 6.0));
+            tp.add(
+                egui::Shadow {
+                    offset: [0, 3],
+                    blur: 10,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                }
+                .as_shape(tr, 6.0),
+            );
             tp.rect_filled(tr, 6.0, CARD);
-            tp.rect_stroke(tr, 6.0, Stroke::new(1.0, dot_col.gamma_multiply(0.75)), StrokeKind::Inside);
+            tp.rect_stroke(
+                tr,
+                6.0,
+                Stroke::new(1.0, dot_col.gamma_multiply(0.75)),
+                StrokeKind::Inside,
+            );
             tp.galley(tr.center() - gal.size() * 0.5, gal, TEXT);
         }
     } else if min_sample.is_finite() {
         let stat = format!("{min_sample:.0}–{max_sample:.0}");
         let gal = p.layout_no_wrap(stat, theme::font(9.5), TEXT2);
-        let pill = Rect::from_min_size(pos2(inner.right() - gal.size().x - 8.0, inner.top()), vec2(gal.size().x + 6.0, gal.size().y + 2.0));
-        p.rect_filled(pill, 3.0, Color32::from_rgba_unmultiplied(FIELD.r(), FIELD.g(), FIELD.b(), 200));
+        let pill = Rect::from_min_size(
+            pos2(inner.right() - gal.size().x - 8.0, inner.top()),
+            vec2(gal.size().x + 6.0, gal.size().y + 2.0),
+        );
+        p.rect_filled(
+            pill,
+            3.0,
+            Color32::from_rgba_unmultiplied(FIELD.r(), FIELD.g(), FIELD.b(), 200),
+        );
         p.galley(pill.center() - gal.size() * 0.5, gal, TEXT2);
     }
 
@@ -777,11 +1281,24 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
 
 /// Unified 34px bottom hint bar showing keycaps / controller glyphs on the left and a subtle
 /// status readout on the right. Returns the number of hints that fit without clipping.
-pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)], style: Style, right: &str) -> usize {
+pub fn bottom_hint_bar(
+    ui: &mut egui::Ui,
+    hints: &[(Option<Glyph>, &str, &str)],
+    style: Style,
+    right: &str,
+) -> usize {
     let r = ui.max_rect();
     let p = ui.painter();
-    p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(SIDEBAR.r(), SIDEBAR.g(), SIDEBAR.b(), 238));
-    p.rect_filled(Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)), 0.0, theme::line());
+    p.rect_filled(
+        r,
+        0.0,
+        Color32::from_rgba_unmultiplied(SIDEBAR.r(), SIDEBAR.g(), SIDEBAR.b(), 238),
+    );
+    p.rect_filled(
+        Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)),
+        0.0,
+        theme::line(),
+    );
 
     let y = r.center().y;
     let right_gal = if !right.is_empty() && r.width() >= 540.0 {
@@ -800,7 +1317,10 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         let key_w = if let Some(g) = glyph {
             icons::glyph_width(g) + 6.0
         } else if !keycap.is_empty() {
-            p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT).size().x + 16.0
+            p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT)
+                .size()
+                .x
+                + 16.0
         } else {
             0.0
         };
@@ -814,11 +1334,23 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         } else if !keycap.is_empty() {
             let kg = p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT);
             let kr = Rect::from_min_size(pos2(x, y - 9.0), vec2(kg.size().x + 10.0, 18.0));
-            p.rect_filled(kr.translate(vec2(0.0, 1.0)), CornerRadius::same(4), Color32::from_black_alpha(70));
+            p.rect_filled(
+                kr.translate(vec2(0.0, 1.0)),
+                CornerRadius::same(4),
+                Color32::from_black_alpha(70),
+            );
             p.rect_filled(kr, CornerRadius::same(4), CARD_HI);
-            let khi = Rect::from_min_size(kr.min + vec2(3.0, 1.0), vec2((kr.width() - 6.0).max(0.0), 1.0));
+            let khi = Rect::from_min_size(
+                kr.min + vec2(3.0, 1.0),
+                vec2((kr.width() - 6.0).max(0.0), 1.0),
+            );
             p.rect_filled(khi, 0.5, Color32::from_white_alpha(26));
-            p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line_strong()), StrokeKind::Inside);
+            p.rect_stroke(
+                kr,
+                CornerRadius::same(4),
+                Stroke::new(1.0, theme::line_strong()),
+                StrokeKind::Inside,
+            );
             p.galley(kr.center() - kg.size() * 0.5, kg, TEXT);
             x = kr.right() + 6.0;
         }
@@ -828,7 +1360,11 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
     }
 
     if let Some(rg) = right_gal {
-        p.galley(pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5), rg, TEXT3);
+        p.galley(
+            pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5),
+            rg,
+            TEXT3,
+        );
     }
     shown
 }
@@ -843,16 +1379,34 @@ mod tests {
     fn fit_idle_top_bar_pills_prioritize_room_and_gamepad_on_narrow_viewports() {
         // Measured widths: ver=64, pad=44, room=110, gap=6.
         // Wide desktop: all three fit (110 + 6 + 44 + 6 + 64 = 230).
-        assert_eq!(fit_idle_top_bar_pills(260.0, 64.0, Some(44.0), Some(110.0), 6.0), (true, true, true));
+        assert_eq!(
+            fit_idle_top_bar_pills(260.0, 64.0, Some(44.0), Some(110.0), 6.0),
+            (true, true, true)
+        );
         // 1280×800 couch zoom in verbose locale: drop version first, keep gamepad + room (160).
-        assert_eq!(fit_idle_top_bar_pills(190.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, true, true));
+        assert_eq!(
+            fit_idle_top_bar_pills(190.0, 64.0, Some(44.0), Some(110.0), 6.0),
+            (false, true, true)
+        );
         // Very cramped: keep only the interactive room pill.
-        assert_eq!(fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, false, true));
+        assert_eq!(
+            fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), Some(110.0), 6.0),
+            (false, false, true)
+        );
         // No room, pads connected: keep gamepad + version when moderate, drop version when tight.
-        assert_eq!(fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), None, 6.0), (true, true, false));
-        assert_eq!(fit_idle_top_bar_pills(80.0, 64.0, Some(44.0), None, 6.0), (false, true, false));
+        assert_eq!(
+            fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), None, 6.0),
+            (true, true, false)
+        );
+        assert_eq!(
+            fit_idle_top_bar_pills(80.0, 64.0, Some(44.0), None, 6.0),
+            (false, true, false)
+        );
         // Ultra-cramped (< 44px): drop all right-side pills rather than overlapping tabs.
-        assert_eq!(fit_idle_top_bar_pills(40.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, false, false));
+        assert_eq!(
+            fit_idle_top_bar_pills(40.0, 64.0, Some(44.0), Some(110.0), 6.0),
+            (false, false, false)
+        );
     }
 
     #[test]
@@ -873,18 +1427,27 @@ mod tests {
             let long = "Super Long Split-Screen Adventure Edition";
             let budget = 220.0;
             let fitted = fit_session_status(ui, long, 4, 59.6, budget).unwrap();
-            assert!(fitted.contains('…'), "expected ellipsis truncation, got {fitted}");
+            assert!(
+                fitted.contains('…'),
+                "expected ellipsis truncation, got {fitted}"
+            );
             assert!(fitted.ends_with(" · 4P · 60 FPS"), "got {fitted}");
             assert!(status_pill_width(ui, &fitted, true) <= budget + 0.5);
 
             // CJK wide-glyph title also respects exact pixel budget.
             let cjk = "スーパーマルチプレイヤースプリットスクリーン大冒険";
             let cjk_fit = fit_session_status(ui, cjk, 2, 60.0, 210.0).unwrap();
-            assert!(status_pill_width(ui, &cjk_fit, true) <= 210.5, "CJK pill overflowed: {cjk_fit}");
+            assert!(
+                status_pill_width(ui, &cjk_fit, true) <= 210.5,
+                "CJK pill overflowed: {cjk_fit}"
+            );
 
             // Tight budget falls back cleanly to core "2P · 60 FPS", and ultra-tiny returns None.
             let core_w = status_pill_width(ui, "2P · 60 FPS", true);
-            assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w + 4.0).as_deref(), Some("2P · 60 FPS"));
+            assert_eq!(
+                fit_session_status(ui, long, 2, 60.0, core_w + 4.0).as_deref(),
+                Some("2P · 60 FPS")
+            );
             assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w - 10.0), None);
         });
         out.textures_delta.clear();

@@ -33,9 +33,13 @@ pub mod session;
 pub mod shm;
 pub mod transport;
 
-pub use catalog::{ANTICHEAT_PATTERNS, FRONTS, LAYERS, LayerEntry, SDKS, SdkEntry, is_anticheat_name};
+pub use catalog::{
+    ANTICHEAT_PATTERNS, FRONTS, LAYERS, LayerEntry, SDKS, SdkEntry, is_anticheat_name,
+};
 pub use env::{SdkMode, env_bool, parse_bool, parse_list, parse_mode};
-pub use input_shm::{InputHeader, InputMode, InputSnapshot, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel};
+pub use input_shm::{
+    InputHeader, InputMode, InputSnapshot, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+};
 pub use ipc::{HookMsg, HostMsg, InviteBlock, Notice, NoticeCode, SurfaceMsg, read_line_capped};
 pub use json::Json;
 pub use session::{InputAssignment, InstanceId, InstanceSpec, LayoutPreset, PaneRect};

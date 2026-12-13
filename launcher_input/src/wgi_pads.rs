@@ -9,12 +9,14 @@
 //! `peerparty.exe` takes no DLL from its own folder. Polled on a dedicated MTA thread
 //! stopped cleanly when dropped.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use peerparty_core::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use crate::pad::{BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+use crate::pad::{
+    BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST,
+};
 
 /// Maximum number of WGI gamepads read at once (matches `MAX_PANES`).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -70,7 +72,9 @@ pub fn logical_buttons(wgi: u32) -> u32 {
         (0x1000, LSTICK), // LeftThumbstick
         (0x2000, RSTICK), // RightThumbstick
     ];
-    MAP.iter().filter(|(w, _)| wgi & w != 0).fold(0, |acc, (_, l)| acc | l)
+    MAP.iter()
+        .filter(|(w, _)| wgi & w != 0)
+        .fold(0, |acc, (_, l)| acc | l)
 }
 
 /// Stable 64-bit FNV-1a hash for a WGI device id string (never 0).
@@ -92,19 +96,30 @@ impl WgiPads {
         let list = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (l, s) = (list.clone(), stop.clone());
-        let thread = std::thread::Builder::new().name("peerparty-wgi-pads".into()).spawn(move || win::run(l, s)).ok();
+        let thread = std::thread::Builder::new()
+            .name("peerparty-wgi-pads".into())
+            .spawn(move || win::run(l, s))
+            .ok();
         WgiPads { list, stop, thread }
     }
 
     #[cfg(not(windows))]
     pub fn start() -> WgiPads {
-        WgiPads { list: Arc::new(Mutex::new(Vec::new())), stop: Arc::new(AtomicBool::new(false)), thread: None }
+        WgiPads {
+            list: Arc::new(Mutex::new(Vec::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
     }
 
     /// Empty reader with no background thread (used in unit tests).
     #[cfg(test)]
     pub fn empty() -> WgiPads {
-        WgiPads { list: Arc::new(Mutex::new(Vec::new())), stop: Arc::new(AtomicBool::new(false)), thread: None }
+        WgiPads {
+            list: Arc::new(Mutex::new(Vec::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
     }
 
     /// Injects synthetic WGI gamepads in unit tests.
@@ -130,24 +145,49 @@ impl Drop for WgiPads {
 
 #[cfg(windows)]
 mod win {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use peerparty_core::sync::Mutex;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
 
     use super::{MAX_WGI_PADS, WgiPad, parse_reading, stable_id};
 
     const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> [u8; 16] {
         let (a, b, c) = (d1.to_le_bytes(), d2.to_le_bytes(), d3.to_le_bytes());
-        [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]]
+        [
+            a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d4[0], d4[1], d4[2], d4[3], d4[4],
+            d4[5], d4[6], d4[7],
+        ]
     }
 
-    const IID_GAMEPAD_STATICS: [u8; 16] = guid(0x8BBCE529, 0xD49C, 0x39E9, [0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8]);
-    const IID_RAW_STATICS: [u8; 16] = guid(0xEB8D0792, 0xE95A, 0x4B19, [0xAF, 0xC7, 0x0A, 0x59, 0xF8, 0xBF, 0x75, 0x9E]);
-    const IID_IGAME_CONTROLLER: [u8; 16] = guid(0x1BAF6522, 0x5F64, 0x42C5, [0x82, 0x67, 0xB9, 0xFE, 0x22, 0x15, 0xBF, 0xBD]);
-    const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = guid(0x43C0C035, 0xBB73, 0x4756, [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD]);
+    const IID_GAMEPAD_STATICS: [u8; 16] = guid(
+        0x8BBCE529,
+        0xD49C,
+        0x39E9,
+        [0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8],
+    );
+    const IID_RAW_STATICS: [u8; 16] = guid(
+        0xEB8D0792,
+        0xE95A,
+        0x4B19,
+        [0xAF, 0xC7, 0x0A, 0x59, 0xF8, 0xBF, 0x75, 0x9E],
+    );
+    const IID_IGAME_CONTROLLER: [u8; 16] = guid(
+        0x1BAF6522,
+        0x5F64,
+        0x42C5,
+        [0x82, 0x67, 0xB9, 0xFE, 0x22, 0x15, 0xBF, 0xBD],
+    );
+    const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = guid(
+        0x43C0C035,
+        0xBB73,
+        0x4756,
+        [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD],
+    );
 
     type RoInit = unsafe extern "system" fn(i32) -> i32;
     type RoUninit = unsafe extern "system" fn();
@@ -168,7 +208,13 @@ mod win {
     impl ComBase {
         fn load() -> Option<ComBase> {
             let wide: Vec<u16> = "combase.dll".encode_utf16().chain(Some(0)).collect();
-            let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            let m = unsafe {
+                LoadLibraryExW(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
             if m.is_null() {
                 return None;
             }
@@ -217,7 +263,8 @@ mod win {
 
     unsafe fn release(obj: usize) {
         if obj != 0 {
-            let f: unsafe extern "system" fn(usize) -> u32 = unsafe { std::mem::transmute(slot(obj, 2)) };
+            let f: unsafe extern "system" fn(usize) -> u32 =
+                unsafe { std::mem::transmute(slot(obj, 2)) };
             unsafe { f(obj) };
         }
     }
@@ -226,14 +273,23 @@ mod win {
         if obj == 0 {
             return 0;
         }
-        let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 = unsafe { std::mem::transmute(slot(obj, 0)) };
+        let qi: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 =
+            unsafe { std::mem::transmute(slot(obj, 0)) };
         let mut out = 0usize;
-        if unsafe { qi(obj, iid, &mut out) } >= 0 { out } else { 0 }
+        if unsafe { qi(obj, iid, &mut out) } >= 0 {
+            out
+        } else {
+            0
+        }
     }
 
     /// Reads `(vid, pid, non_roamable_id, display_name)` for a `Gamepad` via
     /// `RawGameController::FromGameController` + `IRawGameController2`.
-    unsafe fn raw_meta(com: &ComBase, raw_statics: usize, gamepad: usize) -> (u16, u16, String, String) {
+    unsafe fn raw_meta(
+        com: &ComBase,
+        raw_statics: usize,
+        gamepad: usize,
+    ) -> (u16, u16, String, String) {
         if raw_statics == 0 || gamepad == 0 {
             return (0, 0, String::new(), String::new());
         }
@@ -242,15 +298,18 @@ mod win {
             return (0, 0, String::new(), String::new());
         }
         // IRawGameControllerStatics::FromGameController is vtable slot 11.
-        let from_gc: unsafe extern "system" fn(usize, usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(raw_statics, 11)) };
+        let from_gc: unsafe extern "system" fn(usize, usize, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(slot(raw_statics, 11)) };
         let mut raw = 0usize;
         let hr = unsafe { from_gc(raw_statics, gc, &mut raw) };
         unsafe { release(gc) };
         if hr < 0 || raw == 0 {
             return (0, 0, String::new(), String::new());
         }
-        let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 = unsafe { std::mem::transmute(slot(raw, 9)) };
-        let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 = unsafe { std::mem::transmute(slot(raw, 10)) };
+        let get_pid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+            unsafe { std::mem::transmute(slot(raw, 9)) };
+        let get_vid: unsafe extern "system" fn(usize, *mut u16) -> i32 =
+            unsafe { std::mem::transmute(slot(raw, 10)) };
         let (mut vid, mut pid) = (0u16, 0u16);
         let _ = unsafe { get_vid(raw, &mut vid) };
         let _ = unsafe { get_pid(raw, &mut pid) };
@@ -258,8 +317,10 @@ mod win {
         let mut display = String::new();
         let raw2 = unsafe { query_interface(raw, &IID_IRAW_GAME_CONTROLLER2) };
         if raw2 != 0 {
-            let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(raw2, 7)) };
-            let get_name: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(raw2, 8)) };
+            let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+                unsafe { std::mem::transmute(slot(raw2, 7)) };
+            let get_name: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+                unsafe { std::mem::transmute(slot(raw2, 8)) };
             let mut hs = 0usize;
             if unsafe { get_id(raw2, &mut hs) } >= 0 {
                 non_roamable = unsafe { com.take_hstring(hs) };
@@ -278,22 +339,28 @@ mod win {
         let Some(com) = ComBase::load() else { return };
         // RO_INIT_MULTITHREADED (1).
         let inited = unsafe { (com.init)(1) } >= 0;
-        let gp_statics = unsafe { com.statics("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) };
-        let raw_statics = unsafe { com.statics("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS) };
+        let gp_statics =
+            unsafe { com.statics("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) };
+        let raw_statics =
+            unsafe { com.statics("Windows.Gaming.Input.RawGameController", &IID_RAW_STATICS) };
         if gp_statics != 0 {
             // IGamepadStatics::get_Gamepads is slot 10.
-            let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(gp_statics, 10)) };
+            let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 =
+                unsafe { std::mem::transmute(slot(gp_statics, 10)) };
             // Cache `(vid, pid, non_roamable_id, product)` per COM identity pointer so we
             // don't call `FromGameController` + `HSTRING` allocations on every poll tick.
-            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, u64, String)> = std::collections::HashMap::new();
+            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, u64, String)> =
+                std::collections::HashMap::new();
             let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
             while !stop.load(Ordering::Acquire) {
                 let mut out = Vec::new();
                 seen_ptrs.clear();
                 let mut view = 0usize;
                 if unsafe { get_gamepads(gp_statics, &mut view) } >= 0 && view != 0 {
-                    let get_size: unsafe extern "system" fn(usize, *mut u32) -> i32 = unsafe { std::mem::transmute(slot(view, 7)) };
-                    let get_at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(view, 6)) };
+                    let get_size: unsafe extern "system" fn(usize, *mut u32) -> i32 =
+                        unsafe { std::mem::transmute(slot(view, 7)) };
+                    let get_at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
+                        unsafe { std::mem::transmute(slot(view, 6)) };
                     let mut n = 0u32;
                     if unsafe { get_size(view, &mut n) } >= 0 {
                         let count = (n as usize).min(MAX_WGI_PADS);
@@ -303,20 +370,29 @@ mod win {
                                 continue;
                             }
                             seen_ptrs.push(gp);
-                            let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 = unsafe { std::mem::transmute(slot(gp, 8)) };
+                            let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 =
+                                unsafe { std::mem::transmute(slot(gp, 8)) };
                             let mut buf = [0u8; 64];
                             if unsafe { read_fn(gp, &mut buf) } >= 0 {
-                                let (vid, pid, id, product) = if let Some((v, p, id, prod)) = meta_cache.get(&gp) {
-                                    (*v, *p, *id, prod.clone())
-                                } else {
-                                    let (v, p, nrid, prod) = unsafe { raw_meta(&com, raw_statics, gp) };
-                                    let id = stable_id(&nrid, v, p, idx);
-                                    if v != 0 || p != 0 || !nrid.is_empty() {
-                                        meta_cache.insert(gp, (v, p, id, prod.clone()));
-                                    }
-                                    (v, p, id, prod)
-                                };
-                                out.push(WgiPad { id, vid, pid, product, state: parse_reading(&buf) });
+                                let (vid, pid, id, product) =
+                                    if let Some((v, p, id, prod)) = meta_cache.get(&gp) {
+                                        (*v, *p, *id, prod.clone())
+                                    } else {
+                                        let (v, p, nrid, prod) =
+                                            unsafe { raw_meta(&com, raw_statics, gp) };
+                                        let id = stable_id(&nrid, v, p, idx);
+                                        if v != 0 || p != 0 || !nrid.is_empty() {
+                                            meta_cache.insert(gp, (v, p, id, prod.clone()));
+                                        }
+                                        (v, p, id, prod)
+                                    };
+                                out.push(WgiPad {
+                                    id,
+                                    vid,
+                                    pid,
+                                    product,
+                                    state: parse_reading(&buf),
+                                });
                             }
                             unsafe { release(gp) };
                         }
@@ -328,7 +404,13 @@ mod win {
                 *list.lock() = out;
                 // Poll at 250 Hz only when >4 Xbox/GIP pads are active (XInput covers 0..4
                 // with 0 ms latency); 20 Hz when 1..=4 pads exist, 4 Hz when idle.
-                let sleep_ms = if pad_count > 4 { 4 } else if pad_count > 0 { 50 } else { 250 };
+                let sleep_ms = if pad_count > 4 {
+                    4
+                } else if pad_count > 0 {
+                    50
+                } else {
+                    250
+                };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }

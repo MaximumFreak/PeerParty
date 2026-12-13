@@ -43,10 +43,10 @@
 //! pattern from Microsoft's Waveform Audio documentation
 //! (learn.microsoft.com/windows/win32/multimedia/waveform-audio).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
 use peerparty_core::sync::traced::Mutex;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, PeerId, SendResult};
@@ -58,7 +58,9 @@ mod com;
 mod endpoints;
 pub(crate) mod vivox;
 
-pub use endpoints::{Choice, Endpoint, snapshot, start as watch_devices, version as devices_version};
+pub use endpoints::{
+    Choice, Endpoint, snapshot, start as watch_devices, version as devices_version,
+};
 // Vivox's device lists (voice/vivox/x64.rs; there's no 32-bit Vivox stand-in).
 #[cfg(target_arch = "x86_64")]
 pub use endpoints::{Side, chosen};
@@ -159,12 +161,27 @@ fn opus_length(rate: u32, n: usize) -> Option<usize> {
         return None;
     }
     let per_ms = rate as usize / 1000;
-    [per_ms * 5 / 2, per_ms * 5, per_ms * 10, per_ms * 20, per_ms * 40, per_ms * 60].contains(&n).then_some(n)
+    [
+        per_ms * 5 / 2,
+        per_ms * 5,
+        per_ms * 10,
+        per_ms * 20,
+        per_ms * 40,
+        per_ms * 60,
+    ]
+    .contains(&n)
+    .then_some(n)
 }
 
 /// What a voice frame is sent at: wideband voice at 24 kb/s, more for 48 kHz and stereo.
 fn opus_bitrate(rate: u32, channels: u32) -> i32 {
-    let mono = if rate >= 24_000 { 32_000 } else if rate >= 16_000 { 24_000 } else { 16_000 };
+    let mono = if rate >= 24_000 {
+        32_000
+    } else if rate >= 16_000 {
+        24_000
+    } else {
+        16_000
+    };
     if channels == 2 { mono * 3 / 2 } else { mono }
 }
 
@@ -180,7 +197,12 @@ impl Opus {
         let n = opus_takes(f)?;
         let shape = (f.rate, f.channels);
         if self.enc.as_ref().is_none_or(|(s, _)| *s != shape) {
-            let mut e = rusty_opus::OpusEncoder::new(f.rate as i32, f.channels as usize, rusty_opus::Application::Voip).ok()?;
+            let mut e = rusty_opus::OpusEncoder::new(
+                f.rate as i32,
+                f.channels as usize,
+                rusty_opus::Application::Voip,
+            )
+            .ok()?;
             e.bitrate_bps = opus_bitrate(f.rate, f.channels);
             self.enc = Some((shape, Box::new(e)));
         }
@@ -221,7 +243,9 @@ impl Opus {
         if self.dec.get(&from).is_none_or(|(s, _)| *s != shape) {
             if self.dec.len() >= 64 && !self.dec.contains_key(&from) {
                 crate::log_throttled!(1, |n| {
-                    crate::log!("voice: a room already decodes 64 speakers: another one isn't heard ({n} packet(s) so far)");
+                    crate::log!(
+                        "voice: a room already decodes 64 speakers: another one isn't heard ({n} packet(s) so far)"
+                    );
                 });
                 return None;
             }
@@ -232,11 +256,20 @@ impl Opus {
         let mut pcm = vec![0f32; n * channels as usize];
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
-        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.decode(&b[8..], n, &mut pcm)));
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            d.decode(&b[8..], n, &mut pcm)
+        }));
         match got {
             Ok(Ok(got)) if got == n => {
-                let samples = pcm.iter().map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16).collect();
-                Some(Frame { rate, channels, samples })
+                let samples = pcm
+                    .iter()
+                    .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                Some(Frame {
+                    rate,
+                    channels,
+                    samples,
+                })
             }
             Ok(_) => None,
             Err(_) => {
@@ -278,13 +311,19 @@ impl Room {
         self.members
             .iter()
             .copied()
-            .filter(|p| self.send_to.as_ref().is_none_or(|t| t.contains(p)) && !self.blocked.contains(p))
+            .filter(|p| {
+                self.send_to.as_ref().is_none_or(|t| t.contains(p)) && !self.blocked.contains(p)
+            })
             .collect()
     }
 
     /// Who gets the room's data.
     fn data_to(&self) -> Vec<PeerId> {
-        self.members.iter().copied().filter(|p| !self.blocked.contains(p)).collect()
+        self.members
+            .iter()
+            .copied()
+            .filter(|p| !self.blocked.contains(p))
+            .collect()
     }
 
     /// Whether a member's audio is taken in.
@@ -339,7 +378,8 @@ fn socket(room: &str) -> String {
 /// The player's own switches from the overlay, over every room of every SDK: their
 /// microphone off (nothing they say goes out), and players they don't want to hear.
 static MIC_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PLAYER_MUTED: LazyLock<Mutex<HashSet<PeerId>>> = LazyLock::new(|| Mutex::new("voice.player_muted", Default::default()));
+static PLAYER_MUTED: LazyLock<Mutex<HashSet<PeerId>>> =
+    LazyLock::new(|| Mutex::new("voice.player_muted", Default::default()));
 
 /// The overlay's microphone switch.
 pub fn set_mic(on: bool) {
@@ -401,11 +441,20 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
         if s.rooms.contains_key(room) {
             return;
         }
-        s.rooms.insert(room.to_string(), Room::new(device_in && devices_allowed(), device_out && devices_allowed()));
+        s.rooms.insert(
+            room.to_string(),
+            Room::new(
+                device_in && devices_allowed(),
+                device_out && devices_allowed(),
+            ),
+        );
     }
     for (peer, _) in lan.peers() {
         // A stranger hears of the room from `sweep`, once there is reason to tell them.
-        if !matches!(lan.peer_trust(peer), Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)) {
+        if !matches!(
+            lan.peer_trust(peer),
+            Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+        ) {
             continue;
         }
         // Also answers a room channel the peer asked for while nobody here listened.
@@ -413,15 +462,23 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
         send(lan, peer, room, CH_CTRL, &[JOIN], true);
     }
     crate::sys::lock(&S).swept = None;
-    log!("voice joined room {room} (devices: in={device_in} out={device_out}, allowed={})", devices_allowed());
+    log!(
+        "voice joined room {room} (devices: in={device_in} out={device_out}, allowed={})",
+        devices_allowed()
+    );
     if quiet_copy() {
-        log!("voice: split-screen player {}: the PC's microphone and speakers are player 1's; this copy sends and plays no voice", crate::window::session_slot().unwrap_or(0) + 1);
+        log!(
+            "voice: split-screen player {}: the PC's microphone and speakers are player 1's; this copy sends and plays no voice",
+            crate::window::session_slot().unwrap_or(0) + 1
+        );
     }
     devices::update();
 }
 
 pub fn leave(lan: &Lan, room: &str) -> bool {
-    let Some(r) = crate::sys::lock(&S).rooms.remove(room) else { return false };
+    let Some(r) = crate::sys::lock(&S).rooms.remove(room) else {
+        return false;
+    };
     for peer in &r.members {
         send(lan, *peer, room, CH_CTRL, &[LEAVE], true);
     }
@@ -440,7 +497,11 @@ pub fn rooms() -> Vec<String> {
 }
 
 pub fn members(room: &str) -> Vec<PeerId> {
-    crate::sys::lock(&S).rooms.get(room).map(|r| r.members.iter().copied().collect()).unwrap_or_default()
+    crate::sys::lock(&S)
+        .rooms
+        .get(room)
+        .map(|r| r.members.iter().copied().collect())
+        .unwrap_or_default()
 }
 
 fn with_room<T>(room: &str, f: impl FnOnce(&mut Room) -> T) -> Option<T> {
@@ -488,21 +549,31 @@ pub fn set_data_sending(room: &str, on: bool) -> bool {
 /// `PEERPARTY_VOICE`).
 pub fn set_devices(room: &str, device_in: bool, device_out: bool) -> bool {
     let changed = with_room(room, |r| {
-        let (i, o) = (device_in && devices_allowed(), device_out && devices_allowed());
+        let (i, o) = (
+            device_in && devices_allowed(),
+            device_out && devices_allowed(),
+        );
         let changed = r.device_in != i || r.device_out != o;
         r.device_in = i;
         r.device_out = o;
         changed
     });
     if changed == Some(true) {
-        log!("voice room {room}: devices in={device_in} out={device_out} (allowed={})", devices_allowed());
+        log!(
+            "voice room {room}: devices in={device_in} out={device_out} (allowed={})",
+            devices_allowed()
+        );
     }
     devices::update();
     changed.is_some()
 }
 
 /// Narrows who gets our audio and whose audio we take in (`None`: everyone).
-pub fn set_filters(room: &str, send_to: Option<HashSet<PeerId>>, hear: Option<HashSet<PeerId>>) -> bool {
+pub fn set_filters(
+    room: &str,
+    send_to: Option<HashSet<PeerId>>,
+    hear: Option<HashSet<PeerId>>,
+) -> bool {
     with_room(room, |r| {
         r.send_to = send_to;
         r.hear = hear;
@@ -517,12 +588,19 @@ pub fn set_no_play(room: &str, peers: HashSet<PeerId>) -> bool {
 
 /// Whether we sent audio to the room in the last moment.
 pub fn talking(room: &str) -> bool {
-    with_room(room, |r| r.last_sent.is_some_and(|t| t.elapsed() <= SPEAKING_HOLD)).unwrap_or(false)
+    with_room(room, |r| {
+        r.last_sent.is_some_and(|t| t.elapsed() <= SPEAKING_HOLD)
+    })
+    .unwrap_or(false)
 }
 
 /// Speaker volume (EOS: 0-100, 50 = unchanged), for a participant or the whole room.
 pub fn set_volume(room: &str, peer: Option<PeerId>, volume: f32) -> bool {
-    let v = if volume.is_finite() { (volume / 50.0).clamp(0.0, 2.0) } else { 1.0 };
+    let v = if volume.is_finite() {
+        (volume / 50.0).clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
     with_room(room, |r| match peer {
         None => r.volume_out = v,
         Some(p) => {
@@ -534,20 +612,35 @@ pub fn set_volume(room: &str, peer: Option<PeerId>, volume: f32) -> bool {
 
 /// Our voice's volume as sent to the room (EOS: 0-100, 50 = unchanged).
 pub fn set_sending_volume(room: &str, volume: f32) -> bool {
-    let v = if volume.is_finite() { (volume / 50.0).clamp(0.0, 2.0) } else { 1.0 };
+    let v = if volume.is_finite() {
+        (volume / 50.0).clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
     with_room(room, |r| r.volume_in = v).is_some()
 }
 
 /// Samples scaled by `gain`, held to 16 bits.
 fn scaled(samples: &[i16], gain: f32) -> Vec<i16> {
-    samples.iter().map(|&s| (s as f32 * gain).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16).collect()
+    samples
+        .iter()
+        .map(|&s| {
+            (s as f32 * gain)
+                .round()
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16
+        })
+        .collect()
 }
 
 /// Where a participant's voice plays, from -1 (all left) through 0 (both sides alike)
 /// to 1 (all right). (Vivox's positional channels; there's no 32-bit Vivox stand-in.)
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn set_pan(room: &str, peer: PeerId, pan: f32) -> bool {
-    let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    let pan = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     with_room(room, |r| {
         r.peer_pan.insert(peer, pan);
     })
@@ -564,7 +657,11 @@ pub fn choose_device(output: bool, c: Choice) {
 /// side is still heard by both ears (a fully one-sided voice is tiring on headphones).
 /// The middle plays as a mono voice did.
 pub fn pan_gains(pan: f32) -> [f32; 2] {
-    let p = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+    let p = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     let far = 1.0 - 0.75 * p.abs();
     if p < 0.0 { [1.0, far] } else { [far, 1.0] }
 }
@@ -575,8 +672,15 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
     if ch < 2 {
         return to_device(f).into_iter().map(|s| [s, s]).collect();
     }
-    let side = |i: usize| Frame { rate: f.rate, channels: 1, samples: f.samples.iter().skip(i).step_by(ch).copied().collect() };
-    let (l, r) = (resample(&side(0), DEVICE_RATE), resample(&side(1), DEVICE_RATE));
+    let side = |i: usize| Frame {
+        rate: f.rate,
+        channels: 1,
+        samples: f.samples.iter().skip(i).step_by(ch).copied().collect(),
+    };
+    let (l, r) = (
+        resample(&side(0), DEVICE_RATE),
+        resample(&side(1), DEVICE_RATE),
+    );
     l.into_iter().zip(r).map(|(l, r)| [l, r]).collect()
 }
 
@@ -611,33 +715,54 @@ pub fn decode_audio(b: &[u8]) -> Option<Frame> {
     if payload.len() / 2 > (rate * channels) as usize {
         return None;
     }
-    let samples = payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-    Some(Frame { rate, channels, samples })
+    let samples = payload
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    Some(Frame {
+        rate,
+        channels,
+        samples,
+    })
 }
 
 /// Sends a frame the game (or the microphone) produced to the room. False if not in it.
 pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
     let (members, gain) = {
         let s = crate::sys::lock(&S);
-        let Some(r) = s.rooms.get(room) else { return false };
+        let Some(r) = s.rooms.get(room) else {
+            return false;
+        };
         if !r.sending || !mic_on() || quiet_copy() {
             return true;
         }
         // The session's other copies are in the room with the player already.
-        let to: Vec<PeerId> = r.audio_to().into_iter().filter(|p| !same_room_here(*p)).collect();
+        let to: Vec<PeerId> = r
+            .audio_to()
+            .into_iter()
+            .filter(|p| !same_room_here(*p))
+            .collect();
         (to, r.volume_in)
     };
     let scaled_frame;
     let frame = if (gain - 1.0).abs() < f32::EPSILON {
         frame
     } else {
-        scaled_frame = Frame { rate: frame.rate, channels: frame.channels, samples: scaled(&frame.samples, gain) };
+        scaled_frame = Frame {
+            rate: frame.rate,
+            channels: frame.channels,
+            samples: scaled(&frame.samples, gain),
+        };
         &scaled_frame
     };
     let opus = with_room(room, |r| {
         r.last_sent = Some(Instant::now());
         // Nobody to send it to: the encoder isn't run.
-        if members.is_empty() { None } else { r.opus.encode(frame) }
+        if members.is_empty() {
+            None
+        } else {
+            r.opus.encode(frame)
+        }
     })
     .flatten();
     let msg = opus.unwrap_or_else(|| encode_audio(frame));
@@ -650,7 +775,9 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
 pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
     let members = {
         let s = crate::sys::lock(&S);
-        let Some(r) = s.rooms.get(room) else { return false };
+        let Some(r) = s.rooms.get(room) else {
+            return false;
+        };
         if !r.data_sending {
             return true;
         }
@@ -668,7 +795,9 @@ pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
 /// Room data to chosen players, members yet or not (their room may still be
 /// announcing itself). False if we're not in the room.
 pub fn send_data_to(lan: &Lan, room: &str, peers: &[PeerId], data: &[u8]) -> bool {
-    let Some(blocked) = with_room(room, |r| r.blocked.clone()) else { return false };
+    let Some(blocked) = with_room(room, |r| r.blocked.clone()) else {
+        return false;
+    };
     let mut msg = Vec::with_capacity(data.len() + 1);
     msg.push(DATA);
     msg.extend_from_slice(data);
@@ -695,7 +824,12 @@ pub fn on_event(lan: &Lan, ev: &Event) {
         // A player met after we joined a room hasn't heard our join: tell them now (two
         // copies that each joined before meeting would otherwise never see each other).
         // A stranger hears of it from `sweep`.
-        Event::PeerJoined(peer) if matches!(lan.peer_trust(*peer), Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)) => {
+        Event::PeerJoined(peer)
+            if matches!(
+                lan.peer_trust(*peer),
+                Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)
+            ) =>
+        {
             let rooms: Vec<String> = crate::sys::lock(&S).rooms.keys().cloned().collect();
             for room in rooms {
                 lan.accept(*peer, &socket(&room));
@@ -769,7 +903,9 @@ pub fn pump(lan: &Lan) {
     let mut known: HashMap<PeerId, bool> = HashMap::new();
     while let Some(p) = lan.receive_where(None, |s| s.starts_with(SOCKET_PREFIX)) {
         let room = &p.socket[SOCKET_PREFIX.len()..];
-        let Some(&kind) = p.data.first() else { continue };
+        let Some(&kind) = p.data.first() else {
+            continue;
+        };
         // Saying "join", or sending audio, used to be all it took to be sent the
         // room's microphones.
         if kind != LEAVE && !*known.entry(p.peer).or_insert_with(|| lan.knows(p.peer)) {
@@ -779,7 +915,9 @@ pub fn pump(lan: &Lan) {
         let mut left = false;
         {
             let mut s = crate::sys::lock(&S);
-            let Some(r) = s.rooms.get_mut(room) else { continue };
+            let Some(r) = s.rooms.get_mut(room) else {
+                continue;
+            };
             match kind {
                 JOIN | HERE => {
                     if r.members.insert(p.peer) {
@@ -799,18 +937,27 @@ pub fn pump(lan: &Lan) {
                         // Another copy of this session: its player is in the room here.
                     } else if quiet_copy() {
                         // Player 1's copy plays it: who's speaking is all this one shows.
-                        if r.hears(p.peer) && !player_muted(p.peer) && r.heard.insert(p.peer, Instant::now()).is_none() {
+                        if r.hears(p.peer)
+                            && !player_muted(p.peer)
+                            && r.heard.insert(p.peer, Instant::now()).is_none()
+                        {
                             r.push_event(RoomEvent::Speaking(p.peer, true));
                         }
                     } else if r.hears(p.peer) && !player_muted(p.peer) {
-                        let f = if kind == OPUS { r.opus.decode(p.peer, &p.data) } else { decode_audio(&p.data) };
+                        let f = if kind == OPUS {
+                            r.opus.decode(p.peer, &p.data)
+                        } else {
+                            decode_audio(&p.data)
+                        };
                         if let Some(f) = f {
                             if r.heard.insert(p.peer, Instant::now()).is_none() {
                                 r.push_event(RoomEvent::Speaking(p.peer, true));
                             }
                             if r.device_out && !r.no_play.contains(&p.peer) {
-                                let gain = r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
-                                let [left, right] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
+                                let gain = r.volume_out
+                                    * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
+                                let [left, right] =
+                                    pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
                                 devices::play(room, p.peer, &f, [gain * left, gain * right]);
                             }
                             r.push_event(RoomEvent::Audio(p.peer, f));
@@ -818,9 +965,7 @@ pub fn pump(lan: &Lan) {
                     }
                 }
                 DATA if r.blocked.contains(&p.peer) => {}
-                DATA => {
-                    r.push_event(RoomEvent::Data(p.peer, p.data[1..].to_vec()))
-                }
+                DATA => r.push_event(RoomEvent::Data(p.peer, p.data[1..].to_vec())),
                 _ => {}
             }
         }
@@ -834,8 +979,12 @@ pub fn pump(lan: &Lan) {
     let now = Instant::now();
     let mut s = crate::sys::lock(&S);
     for r in s.rooms.values_mut() {
-        let quiet: Vec<PeerId> =
-            r.heard.iter().filter(|(_, t)| now.duration_since(**t) > SPEAKING_HOLD).map(|(p, _)| *p).collect();
+        let quiet: Vec<PeerId> = r
+            .heard
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) > SPEAKING_HOLD)
+            .map(|(p, _)| *p)
+            .collect();
         for p in quiet {
             r.heard.remove(&p);
             r.push_event(RoomEvent::Speaking(p, false));
@@ -856,7 +1005,11 @@ pub fn to_device(f: &Frame) -> Vec<i16> {
 /// Interleaved samples at any rate and channel count, as mono at `rate` (linear).
 pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
     let ch = f.channels.max(1) as usize;
-    let mono: Vec<i32> = f.samples.chunks(ch).map(|c| c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32).collect();
+    let mono: Vec<i32> = f
+        .samples
+        .chunks(ch)
+        .map(|c| c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32)
+        .collect();
     if mono.is_empty() || f.rate == 0 {
         return Vec::new();
     }
@@ -884,7 +1037,11 @@ fn from_microphone(samples: &[i16]) {
         .filter(|(_, r)| r.device_in && r.sending)
         .map(|(k, _)| k.clone())
         .collect();
-    let f = Frame { rate: DEVICE_RATE, channels: 1, samples: samples.to_vec() };
+    let f = Frame {
+        rate: DEVICE_RATE,
+        channels: 1,
+        samples: samples.to_vec(),
+    };
     for room in rooms {
         send_audio(lan, &room, &f);
     }
@@ -899,7 +1056,12 @@ struct Gate {
 impl Gate {
     fn open(&mut self, samples: &[i16]) -> bool {
         let n = samples.len().max(1) as f64;
-        let rms = (samples.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / n).sqrt();
+        let rms = (samples
+            .iter()
+            .map(|s| (*s as f64) * (*s as f64))
+            .sum::<f64>()
+            / n)
+            .sqrt();
         if rms > 500.0 {
             self.hold = 15;
         } else if self.hold > 0 {
@@ -940,14 +1102,28 @@ mod devices {
 
     #[link(name = "winmm")]
     unsafe extern "system" {
-        fn waveInOpen(h: *mut usize, dev: u32, fmt: *const WaveFormatEx, cb: usize, inst: usize, flags: u32) -> u32;
+        fn waveInOpen(
+            h: *mut usize,
+            dev: u32,
+            fmt: *const WaveFormatEx,
+            cb: usize,
+            inst: usize,
+            flags: u32,
+        ) -> u32;
         fn waveInPrepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveInUnprepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveInAddBuffer(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveInStart(h: usize) -> u32;
         fn waveInReset(h: usize) -> u32;
         fn waveInClose(h: usize) -> u32;
-        fn waveOutOpen(h: *mut usize, dev: u32, fmt: *const WaveFormatEx, cb: usize, inst: usize, flags: u32) -> u32;
+        fn waveOutOpen(
+            h: *mut usize,
+            dev: u32,
+            fmt: *const WaveFormatEx,
+            cb: usize,
+            inst: usize,
+            flags: u32,
+        ) -> u32;
         fn waveOutPrepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveOutUnprepareHeader(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveOutWrite(h: usize, hdr: *mut WaveHdr, size: u32) -> u32;
@@ -965,12 +1141,22 @@ mod devices {
         const QUERY_ID: u32 = 0x0800 + 17;
         const QUERY_ID_SIZE: u32 = 0x0800 + 18;
         let message = |dev: u32, msg: u32, a: usize, b: usize| unsafe {
-            if output { waveOutMessage(dev as usize, msg, a, b) } else { waveInMessage(dev as usize, msg, a, b) }
+            if output {
+                waveOutMessage(dev as usize, msg, a, b)
+            } else {
+                waveInMessage(dev as usize, msg, a, b)
+            }
         };
-        let count = if output { output_count() } else { input_count() };
+        let count = if output {
+            output_count()
+        } else {
+            input_count()
+        };
         (0..count).find(|&dev| {
             let mut size = 0u32;
-            if message(dev, QUERY_ID_SIZE, &mut size as *mut u32 as usize, 0) != 0 || !(2..=4096).contains(&size) {
+            if message(dev, QUERY_ID_SIZE, &mut size as *mut u32 as usize, 0) != 0
+                || !(2..=4096).contains(&size)
+            {
                 return false;
             }
             // Rounded up: an odd byte count mustn't let the driver write past the end.
@@ -986,11 +1172,15 @@ mod devices {
     /// The wave device to open for an endpoint (the communications default when Windows
     /// can't say which one it is).
     fn wave_device(output: bool, ep: Option<&Endpoint>) -> u32 {
-        ep.and_then(|e| wave_index(output, &e.id)).unwrap_or_else(|| communications(output))
+        ep.and_then(|e| wave_index(output, &e.id))
+            .unwrap_or_else(|| communications(output))
     }
 
     fn label(ep: Option<&Endpoint>) -> String {
-        ep.map_or_else(|| "the communications default".to_string(), |e| format!("'{}'", e.name))
+        ep.map_or_else(
+            || "the communications default".to_string(),
+            |e| format!("'{}'", e.name),
+        )
     }
 
     /// The endpoints the devices should be on now: [microphone, speakers].
@@ -1003,14 +1193,18 @@ mod devices {
 
     /// The speakers open now: Some(endpoint id, or None for the communications
     /// default by number), None while closed.
-    pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> = Mutex::new("voice.speakers_open", None);
+    pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> =
+        Mutex::new("voice.speakers_open", None);
 
     /// The communications default device (Sound settings), where voice chat belongs and
     /// where the echo canceller listens; the default device if Windows won't say.
     fn communications(output: bool) -> u32 {
         const DRVM_MAPPER_CONSOLEVOICECOM_GET: u32 = 0x2000 + 23;
         let (mut id, mut status) = (WAVE_MAPPER, 0u32);
-        let (a, b) = (&mut id as *mut u32 as usize, &mut status as *mut u32 as usize);
+        let (a, b) = (
+            &mut id as *mut u32 as usize,
+            &mut status as *mut u32 as usize,
+        );
         let r = if output {
             unsafe { waveOutMessage(WAVE_MAPPER as usize, DRVM_MAPPER_CONSOLEVOICECOM_GET, a, b) }
         } else {
@@ -1049,7 +1243,8 @@ mod devices {
     static WANT_OUT: AtomicBool = AtomicBool::new(false);
     static STARTED: std::sync::Once = std::sync::Once::new();
     /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
-    static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> = LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
+    static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> =
+        LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
     /// At most this much audio waits per speaker (the rest is late and dropped).
     const MAX_QUEUE: usize = DEVICE_RATE as usize * 3 / 10;
 
@@ -1118,7 +1313,9 @@ mod devices {
             }
         }
         q.retain(|_, v| !v.is_empty());
-        out.iter().map(|s| (*s).clamp(-32768, 32767) as i16).collect()
+        out.iter()
+            .map(|s| (*s).clamp(-32768, 32767) as i16)
+            .collect()
     }
 
     struct Buffers {
@@ -1146,7 +1343,10 @@ mod devices {
     /// Not under Wine, which has no Voice Capture DSP: waveIn from the start.
     fn aec_wanted() -> bool {
         if crate::sys::wine::is_wine() {
-            log!("voice: no Voice Capture DSP{}; the microphone opens without echo cancellation", crate::sys::wine::tag());
+            log!(
+                "voice: no Voice Capture DSP{}; the microphone opens without echo cancellation",
+                crate::sys::wine::tag()
+            );
             return false;
         }
         crate::config::HookConfig::global().voice_aec != Some(false)
@@ -1156,7 +1356,10 @@ mod devices {
     /// devices stay `target`. False if the DSP couldn't start (waveIn takes over).
     fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
         let Some(mic) = &target[0] else { return false };
-        let Some(mut cap) = aec::Capture::open(&mic.id, target[1].as_ref().map(|e| e.id.as_str())) else { return false };
+        let Some(mut cap) = aec::Capture::open(&mic.id, target[1].as_ref().map(|e| e.id.as_str()))
+        else {
+            return false;
+        };
         log!(
             "voice: microphone {} open, through Windows' echo cancellation and noise suppression (speakers {} as its reference)",
             label(Some(mic)),
@@ -1235,13 +1438,25 @@ mod devices {
                 aec_failed_for = Some(target.clone());
             }
             let mut h = 0usize;
-            let r = unsafe { waveInOpen(&mut h, wave_device(false, target[0].as_ref()), &format(1), 0, 0, 0) };
+            let r = unsafe {
+                waveInOpen(
+                    &mut h,
+                    wave_device(false, target[0].as_ref()),
+                    &format(1),
+                    0,
+                    0,
+                    0,
+                )
+            };
             if r != 0 {
                 log!("voice: no microphone (waveInOpen {r}); sending nothing");
                 wait_while_unchanged(&WANT_IN, &target);
                 continue;
             }
-            log!("voice: microphone {} open (16 kHz mono, no echo cancellation)", label(target[0].as_ref()));
+            log!(
+                "voice: microphone {} open (16 kHz mono, no echo cancellation)",
+                label(target[0].as_ref())
+            );
             let mut b = buffers(FRAME);
             let mut prepared = 0usize;
             let mut setup_err = 0u32;
@@ -1289,7 +1504,9 @@ mod devices {
                         // Never past the buffer, whatever the driver says it recorded.
                         let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
                         let n = recorded.min(hdr.buffer_length) as usize / 2;
-                        let samples = unsafe { std::slice::from_raw_parts(hdr.data as *const i16, n) }.to_vec();
+                        let samples =
+                            unsafe { std::slice::from_raw_parts(hdr.data as *const i16, n) }
+                                .to_vec();
                         let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
                         if ar != 0 {
                             log!("voice: microphone read stopped (waveInAddBuffer {ar})");
@@ -1329,13 +1546,25 @@ mod devices {
             }
             let target = targets();
             let mut h = 0usize;
-            let r = unsafe { waveOutOpen(&mut h, wave_device(true, target[1].as_ref()), &format(2), 0, 0, 0) };
+            let r = unsafe {
+                waveOutOpen(
+                    &mut h,
+                    wave_device(true, target[1].as_ref()),
+                    &format(2),
+                    0,
+                    0,
+                    0,
+                )
+            };
             if r != 0 {
                 log!("voice: no speakers (waveOutOpen {r}); voices aren't played");
                 wait_while_unchanged(&WANT_OUT, &target);
                 continue;
             }
-            log!("voice: speakers {} open (16 kHz stereo)", label(target[1].as_ref()));
+            log!(
+                "voice: speakers {} open (16 kHz stereo)",
+                label(target[1].as_ref())
+            );
             *crate::sys::lock(&SPEAKERS_OPEN) = Some(target[1].as_ref().map(|e| e.id.clone()));
             let mut b = buffers(FRAME * 2);
             let mut prepared = 0usize;
@@ -1376,7 +1605,11 @@ mod devices {
                     if flags & WHDR_DONE != 0 {
                         let frame = mix();
                         let wr = unsafe {
-                            std::ptr::copy_nonoverlapping(frame.as_ptr(), hdr.data as *mut i16, FRAME * 2);
+                            std::ptr::copy_nonoverlapping(
+                                frame.as_ptr(),
+                                hdr.data as *mut i16,
+                                FRAME * 2,
+                            );
                             std::ptr::write_volatile(&mut hdr.flags, flags & !WHDR_DONE);
                             waveOutWrite(h, hdr, HDR)
                         };
@@ -1417,30 +1650,66 @@ mod tests {
     fn voice_goes_as_opus() {
         let (mut a, mut b) = (Opus::default(), Opus::default());
         let speaker = PeerId([1; 16]);
-        for (rate, channels, n) in [(16_000, 1, 320), (48_000, 2, 960), (48_000, 1, 480), (24_000, 1, 1440), (8_000, 1, 160)] {
+        for (rate, channels, n) in [
+            (16_000, 1, 320),
+            (48_000, 2, 960),
+            (48_000, 1, 480),
+            (24_000, 1, 1440),
+            (8_000, 1, 160),
+        ] {
             let mut total = 0;
             let mut energy = 0f64;
             for k in 0..25 {
-                let samples: Vec<i16> =
-                    (0..n * channels as usize).map(|i| ((((k * n) + i / channels as usize) as f64 * 1300.0 / rate as f64).sin() * 9000.0) as i16).collect();
-                let f = Frame { rate, channels, samples };
+                let samples: Vec<i16> = (0..n * channels as usize)
+                    .map(|i| {
+                        ((((k * n) + i / channels as usize) as f64 * 1300.0 / rate as f64).sin()
+                            * 9000.0) as i16
+                    })
+                    .collect();
+                let f = Frame {
+                    rate,
+                    channels,
+                    samples,
+                };
                 let msg = a.encode(&f).expect("Opus takes it");
                 total += msg.len();
                 let back = b.decode(speaker, &msg).expect("decodes");
-                assert_eq!((back.rate, back.channels, back.samples.len()), (rate, channels, f.samples.len()));
+                assert_eq!(
+                    (back.rate, back.channels, back.samples.len()),
+                    (rate, channels, f.samples.len())
+                );
                 if k > 5 {
-                    energy += back.samples.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
+                    energy += back
+                        .samples
+                        .iter()
+                        .map(|s| (*s as f64).powi(2))
+                        .sum::<f64>();
                 }
             }
             let raw = 25 * (6 + n * channels as usize * 2);
-            assert!(total * 4 < raw, "{rate} Hz x{channels}: {total} bytes, raw {raw}");
+            assert!(
+                total * 4 < raw,
+                "{rate} Hz x{channels}: {total} bytes, raw {raw}"
+            );
             assert!(energy > 0.0, "{rate} Hz x{channels}: silence came back");
         }
         // Not Opus's: an odd rate, an odd length, three channels.
         for f in [
-            Frame { rate: 44_100, channels: 1, samples: vec![0; 441] },
-            Frame { rate: 16_000, channels: 1, samples: vec![0; 300] },
-            Frame { rate: 48_000, channels: 3, samples: vec![0; 1440] },
+            Frame {
+                rate: 44_100,
+                channels: 1,
+                samples: vec![0; 441],
+            },
+            Frame {
+                rate: 16_000,
+                channels: 1,
+                samples: vec![0; 300],
+            },
+            Frame {
+                rate: 48_000,
+                channels: 3,
+                samples: vec![0; 1440],
+            },
         ] {
             assert!(a.encode(&f).is_none(), "{f:?}");
         }
@@ -1459,7 +1728,13 @@ mod tests {
             b.extend_from_slice(&n.to_le_bytes());
             b
         };
-        for b in [head(44_100, 1, 441), head(16_000, 3, 320), head(16_000, 1, 321), head(16_000, 0, 320), vec![OPUS, 1, 2]] {
+        for b in [
+            head(44_100, 1, 441),
+            head(16_000, 3, 320),
+            head(16_000, 1, 321),
+            head(16_000, 0, 320),
+            vec![OPUS, 1, 2],
+        ] {
             assert!(o.decode(p, &b).is_none());
         }
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -1478,7 +1753,11 @@ mod tests {
 
     #[test]
     fn audio_frames_round_trip() {
-        let f = Frame { rate: 48_000, channels: 2, samples: vec![1, -2, 300, -32768, 32767, 0] };
+        let f = Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![1, -2, 300, -32768, 32767, 0],
+        };
         assert_eq!(decode_audio(&encode_audio(&f)), Some(f));
         assert_eq!(decode_audio(&[AUDIO, 0, 0, 0, 0, 1]), None);
     }
@@ -1506,7 +1785,11 @@ mod tests {
             (16_000, 1, 0),
             (48_000, 2, 3),
         ] {
-            assert_eq!(decode_audio(&frame(rate, channels, samples)), None, "{rate} Hz, {channels} channels, {samples} samples");
+            assert_eq!(
+                decode_audio(&frame(rate, channels, samples)),
+                None,
+                "{rate} Hz, {channels} channels, {samples} samples"
+            );
         }
         // Truncated sample (odd byte count).
         let mut odd = frame(16_000, 1, 1);
@@ -1527,7 +1810,8 @@ mod tests {
             let mut c = inet::Config::public(public::PublicCfg::ephemeral(name));
             c.port = mine;
             c.peers = vec![format!("127.0.0.1:{theirs}")];
-            (c.dht, c.bootstrap, c.stun, c.node_cache, c.allow_private) = (false, Vec::new(), Vec::new(), None, true);
+            (c.dht, c.bootstrap, c.stun, c.node_cache, c.allow_private) =
+                (false, Vec::new(), Vec::new(), None, true);
             Lan::start(Options {
                 game: format!("test:voice-strangers:{}", std::process::id()),
                 identity: Identity::ephemeral(name),
@@ -1542,7 +1826,10 @@ mod tests {
             .unwrap()
         };
         // `me` is this copy, with voice.rs's rooms; `them` is a stranger driven by hand.
-        let (me, them) = (start("me", port(0), port(1), port(2)), start("them", port(1), port(0), port(3)));
+        let (me, them) = (
+            start("me", port(0), port(1), port(2)),
+            start("them", port(1), port(0), port(3)),
+        );
         me.set_public_voice(true);
         them.set_public_voice(true);
         let room = format!("strangers-{}", std::process::id());
@@ -1567,26 +1854,46 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let wait = |what: &str, got: &mut Vec<Vec<u8>>, turn: &mut dyn FnMut(&mut Vec<Vec<u8>>), done: &dyn Fn(&[Vec<u8>]) -> bool| {
+        let wait = |what: &str,
+                    got: &mut Vec<Vec<u8>>,
+                    turn: &mut dyn FnMut(&mut Vec<Vec<u8>>),
+                    done: &dyn Fn(&[Vec<u8>]) -> bool| {
             let until = Instant::now() + Duration::from_secs(30);
             while !done(got) {
                 assert!(Instant::now() < until, "timed out waiting for {what}");
                 turn(got);
             }
         };
-        wait("the two to meet", &mut got, &mut turn, &|_| me.peer_trust(them.me()) == Some(Trust::Public) && them.peer_trust(me.me()).is_some());
+        wait("the two to meet", &mut got, &mut turn, &|_| {
+            me.peer_trust(them.me()) == Some(Trust::Public) && them.peer_trust(me.me()).is_some()
+        });
 
         join(&me, &room, false, false);
         // The stranger says it joined, says it's here, and sends audio and data.
-        let audio = encode_audio(&Frame { rate: 16_000, channels: 1, samples: vec![9; 320] });
-        for (ch, msg, reliable) in [(CH_CTRL, vec![JOIN], true), (CH_CTRL, vec![HERE], true), (CH_AUDIO, audio.clone(), false), (CH_DATA, vec![DATA, 1], true)] {
+        let audio = encode_audio(&Frame {
+            rate: 16_000,
+            channels: 1,
+            samples: vec![9; 320],
+        });
+        for (ch, msg, reliable) in [
+            (CH_CTRL, vec![JOIN], true),
+            (CH_CTRL, vec![HERE], true),
+            (CH_AUDIO, audio.clone(), false),
+            (CH_DATA, vec![DATA, 1], true),
+        ] {
             them.send(me.me(), &sock, ch, &msg, reliable, reliable, true);
         }
         for _ in 0..150 {
             turn(&mut got);
         }
-        assert!(members(&room).is_empty(), "a stranger joined a room by saying so");
-        assert!(got.is_empty(), "a stranger was told of, or answered from, a room: {got:?}");
+        assert!(
+            members(&room).is_empty(),
+            "a stranger joined a room by saying so"
+        );
+        assert!(
+            got.is_empty(),
+            "a stranger was told of, or answered from, a room: {got:?}"
+        );
         assert!(take(&room).is_empty());
 
         // The player here invites them (to a lobby of theirs): now they are told of the
@@ -1595,25 +1902,54 @@ mod tests {
         l.permission = Permission::InviteOnly;
         let lobby = me.create_lobby(l).unwrap();
         me.invite(Some(them.me()), "", Some(&lobby));
-        wait("the room to be announced", &mut got, &mut turn, &|g| g.iter().any(|m| m == &[JOIN]));
+        wait("the room to be announced", &mut got, &mut turn, &|g| {
+            g.iter().any(|m| m == &[JOIN])
+        });
         them.send(me.me(), &sock, CH_CTRL, &[HERE], true, true, true);
-        wait("the stranger to be a member", &mut got, &mut turn, &|_| members(&room) == [them.me()]);
+        wait("the stranger to be a member", &mut got, &mut turn, &|_| {
+            members(&room) == [them.me()]
+        });
         got.clear();
-        send_audio(&me, &room, &Frame { rate: 16_000, channels: 1, samples: vec![3; 320] });
-        wait("our audio to reach them", &mut got, &mut turn, &|g| g.iter().any(|m| m.first() == Some(&OPUS)));
+        send_audio(
+            &me,
+            &room,
+            &Frame {
+                rate: 16_000,
+                channels: 1,
+                samples: vec![3; 320],
+            },
+        );
+        wait("our audio to reach them", &mut got, &mut turn, &|g| {
+            g.iter().any(|m| m.first() == Some(&OPUS))
+        });
 
         // Shown the door (which takes the invite back), they are out of the room too.
         them.join_by_id("test.lobby", &lobby.id).unwrap();
-        wait("them to join the lobby", &mut got, &mut turn, &|_| me.lobby(&lobby.id).is_some_and(|l| l.members.len() == 2));
+        wait("them to join the lobby", &mut got, &mut turn, &|_| {
+            me.lobby(&lobby.id).is_some_and(|l| l.members.len() == 2)
+        });
         me.kick(&lobby.id, them.me()).unwrap();
-        wait("them to be out of the room", &mut got, &mut turn, &|_| members(&room).is_empty());
+        wait("them to be out of the room", &mut got, &mut turn, &|_| {
+            members(&room).is_empty()
+        });
         got.clear();
-        send_audio(&me, &room, &Frame { rate: 16_000, channels: 1, samples: vec![3; 320] });
+        send_audio(
+            &me,
+            &room,
+            &Frame {
+                rate: 16_000,
+                channels: 1,
+                samples: vec![3; 320],
+            },
+        );
         them.send(me.me(), &sock, CH_AUDIO, &audio, false, false, true);
         for _ in 0..100 {
             turn(&mut got);
         }
-        assert!(got.is_empty() && members(&room).is_empty(), "audio went to, or came from, someone no longer in the room");
+        assert!(
+            got.is_empty() && members(&room).is_empty(),
+            "audio went to, or came from, someone no longer in the room"
+        );
         leave(&me, &room);
         me.shutdown();
         them.shutdown();
@@ -1644,14 +1980,29 @@ mod tests {
     #[test]
     fn frames_become_16k_mono() {
         // 10 ms of 48 kHz stereo is 160 samples at 16 kHz.
-        let f = Frame { rate: 48_000, channels: 2, samples: vec![1000; 960] };
+        let f = Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![1000; 960],
+        };
         let out = to_device(&f);
         assert_eq!(out.len(), 160);
         assert!(out.iter().all(|s| *s == 1000));
-        let same = Frame { rate: 16_000, channels: 1, samples: vec![5, 6, 7] };
+        let same = Frame {
+            rate: 16_000,
+            channels: 1,
+            samples: vec![5, 6, 7],
+        };
         assert_eq!(to_device(&same), vec![5, 6, 7]);
         // 40 ms of 16 kHz is 960 samples at 24 kHz (Party's voice format).
-        let up = resample(&Frame { rate: 16_000, channels: 1, samples: vec![-700; 640] }, 24_000);
+        let up = resample(
+            &Frame {
+                rate: 16_000,
+                channels: 1,
+                samples: vec![-700; 640],
+            },
+            24_000,
+        );
         assert_eq!(up.len(), 960);
         assert!(up.iter().all(|s| *s == -700));
     }
@@ -1670,8 +2021,19 @@ mod tests {
     #[test]
     fn frames_play_in_stereo() {
         // Mono goes to both sides; stereo keeps its sides (48 kHz to 16 kHz).
-        assert_eq!(to_stereo(&Frame { rate: 16_000, channels: 1, samples: vec![7, -7] }), vec![[7, 7], [-7, -7]]);
-        let st = to_stereo(&Frame { rate: 48_000, channels: 2, samples: [100, -100].repeat(480) });
+        assert_eq!(
+            to_stereo(&Frame {
+                rate: 16_000,
+                channels: 1,
+                samples: vec![7, -7]
+            }),
+            vec![[7, 7], [-7, -7]]
+        );
+        let st = to_stereo(&Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: [100, -100].repeat(480),
+        });
         assert_eq!(st.len(), 160);
         assert!(st.iter().all(|s| *s == [100, -100]));
     }
@@ -1688,13 +2050,22 @@ mod tests {
         }
         let before = endpoints::chosen(true);
         let room = format!("speakers-test-{}", std::process::id());
-        crate::sys::lock(&S).rooms.insert(room.clone(), Room::new(false, true));
+        crate::sys::lock(&S)
+            .rooms
+            .insert(room.clone(), Room::new(false, true));
         devices::update();
         let open_on = |want: Option<Option<String>>| {
             let until = Instant::now() + Duration::from_secs(10);
             while *crate::sys::lock(&devices::SPEAKERS_OPEN) != want {
                 assert!(Instant::now() < until, "speakers didn't come to {want:?}");
-                play_local(&Frame { rate: DEVICE_RATE, channels: 2, samples: vec![0; FRAME * 2] }, 1.0);
+                play_local(
+                    &Frame {
+                        rate: DEVICE_RATE,
+                        channels: 2,
+                        samples: vec![0; FRAME * 2],
+                    },
+                    1.0,
+                );
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -1715,7 +2086,10 @@ mod tests {
         let s = snapshot();
         for (output, side) in [(false, &s.input), (true, &s.output)] {
             for e in &side.list {
-                assert!(devices::wave_index(output, &e.id).is_some(), "no wave device for {e:?}");
+                assert!(
+                    devices::wave_index(output, &e.id).is_some(),
+                    "no wave device for {e:?}"
+                );
             }
         }
     }
@@ -1723,7 +2097,9 @@ mod tests {
     #[test]
     fn nan_volume_falls_back_to_unity_and_events_stay_bounded() {
         let room = format!("nan-vol-{}", std::process::id());
-        crate::sys::lock(&S).rooms.insert(room.clone(), Room::new(false, false));
+        crate::sys::lock(&S)
+            .rooms
+            .insert(room.clone(), Room::new(false, false));
         assert!(set_volume(&room, None, f32::NAN));
         assert!(set_volume(&room, Some(PeerId([1; 16])), f32::INFINITY));
         with_room(&room, |r| {
@@ -1750,7 +2126,10 @@ mod tests {
 
     #[test]
     fn wave_in_fallback_reopens_to_retry_aec_on_speaker_switch() {
-        let ep = |id: &str| Endpoint { id: id.into(), name: id.into() };
+        let ep = |id: &str| Endpoint {
+            id: id.into(),
+            name: id.into(),
+        };
         let initial = [Some(ep("mic-a")), Some(ep("spk-a"))];
         let speaker_changed = [Some(ep("mic-a")), Some(ep("spk-b"))];
         let mic_changed = [Some(ep("mic-b")), Some(ep("spk-a"))];
@@ -1758,15 +2137,42 @@ mod tests {
         let no_mic_b = [None, Some(ep("spk-b"))];
 
         // Unchanged pair stays on waveIn.
-        assert!(!devices::should_reopen_wave_in(true, Some(&initial), &initial, &initial));
+        assert!(!devices::should_reopen_wave_in(
+            true,
+            Some(&initial),
+            &initial,
+            &initial
+        ));
         // Switching speakers while AEC is enabled breaks out to retry AEC.
-        assert!(devices::should_reopen_wave_in(true, Some(&initial), &initial, &speaker_changed));
+        assert!(devices::should_reopen_wave_in(
+            true,
+            Some(&initial),
+            &initial,
+            &speaker_changed
+        ));
         // Switching speakers when AEC is disabled does not interrupt waveIn.
-        assert!(!devices::should_reopen_wave_in(false, None, &initial, &speaker_changed));
+        assert!(!devices::should_reopen_wave_in(
+            false,
+            None,
+            &initial,
+            &speaker_changed
+        ));
         // Switching microphones always reopens waveIn.
-        assert!(devices::should_reopen_wave_in(false, None, &initial, &mic_changed));
-        assert!(devices::should_reopen_wave_in(true, Some(&initial), &initial, &mic_changed));
+        assert!(devices::should_reopen_wave_in(
+            false,
+            None,
+            &initial,
+            &mic_changed
+        ));
+        assert!(devices::should_reopen_wave_in(
+            true,
+            Some(&initial),
+            &initial,
+            &mic_changed
+        ));
         // Without a mic endpoint, speaker changes don't reopen waveIn.
-        assert!(!devices::should_reopen_wave_in(true, None, &no_mic_a, &no_mic_b));
+        assert!(!devices::should_reopen_wave_in(
+            true, None, &no_mic_a, &no_mic_b
+        ));
     }
 }

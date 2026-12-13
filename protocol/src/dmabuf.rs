@@ -322,7 +322,10 @@ impl DmabufMsg {
             return None;
         }
         let msg = match tag {
-            TAG_HELLO => DmabufMsg::Hello(DmabufHello { pid: r.u32()?, slot: r.u32()? }),
+            TAG_HELLO => DmabufMsg::Hello(DmabufHello {
+                pid: r.u32()?,
+                slot: r.u32()?,
+            }),
             TAG_SURFACE => {
                 let generation = r.u32()?;
                 let width = r.u32()?;
@@ -347,7 +350,10 @@ impl DmabufMsg {
                     plane.offset = r.u32()?;
                     plane.stride = r.u32()?;
                 }
-                if !planes[..usize::from(plane_count)].iter().all(|p| p.stride > 0) {
+                if !planes[..usize::from(plane_count)]
+                    .iter()
+                    .all(|p| p.stride > 0)
+                {
                     return None;
                 }
                 DmabufMsg::Surface(DmabufSurface {
@@ -371,7 +377,12 @@ impl DmabufMsg {
                 if generation == 0 || usize::from(slot) >= frame_ring::SLOTS {
                     return None;
                 }
-                DmabufMsg::Frame(DmabufFrame { generation, slot, has_sync_fd, seq })
+                DmabufMsg::Frame(DmabufFrame {
+                    generation,
+                    slot,
+                    has_sync_fd,
+                    seq,
+                })
             }
             TAG_RELEASE => {
                 let generation = r.u32()?;
@@ -400,7 +411,10 @@ impl DmabufMsg {
                     for _ in 0..mod_count {
                         modifiers.push(r.u64()?);
                     }
-                    formats.push(DmabufFormatModifiers { vk_format, modifiers });
+                    formats.push(DmabufFormatModifiers {
+                        vk_format,
+                        modifiers,
+                    });
                 }
                 DmabufMsg::HostCaps(DmabufHostCaps {
                     device_uuid,
@@ -415,7 +429,10 @@ impl DmabufMsg {
                 if generation == 0 {
                     return None;
                 }
-                DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation, force_linear })
+                DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+                    generation,
+                    force_linear,
+                })
             }
             TAG_PACE_RING => DmabufMsg::PaceRing,
             _ => return None,
@@ -465,8 +482,14 @@ mod tests {
 
     fn sample_surface() -> DmabufSurface {
         let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        planes[0] = DmabufPlane { offset: 0, stride: 1920 * 4 };
-        planes[1] = DmabufPlane { offset: 1920 * 1080 * 4, stride: 256 };
+        planes[0] = DmabufPlane {
+            offset: 0,
+            stride: 1920 * 4,
+        };
+        planes[1] = DmabufPlane {
+            offset: 1920 * 1080 * 4,
+            stride: 256,
+        };
         DmabufSurface {
             generation: 2,
             width: 1920,
@@ -492,30 +515,77 @@ mod tests {
         let enc = surface.encode();
         assert!(enc.len() <= MAX_MSG_BYTES);
         assert_eq!(DmabufMsg::decode(&enc), Some(surface));
-        assert_eq!(DmabufMsg::Surface(sample_surface()).expected_fds(), frame_ring::SLOTS);
+        assert_eq!(
+            DmabufMsg::Surface(sample_surface()).expected_fds(),
+            frame_ring::SLOTS
+        );
 
-        let frame_sync = DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 1, has_sync_fd: true, seq: 99 });
+        let frame_sync = DmabufMsg::Frame(DmabufFrame {
+            generation: 2,
+            slot: 1,
+            has_sync_fd: true,
+            seq: 99,
+        });
         let enc = frame_sync.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(frame_sync));
-        assert_eq!(DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 1, has_sync_fd: true, seq: 99 }).expected_fds(), 1);
+        assert_eq!(
+            DmabufMsg::Frame(DmabufFrame {
+                generation: 2,
+                slot: 1,
+                has_sync_fd: true,
+                seq: 99
+            })
+            .expected_fds(),
+            1
+        );
 
-        let frame_nosync = DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 2, has_sync_fd: false, seq: 100 });
+        let frame_nosync = DmabufMsg::Frame(DmabufFrame {
+            generation: 2,
+            slot: 2,
+            has_sync_fd: false,
+            seq: 100,
+        });
         let enc = frame_nosync.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(frame_nosync));
-        assert_eq!(DmabufMsg::Frame(DmabufFrame { generation: 2, slot: 2, has_sync_fd: false, seq: 100 }).expected_fds(), 0);
+        assert_eq!(
+            DmabufMsg::Frame(DmabufFrame {
+                generation: 2,
+                slot: 2,
+                has_sync_fd: false,
+                seq: 100
+            })
+            .expected_fds(),
+            0
+        );
 
-        let release = DmabufMsg::Release(DmabufRelease { generation: 2, slot: 0 });
+        let release = DmabufMsg::Release(DmabufRelease {
+            generation: 2,
+            slot: 0,
+        });
         let enc = release.encode();
         assert_eq!(DmabufMsg::decode(&enc), Some(release));
-        assert_eq!(DmabufMsg::Release(DmabufRelease { generation: 2, slot: 0 }).expected_fds(), 0);
+        assert_eq!(
+            DmabufMsg::Release(DmabufRelease {
+                generation: 2,
+                slot: 0
+            })
+            .expected_fds(),
+            0
+        );
 
         let caps = DmabufHostCaps {
             device_uuid: [0x11; 16],
             driver_uuid: [0x22; 16],
             supports_modifiers: true,
             formats: vec![
-                DmabufFormatModifiers { vk_format: 44, modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR] },
-                DmabufFormatModifiers { vk_format: 37, modifiers: vec![DRM_FORMAT_MOD_LINEAR] },
+                DmabufFormatModifiers {
+                    vk_format: 44,
+                    modifiers: vec![0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
+                },
+                DmabufFormatModifiers {
+                    vk_format: 37,
+                    modifiers: vec![DRM_FORMAT_MOD_LINEAR],
+                },
             ],
         };
         let caps_msg = DmabufMsg::HostCaps(caps.clone());
@@ -523,10 +593,16 @@ mod tests {
         assert!(enc.len() <= MAX_MSG_BYTES);
         assert_eq!(caps_msg.expected_fds(), 0);
         assert_eq!(DmabufMsg::decode(&enc), Some(caps_msg));
-        assert_eq!(caps.modifiers_for(44), &[0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR]);
+        assert_eq!(
+            caps.modifiers_for(44),
+            &[0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR]
+        );
         assert_eq!(caps.modifiers_for(97), &[]);
 
-        let reject = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 3, force_linear: true });
+        let reject = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 3,
+            force_linear: true,
+        });
         let enc = reject.encode();
         assert_eq!(reject.expected_fds(), 0);
         assert_eq!(DmabufMsg::decode(&enc), Some(reject));
@@ -537,7 +613,11 @@ mod tests {
         let valid = DmabufMsg::Hello(DmabufHello { pid: 1, slot: 0 }).encode();
         assert_eq!(DmabufMsg::decode(&[]), None);
         for len in 0..valid.len() {
-            assert_eq!(DmabufMsg::decode(&valid[..len]), None, "truncated len {len}");
+            assert_eq!(
+                DmabufMsg::decode(&valid[..len]),
+                None,
+                "truncated len {len}"
+            );
         }
         let mut extra = valid.clone();
         extra.push(0);
@@ -599,15 +679,29 @@ mod tests {
         assert_eq!(DmabufMsg::decode(&DmabufMsg::Surface(s).encode()), None);
 
         // Invalid frame slot / generation / has_sync_fd byte.
-        let mut frame = DmabufMsg::Frame(DmabufFrame { generation: 1, slot: frame_ring::SLOTS as u8, has_sync_fd: false, seq: 1 }).encode();
+        let mut frame = DmabufMsg::Frame(DmabufFrame {
+            generation: 1,
+            slot: frame_ring::SLOTS as u8,
+            has_sync_fd: false,
+            seq: 1,
+        })
+        .encode();
         assert_eq!(DmabufMsg::decode(&frame), None);
         frame[HEADER_LEN + 4] = 0;
         frame[HEADER_LEN + 5] = 2;
         assert_eq!(DmabufMsg::decode(&frame), None);
 
-        let bad_rel = DmabufMsg::Release(DmabufRelease { generation: 1, slot: frame_ring::SLOTS as u8 }).encode();
+        let bad_rel = DmabufMsg::Release(DmabufRelease {
+            generation: 1,
+            slot: frame_ring::SLOTS as u8,
+        })
+        .encode();
         assert_eq!(DmabufMsg::decode(&bad_rel), None);
-        let zero_gen_rel = DmabufMsg::Release(DmabufRelease { generation: 0, slot: 0 }).encode();
+        let zero_gen_rel = DmabufMsg::Release(DmabufRelease {
+            generation: 0,
+            slot: 0,
+        })
+        .encode();
         assert_eq!(DmabufMsg::decode(&zero_gen_rel), None);
 
         // Invalid HostCaps / SurfaceReject fields.
@@ -615,7 +709,10 @@ mod tests {
             device_uuid: [1; 16],
             driver_uuid: [2; 16],
             supports_modifiers: true,
-            formats: vec![DmabufFormatModifiers { vk_format: 44, modifiers: vec![0] }],
+            formats: vec![DmabufFormatModifiers {
+                vk_format: 44,
+                modifiers: vec![0],
+            }],
         })
         .encode();
         assert_eq!(DmabufMsg::decode(&caps_bytes[..caps_bytes.len() - 1]), None);
@@ -634,9 +731,17 @@ mod tests {
         bad_bool[HEADER_LEN + 33] = (MAX_HOST_FORMATS as u8) + 1;
         assert_eq!(DmabufMsg::decode(&bad_bool), None);
 
-        let zero_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 0, force_linear: true }).encode();
+        let zero_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 0,
+            force_linear: true,
+        })
+        .encode();
         assert_eq!(DmabufMsg::decode(&zero_rej), None);
-        let mut bad_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject { generation: 1, force_linear: true }).encode();
+        let mut bad_rej = DmabufMsg::SurfaceReject(DmabufSurfaceReject {
+            generation: 1,
+            force_linear: true,
+        })
+        .encode();
         bad_rej[HEADER_LEN + 4] = 2;
         assert_eq!(DmabufMsg::decode(&bad_rej), None);
     }
@@ -660,8 +765,14 @@ mod tests {
         assert_eq!(vk_format_raw_unorm(43), Some(37));
         assert_eq!(vk_format_raw_unorm(1), None);
 
-        assert_eq!(vk_color_space_to_dxgi(1000104008), frame_ring::COLOR_SPACE_HDR10);
-        assert_eq!(vk_color_space_to_dxgi(1000104002), frame_ring::COLOR_SPACE_SCRGB);
+        assert_eq!(
+            vk_color_space_to_dxgi(1000104008),
+            frame_ring::COLOR_SPACE_HDR10
+        );
+        assert_eq!(
+            vk_color_space_to_dxgi(1000104002),
+            frame_ring::COLOR_SPACE_SCRGB
+        );
         assert_eq!(vk_color_space_to_dxgi(0), frame_ring::COLOR_SPACE_SRGB);
     }
 

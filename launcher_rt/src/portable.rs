@@ -45,8 +45,15 @@ static MOVED_TO: OnceLock<PathBuf> = OnceLock::new();
 /// Resolves the executable path that owns portable mode: when running as a Linux
 /// AppImage (`$APPIMAGE` is set to an absolute path), prefer it over `current_exe()`,
 /// which points inside the read-only ephemeral FUSE mount.
-fn resolve_exe(appimage: Option<&std::ffi::OsStr>, current_exe: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(p) = appimage.filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()) {
+fn resolve_exe(
+    appimage: Option<&std::ffi::OsStr>,
+    current_exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = appimage
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
         return Some(p);
     }
     current_exe
@@ -70,7 +77,9 @@ pub fn folder() -> Option<PathBuf> {
 }
 
 fn named() -> Option<PathBuf> {
-    std::env::var_os(penv::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute())
+    std::env::var_os(penv::DATA_DIR)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
 }
 
 /// Picks this process's folder; main calls it first, before any thread starts.
@@ -103,8 +112,15 @@ pub fn moved_to() -> Option<PathBuf> {
 pub fn describe(dir: &Path) -> Option<String> {
     match mode() {
         Mode::Usual => None,
-        Mode::Portable => Some(format!("peerparty: portable: PeerParty's files are in {} (the {FOLDER} folder beside peerparty.exe)", dir.display())),
-        Mode::Named => Some(format!("peerparty: PeerParty's files are in {} ({})", dir.display(), penv::DATA_DIR)),
+        Mode::Portable => Some(format!(
+            "peerparty: portable: PeerParty's files are in {} (the {FOLDER} folder beside peerparty.exe)",
+            dir.display()
+        )),
+        Mode::Named => Some(format!(
+            "peerparty: PeerParty's files are in {} ({})",
+            dir.display(),
+            penv::DATA_DIR
+        )),
     }
 }
 
@@ -112,18 +128,34 @@ pub fn describe(dir: &Path) -> Option<String> {
 /// owner file names it, core's id.rs), by its file name.
 pub fn in_use(dir: &Path) -> Option<String> {
     let me = std::process::id();
-    for e in std::fs::read_dir(dir.join("identity")).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(dir.join("identity"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if !e.file_name().to_string_lossy().ends_with(".owner") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
         let mut lines = text.lines();
-        let (Some(pid), Some(exe)) = (lines.next().and_then(|p| p.trim().parse::<u32>().ok()), lines.next()) else { continue };
+        let (Some(pid), Some(exe)) = (
+            lines.next().and_then(|p| p.trim().parse::<u32>().ok()),
+            lines.next(),
+        ) else {
+            continue;
+        };
         let exe = Path::new(exe.trim());
         // A process id may since belong to another program.
-        let running = pid != me && crate::os::process_exe(pid).is_some_and(|p| same_file_name(&p, exe));
+        let running =
+            pid != me && crate::os::process_exe(pid).is_some_and(|p| same_file_name(&p, exe));
         if running {
-            return Some(exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| exe.display().to_string()));
+            return Some(
+                exe.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| exe.display().to_string()),
+            );
         }
     }
     None
@@ -148,22 +180,43 @@ pub enum SwitchError {
 /// again (`restart`): this process's environment still names the old folder.
 pub fn switch(on: bool) -> Result<PathBuf, SwitchError> {
     let from = crate::os::data_dir();
-    let to = if on { folder().ok_or_else(|| SwitchError::Failed(PathBuf::from(FOLDER), "can't tell where peerparty.exe is".into()))? } else { crate::os::usual_data_dir() };
+    let to = if on {
+        folder().ok_or_else(|| {
+            SwitchError::Failed(
+                PathBuf::from(FOLDER),
+                "can't tell where peerparty.exe is".into(),
+            )
+        })?
+    } else {
+        crate::os::usual_data_dir()
+    };
     if from == to {
         return Ok(to);
     }
     if let Some(program) = in_use(&from) {
-        eprintln!("peerparty: portable: {} still runs from {}: nothing moved", program, from.display());
+        eprintln!(
+            "peerparty: portable: {} still runs from {}: nothing moved",
+            program,
+            from.display()
+        );
         return Err(SwitchError::InUse(program));
     }
     match move_dir(&from, &to) {
         Ok(()) => {
-            eprintln!("peerparty: portable: moved PeerParty's files from {} to {}", from.display(), to.display());
+            eprintln!(
+                "peerparty: portable: moved PeerParty's files from {} to {}",
+                from.display(),
+                to.display()
+            );
             let _ = MOVED_TO.set(to.clone());
             Ok(to)
         }
         Err(e) => {
-            eprintln!("peerparty: portable: moving {} to {} failed ({e}): nothing moved", from.display(), to.display());
+            eprintln!(
+                "peerparty: portable: moving {} to {} failed ({e}): nothing moved",
+                from.display(),
+                to.display()
+            );
             Err(SwitchError::Failed(to, e.to_string()))
         }
     }
@@ -194,7 +247,11 @@ fn copy_dir(from: &Path, to: &Path, top: bool) -> io::Result<()> {
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let name = e.file_name();
-        if top && SKIP.iter().any(|s| name.to_string_lossy().eq_ignore_ascii_case(s)) {
+        if top
+            && SKIP
+                .iter()
+                .any(|s| name.to_string_lossy().eq_ignore_ascii_case(s))
+        {
             continue;
         }
         let dest = to.join(&name);
@@ -216,7 +273,8 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
     }
     // Renamed aside first: on Windows this fails while a game has a file in it open.
     let aside = sibling(from, &format!(".moving-{}", std::process::id()));
-    std::fs::rename(from, &aside).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
+    std::fs::rename(from, &aside)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
     let back = |e: io::Error| {
         let _ = std::fs::rename(&aside, from);
         e
@@ -236,7 +294,11 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
             return Err(back(e));
         }
         moved_old = true;
-        eprintln!("peerparty: portable: {} was there already; kept as {}", to.display(), old.display());
+        eprintln!(
+            "peerparty: portable: {} was there already; kept as {}",
+            to.display(),
+            old.display()
+        );
     }
     if let Err(e) = std::fs::rename(&part, to) {
         if moved_old {
@@ -247,7 +309,10 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
     }
     // Left behind if it can't all go: under that name it's never used.
     if let Err(e) = std::fs::remove_dir_all(&aside) {
-        eprintln!("peerparty: portable: couldn't delete {} ({e}); it isn't used", aside.display());
+        eprintln!(
+            "peerparty: portable: couldn't delete {} ({e}); it isn't used",
+            aside.display()
+        );
     }
     Ok(())
 }
@@ -257,7 +322,8 @@ mod tests {
     use super::*;
 
     fn root(name: &str) -> PathBuf {
-        let r = std::env::temp_dir().join(format!("peerparty-portable-{name}-{}", std::process::id()));
+        let r =
+            std::env::temp_dir().join(format!("peerparty-portable-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&r);
         std::fs::create_dir_all(&r).unwrap();
         r
@@ -271,16 +337,26 @@ mod tests {
         std::fs::create_dir_all(usual.join("hooks").join("0123")).unwrap();
         std::fs::write(usual.join("ui.json"), "{}").unwrap();
         std::fs::write(usual.join("identity").join("slot-0.ed25519"), "key").unwrap();
-        std::fs::write(usual.join("hooks").join("0123").join("peerparty_hook.dll"), "dll").unwrap();
+        std::fs::write(
+            usual.join("hooks").join("0123").join("peerparty_hook.dll"),
+            "dll",
+        )
+        .unwrap();
         // A stale half copy is replaced, not merged into.
         std::fs::create_dir_all(sibling(&portable, ".part")).unwrap();
         std::fs::write(sibling(&portable, ".part").join("stale"), "").unwrap();
 
         move_dir(&usual, &portable).unwrap();
         assert!(!usual.exists());
-        assert_eq!(std::fs::read_to_string(portable.join("identity").join("slot-0.ed25519")).unwrap(), "key");
+        assert_eq!(
+            std::fs::read_to_string(portable.join("identity").join("slot-0.ed25519")).unwrap(),
+            "key"
+        );
         assert!(portable.join("ui.json").is_file());
-        assert!(!portable.join("hooks").exists(), "the hook DLLs are written out again, not copied");
+        assert!(
+            !portable.join("hooks").exists(),
+            "the hook DLLs are written out again, not copied"
+        );
         assert!(!portable.join("stale").exists());
         assert!(!sibling(&portable, ".part").exists());
 
@@ -288,11 +364,19 @@ mod tests {
         std::fs::create_dir_all(&usual).unwrap();
         std::fs::write(usual.join("left"), "").unwrap();
         move_dir(&portable, &usual).unwrap();
-        assert!(!portable.exists(), "a portable folder left behind would be used again");
+        assert!(
+            !portable.exists(),
+            "a portable folder left behind would be used again"
+        );
         assert!(usual.join("ui.json").is_file());
         assert!(!usual.join("left").exists());
         assert!(sibling(&usual, ".old").join("left").is_file());
-        let leftovers: Vec<_> = std::fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".moving") || n.contains(".part")).collect();
+        let leftovers: Vec<_> = std::fs::read_dir(&r)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".moving") || n.contains(".part"))
+            .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&r);
     }
@@ -313,9 +397,18 @@ mod tests {
         let (usual, portable) = (r.join("peerparty"), r.join(FOLDER));
         std::fs::create_dir_all(usual.join("identity")).unwrap();
         // As a game holds its identity slot: shared with nobody.
-        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(usual.join("identity").join("slot-0.lock")).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(usual.join("identity").join("slot-0.lock"))
+            .unwrap();
         assert!(move_dir(&usual, &portable).is_err());
-        assert!(usual.join("identity").is_dir(), "the folder is where it was");
+        assert!(
+            usual.join("identity").is_dir(),
+            "the folder is where it was"
+        );
         assert!(!portable.exists());
         drop(held);
         let _ = std::fs::remove_dir_all(&r);
@@ -328,26 +421,47 @@ mod tests {
         assert_eq!(in_use(&r), None);
         // This process is the window itself: not a game.
         let me = std::env::current_exe().unwrap();
-        std::fs::write(r.join("identity").join("slot-0.owner"), format!("{}\r\n{}\r\n", std::process::id(), me.display())).unwrap();
+        std::fs::write(
+            r.join("identity").join("slot-0.owner"),
+            format!("{}\r\n{}\r\n", std::process::id(), me.display()),
+        )
+        .unwrap();
         assert_eq!(in_use(&r), None);
         // A process that's gone.
-        std::fs::write(r.join("identity").join("slot-1.owner"), format!("{}\r\nC:\\Games\\Lantern.exe\r\n", u32::MAX - 3)).unwrap();
+        std::fs::write(
+            r.join("identity").join("slot-1.owner"),
+            format!("{}\r\nC:\\Games\\Lantern.exe\r\n", u32::MAX - 3),
+        )
+        .unwrap();
         assert_eq!(in_use(&r), None);
         // A running one, named as it was started (a stand-in for a game: no window).
-        let mut cmd = if cfg!(windows) { std::process::Command::new("ping") } else { std::process::Command::new("sleep") };
+        let mut cmd = if cfg!(windows) {
+            std::process::Command::new("ping")
+        } else {
+            std::process::Command::new("sleep")
+        };
         if cfg!(windows) {
             cmd.args(["-n", "30", "127.0.0.1"]);
         } else {
             cmd.arg("30");
         }
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         let mut child = crate::os::quiet(&mut cmd).spawn().unwrap();
         let exe = crate::os::process_exe(child.id()).unwrap();
-        std::fs::write(r.join("identity").join("slot-2.owner"), format!("{}\r\n{}\r\n", child.id(), exe.display())).unwrap();
+        std::fs::write(
+            r.join("identity").join("slot-2.owner"),
+            format!("{}\r\n{}\r\n", child.id(), exe.display()),
+        )
+        .unwrap();
         let named = in_use(&r);
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(named, exe.file_name().map(|n| n.to_string_lossy().into_owned()));
+        assert_eq!(
+            named,
+            exe.file_name().map(|n| n.to_string_lossy().into_owned())
+        );
         let _ = std::fs::remove_dir_all(&r);
     }
 
@@ -355,10 +469,26 @@ mod tests {
     fn resolve_exe_prefers_absolute_appimage_over_mount_exe() {
         use std::ffi::OsStr;
         let mount = PathBuf::from("/tmp/.mount_PeerPa123/usr/bin/peerparty");
-        let appimage = if cfg!(windows) { r"C:\Apps\PeerParty.AppImage" } else { "/home/player/PeerParty.AppImage" };
-        assert_eq!(resolve_exe(Some(OsStr::new(appimage)), Some(mount.clone())), Some(PathBuf::from(appimage)));
-        assert_eq!(resolve_exe(Some(OsStr::new("")), Some(mount.clone())), Some(mount.clone()));
-        assert_eq!(resolve_exe(Some(OsStr::new("relative/PeerParty.AppImage")), Some(mount.clone())), Some(mount.clone()));
+        let appimage = if cfg!(windows) {
+            r"C:\Apps\PeerParty.AppImage"
+        } else {
+            "/home/player/PeerParty.AppImage"
+        };
+        assert_eq!(
+            resolve_exe(Some(OsStr::new(appimage)), Some(mount.clone())),
+            Some(PathBuf::from(appimage))
+        );
+        assert_eq!(
+            resolve_exe(Some(OsStr::new("")), Some(mount.clone())),
+            Some(mount.clone())
+        );
+        assert_eq!(
+            resolve_exe(
+                Some(OsStr::new("relative/PeerParty.AppImage")),
+                Some(mount.clone())
+            ),
+            Some(mount.clone())
+        );
         assert_eq!(resolve_exe(None, Some(mount.clone())), Some(mount));
     }
 }

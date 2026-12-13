@@ -14,7 +14,10 @@ fn endpoint_identifiers_are_unique_in_a_network() {
     let mine = uid_of(me);
     assert_eq!(choose_uid(me, &[]), mine);
     assert_eq!(choose_uid(me, &[mine]), mine.wrapping_add(2) | 1);
-    assert_eq!(choose_uid(me, &[mine, mine.wrapping_add(2) | 1]), mine.wrapping_add(4) | 1);
+    assert_eq!(
+        choose_uid(me, &[mine, mine.wrapping_add(2) | 1]),
+        mine.wrapping_add(4) | 1
+    );
     assert_eq!(choose_uid(me, &[7]) & 1, 1);
 }
 
@@ -36,7 +39,10 @@ fn layouts_match_party_h() {
     assert_eq!(std::mem::size_of::<Descriptor>(), 358);
     assert_eq!(std::mem::size_of::<NetConfig>(), 24);
     assert_eq!(std::mem::size_of::<Region>(), 24);
-    assert_eq!(std::mem::offset_of!(CreateNewNetworkCompleted, user), 12_usize.next_multiple_of(p));
+    assert_eq!(
+        std::mem::offset_of!(CreateNewNetworkCompleted, user),
+        12_usize.next_multiple_of(p)
+    );
     assert_eq!(
         std::mem::offset_of!(MessageReceived, buffer),
         if p == 8 { 48 } else { 28 }
@@ -52,12 +58,18 @@ fn descriptors_round_trip() {
     let guid = new_guid();
     let d = descriptor_for(&guid);
     let mut out = [0 as c_char; 449];
-    assert_eq!(unsafe { party_serialize_descriptor(&d, out.as_mut_ptr()) }, OK);
+    assert_eq!(
+        unsafe { party_serialize_descriptor(&d, out.as_mut_ptr()) },
+        OK
+    );
     let text = unsafe { text(out.as_ptr()) };
     assert_eq!(text, format!("PP1-{guid}"));
     let mut back = descriptor_for("x");
     let c = cstring(&text);
-    assert_eq!(unsafe { party_deserialize_descriptor(c.as_ptr(), &mut back) }, OK);
+    assert_eq!(
+        unsafe { party_deserialize_descriptor(c.as_ptr(), &mut back) },
+        OK
+    );
     assert_eq!(fixed_str(&back.id), guid);
     assert_eq!(fixed_str(&back.region), REGION);
     assert!(!text.contains('|'));
@@ -157,8 +169,22 @@ fn early_messages_wait_for_their_senders_endpoint() {
     };
     let mut reconciled = Vec::new();
     let now = Instant::now();
-    receive(&mut s, &mut reconcile, packet(A, 1, true), now, false, &mut reconciled);
-    receive(&mut s, &mut reconcile, packet(A, 2, true), now, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 1, true),
+        now,
+        false,
+        &mut reconciled,
+    );
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 2, true),
+        now,
+        false,
+        &mut reconciled,
+    );
     // Waiting, in order; the network was reconciled once for both.
     assert!(delivered(&s).is_empty());
     assert_eq!(s.early.len(), 2);
@@ -178,9 +204,24 @@ fn early_messages_wait_for_their_senders_endpoint() {
 /// made then, or gone with it.
 #[test]
 fn an_endpoint_made_before_the_authentication_waits_for_it() {
-    let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+    let types = |s: &State| -> Vec<u32> {
+        s.queue
+            .iter()
+            .map(|c| unsafe { *(c.ptr as *const u32) })
+            .collect()
+    };
     let mut s = with_network();
-    s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+    s.endpoints.insert(
+        LOCAL,
+        Endpoint {
+            network: NET,
+            peer: None,
+            entity: cstring("e"),
+            uid: 1,
+            device: 0,
+            user: 1,
+        },
+    );
     s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
     s.release_endpoint(None, NET, SUCCEEDED);
     assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED, ENDPOINT_CREATED]);
@@ -190,14 +231,31 @@ fn an_endpoint_made_before_the_authentication_waits_for_it() {
     assert_eq!(types(&s).len(), 2);
 
     let mut s = with_network();
-    s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+    s.endpoints.insert(
+        LOCAL,
+        Endpoint {
+            network: NET,
+            peer: None,
+            entity: cstring("e"),
+            uid: 1,
+            device: 0,
+            user: 1,
+        },
+    );
     s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
     s.release_endpoint(None, NET, auth::USER_NOT_AUTHORIZED);
     assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED]);
     let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
-    assert_eq!((c.result, c.async_id, c.endpoint), (auth::USER_NOT_AUTHORIZED, 7, LOCAL));
+    assert_eq!(
+        (c.result, c.async_id, c.endpoint),
+        (auth::USER_NOT_AUTHORIZED, 7, LOCAL)
+    );
     // Handle stays readable for this batch and is forgotten when the batch returns.
-    assert!(s.networks[&NET].local_endpoint.is_none() && s.endpoints.contains_key(&LOCAL) && s.forgotten(LOCAL));
+    assert!(
+        s.networks[&NET].local_endpoint.is_none()
+            && s.endpoints.contains_key(&LOCAL)
+            && s.forgotten(LOCAL)
+    );
 }
 
 /// A held endpoint fails its creation and is forgotten if connecting fails or the
@@ -216,24 +274,69 @@ fn a_held_endpoint_fails_when_connect_fails_or_network_ends() {
         public_voice: None,
     })
     .expect("start");
-    let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+    let types = |s: &State| -> Vec<u32> {
+        s.queue
+            .iter()
+            .map(|c| unsafe { *(c.ptr as *const u32) })
+            .collect()
+    };
 
     let mut s = with_network();
-    s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+    s.endpoints.insert(
+        LOCAL,
+        Endpoint {
+            network: NET,
+            peer: None,
+            entity: cstring("e"),
+            uid: 1,
+            device: 0,
+            user: 1,
+        },
+    );
     s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
     connect_failed(&mut s, &lan, NET, NETWORK_NO_LONGER_EXISTS);
-    assert_eq!(types(&s), vec![CONNECT_TO_NETWORK_COMPLETED, CREATE_ENDPOINT_COMPLETED, NETWORK_DESTROYED]);
+    assert_eq!(
+        types(&s),
+        vec![
+            CONNECT_TO_NETWORK_COMPLETED,
+            CREATE_ENDPOINT_COMPLETED,
+            NETWORK_DESTROYED
+        ]
+    );
     let c = unsafe { &*(s.queue[1].ptr as *const CreateEndpointCompleted) };
-    assert_eq!((c.result, c.async_id, c.endpoint), (NETWORK_NO_LONGER_EXISTS, 7, LOCAL));
+    assert_eq!(
+        (c.result, c.async_id, c.endpoint),
+        (NETWORK_NO_LONGER_EXISTS, 7, LOCAL)
+    );
     assert!(s.forgotten(LOCAL) && s.networks[&NET].local_endpoint.is_none());
 
     let mut s = with_network();
-    s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+    s.endpoints.insert(
+        LOCAL,
+        Endpoint {
+            network: NET,
+            peer: None,
+            entity: cstring("e"),
+            uid: 1,
+            device: 0,
+            user: 1,
+        },
+    );
     s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 9));
     s.end_network(&lan, NET, REASON_REQUESTED, Some(11));
-    assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED, LEAVE_NETWORK_COMPLETED, NETWORK_DESTROYED]);
+    assert_eq!(
+        types(&s),
+        vec![
+            CREATE_ENDPOINT_COMPLETED,
+            LEAVE_NETWORK_COMPLETED,
+            NETWORK_DESTROYED
+        ]
+    );
     let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
-    assert_eq!((c.result, c.async_id, c.endpoint), (LEAVE_NETWORK_CALLED, 9, LOCAL));
+    assert_eq!(
+        (c.result, c.async_id, c.endpoint),
+        (LEAVE_NETWORK_CALLED, 9, LOCAL)
+    );
     assert!(s.forgotten(LOCAL) && s.networks[&NET].local_endpoint.is_none());
 }
 
@@ -278,7 +381,10 @@ fn a_gone_network_fails_after_the_wait() {
     s.gone.push((NET, now));
     s.forget.push(NET);
     s.gone_tick(&lan, now);
-    assert!(failed(&s).is_empty(), "a network the game left isn't failed");
+    assert!(
+        failed(&s).is_empty(),
+        "a network the game left isn't failed"
+    );
 }
 
 /// A gone network's descriptor comes off the lobbies we own; other properties stay.
@@ -296,14 +402,27 @@ fn a_gone_networks_descriptor_comes_off_our_lobbies() {
         public_voice: None,
     })
     .expect("start");
-    let prop = |k: &str, v: &str| Attr { key: format!("l:{k}"), value: Value::Str(v.into()), public: false };
+    let prop = |k: &str, v: &str| Attr {
+        key: format!("l:{k}"),
+        value: Value::Str(v.into()),
+        public: false,
+    };
     let mut lobby = Lobby::new(crate::playfab::mp::NS);
     lobby.id = new_guid();
-    lobby.members = vec![Member { id: lan.me(), attrs: Vec::new() }];
+    lobby.members = vec![Member {
+        id: lan.me(),
+        attrs: Vec::new(),
+    }];
     lobby.attrs = vec![prop("PartyNetwork", "PP1-gone"), prop("Other", "kept")];
     lan.create_lobby(lobby.clone()).unwrap();
     assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 1);
-    let left: Vec<String> = lan.lobby(&lobby.id).unwrap().attrs.iter().map(|a| a.key.clone()).collect();
+    let left: Vec<String> = lan
+        .lobby(&lobby.id)
+        .unwrap()
+        .attrs
+        .iter()
+        .map(|a| a.key.clone())
+        .collect();
     assert_eq!(left, vec!["l:Other".to_string()]);
     assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 0);
 }
@@ -316,7 +435,14 @@ fn nothing_of_the_others_shows_before_our_user_is_in() {
     n.user = 0;
     assert!(!signed_in(&n));
     n.user = 1;
-    n.auth = Some(auth::Pending { user: 1, entity: "E".into(), invitation: "i".into(), async_id: 0, until: Instant::now(), published: true });
+    n.auth = Some(auth::Pending {
+        user: 1,
+        entity: "E".into(),
+        invitation: "i".into(),
+        async_id: 0,
+        until: Instant::now(),
+        published: true,
+    });
     assert!(!signed_in(&n));
 }
 
@@ -334,12 +460,22 @@ fn messages_wait_until_our_user_is_authenticated() {
     });
     let mut reconcile = |_: &mut State, _: usize| {};
     let mut reconciled = Vec::new();
-    receive(&mut s, &mut reconcile, packet(A, 1, true), Instant::now(), false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 1, true),
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
     assert!(delivered(&s).is_empty());
     assert_eq!(s.early.len(), 1);
     s.networks.get_mut(&NET).unwrap().auth = None;
     retry(&mut s, &mut reconcile);
-    assert_eq!(delivered(&s), vec![(a, 1, SEND_GUARANTEED | SEND_SEQUENTIAL)]);
+    assert_eq!(
+        delivered(&s),
+        vec![(a, 1, SEND_GUARANTEED | SEND_SEQUENTIAL)]
+    );
 }
 
 #[test]
@@ -348,7 +484,14 @@ fn a_reconcile_that_shows_the_sender_delivers_at_once() {
     let mut shown = None;
     let mut reconcile = |s: &mut State, _: usize| shown = Some(show(s, A));
     let mut reconciled = Vec::new();
-    receive(&mut s, &mut reconcile, packet(A, 7, false), Instant::now(), false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 7, false),
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
     assert!(s.early.is_empty());
     // A datagram was neither guaranteed nor sequential.
     assert_eq!(delivered(&s), vec![(shown.unwrap(), 7, 0)]);
@@ -388,28 +531,52 @@ fn a_member_the_owner_lets_in_shows_at_once() {
     let name = format!("test:partyadmit:{}", std::process::id());
     let (game, other) = (start(&name, port, "a"), start(&name, port, "b"));
     let o = other.me();
-    until(&[&game, &other], "the copies to meet", &|| game.peers().iter().any(|(p, _)| *p == o));
+    until(&[&game, &other], "the copies to meet", &|| {
+        game.peers().iter().any(|(p, _)| *p == o)
+    });
     let guid = new_guid();
     let mut lobby = Lobby::new(NS);
     lobby.id = guid.clone();
     lobby.max_members = 4;
     lobby.join_by_id = true;
-    lobby.members = vec![Member { id: game.me(), attrs: vec![auth::invitation_attr("inv", &[], 0)] }];
+    lobby.members = vec![Member {
+        id: game.me(),
+        attrs: vec![auth::invitation_attr("inv", &[], 0)],
+    }];
     game.create_lobby(lobby).unwrap();
-    until(&[&game, &other], "the lobby to show", &|| other.join_by_id(NS, &guid).is_ok());
+    until(&[&game, &other], "the lobby to show", &|| {
+        other.join_by_id(NS, &guid).is_ok()
+    });
     until(&[&game, &other], "the member to join", &|| {
         game.lobby(&guid).is_some_and(|l| l.member(o).is_some())
             && other.lobby(&guid).is_some_and(|l| l.member(o).is_some())
     });
-    let attr = |key: &str, v: &str| Attr { key: key.into(), value: Value::Str(v.into()), public: false };
-    other.update(&guid, None, &[attr(ENTITY_KEY, "E2"), attr(auth::AUTH_KEY, "E2\ninv")], &[]).unwrap();
+    let attr = |key: &str, v: &str| Attr {
+        key: key.into(),
+        value: Value::Str(v.into()),
+        public: false,
+    };
+    other
+        .update(
+            &guid,
+            None,
+            &[attr(ENTITY_KEY, "E2"), attr(auth::AUTH_KEY, "E2\ninv")],
+            &[],
+        )
+        .unwrap();
     until(&[&game, &other], "its attributes", &|| {
-        game.lobby(&guid).is_some_and(|l| l.member(o).is_some_and(|m| find_attr(&m.attrs, auth::AUTH_KEY).is_some()))
+        game.lobby(&guid).is_some_and(|l| {
+            l.member(o)
+                .is_some_and(|m| find_attr(&m.attrs, auth::AUTH_KEY).is_some())
+        })
     });
     let mut s = with_network();
     s.networks.get_mut(&NET).unwrap().guid = guid.clone();
     s.reconcile(&game, NET);
-    assert!(s.networks[&NET].remote.is_empty(), "not shown before the owner lets it in");
+    assert!(
+        s.networks[&NET].remote.is_empty(),
+        "not shown before the owner lets it in"
+    );
     s.auth_tick(&game);
     let remote = &s.networks[&NET].remote;
     assert_eq!(remote.len(), 1, "shown by the verdict's tick");
@@ -422,18 +589,42 @@ fn later_messages_queue_behind_a_waiting_one_from_the_same_peer() {
     let mut reconcile = |_: &mut State, _: usize| {};
     let mut reconciled = Vec::new();
     let now = Instant::now();
-    receive(&mut s, &mut reconcile, packet(A, 1, true), now, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 1, true),
+        now,
+        false,
+        &mut reconciled,
+    );
     let a = show(&mut s, A);
     let b = show(&mut s, B);
     // A's endpoint is shown now, but its first message hasn't gone yet: the second
     // waits behind it. B's isn't held up by A's.
-    receive(&mut s, &mut reconcile, packet(A, 2, true), now, false, &mut reconciled);
-    receive(&mut s, &mut reconcile, packet(B, 3, true), now, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 2, true),
+        now,
+        false,
+        &mut reconciled,
+    );
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(B, 3, true),
+        now,
+        false,
+        &mut reconciled,
+    );
     let both = SEND_GUARANTEED | SEND_SEQUENTIAL;
     assert_eq!(delivered(&s), vec![(b, 3, both)]);
     assert_eq!(s.early.len(), 2);
     retry(&mut s, &mut reconcile);
-    assert_eq!(delivered(&s), vec![(b, 3, both), (a, 1, both), (a, 2, both)]);
+    assert_eq!(
+        delivered(&s),
+        vec![(b, 3, both), (a, 1, both), (a, 2, both)]
+    );
 }
 
 #[test]
@@ -444,12 +635,28 @@ fn early_messages_are_dropped_after_early_wait() {
     let Some(long_ago) = Instant::now().checked_sub(EARLY_WAIT + Duration::from_secs(1)) else {
         return;
     };
-    receive(&mut s, &mut reconcile, packet(A, 1, true), long_ago, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 1, true),
+        long_ago,
+        false,
+        &mut reconciled,
+    );
     assert!(s.early.is_empty());
     assert_eq!(s.traffic.dropped, 1);
     // One that's waited a while but not that long still waits.
-    let a_bit_ago = Instant::now().checked_sub(EARLY_WAIT / 2).unwrap_or_else(Instant::now);
-    receive(&mut s, &mut reconcile, packet(A, 2, true), a_bit_ago, false, &mut reconciled);
+    let a_bit_ago = Instant::now()
+        .checked_sub(EARLY_WAIT / 2)
+        .unwrap_or_else(Instant::now);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 2, true),
+        a_bit_ago,
+        false,
+        &mut reconciled,
+    );
     assert_eq!(s.early.len(), 1);
     assert_eq!(s.traffic.dropped, 1);
 }
@@ -461,11 +668,25 @@ fn at_most_early_max_messages_wait() {
     let mut reconciled = Vec::new();
     let now = Instant::now();
     for i in 0..EARLY_MAX {
-        receive(&mut s, &mut reconcile, packet(A, i as u8, true), now, false, &mut reconciled);
+        receive(
+            &mut s,
+            &mut reconcile,
+            packet(A, i as u8, true),
+            now,
+            false,
+            &mut reconciled,
+        );
     }
     assert_eq!(s.early.len(), EARLY_MAX);
     assert_eq!(s.traffic.dropped, 0);
-    receive(&mut s, &mut reconcile, packet(B, 0, true), now, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(B, 0, true),
+        now,
+        false,
+        &mut reconciled,
+    );
     assert_eq!(s.early.len(), EARLY_MAX);
     assert_eq!(s.traffic.dropped, 1);
 }
@@ -478,7 +699,14 @@ fn a_full_early_queue_drains_in_order() {
     let now = Instant::now();
     for i in 0..EARLY_MAX {
         let peer = if i % 2 == 0 { A } else { B };
-        receive(&mut s, &mut reconcile, packet(peer, i as u8, true), now, false, &mut reconciled);
+        receive(
+            &mut s,
+            &mut reconcile,
+            packet(peer, i as u8, true),
+            now,
+            false,
+            &mut reconciled,
+        );
     }
     assert_eq!(s.early_from.len(), 2);
     let a = show(&mut s, A);
@@ -486,11 +714,22 @@ fn a_full_early_queue_drains_in_order() {
     // A's all went, in order; B's all still wait, behind B's first.
     let got = delivered(&s);
     assert_eq!(got.len(), EARLY_MAX / 2);
-    assert!(got.iter().enumerate().all(|(i, m)| *m == (a, (2 * i) as u8, SEND_GUARANTEED | SEND_SEQUENTIAL)));
+    assert!(
+        got.iter()
+            .enumerate()
+            .all(|(i, m)| *m == (a, (2 * i) as u8, SEND_GUARANTEED | SEND_SEQUENTIAL))
+    );
     assert_eq!(s.early.len(), EARLY_MAX / 2);
     assert!(s.early_from.contains(&(B, NET)) && !s.early_from.contains(&(A, NET)));
     // A message from A now goes straight through: nothing of A's waits.
-    receive(&mut s, &mut reconcile, packet(A, 9, true), now, false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        packet(A, 9, true),
+        now,
+        false,
+        &mut reconciled,
+    );
     assert_eq!(delivered(&s).len(), EARLY_MAX / 2 + 1);
 }
 
@@ -501,11 +740,25 @@ fn messages_for_a_gone_network_or_empty_ones_are_dropped() {
     let mut reconciled = Vec::new();
     let mut p = packet(A, 1, true);
     p.socket = format!("{SOCKET_PREFIX}other");
-    receive(&mut s, &mut reconcile, p, Instant::now(), false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        p,
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
     show(&mut s, A);
     let mut p = packet(A, 1, true);
     p.data.clear();
-    receive(&mut s, &mut reconcile, p, Instant::now(), false, &mut reconciled);
+    receive(
+        &mut s,
+        &mut reconcile,
+        p,
+        Instant::now(),
+        false,
+        &mut reconciled,
+    );
     assert!(delivered(&s).is_empty());
     assert!(s.early.is_empty());
     assert_eq!(s.traffic.dropped, 2);
@@ -518,7 +771,10 @@ fn received_options_say_how_a_message_came() {
     assert_eq!(received_options(true, SEND_GUARANTEED as u8), both);
     assert_eq!(received_options(false, 0), 0);
     // Never more than the sender asked for over a datagram, and never other bits.
-    assert_eq!(received_options(false, SEND_SEQUENTIAL as u8), SEND_SEQUENTIAL);
+    assert_eq!(
+        received_options(false, SEND_SEQUENTIAL as u8),
+        SEND_SEQUENTIAL
+    );
     assert_eq!(received_options(false, 0xFF), both);
 }
 
@@ -532,7 +788,9 @@ fn change(s: &mut State) -> usize {
 }
 
 fn array(n: u32, p: usize) -> Vec<usize> {
-    (0..n as usize).map(|i| unsafe { *(p as *const usize).add(i) }).collect()
+    (0..n as usize)
+        .map(|i| unsafe { *(p as *const usize).add(i) })
+        .collect()
 }
 
 #[test]
@@ -606,15 +864,24 @@ fn dont_copy_sends_get_their_buffers_back() {
     assert_eq!(std::mem::size_of::<DataBuffer>(), 2 * p);
     assert_eq!(std::mem::offset_of!(DataBuffersReturned, network), p);
     assert_eq!(std::mem::offset_of!(DataBuffersReturned, sender), 2 * p);
-    assert_eq!(std::mem::offset_of!(DataBuffersReturned, buffer_count), 3 * p);
+    assert_eq!(
+        std::mem::offset_of!(DataBuffersReturned, buffer_count),
+        3 * p
+    );
     assert_eq!(std::mem::offset_of!(DataBuffersReturned, buffers), 4 * p);
     assert_eq!(std::mem::offset_of!(DataBuffersReturned, message_id), 5 * p);
     let mut s = State::default();
     let one = [1u8; 3];
     let two = [2u8; 5];
     let bufs = [
-        DataBuffer { buffer: one.as_ptr() as usize, len: 3 },
-        DataBuffer { buffer: two.as_ptr() as usize, len: 5 },
+        DataBuffer {
+            buffer: one.as_ptr() as usize,
+            len: 3,
+        },
+        DataBuffer {
+            buffer: two.as_ptr() as usize,
+            len: 5,
+        },
     ];
     s.buffers_returned(NET, LOCAL, &bufs, 0xBEEF);
     let c = unsafe { &*(s.queue[0].ptr as *const DataBuffersReturned) };
@@ -644,7 +911,12 @@ fn pending_auth_fails_when_connect_fails_or_network_ends() {
         public_voice: None,
     })
     .expect("start");
-    let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+    let types = |s: &State| -> Vec<u32> {
+        s.queue
+            .iter()
+            .map(|c| unsafe { *(c.ptr as *const u32) })
+            .collect()
+    };
     let pending = |async_id: usize| auth::Pending {
         user: 1,
         entity: "E1".into(),
@@ -660,7 +932,12 @@ fn pending_auth_fails_when_connect_fails_or_network_ends() {
     connect_failed(&mut s, &lan, NET, NETWORK_NO_LONGER_EXISTS);
     assert_eq!(
         types(&s),
-        vec![CONNECT_TO_NETWORK_COMPLETED, AUTHENTICATE_LOCAL_USER_COMPLETED, LOCAL_USER_REMOVED, NETWORK_DESTROYED]
+        vec![
+            CONNECT_TO_NETWORK_COMPLETED,
+            AUTHENTICATE_LOCAL_USER_COMPLETED,
+            LOCAL_USER_REMOVED,
+            NETWORK_DESTROYED
+        ]
     );
     let a = unsafe { &*(s.queue[1].ptr as *const AuthenticateCompleted) };
     assert_eq!((a.result, a.async_id), (NETWORK_NO_LONGER_EXISTS, 42));
@@ -672,7 +949,12 @@ fn pending_auth_fails_when_connect_fails_or_network_ends() {
     s.end_network(&lan, NET, REASON_REQUESTED, Some(100));
     assert_eq!(
         types(&s),
-        vec![AUTHENTICATE_LOCAL_USER_COMPLETED, LOCAL_USER_REMOVED, LEAVE_NETWORK_COMPLETED, NETWORK_DESTROYED]
+        vec![
+            AUTHENTICATE_LOCAL_USER_COMPLETED,
+            LOCAL_USER_REMOVED,
+            LEAVE_NETWORK_COMPLETED,
+            NETWORK_DESTROYED
+        ]
     );
     let a = unsafe { &*(s.queue[0].ptr as *const AuthenticateCompleted) };
     assert_eq!((a.result, a.async_id), (LEAVE_NETWORK_CALLED, 99));
@@ -683,7 +965,16 @@ fn pending_auth_fails_when_connect_fails_or_network_ends() {
 fn empty_descriptor_and_implausible_stat_counts_are_rejected() {
     let mut out = descriptor_for("x");
     let dangling = std::ptr::NonNull::<u64>::dangling().as_ptr();
-    assert_eq!(unsafe { party_deserialize_descriptor(c"PP1-".as_ptr(), &mut out) }, E_BAD_ARG);
-    assert_eq!(unsafe { party_network_statistics(0, u32::MAX, 0, dangling) }, E_BAD_ARG);
-    assert_eq!(unsafe { party_endpoint_statistics(0, 0, 0, u32::MAX, 0, dangling) }, E_BAD_ARG);
+    assert_eq!(
+        unsafe { party_deserialize_descriptor(c"PP1-".as_ptr(), &mut out) },
+        E_BAD_ARG
+    );
+    assert_eq!(
+        unsafe { party_network_statistics(0, u32::MAX, 0, dangling) },
+        E_BAD_ARG
+    );
+    assert_eq!(
+        unsafe { party_endpoint_statistics(0, 0, 0, u32::MAX, 0, dangling) },
+        E_BAD_ARG
+    );
 }

@@ -4,8 +4,8 @@ use std::ptr;
 
 use peerparty_launcher_rt::os::windows::wide;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, RRF_RT_REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, RRF_RT_REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 
 pub enum Hive {
@@ -26,9 +26,22 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
     let v = wide(value);
     let mut buf = vec![0u16; 2048];
     let mut len = (buf.len() * 2) as u32;
-    let flags = RRF_RT_REG_SZ | if matches!(hive, Hive::Machine) { 0x0002_0000 } else { 0 };
+    let flags = RRF_RT_REG_SZ
+        | if matches!(hive, Hive::Machine) {
+            0x0002_0000
+        } else {
+            0
+        };
     let rc = unsafe {
-        RegGetValueW(root(&hive), k.as_ptr(), v.as_ptr(), flags, ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+        RegGetValueW(
+            root(&hive),
+            k.as_ptr(),
+            v.as_ptr(),
+            flags,
+            ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
     };
     if rc != 0 {
         return None;
@@ -41,7 +54,12 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
 pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
     let k = wide(key);
     let mut h: HKEY = ptr::null_mut();
-    let access = KEY_READ | if matches!(hive, Hive::Machine) { KEY_WOW64_32KEY } else { 0 };
+    let access = KEY_READ
+        | if matches!(hive, Hive::Machine) {
+            KEY_WOW64_32KEY
+        } else {
+            0
+        };
     if unsafe { RegOpenKeyExW(root(&hive), k.as_ptr(), 0, access, &mut h) } != 0 {
         return Vec::new();
     }
@@ -50,7 +68,16 @@ pub fn reg_subkeys(hive: Hive, key: &str) -> Vec<String> {
         let mut name = [0u16; 256];
         let mut len = name.len() as u32;
         let rc = unsafe {
-            RegEnumKeyExW(h, i, name.as_mut_ptr(), &mut len, ptr::null(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
+            RegEnumKeyExW(
+                h,
+                i,
+                name.as_mut_ptr(),
+                &mut len,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
         };
         if rc != 0 {
             break;

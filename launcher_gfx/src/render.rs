@@ -54,7 +54,10 @@ impl Renderer {
     /// Creates a renderer whose cleared base layer is fully transparent (`Color32::TRANSPARENT`)
     /// so zoomed-out Layer 1 game panes shine through the Live Stage cutout un-dimmed.
     pub fn transparent() -> Renderer {
-        Renderer { transparent_base: true, ..Renderer::default() }
+        Renderer {
+            transparent_base: true,
+            ..Renderer::default()
+        }
     }
     /// The canvas holds something else now (or changed size): the next frame draws all
     /// of it.
@@ -87,19 +90,40 @@ impl Renderer {
     /// Draws a frame's output: only where it differs from the last frame. `background`
     /// gives the shapes that never change for a screen (in points). Adds what changed to
     /// `rects`. Take the pointer off first.
-    pub fn draw(&mut self, ctx: &egui::Context, out: egui::FullOutput, background: impl FnOnce(egui::Rect) -> Vec<egui::Shape>, rects: &mut Vec<[i32; 4]>) {
+    pub fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        out: egui::FullOutput,
+        background: impl FnOnce(egui::Rect) -> Vec<egui::Shape>,
+        rects: &mut Vec<[i32; 4]>,
+    ) {
         let (w, h) = (self.canvas.w, self.canvas.h);
         // A new font atlas moves every glyph: everything is drawn again.
-        let atlas = out.textures_delta.set.values().flatten().any(|d| d.pos.is_none());
+        let atlas = out
+            .textures_delta
+            .set
+            .values()
+            .flatten()
+            .any(|d| d.pos.is_none());
         self.textures.apply(out.textures_delta);
         let ppp = out.pixels_per_point;
         let shapes = raster::flatten(out.shapes);
         let key = (w, h, ppp.to_bits());
         if self.base_key != Some(key) {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32 / ppp, h as f32 / ppp));
+            let screen = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w as f32 / ppp, h as f32 / ppp),
+            );
             self.base.resize(w, h);
-            self.base.clear(if self.transparent_base { egui::Color32::TRANSPARENT } else { egui::Color32::from_black_alpha(150) });
-            let bg = background(screen).into_iter().map(|shape| raster::clipped(screen, shape)).collect();
+            self.base.clear(if self.transparent_base {
+                egui::Color32::TRANSPARENT
+            } else {
+                egui::Color32::from_black_alpha(150)
+            });
+            let bg = background(screen)
+                .into_iter()
+                .map(|shape| raster::clipped(screen, shape))
+                .collect();
             let prims = ctx.tessellate(bg, ppp);
             self.textures.draw(&mut self.base, &prims, ppp, (0.0, 0.0));
             self.base_key = Some(key);
@@ -122,7 +146,8 @@ impl Renderer {
             let prims = ctx.tessellate(touching, ppp);
             for d in &damage {
                 self.canvas.copy_rect(&self.base, *d);
-                self.textures.draw_in(&mut self.canvas, &prims, ppp, (0.0, 0.0), *d);
+                self.textures
+                    .draw_in(&mut self.canvas, &prims, ppp, (0.0, 0.0), *d);
             }
             rects.extend(damage);
         }
@@ -131,7 +156,14 @@ impl Renderer {
 
     /// Draws the pointer with its hotspot at `at` (points) using the requested contextual
     /// `icon`; adds the affected pixel rect to `rects`.
-    pub fn pointer_on(&mut self, ctx: &egui::Context, at: egui::Pos2, ppp: f32, icon: egui::CursorIcon, rects: &mut Vec<[i32; 4]>) {
+    pub fn pointer_on(
+        &mut self,
+        ctx: &egui::Context,
+        at: egui::Pos2,
+        ppp: f32,
+        icon: egui::CursorIcon,
+        rects: &mut Vec<[i32; 4]>,
+    ) {
         if matches!(icon, egui::CursorIcon::None) {
             return;
         }
@@ -139,7 +171,9 @@ impl Renderer {
         if self.sprite.as_ref().is_none_or(|(k, _)| *k != key) {
             self.sprite = Some((key, cursor_sprite(ctx, &mut self.textures, ppp, icon)));
         }
-        let Some((_, sprite)) = &self.sprite else { return };
+        let Some((_, sprite)) = &self.sprite else {
+            return;
+        };
         let pad = (CURSOR_HOTSPOT_PT * ppp).round() as i32;
         let x = (at.x * ppp).round() as i32 - pad;
         let y = (at.y * ppp).round() as i32 - pad;
@@ -151,7 +185,13 @@ impl Renderer {
     }
 }
 
-fn push_double_arrows(out: &mut Vec<Shape>, center: Pos2, dirs: &[Vec2], half_len: f32, fill: Color32) {
+fn push_double_arrows(
+    out: &mut Vec<Shape>,
+    center: Pos2,
+    dirs: &[Vec2],
+    half_len: f32,
+    fill: Color32,
+) {
     let shadow_off = vec2(1.1, 1.3);
     let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
     let head_len = 4.6;
@@ -166,16 +206,38 @@ fn push_double_arrows(out: &mut Vec<Shape>, center: Pos2, dirs: &[Vec2], half_le
     // Pass 1: all drop shadows so crossed axes never cast shadows over each other's fills.
     for &dir in dirs {
         let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
-        out.push(Shape::line_segment([a + shadow_off, b + shadow_off], Stroke::new(3.8, shadow)));
-        out.push(Shape::convex_polygon(tri(dir, 1.0, shadow_off), shadow, Stroke::NONE));
-        out.push(Shape::convex_polygon(tri(dir, -1.0, shadow_off), shadow, Stroke::NONE));
+        out.push(Shape::line_segment(
+            [a + shadow_off, b + shadow_off],
+            Stroke::new(3.8, shadow),
+        ));
+        out.push(Shape::convex_polygon(
+            tri(dir, 1.0, shadow_off),
+            shadow,
+            Stroke::NONE,
+        ));
+        out.push(Shape::convex_polygon(
+            tri(dir, -1.0, shadow_off),
+            shadow,
+            Stroke::NONE,
+        ));
     }
     // Pass 2: all black outlines and stroked arrowheads.
     for &dir in dirs {
         let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
-        out.push(Shape::line_segment([a, b], Stroke::new(3.8, Color32::BLACK)));
-        out.push(Shape::convex_polygon(tri(dir, 1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
-        out.push(Shape::convex_polygon(tri(dir, -1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
+        out.push(Shape::line_segment(
+            [a, b],
+            Stroke::new(3.8, Color32::BLACK),
+        ));
+        out.push(Shape::convex_polygon(
+            tri(dir, 1.0, Vec2::ZERO),
+            fill,
+            Stroke::new(1.2, Color32::BLACK),
+        ));
+        out.push(Shape::convex_polygon(
+            tri(dir, -1.0, Vec2::ZERO),
+            fill,
+            Stroke::new(1.2, Color32::BLACK),
+        ));
     }
     // Pass 3: all inner shaft fills cleanly on top of the black outlines.
     for &dir in dirs {
@@ -199,17 +261,26 @@ pub fn cursor_shapes(tip: Pos2, icon: egui::CursorIcon) -> Vec<Shape> {
             let mut paint_hand = |off: Vec2, col: Color32, pad: f32| {
                 let o = tip + off;
                 // Index finger
-                out.push(Shape::line_segment([o + vec2(0.0, 1.5), o + vec2(0.0, 10.5)], Stroke::new(3.6 + pad * 2.0, col)));
+                out.push(Shape::line_segment(
+                    [o + vec2(0.0, 1.5), o + vec2(0.0, 10.5)],
+                    Stroke::new(3.6 + pad * 2.0, col),
+                ));
                 out.push(Shape::circle_filled(o + vec2(0.0, 1.5), 1.8 + pad, col));
                 // Curled fingers (middle, ring, pinky)
                 out.push(Shape::circle_filled(o + vec2(3.1, 7.2), 1.65 + pad, col));
                 out.push(Shape::circle_filled(o + vec2(5.8, 7.9), 1.55 + pad, col));
                 out.push(Shape::circle_filled(o + vec2(8.1, 9.0), 1.4 + pad, col));
                 // Palm
-                let palm = Rect::from_min_max(o + vec2(-1.8 - pad, 7.4 - pad), o + vec2(9.4 + pad, 16.0 + pad));
+                let palm = Rect::from_min_max(
+                    o + vec2(-1.8 - pad, 7.4 - pad),
+                    o + vec2(9.4 + pad, 16.0 + pad),
+                );
                 out.push(Shape::rect_filled(palm, 3.6 + pad, col));
                 // Thumb
-                out.push(Shape::line_segment([o + vec2(-1.4, 12.2), o + vec2(-4.4, 9.4)], Stroke::new(3.0 + pad * 2.0, col)));
+                out.push(Shape::line_segment(
+                    [o + vec2(-1.4, 12.2), o + vec2(-4.4, 9.4)],
+                    Stroke::new(3.0 + pad * 2.0, col),
+                ));
                 out.push(Shape::circle_filled(o + vec2(-4.4, 9.4), 1.5 + pad, col));
             };
             paint_hand(shadow_off, shadow, 1.2);
@@ -219,9 +290,18 @@ pub fn cursor_shapes(tip: Pos2, icon: egui::CursorIcon) -> Vec<Shape> {
         egui::CursorIcon::Text => {
             let mut paint_ibeam = |off: Vec2, col: Color32, w: f32, ext: f32| {
                 let c = tip + off;
-                out.push(Shape::line_segment([c + vec2(0.0, -7.5 - ext), c + vec2(0.0, 7.5 + ext)], Stroke::new(w, col)));
-                out.push(Shape::line_segment([c + vec2(-3.5 - ext, -7.5), c + vec2(3.5 + ext, -7.5)], Stroke::new(w, col)));
-                out.push(Shape::line_segment([c + vec2(-3.5 - ext, 7.5), c + vec2(3.5 + ext, 7.5)], Stroke::new(w, col)));
+                out.push(Shape::line_segment(
+                    [c + vec2(0.0, -7.5 - ext), c + vec2(0.0, 7.5 + ext)],
+                    Stroke::new(w, col),
+                ));
+                out.push(Shape::line_segment(
+                    [c + vec2(-3.5 - ext, -7.5), c + vec2(3.5 + ext, -7.5)],
+                    Stroke::new(w, col),
+                ));
+                out.push(Shape::line_segment(
+                    [c + vec2(-3.5 - ext, 7.5), c + vec2(3.5 + ext, 7.5)],
+                    Stroke::new(w, col),
+                ));
             };
             paint_ibeam(shadow_off, shadow, 3.4, 1.0);
             paint_ibeam(Vec2::ZERO, Color32::BLACK, 3.4, 1.0);
@@ -230,8 +310,16 @@ pub fn cursor_shapes(tip: Pos2, icon: egui::CursorIcon) -> Vec<Shape> {
         egui::CursorIcon::Crosshair => {
             let mut paint_cross = |off: Vec2, col: Color32, w: f32, ext: f32| {
                 let c = tip + off;
-                for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
-                    out.push(Shape::line_segment([c + d * (3.5 - ext), c + d * (9.5 + ext)], Stroke::new(w, col)));
+                for d in [
+                    vec2(1.0, 0.0),
+                    vec2(-1.0, 0.0),
+                    vec2(0.0, 1.0),
+                    vec2(0.0, -1.0),
+                ] {
+                    out.push(Shape::line_segment(
+                        [c + d * (3.5 - ext), c + d * (9.5 + ext)],
+                        Stroke::new(w, col),
+                    ));
                 }
             };
             paint_cross(shadow_off, shadow, 3.4, 1.0);
@@ -240,37 +328,85 @@ pub fn cursor_shapes(tip: Pos2, icon: egui::CursorIcon) -> Vec<Shape> {
             out.push(Shape::circle_filled(tip, 2.2, Color32::BLACK));
             out.push(Shape::circle_filled(tip, 1.4, ACCENT_HI));
         }
-        egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeEast | egui::CursorIcon::ResizeWest | egui::CursorIcon::ResizeColumn => {
+        egui::CursorIcon::ResizeHorizontal
+        | egui::CursorIcon::ResizeEast
+        | egui::CursorIcon::ResizeWest
+        | egui::CursorIcon::ResizeColumn => {
             push_double_arrows(&mut out, tip, &[vec2(1.0, 0.0)], 9.5, Color32::WHITE);
         }
-        egui::CursorIcon::ResizeVertical | egui::CursorIcon::ResizeNorth | egui::CursorIcon::ResizeSouth | egui::CursorIcon::ResizeRow => {
+        egui::CursorIcon::ResizeVertical
+        | egui::CursorIcon::ResizeNorth
+        | egui::CursorIcon::ResizeSouth
+        | egui::CursorIcon::ResizeRow => {
             push_double_arrows(&mut out, tip, &[vec2(0.0, 1.0)], 9.5, Color32::WHITE);
         }
-        egui::CursorIcon::ResizeNwSe | egui::CursorIcon::ResizeNorthWest | egui::CursorIcon::ResizeSouthEast => {
+        egui::CursorIcon::ResizeNwSe
+        | egui::CursorIcon::ResizeNorthWest
+        | egui::CursorIcon::ResizeSouthEast => {
             let d = std::f32::consts::FRAC_1_SQRT_2;
             push_double_arrows(&mut out, tip, &[vec2(d, d)], 9.5, Color32::WHITE);
         }
-        egui::CursorIcon::ResizeNeSw | egui::CursorIcon::ResizeNorthEast | egui::CursorIcon::ResizeSouthWest => {
+        egui::CursorIcon::ResizeNeSw
+        | egui::CursorIcon::ResizeNorthEast
+        | egui::CursorIcon::ResizeSouthWest => {
             let d = std::f32::consts::FRAC_1_SQRT_2;
             push_double_arrows(&mut out, tip, &[vec2(d, -d)], 9.5, Color32::WHITE);
         }
         egui::CursorIcon::Grab | egui::CursorIcon::Move | egui::CursorIcon::AllScroll => {
-            push_double_arrows(&mut out, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 9.0, Color32::WHITE);
+            push_double_arrows(
+                &mut out,
+                tip,
+                &[vec2(1.0, 0.0), vec2(0.0, 1.0)],
+                9.0,
+                Color32::WHITE,
+            );
             out.push(Shape::circle_filled(tip, 2.0, Color32::WHITE));
         }
         egui::CursorIcon::Grabbing => {
-            push_double_arrows(&mut out, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 8.0, Color32::WHITE);
+            push_double_arrows(
+                &mut out,
+                tip,
+                &[vec2(1.0, 0.0), vec2(0.0, 1.0)],
+                8.0,
+                Color32::WHITE,
+            );
             out.push(Shape::circle_filled(tip, 3.2, Color32::BLACK));
             out.push(Shape::circle_filled(tip, 2.2, ACCENT_HI));
         }
         _ => {
             // Two convex parts so the arrow's notch stays sharp instead of being filled by a convex fan.
-            let head = vec![tip, tip + vec2(0.0, 17.5), tip + vec2(5.0, 13.0), tip + vec2(12.5, 12.2)];
-            let tail = vec![tip + vec2(4.4, 12.5), tip + vec2(7.6, 19.6), tip + vec2(10.3, 18.3), tip + vec2(7.1, 11.6)];
-            out.push(Shape::convex_polygon(head.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-            out.push(Shape::convex_polygon(tail.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-            out.push(Shape::convex_polygon(tail, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
-            out.push(Shape::convex_polygon(head, Color32::WHITE, Stroke::new(1.4, Color32::BLACK)));
+            let head = vec![
+                tip,
+                tip + vec2(0.0, 17.5),
+                tip + vec2(5.0, 13.0),
+                tip + vec2(12.5, 12.2),
+            ];
+            let tail = vec![
+                tip + vec2(4.4, 12.5),
+                tip + vec2(7.6, 19.6),
+                tip + vec2(10.3, 18.3),
+                tip + vec2(7.1, 11.6),
+            ];
+            out.push(Shape::convex_polygon(
+                head.iter().map(|&v| v + shadow_off).collect(),
+                shadow,
+                Stroke::NONE,
+            ));
+            out.push(Shape::convex_polygon(
+                tail.iter().map(|&v| v + shadow_off).collect(),
+                shadow,
+                Stroke::NONE,
+            ));
+            out.push(Shape::convex_polygon(
+                tail,
+                Color32::WHITE,
+                Stroke::new(1.2, Color32::BLACK),
+            ));
+            out.push(Shape::convex_polygon(
+                head,
+                Color32::WHITE,
+                Stroke::new(1.4, Color32::BLACK),
+            ));
         }
     }
     out
@@ -278,15 +414,25 @@ pub fn cursor_shapes(tip: Pos2, icon: egui::CursorIcon) -> Vec<Shape> {
 
 /// The overlay's own pointer (the real cursor is held still while it shows), drawn once
 /// per (scale, icon) with its hotspot at `(pad, pad)` pixels.
-fn cursor_sprite(ctx: &egui::Context, textures: &mut Textures, ppp: f32, icon: egui::CursorIcon) -> Canvas {
+fn cursor_sprite(
+    ctx: &egui::Context,
+    textures: &mut Textures,
+    ppp: f32,
+    icon: egui::CursorIcon,
+) -> Canvas {
     let pad = (CURSOR_HOTSPOT_PT * ppp).round() as i32;
     let at = Pos2::new(pad as f32 / ppp, pad as f32 / ppp);
-    let size = ((CURSOR_SIZE_PT.0 * ppp).ceil() as usize, (CURSOR_SIZE_PT.1 * ppp).ceil() as usize);
+    let size = (
+        (CURSOR_SIZE_PT.0 * ppp).ceil() as usize,
+        (CURSOR_SIZE_PT.1 * ppp).ceil() as usize,
+    );
     let clip = Rect::from_min_size(Pos2::ZERO, vec2(size.0 as f32 / ppp, size.1 as f32 / ppp));
-    let shapes: Vec<ClippedShape> = cursor_shapes(at, icon).into_iter().map(|s| raster::clipped(clip, s)).collect();
+    let shapes: Vec<ClippedShape> = cursor_shapes(at, icon)
+        .into_iter()
+        .map(|s| raster::clipped(clip, s))
+        .collect();
     let prims = ctx.tessellate(shapes, ppp);
     let mut sprite = Canvas::new(size.0, size.1);
     textures.draw(&mut sprite, &prims, ppp, (0.0, 0.0));
     sprite
 }
-

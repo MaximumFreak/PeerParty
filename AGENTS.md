@@ -70,8 +70,8 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
   directory (find it with `cargo metadata --format-version 1 --no-deps`, as a parent
   `.cargo/config.toml` may redirect `target-dir` outside the repo) to `peerparty.exe`
   in the repo root (gitignored).
-- The repo isn't rustfmt-formatted. Don't run rustfmt over files; format only the lines
-  you change, like the code around them.
+- The repo is formatted with `cargo fmt --all` (default `rustfmt` with `edition = "2024"`,
+  enforced in CI).
 - Socket tests bind 127.0.0.1 (`PEERPARTY_LOOPBACK=1`, set by .cargo/config.toml) and use
   a local test DHT. A test that needs the internet is `#[ignore]`d.
 

@@ -32,14 +32,21 @@ pub(super) struct Held {
 
 impl Held {
     pub(super) fn new(lobby: Lobby, role: Role) -> Held {
-        Held { lobby, role, heir_state: None, wanted: None, secret: None }
+        Held {
+            lobby,
+            role,
+            heir_state: None,
+            wanted: None,
+            secret: None,
+        }
     }
 
     /// The lobby's claim for a new owner, signed (one term on); unchanged without the
     /// secret.
     pub(super) fn sign_for(&mut self, owner: PeerId) {
         if let Some(secret) = &self.secret {
-            self.lobby.claim = crate::lobby::Claim::make(secret, &self.lobby.id, owner, self.lobby.claim.term + 1);
+            self.lobby.claim =
+                crate::lobby::Claim::make(secret, &self.lobby.id, owner, self.lobby.claim.term + 1);
         }
     }
 
@@ -48,7 +55,8 @@ impl Held {
     /// and no older than the claim we have.
     pub(super) fn speaks_for(&self, new: &Lobby) -> bool {
         let have = &self.lobby.claim;
-        new.claim.holds(&new.id, new.owner) && (have.is_none() || (new.claim.key == have.key && new.claim.term >= have.term))
+        new.claim.holds(&new.id, new.owner)
+            && (have.is_none() || (new.claim.key == have.key && new.claim.term >= have.term))
     }
 
     /// Takes the secret a State came with, when it's this lobby's.
@@ -129,18 +137,36 @@ pub(super) enum Settled {
 /// term's owner (the lobby changing hands as we asked).
 pub(super) fn settle(answers: &[(PeerId, JoinResult, crate::lobby::Claim, bool)]) -> Settled {
     let friends = answers.iter().any(|a| !a.3);
-    let counted: Vec<usize> = (0..answers.len()).filter(|i| !(friends && answers[*i].3)).collect();
-    let Some(&first) = counted.first() else { return Settled::Nobody };
-    if counted.iter().any(|i| answers[*i].2.key != answers[first].2.key) {
+    let counted: Vec<usize> = (0..answers.len())
+        .filter(|i| !(friends && answers[*i].3))
+        .collect();
+    let Some(&first) = counted.first() else {
+        return Settled::Nobody;
+    };
+    if counted
+        .iter()
+        .any(|i| answers[*i].2.key != answers[first].2.key)
+    {
         return Settled::Disputed;
     }
-    let best = counted.iter().copied().fold(first, |b, i| if answers[i].2.term > answers[b].2.term { i } else { b });
+    let best = counted.iter().copied().fold(first, |b, i| {
+        if answers[i].2.term > answers[b].2.term {
+            i
+        } else {
+            b
+        }
+    });
     Settled::Take(best)
 }
 
 /// The lobby secret a member may receive in `Msg::State`: only when host migration is on,
 /// and only for trusted (LAN/room) members or the member explicitly named as the new owner.
-pub(super) fn secret_for_member(lobby: &Lobby, member: PeerId, stranger: bool, secret: Option<[u8; 32]>) -> [u8; 32] {
+pub(super) fn secret_for_member(
+    lobby: &Lobby,
+    member: PeerId,
+    stranger: bool,
+    secret: Option<[u8; 32]>,
+) -> [u8; 32] {
     match secret {
         Some(s) if lobby.host_migration && (member == lobby.owner || !stranger) => s,
         _ => [0; 32],
@@ -171,7 +197,13 @@ impl Lan {
         }];
         let secret = crate::lobby::new_lobby_secret();
         lobby.claim = crate::lobby::Claim::make(&secret, &lobby.id, me, 1);
-        s.lobbies.insert(lobby.id.clone(), Held { secret: Some(secret), ..Held::new(lobby.clone(), Role::Hosting) });
+        s.lobbies.insert(
+            lobby.id.clone(),
+            Held {
+                secret: Some(secret),
+                ..Held::new(lobby.clone(), Role::Hosting)
+            },
+        );
         Ok(lobby)
     }
 
@@ -207,7 +239,12 @@ impl Lan {
         // its owner, and the lobby a player is in is as often someone else's as theirs
         // ("join my friend's game" found nothing when the friend had joined a host).
         // Not a peer whose connection dropped: its answer would come after the timeout.
-        let awaiting: HashSet<PeerId> = s.peers.iter().filter(|(_, p)| p.connected()).map(|(id, _)| *id).collect();
+        let awaiting: HashSet<PeerId> = s
+            .peers
+            .iter()
+            .filter(|(_, p)| p.connected())
+            .map(|(id, _)| *id)
+            .collect();
         let msg = Msg::Search {
             search: id,
             query: query.clone(),
@@ -251,10 +288,8 @@ impl Lan {
             secret: secret.into(),
         });
         s.remember_secret(&target.id, secret);
-        s.lobbies.insert(
-            target.id.clone(),
-            Held::new(target.clone(), Role::Joining),
-        );
+        s.lobbies
+            .insert(target.id.clone(), Held::new(target.clone(), Role::Joining));
         s.joins
             .insert(target.id.clone(), Instant::now() + JOIN_TIMEOUT);
         Ok(())
@@ -266,12 +301,20 @@ impl Lan {
     }
 
     /// `join_by_id` with a secret the owner checks.
-    pub fn join_by_id_with(&self, namespace: &str, id: &str, secret: &str) -> Result<(), LobbyError> {
+    pub fn join_by_id_with(
+        &self,
+        namespace: &str,
+        id: &str,
+        secret: &str,
+    ) -> Result<(), LobbyError> {
         let mut s = self.inner.state.lock();
         if s.lobbies.contains_key(id) {
             return Err(LobbyError::AlreadyIn);
         }
-        let msg = Msg::Join { lobby: id.into(), secret: secret.into() };
+        let msg = Msg::Join {
+            lobby: id.into(),
+            secret: secret.into(),
+        };
         s.remember_secret(id, secret);
         let mut asked = HashSet::new();
         for (pid, p) in &mut s.peers {
@@ -280,13 +323,17 @@ impl Lan {
                 asked.insert(*pid);
             }
         }
-        s.by_id.insert(id.into(), ById { asked, ..ById::default() });
+        s.by_id.insert(
+            id.into(),
+            ById {
+                asked,
+                ..ById::default()
+            },
+        );
         let mut placeholder = Lobby::new(namespace);
         placeholder.id = id.into();
-        s.lobbies.insert(
-            id.into(),
-            Held::new(placeholder, Role::Joining),
-        );
+        s.lobbies
+            .insert(id.into(), Held::new(placeholder, Role::Joining));
         s.joins.insert(id.into(), Instant::now() + JOIN_TIMEOUT);
         Ok(())
     }
@@ -295,7 +342,11 @@ impl Lan {
     /// with, on the owner's PC: what only the owner may decide (a password, an
     /// invitation) isn't left to the joiner's own copy.
     pub fn set_join_check(&self, namespace: &str, check: JoinCheck) {
-        self.inner.state.lock().join_checks.insert(namespace.into(), check);
+        self.inner
+            .state
+            .lock()
+            .join_checks
+            .insert(namespace.into(), check);
     }
 
     /// Leaves a lobby. The owner leaving hands it on, or closes it.
@@ -324,11 +375,19 @@ impl Lan {
     /// carrying its packets; one that lost its peer leaves one that had gone quiet.
     fn log_links_as_left(&self, s: &State, verb: &str, id: &str, lobby: &Lobby) {
         let now = Instant::now();
-        let others: Vec<String> = lobby.members.iter().filter(|m| m.id != self.inner.me).map(|m| s.link_text(m.id, now, false)).collect();
+        let others: Vec<String> = lobby
+            .members
+            .iter()
+            .filter(|m| m.id != self.inner.me)
+            .map(|m| s.link_text(m.id, now, false))
+            .collect();
         if others.is_empty() {
             return;
         }
-        (self.inner.log)(&format!("lan: the game {verb} lobby {id} with {} other member(s) in it; their links as it did:", others.len()));
+        (self.inner.log)(&format!(
+            "lan: the game {verb} lobby {id} with {} other member(s) in it; their links as it did:",
+            others.len()
+        ));
         for o in others {
             (self.inner.log)(&format!("lan:   {o}"));
         }
@@ -473,14 +532,22 @@ impl State {
     /// JOINS_WAITING places for good.
     pub(super) fn answer_waiting_joins(&mut self, me: PeerId, now: Instant) {
         for (peer, lobby, until) in std::mem::take(&mut self.waiting) {
-            if !self.peers.contains_key(&peer) || !self.lobbies.get(&lobby).is_some_and(|h| h.role == Role::Hosting) {
+            if !self.peers.contains_key(&peer)
+                || !self
+                    .lobbies
+                    .get(&lobby)
+                    .is_some_and(|h| h.role == Role::Hosting)
+            {
                 self.waiting_secrets.remove(&(peer, lobby));
                 continue;
             }
             if self.known(peer) || until <= now {
                 // Kept in `waiting` so the handler answers this time, one way or the other.
                 self.waiting.push((peer, lobby.clone(), until));
-                let secret = self.waiting_secrets.remove(&(peer, lobby.clone())).unwrap_or_default();
+                let secret = self
+                    .waiting_secrets
+                    .remove(&(peer, lobby.clone()))
+                    .unwrap_or_default();
                 self.handle(me, peer, Msg::Join { lobby, secret }, true);
             } else {
                 self.waiting.push((peer, lobby, until));
@@ -492,7 +559,9 @@ impl State {
     /// hears it, or everyone does when we asked by id and don't know yet whose it is.
     /// Anyone but the owner of a lobby we're in ignores it.
     pub(super) fn tell_left(&mut self, lobby: &Lobby) {
-        let msg = Msg::Leave { lobby: lobby.id.clone() };
+        let msg = Msg::Leave {
+            lobby: lobby.id.clone(),
+        };
         if lobby.owner != PeerId::default() {
             self.send_to(lobby.owner, &msg);
         } else {
@@ -510,14 +579,20 @@ impl State {
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            if let Some(lobby) = self.lobbies.get(&id).filter(|h| h.role == Role::Hosting).map(|h| h.lobby.clone()) {
+            if let Some(lobby) = self
+                .lobbies
+                .get(&id)
+                .filter(|h| h.role == Role::Hosting)
+                .map(|h| h.lobby.clone())
+            {
                 self.broadcast(&lobby);
                 self.stranger_casts.insert(id, (now, false));
             }
         }
         let lobbies = &self.lobbies;
         self.stranger_casts.retain(|id, (at, owed)| {
-            lobbies.get(id).is_some_and(|h| h.role == Role::Hosting) && (*owed || now.duration_since(*at) < Duration::from_secs(10))
+            lobbies.get(id).is_some_and(|h| h.role == Role::Hosting)
+                && (*owed || now.duration_since(*at) < Duration::from_secs(10))
         });
     }
 
@@ -543,10 +618,16 @@ impl State {
     }
 
     pub(super) fn broadcast_with(&mut self, lobby: &Lobby, secret: Option<[u8; 32]>) {
-        let plain = Msg::State { lobby: lobby.clone(), secret: [0; 32] };
+        let plain = Msg::State {
+            lobby: lobby.clone(),
+            secret: [0; 32],
+        };
         let with_secret = secret
             .filter(|s| lobby.host_migration && *s != [0; 32])
-            .map(|s| Msg::State { lobby: lobby.clone(), secret: s });
+            .map(|s| Msg::State {
+                lobby: lobby.clone(),
+                secret: s,
+            });
         for m in &lobby.members {
             let stranger = self.peers.get(&m.id).is_none_or(|p| p.stranger);
             let msg = if secret_for_member(lobby, m.id, stranger, secret) != [0; 32] {
@@ -572,9 +653,15 @@ impl State {
     /// show yet went to the old owner, which may never have read them. They go to the
     /// new owner, or apply here if that's us. Shown ones need nothing.
     pub(super) fn resend_wanted(&mut self, me: PeerId, id: &str) {
-        let Some(held) = self.lobbies.get_mut(id) else { return };
-        let Some(want) = held.wanted.take() else { return };
-        let Some(mine) = held.lobby.member_mut(me) else { return };
+        let Some(held) = self.lobbies.get_mut(id) else {
+            return;
+        };
+        let Some(want) = held.wanted.take() else {
+            return;
+        };
+        let Some(mine) = held.lobby.member_mut(me) else {
+            return;
+        };
         if mine.attrs == want {
             return;
         }
@@ -582,11 +669,20 @@ impl State {
             mine.attrs = want;
             let lobby = held.lobby.clone();
             self.broadcast(&lobby);
-            self.events.push_back(Event::MemberUpdated { lobby: id.into(), member: me });
+            self.events.push_back(Event::MemberUpdated {
+                lobby: id.into(),
+                member: me,
+            });
         } else {
             let owner = held.lobby.owner;
             held.wanted = Some(want.clone());
-            self.send_to(owner, &Msg::MemberAttrs { lobby: id.into(), attrs: want });
+            self.send_to(
+                owner,
+                &Msg::MemberAttrs {
+                    lobby: id.into(),
+                    attrs: want,
+                },
+            );
         }
     }
 
@@ -602,7 +698,8 @@ impl State {
                 held.lobby.owner = h;
                 held.sign_for(h);
                 let lobby = held.lobby;
-                self.handed.insert(lobby.id.clone(), (h, Instant::now() + HANDED_KEEP));
+                self.handed
+                    .insert(lobby.id.clone(), (h, Instant::now() + HANDED_KEEP));
                 self.broadcast_with(&lobby, held.secret);
             }
             None => {
@@ -623,10 +720,24 @@ impl State {
     /// What it returns is the taken owner's lobby state, for the caller to handle now.
     #[must_use]
     pub(super) fn settle_by_id(&mut self, id: &str) -> Option<(PeerId, Msg)> {
-        let Some(mut b) = self.by_id.remove(id) else { return None };
-        let asking = self.joins.contains_key(id) && self.lobbies.get(id).is_some_and(|h| h.role == Role::Joining && h.lobby.owner == PeerId::default());
-        let answers: Vec<_> = b.answers.into_iter().filter(|a| self.peers.contains_key(&a.0)).collect();
-        let settled = if asking { settle(&answers) } else { Settled::Nobody };
+        let Some(mut b) = self.by_id.remove(id) else {
+            return None;
+        };
+        let asking = self.joins.contains_key(id)
+            && self
+                .lobbies
+                .get(id)
+                .is_some_and(|h| h.role == Role::Joining && h.lobby.owner == PeerId::default());
+        let answers: Vec<_> = b
+            .answers
+            .into_iter()
+            .filter(|a| self.peers.contains_key(&a.0))
+            .collect();
+        let settled = if asking {
+            settle(&answers)
+        } else {
+            Settled::Nobody
+        };
         let taken = match settled {
             Settled::Take(i) => Some(answers[i].0),
             _ => None,
@@ -644,25 +755,52 @@ impl State {
                 let (from, result, claim, _) = answers[i];
                 self.join_answered(id.into(), from, result, claim);
                 if result == JoinResult::Ok {
-                    return b.states.iter().position(|(p, _)| *p == from).map(|i| b.states.swap_remove(i));
+                    return b
+                        .states
+                        .iter()
+                        .position(|(p, _)| *p == from)
+                        .map(|i| b.states.swap_remove(i));
                 }
             }
             Settled::Disputed => {
-                self.join_answered(id.into(), PeerId::default(), JoinResult::NotFound, crate::lobby::Claim::default());
+                self.join_answered(
+                    id.into(),
+                    PeerId::default(),
+                    JoinResult::NotFound,
+                    crate::lobby::Claim::default(),
+                );
             }
             // Everyone said it isn't theirs.
             Settled::Nobody if b.asked.is_empty() => {
-                self.join_answered(id.into(), PeerId::default(), JoinResult::NotFound, crate::lobby::Claim::default());
+                self.join_answered(
+                    id.into(),
+                    PeerId::default(),
+                    JoinResult::NotFound,
+                    crate::lobby::Claim::default(),
+                );
             }
             // Nobody yet: the rest may still answer.
             Settled::Nobody => {
-                self.by_id.insert(id.into(), ById { asked: b.asked, states: b.states, ..ById::default() });
+                self.by_id.insert(
+                    id.into(),
+                    ById {
+                        asked: b.asked,
+                        states: b.states,
+                        ..ById::default()
+                    },
+                );
             }
         }
         None
     }
 
-    pub(super) fn join_answered(&mut self, id: String, from: PeerId, result: JoinResult, claim: crate::lobby::Claim) {
+    pub(super) fn join_answered(
+        &mut self,
+        id: String,
+        from: PeerId,
+        result: JoinResult,
+        claim: crate::lobby::Claim,
+    ) {
         self.joins.remove(&id);
         self.join_secrets.remove(&id);
         let Some(held) = self.lobbies.get_mut(&id) else {
@@ -777,13 +915,22 @@ impl State {
                     .members
                     .iter()
                     .map(|m| m.id)
-                    .filter(|m| *m != me && *m != peer && self.peers.get(m).is_some_and(Peer::connected))
+                    .filter(|m| {
+                        *m != me && *m != peer && self.peers.get(m).is_some_and(Peer::connected)
+                    })
                     .collect();
                 if held.lobby.host_migration && !others.is_empty() {
                     for m in others {
-                        self.send_to(m, &Msg::OwnerCheck { lobby: id.clone(), owner: peer });
+                        self.send_to(
+                            m,
+                            &Msg::OwnerCheck {
+                                lobby: id.clone(),
+                                owner: peer,
+                            },
+                        );
                     }
-                    self.owner_checks.insert(id, (peer, Instant::now() + OWNER_CHECK_WAIT));
+                    self.owner_checks
+                        .insert(id, (peer, Instant::now() + OWNER_CHECK_WAIT));
                     continue;
                 }
                 self.owner_gone(me, id, peer);
@@ -896,7 +1043,9 @@ impl State {
         let searches: Vec<u64> = self
             .searches
             .iter_mut()
-            .filter_map(|(id, s)| (s.awaiting.remove(&peer) && s.awaiting.is_empty()).then_some(*id))
+            .filter_map(|(id, s)| {
+                (s.awaiting.remove(&peer) && s.awaiting.is_empty()).then_some(*id)
+            })
             .collect();
         for id in searches {
             self.finish_search(id);
@@ -917,7 +1066,11 @@ impl State {
                 let lobbies: Vec<Lobby> = self
                     .lobbies
                     .values()
-                    .filter(|h| h.role == Role::Hosting && (known || h.lobby.permission.open_to_strangers()) && crate::lobby::matches(&h.lobby, &query))
+                    .filter(|h| {
+                        h.role == Role::Hosting
+                            && (known || h.lobby.permission.open_to_strangers())
+                            && crate::lobby::matches(&h.lobby, &query)
+                    })
                     .map(|h| h.lobby.public_view())
                     .take(max)
                     .collect();
@@ -933,7 +1086,11 @@ impl State {
                 let max = s.query.max_results.max(1) as usize;
                 for l in lobbies {
                     // A peer only speaks for lobbies it owns, signed (see `crate::lobby::Claim`).
-                    if l.owner == from && l.claim.holds(&l.id, from) && crate::lobby::matches(&l, &s.query) && s.results.len() < max {
+                    if l.owner == from
+                        && l.claim.holds(&l.id, from)
+                        && crate::lobby::matches(&l, &s.query)
+                        && s.results.len() < max
+                    {
                         s.results.push(l);
                     }
                 }
@@ -959,8 +1116,19 @@ impl State {
                     return;
                 }
                 // Not ours: said so (unsigned), so a join by id needn't wait for us.
-                if self.lobbies.get(&id).is_none_or(|h| h.role != Role::Hosting) {
-                    self.send_to(from, &Msg::JoinReply { lobby: id, result: JoinResult::NotFound, claim: crate::lobby::Claim::default() });
+                if self
+                    .lobbies
+                    .get(&id)
+                    .is_none_or(|h| h.role != Role::Hosting)
+                {
+                    self.send_to(
+                        from,
+                        &Msg::JoinReply {
+                            lobby: id,
+                            result: JoinResult::NotFound,
+                            claim: crate::lobby::Claim::default(),
+                        },
+                    );
                     return;
                 }
                 let Some(held) = self.lobbies.get_mut(&id) else {
@@ -970,20 +1138,35 @@ impl State {
                 // others aren't told it joined twice.
                 if held.lobby.member(from).is_some() {
                     let claim = held.lobby.claim;
-                    self.send_to(from, &Msg::JoinReply { lobby: id, result: JoinResult::Ok, claim });
+                    self.send_to(
+                        from,
+                        &Msg::JoinReply {
+                            lobby: id,
+                            result: JoinResult::Ok,
+                            claim,
+                        },
+                    );
                     return;
                 }
                 let allowed = known || held.lobby.permission.open_to_strangers();
-                if !allowed && !self.waiting.iter().any(|(p, l, _)| *p == from && *l == id) && self.waiting.len() < JOINS_WAITING {
+                if !allowed
+                    && !self.waiting.iter().any(|(p, l, _)| *p == from && *l == id)
+                    && self.waiting.len() < JOINS_WAITING
+                {
                     self.waiting_secrets.insert((from, id.clone()), secret);
                     self.waiting.push((from, id, Instant::now() + JOIN_WAIT));
                     return;
                 }
                 // The front end's say (a password, an invitation), on this PC alone.
-                let checked = self.join_checks.get(&held.lobby.namespace).and_then(|check| check(&held.lobby, from, &secret));
+                let checked = self
+                    .join_checks
+                    .get(&held.lobby.namespace)
+                    .and_then(|check| check(&held.lobby, from, &secret));
                 self.waiting.retain(|(p, l, _)| !(*p == from && *l == id));
                 self.waiting_secrets.remove(&(from, id.clone()));
-                let Some(held) = self.lobbies.get_mut(&id) else { return };
+                let Some(held) = self.lobbies.get_mut(&id) else {
+                    return;
+                };
                 let result = if !allowed {
                     JoinResult::NotAllowed
                 } else if let Some(r) = checked {
@@ -1028,17 +1211,27 @@ impl State {
                     }
                     return;
                 }
-                let Some(held) = self.lobbies.get_mut(&id) else { return };
-                if held.role != Role::Joining || !self.joins.contains_key(&id) || held.lobby.owner != from || owner == me {
+                let Some(held) = self.lobbies.get_mut(&id) else {
+                    return;
+                };
+                if held.role != Role::Joining
+                    || !self.joins.contains_key(&id)
+                    || held.lobby.owner != from
+                    || owner == me
+                {
                     return;
                 }
-                let Some(p) = self.peers.get_mut(&owner) else { return };
+                let Some(p) = self.peers.get_mut(&owner) else {
+                    return;
+                };
                 held.lobby.owner = owner;
                 let secret = self.join_secrets.get(&id).cloned().unwrap_or_default();
                 p.post(&Msg::Join { lobby: id, secret });
             }
             Msg::OwnerCheck { lobby: id, owner } => {
-                let Some(held) = self.lobbies.get(&id) else { return };
+                let Some(held) = self.lobbies.get(&id) else {
+                    return;
+                };
                 if held.role == Role::Hosting {
                     // Asked about us by a member that reaches us, for one that doesn't:
                     // we're here.
@@ -1054,24 +1247,37 @@ impl State {
                 if held.role != Role::Joined || held.lobby.owner != owner || owner == from {
                     return;
                 }
-                if !self.peers.get(&owner).is_some_and(Peer::connected) || self.relayed_checks.len() >= OWNER_CHECKS_RELAYED {
+                if !self.peers.get(&owner).is_some_and(Peer::connected)
+                    || self.relayed_checks.len() >= OWNER_CHECKS_RELAYED
+                {
                     return;
                 }
-                if !self.relayed_checks.iter().any(|(l, p, _)| *l == id && *p == from) {
-                    self.relayed_checks.push((id.clone(), from, Instant::now() + OWNER_CHECK_WAIT));
+                if !self
+                    .relayed_checks
+                    .iter()
+                    .any(|(l, p, _)| *l == id && *p == from)
+                {
+                    self.relayed_checks
+                        .push((id.clone(), from, Instant::now() + OWNER_CHECK_WAIT));
                 }
                 self.send_to(owner, &Msg::OwnerCheck { lobby: id, owner });
             }
             Msg::OwnerHere { lobby: id } => {
-                let Some(held) = self.lobbies.get(&id) else { return };
+                let Some(held) = self.lobbies.get(&id) else {
+                    return;
+                };
                 // The owner's answer to questions we passed on: back to whoever asked.
                 if held.role == Role::Joined && held.lobby.owner == from {
                     // Or to ours, asked of it once it was back: we're still in.
                     self.owners_asked.remove(&id);
                     self.owner_checks.remove(&id);
                     let now = Instant::now();
-                    let askers: Vec<PeerId> =
-                        self.relayed_checks.iter().filter(|(l, _, until)| *l == id && *until > now).map(|(_, p, _)| *p).collect();
+                    let askers: Vec<PeerId> = self
+                        .relayed_checks
+                        .iter()
+                        .filter(|(l, _, until)| *l == id && *until > now)
+                        .map(|(_, p, _)| *p)
+                        .collect();
                     self.relayed_checks.retain(|(l, _, _)| *l != id);
                     for a in askers {
                         self.send_to(a, &Msg::OwnerHere { lobby: id.clone() });
@@ -1082,21 +1288,37 @@ impl State {
                 // the others and only our link to it broke. The owner has dropped us
                 // already (its own LINK_GRACE), so we're out rather than in a lobby of
                 // our own.
-                let Some((owner, _)) = self.owner_checks.get(&id) else { return };
-                if held.role != Role::Joined || held.lobby.owner != *owner || from == *owner || held.lobby.member(from).is_none() {
+                let Some((owner, _)) = self.owner_checks.get(&id) else {
+                    return;
+                };
+                if held.role != Role::Joined
+                    || held.lobby.owner != *owner
+                    || from == *owner
+                    || held.lobby.member(from).is_none()
+                {
                     return;
                 }
                 self.owner_checks.remove(&id);
                 self.owners_asked.remove(&id);
                 self.lobbies.remove(&id);
-                self.events.push_back(Event::MemberStatus { lobby: id, member: me, status: MemberStatus::Closed });
+                self.events.push_back(Event::MemberStatus {
+                    lobby: id,
+                    member: me,
+                    status: MemberStatus::Closed,
+                });
             }
-            Msg::JoinReply { lobby: id, result, claim } => {
+            Msg::JoinReply {
+                lobby: id,
+                result,
+                claim,
+            } => {
                 if !self.joins.contains_key(&id) {
                     // Let into a lobby we stopped asking for (we left, gave up waiting,
                     // or joined by id under another answer): the owner is told, or we'd
                     // stay in it as a ghost.
-                    if result == JoinResult::Ok && self.lobbies.get(&id).is_none_or(|h| h.lobby.owner != from) {
+                    if result == JoinResult::Ok
+                        && self.lobbies.get(&id).is_none_or(|h| h.lobby.owner != from)
+                    {
                         self.send_to(from, &Msg::Leave { lobby: id });
                     }
                     return;
@@ -1112,7 +1334,9 @@ impl State {
                 // Asked by id: every peer answers, the owner under the lobby's key, the
                 // others that it isn't theirs; settled once all have (`settle`).
                 if unknown_owner {
-                    let Some(b) = self.by_id.get_mut(&id) else { return };
+                    let Some(b) = self.by_id.get_mut(&id) else {
+                        return;
+                    };
                     b.asked.remove(&from);
                     if signed && !b.answers.iter().any(|a| a.0 == from) {
                         let stranger = self.peers.get(&from).is_none_or(|p| p.stranger);
@@ -1138,7 +1362,10 @@ impl State {
                 }
             }
             Msg::State { lobby: new, secret } => {
-                if self.lobbies.get(&new.id).is_some_and(|h| h.role == Role::Joining && h.lobby.owner == PeerId::default())
+                if self
+                    .lobbies
+                    .get(&new.id)
+                    .is_some_and(|h| h.role == Role::Joining && h.lobby.owner == PeerId::default())
                     && let Some(b) = self.by_id.get_mut(&new.id)
                 {
                     if b.answers.iter().any(|a| a.0 == from) {
@@ -1171,7 +1398,8 @@ impl State {
                 }
                 // Only the owner we know speaks for the lobby, which also lets it name
                 // its successor, and only in the lobby's own name (see `crate::lobby::Claim`).
-                if held.role == Role::Hosting || held.lobby.owner != from || !held.speaks_for(&new) {
+                if held.role == Role::Hosting || held.lobby.owner != from || !held.speaks_for(&new)
+                {
                     return;
                 }
                 held.heir_state = None;
@@ -1232,7 +1460,11 @@ impl State {
                 let now = Instant::now();
                 match self.stranger_casts.get_mut(&id) {
                     // Sent for a stranger a moment ago: this one waits for `tick`.
-                    Some((at, owed)) if stranger && now.duration_since(*at) < STRANGER_CAST_EVERY => *owed = true,
+                    Some((at, owed))
+                        if stranger && now.duration_since(*at) < STRANGER_CAST_EVERY =>
+                    {
+                        *owed = true
+                    }
                     _ => {
                         if stranger {
                             self.stranger_casts.insert(id.clone(), (now, false));

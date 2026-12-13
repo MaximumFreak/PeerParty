@@ -30,7 +30,11 @@ impl Pattern {
         let src = src.strip_prefix("(?i)").unwrap_or(src).as_bytes();
         let mut at = 0;
         let node = alt(src, &mut at);
-        assert!(at == src.len(), "pattern {:?}: unexpected ')' at {at}", String::from_utf8_lossy(src));
+        assert!(
+            at == src.len(),
+            "pattern {:?}: unexpected ')' at {at}",
+            String::from_utf8_lossy(src)
+        );
         Pattern(node)
     }
 
@@ -62,7 +66,11 @@ fn alt(p: &[u8], at: &mut usize) -> Node {
         *at += 1;
         options.push(seq(p, at));
     }
-    if options.len() == 1 { options.pop().unwrap() } else { Node::Alt(options) }
+    if options.len() == 1 {
+        options.pop().unwrap()
+    } else {
+        Node::Alt(options)
+    }
 }
 
 fn seq(p: &[u8], at: &mut usize) -> Node {
@@ -74,7 +82,11 @@ fn seq(p: &[u8], at: &mut usize) -> Node {
                 *at += 1;
                 // A named group is matched like any other.
                 if p[*at..].starts_with(b"?P<") {
-                    *at += p[*at..].iter().position(|&b| b == b'>').expect("named group") + 1;
+                    *at += p[*at..]
+                        .iter()
+                        .position(|&b| b == b'>')
+                        .expect("named group")
+                        + 1;
                 }
                 let inner = alt(p, at);
                 assert_eq!(p.get(*at), Some(&b')'), "unclosed group");
@@ -154,7 +166,11 @@ fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
         Node::Digit => one(s[i].is_ascii_digit()),
         Node::Set(ranges) => {
             let c = s[i];
-            one(ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c) || (lo..=hi).contains(&c.to_ascii_lowercase()) || (lo..=hi).contains(&c.to_ascii_uppercase())))
+            one(ranges.iter().any(|&(lo, hi)| {
+                (lo..=hi).contains(&c)
+                    || (lo..=hi).contains(&c.to_ascii_lowercase())
+                    || (lo..=hi).contains(&c.to_ascii_uppercase())
+            }))
         }
     };
     next.is_some_and(k)
@@ -169,7 +185,14 @@ fn seq_go(items: &[Node], s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) 
 
 fn repeat(inner: &Node, many: bool, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
     // Once more first (greedy), never on an empty step (it would loop).
-    let more = go(inner, s, i, &mut |e| e > i && if many { repeat(inner, true, s, e, k) } else { k(e) });
+    let more = go(inner, s, i, &mut |e| {
+        e > i
+            && if many {
+                repeat(inner, true, s, e, k)
+            } else {
+                k(e)
+            }
+    });
     more || k(i)
 }
 
@@ -187,14 +210,57 @@ mod tests {
             r"(?i)[ _.-]?((dx|d3d)(9|10|11))(?P<sep>$|[ _.-])",
         ];
         let names = [
-            "unins000.exe", "Uninstall Game.exe", "UnityCrashHandler64.exe", "crashpad_handler.exe", "CrashReport.exe",
-            "vc_redist.x64.exe", "VCREDIST.exe", "UE4PrereqSetup_x64.exe", "EasyAntiCheat_EOS_Setup.exe",
-            "EasyAntiCheat_Setup.exe", "setup.exe", "game setup.exe", "Game_Installer_v2.exe", "updater64.exe",
-            "Game-Patcher.exe", "language_selector.exe", "LanguageChanger.exe", "Battle.net-Setup-enUS.exe",
-            "Mod Manager.exe", "modmanager.exe", "Game.exe", "setupgame.exe", "game.exe.bak", "unins.exe", "uninsX.exe",
-            "_CommonRedist", "commonredist", "Redistributable", "redistributables", ".NET", "xnet", "prereq", "Installers",
-            "installer", "game_dx11", "Game-D3D12", "game_dx11_vk", "gamevk", "game.vulkan.x", "dx9", "game dx10 ",
-            "game_dx13", "game_dx", "dx11game", "DX12", "", "a", "-", "game__dx11", "über_dx11", "日本_dx9",
+            "unins000.exe",
+            "Uninstall Game.exe",
+            "UnityCrashHandler64.exe",
+            "crashpad_handler.exe",
+            "CrashReport.exe",
+            "vc_redist.x64.exe",
+            "VCREDIST.exe",
+            "UE4PrereqSetup_x64.exe",
+            "EasyAntiCheat_EOS_Setup.exe",
+            "EasyAntiCheat_Setup.exe",
+            "setup.exe",
+            "game setup.exe",
+            "Game_Installer_v2.exe",
+            "updater64.exe",
+            "Game-Patcher.exe",
+            "language_selector.exe",
+            "LanguageChanger.exe",
+            "Battle.net-Setup-enUS.exe",
+            "Mod Manager.exe",
+            "modmanager.exe",
+            "Game.exe",
+            "setupgame.exe",
+            "game.exe.bak",
+            "unins.exe",
+            "uninsX.exe",
+            "_CommonRedist",
+            "commonredist",
+            "Redistributable",
+            "redistributables",
+            ".NET",
+            "xnet",
+            "prereq",
+            "Installers",
+            "installer",
+            "game_dx11",
+            "Game-D3D12",
+            "game_dx11_vk",
+            "gamevk",
+            "game.vulkan.x",
+            "dx9",
+            "game dx10 ",
+            "game_dx13",
+            "game_dx",
+            "dx11game",
+            "DX12",
+            "",
+            "a",
+            "-",
+            "game__dx11",
+            "über_dx11",
+            "日本_dx9",
         ];
         for p in patterns {
             let ours = Pattern::new(p);

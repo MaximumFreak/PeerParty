@@ -5,10 +5,10 @@
 //! handle holds a query and its results, a modification handle is an edited copy of a
 //! lobby plus the caller's member changes, applied by UpdateLobby.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{
     Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, MemberStatus, Permission, Value,
@@ -20,9 +20,7 @@ use super::shared_handles::{
     AttrCopy, InviteQueue, NotifyRegistry, SearchStore, eos_count_fn, eos_fn, eos_notify_pair,
     eos_release, hand_out_details as insert_details, handle_key,
 };
-use super::{
-    Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace,
-};
+use super::{Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace};
 
 pub(super) const NS: &str = "eos.lobby";
 
@@ -55,7 +53,8 @@ struct Handles {
     invites: InviteQueue,
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.lobby.h", Default::default()));
+static H: LazyLock<Mutex<Handles>> =
+    LazyLock::new(|| Mutex::new("eos.lobby.h", Default::default()));
 
 pub fn resolve(name: &str) -> Option<usize> {
     Some(match name {
@@ -73,8 +72,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Lobby_QueryInvites" => query_invites as *const () as usize,
         "EOS_Lobby_Attribute_Release" => free as *const () as usize,
         "EOS_Lobby_AddNotifyLobbyUpdateReceived" => notify_update as *const () as usize,
-        "EOS_Lobby_AddNotifyLobbyMemberUpdateReceived" => notify_member_update as *const () as usize,
-        "EOS_Lobby_AddNotifyLobbyMemberStatusReceived" => notify_member_status as *const () as usize,
+        "EOS_Lobby_AddNotifyLobbyMemberUpdateReceived" => {
+            notify_member_update as *const () as usize
+        }
+        "EOS_Lobby_AddNotifyLobbyMemberStatusReceived" => {
+            notify_member_status as *const () as usize
+        }
         "EOS_Lobby_AddNotifyLobbyInviteReceived" => notify_invite_received as *const () as usize,
         "EOS_Lobby_AddNotifyLobbyInviteAccepted" => notify_invite_accepted as *const () as usize,
         "EOS_Lobby_AddNotifyJoinLobbyAccepted" => notify_join_accepted as *const () as usize,
@@ -96,8 +99,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_LobbyModification_SetAllowedPlatformIds" => mod_ignore as *const () as usize,
         "EOS_LobbyModification_AddAttribute" => mod_add_attribute as *const () as usize,
         "EOS_LobbyModification_RemoveAttribute" => mod_remove_attribute as *const () as usize,
-        "EOS_LobbyModification_AddMemberAttribute" => mod_add_member_attribute as *const () as usize,
-        "EOS_LobbyModification_RemoveMemberAttribute" => mod_remove_member_attribute as *const () as usize,
+        "EOS_LobbyModification_AddMemberAttribute" => {
+            mod_add_member_attribute as *const () as usize
+        }
+        "EOS_LobbyModification_RemoveMemberAttribute" => {
+            mod_remove_member_attribute as *const () as usize
+        }
         "EOS_LobbyModification_Release" => mod_release as *const () as usize,
 
         "EOS_LobbySearch_Find" => search_find as *const () as usize,
@@ -117,12 +124,20 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_LobbyDetails_CopyAttributeByKey" => details_attr_by_key as *const () as usize,
         "EOS_LobbyDetails_GetMemberCount" => details_member_count as *const () as usize,
         "EOS_LobbyDetails_GetMemberByIndex" => details_member_by_index as *const () as usize,
-        "EOS_LobbyDetails_GetMemberAttributeCount" => details_member_attr_count as *const () as usize,
-        "EOS_LobbyDetails_CopyMemberAttributeByIndex" => details_member_attr_by_index as *const () as usize,
-        "EOS_LobbyDetails_CopyMemberAttributeByKey" => details_member_attr_by_key as *const () as usize,
+        "EOS_LobbyDetails_GetMemberAttributeCount" => {
+            details_member_attr_count as *const () as usize
+        }
+        "EOS_LobbyDetails_CopyMemberAttributeByIndex" => {
+            details_member_attr_by_index as *const () as usize
+        }
+        "EOS_LobbyDetails_CopyMemberAttributeByKey" => {
+            details_member_attr_by_key as *const () as usize
+        }
         "EOS_LobbyDetails_CopyMemberInfo" => details_member_info as *const () as usize,
         "EOS_LobbyDetails_Release" => details_release as *const () as usize,
-        "EOS_LobbyDetails_Info_Release" | "EOS_LobbyDetails_MemberInfo_Release" => free as *const () as usize,
+        "EOS_LobbyDetails_Info_Release" | "EOS_LobbyDetails_MemberInfo_Release" => {
+            free as *const () as usize
+        }
         _ => return None,
     })
 }
@@ -282,7 +297,12 @@ unsafe fn member_action(
     let (id, target) = if o.is_null() {
         (String::new(), None)
     } else {
-        unsafe { (text((*o).LobbyId).unwrap_or_default(), ids::peer_of_puid((*o).TargetUserId)) }
+        unsafe {
+            (
+                text((*o).LobbyId).unwrap_or_default(),
+                ids::peer_of_puid((*o).TargetUserId),
+            )
+        }
     };
     let r = match (lan(), target) {
         (Some(l), Some(t)) => act(l, &id, t),
@@ -377,7 +397,10 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
 
 /// Keeps a notification for a lobby whose join hasn't been answered yet (`held`).
 fn hold(ev: &Event) -> bool {
-    let (Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } | Event::MemberStatus { lobby, .. }) = ev else {
+    let (Event::LobbyUpdated { lobby }
+    | Event::MemberUpdated { lobby, .. }
+    | Event::MemberStatus { lobby, .. }) = ev
+    else {
         return false;
     };
     match crate::sys::lock(&H).held.get_mut(lobby) {
@@ -403,7 +426,9 @@ fn notify(ev: &Event) {
                 }
                 (cb, cd)
             };
-            trace("EOS_LobbySearch_Find(done)", || format!("{} results", results.len()));
+            trace("EOS_LobbySearch_Find(done)", || {
+                format!("{} results", results.len())
+            });
             let info = abi::Completion {
                 ResultCode: SUCCESS,
                 ClientData: done.1,
@@ -469,7 +494,9 @@ fn notify(ev: &Event) {
                 MemberStatus::Promoted => 4,
                 MemberStatus::Closed => 5,
             };
-            trace("LobbyMemberStatus", || format!("{lobby} {member} {status:?}"));
+            trace("LobbyMemberStatus", || {
+                format!("{lobby} {member} {status:?}")
+            });
             for (f, cd) in listeners(Kind::LobbyMemberStatus, None) {
                 let info = abi::LobbyMemberStatusInfo {
                     ClientData: cd,
@@ -496,14 +523,22 @@ fn notify(ev: &Event) {
 /// accepted through whichever event the game listens for: an accepted invite, else a
 /// join accepted from the overlay.
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
-    let (invite_id, ui_event) = crate::sys::lock(&H).invites.record("peerparty-invite-", lobby.clone(), from);
+    let (invite_id, ui_event) =
+        crate::sys::lock(&H)
+            .invites
+            .record("peerparty-invite-", lobby.clone(), from);
     let Some(me) = lan().map(|l| l.me()) else {
         return;
     };
     let (local, sender) = (ids::puid(me), ids::puid(from));
-    trace("LobbyInvite", || format!("{invite_id} lobby={} from={from}", lobby.id));
+    trace("LobbyInvite", || {
+        format!("{invite_id} lobby={} from={from}", lobby.id)
+    });
     let decision = crate::invite::decision(from, connect, Some(&lobby));
-    for (f, cd) in listeners(Kind::LobbyInviteReceived, None).into_iter().filter(|_| decision.received()) {
+    for (f, cd) in listeners(Kind::LobbyInviteReceived, None)
+        .into_iter()
+        .filter(|_| decision.received())
+    {
         let info = abi::LobbyInviteReceivedInfo {
             ClientData: cd,
             InviteId: intern(&invite_id),
@@ -957,8 +992,8 @@ eos_fn! {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::shared_handles::MAX_INVITES;
+    use super::*;
 
     /// A second JoinLobby for a lobby already being joined waits on the same join (it
     /// used to replace the first call's callback, which then never came), and the
@@ -978,9 +1013,15 @@ mod tests {
         });
         assert_eq!(started, 1, "one join for both calls");
         assert_eq!(crate::sys::lock(&H).joins[&id], vec![(1, 10), (2, 20)]);
-        let ev = Event::MemberStatus { lobby: id.clone(), member: peerparty_core::PeerId([4; 16]), status: MemberStatus::Joined };
+        let ev = Event::MemberStatus {
+            lobby: id.clone(),
+            member: peerparty_core::PeerId([4; 16]),
+            status: MemberStatus::Joined,
+        };
         assert!(hold(&ev));
-        assert!(!hold(&Event::LobbyUpdated { lobby: "another".into() }));
+        assert!(!hold(&Event::LobbyUpdated {
+            lobby: "another".into()
+        }));
         assert_eq!(crate::sys::lock(&H).held[&id], vec![ev]);
         // Given up on (left before the answer): nothing stays held or waiting.
         {
@@ -988,7 +1029,10 @@ mod tests {
             h.joins.get_mut(&id).unwrap().clear();
         }
         drop_join(&id);
-        assert!(!crate::sys::lock(&H).joins.contains_key(&id) && !crate::sys::lock(&H).held.contains_key(&id));
+        assert!(
+            !crate::sys::lock(&H).joins.contains_key(&id)
+                && !crate::sys::lock(&H).held.contains_key(&id)
+        );
         assert!(!hold(&Event::LobbyUpdated { lobby: id }));
     }
 
@@ -1037,12 +1081,21 @@ mod tests {
         assert_eq!(lobby_error(LobbyError::NotFound), NOT_FOUND);
         assert_eq!(lobby_error(LobbyError::NotMember), NOT_FOUND);
         assert_eq!(lobby_error(LobbyError::OwnerUnknown), NOT_FOUND);
-        assert_eq!(lobby_error(LobbyError::AlreadyIn), LOBBY_PRESENCE_LOBBY_EXISTS);
+        assert_eq!(
+            lobby_error(LobbyError::AlreadyIn),
+            LOBBY_PRESENCE_LOBBY_EXISTS
+        );
         assert_eq!(lobby_error(LobbyError::NotOwner), LOBBY_NOT_OWNER);
 
-        assert!(not_ours(&Event::LobbyUpdated { lobby: "steam:123".into() }));
-        assert!(!not_ours(&Event::LobbyUpdated { lobby: "plain-lobby".into() }));
-        assert!(!not_ours(&Event::PeerJoined(peerparty_core::PeerId([1; 16]))));
+        assert!(not_ours(&Event::LobbyUpdated {
+            lobby: "steam:123".into()
+        }));
+        assert!(!not_ours(&Event::LobbyUpdated {
+            lobby: "plain-lobby".into()
+        }));
+        assert!(!not_ours(&Event::PeerJoined(peerparty_core::PeerId(
+            [1; 16]
+        ))));
     }
 
     #[test]
@@ -1073,26 +1126,107 @@ mod tests {
         crate::sys::lock(&H).mods.insert(mh, m);
 
         // Null option guards and invalid handle.
-        assert_eq!(unsafe { mod_set_bucket(mh, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_permission(mh, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_max_members(mh, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_invites(mh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { mod_set_bucket(mh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { mod_set_permission(mh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { mod_set_max_members(mh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { mod_set_invites(mh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
         assert_eq!(unsafe { mod_ignore(0xBAD, 0) }, INVALID_PARAMETERS);
         assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
 
-        let bucket_opts = abi::PtrOptions { ApiVersion: 1, Value: c"region:eu".as_ptr() as usize };
+        let bucket_opts = abi::PtrOptions {
+            ApiVersion: 1,
+            Value: c"region:eu".as_ptr() as usize,
+        };
         assert_eq!(unsafe { mod_set_bucket(mh, &bucket_opts) }, SUCCESS);
 
         // Invalid permission rejected; valid permission applied.
-        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 99 }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: -1 }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 1 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_set_permission(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 99,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_permission(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: -1,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_permission(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 1,
+                    },
+                )
+            },
+            SUCCESS
+        );
 
         // Max members 0 clamps to 1.
-        assert_eq!(unsafe { mod_set_max_members(mh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_set_max_members(
+                    mh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
         assert_eq!(crate::sys::lock(&H).mods[&mh].edited.max_members, 1);
-        assert_eq!(unsafe { mod_set_max_members(mh, &abi::U32Options { ApiVersion: 1, Value: 8 }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_invites(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_set_max_members(
+                    mh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 8,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_invites(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
 
         // Internal '\x01' flag keys cannot be added or removed by the game.
         let bad_attr_data = abi::AttributeData {
@@ -1102,11 +1236,28 @@ mod tests {
             ValueType: abi::ATTR_BOOL,
         };
         assert_eq!(
-            unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &bad_attr_data, Visibility: 0 }) },
+            unsafe {
+                mod_add_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &bad_attr_data,
+                        Visibility: 0,
+                    },
+                )
+            },
             INVALID_PARAMETERS
         );
         assert_eq!(
-            unsafe { mod_remove_attribute(mh, &abi::KeyOptions { ApiVersion: 1, Key: c"\x01eos:rtc".as_ptr() }) },
+            unsafe {
+                mod_remove_attribute(
+                    mh,
+                    &abi::KeyOptions {
+                        ApiVersion: 1,
+                        Key: c"\x01eos:rtc".as_ptr(),
+                    },
+                )
+            },
             INVALID_PARAMETERS
         );
 
@@ -1114,19 +1265,47 @@ mod tests {
         let good_attr = abi::AttributeData {
             ApiVersion: 1,
             Key: c"map".as_ptr(),
-            Value: abi::AttrValue { AsUtf8: c"arena".as_ptr() },
+            Value: abi::AttrValue {
+                AsUtf8: c"arena".as_ptr(),
+            },
             ValueType: abi::ATTR_STRING,
         };
         assert_eq!(
-            unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &good_attr, Visibility: 0 }) },
+            unsafe {
+                mod_add_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &good_attr,
+                        Visibility: 0,
+                    },
+                )
+            },
             SUCCESS
         );
         assert_eq!(
-            unsafe { mod_add_member_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &good_attr, Visibility: 0 }) },
+            unsafe {
+                mod_add_member_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &good_attr,
+                        Visibility: 0,
+                    },
+                )
+            },
             SUCCESS
         );
         assert_eq!(
-            unsafe { mod_remove_member_attribute(mh, &abi::KeyOptions { ApiVersion: 1, Key: c"MAP".as_ptr() }) },
+            unsafe {
+                mod_remove_member_attribute(
+                    mh,
+                    &abi::KeyOptions {
+                        ApiVersion: 1,
+                        Key: c"MAP".as_ptr(),
+                    },
+                )
+            },
             SUCCESS
         );
         {
@@ -1146,20 +1325,70 @@ mod tests {
     #[test]
     fn lobby_search_parameters_filters_bounds_and_copy_result() {
         let mut sh = 0usize;
-        assert_eq!(unsafe { create_search(0, &abi::U32Options { ApiVersion: 1, Value: 10 }, &mut sh) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                create_search(
+                    0,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 10,
+                    },
+                    &mut sh,
+                )
+            },
+            SUCCESS
+        );
         assert_ne!(sh, 0);
 
         // Max results bounds: 0 and >200 rejected.
-        assert_eq!(unsafe { search_set_max(sh, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 201 }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 50 }) }, SUCCESS);
+        assert_eq!(
+            unsafe { search_set_max(sh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_max(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_max(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 201,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_max(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 50,
+                    },
+                )
+            },
+            SUCCESS
+        );
 
         // Set bucket, mincurrentmembers, minslotsavailable, and custom attribute.
         let bucket_param = abi::AttributeData {
             ApiVersion: 1,
             Key: c"bucket".as_ptr(),
-            Value: abi::AttrValue { AsUtf8: c"coop".as_ptr() },
+            Value: abi::AttrValue {
+                AsUtf8: c"coop".as_ptr(),
+            },
             ValueType: abi::ATTR_STRING,
         };
         let min_m = abi::AttributeData {
@@ -1174,16 +1403,94 @@ mod tests {
             Value: abi::AttrValue { AsDouble: 3.0 },
             ValueType: abi::ATTR_DOUBLE,
         };
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &bucket_param, ComparisonOp: 0 }) }, SUCCESS);
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &min_m, ComparisonOp: 3 }) }, SUCCESS);
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &min_s, ComparisonOp: 3 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &bucket_param,
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &min_m,
+                        ComparisonOp: 3,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &min_s,
+                        ComparisonOp: 3,
+                    },
+                )
+            },
+            SUCCESS
+        );
         // Setting bucket again overwrites instead of duplicating.
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &bucket_param, ComparisonOp: 0 }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.filters.len(), 3);
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &bucket_param,
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&H).search.searches[&sh]
+                .query
+                .filters
+                .len(),
+            3
+        );
 
         // Remove parameter (case-insensitive) -> SUCCESS then NOT_FOUND.
-        assert_eq!(unsafe { search_remove_parameter(sh, &abi::RemoveParameterOptions { ApiVersion: 1, Key: c"BUCKET".as_ptr(), ComparisonOp: 0 }) }, SUCCESS);
-        assert_eq!(unsafe { search_remove_parameter(sh, &abi::RemoveParameterOptions { ApiVersion: 1, Key: c"BUCKET".as_ptr(), ComparisonOp: 0 }) }, NOT_FOUND);
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &abi::RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"BUCKET".as_ptr(),
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &abi::RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"BUCKET".as_ptr(),
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            NOT_FOUND
+        );
 
         // Inject a result and copy details handle.
         let mut found = Lobby::new(NS);
@@ -1193,8 +1500,32 @@ mod tests {
         }
         assert_eq!(unsafe { search_count(sh, 0) }, 1);
         let mut dh = 0usize;
-        assert_eq!(unsafe { search_copy_result(sh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut dh) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { search_copy_result(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }, &mut dh) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                search_copy_result(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 1,
+                    },
+                    &mut dh,
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                search_copy_result(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                    &mut dh,
+                )
+            },
+            SUCCESS
+        );
         assert_ne!(dh, 0);
         unsafe {
             details_release(dh);
@@ -1212,23 +1543,84 @@ mod tests {
         l.bucket = "ranked".into();
         l.max_members = 4;
         l.join_by_id = true;
-        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_PRESENCE.into(), value: Value::Bool(true), public: true });
-        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_RTC.into(), value: Value::Bool(true), public: true });
-        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_REJOIN.into(), value: Value::Bool(true), public: true });
-        peerparty_core::set_attr(&mut l.attrs, Attr { key: "mode".into(), value: Value::Str("ctf".into()), public: true });
+        peerparty_core::set_attr(
+            &mut l.attrs,
+            Attr {
+                key: FLAG_PRESENCE.into(),
+                value: Value::Bool(true),
+                public: true,
+            },
+        );
+        peerparty_core::set_attr(
+            &mut l.attrs,
+            Attr {
+                key: FLAG_RTC.into(),
+                value: Value::Bool(true),
+                public: true,
+            },
+        );
+        peerparty_core::set_attr(
+            &mut l.attrs,
+            Attr {
+                key: FLAG_REJOIN.into(),
+                value: Value::Bool(true),
+                public: true,
+            },
+        );
+        peerparty_core::set_attr(
+            &mut l.attrs,
+            Attr {
+                key: "mode".into(),
+                value: Value::Str("ctf".into()),
+                public: true,
+            },
+        );
         l.members.push(peerparty_core::Member {
             id: owner,
-            attrs: vec![Attr { key: "ready".into(), value: Value::Bool(true), public: true }],
+            attrs: vec![Attr {
+                key: "ready".into(),
+                value: Value::Bool(true),
+                public: true,
+            }],
         });
-        l.members.push(peerparty_core::Member { id: guest, attrs: Vec::new() });
+        l.members.push(peerparty_core::Member {
+            id: guest,
+            attrs: Vec::new(),
+        });
 
         let mut dh = 0usize;
         assert_eq!(hand_out_details(l, &mut dh), SUCCESS);
         assert_eq!(unsafe { details_owner(dh, 0) }, ids::puid(owner));
-        assert_eq!(unsafe { details_attr_count(dh, 0) }, 1, "internal flags hidden");
+        assert_eq!(
+            unsafe { details_attr_count(dh, 0) },
+            1,
+            "internal flags hidden"
+        );
         assert_eq!(unsafe { details_member_count(dh, 0) }, 2);
-        assert_eq!(unsafe { details_member_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, ids::puid(owner));
-        assert_eq!(unsafe { details_member_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 5 }) }, 0);
+        assert_eq!(
+            unsafe {
+                details_member_by_index(
+                    dh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            ids::puid(owner)
+        );
+        assert_eq!(
+            unsafe {
+                details_member_by_index(
+                    dh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 5,
+                    },
+                )
+            },
+            0
+        );
 
         let mut info_ptr = 0usize;
         assert_eq!(unsafe { details_copy_info(dh, 0, &mut info_ptr) }, SUCCESS);
@@ -1243,25 +1635,147 @@ mod tests {
 
         // Internal flag lookup by key returns NOT_FOUND; game attr succeeds.
         let mut attr_ptr = 0usize;
-        assert_eq!(unsafe { details_attr_by_key(dh, &abi::PtrOptions { ApiVersion: 1, Value: c"\x01eos:rtc".as_ptr() as usize }, &mut attr_ptr) }, NOT_FOUND);
-        assert_eq!(unsafe { details_attr_by_key(dh, &abi::PtrOptions { ApiVersion: 1, Value: c"mode".as_ptr() as usize }, &mut attr_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_attr_by_key(
+                    dh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"\x01eos:rtc".as_ptr() as usize,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            NOT_FOUND
+        );
+        assert_eq!(
+            unsafe {
+                details_attr_by_key(
+                    dh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"mode".as_ptr() as usize,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(attr_ptr) };
-        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 0 }, &mut attr_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_attr_by_index(
+                    dh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(attr_ptr) };
-        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut attr_ptr) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe {
+                details_attr_by_index(
+                    dh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 1,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            INVALID_PARAMETERS
+        );
 
         // Member attributes and member info.
-        assert_eq!(unsafe { details_member_attr_count(dh, &abi::PtrOptions { ApiVersion: 1, Value: ids::puid(owner) }) }, 1);
-        assert_eq!(unsafe { details_member_attr_by_key(dh, &abi::TargetAttrKeyOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrKey: c"ready".as_ptr() }, &mut attr_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_member_attr_count(
+                    dh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: ids::puid(owner),
+                    },
+                )
+            },
+            1
+        );
+        assert_eq!(
+            unsafe {
+                details_member_attr_by_key(
+                    dh,
+                    &abi::TargetAttrKeyOptions {
+                        ApiVersion: 1,
+                        TargetUserId: ids::puid(owner),
+                        AttrKey: c"ready".as_ptr(),
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(attr_ptr) };
-        assert_eq!(unsafe { details_member_attr_by_index(dh, &abi::TargetAttrIndexOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrIndex: 0 }, &mut attr_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_member_attr_by_index(
+                    dh,
+                    &abi::TargetAttrIndexOptions {
+                        ApiVersion: 1,
+                        TargetUserId: ids::puid(owner),
+                        AttrIndex: 0,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(attr_ptr) };
-        assert_eq!(unsafe { details_member_attr_by_index(dh, &abi::TargetAttrIndexOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrIndex: 3 }, &mut attr_ptr) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe {
+                details_member_attr_by_index(
+                    dh,
+                    &abi::TargetAttrIndexOptions {
+                        ApiVersion: 1,
+                        TargetUserId: ids::puid(owner),
+                        AttrIndex: 3,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            INVALID_PARAMETERS
+        );
 
         let mut minfo_ptr = 0usize;
-        assert_eq!(unsafe { details_member_info(dh, &abi::PtrOptions { ApiVersion: 1, Value: ids::puid(guest) }, &mut minfo_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_member_info(
+                    dh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: ids::puid(guest),
+                    },
+                    &mut minfo_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(minfo_ptr) };
-        assert_eq!(unsafe { details_member_info(dh, &abi::PtrOptions { ApiVersion: 1, Value: 0xBAD }, &mut minfo_ptr) }, NOT_FOUND);
+        assert_eq!(
+            unsafe {
+                details_member_info(
+                    dh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: 0xBAD,
+                    },
+                    &mut minfo_ptr,
+                )
+            },
+            NOT_FOUND
+        );
 
         unsafe { details_release(dh) };
     }
@@ -1286,7 +1800,11 @@ mod tests {
             (MemberStatus::Promoted, 4),
             (MemberStatus::Closed, 5),
         ] {
-            notify(&Event::MemberStatus { lobby: "status-lob".into(), member: peer, status });
+            notify(&Event::MemberStatus {
+                lobby: "status-lob".into(),
+                member: peer,
+                status,
+            });
             assert_eq!(LAST_STATUS.load(Ordering::SeqCst), expected);
         }
         assert_eq!(COUNT.load(Ordering::SeqCst), 6);

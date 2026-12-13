@@ -25,25 +25,24 @@ use std::sync::OnceLock;
 use retour::GenericDetour;
 use windows_sys::Win32::Security::Authentication::Identity::{
     AcceptSecurityContext, AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext,
-    EncryptMessage, FreeContextBuffer, FreeCredentialsHandle,
-    QueryContextAttributesW, SCHANNEL_CRED, SecBuffer, SecBufferDesc, SecPkgContext_StreamSizes,
-    UNISP_NAME_W,
+    EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, QueryContextAttributesW,
+    SCHANNEL_CRED, SecBuffer, SecBufferDesc, SecPkgContext_StreamSizes, UNISP_NAME_W,
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
     CERT_ALT_NAME_ENTRY, CERT_ALT_NAME_ENTRY_0, CERT_ALT_NAME_INFO, CERT_CHAIN_ENGINE_CONFIG,
-    CERT_CONTEXT, CERT_EXTENSION, CERT_EXTENSIONS, CRYPT_ALGORITHM_IDENTIFIER,
-    CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO, CertAddCertificateContextToStore, CertCloseStore,
+    CERT_CONTEXT, CERT_EXTENSION, CERT_EXTENSIONS, CRYPT_ALGORITHM_IDENTIFIER, CRYPT_INTEGER_BLOB,
+    CRYPT_KEY_PROV_INFO, CertAddCertificateContextToStore, CertCloseStore,
     CertCreateCertificateChainEngine, CertCreateSelfSignCertificate,
     CertFreeCertificateChainEngine, CertFreeCertificateContext, CertOpenStore, CertStrToNameW,
     CryptAcquireContextW, CryptDestroyKey, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey,
     CryptReleaseContext, MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME,
 };
 
-use crate::sys::hook::with_lock;
-use crate::sys::win::wide;
 use crate::log;
+use crate::sys::hook::with_lock;
 use crate::sys::pe::Export;
+use crate::sys::win::wide;
 
 const SUBJECT: &str = "CN=*.playfabapi.com";
 const CONTAINER: &str = "peerparty-playfab";
@@ -136,7 +135,15 @@ fn make_cert() -> Result<Cert, String> {
     let container = wide(CONTAINER);
     let mut prov = 0usize;
     let _prov = unsafe {
-        let open = |prov: &mut usize, flags: u32| CryptAcquireContextW(prov, container.as_ptr(), MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, flags) != 0;
+        let open = |prov: &mut usize, flags: u32| {
+            CryptAcquireContextW(
+                prov,
+                container.as_ptr(),
+                MS_ENH_RSA_AES_PROV_W,
+                PROV_RSA_AES,
+                flags,
+            ) != 0
+        };
         // The key set is the Windows account's, shared by every process: another one
         // (a second copy of the game, another test run) can make it between our open
         // and our create. Then it's there to open.
@@ -304,8 +311,9 @@ fn make_cert() -> Result<Cert, String> {
         unsafe { CertFreeCertificateContext(context) };
         return Err(err);
     }
-    if unsafe { CertAddCertificateContextToStore(store, context, CERT_STORE_ADD_ALWAYS, ptr::null_mut()) }
-        == 0
+    if unsafe {
+        CertAddCertificateContextToStore(store, context, CERT_STORE_ADD_ALWAYS, ptr::null_mut())
+    } == 0
     {
         let err = os_error("CertAddCertificateContextToStore");
         unsafe {
@@ -452,11 +460,29 @@ fn public_key_info(cert: &Cert) -> Option<Vec<u8>> {
     let spki = unsafe { &raw const (*info).SubjectPublicKeyInfo };
     let mut len = 0u32;
     unsafe {
-        if CryptEncodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO, spki.cast(), 0, ptr::null(), ptr::null_mut(), &mut len) == 0 {
+        if CryptEncodeObjectEx(
+            X509_ASN_ENCODING,
+            X509_PUBLIC_KEY_INFO,
+            spki.cast(),
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            &mut len,
+        ) == 0
+        {
             return None;
         }
         let mut der = vec![0u8; len as usize];
-        if CryptEncodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO, spki.cast(), 0, ptr::null(), der.as_mut_ptr().cast(), &mut len) == 0 {
+        if CryptEncodeObjectEx(
+            X509_ASN_ENCODING,
+            X509_PUBLIC_KEY_INFO,
+            spki.cast(),
+            0,
+            ptr::null(),
+            der.as_mut_ptr().cast(),
+            &mut len,
+        ) == 0
+        {
             return None;
         }
         der.truncate(len as usize);
@@ -516,7 +542,13 @@ crate::sys::ffi::ffi_fn! {
 // learn.microsoft.com/windows/win32/api/wincrypt/nf-wincrypt-certaddstoretocollection).
 // Nothing is written to any store; other processes and other stores are untouched.
 
-type OpenStoreFn = unsafe extern "system" fn(*const u8, u32, usize, u32, *const core::ffi::c_void) -> *mut core::ffi::c_void;
+type OpenStoreFn = unsafe extern "system" fn(
+    *const u8,
+    u32,
+    usize,
+    u32,
+    *const core::ffi::c_void,
+) -> *mut core::ffi::c_void;
 
 static OPEN_STORE: OnceLock<GenericDetour<OpenStoreFn>> = OnceLock::new();
 
@@ -593,7 +625,11 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
     let mut text = [0u16; 5];
     for (i, slot) in text.iter_mut().enumerate() {
         let c = unsafe {
-            if wide_name { *(para as *const u16).add(i) } else { *(para as *const u8).add(i) as u16 }
+            if wide_name {
+                *(para as *const u16).add(i)
+            } else {
+                *(para as *const u8).add(i) as u16
+            }
         };
         *slot = c;
         if c == 0 {
@@ -605,14 +641,18 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
 
 /// The real ROOT store and an in-memory store with our certificate, as one collection
 /// store; the real store itself if anything fails.
-fn with_our_root(real: *mut core::ffi::c_void, ours: *const CERT_CONTEXT) -> *mut core::ffi::c_void {
+fn with_our_root(
+    real: *mut core::ffi::c_void,
+    ours: *const CERT_CONTEXT,
+) -> *mut core::ffi::c_void {
     use windows_sys::Win32::Security::Cryptography::CertAddStoreToCollection;
     unsafe {
         let mem = CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null());
         if mem.is_null() {
             return real;
         }
-        if CertAddCertificateContextToStore(mem, ours, CERT_STORE_ADD_ALWAYS, ptr::null_mut()) == 0 {
+        if CertAddCertificateContextToStore(mem, ours, CERT_STORE_ADD_ALWAYS, ptr::null_mut()) == 0
+        {
             CertCloseStore(mem, 0);
             return real;
         }
@@ -721,7 +761,11 @@ impl TlsStream {
         }
         let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
         let rc = unsafe {
-            QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &mut sizes as *mut _ as *mut _)
+            QueryContextAttributesW(
+                &ctx,
+                SECPKG_ATTR_STREAM_SIZES,
+                &mut sizes as *mut _ as *mut _,
+            )
         };
         if rc != SEC_E_OK {
             unsafe { DeleteSecurityContext(&ctx) };
@@ -742,7 +786,12 @@ impl TlsStream {
 /// The server side of a handshake on `ctx`: the first one (`have_ctx` false), or one
 /// the client starts later (`SEC_I_RENEGOTIATE`). `incoming` holds what was read and
 /// not used; what is left over after the handshake stays there.
-fn handshake(sock: &mut TcpStream, ctx: &mut SecHandle, mut have_ctx: bool, incoming: &mut Vec<u8>) -> io::Result<()> {
+fn handshake(
+    sock: &mut TcpStream,
+    ctx: &mut SecHandle,
+    mut have_ctx: bool,
+    incoming: &mut Vec<u8>,
+) -> io::Result<()> {
     let cert = cert().ok_or_else(|| io::Error::other("no certificate"))?;
     {
         loop {
@@ -780,8 +829,9 @@ fn handshake(sock: &mut TcpStream, ctx: &mut SecHandle, mut have_ctx: bool, inco
             }
             let out = out_bufs[0];
             if out.cbBuffer > 0 && !out.pvBuffer.is_null() {
-                let token =
-                    unsafe { std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize) };
+                let token = unsafe {
+                    std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize)
+                };
                 let sent = sock.write_all(token);
                 unsafe { FreeContextBuffer(out.pvBuffer) };
                 sent?;
@@ -813,7 +863,6 @@ fn handshake(sock: &mut TcpStream, ctx: &mut SecHandle, mut have_ctx: bool, inco
 }
 
 impl TlsStream {
-
     /// A read timeout on the socket underneath: a read that times out fails with
     /// WouldBlock / TimedOut and loses nothing (Wire polls its outbox between reads).
     pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
@@ -834,7 +883,11 @@ impl TlsStream {
                 }
             }
             let mut bufs = [
-                buf(SECBUFFER_DATA, self.incoming.as_mut_ptr(), self.incoming.len()),
+                buf(
+                    SECBUFFER_DATA,
+                    self.incoming.as_mut_ptr(),
+                    self.incoming.len(),
+                ),
                 buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
                 buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
                 buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
@@ -849,7 +902,10 @@ impl TlsStream {
                     for b in &bufs {
                         if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
                             self.plain.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize)
+                                std::slice::from_raw_parts(
+                                    b.pvBuffer as *const u8,
+                                    b.cbBuffer as usize,
+                                )
                             });
                         } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
                             extra = Some((b.pvBuffer as usize, b.cbBuffer as usize));
@@ -861,7 +917,10 @@ impl TlsStream {
                             self.incoming.copy_within(at - base..at - base + n, 0);
                             self.incoming.truncate(n);
                         }
-                        Some((at, n)) => self.incoming = unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec(),
+                        Some((at, n)) => {
+                            self.incoming =
+                                unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec()
+                        }
                         None => self.incoming.clear(),
                     }
                 }
@@ -882,14 +941,32 @@ impl TlsStream {
                     let mut extra = Vec::new();
                     for b in &bufs {
                         if b.BufferType == SECBUFFER_DATA && b.cbBuffer > 0 {
-                            self.plain.extend_from_slice(unsafe { std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize) });
+                            self.plain.extend_from_slice(unsafe {
+                                std::slice::from_raw_parts(
+                                    b.pvBuffer as *const u8,
+                                    b.cbBuffer as usize,
+                                )
+                            });
                         } else if b.BufferType == SECBUFFER_EXTRA && b.cbBuffer > 0 {
-                            extra = unsafe { std::slice::from_raw_parts(b.pvBuffer as *const u8, b.cbBuffer as usize) }.to_vec();
+                            extra = unsafe {
+                                std::slice::from_raw_parts(
+                                    b.pvBuffer as *const u8,
+                                    b.cbBuffer as usize,
+                                )
+                            }
+                            .to_vec();
                         }
                     }
                     self.incoming = extra;
                     match &self.client {
-                        Some((creds, target)) => super::client::client_handshake(&mut self.sock, creds, target, &mut self.ctx, true, &mut self.incoming)?,
+                        Some((creds, target)) => super::client::client_handshake(
+                            &mut self.sock,
+                            creds,
+                            target,
+                            &mut self.ctx,
+                            true,
+                            &mut self.incoming,
+                        )?,
                         None => handshake(&mut self.sock, &mut self.ctx, true, &mut self.incoming)?,
                     }
                 }
@@ -924,7 +1001,11 @@ impl Write for TlsStream {
             let mut bufs = [
                 buf(SECBUFFER_STREAM_HEADER, base, header),
                 buf(SECBUFFER_DATA, unsafe { base.add(header) }, chunk.len()),
-                buf(SECBUFFER_STREAM_TRAILER, unsafe { base.add(header + chunk.len()) }, trailer),
+                buf(
+                    SECBUFFER_STREAM_TRAILER,
+                    unsafe { base.add(header + chunk.len()) },
+                    trailer,
+                ),
                 buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
             ];
             let d = desc(&mut bufs);
@@ -957,8 +1038,8 @@ mod tests {
     use super::*;
 
     use windows_sys::Win32::Security::Cryptography::{
-        CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS,
-        CertCloseStore, CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
+        CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CertCloseStore,
+        CertEnumCertificatesInStore, CertFreeCertificateChain, CertGetCertificateChain,
         CertVerifyCertificateChainPolicy,
     };
 
@@ -978,7 +1059,16 @@ mod tests {
         para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
         let mut chain = ptr::null_mut();
         let built = unsafe {
-            CertGetCertificateChain(ptr::null_mut(), cert.context, ptr::null(), ptr::null_mut(), &para, 0, ptr::null(), &mut chain)
+            CertGetCertificateChain(
+                ptr::null_mut(),
+                cert.context,
+                ptr::null(),
+                ptr::null_mut(),
+                &para,
+                0,
+                ptr::null(),
+                &mut chain,
+            )
         };
         assert_ne!(built, 0, "{}", io::Error::last_os_error());
         let name = wide(host);
@@ -1010,10 +1100,23 @@ mod tests {
         let spki = unsafe { &raw const (*(*cert.context).pCertInfo).SubjectPublicKeyInfo };
         let mut hash = [0u8; 32];
         let mut len = hash.len() as u32;
-        let ok = unsafe { CryptHashPublicKeyInfo(0, CALG_SHA_256, 0, X509_ASN_ENCODING, spki, hash.as_mut_ptr(), &mut len) };
+        let ok = unsafe {
+            CryptHashPublicKeyInfo(
+                0,
+                CALG_SHA_256,
+                0,
+                X509_ASN_ENCODING,
+                spki,
+                hash.as_mut_ptr(),
+                &mut len,
+            )
+        };
         assert_ne!(ok, 0);
         let pin = curl_pin().expect("pin").to_str().unwrap();
-        assert_eq!(pin, format!("sha256//{}", crate::util::encoding::base64(&hash)));
+        assert_eq!(
+            pin,
+            format!("sha256//{}", crate::util::encoding::base64(&hash))
+        );
     }
 
     #[test]
@@ -1043,14 +1146,26 @@ mod tests {
         // And Demonware's sign-in hosts (demonware/), one label under its names only.
         assert_eq!(verdict("title-pc-auth3.prod.demonware.net"), 0);
         assert_eq!(verdict("umbrella.demonware.net"), 0);
-        assert_eq!(verdict("stun.us.demonware.net"), 0x800B_010F, "CERT_E_CN_NO_MATCH");
+        assert_eq!(
+            verdict("stun.us.demonware.net"),
+            0x800B_010F,
+            "CERT_E_CN_NO_MATCH"
+        );
         // So do the Xbox Live friends hosts (xboxlive/), and no other Xbox Live host.
         assert_eq!(verdict("social.xboxlive.com"), 0);
         assert_eq!(verdict("profile.xboxlive.com"), 0);
         assert_eq!(verdict("userpresence.xboxlive.com"), 0);
         assert_eq!(verdict("privacy.xboxlive.com"), 0);
-        assert_eq!(verdict("achievements.xboxlive.com"), 0x800B_010F, "CERT_E_CN_NO_MATCH");
-        assert_eq!(verdict("www.example.com"), 0x800B_010F, "CERT_E_CN_NO_MATCH");
+        assert_eq!(
+            verdict("achievements.xboxlive.com"),
+            0x800B_010F,
+            "CERT_E_CN_NO_MATCH"
+        );
+        assert_eq!(
+            verdict("www.example.com"),
+            0x800B_010F,
+            "CERT_E_CN_NO_MATCH"
+        );
 
         // The client side refuses our server's certificate even now that the chain hook
         // trusts it here: Schannel's own check doesn't go through the hook (an untrusted
@@ -1062,8 +1177,16 @@ mod tests {
             let (s, _) = l.accept().unwrap();
             let _ = TlsStream::accept(s);
         });
-        let e = TlsStream::connect(TcpStream::connect(("127.0.0.1", port)).unwrap(), "privacy.xboxlive.com").err().expect("refused");
-        assert!(e.to_string().contains("PeerParty's own") || e.to_string().contains("0x80090325"), "{e}");
+        let e = TlsStream::connect(
+            TcpStream::connect(("127.0.0.1", port)).unwrap(),
+            "privacy.xboxlive.com",
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            e.to_string().contains("PeerParty's own") || e.to_string().contains("0x80090325"),
+            "{e}"
+        );
         let _ = server.join();
 
         // Unity's TLS reads the ROOT store and checks the chain itself: once armed, the
@@ -1088,7 +1211,11 @@ mod tests {
         let open = |name: &str, provider: usize| {
             let w = wide(name);
             let a = format!("{name}\0");
-            let para = if provider == CERT_STORE_PROV_SYSTEM_A { a.as_ptr() as *const _ } else { w.as_ptr() as *const _ };
+            let para = if provider == CERT_STORE_PROV_SYSTEM_A {
+                a.as_ptr() as *const _
+            } else {
+                w.as_ptr() as *const _
+            };
             // CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG, as a reader would.
             let s = unsafe { CertOpenStore(provider as _, 0, 0, 0x0001_0000 | 0x8000, para) };
             assert!(!s.is_null(), "{name}: {}", io::Error::last_os_error());
@@ -1100,20 +1227,46 @@ mod tests {
         assert_eq!(arm_root_store(), 1, "arming twice is harmless");
         let (after, ours) = count_ours(open("ROOT", CERT_STORE_PROV_SYSTEM_W));
         assert_eq!((after, ours), (before + 1, 1));
-        assert_eq!(count_ours(open("root", CERT_STORE_PROV_SYSTEM_A)).1, 1, "ANSI name, any case");
-        assert_eq!(count_ours(open("MY", CERT_STORE_PROV_SYSTEM_W)).1, 0, "other stores untouched");
+        assert_eq!(
+            count_ours(open("root", CERT_STORE_PROV_SYSTEM_A)).1,
+            1,
+            "ANSI name, any case"
+        );
+        assert_eq!(
+            count_ours(open("MY", CERT_STORE_PROV_SYSTEM_W)).1,
+            0,
+            "other stores untouched"
+        );
         assert_eq!(count_ours(open("CA", CERT_STORE_PROV_SYSTEM_W)).1, 0);
         // (Its physical stores open through the detour too, so as crypt32's own nested opens.)
         let real = unsafe {
             let w = wide("ROOT");
             MAKING.with(|m| m.set(true));
-            let s = OPEN_STORE.get().unwrap().call(CERT_STORE_PROV_SYSTEM_W as _, 0, 0, 0x0001_0000 | 0x8000, w.as_ptr() as *const _);
+            let s = OPEN_STORE.get().unwrap().call(
+                CERT_STORE_PROV_SYSTEM_W as _,
+                0,
+                0,
+                0x0001_0000 | 0x8000,
+                w.as_ptr() as *const _,
+            );
             MAKING.with(|m| m.set(false));
             s
         };
-        assert_eq!(count_ours(real), (before, 0), "Windows' ROOT store itself is unchanged");
-        assert!(opens_root(c"System".as_ptr().cast(), 0x0001_0000, wide("Root").as_ptr() as *const _));
-        assert!(!opens_root(c"System".as_ptr().cast(), 0x0001_0000, wide("ROOTS").as_ptr() as *const _));
+        assert_eq!(
+            count_ours(real),
+            (before, 0),
+            "Windows' ROOT store itself is unchanged"
+        );
+        assert!(opens_root(
+            c"System".as_ptr().cast(),
+            0x0001_0000,
+            wide("Root").as_ptr() as *const _
+        ));
+        assert!(!opens_root(
+            c"System".as_ptr().cast(),
+            0x0001_0000,
+            wide("ROOTS").as_ptr() as *const _
+        ));
         assert!(!opens_root(CERT_STORE_PROV_MEMORY as _, 0, ptr::null()));
     }
 }

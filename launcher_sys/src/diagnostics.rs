@@ -74,7 +74,10 @@ impl RunDiagnosis {
 }
 
 #[derive(Default)]
-#[expect(clippy::struct_excessive_bools, reason = "independent diagnostic regex match indicators")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent diagnostic regex match indicators"
+)]
 struct LogSignals {
     sdks: Vec<String>,
     anticheat: bool,
@@ -105,7 +108,9 @@ pub fn find_run_logs(log_dir: &Path, exe: &Path, started_wall: SystemTime) -> Ve
         return Vec::new();
     };
     let prefix = format!("{}-", stem.to_ascii_lowercase());
-    let cutoff = started_wall.checked_sub(Duration::from_secs(2)).unwrap_or(SystemTime::UNIX_EPOCH);
+    let cutoff = started_wall
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let Ok(entries) = fs::read_dir(log_dir) else {
         return Vec::new();
     };
@@ -154,7 +159,10 @@ pub fn find_run_logs(log_dir: &Path, exe: &Path, started_wall: SystemTime) -> Ve
     for pid in follow_pids {
         let suffix = format!("-{pid}.log");
         for (path, lower, _) in &all_recent {
-            if lower.ends_with(&suffix) && !result.contains(path) && result.len() < MAX_LOGS_PER_RUN + 2 {
+            if lower.ends_with(&suffix)
+                && !result.contains(path)
+                && result.len() < MAX_LOGS_PER_RUN + 2
+            {
                 result.push(path.clone());
             }
         }
@@ -166,7 +174,10 @@ fn extract_handoff_pid(line: &str) -> Option<String> {
     let idx = line.find("; the game went on in ")?;
     let rest = &line[idx..];
     let pid_start = rest.find("(pid ")? + 5;
-    let digits: String = rest[pid_start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = rest[pid_start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     (!digits.is_empty()).then_some(digits)
 }
 
@@ -207,7 +218,9 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
                 "steamworks" => acc.push_sdk("Steamworks"),
                 "eos" => acc.push_sdk("EOS"),
                 "gog-galaxy" => acc.push_sdk("GOG Galaxy"),
-                "playfab-party" | "playfab-party-xbl" | "playfab-multiplayer" | "playfab-core" => acc.push_sdk("PlayFab"),
+                "playfab-party" | "playfab-party-xbl" | "playfab-multiplayer" | "playfab-core" => {
+                    acc.push_sdk("PlayFab")
+                }
                 "vivox" => acc.push_sdk("Vivox"),
                 _ => {}
             }
@@ -218,7 +231,9 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
         {
             acc.push_sdk("Photon");
         }
-        if line.contains("ugs: the game ships ") || line.contains("ugs: the game's IL2CPP metadata names ") {
+        if line.contains("ugs: the game ships ")
+            || line.contains("ugs: the game's IL2CPP metadata names ")
+        {
             acc.push_sdk("UGS");
         }
         if line.contains("playfab: the game ships ") {
@@ -230,7 +245,9 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
         if line.contains("demonware lobby service on ") {
             acc.push_sdk("Demonware");
         }
-        if line.contains("rallyhere: created session ") || line.contains("rallyhere: joined session ") {
+        if line.contains("rallyhere: created session ")
+            || line.contains("rallyhere: joined session ")
+        {
             acc.push_sdk("RallyHere");
         }
         if line.contains("xboxlive: ") && line.contains(" is title ") {
@@ -241,7 +258,8 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
         if line.contains("peerparty-why: anticheat\t") || line.contains("] refusing to start: ") {
             acc.anticheat = true;
         }
-        if line.contains("peerparty-why: inject") || line.contains("its hook hasn't loaded after ") {
+        if line.contains("peerparty-why: inject") || line.contains("its hook hasn't loaded after ")
+        {
             acc.hook_blocked = true;
         }
         if line.contains("] panic on thread ") {
@@ -260,7 +278,9 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
         {
             acc.photon_timeout = true;
         }
-        if line.contains("firewall: Windows Firewall is blocking") || line.contains("Winsock's connect is patched by ") {
+        if line.contains("firewall: Windows Firewall is blocking")
+            || line.contains("Winsock's connect is patched by ")
+        {
             acc.firewall_blocked = true;
         }
         if line.contains("lan: ") && line.contains("couldn't be reached") {
@@ -269,7 +289,8 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
         if line.contains("lan dial ") && line.contains(" failed: ") && line.contains("timed out") {
             acc.lan_dial_timeouts += 1;
         }
-        if line.contains("peerparty didn't answer ") && line.contains(" kind(s) of call this run:") {
+        if line.contains("peerparty didn't answer ") && line.contains(" kind(s) of call this run:")
+        {
             acc.sdk_unanswered = true;
         }
         if line.contains("] gap: ") {
@@ -322,8 +343,10 @@ pub fn analyze_logs(
         }
     }
 
-    let nonzero_unclosed = !user_closed && exit_code.is_some_and(|c| c != 0 && !is_user_close_code(c));
-    let crash_code = !user_closed && exit_code.is_some_and(|c| !is_user_close_code(c) && is_crash_exit_code(c));
+    let nonzero_unclosed =
+        !user_closed && exit_code.is_some_and(|c| c != 0 && !is_user_close_code(c));
+    let crash_code =
+        !user_closed && exit_code.is_some_and(|c| !is_user_close_code(c) && is_crash_exit_code(c));
     let quick_nonzero = nonzero_unclosed && run_duration < Duration::from_secs(20);
 
     let issue = if sig.anticheat {
@@ -340,18 +363,34 @@ pub fn analyze_logs(
         Some(IssueKind::PhotonTimeout)
     } else if sig.firewall_blocked {
         Some(IssueKind::FirewallBlocked)
-    } else if sig.lan_unreachable || (sig.lan_dial_timeouts >= 3 && (run_duration < Duration::from_secs(180) || nonzero_unclosed)) {
+    } else if sig.lan_unreachable
+        || (sig.lan_dial_timeouts >= 3
+            && (run_duration < Duration::from_secs(180) || nonzero_unclosed))
+    {
         Some(IssueKind::NetworkUnreachable)
-    } else if !official_servers && (sig.sdk_unanswered || sig.gap_lines >= 3) && (nonzero_unclosed || (!user_closed && run_duration < Duration::from_secs(120))) {
+    } else if !official_servers
+        && (sig.sdk_unanswered || sig.gap_lines >= 3)
+        && (nonzero_unclosed || (!user_closed && run_duration < Duration::from_secs(120)))
+    {
         Some(IssueKind::SdkGaps)
-    } else if !official_servers && sig.sdks.is_empty() && !paths.is_empty() && !sig.child_handoff && !user_closed && run_duration < Duration::from_secs(15) {
+    } else if !official_servers
+        && sig.sdks.is_empty()
+        && !paths.is_empty()
+        && !sig.child_handoff
+        && !user_closed
+        && run_duration < Duration::from_secs(15)
+    {
         Some(IssueKind::NoSdkDetected)
     } else {
         None
     };
 
     RunDiagnosis {
-        severity: if issue.is_some() { Severity::Issue } else { Severity::Clean },
+        severity: if issue.is_some() {
+            Severity::Issue
+        } else {
+            Severity::Clean
+        },
         issue,
         sdks: sig.sdks,
     }
@@ -363,7 +402,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("peerparty-diag-{name}-{nanos}"));
         let _ = fs::create_dir_all(&dir);
         dir
@@ -373,7 +415,11 @@ mod tests {
     fn detects_clean_steamworks_run() {
         let dir = tmp_dir("clean");
         let log = dir.join("sample-20261209-120000-1234.log");
-        fs::write(&log, "[00:01] module steam_api64.dll sdk=steamworks\n[00:10] lobby created\n").unwrap();
+        fs::write(
+            &log,
+            "[00:01] module steam_api64.dll sdk=steamworks\n[00:10] lobby created\n",
+        )
+        .unwrap();
         let diag = analyze_logs(&[log], Some(0), "", Duration::from_secs(60), false, false);
         assert_eq!(diag.severity, Severity::Clean);
         assert_eq!(diag.issue, None);
@@ -400,7 +446,14 @@ mod tests {
         let dir = tmp_dir("panic");
         let log = dir.join("sample-20261209-120000-1234.log");
         fs::write(&log, "[00:01] module EOSSDK.dll sdk=eos\n[00:02] panic on thread main: index out of bounds\n").unwrap();
-        let diag = analyze_logs(&[log], Some(0xC000_0005u32 as i32), "", Duration::from_secs(5), false, false);
+        let diag = analyze_logs(
+            &[log],
+            Some(0xC000_0005u32 as i32),
+            "",
+            Duration::from_secs(5),
+            false,
+            false,
+        );
         assert_eq!(diag.issue, Some(IssueKind::HookPanic));
         assert_eq!(diag.sdks, vec!["EOS"]);
         let _ = fs::remove_dir_all(&dir);
@@ -411,7 +464,14 @@ mod tests {
         let dir = tmp_dir("closed");
         let log = dir.join("sample-20261209-120000-1234.log");
         fs::write(&log, "[00:01] module steam_api64.dll sdk=steamworks\n").unwrap();
-        let diag = analyze_logs(&[log], Some(0xC000_013Au32 as i32), "", Duration::from_secs(40), false, true);
+        let diag = analyze_logs(
+            &[log],
+            Some(0xC000_013Au32 as i32),
+            "",
+            Duration::from_secs(40),
+            false,
+            true,
+        );
         assert_eq!(diag.severity, Severity::Clean);
         assert_eq!(diag.issue, None);
         let _ = fs::remove_dir_all(&dir);
@@ -433,7 +493,14 @@ mod tests {
         let dir = tmp_dir("nosdk");
         let log = dir.join("sample-20261209-120000-1234.log");
         fs::write(&log, "[00:01] hook attached\n[00:05] game exited cleanly\n").unwrap();
-        let d1 = analyze_logs(std::slice::from_ref(&log), Some(0), "", Duration::from_secs(6), false, false);
+        let d1 = analyze_logs(
+            std::slice::from_ref(&log),
+            Some(0),
+            "",
+            Duration::from_secs(6),
+            false,
+            false,
+        );
         assert_eq!(d1.issue, Some(IssueKind::NoSdkDetected));
         let d2 = analyze_logs(&[log], Some(0), "", Duration::from_secs(6), true, false);
         assert_eq!(d2.severity, Severity::Clean);
@@ -447,8 +514,16 @@ mod tests {
         let launcher_log = dir.join("launcher-20261209-120000-100.log");
         let child_log = dir.join("actualgame-20261209-120001-200.log");
         let shell_log = dir.join("peerparty-shell-20261209-120000-99.log");
-        fs::write(&launcher_log, "[00:01] launcher exited; the game went on in ActualGame.exe (pid 200)\n").unwrap();
-        fs::write(&child_log, "[00:02] module steam_api64.dll sdk=steamworks\n").unwrap();
+        fs::write(
+            &launcher_log,
+            "[00:01] launcher exited; the game went on in ActualGame.exe (pid 200)\n",
+        )
+        .unwrap();
+        fs::write(
+            &child_log,
+            "[00:02] module steam_api64.dll sdk=steamworks\n",
+        )
+        .unwrap();
         fs::write(&shell_log, "shell\n").unwrap();
 
         let found = find_run_logs(&dir, Path::new("/games/Launcher.exe"), started);
@@ -468,7 +543,14 @@ mod tests {
             "[00:01] module steam_api64.dll sdk=steamworks,\n[00:02] gap: a\n[00:03] gap: b\n[00:04] gap: c\n",
         )
         .unwrap();
-        let diag = analyze_logs(&[log], Some(0xC000_013Au32 as i32), "", Duration::from_secs(600), false, true);
+        let diag = analyze_logs(
+            &[log],
+            Some(0xC000_013Au32 as i32),
+            "",
+            Duration::from_secs(600),
+            false,
+            true,
+        );
         assert_eq!(diag.severity, Severity::Clean);
         assert_eq!(diag.sdks, vec!["Steamworks"]);
         let _ = fs::remove_dir_all(&dir);
@@ -476,7 +558,14 @@ mod tests {
 
     #[test]
     fn immediate_crash_without_log_reports_game_crash_not_hook_missing() {
-        let diag = analyze_logs(&[], Some(0xC000_0135u32 as i32), "", Duration::from_secs(2), false, false);
+        let diag = analyze_logs(
+            &[],
+            Some(0xC000_0135u32 as i32),
+            "",
+            Duration::from_secs(2),
+            false,
+            false,
+        );
         assert_eq!(diag.issue, Some(IssueKind::GameCrash));
     }
 }

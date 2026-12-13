@@ -197,7 +197,9 @@ pub fn is_region_ping(data: &[u8]) -> bool {
 
 /// What the client gets in GetRegions: the usual Photon Cloud region codes, all
 /// pointing at this server, so games with a region whitelist still find one.
-pub(super) const REGIONS: [&str; 14] = ["eu", "us", "usw", "asia", "jp", "au", "sa", "cae", "kr", "in", "za", "uae", "tr", "hk"];
+pub(super) const REGIONS: [&str; 14] = [
+    "eu", "us", "usw", "asia", "jp", "au", "sa", "cae", "kr", "in", "za", "uae", "tr", "hk",
+];
 
 pub(super) const TOKEN_GRACE: i64 = 30_000;
 pub(super) const PENDING_GAME_TTL: i64 = 30_000;

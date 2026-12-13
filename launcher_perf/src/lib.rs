@@ -52,7 +52,12 @@ pub enum PerfHudMode {
 }
 
 impl PerfHudMode {
-    pub const ALL: [PerfHudMode; 4] = [PerfHudMode::Off, PerfHudMode::Minimal, PerfHudMode::Compact, PerfHudMode::Full];
+    pub const ALL: [PerfHudMode; 4] = [
+        PerfHudMode::Off,
+        PerfHudMode::Minimal,
+        PerfHudMode::Compact,
+        PerfHudMode::Full,
+    ];
 
     pub fn from_pref(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -101,7 +106,12 @@ pub enum PerfPreset {
 }
 
 impl PerfPreset {
-    pub const ALL: [PerfPreset; 4] = [PerfPreset::Native, PerfPreset::Balanced, PerfPreset::Performance, PerfPreset::Quiet];
+    pub const ALL: [PerfPreset; 4] = [
+        PerfPreset::Native,
+        PerfPreset::Balanced,
+        PerfPreset::Performance,
+        PerfPreset::Quiet,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -265,7 +275,8 @@ struct IssueTracker {
 
 impl IssueTracker {
     fn update(&mut self, raw: Vec<PerfIssue>) -> Vec<PerfIssue> {
-        let mut by_kind: HashMap<IssueKind, PerfIssue> = raw.into_iter().map(|i| (i.kind, i)).collect();
+        let mut by_kind: HashMap<IssueKind, PerfIssue> =
+            raw.into_iter().map(|i| (i.kind, i)).collect();
         for kind in IssueKind::ALL {
             if let Some(issue) = by_kind.remove(&kind) {
                 let entry = self.entries.entry(kind).or_insert_with(|| TrackedIssue {
@@ -294,7 +305,12 @@ impl IssueTracker {
         }
         IssueKind::ALL
             .into_iter()
-            .filter_map(|k| self.entries.get(&k).filter(|e| e.active).map(|e| e.latest.clone()))
+            .filter_map(|k| {
+                self.entries
+                    .get(&k)
+                    .filter(|e| e.active)
+                    .map(|e| e.latest.clone())
+            })
             .collect()
     }
 }
@@ -396,7 +412,9 @@ impl PerfMonitor {
         diag: DiagContext,
     ) -> &PerfSnapshot {
         let now = Instant::now();
-        if self.last_at.is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL)
+        if self
+            .last_at
+            .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL)
             && self.snapshot.copies.len() == instances.len()
         {
             return &self.snapshot;
@@ -423,7 +441,11 @@ impl PerfMonitor {
         // Platform-specific GPU + per-process stats batch.
         #[cfg(windows)]
         let (gpu_sys, mut proc_threads) = {
-            let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
+            let pids: Vec<u32> = instances
+                .iter()
+                .filter(|i| !i.gone && i.pid != 0)
+                .map(|i| i.pid)
+                .collect();
             (self.gpu.sample(&pids, now), win::query_thread_counts())
         };
         #[cfg(unix)]
@@ -431,7 +453,13 @@ impl PerfMonitor {
             let launch_pids: Vec<u32> = instances
                 .iter()
                 .filter(|i| !i.gone)
-                .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+                .map(|i| {
+                    if i.launch_pid != 0 {
+                        i.launch_pid
+                    } else {
+                        i.pid
+                    }
+                })
                 .filter(|&p| p != 0)
                 .collect();
             let groups = linux::query_process_groups(&launch_pids);
@@ -465,7 +493,11 @@ impl PerfMonitor {
         for (i, inst) in instances.iter().enumerate() {
             let name = inst.name.clone();
             #[cfg(unix)]
-            let stat_pid = if inst.launch_pid != 0 { inst.launch_pid } else { inst.pid };
+            let stat_pid = if inst.launch_pid != 0 {
+                inst.launch_pid
+            } else {
+                inst.pid
+            };
             #[cfg(not(unix))]
             let stat_pid = inst.pid;
 
@@ -477,15 +509,33 @@ impl PerfMonitor {
                 (0, 0, 0, None, None)
             } else {
                 let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
-                let thr = if st_t > 0 { st_t } else { proc_threads.remove(&stat_pid).unwrap_or(0) };
-                (cpu, ram, thr, self.gpu.process_gpu_pct(stat_pid), self.gpu.process_vram_mib(stat_pid))
+                let thr = if st_t > 0 {
+                    st_t
+                } else {
+                    proc_threads.remove(&stat_pid).unwrap_or(0)
+                };
+                (
+                    cpu,
+                    ram,
+                    thr,
+                    self.gpu.process_gpu_pct(stat_pid),
+                    self.gpu.process_vram_mib(stat_pid),
+                )
             };
             #[cfg(unix)]
             let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
                 (0, 0, 0, None, None)
             } else {
-                let (cpu, ram, thr) = proc_groups.get(&stat_pid).map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
-                (cpu, ram, thr, self.gpu.process_gpu_pct(stat_pid), self.gpu.process_vram_mib(stat_pid))
+                let (cpu, ram, thr) = proc_groups
+                    .get(&stat_pid)
+                    .map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
+                (
+                    cpu,
+                    ram,
+                    thr,
+                    self.gpu.process_gpu_pct(stat_pid),
+                    self.gpu.process_vram_mib(stat_pid),
+                )
             };
             #[cfg(not(any(windows, unix)))]
             let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = (0u64, 0u32, 0u32, None, None);
@@ -504,7 +554,9 @@ impl PerfMonitor {
                         }
                     }
                     let dcpu = cpu_100ns.saturating_sub(prev.cpu_100ns) as f64;
-                    let pct = (dcpu / 10_000_000.0) / (f64::from(dt) * f64::from(logical_cores.max(1))) * 100.0;
+                    let pct = (dcpu / 10_000_000.0)
+                        / (f64::from(dt) * f64::from(logical_cores.max(1)))
+                        * 100.0;
                     cpu_pct = (pct as f32).clamp(0.0, 100.0);
                 }
             }
@@ -516,7 +568,16 @@ impl PerfMonitor {
 
             let prev_pid = self.prev.get(&i).map(|p| p.pid);
             if !inst.gone && stat_pid != 0 {
-                self.prev.insert(i, PrevSample { pid: stat_pid, at: now, generation, seq, cpu_100ns });
+                self.prev.insert(
+                    i,
+                    PrevSample {
+                        pid: stat_pid,
+                        at: now,
+                        generation,
+                        seq,
+                        cpu_100ns,
+                    },
+                );
                 let f_hist = self.fps_history.entry(i).or_default();
                 let ft_hist = self.ft_history.entry(i).or_default();
                 if prev_pid.is_some_and(|p| p != stat_pid) {
@@ -532,13 +593,25 @@ impl PerfMonitor {
                 self.fps_history.remove(&i);
                 self.ft_history.remove(&i);
             }
-            let fps_history: Vec<f32> = self.fps_history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
-            let frame_ms_history: Vec<f32> = self.ft_history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
+            let fps_history: Vec<f32> = self
+                .fps_history
+                .get(&i)
+                .map(|h| h.iter().copied().collect())
+                .unwrap_or_default();
+            let frame_ms_history: Vec<f32> = self
+                .ft_history
+                .get(&i)
+                .map(|h| h.iter().copied().collect())
+                .unwrap_or_default();
 
             let (fps_1pct_low, frame_ms_p99, pacing_jitter_ms) = if fps >= 0.5 {
                 if let Some(rp) = ring_perf {
                     let p99 = rp.p99_ms.max(frame_ms);
-                    let low = if p99 > 0.1 { (1000.0 / p99).min(fps) } else { fps };
+                    let low = if p99 > 0.1 {
+                        (1000.0 / p99).min(fps)
+                    } else {
+                        fps
+                    };
                     (low, p99, rp.jitter_ms)
                 } else {
                     let low = estimate_1pct_low(&fps_history, fps);
@@ -559,7 +632,11 @@ impl PerfMonitor {
             let api = inst.api.clone();
             let viewport = inst.viewport;
             let monitor = inst.monitor;
-            let copy_hz = monitor_hz.get(usize::from(monitor)).copied().unwrap_or(target_hz).max(30);
+            let copy_hz = monitor_hz
+                .get(usize::from(monitor))
+                .copied()
+                .unwrap_or(target_hz)
+                .max(30);
             let render_scale = inst.render_scale;
             copies.push(CopyPerf {
                 index: i,
@@ -589,7 +666,11 @@ impl PerfMonitor {
 
         let raw_issues = diagnose_issues(&copies, &system, diag);
         let issues = self.issue_tracker.update(raw_issues);
-        self.snapshot = PerfSnapshot { copies, system, issues };
+        self.snapshot = PerfSnapshot {
+            copies,
+            system,
+            issues,
+        };
         &self.snapshot
     }
 }
@@ -684,11 +765,21 @@ fn query_system_ram_mib() -> (u32, u32) {
 
 /// Classifies a copy's active capture path without falsely flagging loading panes as
 /// `DwmFallback` just because their window/viewport exists.
-fn classify_capture(gone: bool, gpu_live: bool, dwm_fallback: bool, has_surface: bool, is_unix: bool) -> CaptureKind {
+fn classify_capture(
+    gone: bool,
+    gpu_live: bool,
+    dwm_fallback: bool,
+    has_surface: bool,
+    is_unix: bool,
+) -> CaptureKind {
     if gone {
         CaptureKind::Starting
     } else if gpu_live {
-        if is_unix { CaptureKind::PixelCopy } else { CaptureKind::GpuShared }
+        if is_unix {
+            CaptureKind::PixelCopy
+        } else {
+            CaptureKind::GpuShared
+        }
     } else if dwm_fallback {
         CaptureKind::DwmFallback
     } else if has_surface {
@@ -701,7 +792,11 @@ fn classify_capture(gone: bool, gpu_live: bool, dwm_fallback: bool, has_surface:
 /// Evaluates live metrics and produces concise, actionable callouts with 1-click fixes
 /// when copies have mismatched framerates, GPU/VRAM bottlenecks, CPU contention, stutter,
 /// or fallback capture.
-pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagContext) -> Vec<PerfIssue> {
+pub fn diagnose_issues(
+    copies: &[CopyPerf],
+    system: &SystemPerf,
+    diag: DiagContext,
+) -> Vec<PerfIssue> {
     let mut issues = Vec::new();
 
     // 1. Mismatched framerates between active copies (normalized per monitor refresh rate).
@@ -717,7 +812,11 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
                 }
                 let r_hi = hi.fps / hi.monitor_hz.max(30) as f32;
                 let r_lo = lo.fps / lo.monitor_hz.max(30) as f32;
-                let (r_max, r_min) = if r_hi >= r_lo { (r_hi, r_lo) } else { (r_lo, r_hi) };
+                let (r_max, r_min) = if r_hi >= r_lo {
+                    (r_hi, r_lo)
+                } else {
+                    (r_lo, r_hi)
+                };
                 if r_min >= r_max * 0.80 {
                     continue;
                 }
@@ -753,8 +852,11 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
     }
 
     // 2. GPU VRAM pressure.
-    if system.vram_budget_mib > 0 && system.vram_used_mib.saturating_mul(100) >= system.vram_budget_mib.saturating_mul(88) {
-        let pct = ((u64::from(system.vram_used_mib) * 100) / u64::from(system.vram_budget_mib)).min(100);
+    if system.vram_budget_mib > 0
+        && system.vram_used_mib.saturating_mul(100) >= system.vram_budget_mib.saturating_mul(88)
+    {
+        let pct =
+            ((u64::from(system.vram_used_mib) * 100) / u64::from(system.vram_budget_mib)).min(100);
         let fix = if !diag.vram_budget_on {
             Some(PerfFix::EnableVramBudget)
         } else {
@@ -764,7 +866,11 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
             kind: IssueKind::HighVram,
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_vram_title", pct = pct),
-            detail: t!("perf.issue_vram_detail", used = system.vram_used_mib, budget = system.vram_budget_mib),
+            detail: t!(
+                "perf.issue_vram_detail",
+                used = system.vram_used_mib,
+                budget = system.vram_budget_mib
+            ),
             fix,
         });
     }
@@ -772,7 +878,9 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
     // 3. GPU saturation bottleneck (System GPU >= 95% while at least one copy drops below 85% target).
     if let Some(gpu_pct) = system.gpu_pct
         && gpu_pct >= 95.0
-        && let Some(slow) = active_fps.iter().find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
+        && let Some(slow) = active_fps
+            .iter()
+            .find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
     {
         let next_scale = suggested_lower_scale(copies, diag.render_scale, 85);
         issues.push(PerfIssue {
@@ -785,7 +893,9 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
                 fps = format!("{:.0}", slow.fps),
                 hz = slow.monitor_hz
             ),
-            fix: next_scale.map(PerfFix::SetRenderScale).or(Some(PerfFix::SetHalfRefresh)),
+            fix: next_scale
+                .map(PerfFix::SetRenderScale)
+                .or(Some(PerfFix::SetHalfRefresh)),
         });
     }
 
@@ -803,7 +913,11 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
             kind: IssueKind::HighCpu,
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_cpu_title", pct = format!("{cpu_peak:.0}")),
-            detail: t!("perf.issue_cpu_detail", threads = total_threads, cores = system.logical_cores),
+            detail: t!(
+                "perf.issue_cpu_detail",
+                threads = total_threads,
+                cores = system.logical_cores
+            ),
             fix,
         });
     }
@@ -855,11 +969,17 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
 /// recommends `auto_low_power_render_scale_for` directly; otherwise steps down through
 /// `[85, 75, 67, 50, 40, 33]`.
 fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8) -> Option<u8> {
-    let cur = if current_scale == 0 || current_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
-        copies.iter().filter(|c| !c.gone).map(|c| c.render_scale).max().unwrap_or(100)
-    } else {
-        current_scale
-    };
+    let cur =
+        if current_scale == 0 || current_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+            copies
+                .iter()
+                .filter(|c| !c.gone)
+                .map(|c| c.render_scale)
+                .max()
+                .unwrap_or(100)
+        } else {
+            current_scale
+        };
     if cur <= peerparty_protocol::session::MIN_RENDER_SCALE {
         return None;
     }
@@ -868,12 +988,17 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
         .iter()
         .filter(|c| !c.gone && c.viewport.0 > 0 && c.viewport.1 > 0)
         .map(|c| {
-            let s = if c.render_scale >= peerparty_protocol::session::MIN_RENDER_SCALE && c.render_scale < 100 {
+            let s = if c.render_scale >= peerparty_protocol::session::MIN_RENDER_SCALE
+                && c.render_scale < 100
+            {
                 u32::from(c.render_scale)
             } else {
                 100
             };
-            (c.viewport.0.saturating_mul(100) / s, c.viewport.1.saturating_mul(100) / s)
+            (
+                c.viewport.0.saturating_mul(100) / s,
+                c.viewport.1.saturating_mul(100) / s,
+            )
         })
         .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
         && u64::from(w) * u64::from(h) >= 3_000_000
@@ -883,9 +1008,17 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
             return Some(auto);
         }
     }
-    [85u8, 75, 67, 60, 50, 40, peerparty_protocol::session::MIN_RENDER_SCALE]
-        .into_iter()
-        .find(|&s| s <= first_step && s < cur)
+    [
+        85u8,
+        75,
+        67,
+        60,
+        50,
+        40,
+        peerparty_protocol::session::MIN_RENDER_SCALE,
+    ]
+    .into_iter()
+    .find(|&s| s <= first_step && s < cur)
 }
 
 const AUTO_PACE_TIERS: [u16; 3] = [60, 45, 30];
@@ -949,12 +1082,17 @@ impl AutoFairPacer {
     /// FPS/VSync changes don't immediately re-trigger on stale transition frames.
     pub fn reset_with_settle(&mut self, now: Instant) {
         self.reset();
-        self.phase = PacerPhase::Settling { until: now + AUTO_PACE_SETTLE };
+        self.phase = PacerPhase::Settling {
+            until: now + AUTO_PACE_SETTLE,
+        };
     }
 
     /// Clears only the hysteresis hold timers while keeping any active cap and wait gates steady.
     pub fn pause(&mut self) {
-        if matches!(self.phase, PacerPhase::PressureHold { .. } | PacerPhase::HeadroomHold { .. }) {
+        if matches!(
+            self.phase,
+            PacerPhase::PressureHold { .. } | PacerPhase::HeadroomHold { .. }
+        ) {
             self.phase = PacerPhase::Idle;
         }
     }
@@ -964,7 +1102,8 @@ impl AutoFairPacer {
     /// transition frames flush from the 120-frame window before counting).
     pub fn pause_until_settled(&mut self, now: Instant) {
         let mut until = now + AUTO_PACE_SETTLE;
-        if let PacerPhase::Settling { until: cur } | PacerPhase::Cooldown { until: cur } = self.phase
+        if let PacerPhase::Settling { until: cur } | PacerPhase::Cooldown { until: cur } =
+            self.phase
             && cur > until
         {
             until = cur;
@@ -974,12 +1113,20 @@ impl AutoFairPacer {
 
     /// Evaluates the latest telemetry sample at `now`. Returns `Some(AutoPaceChange)` only
     /// when the target cap changes.
-    pub fn update(&mut self, copies: &[CopyPerf], gpu_pct: Option<f32>, now: Instant) -> Option<AutoPaceChange> {
+    pub fn update(
+        &mut self,
+        copies: &[CopyPerf],
+        gpu_pct: Option<f32>,
+        now: Instant,
+    ) -> Option<AutoPaceChange> {
         let live_count = copies.iter().filter(|c| !c.gone).count();
         if live_count < 2 {
             let had = self.active_cap.is_some();
             self.reset();
-            return had.then_some(AutoPaceChange { cap: None, reason: "solo" });
+            return had.then_some(AutoPaceChange {
+                cap: None,
+                reason: "solo",
+            });
         }
         let active: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
         let Some(gpu) = gpu_pct else {
@@ -997,7 +1144,9 @@ impl AutoFairPacer {
             PacerPhase::Settling { .. } | PacerPhase::Cooldown { .. } => {
                 self.phase = PacerPhase::Idle;
             }
-            PacerPhase::Idle | PacerPhase::PressureHold { .. } | PacerPhase::HeadroomHold { .. } => {}
+            PacerPhase::Idle
+            | PacerPhase::PressureHold { .. }
+            | PacerPhase::HeadroomHold { .. } => {}
         }
 
         let mut lo_fps = f32::INFINITY;
@@ -1035,7 +1184,11 @@ impl AutoFairPacer {
                 if hi_at_refresh {
                     let r_hi = hi.fps / hi.monitor_hz.max(30) as f32;
                     let r_lo = lo.fps / lo.monitor_hz.max(30) as f32;
-                    let (r_max, r_min) = if r_hi >= r_lo { (r_hi, r_lo) } else { (r_lo, r_hi) };
+                    let (r_max, r_min) = if r_hi >= r_lo {
+                        (r_hi, r_lo)
+                    } else {
+                        (r_lo, r_hi)
+                    };
                     if r_min >= r_max * 0.78 {
                         continue;
                     }
@@ -1055,7 +1208,11 @@ impl AutoFairPacer {
         let pressure_reason = if gpu >= AUTO_PACE_GPU_HIGH {
             if self.active_cap.is_some() {
                 if cap_struggling {
-                    Some(if low_stutter_at_cap { "step-down-stutter" } else { "step-down" })
+                    Some(if low_stutter_at_cap {
+                        "step-down-stutter"
+                    } else {
+                        "step-down"
+                    })
                 } else if starving {
                     Some("step-down-starvation")
                 } else {
@@ -1076,12 +1233,13 @@ impl AutoFairPacer {
             None
         };
 
-        let stable_lows = active
-            .iter()
-            .all(|c| self.active_cap.is_none_or(|cap| !copy_stuttering(c, f32::from(cap), 0.72)));
-        let has_headroom = self
-            .active_cap
-            .is_some_and(|cap| gpu <= AUTO_PACE_GPU_LOW && lo_fps >= f32::from(cap) * 0.90 && stable_lows);
+        let stable_lows = active.iter().all(|c| {
+            self.active_cap
+                .is_none_or(|cap| !copy_stuttering(c, f32::from(cap), 0.72))
+        });
+        let has_headroom = self.active_cap.is_some_and(|cap| {
+            gpu <= AUTO_PACE_GPU_LOW && lo_fps >= f32::from(cap) * 0.90 && stable_lows
+        });
 
         if let Some(reason) = pressure_reason {
             let since = match self.phase {
@@ -1100,8 +1258,13 @@ impl AutoFairPacer {
                         self.last_failed_tier = Some(prev);
                     }
                     self.active_cap = Some(target);
-                    self.phase = PacerPhase::Cooldown { until: now + AUTO_PACE_COOLDOWN };
-                    return Some(AutoPaceChange { cap: self.active_cap, reason });
+                    self.phase = PacerPhase::Cooldown {
+                        until: now + AUTO_PACE_COOLDOWN,
+                    };
+                    return Some(AutoPaceChange {
+                        cap: self.active_cap,
+                        reason,
+                    });
                 }
             }
         } else if has_headroom {
@@ -1123,8 +1286,13 @@ impl AutoFairPacer {
                     self.last_failed_tier = None;
                 }
                 self.active_cap = next;
-                self.phase = PacerPhase::Cooldown { until: now + AUTO_PACE_COOLDOWN };
-                return Some(AutoPaceChange { cap: next, reason: "headroom" });
+                self.phase = PacerPhase::Cooldown {
+                    until: now + AUTO_PACE_COOLDOWN,
+                };
+                return Some(AutoPaceChange {
+                    cap: next,
+                    reason: "headroom",
+                });
             }
         } else {
             self.pause();
@@ -1176,7 +1344,11 @@ fn next_down_cap(current: Option<u16>, lo_fps: f32, avg_fps: f32, hi_fps: f32) -
 
 fn next_up_cap(current: Option<u16>) -> Option<u16> {
     let cur = current?;
-    AUTO_PACE_TIERS.iter().rev().copied().find(|&tier| tier > cur)
+    AUTO_PACE_TIERS
+        .iter()
+        .rev()
+        .copied()
+        .find(|&tier| tier > cur)
 }
 
 #[cfg(test)]
@@ -1192,7 +1364,11 @@ mod tests {
             fps,
             frame_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
             fps_1pct_low: fps * 0.92,
-            frame_ms_p99: if fps > 0.0 { 1000.0 / (fps * 0.92) } else { 0.0 },
+            frame_ms_p99: if fps > 0.0 {
+                1000.0 / (fps * 0.92)
+            } else {
+                0.0
+            },
             pacing_jitter_ms: 0.4,
             cpu_pct,
             gpu_pct: Some(35.0),
@@ -1231,14 +1407,39 @@ mod tests {
             cpu_history: Vec::new(),
             gpu_history: Vec::new(),
         };
-        let diag = DiagContext { vram_budget_on: true, cpu_balance_on: true, priority_boost_on: false, render_scale: 100 };
+        let diag = DiagContext {
+            vram_budget_on: true,
+            cpu_balance_on: true,
+            priority_boost_on: false,
+            render_scale: 100,
+        };
         let issues = diagnose_issues(&copies, &sys, diag);
-        assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
-        assert!(issues.iter().any(|i| i.title.contains("High GPU memory")), "{issues:?}");
-        assert!(issues.iter().any(|i| i.title.contains("GPU bottleneck")), "{issues:?}");
-        assert!(issues.iter().any(|i| i.title.contains("High CPU load")), "{issues:?}");
-        assert!(issues.iter().any(|i| i.title.contains("Frame pacing stutter")), "{issues:?}");
-        assert!(issues.iter().any(|i| i.title.contains("Window fallback")), "{issues:?}");
+        assert!(
+            issues.iter().any(|i| i.title.contains("Uneven framerates")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.title.contains("High GPU memory")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.title.contains("GPU bottleneck")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.title.contains("High CPU load")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.title.contains("Frame pacing stutter")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.title.contains("Window fallback")),
+            "{issues:?}"
+        );
     }
 
     #[test]
@@ -1267,10 +1468,26 @@ mod tests {
 
     #[test]
     fn parses_linux_proc_and_drm_fdinfo_metrics() {
-        assert_eq!(linux::parse_proc_meminfo("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n"), (8000, 16000));
-        assert_eq!(linux::parse_proc_stat_system("cpu  100 20 80 800 50 10 5 0 0 0\ncpu0 50 10 40 400 25 5 2 0\n"), Some((850, 1065)));
-        assert_eq!(linux::parse_proc_stat_pgid_and_ticks("123 (My Game) R 1 99 3 4 5 6 7 8 9 10 250 150 0 0"), Some((99, 400)));
-        assert_eq!(linux::parse_proc_status_rss_mib("Name:\tgame\nThreads:\t32\nVmRSS:\t  524288 kB\n"), (512, 32));
+        assert_eq!(
+            linux::parse_proc_meminfo("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n"),
+            (8000, 16000)
+        );
+        assert_eq!(
+            linux::parse_proc_stat_system(
+                "cpu  100 20 80 800 50 10 5 0 0 0\ncpu0 50 10 40 400 25 5 2 0\n"
+            ),
+            Some((850, 1065))
+        );
+        assert_eq!(
+            linux::parse_proc_stat_pgid_and_ticks(
+                "123 (My Game) R 1 99 3 4 5 6 7 8 9 10 250 150 0 0"
+            ),
+            Some((99, 400))
+        );
+        assert_eq!(
+            linux::parse_proc_status_rss_mib("Name:\tgame\nThreads:\t32\nVmRSS:\t  524288 kB\n"),
+            (512, 32)
+        );
 
         let amd = "pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t42\ndrm-memory-vram:\t1536 MiB\ndrm-engine-gfx:\t987654321 ns\n";
         let parsed = linux::parse_drm_fdinfo(amd).expect("amdgpu fdinfo parsed");
@@ -1286,12 +1503,22 @@ mod tests {
         // Steam Deck APU (1 GiB carve-out + 7 GiB GTT) reports unified GPU memory.
         let mib = 1024 * 1024u64;
         assert_eq!(
-            linux::effective_amdgpu_vram_mib(978 * mib, 1024 * mib, Some(1800 * mib), Some(7168 * mib)),
+            linux::effective_amdgpu_vram_mib(
+                978 * mib,
+                1024 * mib,
+                Some(1800 * mib),
+                Some(7168 * mib)
+            ),
             (2778, 8192, true)
         );
         // Discrete GPU (8 GiB VRAM + 16 GiB GTT) keeps dedicated VRAM only.
         assert_eq!(
-            linux::effective_amdgpu_vram_mib(6000 * mib, 8192 * mib, Some(2000 * mib), Some(16384 * mib)),
+            linux::effective_amdgpu_vram_mib(
+                6000 * mib,
+                8192 * mib,
+                Some(2000 * mib),
+                Some(16384 * mib)
+            ),
             (6000, 8192, false)
         );
 
@@ -1299,10 +1526,19 @@ mod tests {
         assert_eq!(linux::parse_cpu_list("0,4"), vec![0, 4]);
         assert_eq!(linux::parse_cpu_list("0-1, 4-5"), vec![0, 1, 4, 5]);
         let strided_4c8t = vec![vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]];
-        assert_eq!(linux::partition_physical_cores(&strided_4c8t, 2), vec![vec![0, 1, 4, 5], vec![2, 3, 6, 7]]);
-        assert_eq!(linux::partition_physical_cores(&strided_4c8t, 4), vec![vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]]);
+        assert_eq!(
+            linux::partition_physical_cores(&strided_4c8t, 2),
+            vec![vec![0, 1, 4, 5], vec![2, 3, 6, 7]]
+        );
+        assert_eq!(
+            linux::partition_physical_cores(&strided_4c8t, 4),
+            vec![vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]]
+        );
         let adjacent_4c8t = vec![vec![0, 1], vec![2, 3], vec![4, 5], vec![6, 7]];
-        assert_eq!(linux::partition_physical_cores(&adjacent_4c8t, 2), vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
+        assert_eq!(
+            linux::partition_physical_cores(&adjacent_4c8t, 2),
+            vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
+        );
 
         // GPU % smoothing ignores 0% inter-frame idle gaps when DRM fdinfo shows active load,
         // and dampens 0% <-> 100% instantaneous sysfs spikes.
@@ -1310,21 +1546,48 @@ mod tests {
         for sys in [100.0, 0.0, 100.0, 0.0, 100.0] {
             ema = linux::smooth_linux_gpu_pct(ema, Some(sys), Some(60.0));
             let v = ema.expect("smoothed value");
-            assert!((60.0..=70.0).contains(&v), "expected steady ~60-68% GPU, got {v}");
+            assert!(
+                (60.0..=70.0).contains(&v),
+                "expected steady ~60-68% GPU, got {v}"
+            );
         }
         let s1 = linux::smooth_linux_gpu_pct(Some(80.0), Some(0.0), None).unwrap();
-        assert!((50.0..=55.0).contains(&s1), "sysfs-only EMA should damp 80->0 jump, got {s1}");
+        assert!(
+            (50.0..=55.0).contains(&s1),
+            "sysfs-only EMA should damp 80->0 jump, got {s1}"
+        );
     }
 
     #[test]
     fn capture_classification_keeps_loading_panes_starting_and_flags_real_dwm_fallback() {
-        assert_eq!(classify_capture(false, false, false, false, false), CaptureKind::Starting);
-        assert_eq!(classify_capture(false, false, false, true, false), CaptureKind::GpuShared);
-        assert_eq!(classify_capture(false, false, true, false, false), CaptureKind::DwmFallback);
-        assert_eq!(classify_capture(false, false, true, true, false), CaptureKind::DwmFallback);
-        assert_eq!(classify_capture(false, true, true, true, false), CaptureKind::GpuShared);
-        assert_eq!(classify_capture(false, true, false, true, true), CaptureKind::PixelCopy);
-        assert_eq!(classify_capture(true, true, true, true, false), CaptureKind::Starting);
+        assert_eq!(
+            classify_capture(false, false, false, false, false),
+            CaptureKind::Starting
+        );
+        assert_eq!(
+            classify_capture(false, false, false, true, false),
+            CaptureKind::GpuShared
+        );
+        assert_eq!(
+            classify_capture(false, false, true, false, false),
+            CaptureKind::DwmFallback
+        );
+        assert_eq!(
+            classify_capture(false, false, true, true, false),
+            CaptureKind::DwmFallback
+        );
+        assert_eq!(
+            classify_capture(false, true, true, true, false),
+            CaptureKind::GpuShared
+        );
+        assert_eq!(
+            classify_capture(false, true, false, true, true),
+            CaptureKind::PixelCopy
+        );
+        assert_eq!(
+            classify_capture(true, true, true, true, false),
+            CaptureKind::Starting
+        );
     }
 
     #[test]
@@ -1350,7 +1613,9 @@ mod tests {
         let mut p2 = mk_copy(1, 60.0, 24.0, CaptureKind::GpuShared);
         p2.monitor = 1;
         p2.monitor_hz = 60;
-        assert!(diagnose_issues(&[p1.clone(), p2.clone()], &sys, DiagContext::default()).is_empty());
+        assert!(
+            diagnose_issues(&[p1.clone(), p2.clone()], &sys, DiagContext::default()).is_empty()
+        );
 
         let mut p1_half = p1.clone();
         p1_half.fps = 45.0;
@@ -1364,7 +1629,10 @@ mod tests {
         p2_slow.fps = 35.0;
         p2_slow.fps_1pct_low = 32.0;
         let issues = diagnose_issues(&[p1, p2_slow], &sys, DiagContext::default());
-        assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
+        assert!(
+            issues.iter().any(|i| i.title.contains("Uneven framerates")),
+            "{issues:?}"
+        );
     }
 
     #[test]
@@ -1388,15 +1656,29 @@ mod tests {
             cpu_history: Vec::new(),
             gpu_history: Vec::new(),
         };
-        let diag = DiagContext { vram_budget_on: true, cpu_balance_on: true, priority_boost_on: true, render_scale: 100 };
+        let diag = DiagContext {
+            vram_budget_on: true,
+            cpu_balance_on: true,
+            priority_boost_on: true,
+            render_scale: 100,
+        };
         let issues = diagnose_issues(&[c0.clone(), c1.clone()], &sys, diag);
-        let gpu_issue = issues.iter().find(|i| i.title.contains("GPU bottleneck")).expect("gpu issue");
+        let gpu_issue = issues
+            .iter()
+            .find(|i| i.title.contains("GPU bottleneck"))
+            .expect("gpu issue");
         assert_eq!(gpu_issue.fix, Some(PerfFix::SetRenderScale(33)));
 
         // Already at 33%: falls back to half-refresh rather than suggesting a lower scale.
-        let diag33 = DiagContext { render_scale: 33, ..diag };
+        let diag33 = DiagContext {
+            render_scale: 33,
+            ..diag
+        };
         let issues33 = diagnose_issues(&[c0, c1], &sys, diag33);
-        let gpu_issue33 = issues33.iter().find(|i| i.title.contains("GPU bottleneck")).expect("gpu issue at 33%");
+        let gpu_issue33 = issues33
+            .iter()
+            .find(|i| i.title.contains("GPU bottleneck"))
+            .expect("gpu issue at 33%");
         assert_eq!(gpu_issue33.fix, Some(PerfFix::SetHalfRefresh));
     }
 
@@ -1412,11 +1694,19 @@ mod tests {
         let mut tracker = IssueTracker::default();
 
         // Single transient spike must not surface.
-        assert!(tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")]).is_empty());
+        assert!(
+            tracker
+                .update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")])
+                .is_empty()
+        );
         assert!(tracker.update(vec![]).is_empty());
 
         // Two consecutive samples surface the notice.
-        assert!(tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")]).is_empty());
+        assert!(
+            tracker
+                .update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")])
+                .is_empty()
+        );
         let active = tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 98%")]);
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].kind, IssueKind::GpuBottleneck);
@@ -1449,41 +1739,105 @@ mod tests {
         p2.monitor_hz = 60;
 
         // Transient spikes (< 5 s) must not engage.
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0), None);
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(4)), None);
+        assert_eq!(
+            pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0),
+            None
+        );
+        assert_eq!(
+            pacer.update(
+                &[p1.clone(), p2.clone()],
+                Some(100.0),
+                t0 + Duration::from_secs(4)
+            ),
+            None
+        );
         // Sustained 5 s starvation engages 30 FPS fair-share lock.
-        let ch = pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(5)).expect("engaged");
+        let ch = pacer
+            .update(
+                &[p1.clone(), p2.clone()],
+                Some(100.0),
+                t0 + Duration::from_secs(5),
+            )
+            .expect("engaged");
         assert_eq!(ch.cap, Some(30));
         assert_eq!(pacer.active_cap, Some(30));
 
         // Already at floor (30 FPS): continued pressure does not spam changes.
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0 + Duration::from_secs(20)), None);
+        assert_eq!(
+            pacer.update(
+                &[p1.clone(), p2.clone()],
+                Some(96.0),
+                t0 + Duration::from_secs(20)
+            ),
+            None
+        );
 
         // Sustained GPU headroom at 30/30 FPS steps back up 30 -> 45 -> 60 -> None.
         let mut t = t0 + Duration::from_secs(21);
         let p1_30 = mk_copy(0, 30.0, 20.0, CaptureKind::PixelCopy);
         let p2_30 = mk_copy(1, 30.0, 20.0, CaptureKind::PixelCopy);
-        assert_eq!(pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t), None);
-        assert_eq!(pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t + Duration::from_secs(7)), None);
+        assert_eq!(
+            pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t),
+            None
+        );
+        assert_eq!(
+            pacer.update(
+                &[p1_30.clone(), p2_30.clone()],
+                Some(65.0),
+                t + Duration::from_secs(7)
+            ),
+            None
+        );
         t += Duration::from_secs(8);
-        assert_eq!(pacer.update(&[p1_30, p2_30], Some(65.0), t), Some(AutoPaceChange { cap: Some(45), reason: "headroom" }));
+        assert_eq!(
+            pacer.update(&[p1_30, p2_30], Some(65.0), t),
+            Some(AutoPaceChange {
+                cap: Some(45),
+                reason: "headroom"
+            })
+        );
 
         // Cooldown holds steady for 8 s, then 8 s of headroom at 45/45 steps up to 60.
         let p1_45 = mk_copy(0, 45.0, 20.0, CaptureKind::PixelCopy);
         let p2_45 = mk_copy(1, 45.0, 20.0, CaptureKind::PixelCopy);
-        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t + Duration::from_secs(5)), None);
+        assert_eq!(
+            pacer.update(
+                &[p1_45.clone(), p2_45.clone()],
+                Some(60.0),
+                t + Duration::from_secs(5)
+            ),
+            None
+        );
         t += Duration::from_secs(9);
-        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t), None);
+        assert_eq!(
+            pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t),
+            None
+        );
         t += Duration::from_secs(8);
-        assert_eq!(pacer.update(&[p1_45, p2_45], Some(60.0), t), Some(AutoPaceChange { cap: Some(60), reason: "headroom" }));
+        assert_eq!(
+            pacer.update(&[p1_45, p2_45], Some(60.0), t),
+            Some(AutoPaceChange {
+                cap: Some(60),
+                reason: "headroom"
+            })
+        );
 
         // Sustained headroom at 60/60 releases back to None (uncapped Display).
         let p1_60 = mk_copy(0, 60.0, 20.0, CaptureKind::PixelCopy);
         let p2_60 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
         t += Duration::from_secs(9);
-        assert_eq!(pacer.update(&[p1_60.clone(), p2_60.clone()], Some(55.0), t), None);
+        assert_eq!(
+            pacer.update(&[p1_60.clone(), p2_60.clone()], Some(55.0), t),
+            None
+        );
         t += Duration::from_secs(8);
-        assert_eq!(pacer.update(&[p1_60, p2_60], Some(55.0), t), Some(AutoPaceChange { cap: None, reason: "headroom" }));
+        assert_eq!(
+            pacer.update(&[p1_60, p2_60], Some(55.0), t),
+            Some(AutoPaceChange {
+                cap: None,
+                reason: "headroom"
+            })
+        );
         assert_eq!(pacer.active_cap, None);
     }
 
@@ -1497,8 +1851,14 @@ mod tests {
         p1.monitor_hz = 90;
         let mut p2 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
         p2.monitor_hz = 60;
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0), None);
-        assert_eq!(pacer.update(&[p1, p2], Some(96.0), t0 + Duration::from_secs(6)), None);
+        assert_eq!(
+            pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0),
+            None
+        );
+        assert_eq!(
+            pacer.update(&[p1, p2], Some(96.0), t0 + Duration::from_secs(6)),
+            None
+        );
         assert_eq!(pacer.active_cap, None);
 
         // Bottlenecked mixed-refresh with real 1%-low + MAD jitter stutter (44 FPS / 25 low /
@@ -1509,9 +1869,24 @@ mod tests {
         b1.pacing_jitter_ms = 6.0;
         let mut b2 = mk_copy(1, 35.0, 35.0, CaptureKind::PixelCopy);
         b2.monitor_hz = 60;
-        assert_eq!(pacer.update(&[b1.clone(), b2.clone()], Some(99.0), t0 + Duration::from_secs(10)), None);
-        let ch = pacer.update(&[b1, b2], Some(99.0), t0 + Duration::from_secs(15)).expect("stutter engaged");
-        assert_eq!(ch, AutoPaceChange { cap: Some(30), reason: "starvation+stutter" });
+        assert_eq!(
+            pacer.update(
+                &[b1.clone(), b2.clone()],
+                Some(99.0),
+                t0 + Duration::from_secs(10)
+            ),
+            None
+        );
+        let ch = pacer
+            .update(&[b1, b2], Some(99.0), t0 + Duration::from_secs(15))
+            .expect("stutter engaged");
+        assert_eq!(
+            ch,
+            AutoPaceChange {
+                cap: Some(30),
+                reason: "starvation+stutter"
+            }
+        );
 
         // Reset and test moderate bottleneck (58 vs 48 FPS -> locks 45 FPS), then solo release.
         pacer.reset();
@@ -1519,10 +1894,24 @@ mod tests {
         s1.monitor_hz = 90;
         let mut s2 = mk_copy(1, 48.0, 25.0, CaptureKind::PixelCopy);
         s2.monitor_hz = 60;
-        assert_eq!(pacer.update(&[s1.clone(), s2.clone()], Some(97.0), t0 + Duration::from_secs(20)), None);
         assert_eq!(
-            pacer.update(&[s1.clone(), s2.clone()], Some(97.0), t0 + Duration::from_secs(25)),
-            Some(AutoPaceChange { cap: Some(45), reason: "starvation" })
+            pacer.update(
+                &[s1.clone(), s2.clone()],
+                Some(97.0),
+                t0 + Duration::from_secs(20)
+            ),
+            None
+        );
+        assert_eq!(
+            pacer.update(
+                &[s1.clone(), s2.clone()],
+                Some(97.0),
+                t0 + Duration::from_secs(25)
+            ),
+            Some(AutoPaceChange {
+                cap: Some(45),
+                reason: "starvation"
+            })
         );
 
         // Once locked at 45 FPS and both copies hold 45/45 FPS, isolated 1-2 frame GC hitches
@@ -1535,15 +1924,28 @@ mod tests {
         h2.monitor_hz = 60;
         h2.fps_1pct_low = 30.0;
         h2.pacing_jitter_ms = 0.8;
-        assert_eq!(pacer.update(&[h1.clone(), h2.clone()], Some(98.0), t0 + Duration::from_secs(34)), None);
-        assert_eq!(pacer.update(&[h1, h2], Some(98.0), t0 + Duration::from_secs(41)), None);
+        assert_eq!(
+            pacer.update(
+                &[h1.clone(), h2.clone()],
+                Some(98.0),
+                t0 + Duration::from_secs(34)
+            ),
+            None
+        );
+        assert_eq!(
+            pacer.update(&[h1, h2], Some(98.0), t0 + Duration::from_secs(41)),
+            None
+        );
         assert_eq!(pacer.active_cap, Some(45));
 
         // P2 exits -> immediately releases back to uncapped solo play.
         s2.gone = true;
         assert_eq!(
             pacer.update(&[s1, s2], Some(97.0), t0 + Duration::from_secs(42)),
-            Some(AutoPaceChange { cap: None, reason: "solo" })
+            Some(AutoPaceChange {
+                cap: None,
+                reason: "solo"
+            })
         );
         assert_eq!(pacer.active_cap, None);
     }
@@ -1564,12 +1966,41 @@ mod tests {
 
         // Pause when closing menu holds off for AUTO_PACE_SETTLE (5 s) before counting.
         pacer.pause_until_settled(t0);
-        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(4)), None);
-        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(5)), None);
-        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(9)), None);
+        assert_eq!(
+            pacer.update(
+                &[c1.clone(), c2.clone()],
+                Some(99.0),
+                t0 + Duration::from_secs(4)
+            ),
+            None
+        );
+        assert_eq!(
+            pacer.update(
+                &[c1.clone(), c2.clone()],
+                Some(99.0),
+                t0 + Duration::from_secs(5)
+            ),
+            None
+        );
+        assert_eq!(
+            pacer.update(
+                &[c1.clone(), c2.clone()],
+                Some(99.0),
+                t0 + Duration::from_secs(9)
+            ),
+            None
+        );
         // After 5 s settle + 5 s hold, 58/68 FPS tries 60 FPS first (never skipping to 45 FPS).
-        let ch = pacer.update(&[c1, c2], Some(99.0), t0 + Duration::from_secs(10)).expect("engaged at 60");
-        assert_eq!(ch, AutoPaceChange { cap: Some(60), reason: "stutter" });
+        let ch = pacer
+            .update(&[c1, c2], Some(99.0), t0 + Duration::from_secs(10))
+            .expect("engaged at 60");
+        assert_eq!(
+            ch,
+            AutoPaceChange {
+                cap: Some(60),
+                reason: "stutter"
+            }
+        );
 
         // Once settled at 60/60 FPS, isolated GC hitches with low MAD jitter hold steady at 60 FPS.
         let mut g1 = mk_copy(0, 60.0, 25.0, CaptureKind::PixelCopy);
@@ -1580,8 +2011,18 @@ mod tests {
         g2.monitor_hz = 60;
         g2.fps_1pct_low = 32.0;
         g2.pacing_jitter_ms = 0.8;
-        assert_eq!(pacer.update(&[g1.clone(), g2.clone()], Some(98.0), t0 + Duration::from_secs(19)), None);
-        assert_eq!(pacer.update(&[g1, g2], Some(98.0), t0 + Duration::from_secs(26)), None);
+        assert_eq!(
+            pacer.update(
+                &[g1.clone(), g2.clone()],
+                Some(98.0),
+                t0 + Duration::from_secs(19)
+            ),
+            None
+        );
+        assert_eq!(
+            pacer.update(&[g1, g2], Some(98.0), t0 + Duration::from_secs(26)),
+            None
+        );
         assert_eq!(pacer.active_cap, Some(60));
     }
 }

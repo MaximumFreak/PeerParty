@@ -29,6 +29,7 @@
 //! authentication: anyone on the LAN can watch pings and claim a peer's id over TCP.
 //! The bridge trusts its LAN, as the games' own LAN modes do.
 
+use crate::sync::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
@@ -36,7 +37,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
-use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -325,7 +325,11 @@ impl Conn {
     /// The biggest frame this connection carries: PUBLIC_FRAME_MAX for a public
     /// stranger's (the ones `scrub_as` was set for), else MAX_FRAME.
     pub(crate) fn frame_max(&self) -> usize {
-        if self.scrub.get().is_some() { PUBLIC_FRAME_MAX } else { MAX_FRAME }
+        if self.scrub.get().is_some() {
+            PUBLIC_FRAME_MAX
+        } else {
+            MAX_FRAME
+        }
     }
 
     /// Queues a message. Never blocks; a dead connection drops it. False only when it was
@@ -361,7 +365,9 @@ impl Conn {
             return false;
         }
         let guard = self.tx.lock();
-        let Some(tx) = guard.as_ref() else { return true };
+        let Some(tx) = guard.as_ref() else {
+            return true;
+        };
         let len = frame.len();
         if self.queued.fetch_add(len, Ordering::Relaxed) + len > SEND_QUEUE_MAX {
             self.queued.fetch_sub(len, Ordering::Relaxed);
@@ -376,7 +382,6 @@ impl Conn {
         }
         true
     }
-
 
     fn set_udp(&self, addr: Option<SocketAddr>) {
         let mut guard = self.udp.lock();
@@ -396,7 +401,8 @@ impl Conn {
             tx(bytes);
             return true;
         }
-        self.udp_addr().is_some_and(|to| self.data.send_to(bytes, to).is_ok())
+        self.udp_addr()
+            .is_some_and(|to| self.data.send_to(bytes, to).is_ok())
     }
 
     /// Zero-allocation UDP fast path for `Msg::ChanData`: encodes directly into a stack
@@ -406,7 +412,15 @@ impl Conn {
         if self.udp_ok.load(Ordering::Relaxed) {
             let seq = self.peer_seq.load(Ordering::Relaxed);
             let mut buf = [0u8; MAX_DATAGRAM];
-            if let Some(len) = encode_unreliable_chan(self.local, seq.then_some(self.epoch), socket, channel, reliable, data, &mut buf) {
+            if let Some(len) = encode_unreliable_chan(
+                self.local,
+                seq.then_some(self.epoch),
+                socket,
+                channel,
+                reliable,
+                data,
+                &mut buf,
+            ) {
                 if let Some(tx) = &self.dgram_tx {
                     if seq {
                         set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
@@ -424,7 +438,12 @@ impl Conn {
                 }
             }
         }
-        self.send(&Msg::ChanData { socket: socket.into(), channel, reliable, data: data.to_vec() });
+        self.send(&Msg::ChanData {
+            socket: socket.into(),
+            channel,
+            reliable,
+            data: data.to_vec(),
+        });
     }
 
     /// Whether our datagrams to this peer carry sequence numbers.
@@ -485,8 +504,15 @@ impl Reaper {
     fn cut_later(conn: Arc<Conn>, at: Instant) {
         static REAPER: OnceLock<Option<&'static Reaper>> = OnceLock::new();
         let reaper = *REAPER.get_or_init(|| {
-            let r: &'static Reaper = Box::leak(Box::new(Reaper { due: Mutex::new(Vec::new()), wake: Condvar::new() }));
-            thread::Builder::new().name("peerparty-retire".into()).spawn(move || r.run()).ok().map(|_| r)
+            let r: &'static Reaper = Box::leak(Box::new(Reaper {
+                due: Mutex::new(Vec::new()),
+                wake: Condvar::new(),
+            }));
+            thread::Builder::new()
+                .name("peerparty-retire".into())
+                .spawn(move || r.run())
+                .ok()
+                .map(|_| r)
         });
         match reaper {
             Some(r) => {
@@ -504,7 +530,9 @@ impl Reaper {
         let mut due = self.due.lock();
         loop {
             let now = Instant::now();
-            let (cut, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *due).into_iter().partition(|(at, _)| *at <= now);
+            let (cut, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *due)
+                .into_iter()
+                .partition(|(at, _)| *at <= now);
             *due = keep;
             if !cut.is_empty() {
                 drop(due);
@@ -515,7 +543,11 @@ impl Reaper {
                 continue;
             }
             due = match due.iter().map(|(at, _)| *at).min() {
-                Some(next) => self.wake.wait_timeout(due, next.saturating_duration_since(now)).0,
+                Some(next) => {
+                    self.wake
+                        .wait_timeout(due, next.saturating_duration_since(now))
+                        .0
+                }
                 None => self.wake.wait(due),
             };
         }
@@ -544,7 +576,11 @@ impl SeqWindow {
         let ahead = seq.wrapping_sub(self.newest) as i32;
         if ahead > 0 {
             let ahead = ahead as u32;
-            self.seen = if ahead >= SEQ_WINDOW { 0 } else { self.seen << ahead };
+            self.seen = if ahead >= SEQ_WINDOW {
+                0
+            } else {
+                self.seen << ahead
+            };
             self.seen |= 1;
             self.newest = seq;
             return true;
@@ -610,7 +646,9 @@ fn elsewhere(from: SocketAddr, tcp: SocketAddr, said: Option<SocketAddr>) -> boo
 fn foreign_ok(kind: u8, body: &[u8], ours: u32, theirs: Option<u32>) -> bool {
     match kind {
         DGRAM_PONG => parse_caps(body).is_some_and(|(_, _, echo)| echo == Some(ours)),
-        DGRAM_PING => theirs.is_some() && parse_caps(body).is_some_and(|(_, e, _)| Some(e) == theirs),
+        DGRAM_PING => {
+            theirs.is_some() && parse_caps(body).is_some_and(|(_, e, _)| Some(e) == theirs)
+        }
         DGRAM_SEQ => theirs.is_some() && parse_seq(body).is_some_and(|(e, _, _)| Some(e) == theirs),
         _ => false,
     }
@@ -703,7 +741,11 @@ impl Upgrades {
     pub(crate) fn timed_out(&self, n: u32, within: Duration) -> Vec<(PeerId, u32)> {
         let mut t = self.timeouts.lock();
         t.retain(|_, (_, at)| at.elapsed() < within);
-        let mut out: Vec<(PeerId, u32)> = t.iter().filter(|(_, (k, _))| *k >= n).map(|(p, (k, _))| (*p, *k)).collect();
+        let mut out: Vec<(PeerId, u32)> = t
+            .iter()
+            .filter(|(_, (k, _))| *k >= n)
+            .map(|(p, (k, _))| (*p, *k))
+            .collect();
         out.sort();
         out
     }
@@ -713,7 +755,9 @@ impl Upgrades {
     /// at every beacon: each try holds a thread for a handshake timeout.
     fn backing_off(&self, id: PeerId) -> bool {
         let t = self.timeouts.lock();
-        t.get(&id).is_some_and(|(n, at)| *n >= 3 && at.elapsed() < Duration::from_secs((u64::from(*n) * 5).min(30)))
+        t.get(&id).is_some_and(|(n, at)| {
+            *n >= 3 && at.elapsed() < Duration::from_secs((u64::from(*n) * 5).min(30))
+        })
     }
 
     fn dialed(&self, id: PeerId, timed_out: bool) {
@@ -743,7 +787,10 @@ fn wanted(id: PeerId, cfg: &Config, sink: &Arc<dyn Sink>, upgrades: &Upgrades) -
     }
     let now = Instant::now();
     let mut last = upgrades.last.lock();
-    if last.get(&id).is_some_and(|t| now.duration_since(*t) < cfg.lan_upgrade_every) {
+    if last
+        .get(&id)
+        .is_some_and(|t| now.duration_since(*t) < cfg.lan_upgrade_every)
+    {
         return false;
     }
     last.retain(|_, t| now.duration_since(*t) < cfg.lan_upgrade_every);
@@ -752,7 +799,9 @@ fn wanted(id: PeerId, cfg: &Config, sink: &Arc<dyn Sink>, upgrades: &Upgrades) -
     }
     last.insert(id, now);
     let n = upgrades.tries.fetch_add(1, Ordering::Relaxed) + 1;
-    sink.log(&format!("lan {id} is on our LAN too: trying the LAN path ({n} tries so far)"));
+    sink.log(&format!(
+        "lan {id} is on our LAN too: trying the LAN path ({n} tries so far)"
+    ));
     true
 }
 
@@ -791,7 +840,11 @@ fn datagram(kind: u8, from: PeerId, body: &[u8]) -> Vec<u8> {
 /// and a sequence number of 0 for `set_seq` to fill in once it is sent) or plain.
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) fn unreliable_datagram(from: PeerId, epoch: Option<u32>, msg: &Msg) -> Vec<u8> {
-    let kind = if epoch.is_some() { DGRAM_SEQ } else { DGRAM_MSG };
+    let kind = if epoch.is_some() {
+        DGRAM_SEQ
+    } else {
+        DGRAM_MSG
+    };
     let mut d = datagram_head(kind, from, SEQ_HEADER + 256);
     if let Some(epoch) = epoch {
         d.extend_from_slice(&epoch.to_le_bytes());
@@ -802,7 +855,15 @@ pub(crate) fn unreliable_datagram(from: PeerId, epoch: Option<u32>, msg: &Msg) -
 
 /// Encodes a `Msg::ChanData` datagram directly into `out`, returning the written length
 /// when it fits (byte-for-byte identical to `unreliable_datagram` for `Msg::ChanData`).
-fn encode_unreliable_chan(from: PeerId, epoch: Option<u32>, socket: &str, channel: u8, reliable: bool, data: &[u8], out: &mut [u8]) -> Option<usize> {
+fn encode_unreliable_chan(
+    from: PeerId,
+    epoch: Option<u32>,
+    socket: &str,
+    channel: u8,
+    reliable: bool,
+    data: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
     let seq_len = if epoch.is_some() { SEQ_HEADER } else { 0 };
     // Wire layout of Msg::ChanData: tag(1) + socket_len(4) + socket + channel(1) + reliable(1) + data_len(4) + data.
     let total = DGRAM_HEADER
@@ -815,7 +876,11 @@ fn encode_unreliable_chan(from: PeerId, epoch: Option<u32>, socket: &str, channe
     }
     let socket_len = u32::try_from(socket.len()).ok()?;
     let data_len = u32::try_from(data.len()).ok()?;
-    let kind = if epoch.is_some() { DGRAM_SEQ } else { DGRAM_MSG };
+    let kind = if epoch.is_some() {
+        DGRAM_SEQ
+    } else {
+        DGRAM_MSG
+    };
     let mut pos = 0;
     let mut put = |bytes: &[u8]| {
         out[pos..pos + bytes.len()].copy_from_slice(bytes);
@@ -908,7 +973,10 @@ fn handle_datagram(
             }
             if !conn.udp_ok.swap(true, Ordering::Relaxed) {
                 match from {
-                    Some(from) => sink.log(&format!("lan udp to {peer} works ({})", crate::redact::lan(from))),
+                    Some(from) => sink.log(&format!(
+                        "lan udp to {peer} works ({})",
+                        crate::redact::lan(from)
+                    )),
                     None => sink.log(&format!("lan udp to {peer} works (tunnel)")),
                 }
             }
@@ -923,7 +991,8 @@ fn handle_datagram(
             }
         }
         DGRAM_MSG => {
-            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body) {
+            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
+            {
                 sink.chan_data(conn, socket, channel, reliable, data);
             }
         }
@@ -941,7 +1010,8 @@ fn handle_datagram(
                 }
                 return;
             }
-            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body) {
+            if let Some((socket, channel, reliable, data)) = crate::wire::decode_chan_data_ref(body)
+            {
                 sink.chan_data(conn, socket, channel, reliable, data);
             }
         }
@@ -952,16 +1022,32 @@ fn handle_datagram(
 impl Mesh {
     /// Dials a peer at a port on this PC (e.g. a relayed connection's local end), as for a beacon.
     pub fn dial_local(&self, port: u16, id: PeerId) {
-        dial(Ipv4Addr::LOCALHOST.into(), port, id, false, &self.cfg, &self.sink, &self.dialing, &self.data, &self.upgrades);
+        dial(
+            Ipv4Addr::LOCALHOST.into(),
+            port,
+            id,
+            false,
+            &self.cfg,
+            &self.sink,
+            &self.dialing,
+            &self.data,
+            &self.upgrades,
+        );
     }
 
     /// Attaches a direct in-process internet tunnel without loopback sockets.
-    pub fn attach_direct(&self, tunnel: crate::inet::DirectTunnel, expect: Option<PeerId>) -> io::Result<()> {
+    pub fn attach_direct(
+        &self,
+        tunnel: crate::inet::DirectTunnel,
+        expect: Option<PeerId>,
+    ) -> io::Result<()> {
         let (cfg, sink, data) = (self.cfg.clone(), self.sink.clone(), self.data.clone());
         thread::Builder::new()
             .name("peerparty-handshake".into())
             .spawn(move || {
-                if let Err(err) = handshake(Transport::Direct(tunnel), &cfg, &sink, &data, expect, false) {
+                if let Err(err) =
+                    handshake(Transport::Direct(tunnel), &cfg, &sink, &data, expect, false)
+                {
                     sink.log(&format!("lan tunnel handshake failed: {err}"));
                 }
             })?;
@@ -1088,7 +1174,11 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     let udp = discovery_socket(cfg.discovery_port)?;
     let data = Arc::new(UdpSocket::bind((crate::bind_ip(), 0))?);
     data.set_read_timeout(Some(Duration::from_millis(500)))?;
-    let own = vec![crate::own::tcp(port), crate::own::udp(cfg.discovery_port), crate::own::udp(data.local_addr()?.port())];
+    let own = vec![
+        crate::own::tcp(port),
+        crate::own::udp(cfg.discovery_port),
+        crate::own::udp(data.local_addr()?.port()),
+    ];
     let stop = Arc::new(AtomicBool::new(false));
     let cfg = Arc::new(cfg);
     let dialing = Arc::new(Mutex::new(HashSet::new()));
@@ -1157,7 +1247,13 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
             port,
         }
         .encode();
-        let (sink, dialing, data, upgrades, heard) = (sink.clone(), dialing.clone(), data.clone(), upgrades.clone(), heard.clone());
+        let (sink, dialing, data, upgrades, heard) = (
+            sink.clone(),
+            dialing.clone(),
+            data.clone(),
+            upgrades.clone(),
+            heard.clone(),
+        );
         thread::Builder::new()
             .name("peerparty-beacon".into())
             .spawn(move || {
@@ -1175,7 +1271,9 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                     if !lan {
                         board = None;
                         board_tried = None;
-                    } else if board.is_none() && board_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    } else if board.is_none()
+                        && board_tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                    {
                         board_tried = Some(Instant::now());
                         board = Board::open(&cfg, port);
                     }
@@ -1202,7 +1300,17 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         let others = board.others(&cfg);
                         for &(id, tcp) in &others {
                             if wanted(id, &cfg, &sink, &upgrades) {
-                                dial(Ipv4Addr::LOCALHOST.into(), tcp, id, true, &cfg, &sink, &dialing, &data, &upgrades);
+                                dial(
+                                    Ipv4Addr::LOCALHOST.into(),
+                                    tcp,
+                                    id,
+                                    true,
+                                    &cfg,
+                                    &sink,
+                                    &dialing,
+                                    &data,
+                                    &upgrades,
+                                );
                             }
                         }
                         // A beacon sent to this PC's address (an extra target) reaches
@@ -1211,7 +1319,9 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         let mut now_heard: Vec<(PeerId, IpAddr, u16)> = {
                             let mut h = heard.lock();
                             h.retain(|_, (_, _, at)| at.elapsed() < HEARD_FOR);
-                            h.iter().map(|(id, (ip, port, _))| (*id, *ip, *port)).collect()
+                            h.iter()
+                                .map(|(id, (ip, port, _))| (*id, *ip, *port))
+                                .collect()
                         };
                         now_heard.sort();
                         if now_heard != shared {
@@ -1233,7 +1343,13 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     let data_for_dials = data.clone();
     {
         let data = data_for_dials;
-        let (cfg, sink, stop, dialing, upgrades) = (cfg.clone(), sink.clone(), stop.clone(), dialing.clone(), upgrades.clone());
+        let (cfg, sink, stop, dialing, upgrades) = (
+            cfg.clone(),
+            sink.clone(),
+            stop.clone(),
+            dialing.clone(),
+            upgrades.clone(),
+        );
         thread::Builder::new()
             .name("peerparty-discovery".into())
             .spawn(move || {
@@ -1256,21 +1372,46 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                     if b.port == 0 {
                         continue;
                     }
-                    if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback() {
+                    if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback()
+                    {
                         let mut h = heard.lock();
                         if h.len() < 256 || h.contains_key(&b.id) {
                             h.insert(b.id, (from.ip(), b.port, Instant::now()));
                         }
                     }
-                    if !cfg.lan() || b.id == cfg.me || b.game != cfg.game || upgrades.backing_off(b.id) || !wanted(b.id, &cfg, &sink, &upgrades) {
+                    if !cfg.lan()
+                        || b.id == cfg.me
+                        || b.game != cfg.game
+                        || upgrades.backing_off(b.id)
+                        || !wanted(b.id, &cfg, &sink, &upgrades)
+                    {
                         continue;
                     }
-                    dial(from.ip(), b.port, b.id, true, &cfg, &sink, &dialing, &data, &upgrades);
+                    dial(
+                        from.ip(),
+                        b.port,
+                        b.id,
+                        true,
+                        &cfg,
+                        &sink,
+                        &dialing,
+                        &data,
+                        &upgrades,
+                    );
                 }
             })?;
     }
 
-    Ok(Mesh { port, stop, cfg, sink, dialing, data, upgrades, _own: own })
+    Ok(Mesh {
+        port,
+        stop,
+        cfg,
+        sink,
+        dialing,
+        data,
+        upgrades,
+        _own: own,
+    })
 }
 
 struct WaitingGuard(Arc<AtomicUsize>);
@@ -1325,29 +1466,42 @@ fn dial(
         dialing: dialing.clone(),
         key: (id, addr),
     };
-    let (cfg_c, sink_c, data_c, upgrades_c) = (cfg.clone(), sink.clone(), data.clone(), upgrades.clone());
+    let (cfg_c, sink_c, data_c, upgrades_c) =
+        (cfg.clone(), sink.clone(), data.clone(), upgrades.clone());
     if let Err(e) = thread::Builder::new()
         .name("peerparty-dial".into())
         .spawn(move || {
             let _guard = guard;
             if lan && !cfg_c.lan() {
-                sink_c.log(&format!("lan dial {} dropped: LAN discovery was turned off", crate::redact::lan(addr)));
+                sink_c.log(&format!(
+                    "lan dial {} dropped: LAN discovery was turned off",
+                    crate::redact::lan(addr)
+                ));
                 return;
             }
             let connected = TcpStream::connect_timeout(&addr, cfg_c.handshake_timeout);
             // A connect that times out (rather than being refused) is what a firewall that
             // drops connections looks like; this PC's own loopback never has one.
-            let timed_out = matches!(&connected, Err(e) if e.kind() == io::ErrorKind::TimedOut) && !ip.is_loopback();
+            let timed_out = matches!(&connected, Err(e) if e.kind() == io::ErrorKind::TimedOut)
+                && !ip.is_loopback();
             if connected.is_ok() || timed_out {
                 upgrades_c.dialed(id, timed_out);
             }
-            let result = connected.and_then(|s| handshake(Transport::Tcp(s), &cfg_c, &sink_c, &data_c, Some(id), lan));
+            let result = connected.and_then(|s| {
+                handshake(Transport::Tcp(s), &cfg_c, &sink_c, &data_c, Some(id), lan)
+            });
             if let Err(e) = result {
-                sink_c.log(&format!("lan dial {} failed: {e}", crate::redact::lan(addr)));
+                sink_c.log(&format!(
+                    "lan dial {} failed: {e}",
+                    crate::redact::lan(addr)
+                ));
             }
         })
     {
-        sink.log(&format!("lan dial {} spawn failed: {e}", crate::redact::lan(addr)));
+        sink.log(&format!(
+            "lan dial {} spawn failed: {e}",
+            crate::redact::lan(addr)
+        ));
     }
 }
 
@@ -1367,12 +1521,21 @@ impl Board {
         let dir = Self::dir();
         std::fs::create_dir_all(&dir).ok()?;
         // Per game too: one player can be in two games at once.
-        let path = dir.join(format!("{}.{}.peer", cfg.me.hex(), crate::id::game_tag(&cfg.game)));
+        let path = dir.join(format!(
+            "{}.{}.peer",
+            cfg.me.hex(),
+            crate::id::game_tag(&cfg.game)
+        ));
         // Others may read it; nobody may delete it while we run.
         let mut file = crate::sys::open_board(&path).ok()?;
-        writeln!(file, "{}
+        writeln!(
+            file,
+            "{}
 {}
-{}", cfg.game, cfg.discovery_port, tcp).ok()?;
+{}",
+            cfg.game, cfg.discovery_port, tcp
+        )
+        .ok()?;
         file.flush().ok()?;
         Some(Board {
             dir,
@@ -1382,14 +1545,23 @@ impl Board {
     }
 
     fn heard_path(&self, id: PeerId) -> PathBuf {
-        let tag = self.path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.split_once('.')).map(|(_, t)| t.to_string()).unwrap_or_default();
+        let tag = self
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.split_once('.'))
+            .map(|(_, t)| t.to_string())
+            .unwrap_or_default();
         self.dir.join(format!("{}.{tag}.heard", id.hex()))
     }
 
     /// Writes this copy's list of peers heard from other PCs (`<id>.heard`: one
     /// "id ip port" line each), for the other copies on this PC.
     fn share_heard(&mut self, heard: &[(PeerId, IpAddr, u16)]) {
-        let text: String = heard.iter().map(|(id, ip, port)| format!("{} {ip} {port}\n", id.hex())).collect();
+        let text: String = heard
+            .iter()
+            .map(|(id, ip, port)| format!("{} {ip} {port}\n", id.hex()))
+            .collect();
         let path = self.heard_path(self.me());
         if heard.is_empty() {
             let _ = std::fs::remove_file(&path);
@@ -1400,19 +1572,30 @@ impl Board {
 
     /// Our own id (the board file's name).
     fn me(&self) -> PeerId {
-        self.path.file_stem().and_then(|s| s.to_str()).and_then(|s| PeerId::from_hex(s.split('.').next()?)).unwrap_or(PeerId([0; 16]))
+        self.path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| PeerId::from_hex(s.split('.').next()?))
+            .unwrap_or(PeerId([0; 16]))
     }
 
     /// What the copies `others` (live ones, from `others`) heard from other PCs.
     fn heard_by(&self, others: &[(PeerId, u16)]) -> Vec<(PeerId, IpAddr, u16)> {
         let mut out = Vec::new();
         for (other, _) in others {
-            let Ok(text) = std::fs::read_to_string(self.heard_path(*other)) else { continue };
+            let Ok(text) = std::fs::read_to_string(self.heard_path(*other)) else {
+                continue;
+            };
             for line in text.lines().take(256) {
                 let mut f = line.split(' ');
-                let (Some(id), Some(ip), Some(port)) = (f.next(), f.next(), f.next()) else { continue };
-                if let (Some(id), Ok(ip), Ok(port)) = (PeerId::from_hex(id), ip.parse::<IpAddr>(), port.parse::<u16>())
-                    && port != 0
+                let (Some(id), Some(ip), Some(port)) = (f.next(), f.next(), f.next()) else {
+                    continue;
+                };
+                if let (Some(id), Ok(ip), Ok(port)) = (
+                    PeerId::from_hex(id),
+                    ip.parse::<IpAddr>(),
+                    port.parse::<u16>(),
+                ) && port != 0
                     && !ip.is_loopback()
                     && !ip.is_unspecified()
                 {
@@ -1475,7 +1658,10 @@ impl Drop for Board {
 /// The broadcast address of each IPv4 network this PC is on (not loopback, not a
 /// single-address one), from its address and mask.
 pub(crate) fn subnet_broadcasts() -> Vec<Ipv4Addr> {
-    let mut out: Vec<Ipv4Addr> = crate::sys::ipv4_networks().into_iter().filter_map(|(a, m)| directed_broadcast(a, m)).collect();
+    let mut out: Vec<Ipv4Addr> = crate::sys::ipv4_networks()
+        .into_iter()
+        .filter_map(|(a, m)| directed_broadcast(a, m))
+        .collect();
     out.sort();
     out.dedup();
     out
@@ -1513,7 +1699,13 @@ fn handshake(
             }
             let writer = stream.try_clone()?;
             let reader = stream.try_clone()?;
-            (addr, TransportHandle::Tcp(stream), TransportReader::Tcp(reader), TransportWriter::Tcp(writer), None)
+            (
+                addr,
+                TransportHandle::Tcp(stream),
+                TransportReader::Tcp(reader),
+                TransportWriter::Tcp(writer),
+                None,
+            )
         }
         Transport::Direct(tunnel) => (
             tunnel.addr,
@@ -1576,15 +1768,29 @@ fn handshake(
     // up. Both sides send theirs, then read the other's. Without it, whoever could
     // reach this port could come in as any player it knew the id of: as a friend, and
     // from the LAN in place of the friend's own connection from the internet.
-    let proof = cfg.key.sign_hello(&cfg.game, (cfg.me, &nonce), (id, &their_nonce));
+    let proof = cfg
+        .key
+        .sign_hello(&cfg.game, (cfg.me, &nonce), (id, &their_nonce));
     write_frame(&mut writer, &Msg::Proof { sig: proof }.encode())?;
     let proved = match Msg::decode(&read_frame_max(&mut reader, HELLO_MAX)?) {
-        Some(Msg::Proof { sig }) => crate::identity_key::hello_proves(&their_key, &sig, &cfg.game, (id, &their_nonce), (cfg.me, &nonce)),
+        Some(Msg::Proof { sig }) => crate::identity_key::hello_proves(
+            &their_key,
+            &sig,
+            &cfg.game,
+            (id, &their_nonce),
+            (cfg.me, &nonce),
+        ),
         _ => false,
     };
     if !proved {
-        sink.log(&format!("lan: a connection from {} said it was {id} and couldn't prove it: dropped", crate::redact::lan(addr)));
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the peer didn't prove its id"));
+        sink.log(&format!(
+            "lan: a connection from {} said it was {id} and couldn't prove it: dropped",
+            crate::redact::lan(addr)
+        ));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the peer didn't prove its id",
+        ));
     }
     // Clear timeouts after handshake.
     reader.set_read_timeout(None)?;
@@ -1622,7 +1828,9 @@ fn handshake(
         scrub: std::sync::OnceLock::new(),
     });
     if lan_off() {
-        return Err(io::Error::other("LAN discovery was turned off while connecting"));
+        return Err(io::Error::other(
+            "LAN discovery was turned off while connecting",
+        ));
     }
     let queued = conn.queued.clone();
     let ending = conn.ending.clone();
@@ -1655,7 +1863,10 @@ fn handshake(
                 }
             })
         {
-            sink.log(&format!("lan: couldn't start udp ping thread for {}: {e}", conn.peer));
+            sink.log(&format!(
+                "lan: couldn't start udp ping thread for {}: {e}",
+                conn.peer
+            ));
         }
     }
 
@@ -1737,11 +1948,7 @@ fn push_frame(buf: &mut Vec<u8>, body: &[u8]) {
 /// are already queued into a single write (up to `WRITE_BATCH_MAX`) while preserving
 /// exact framing, ordering, and `queued` byte accounting. Returns `true` when the queue
 /// closes cleanly, `false` on a write error.
-fn run_writer(
-    writer: &mut impl Write,
-    rx: mpsc::Receiver<Vec<u8>>,
-    queued: &AtomicUsize,
-) -> bool {
+fn run_writer(writer: &mut impl Write, rx: mpsc::Receiver<Vec<u8>>, queued: &AtomicUsize) -> bool {
     let mut batch = Vec::new();
     let mut pending: Option<Vec<u8>> = None;
     loop {
@@ -1892,10 +2099,19 @@ mod tests {
 
     #[test]
     fn each_network_gets_its_own_broadcast() {
-        assert_eq!(directed_broadcast([192, 168, 1, 20], [255, 255, 255, 0]), Some(Ipv4Addr::new(192, 168, 1, 255)));
-        assert_eq!(directed_broadcast([10, 7, 3, 4], [255, 255, 0, 0]), Some(Ipv4Addr::new(10, 7, 255, 255)));
+        assert_eq!(
+            directed_broadcast([192, 168, 1, 20], [255, 255, 255, 0]),
+            Some(Ipv4Addr::new(192, 168, 1, 255))
+        );
+        assert_eq!(
+            directed_broadcast([10, 7, 3, 4], [255, 255, 0, 0]),
+            Some(Ipv4Addr::new(10, 7, 255, 255))
+        );
         assert_eq!(directed_broadcast([127, 0, 0, 1], [255, 0, 0, 0]), None);
-        assert_eq!(directed_broadcast([100, 64, 1, 2], [255, 255, 255, 255]), None);
+        assert_eq!(
+            directed_broadcast([100, 64, 1, 2], [255, 255, 255, 255]),
+            None
+        );
         // This PC's own: whatever they are, none is loopback.
         assert!(subnet_broadcasts().iter().all(|b| !b.is_loopback()));
     }
@@ -1911,7 +2127,11 @@ mod tests {
         assert_eq!(u.timed_out(3, Duration::from_secs(60)), vec![(a, 3)]);
         // One that gets through resets the run.
         u.dialed(a, false);
-        assert!(u.timed_out(1, Duration::from_secs(60)).iter().all(|(p, _)| *p != a));
+        assert!(
+            u.timed_out(1, Duration::from_secs(60))
+                .iter()
+                .all(|(p, _)| *p != a)
+        );
         // And old ones age out.
         assert!(u.timed_out(1, Duration::ZERO).is_empty());
     }
@@ -1920,15 +2140,55 @@ mod tests {
     fn datagrams_from_another_address_need_an_epoch() {
         let (ours, theirs) = (0x1111_1111, 0x2222_2222);
         // A pong that echoes our ping counts; one that doesn't, or has no echo, doesn't.
-        assert!(foreign_ok(DGRAM_PONG, &caps_body(theirs, Some(ours)), ours, None));
-        assert!(!foreign_ok(DGRAM_PONG, &caps_body(theirs, Some(7)), ours, None));
-        assert!(!foreign_ok(DGRAM_PONG, &caps_body(theirs, None), ours, None));
+        assert!(foreign_ok(
+            DGRAM_PONG,
+            &caps_body(theirs, Some(ours)),
+            ours,
+            None
+        ));
+        assert!(!foreign_ok(
+            DGRAM_PONG,
+            &caps_body(theirs, Some(7)),
+            ours,
+            None
+        ));
+        assert!(!foreign_ok(
+            DGRAM_PONG,
+            &caps_body(theirs, None),
+            ours,
+            None
+        ));
         // Pings and sequenced data only once the peer's epoch is known, and only with it.
-        assert!(!foreign_ok(DGRAM_PING, &caps_body(theirs, None), ours, None));
-        assert!(foreign_ok(DGRAM_PING, &caps_body(theirs, None), ours, Some(theirs)));
-        assert!(!foreign_ok(DGRAM_PING, &caps_body(9, None), ours, Some(theirs)));
-        assert!(foreign_ok(DGRAM_SEQ, &seq_body(theirs, 1, b"x"), ours, Some(theirs)));
-        assert!(!foreign_ok(DGRAM_SEQ, &seq_body(9, 1, b"x"), ours, Some(theirs)));
+        assert!(!foreign_ok(
+            DGRAM_PING,
+            &caps_body(theirs, None),
+            ours,
+            None
+        ));
+        assert!(foreign_ok(
+            DGRAM_PING,
+            &caps_body(theirs, None),
+            ours,
+            Some(theirs)
+        ));
+        assert!(!foreign_ok(
+            DGRAM_PING,
+            &caps_body(9, None),
+            ours,
+            Some(theirs)
+        ));
+        assert!(foreign_ok(
+            DGRAM_SEQ,
+            &seq_body(theirs, 1, b"x"),
+            ours,
+            Some(theirs)
+        ));
+        assert!(!foreign_ok(
+            DGRAM_SEQ,
+            &seq_body(9, 1, b"x"),
+            ours,
+            Some(theirs)
+        ));
         // Unsequenced data carries nothing to check.
         assert!(!foreign_ok(DGRAM_MSG, b"anything", ours, Some(theirs)));
     }
@@ -1981,7 +2241,12 @@ mod tests {
             ending: Arc::new(AtomicBool::new(false)),
             scrub: std::sync::OnceLock::new(),
         };
-        let msg = Msg::ChanData { socket: "s".into(), channel: 0, reliable: true, data: vec![7; 1 << 20] };
+        let msg = Msg::ChanData {
+            socket: "s".into(),
+            channel: 0,
+            reliable: true,
+            data: vec![7; 1 << 20],
+        };
         let mut sent = 0;
         while !conn.overflowed.load(Ordering::Relaxed) {
             conn.send(&msg);
@@ -1990,7 +2255,11 @@ mod tests {
         }
         assert!(conn.queued.load(Ordering::Relaxed) <= SEND_QUEUE_MAX);
         assert!(conn.tx.lock().is_none(), "the queue is closed");
-        assert_eq!(rx.try_iter().count(), sent - 1, "the frame that didn't fit wasn't queued");
+        assert_eq!(
+            rx.try_iter().count(),
+            sent - 1,
+            "the frame that didn't fit wasn't queued"
+        );
         // The connection is shut: the peer sees the end.
         b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut buf = [0u8; 16];
@@ -2023,7 +2292,10 @@ mod tests {
         assert!(w.accept(0));
         assert!(w.accept(1));
         assert!(!w.accept(u32::MAX));
-        assert!(w.accept(u32::MAX - 2), "behind across the wrap, in the window");
+        assert!(
+            w.accept(u32::MAX - 2),
+            "behind across the wrap, in the window"
+        );
     }
 
     #[test]
@@ -2050,12 +2322,32 @@ mod tests {
     fn a_datagram_from_another_port_on_this_pc_is_from_elsewhere() {
         let at = |s: &str| s.parse::<SocketAddr>().unwrap();
         // Across a network: the address decides, any port.
-        assert!(!elsewhere(at("192.168.1.7:4000"), at("192.168.1.7:51000"), Some(at("192.168.1.7:4000"))));
-        assert!(!elsewhere(at("192.168.1.7:4001"), at("192.168.1.7:51000"), Some(at("192.168.1.7:4000"))));
-        assert!(elsewhere(at("192.168.1.8:4000"), at("192.168.1.7:51000"), Some(at("192.168.1.7:4000"))));
+        assert!(!elsewhere(
+            at("192.168.1.7:4000"),
+            at("192.168.1.7:51000"),
+            Some(at("192.168.1.7:4000"))
+        ));
+        assert!(!elsewhere(
+            at("192.168.1.7:4001"),
+            at("192.168.1.7:51000"),
+            Some(at("192.168.1.7:4000"))
+        ));
+        assert!(elsewhere(
+            at("192.168.1.8:4000"),
+            at("192.168.1.7:51000"),
+            Some(at("192.168.1.7:4000"))
+        ));
         // On this PC every peer is 127.0.0.1: only the port its Hello named is the peer.
-        assert!(!elsewhere(at("127.0.0.1:4000"), at("127.0.0.1:51000"), Some(at("127.0.0.1:4000"))));
-        assert!(elsewhere(at("127.0.0.1:4001"), at("127.0.0.1:51000"), Some(at("127.0.0.1:4000"))));
+        assert!(!elsewhere(
+            at("127.0.0.1:4000"),
+            at("127.0.0.1:51000"),
+            Some(at("127.0.0.1:4000"))
+        ));
+        assert!(elsewhere(
+            at("127.0.0.1:4001"),
+            at("127.0.0.1:51000"),
+            Some(at("127.0.0.1:4000"))
+        ));
         // A copy on loopback that named no UDP port (e.g. a relayed peer) must not
         // accept datagrams from arbitrary loopback ports without an epoch.
         assert!(elsewhere(at("127.0.0.1:4001"), at("127.0.0.1:51000"), None));
@@ -2077,7 +2369,10 @@ mod tests {
         let (epoch, seq, inner) = parse_seq(body).unwrap();
         assert_eq!((epoch, seq), (0xA1B2_C3D4, 42));
         assert_eq!(Msg::decode(inner), Some(msg.clone()));
-        assert_eq!(d, datagram(DGRAM_SEQ, me, &seq_body(0xA1B2_C3D4, 42, &msg.encode())));
+        assert_eq!(
+            d,
+            datagram(DGRAM_SEQ, me, &seq_body(0xA1B2_C3D4, 42, &msg.encode()))
+        );
 
         let d = unreliable_datagram(me, None, &msg);
         assert_eq!(d, datagram(DGRAM_MSG, me, &msg.encode()));
@@ -2116,11 +2411,18 @@ mod tests {
     fn frames_survive_short_writes() {
         let body: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
         for max in [1, 2, 3, 4, 5, 7, 1000, 2000] {
-            let mut w = Trickle { out: Vec::new(), max };
+            let mut w = Trickle {
+                out: Vec::new(),
+                max,
+            };
             write_frame(&mut w, &body).unwrap();
             write_frame(&mut w, &[]).unwrap();
             let mut r = &w.out[..];
-            assert_eq!(read_frame_max(&mut r, MAX_FRAME).unwrap(), body, "max {max}");
+            assert_eq!(
+                read_frame_max(&mut r, MAX_FRAME).unwrap(),
+                body,
+                "max {max}"
+            );
             assert_eq!(read_frame_max(&mut r, MAX_FRAME).unwrap(), Vec::<u8>::new());
             assert!(r.is_empty());
         }
@@ -2151,19 +2453,36 @@ mod tests {
         assert_eq!(r.len(), big.len() - 4, "nothing past the length was read");
         // The same length is fine for an ordinary frame (it then needs its bytes).
         let mut r = &big[..];
-        assert_eq!(read_frame_max(&mut r, MAX_FRAME).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            read_frame_max(&mut r, MAX_FRAME).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
         let mut ok = (HELLO_MAX as u32).to_le_bytes().to_vec();
         ok.resize(4 + HELLO_MAX, 7);
-        assert_eq!(read_frame_max(&mut &ok[..], HELLO_MAX).unwrap().len(), HELLO_MAX);
+        assert_eq!(
+            read_frame_max(&mut &ok[..], HELLO_MAX).unwrap().len(),
+            HELLO_MAX
+        );
         // A public stranger's frames stop at PUBLIC_FRAME_MAX.
         let mut big = ((PUBLIC_FRAME_MAX + 1) as u32).to_le_bytes().to_vec();
         big.resize(4 + PUBLIC_FRAME_MAX + 1, 1);
-        assert_eq!(read_frame_max(&mut &big[..], PUBLIC_FRAME_MAX).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert_eq!(read_frame_max(&mut &big[..], MAX_FRAME).unwrap().len(), PUBLIC_FRAME_MAX + 1);
+        assert_eq!(
+            read_frame_max(&mut &big[..], PUBLIC_FRAME_MAX)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_frame_max(&mut &big[..], MAX_FRAME).unwrap().len(),
+            PUBLIC_FRAME_MAX + 1
+        );
         // The largest length with nothing behind it: an error, not 16 MiB set aside.
         let mut lie = (MAX_FRAME as u32).to_le_bytes().to_vec();
         lie.extend_from_slice(&[0; 100]);
-        assert_eq!(read_frame_max(&mut &lie[..], MAX_FRAME).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            read_frame_max(&mut &lie[..], MAX_FRAME).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[test]
@@ -2200,7 +2519,10 @@ mod tests {
             assert_eq!(&buf[..n], expected.as_slice());
         }
         let mut small = [0u8; 16];
-        assert_eq!(encode_unreliable_chan(me, Some(1), "udp", 0, false, payload, &mut small), None);
+        assert_eq!(
+            encode_unreliable_chan(me, Some(1), "udp", 0, false, payload, &mut small),
+            None
+        );
     }
 
     #[test]
@@ -2214,7 +2536,10 @@ mod tests {
         assert_eq!(waiting.load(Ordering::Relaxed), 0);
 
         let dialing: Dialing = Arc::new(Mutex::new(HashSet::new()));
-        let key = (PeerId([0x11; 16]), SocketAddr::from(([127, 0, 0, 1], 12345)));
+        let key = (
+            PeerId([0x11; 16]),
+            SocketAddr::from(([127, 0, 0, 1], 12345)),
+        );
         dialing.lock().insert(key);
         let d = dialing.clone();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -2231,13 +2556,19 @@ mod tests {
             msgs: AtomicUsize,
         }
         impl Sink for DirectSink {
-            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+                true
+            }
             fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {
                 self.msgs.fetch_add(1, Ordering::Relaxed);
             }
             fn disconnected(&self, _: &Arc<Conn>) {}
-            fn knows(&self, p: PeerId) -> bool { p == self.conn.peer }
-            fn upgradable(&self, _: PeerId) -> bool { false }
+            fn knows(&self, p: PeerId) -> bool {
+                p == self.conn.peer
+            }
+            fn upgradable(&self, _: PeerId) -> bool {
+                false
+            }
             fn conn(&self, p: PeerId) -> Option<Arc<Conn>> {
                 (p == self.conn.peer).then(|| self.conn.clone())
             }
@@ -2282,7 +2613,10 @@ mod tests {
         // Even if the peer's epoch is known (which would satisfy `foreign_ok` for a
         // LAN peer), an OS UDP socket must never inject datagrams for a direct tunnel.
         conn.seq_in.lock().set_epoch(99);
-        let sink = Arc::new(DirectSink { conn: conn.clone(), msgs: AtomicUsize::new(0) });
+        let sink = Arc::new(DirectSink {
+            conn: conn.clone(),
+            msgs: AtomicUsize::new(0),
+        });
         let mesh = start(
             Config {
                 game: "test:direct-udp".into(),
@@ -2308,9 +2642,15 @@ mod tests {
         let pkt = datagram(DGRAM_SEQ, peer, &seq_body(99, 1, &msg.encode()));
         let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
         let data_port = mesh.data.local_addr().unwrap().port();
-        attacker.send_to(&pkt, (Ipv4Addr::LOCALHOST, data_port)).unwrap();
+        attacker
+            .send_to(&pkt, (Ipv4Addr::LOCALHOST, data_port))
+            .unwrap();
         thread::sleep(Duration::from_millis(80));
-        assert_eq!(sink.msgs.load(Ordering::Relaxed), 0, "OS UDP datagrams must be ignored for direct tunnels");
+        assert_eq!(
+            sink.msgs.load(Ordering::Relaxed),
+            0,
+            "OS UDP datagrams must be ignored for direct tunnels"
+        );
 
         // Authenticated in-process delivery through `deliver_dgram` still works.
         mesh.deliver_dgram(addr, &pkt);
@@ -2327,7 +2667,11 @@ mod tests {
 
     impl CountingWriter {
         fn new() -> Self {
-            Self { out: Vec::new(), writes: 0, fail_after: None }
+            Self {
+                out: Vec::new(),
+                writes: 0,
+                fail_after: None,
+            }
         }
     }
 
@@ -2383,7 +2727,10 @@ mod tests {
         let mut w = CountingWriter::new();
         assert!(run_writer(&mut w, rx, &queued));
         assert_eq!(queued.load(Ordering::Relaxed), 0);
-        assert_eq!(w.writes, 1, "20 small queued frames should coalesce into 1 write");
+        assert_eq!(
+            w.writes, 1,
+            "20 small queued frames should coalesce into 1 write"
+        );
 
         let mut r = &w.out[..];
         for expected in &frames {
@@ -2434,7 +2781,11 @@ mod tests {
             queued.fetch_add(f.len(), Ordering::Relaxed);
             tx.send(f).unwrap();
         }
-        let mut w = CountingWriter { out: Vec::new(), writes: 0, fail_after: Some(0) };
+        let mut w = CountingWriter {
+            out: Vec::new(),
+            writes: 0,
+            fail_after: Some(0),
+        };
         assert!(!run_writer(&mut w, rx, &queued));
         // Every frame popped into the failed batch (plus any pending frame) was subtracted.
         assert!(queued.load(Ordering::Relaxed) < 70 * 1000);
@@ -2488,13 +2839,22 @@ mod tests {
         b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(
             Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()),
-            Some(Msg::Numbered { n: 1, msg: Box::new(Msg::Leave { lobby: "l1".into() }) })
+            Some(Msg::Numbered {
+                n: 1,
+                msg: Box::new(Msg::Leave { lobby: "l1".into() })
+            })
         );
         assert_eq!(
             Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()),
-            Some(Msg::Numbered { n: 2, msg: Box::new(Msg::Leave { lobby: "l2".into() }) })
+            Some(Msg::Numbered {
+                n: 2,
+                msg: Box::new(Msg::Leave { lobby: "l2".into() })
+            })
         );
-        assert_eq!(Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()), Some(Msg::Bye));
+        assert_eq!(
+            Msg::decode(&read_frame_max(&mut b, MAX_FRAME).unwrap()),
+            Some(Msg::Bye)
+        );
         // Stream was shut down after draining Bye, so the peer observes EOF.
         let mut eof = [0u8; 4];
         assert_eq!(b.read(&mut eof).unwrap(), 0);
@@ -2539,7 +2899,10 @@ mod tests {
         assert_eq!(queued2.load(Ordering::Relaxed), 0);
         assert!(!ending2.load(Ordering::Relaxed));
         b2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(Msg::decode(&read_frame_max(&mut b2, MAX_FRAME).unwrap()), Some(Msg::Moved));
+        assert_eq!(
+            Msg::decode(&read_frame_max(&mut b2, MAX_FRAME).unwrap()),
+            Some(Msg::Moved)
+        );
     }
 
     #[test]
@@ -2549,17 +2912,34 @@ mod tests {
             fallback_msgs: AtomicUsize,
         }
         impl Sink for CaptureSink {
-            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+                true
+            }
             fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {
                 self.fallback_msgs.fetch_add(1, Ordering::Relaxed);
             }
-            fn chan_data(&self, _: &Arc<Conn>, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
-                self.got.lock().push((socket.to_owned(), channel, reliable, data.to_vec()));
+            fn chan_data(
+                &self,
+                _: &Arc<Conn>,
+                socket: &str,
+                channel: u8,
+                reliable: bool,
+                data: &[u8],
+            ) {
+                self.got
+                    .lock()
+                    .push((socket.to_owned(), channel, reliable, data.to_vec()));
             }
             fn disconnected(&self, _: &Arc<Conn>) {}
-            fn knows(&self, _: PeerId) -> bool { true }
-            fn upgradable(&self, _: PeerId) -> bool { false }
-            fn conn(&self, _: PeerId) -> Option<Arc<Conn>> { None }
+            fn knows(&self, _: PeerId) -> bool {
+                true
+            }
+            fn upgradable(&self, _: PeerId) -> bool {
+                false
+            }
+            fn conn(&self, _: PeerId) -> Option<Arc<Conn>> {
+                None
+            }
             fn other_version(&self, _: PeerId, _: u16) {}
             fn log(&self, _: &str) {}
         }
@@ -2603,18 +2983,66 @@ mod tests {
         });
         let sink: Arc<dyn Sink> = sink_impl.clone();
 
-        let m1 = Msg::ChanData { socket: "unseq".into(), channel: 1, reliable: false, data: b"abc".to_vec() };
-        handle_datagram(DGRAM_MSG, peer, &m1.encode(), None, false, &conn, &data_sock, &sink);
+        let m1 = Msg::ChanData {
+            socket: "unseq".into(),
+            channel: 1,
+            reliable: false,
+            data: b"abc".to_vec(),
+        };
+        handle_datagram(
+            DGRAM_MSG,
+            peer,
+            &m1.encode(),
+            None,
+            false,
+            &conn,
+            &data_sock,
+            &sink,
+        );
 
-        let m2 = Msg::ChanData { socket: "seq".into(), channel: 4, reliable: false, data: b"xyz".to_vec() };
+        let m2 = Msg::ChanData {
+            socket: "seq".into(),
+            channel: 4,
+            reliable: false,
+            data: b"xyz".to_vec(),
+        };
         let seq_b = seq_body(77, 1, &m2.encode());
-        handle_datagram(DGRAM_SEQ, peer, &seq_b, None, false, &conn, &data_sock, &sink);
+        handle_datagram(
+            DGRAM_SEQ, peer, &seq_b, None, false, &conn, &data_sock, &sink,
+        );
 
         // Non-ChanData and malformed bodies are dropped without invoking Sink.
-        handle_datagram(DGRAM_MSG, peer, &Msg::Bye.encode(), None, false, &conn, &data_sock, &sink);
-        handle_datagram(DGRAM_MSG, peer, &[13, 0xff, 0xff, 0xff, 0xff], None, false, &conn, &data_sock, &sink);
+        handle_datagram(
+            DGRAM_MSG,
+            peer,
+            &Msg::Bye.encode(),
+            None,
+            false,
+            &conn,
+            &data_sock,
+            &sink,
+        );
+        handle_datagram(
+            DGRAM_MSG,
+            peer,
+            &[13, 0xff, 0xff, 0xff, 0xff],
+            None,
+            false,
+            &conn,
+            &data_sock,
+            &sink,
+        );
         let non_chan_seq = seq_body(77, 2, &Msg::Ack { recv: 1 }.encode());
-        handle_datagram(DGRAM_SEQ, peer, &non_chan_seq, None, false, &conn, &data_sock, &sink);
+        handle_datagram(
+            DGRAM_SEQ,
+            peer,
+            &non_chan_seq,
+            None,
+            false,
+            &conn,
+            &data_sock,
+            &sink,
+        );
 
         assert_eq!(sink_impl.fallback_msgs.load(Ordering::Relaxed), 0);
         assert_eq!(
@@ -2713,14 +3141,20 @@ mod tests {
             got: Mutex<Vec<Vec<u8>>>,
         }
         impl Sink for BurstSink {
-            fn connected(&self, _: &Arc<Conn>, _: String) -> bool { true }
+            fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+                true
+            }
             fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
             fn chan_data(&self, _: &Arc<Conn>, _: &str, _: u8, _: bool, data: &[u8]) {
                 self.got.lock().push(data.to_vec());
             }
             fn disconnected(&self, _: &Arc<Conn>) {}
-            fn knows(&self, id: PeerId) -> bool { id == self.peer }
-            fn upgradable(&self, _: PeerId) -> bool { false }
+            fn knows(&self, id: PeerId) -> bool {
+                id == self.peer
+            }
+            fn upgradable(&self, _: PeerId) -> bool {
+                false
+            }
             fn conn(&self, id: PeerId) -> Option<Arc<Conn>> {
                 (id == self.peer).then(|| self.conn.clone())
             }
@@ -2775,11 +3209,21 @@ mod tests {
         let sink: Arc<dyn Sink> = sink_impl.clone();
 
         let mk_seq = |epoch: u32, seq: u32, payload: &[u8]| {
-            let m = Msg::ChanData { socket: "s".into(), channel: 1, reliable: false, data: payload.to_vec() };
+            let m = Msg::ChanData {
+                socket: "s".into(),
+                channel: 1,
+                reliable: false,
+                data: payload.to_vec(),
+            };
             datagram(DGRAM_SEQ, peer, &seq_body(epoch, seq, &m.encode()))
         };
         let mk_msg = |payload: &[u8]| {
-            let m = Msg::ChanData { socket: "s".into(), channel: 1, reliable: false, data: payload.to_vec() };
+            let m = Msg::ChanData {
+                socket: "s".into(),
+                channel: 1,
+                reliable: false,
+                data: payload.to_vec(),
+            };
             datagram(DGRAM_MSG, peer, &m.encode())
         };
 
@@ -2788,7 +3232,9 @@ mod tests {
         foreign_sock.send_to(&mk_msg(b"evil1"), rx_addr).unwrap();
         peer_sock.send_to(&mk_seq(42, 2, b"p2"), rx_addr).unwrap();
         peer_sock.send_to(&mk_seq(42, 3, b"p3"), rx_addr).unwrap();
-        foreign_sock.send_to(&mk_seq(999, 4, b"evil2"), rx_addr).unwrap();
+        foreign_sock
+            .send_to(&mk_seq(999, 4, b"evil2"), rx_addr)
+            .unwrap();
         peer_sock.send_to(&mk_seq(42, 4, b"p4"), rx_addr).unwrap();
         peer_sock.send_to(&mk_seq(42, 5, b"p5"), rx_addr).unwrap();
 
@@ -2797,11 +3243,17 @@ mod tests {
         let mut foreign: u64 = 0;
 
         let first = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
-        assert!(first > 1, "expected batched drain of queued burst, got {first}");
+        assert!(
+            first > 1,
+            "expected batched drain of queued burst, got {first}"
+        );
         let mut total = first;
         while total < 7 {
             let n = pump_udp_once(&rx, &sink, &stop, &mut bufs, &mut foreign);
-            assert!(n > 0, "timed out waiting for queued burst (received {total}/7)");
+            assert!(
+                n > 0,
+                "timed out waiting for queued burst (received {total}/7)"
+            );
             total += n;
         }
 

@@ -52,7 +52,10 @@ pub fn game_id(key: &str) -> String {
     let norm = key.trim().replace('/', "\\").to_lowercase();
     let stem = norm.rsplit('\\').next().unwrap_or("");
     let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
-    let mut slug: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let mut slug: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     while slug.contains("--") {
         slug = slug.replace("--", "-");
     }
@@ -71,8 +74,16 @@ pub fn game_id(key: &str) -> String {
 
 /// Whether `id` is one `game_id` could make (a folder name, from the command line too).
 pub fn valid_game_id(id: &str) -> bool {
-    let Some((slug, hash)) = id.rsplit_once('-') else { return false };
-    !slug.is_empty() && slug.len() <= 32 && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    let Some((slug, hash)) = id.rsplit_once('-') else {
+        return false;
+    };
+    !slug.is_empty()
+        && slug.len() <= 32
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && hash.len() == 8
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `<data>\saves\<id>`.
@@ -117,7 +128,16 @@ pub enum Zone {
 }
 
 impl Zone {
-    pub const ALL: [Zone; 8] = [Zone::LocalLow, Zone::Local, Zone::Roaming, Zone::Documents, Zone::SavedGames, Zone::GameDir, Zone::SteamUserdata, Zone::Other];
+    pub const ALL: [Zone; 8] = [
+        Zone::LocalLow,
+        Zone::Local,
+        Zone::Roaming,
+        Zone::Documents,
+        Zone::SavedGames,
+        Zone::GameDir,
+        Zone::SteamUserdata,
+        Zone::Other,
+    ];
 
     /// Its folder's name in a player's `fs` folder.
     pub fn dir_name(self) -> &'static str {
@@ -134,7 +154,9 @@ impl Zone {
     }
 
     pub fn from_dir_name(name: &str) -> Option<Zone> {
-        Zone::ALL.into_iter().find(|z| z.dir_name().eq_ignore_ascii_case(name))
+        Zone::ALL
+            .into_iter()
+            .find(|z| z.dir_name().eq_ignore_ascii_case(name))
     }
 
     /// How many components below the zone's root make one game's saves (what player 1's
@@ -179,30 +201,108 @@ pub struct Roots {
 /// and overlays' folders, and PeerParty's.
 pub const EXCLUDED: &[&str] = &[
     // Windows, its runtimes and its caches.
-    "microsoft", "windows", "temp", "tmp", "crashdumps", "packages", "connecteddevicesplatform", "comms", "peerdistrepub", "diagnostics", "fontcache",
-    "programs", "virtualstore", "d3dscache", "squirreltemp", ".dotnet", "nuget", "assembly", "desktop.ini", "thumbs.db", "elevateddiagnostics",
+    "microsoft",
+    "windows",
+    "temp",
+    "tmp",
+    "crashdumps",
+    "packages",
+    "connecteddevicesplatform",
+    "comms",
+    "peerdistrepub",
+    "diagnostics",
+    "fontcache",
+    "programs",
+    "virtualstore",
+    "d3dscache",
+    "squirreltemp",
+    ".dotnet",
+    "nuget",
+    "assembly",
+    "desktop.ini",
+    "thumbs.db",
+    "elevateddiagnostics",
     // Graphics drivers and APIs: shader caches every game shares.
-    "nvidia", "nvidia corporation", "amd", "ati", "intel", "vulkan", "khronos", "mesa", "mesa_shader_cache", "shadercache", "openal",
+    "nvidia",
+    "nvidia corporation",
+    "amd",
+    "ati",
+    "intel",
+    "vulkan",
+    "khronos",
+    "mesa",
+    "mesa_shader_cache",
+    "shadercache",
+    "openal",
     // Engines' shared caches.
-    "unrealengine", "unrealenginelauncher",
+    "unrealengine",
+    "unrealenginelauncher",
     // Stores, launchers and overlays (their own data, not this game's).
-    "steam", "valve", "epicgameslauncher", "epic", "epic games","gog.com", "galaxyclient", "origin", "electronic arts", "ea desktop", "ubisoft game launcher",
-    "battle.net", "blizzard entertainment", "discord", "overwolf", "rivatuner", "razer", "logitech", "lghub", "corsair",
+    "steam",
+    "valve",
+    "epicgameslauncher",
+    "epic",
+    "epic games",
+    "gog.com",
+    "galaxyclient",
+    "origin",
+    "electronic arts",
+    "ea desktop",
+    "ubisoft game launcher",
+    "battle.net",
+    "blizzard entertainment",
+    "discord",
+    "overwolf",
+    "rivatuner",
+    "razer",
+    "logitech",
+    "lghub",
+    "corsair",
     // PeerParty's own.
-    "peerparty", "peerparty-data",
+    "peerparty",
+    "peerparty-data",
 ];
 /// First components of Documents that are the player's own files.
-const EXCLUDED_DOCUMENTS: &[&str] = &["my music", "my pictures", "my videos", "music", "pictures", "videos", "downloads", "windowspowershell", "powershell"];
+const EXCLUDED_DOCUMENTS: &[&str] = &[
+    "my music",
+    "my pictures",
+    "my videos",
+    "music",
+    "pictures",
+    "videos",
+    "downloads",
+    "windowspowershell",
+    "powershell",
+];
 /// Folders of the game's own folder whose files are a player's saves: never read
 /// through to player 1's.
-pub const STRICT_GAME_DIR: &[&str] = &["save", "saves", "savegame", "savegames", "save games", "savedata", "saved", "savedgames", "profile", "profiles", "userdata", "steamdata"];
+pub const STRICT_GAME_DIR: &[&str] = &[
+    "save",
+    "saves",
+    "savegame",
+    "savegames",
+    "save games",
+    "savedata",
+    "saved",
+    "savedgames",
+    "profile",
+    "profiles",
+    "userdata",
+    "steamdata",
+];
 
 /// Strips a Win32 long-path prefix (`\\?\C:\`, not a UNC one's), turns `/` into `\`,
 /// and lexically resolves `.` and `..` segments on non-UNC paths.
 pub fn normalize(path: &str) -> String {
     let p = path.replace('/', "\\");
     let p = match p.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.get(..4).is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) => rest,
+        Some(rest)
+            if !rest
+                .get(..4)
+                .is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) =>
+        {
+            rest
+        }
         _ => p.as_str(),
     };
     if p.starts_with(r"\\") {
@@ -210,7 +310,11 @@ pub fn normalize(path: &str) -> String {
     }
     let bytes = p.as_bytes();
     let (prefix, rest) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        if bytes.get(2) == Some(&b'\\') { (&p[..3], &p[3..]) } else { (&p[..2], &p[2..]) }
+        if bytes.get(2) == Some(&b'\\') {
+            (&p[..3], &p[3..])
+        } else {
+            (&p[..2], &p[2..])
+        }
     } else {
         ("", p)
     };
@@ -236,7 +340,11 @@ pub fn normalize(path: &str) -> String {
 /// `path` relative to `root` (both full), when it's inside it; "" for the root itself.
 fn under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     let root = root.trim_end_matches('\\');
-    if root.is_empty() || path.len() < root.len() || !path.is_char_boundary(root.len()) || !path[..root.len()].eq_ignore_ascii_case(root) {
+    if root.is_empty()
+        || path.len() < root.len()
+        || !path.is_char_boundary(root.len())
+        || !path[..root.len()].eq_ignore_ascii_case(root)
+    {
         return None;
     }
     match &path[root.len()..] {
@@ -250,7 +358,17 @@ fn under<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 fn plausible_game_dir(dir: &str, roots: &Roots) -> bool {
     let d = dir.trim_end_matches('\\');
     let parts = d.split('\\').filter(|c| !c.is_empty()).count();
-    parts >= 2 && [&roots.local_low, &roots.local, &roots.roaming, &roots.documents, &roots.saved_games].into_iter().flatten().all(|r| under(r, d).is_none())
+    parts >= 2
+        && [
+            &roots.local_low,
+            &roots.local,
+            &roots.roaming,
+            &roots.documents,
+            &roots.saved_games,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|r| under(r, d).is_none())
 }
 
 /// The zone `path` (a full path, as the game passed it or `normalize`d) falls in, and the
@@ -261,18 +379,34 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
     if p.starts_with(r"\\") {
         return None;
     }
-    if roots.shared.iter().any(|s| under(&p, &normalize(s)).is_some()) {
+    if roots
+        .shared
+        .iter()
+        .any(|s| under(&p, &normalize(s)).is_some())
+    {
         return None;
     }
     // The game's own folder first: a game kept inside AppData is still its folder.
-    if let Some(g) = roots.game_dir.as_deref().map(normalize).filter(|g| plausible_game_dir(g, roots)) {
+    if let Some(g) = roots
+        .game_dir
+        .as_deref()
+        .map(normalize)
+        .filter(|g| plausible_game_dir(g, roots))
+    {
         if let Some(rel) = under(&p, &g) {
             return (!rel.is_empty()).then(|| (Zone::GameDir, rel.to_string()));
         }
     }
     for (i, extra) in roots.extra.iter().enumerate() {
         if let Some(rel) = under(&p, &normalize(extra)) {
-            return Some((Zone::Other, if rel.is_empty() { i.to_string() } else { format!("{i}\\{rel}") }));
+            return Some((
+                Zone::Other,
+                if rel.is_empty() {
+                    i.to_string()
+                } else {
+                    format!("{i}\\{rel}")
+                },
+            ));
         }
     }
     if let Some(rel) = steam_userdata(&p) {
@@ -280,8 +414,16 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
     }
     // The longest root that holds it (Documents may sit inside another).
     let mut best: Option<(Zone, &str, usize)> = None;
-    for (zone, root) in [(Zone::LocalLow, &roots.local_low), (Zone::Local, &roots.local), (Zone::Roaming, &roots.roaming), (Zone::Documents, &roots.documents), (Zone::SavedGames, &roots.saved_games)] {
-        let Some(root) = root.as_deref() else { continue };
+    for (zone, root) in [
+        (Zone::LocalLow, &roots.local_low),
+        (Zone::Local, &roots.local),
+        (Zone::Roaming, &roots.roaming),
+        (Zone::Documents, &roots.documents),
+        (Zone::SavedGames, &roots.saved_games),
+    ] {
+        let Some(root) = root.as_deref() else {
+            continue;
+        };
         let root = normalize(root);
         if let Some(rel) = under(&p, &root) {
             if best.is_none_or(|b| root.len() > b.2) {
@@ -313,12 +455,21 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
 /// account): `<account>\<app id>\...`. The account's folder and its `config` are shared.
 fn steam_userdata(p: &str) -> Option<String> {
     let comps: Vec<&str> = p.split('\\').collect();
-    let at = comps.iter().rposition(|c| c.eq_ignore_ascii_case("userdata"))?;
+    let at = comps
+        .iter()
+        .rposition(|c| c.eq_ignore_ascii_case("userdata"))?;
     let digits = |c: &&str| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit());
     let (acct, app) = (comps.get(at + 1)?, comps.get(at + 2)?);
     // Steam's own folder holds `steam.exe`'s neighbours; any `userdata` with two numbers
     // under it is taken as Steam's.
-    (digits(acct) && digits(app) && at >= 1).then(|| comps[at + 1..].iter().filter(|c| !c.is_empty()).copied().collect::<Vec<_>>().join("\\"))
+    (digits(acct) && digits(app) && at >= 1).then(|| {
+        comps[at + 1..]
+            .iter()
+            .filter(|c| !c.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\\")
+    })
 }
 
 /// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
@@ -326,7 +477,9 @@ fn is_safe_rel(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.contains('\0')
         && !rel.starts_with(['\\', '/'])
-        && rel.split(['\\', '/']).all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
+        && rel
+            .split(['\\', '/'])
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
 }
 
 /// The real path for `rel` in `zone` (None for Steam's userdata, whose folder only a
@@ -345,12 +498,20 @@ pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
         Zone::Other => {
             let (i, rest) = rel.split_once('\\').unwrap_or((rel, ""));
             let base = normalize(roots.extra.get(i.parse::<usize>().ok()?)?);
-            return Some(if rest.is_empty() { base } else { format!("{}\\{rest}", base.trim_end_matches('\\')) });
+            return Some(if rest.is_empty() {
+                base
+            } else {
+                format!("{}\\{rest}", base.trim_end_matches('\\'))
+            });
         }
         Zone::SteamUserdata => None,
     }?;
     let root = normalize(&root);
-    Some(if rel.is_empty() { root } else { format!("{}\\{rel}", root.trim_end_matches('\\')) })
+    Some(if rel.is_empty() {
+        root
+    } else {
+        format!("{}\\{rel}", root.trim_end_matches('\\'))
+    })
 }
 
 /// A later player's path for `rel` in `zone`.
@@ -377,27 +538,52 @@ pub fn seed_root(zone: Zone, rel: &str) -> Option<String> {
 /// later player never reads player 1's there.
 pub fn strict_in_game_dir(rel: &str) -> bool {
     let comps: Vec<&str> = rel.split('\\').filter(|c| !c.is_empty()).collect();
-    comps.iter().take(comps.len().saturating_sub(1)).any(|c| STRICT_GAME_DIR.contains(&c.to_ascii_lowercase().as_str()))
+    comps
+        .iter()
+        .take(comps.len().saturating_sub(1))
+        .any(|c| STRICT_GAME_DIR.contains(&c.to_ascii_lowercase().as_str()))
 }
 
 /// Folders in the game's own folder whose files are logs and caches, never saves.
-const NOISE_GAME_DIR: &[&str] = &["log", "logs", "cache", "caches", "crashes", "crashdumps", "crashreports", "shadercache"];
+const NOISE_GAME_DIR: &[&str] = &[
+    "log",
+    "logs",
+    "cache",
+    "caches",
+    "crashes",
+    "crashdumps",
+    "crashreports",
+    "shadercache",
+];
 /// Extensions of files in the game's own folder that are logs and leftovers, never saves.
 const NOISE_EXTENSIONS: &[&str] = &["log", "tmp", "dmp"];
 
 /// Whether a file the game wrote in its own folder is a log, cache or crash dump (a mod
 /// loader's log, say) rather than a save: the save manager doesn't list or copy it.
 pub fn noise_in_game_dir(rel: &str) -> bool {
-    let comps: Vec<String> = rel.split('\\').filter(|c| !c.is_empty()).map(str::to_ascii_lowercase).collect();
-    let Some((name, dirs)) = comps.split_last() else { return false };
-    dirs.iter().any(|c| NOISE_GAME_DIR.contains(&c.as_str())) || name.rsplit_once('.').is_some_and(|(_, ext)| NOISE_EXTENSIONS.contains(&ext))
+    let comps: Vec<String> = rel
+        .split('\\')
+        .filter(|c| !c.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let Some((name, dirs)) = comps.split_last() else {
+        return false;
+    };
+    dirs.iter().any(|c| NOISE_GAME_DIR.contains(&c.as_str()))
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| NOISE_EXTENSIONS.contains(&ext))
 }
 
 /// One line of `discovered.txt`: where player 1's saves were seen.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Discovered {
     /// A game's saves in a zone (`seed_root`), and the real path it was seen at.
-    Files { zone: Zone, rel: String, real: String },
+    Files {
+        zone: Zone,
+        rel: String,
+        real: String,
+    },
     /// A registry key under `HKCU`, `Software\<vendor>\<product>`.
     Registry(String),
     /// The game's Steam account (steam_api's SteamID), for its saves keyed by it.
@@ -410,7 +596,12 @@ impl Discovered {
     pub fn to_line(&self) -> String {
         let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
         match self {
-            Discovered::Files { zone, rel, real } => format!("files\t{}\t{}\t{}", zone.dir_name(), clean(rel), clean(real)),
+            Discovered::Files { zone, rel, real } => format!(
+                "files\t{}\t{}\t{}",
+                zone.dir_name(),
+                clean(rel),
+                clean(real)
+            ),
             Discovered::Registry(k) => format!("registry\t{}", clean(k)),
             Discovered::SteamId(id) => format!("steamid\t{id}"),
             Discovered::SteamRemote => "steam-remote".to_string(),
@@ -458,11 +649,39 @@ impl Discovered {
 /// store's): `<vendor>\<rest>` with the vendor's case kept. None for anything else.
 pub fn game_registry_key(subkey: &str) -> Option<&str> {
     let s = subkey.trim_start_matches('\\');
-    let rest = s.get(..9).filter(|h| h.eq_ignore_ascii_case("software\\")).map(|_| &s[9..])?;
+    let rest = s
+        .get(..9)
+        .filter(|h| h.eq_ignore_ascii_case("software\\"))
+        .map(|_| &s[9..])?;
     let vendor = rest.split('\\').next().filter(|v| !v.is_empty())?;
     const SHARED_VENDORS: &[&str] = &[
-        "microsoft", "classes", "policies", "registeredapplications", "clients", "odbc", "valve", "epic games", "gog.com", "nvidia corporation", "nvidia", "amd", "ati",
-        "ati technologies", "intel", "khronos", "vulkan", "directx", "wine", "peerparty", "wow6432node", "google", "mozilla", "discord", "overwolf", "razer", "logitech",
+        "microsoft",
+        "classes",
+        "policies",
+        "registeredapplications",
+        "clients",
+        "odbc",
+        "valve",
+        "epic games",
+        "gog.com",
+        "nvidia corporation",
+        "nvidia",
+        "amd",
+        "ati",
+        "ati technologies",
+        "intel",
+        "khronos",
+        "vulkan",
+        "directx",
+        "wine",
+        "peerparty",
+        "wow6432node",
+        "google",
+        "mozilla",
+        "discord",
+        "overwolf",
+        "razer",
+        "logitech",
     ];
     (!SHARED_VENDORS.contains(&vendor.to_ascii_lowercase().as_str())).then_some(rest)
 }
@@ -511,7 +730,10 @@ pub fn remap_name(name: &str, from: &[String], to: &[String]) -> Option<String> 
             continue;
         }
         let mut at = 0;
-        while let Some(i) = out.to_ascii_lowercase()[at..].find(&f.to_ascii_lowercase()).map(|i| i + at) {
+        while let Some(i) = out.to_ascii_lowercase()[at..]
+            .find(&f.to_ascii_lowercase())
+            .map(|i| i + at)
+        {
             let end = i + f.len();
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
             if edge(out[..i].chars().next_back()) && edge(out[end..].chars().next()) {
@@ -539,21 +761,35 @@ mod tests {
             saved_games: Some(r"C:\Users\a\Saved Games".into()),
             game_dir: Some(r"D:\Games\Some Game".into()),
             extra: vec![r"E:\MySaves".into()],
-            shared: vec![r"C:\Users\a\Tmp".into(), r"C:\Users\a\AppData\Local\peerparty".into()],
+            shared: vec![
+                r"C:\Users\a\Tmp".into(),
+                r"C:\Users\a\AppData\Local\peerparty".into(),
+            ],
         }
     }
 
     #[test]
     fn game_ids_are_stable_and_safe() {
         let a = game_id(r"c:\games\some game\Some Game.exe");
-        assert_eq!(a, game_id("C:/Games/Some Game/some game.EXE"), "case and slashes aside");
+        assert_eq!(
+            a,
+            game_id("C:/Games/Some Game/some game.EXE"),
+            "case and slashes aside"
+        );
         assert!(a.starts_with("some-game-"), "{a}");
         assert!(valid_game_id(&a), "{a}");
         assert_ne!(a, game_id(r"d:\other\some game.exe"));
         assert!(valid_game_id(&game_id("")));
         assert!(valid_game_id(&game_id(r"c:\x\---.exe")));
         assert!(valid_game_id(&game_id(r"c:\x\日本語.exe")));
-        for bad in ["", "abc", "x-1234567", "../x-12345678", "A-12345678", "x-1234567g"] {
+        for bad in [
+            "",
+            "abc",
+            "x-1234567",
+            "../x-12345678",
+            "A-12345678",
+            "x-1234567g",
+        ] {
             assert!(!valid_game_id(bad), "{bad}");
         }
     }
@@ -564,13 +800,36 @@ mod tests {
     fn paths_fall_in_their_zones() {
         let r = roots();
         let c = |p: &str| classify(&r, p);
-        assert_eq!(c(r"C:\Users\a\AppData\LocalLow\Co\Game\data_full_-99.data"), Some((Zone::LocalLow, r"Co\Game\data_full_-99.data".into())));
-        assert_eq!(c(r"\\?\C:\USERS\A\APPDATA\LOCALLOW\Co\Game"), Some((Zone::LocalLow, r"Co\Game".into())), "long paths and any case");
-        assert_eq!(c("C:/Users/a/AppData/Local/Foo/Saved/SaveGames/slot1.sav"), Some((Zone::Local, r"Foo\Saved\SaveGames\slot1.sav".into())));
-        assert_eq!(c(r"C:\Users\a\AppData\Roaming\Godot\app_userdata\G\save.tres"), Some((Zone::Roaming, r"Godot\app_userdata\G\save.tres".into())));
-        assert_eq!(c(r"D:\Docs\My Games\Foo\slot0.sav"), Some((Zone::Documents, r"My Games\Foo\slot0.sav".into())));
-        assert_eq!(c(r"C:\Users\a\Saved Games\Foo\profile.bin"), Some((Zone::SavedGames, r"Foo\profile.bin".into())));
-        assert_eq!(c(r"C:\Users\a\AppData\LocalLow\Co\Game\"), Some((Zone::LocalLow, r"Co\Game".into())), "a trailing slash");
+        assert_eq!(
+            c(r"C:\Users\a\AppData\LocalLow\Co\Game\data_full_-99.data"),
+            Some((Zone::LocalLow, r"Co\Game\data_full_-99.data".into()))
+        );
+        assert_eq!(
+            c(r"\\?\C:\USERS\A\APPDATA\LOCALLOW\Co\Game"),
+            Some((Zone::LocalLow, r"Co\Game".into())),
+            "long paths and any case"
+        );
+        assert_eq!(
+            c("C:/Users/a/AppData/Local/Foo/Saved/SaveGames/slot1.sav"),
+            Some((Zone::Local, r"Foo\Saved\SaveGames\slot1.sav".into()))
+        );
+        assert_eq!(
+            c(r"C:\Users\a\AppData\Roaming\Godot\app_userdata\G\save.tres"),
+            Some((Zone::Roaming, r"Godot\app_userdata\G\save.tres".into()))
+        );
+        assert_eq!(
+            c(r"D:\Docs\My Games\Foo\slot0.sav"),
+            Some((Zone::Documents, r"My Games\Foo\slot0.sav".into()))
+        );
+        assert_eq!(
+            c(r"C:\Users\a\Saved Games\Foo\profile.bin"),
+            Some((Zone::SavedGames, r"Foo\profile.bin".into()))
+        );
+        assert_eq!(
+            c(r"C:\Users\a\AppData\LocalLow\Co\Game\"),
+            Some((Zone::LocalLow, r"Co\Game".into())),
+            "a trailing slash"
+        );
         for shared in [
             r"C:\Users\a\AppData\LocalLow",
             r"C:\Users\a\AppData\Local\NVIDIA\DXCache\x.bin",
@@ -592,31 +851,61 @@ mod tests {
         ] {
             assert_eq!(c(shared), None, "{shared}");
         }
-        assert_eq!(c(r"C:\Users\a\AppData\Local\Microsoftish\x"), Some((Zone::Local, r"Microsoftish\x".into())), "a whole component only");
+        assert_eq!(
+            c(r"C:\Users\a\AppData\Local\Microsoftish\x"),
+            Some((Zone::Local, r"Microsoftish\x".into())),
+            "a whole component only"
+        );
     }
 
     #[test]
     fn the_games_folder_steams_userdata_and_named_folders() {
         let r = roots();
         let c = |p: &str| classify(&r, p);
-        assert_eq!(c(r"D:\Games\Some Game\SteamData\user_stats.ini"), Some((Zone::GameDir, r"SteamData\user_stats.ini".into())));
+        assert_eq!(
+            c(r"D:\Games\Some Game\SteamData\user_stats.ini"),
+            Some((Zone::GameDir, r"SteamData\user_stats.ini".into()))
+        );
         assert_eq!(c(r"D:\Games\Some Game"), None, "the folder itself");
         assert_eq!(c(r"D:\Games\Some Gamer\x"), None);
-        assert_eq!(c(r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\save.dat"), Some((Zone::SteamUserdata, r"4660\123450\remote\save.dat".into())));
-        assert_eq!(c(r"C:\Program Files (x86)\Steam\userdata\4660\config\localconfig.vdf"), None, "the account's own files");
+        assert_eq!(
+            c(r"C:\Program Files (x86)\Steam\userdata\4660\123450\remote\save.dat"),
+            Some((Zone::SteamUserdata, r"4660\123450\remote\save.dat".into()))
+        );
+        assert_eq!(
+            c(r"C:\Program Files (x86)\Steam\userdata\4660\config\localconfig.vdf"),
+            None,
+            "the account's own files"
+        );
         assert_eq!(c(r"C:\Program Files (x86)\Steam\userdata\4660"), None);
-        assert_eq!(c(r"E:\MySaves\slot1.dat"), Some((Zone::Other, r"0\slot1.dat".into())));
-        assert_eq!(real_path(&r, Zone::Other, r"0\slot1.dat").as_deref(), Some(r"E:\MySaves\slot1.dat"));
-        assert_eq!(real_path(&r, Zone::LocalLow, r"Co\Game").as_deref(), Some(r"C:\Users\a\AppData\LocalLow\Co\Game"));
+        assert_eq!(
+            c(r"E:\MySaves\slot1.dat"),
+            Some((Zone::Other, r"0\slot1.dat".into()))
+        );
+        assert_eq!(
+            real_path(&r, Zone::Other, r"0\slot1.dat").as_deref(),
+            Some(r"E:\MySaves\slot1.dat")
+        );
+        assert_eq!(
+            real_path(&r, Zone::LocalLow, r"Co\Game").as_deref(),
+            Some(r"C:\Users\a\AppData\LocalLow\Co\Game")
+        );
         // A game kept in AppData is its folder, read through, not a save zone.
         let mut inside = r.clone();
         inside.game_dir = Some(r"C:\Users\a\AppData\Local\Programs\Game".into());
-        assert_eq!(classify(&inside, r"C:\Users\a\AppData\Local\Programs\Game\data.pak"), Some((Zone::GameDir, "data.pak".into())));
+        assert_eq!(
+            classify(&inside, r"C:\Users\a\AppData\Local\Programs\Game\data.pak"),
+            Some((Zone::GameDir, "data.pak".into()))
+        );
         // A "game folder" that is the profile or a drive is none.
         for bad in [r"C:\Users\a", r"D:\", "D:"] {
             let mut g = r.clone();
             g.game_dir = Some(bad.into());
-            assert_eq!(classify(&g, r"C:\Users\a\AppData\LocalLow\Co\Game\x"), Some((Zone::LocalLow, r"Co\Game\x".into())), "{bad}");
+            assert_eq!(
+                classify(&g, r"C:\Users\a\AppData\LocalLow\Co\Game\x"),
+                Some((Zone::LocalLow, r"Co\Game\x".into())),
+                "{bad}"
+            );
             assert_eq!(classify(&g, r"D:\x\y"), None, "{bad}");
         }
     }
@@ -625,38 +914,86 @@ mod tests {
     #[test]
     fn sandbox_paths_and_seed_roots() {
         let fs = Path::new(r"C:\pp\saves\g-00000000\player-2\fs");
-        assert_eq!(sandbox_path(fs, Zone::LocalLow, r"Co\Game\x.data"), Path::new(r"C:\pp\saves\g-00000000\player-2\fs\LocalLow\Co\Game\x.data"));
-        assert_eq!(sandbox_path(fs, Zone::Local, r"..\..\x"), Path::new(r"C:\pp\saves\g-00000000\player-2\fs\Local\x"), "never out of it");
-        assert_eq!(seed_root(Zone::LocalLow, r"Co\Game\x.data").as_deref(), Some(r"Co\Game"));
+        assert_eq!(
+            sandbox_path(fs, Zone::LocalLow, r"Co\Game\x.data"),
+            Path::new(r"C:\pp\saves\g-00000000\player-2\fs\LocalLow\Co\Game\x.data")
+        );
+        assert_eq!(
+            sandbox_path(fs, Zone::Local, r"..\..\x"),
+            Path::new(r"C:\pp\saves\g-00000000\player-2\fs\Local\x"),
+            "never out of it"
+        );
+        assert_eq!(
+            seed_root(Zone::LocalLow, r"Co\Game\x.data").as_deref(),
+            Some(r"Co\Game")
+        );
         assert_eq!(seed_root(Zone::LocalLow, "Co"), None);
-        assert_eq!(seed_root(Zone::Roaming, r"Godot\app_userdata\G").as_deref(), Some("Godot"));
-        assert_eq!(seed_root(Zone::Documents, r"My Games\Foo\slot0.sav").as_deref(), Some(r"My Games\Foo"));
-        assert_eq!(seed_root(Zone::Documents, r"Foo\slot0.sav").as_deref(), Some("Foo"));
-        assert_eq!(seed_root(Zone::SteamUserdata, r"4660\123450\remote\a").as_deref(), Some(r"4660\123450"));
+        assert_eq!(
+            seed_root(Zone::Roaming, r"Godot\app_userdata\G").as_deref(),
+            Some("Godot")
+        );
+        assert_eq!(
+            seed_root(Zone::Documents, r"My Games\Foo\slot0.sav").as_deref(),
+            Some(r"My Games\Foo")
+        );
+        assert_eq!(
+            seed_root(Zone::Documents, r"Foo\slot0.sav").as_deref(),
+            Some("Foo")
+        );
+        assert_eq!(
+            seed_root(Zone::SteamUserdata, r"4660\123450\remote\a").as_deref(),
+            Some(r"4660\123450")
+        );
         assert!(strict_in_game_dir(r"Saves\slot1.dat"));
         assert!(strict_in_game_dir(r"data\Profile\p.bin"));
         assert!(!strict_in_game_dir(r"SteamData"), "the folder alone");
         assert!(!strict_in_game_dir(r"BepInEx\LogOutput.log"));
-        for noise in [r"Loader\LogOutput.log", r"Loader\cache\types.dat", r"Logs\today.txt", r"crash.DMP", r"x.tmp"] {
+        for noise in [
+            r"Loader\LogOutput.log",
+            r"Loader\cache\types.dat",
+            r"Logs\today.txt",
+            r"crash.DMP",
+            r"x.tmp",
+        ] {
             assert!(noise_in_game_dir(noise), "{noise}");
         }
-        for save in [r"Saves\slot1.dat", r"Loader\config\Loader.cfg", r"SteamData\user_stats.ini", "settings.ini", "logo"] {
+        for save in [
+            r"Saves\slot1.dat",
+            r"Loader\config\Loader.cfg",
+            r"SteamData\user_stats.ini",
+            "settings.ini",
+            "logo",
+        ] {
             assert!(!noise_in_game_dir(save), "{save}");
         }
-        assert_eq!(registry_key("g-00000000", 1), r"Software\PeerParty\Saves\g-00000000\p2");
+        assert_eq!(
+            registry_key("g-00000000", 1),
+            r"Software\PeerParty\Saves\g-00000000\p2"
+        );
     }
 
     #[test]
     fn discovered_lines_round_trip_and_read_forgivingly() {
         let all = [
-            Discovered::Files { zone: Zone::LocalLow, rel: r"Co\Game".into(), real: r"C:\Users\a\AppData\LocalLow\Co\Game".into() },
+            Discovered::Files {
+                zone: Zone::LocalLow,
+                rel: r"Co\Game".into(),
+                real: r"C:\Users\a\AppData\LocalLow\Co\Game".into(),
+            },
             Discovered::Registry(r"Software\Co\Game".into()),
             Discovered::SteamId(76561197960270388),
             Discovered::SteamRemote,
         ];
         let text: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
-        assert_eq!(Discovered::parse_all(&format!("{text}{text}junk\nfiles\tNowhere\tx\ty\nfiles\tLocal\t..\\x\ty\nregistry\tSYSTEM\\x\nsteamid\t0\n")), all);
-        let many: String = (0..MAX_DISCOVERED + 10).map(|i| format!("registry\tSoftware\\V{i}\n")).collect();
+        assert_eq!(
+            Discovered::parse_all(&format!(
+                "{text}{text}junk\nfiles\tNowhere\tx\ty\nfiles\tLocal\t..\\x\ty\nregistry\tSYSTEM\\x\nsteamid\t0\n"
+            )),
+            all
+        );
+        let many: String = (0..MAX_DISCOVERED + 10)
+            .map(|i| format!("registry\tSoftware\\V{i}\n"))
+            .collect();
         assert_eq!(Discovered::parse_all(&many).len(), MAX_DISCOVERED);
     }
 
@@ -664,7 +1001,16 @@ mod tests {
     fn a_games_registry_keys_and_everyone_elses() {
         assert_eq!(game_registry_key(r"Software\Co\Game"), Some(r"Co\Game"));
         assert_eq!(game_registry_key(r"SOFTWARE\Co"), Some("Co"));
-        for shared in [r"Software\Microsoft\Windows\CurrentVersion", r"Software\Valve\Steam", r"Software\Classes\x", r"Software\PeerParty\Saves\x", r"Software", r"Software\", r"System\x", "Co\\Game"] {
+        for shared in [
+            r"Software\Microsoft\Windows\CurrentVersion",
+            r"Software\Valve\Steam",
+            r"Software\Classes\x",
+            r"Software\PeerParty\Saves\x",
+            r"Software",
+            r"Software\",
+            r"System\x",
+            "Co\\Game",
+        ] {
             assert_eq!(game_registry_key(shared), None, "{shared}");
         }
     }
@@ -677,36 +1023,96 @@ mod tests {
         let (xa, xb) = (lan_gfwl_xuid(&a), lan_gfwl_xuid(&b));
         let (from, to) = (id_tokens(&a, sa), id_tokens(&b, sb));
         assert_eq!(from.len(), to.len());
-        assert_eq!(remap_name(&format!("{sa}"), &from, &to), Some(sb.to_string()));
-        assert_eq!(remap_name(&format!("profile_{}.sav", sa as u32), &from, &to), Some(format!("profile_{}.sav", sb as u32)));
-        assert_eq!(remap_name(&format!("{xa:016x}"), &from, &to), Some(format!("{xb:016x}")));
-        assert_eq!(remap_name(&format!("{xa:X}"), &from, &to), Some(format!("{xb:x}")));
-        assert_eq!(remap_name(&"11".repeat(16).to_uppercase(), &from, &to), Some("22".repeat(16)), "any case");
-        assert_eq!(remap_name(&format!("1{sa}"), &from, &to), None, "inside a longer number");
+        assert_eq!(
+            remap_name(&format!("{sa}"), &from, &to),
+            Some(sb.to_string())
+        );
+        assert_eq!(
+            remap_name(&format!("profile_{}.sav", sa as u32), &from, &to),
+            Some(format!("profile_{}.sav", sb as u32))
+        );
+        assert_eq!(
+            remap_name(&format!("{xa:016x}"), &from, &to),
+            Some(format!("{xb:016x}"))
+        );
+        assert_eq!(
+            remap_name(&format!("{xa:X}"), &from, &to),
+            Some(format!("{xb:x}"))
+        );
+        assert_eq!(
+            remap_name(&"11".repeat(16).to_uppercase(), &from, &to),
+            Some("22".repeat(16)),
+            "any case"
+        );
+        assert_eq!(
+            remap_name(&format!("1{sa}"), &from, &to),
+            None,
+            "inside a longer number"
+        );
         assert_eq!(remap_name("savegame.dat", &from, &to), None);
     }
 
     #[test]
     fn saves_paths_reject_traversal_drive_prefixes_and_dot_bypasses() {
         let fs = Path::new(r"C:\pp\saves\g-00000000\player-2\fs");
-        assert_eq!(sandbox_path(fs, Zone::Local, "../../etc/passwd"), fs.join("Local").join("etc").join("passwd"));
-        assert_eq!(sandbox_path(fs, Zone::Local, "/etc/passwd"), fs.join("Local").join("etc").join("passwd"));
-        assert_eq!(sandbox_path(fs, Zone::Local, r"D:\Windows\evil"), fs.join("Local").join("Windows").join("evil"));
+        assert_eq!(
+            sandbox_path(fs, Zone::Local, "../../etc/passwd"),
+            fs.join("Local").join("etc").join("passwd")
+        );
+        assert_eq!(
+            sandbox_path(fs, Zone::Local, "/etc/passwd"),
+            fs.join("Local").join("etc").join("passwd")
+        );
+        assert_eq!(
+            sandbox_path(fs, Zone::Local, r"D:\Windows\evil"),
+            fs.join("Local").join("Windows").join("evil")
+        );
         assert_eq!(sandbox_path(fs, Zone::Local, "C:evil"), fs.join("Local"));
 
         let r = roots();
-        for bad in [r"..\Windows", "../Windows", "/etc/passwd", r"C:\Windows", "C:evil"] {
+        for bad in [
+            r"..\Windows",
+            "../Windows",
+            "/etc/passwd",
+            r"C:\Windows",
+            "C:evil",
+        ] {
             assert_eq!(real_path(&r, Zone::Local, bad), None, "{bad}");
-            assert_eq!(Discovered::from_line(&format!("files\tLocal\t{bad}\tC:\\x")), None, "{bad}");
+            assert_eq!(
+                Discovered::from_line(&format!("files\tLocal\t{bad}\tC:\\x")),
+                None,
+                "{bad}"
+            );
         }
         assert_eq!(real_path(&r, Zone::Other, r"0\..\Windows"), None);
         assert_eq!(Discovered::from_line("registry\tSoftware\\"), None);
-        assert_eq!(Discovered::from_line("registry\tSoftware\\Microsoft\\Windows"), None);
+        assert_eq!(
+            Discovered::from_line("registry\tSoftware\\Microsoft\\Windows"),
+            None
+        );
 
-        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\NVIDIA\DXCache\x.bin"), None);
-        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\.\NVIDIA\DXCache\x.bin"), None);
-        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\peerparty\saves\x"), None);
-        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\..\..\..\Windows\System32\cmd.exe"), None);
-        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\.\Bar\save.dat"), Some((Zone::Local, r"Foo\Bar\save.dat".into())));
+        assert_eq!(
+            classify(&r, r"C:\Users\a\AppData\Local\Foo\..\NVIDIA\DXCache\x.bin"),
+            None
+        );
+        assert_eq!(
+            classify(&r, r"C:\Users\a\AppData\Local\.\NVIDIA\DXCache\x.bin"),
+            None
+        );
+        assert_eq!(
+            classify(&r, r"C:\Users\a\AppData\Local\Foo\..\peerparty\saves\x"),
+            None
+        );
+        assert_eq!(
+            classify(
+                &r,
+                r"C:\Users\a\AppData\Local\Foo\..\..\..\..\Windows\System32\cmd.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            classify(&r, r"C:\Users\a\AppData\Local\Foo\.\Bar\save.dat"),
+            Some((Zone::Local, r"Foo\Bar\save.dat".into()))
+        );
     }
 }

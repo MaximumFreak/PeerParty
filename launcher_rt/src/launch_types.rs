@@ -39,7 +39,10 @@ impl LaunchError {
     /// A program that can't be opened: missing, else the system's reason.
     pub fn missing(path: &Path, e: &std::io::Error) -> LaunchError {
         if e.kind() == std::io::ErrorKind::NotFound {
-            LaunchError::Missing { path: path.to_path_buf(), error: e.to_string() }
+            LaunchError::Missing {
+                path: path.to_path_buf(),
+                error: e.to_string(),
+            }
         } else {
             LaunchError::os(format!("{}: {e}", path.display()), e)
         }
@@ -50,7 +53,10 @@ impl LaunchError {
     pub fn os(english: String, e: &std::io::Error) -> LaunchError {
         match e.raw_os_error() {
             Some(740) => LaunchError::Elevation(english),
-            _ => LaunchError::Os { english, error: e.to_string() },
+            _ => LaunchError::Os {
+                english,
+                error: e.to_string(),
+            },
         }
     }
 
@@ -76,9 +82,19 @@ impl fmt::Display for LaunchError {
             LaunchError::Missing { path, error } => write!(f, "{}: {error}", path.display()),
             LaunchError::NotProgram(path) => write!(f, "{} is not a PE file", path.display()),
             LaunchError::Machine(m) => write!(f, "unsupported machine type {m:#x}"),
-            LaunchError::Room(room) => write!(f, "{room:?} isn't a room code (peerparty --new-room makes one)"),
-            LaunchError::AntiCheat { exe, found } => write!(f, "{} uses anti-cheat ({found}); peerparty doesn't start games that do (LEGAL.md)", exe.display()),
-            LaunchError::Elevation(s) | LaunchError::Os { english: s, .. } | LaunchError::Inject(s) | LaunchError::Other(s) => f.write_str(s),
+            LaunchError::Room(room) => write!(
+                f,
+                "{room:?} isn't a room code (peerparty --new-room makes one)"
+            ),
+            LaunchError::AntiCheat { exe, found } => write!(
+                f,
+                "{} uses anti-cheat ({found}); peerparty doesn't start games that do (LEGAL.md)",
+                exe.display()
+            ),
+            LaunchError::Elevation(s)
+            | LaunchError::Os { english: s, .. }
+            | LaunchError::Inject(s)
+            | LaunchError::Other(s) => f.write_str(s),
         }
     }
 }
@@ -108,13 +124,19 @@ impl Exited {
     /// The reason for the `peerparty-why:` line, for a game that ended with an error.
     pub fn why(&self) -> Option<(&'static str, String)> {
         let c = self.0.filter(|&c| c != 0)?;
-        Some((if c == 0xC000_0135 { "exit_dll" } else { "exit" }, format!("{c:#010X}")))
+        Some((
+            if c == 0xC000_0135 { "exit_dll" } else { "exit" },
+            format!("{c:#010X}"),
+        ))
     }
 }
 
 /// The `peerparty-why:` line for a reason.
 pub fn why_line(reason: &str, value: &str) -> String {
-    format!("peerparty-why: {reason}\t{}", value.replace(['\t', '\r', '\n'], " "))
+    format!(
+        "peerparty-why: {reason}\t{}",
+        value.replace(['\t', '\r', '\n'], " ")
+    )
 }
 
 /// The environment a game starts with: this process's own, with PeerParty's changes on
@@ -128,7 +150,11 @@ pub struct ChildEnv {
 
 impl ChildEnv {
     fn fold(k: &str) -> String {
-        if cfg!(windows) { k.to_ascii_uppercase() } else { k.to_string() }
+        if cfg!(windows) {
+            k.to_ascii_uppercase()
+        } else {
+            k.to_string()
+        }
     }
 
     /// A variable as the game will see it.
@@ -144,7 +170,10 @@ impl ChildEnv {
     }
 
     pub fn set(&mut self, k: &str, v: impl AsRef<OsStr>) {
-        self.changes.insert(Self::fold(k), (k.to_string(), Some(v.as_ref().to_os_string())));
+        self.changes.insert(
+            Self::fold(k),
+            (k.to_string(), Some(v.as_ref().to_os_string())),
+        );
     }
 
     /// Sets `k` unless it's set already (by the environment PeerParty was started in, or
@@ -205,7 +234,12 @@ impl ChildEnv {
     pub fn peerparty_vars(&self) -> Vec<(String, String)> {
         self.vars()
             .into_iter()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
             .filter(|(k, _)| k.starts_with("PEERPARTY_") || k == "SteamAppId" || k == "SteamGameId")
             .collect()
     }
@@ -312,7 +346,11 @@ impl FpsCap {
             "0" | "display" => Some(FpsCap::Display),
             "1/2" | "half" => Some(FpsCap::Divisor(2)),
             "1/3" | "third" => Some(FpsCap::Divisor(3)),
-            _ => s.parse::<u16>().ok().filter(|n| (15..=240).contains(n)).map(FpsCap::Fixed),
+            _ => s
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (15..=240).contains(n))
+                .map(FpsCap::Fixed),
         }
     }
 
@@ -356,10 +394,17 @@ impl<'de> serde::Deserialize<'de> for FpsCap {
                 f.write_str("0, \"1/2\", \"1/3\", or an FPS integer in 15..=240")
             }
             fn visit_u64<E>(self, v: u64) -> Result<FpsCap, E> {
-                Ok(if (15..=240).contains(&v) { FpsCap::Fixed(v as u16) } else { FpsCap::Display })
+                Ok(if (15..=240).contains(&v) {
+                    FpsCap::Fixed(v as u16)
+                } else {
+                    FpsCap::Display
+                })
             }
             fn visit_i64<E>(self, v: i64) -> Result<FpsCap, E> {
-                Ok(u64::try_from(v).ok().filter(|n| (15..=240).contains(n)).map_or(FpsCap::Display, |n| FpsCap::Fixed(n as u16)))
+                Ok(u64::try_from(v)
+                    .ok()
+                    .filter(|n| (15..=240).contains(n))
+                    .map_or(FpsCap::Display, |n| FpsCap::Fixed(n as u16)))
             }
             fn visit_str<E>(self, s: &str) -> Result<FpsCap, E> {
                 Ok(FpsCap::parse(s).unwrap_or(FpsCap::Display))
@@ -492,7 +537,8 @@ impl InstanceInputs {
 
     /// Whether this instance explicitly pins a physical keyboard or mouse.
     pub fn has_pinned_kbm(&self) -> bool {
-        matches!(self.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(self.mouse, KbmDeviceBinding::Pinned(_))
+        matches!(self.keyboard, KbmDeviceBinding::Pinned(_))
+            || matches!(self.mouse, KbmDeviceBinding::Pinned(_))
     }
 
     /// Whether this instance explicitly claims shared KB/M (classic `kbm` or `kbm+...`).
@@ -542,14 +588,22 @@ impl InstanceInputs {
                 }
             }
         }
-        for p in self.pads.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE) {
+        for p in self
+            .pads
+            .iter()
+            .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+        {
             match *p {
                 PadPortBinding::Auto => parts.push("auto".into()),
                 PadPortBinding::AnyPad => parts.push("pad".into()),
                 PadPortBinding::Pinned(pin) => parts.push(pin.to_token()),
             }
         }
-        if parts.is_empty() { "nokbm".into() } else { parts.join("+") }
+        if parts.is_empty() {
+            "nokbm".into()
+        } else {
+            parts.join("+")
+        }
     }
 
     /// Parses a single or compound `+`-joined token string into `InstanceInputs`.
@@ -656,18 +710,36 @@ impl InstanceInputs {
         // When only pads were specified (`xinput:0+xinput:1`), KB/M defaults to `Shared`
         // (matching single-pad behavior) unless `nokbm` was explicitly given.
         let (keyboard, mouse) = if saw_kbm_part || saw_nokbm {
-            (kb.unwrap_or(KbmDeviceBinding::None), ms.unwrap_or(KbmDeviceBinding::None))
+            (
+                kb.unwrap_or(KbmDeviceBinding::None),
+                ms.unwrap_or(KbmDeviceBinding::None),
+            )
         } else {
-            (kb.unwrap_or(KbmDeviceBinding::Shared), ms.unwrap_or(KbmDeviceBinding::Shared))
+            (
+                kb.unwrap_or(KbmDeviceBinding::Shared),
+                ms.unwrap_or(KbmDeviceBinding::Shared),
+            )
         };
-        let mode = if keyboard == KbmDeviceBinding::None && mouse == KbmDeviceBinding::None && pads.is_empty() && !saw_nokbm {
+        let mode = if keyboard == KbmDeviceBinding::None
+            && mouse == KbmDeviceBinding::None
+            && pads.is_empty()
+            && !saw_nokbm
+        {
             InstanceInputMode::WatchOnly
-        } else if keyboard == KbmDeviceBinding::Shared && mouse == KbmDeviceBinding::Shared && pads.as_slice() == [PadPortBinding::Auto] {
+        } else if keyboard == KbmDeviceBinding::Shared
+            && mouse == KbmDeviceBinding::Shared
+            && pads.as_slice() == [PadPortBinding::Auto]
+        {
             InstanceInputMode::Auto
         } else {
             InstanceInputMode::Custom
         };
-        Some(InstanceInputs { mode, keyboard, mouse, pads })
+        Some(InstanceInputs {
+            mode,
+            keyboard,
+            mouse,
+            pads,
+        })
     }
 
     /// Converts back to the canonical `SlotInput` variant (preserving legacy variants
@@ -754,10 +826,14 @@ impl SlotInput {
     /// and mouse (`ANY_KEYBOARD`) with no controller.
     pub fn assignment(&self, slot: u32) -> InputAssignment {
         match self {
-            SlotInput::KeyboardMouse => InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD },
+            SlotInput::KeyboardMouse => InputAssignment::KeyboardMouse {
+                device_id: ANY_KEYBOARD,
+            },
             SlotInput::Custom(p)
                 if p.mode == InstanceInputMode::WatchOnly
-                    || (p.pads.is_empty() && p.keyboard == KbmDeviceBinding::None && p.mouse == KbmDeviceBinding::None) =>
+                    || (p.pads.is_empty()
+                        && p.keyboard == KbmDeviceBinding::None
+                        && p.mouse == KbmDeviceBinding::None) =>
             {
                 InputAssignment::None
             }
@@ -767,7 +843,10 @@ impl SlotInput {
                     _ => ANY_KEYBOARD,
                 },
             },
-            SlotInput::Auto | SlotInput::Controller | SlotInput::Device(_) | SlotInput::Custom(_) => InputAssignment::Controller { index: slot },
+            SlotInput::Auto
+            | SlotInput::Controller
+            | SlotInput::Device(_)
+            | SlotInput::Custom(_) => InputAssignment::Controller { index: slot },
         }
     }
 }
@@ -794,7 +873,10 @@ impl SplitScreen {
 
     /// `--inputs`' list: one per player, comma-separated.
     pub fn inputs_named(list: &str) -> Option<Vec<SlotInput>> {
-        let v = list.split(',').map(SlotInput::named).collect::<Option<Vec<_>>>()?;
+        let v = list
+            .split(',')
+            .map(SlotInput::named)
+            .collect::<Option<Vec<_>>>()?;
         (v.len() <= Self::MAX_INSTANCES as usize).then_some(v)
     }
 
@@ -805,13 +887,19 @@ impl SplitScreen {
 
     /// `--names`' list: one per player, comma-separated (blank: the PC's naming).
     pub fn names_listed(list: &str) -> Option<Vec<String>> {
-        let v: Vec<String> = list.split(',').map(|n| n.trim().chars().take(32).collect()).collect();
+        let v: Vec<String> = list
+            .split(',')
+            .map(|n| n.trim().chars().take(32).collect())
+            .collect();
         (v.len() <= Self::MAX_INSTANCES as usize).then_some(v)
     }
 
     /// Player `slot`'s own name, if the session gave one.
     pub fn name(&self, slot: u32) -> Option<String> {
-        self.names.get(slot as usize).filter(|n| !n.trim().is_empty()).cloned()
+        self.names
+            .get(slot as usize)
+            .filter(|n| !n.trim().is_empty())
+            .cloned()
     }
 
     /// Players 3..N with no `--names` of their own get the ones in Settings
@@ -873,4 +961,3 @@ pub struct Launch {
     /// identity.
     pub player: Option<u32>,
 }
-

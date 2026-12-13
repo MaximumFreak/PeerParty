@@ -64,7 +64,12 @@ impl SdkEntry {
     }
 }
 
-const fn sdk(id: &'static str, label: &'static str, env_key: &'static str, auto_probe: AutoProbe) -> SdkEntry {
+const fn sdk(
+    id: &'static str,
+    label: &'static str,
+    env_key: &'static str,
+    auto_probe: AutoProbe,
+) -> SdkEntry {
     SdkEntry {
         id,
         label,
@@ -82,34 +87,119 @@ const fn sdk(id: &'static str, label: &'static str, env_key: &'static str, auto_
 /// Every service, in the order the launcher lists their modes.
 pub const SDKS: &[SdkEntry] = &[
     // Its wss:// servers end their TLS on the HTTPS server (hook/src/photon/wss.rs).
-    SdkEntry { layer: Some("photon"), uses_https: true, ..sdk("photon", "Photon", env::MODE_PHOTON, AutoProbe::Tcp { host: "ns.photonengine.io", port: 4533 }) },
+    SdkEntry {
+        layer: Some("photon"),
+        uses_https: true,
+        ..sdk(
+            "photon",
+            "Photon",
+            env::MODE_PHOTON,
+            AutoProbe::Tcp {
+                host: "ns.photonengine.io",
+                port: 4533,
+            },
+        )
+    },
     SdkEntry {
         layer: Some("eos"),
         is_lobby_carrier: true,
-        ..sdk("eos", "Epic Online Services", env::MODE_EOS, AutoProbe::Tcp { host: "api.epicgames.dev", port: 443 })
+        ..sdk(
+            "eos",
+            "Epic Online Services",
+            env::MODE_EOS,
+            AutoProbe::Tcp {
+                host: "api.epicgames.dev",
+                port: 443,
+            },
+        )
     },
     SdkEntry {
         layer: Some("ugs"),
         uses_https: true,
-        ..sdk("ugs", "Unity Gaming Services", env::MODE_UGS, AutoProbe::Tcp { host: "player-auth.services.api.unity.com", port: 443 })
+        ..sdk(
+            "ugs",
+            "Unity Gaming Services",
+            env::MODE_UGS,
+            AutoProbe::Tcp {
+                host: "player-auth.services.api.unity.com",
+                port: 443,
+            },
+        )
     },
-    SdkEntry { layer: Some("playfab"), uses_https: true, ..sdk("playfab", "PlayFab", env::MODE_PLAYFAB, AutoProbe::Tcp { host: "1.playfabapi.com", port: 443 }) },
+    SdkEntry {
+        layer: Some("playfab"),
+        uses_https: true,
+        ..sdk(
+            "playfab",
+            "PlayFab",
+            env::MODE_PLAYFAB,
+            AutoProbe::Tcp {
+                host: "1.playfabapi.com",
+                port: 443,
+            },
+        )
+    },
     // Each title has its own API host, known only from its config (hook/src/rallyhere/): nothing to probe.
-    SdkEntry { layer: Some("rallyhere"), uses_https: true, ..sdk("rallyhere", "RallyHere", env::MODE_RALLYHERE, AutoProbe::None) },
+    SdkEntry {
+        layer: Some("rallyhere"),
+        uses_https: true,
+        ..sdk(
+            "rallyhere",
+            "RallyHere",
+            env::MODE_RALLYHERE,
+            AutoProbe::None,
+        )
+    },
     // Its sign-in hosts are each title's own: the domain answering stands in for them.
     SdkEntry {
         layer: Some("demonware"),
         uses_https: true,
-        ..sdk("demonware", "Demonware", env::MODE_DEMONWARE, AutoProbe::Tcp { host: "demonware.net", port: 443 })
+        ..sdk(
+            "demonware",
+            "Demonware",
+            env::MODE_DEMONWARE,
+            AutoProbe::Tcp {
+                host: "demonware.net",
+                port: 443,
+            },
+        )
     },
     // Its Web API host's liveness check is answered on the HTTPS server (hook/src/steam/web.rs).
-    SdkEntry { layer: Some("steam"), is_lobby_carrier: true, uses_https: true, ..sdk("steam", "Steam", env::MODE_STEAM, AutoProbe::SteamClient) },
-    SdkEntry { layer: Some("galaxy"), is_lobby_carrier: true, ..sdk("galaxy", "GOG Galaxy", env::MODE_GALAXY, AutoProbe::Process("galaxyclient.exe")) },
+    SdkEntry {
+        layer: Some("steam"),
+        is_lobby_carrier: true,
+        uses_https: true,
+        ..sdk("steam", "Steam", env::MODE_STEAM, AutoProbe::SteamClient)
+    },
+    SdkEntry {
+        layer: Some("galaxy"),
+        is_lobby_carrier: true,
+        ..sdk(
+            "galaxy",
+            "GOG Galaxy",
+            env::MODE_GALAXY,
+            AutoProbe::Process("galaxyclient.exe"),
+        )
+    },
     // Always PeerParty's while its layer is on: there is no mode to read.
-    SdkEntry { layer: Some("xboxlive"), uses_https: true, has_mode_toggle: false, ..sdk("xboxlive", "Xbox Live", env::MODE_XBOXLIVE, AutoProbe::None) },
+    SdkEntry {
+        layer: Some("xboxlive"),
+        uses_https: true,
+        has_mode_toggle: false,
+        ..sdk("xboxlive", "Xbox Live", env::MODE_XBOXLIVE, AutoProbe::None)
+    },
     // Whether the game gets a SteamID of its own for this PC (lan), keeps steam_api's
     // (official), or the first unless the Steam client runs the game (auto).
-    SdkEntry { default_mode: SdkMode::Auto, is_service: false, ..sdk("steamid", "Steam player ID", env::MODE_STEAMID, AutoProbe::None) },
+    SdkEntry {
+        default_mode: SdkMode::Auto,
+        is_service: false,
+        ..sdk(
+            "steamid",
+            "Steam player ID",
+            env::MODE_STEAMID,
+            AutoProbe::None,
+        )
+    },
 ];
 
 /// A service by its id (any case).
@@ -155,11 +245,23 @@ pub struct LayerEntry {
 }
 
 const fn service(id: &'static str, carries_lobbies: bool) -> LayerEntry {
-    LayerEntry { id, kind: LayerKind::Service, on_game_page: true, always_reported: false, carries_lobbies }
+    LayerEntry {
+        id,
+        kind: LayerKind::Service,
+        on_game_page: true,
+        always_reported: false,
+        carries_lobbies,
+    }
 }
 
 const fn general(id: &'static str) -> LayerEntry {
-    LayerEntry { id, kind: LayerKind::General, on_game_page: true, always_reported: true, carries_lobbies: false }
+    LayerEntry {
+        id,
+        kind: LayerKind::General,
+        on_game_page: true,
+        always_reported: true,
+        carries_lobbies: false,
+    }
 }
 
 /// Every layer, in the game page's order, then the ones only `PEERPARTY_SKIP` reaches.
@@ -184,14 +286,35 @@ pub const LAYERS: &[LayerEntry] = &[
     general("swap"),
     general("dns"),
     // Not on the game page yet (no texts for it).
-    LayerEntry { on_game_page: false, ..service("demonware", false) },
-    LayerEntry { on_game_page: false, ..service("gfwl", false) },
+    LayerEntry {
+        on_game_page: false,
+        ..service("demonware", false)
+    },
+    LayerEntry {
+        on_game_page: false,
+        ..service("gfwl", false)
+    },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
-    LayerEntry { on_game_page: false, ..service("steamown", false) },
+    LayerEntry {
+        on_game_page: false,
+        ..service("steamown", false)
+    },
     // The call-logging hooks on SDK exports.
-    LayerEntry { id: "calls", kind: LayerKind::Diagnostic, on_game_page: false, always_reported: false, carries_lobbies: false },
+    LayerEntry {
+        id: "calls",
+        kind: LayerKind::Diagnostic,
+        on_game_page: false,
+        always_reported: false,
+        carries_lobbies: false,
+    },
     // The hooks on the game's own libcurl (hook/src/curl/).
-    LayerEntry { id: "curl", kind: LayerKind::General, on_game_page: false, always_reported: false, carries_lobbies: false },
+    LayerEntry {
+        id: "curl",
+        kind: LayerKind::General,
+        on_game_page: false,
+        always_reported: false,
+        carries_lobbies: false,
+    },
 ];
 
 /// A layer by its id (any case).
@@ -290,16 +413,66 @@ pub struct FrontEntry {
 }
 
 pub const FRONTS: &[FrontEntry] = &[
-    FrontEntry { name: "Eos", label: "Epic Online Services", layer: "eos", invite_carrier: true },
-    FrontEntry { name: "Steam", label: "Steam", layer: "steam", invite_carrier: true },
-    FrontEntry { name: "Party", label: "PlayFab Party", layer: "party", invite_carrier: false },
-    FrontEntry { name: "PlayFab", label: "PlayFab matchmaking", layer: "playfab", invite_carrier: false },
-    FrontEntry { name: "PfLobby", label: "PlayFab Lobby", layer: "pfmp", invite_carrier: true },
-    FrontEntry { name: "Galaxy", label: "GOG Galaxy", layer: "galaxy", invite_carrier: true },
-    FrontEntry { name: "Ugs", label: "Unity Gaming Services", layer: "ugs", invite_carrier: false },
-    FrontEntry { name: "RallyHere", label: "RallyHere", layer: "rallyhere", invite_carrier: false },
-    FrontEntry { name: "Vivox", label: "Vivox", layer: "vivox", invite_carrier: false },
-    FrontEntry { name: "Gfwl", label: "Games for Windows Live", layer: "gfwl", invite_carrier: false },
+    FrontEntry {
+        name: "Eos",
+        label: "Epic Online Services",
+        layer: "eos",
+        invite_carrier: true,
+    },
+    FrontEntry {
+        name: "Steam",
+        label: "Steam",
+        layer: "steam",
+        invite_carrier: true,
+    },
+    FrontEntry {
+        name: "Party",
+        label: "PlayFab Party",
+        layer: "party",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "PlayFab",
+        label: "PlayFab matchmaking",
+        layer: "playfab",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "PfLobby",
+        label: "PlayFab Lobby",
+        layer: "pfmp",
+        invite_carrier: true,
+    },
+    FrontEntry {
+        name: "Galaxy",
+        label: "GOG Galaxy",
+        layer: "galaxy",
+        invite_carrier: true,
+    },
+    FrontEntry {
+        name: "Ugs",
+        label: "Unity Gaming Services",
+        layer: "ugs",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "RallyHere",
+        label: "RallyHere",
+        layer: "rallyhere",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "Vivox",
+        label: "Vivox",
+        layer: "vivox",
+        invite_carrier: false,
+    },
+    FrontEntry {
+        name: "Gfwl",
+        label: "Games for Windows Live",
+        layer: "gfwl",
+        invite_carrier: false,
+    },
 ];
 
 /// A front end by its name.
@@ -330,7 +503,11 @@ pub const ANTICHEAT_PATTERNS: &[NamePattern] = &[
 
 /// Whether a file (a name, or a path: its last part is what counts) is anti-cheat.
 pub fn is_anticheat_name(file: &str) -> bool {
-    let file = file.rsplit(['\\', '/']).next().unwrap_or(file).to_ascii_lowercase();
+    let file = file
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(file)
+        .to_ascii_lowercase();
     ANTICHEAT_PATTERNS.iter().any(|p| match p {
         NamePattern::Contains(s) => file.contains(s),
         NamePattern::StartsWith(s) => file.starts_with(s),
@@ -352,14 +529,53 @@ mod tests {
             assert_eq!(s.auto_probe_host().is_some(), s.auto_probe_port().is_some());
             assert_eq!(sdk_entry(&s.id.to_ascii_uppercase()), Some(s));
         }
-        let ids = |it: &mut dyn Iterator<Item = &'static SdkEntry>| it.map(|s| s.id).collect::<Vec<_>>();
+        let ids =
+            |it: &mut dyn Iterator<Item = &'static SdkEntry>| it.map(|s| s.id).collect::<Vec<_>>();
         // The hook's auto checks (modes.rs SERVICES) and the launcher's list (store.rs
         // SDK_MODES), with demonware, which the launcher didn't offer.
-        assert_eq!(ids(&mut mode_sdks()), ["photon", "eos", "ugs", "playfab", "rallyhere", "demonware", "steam", "galaxy", "steamid"]);
-        assert_eq!(ids(&mut SDKS.iter().filter(|s| s.uses_https)), ["photon", "ugs", "playfab", "rallyhere", "demonware", "steam", "xboxlive"]);
-        assert_eq!(https_layers().collect::<Vec<_>>(), ["photon", "ugs", "playfab", "rallyhere", "demonware", "steam", "xboxlive"]);
+        assert_eq!(
+            ids(&mut mode_sdks()),
+            [
+                "photon",
+                "eos",
+                "ugs",
+                "playfab",
+                "rallyhere",
+                "demonware",
+                "steam",
+                "galaxy",
+                "steamid"
+            ]
+        );
+        assert_eq!(
+            ids(&mut SDKS.iter().filter(|s| s.uses_https)),
+            [
+                "photon",
+                "ugs",
+                "playfab",
+                "rallyhere",
+                "demonware",
+                "steam",
+                "xboxlive"
+            ]
+        );
+        assert_eq!(
+            https_layers().collect::<Vec<_>>(),
+            [
+                "photon",
+                "ugs",
+                "playfab",
+                "rallyhere",
+                "demonware",
+                "steam",
+                "xboxlive"
+            ]
+        );
         assert_eq!(sdk_entry("photon").unwrap().auto_probe_port(), Some(4533));
-        assert_eq!(sdk_entry("steam").unwrap().auto_probe, AutoProbe::SteamClient);
+        assert_eq!(
+            sdk_entry("steam").unwrap().auto_probe,
+            AutoProbe::SteamClient
+        );
         assert_eq!(sdk_entry("steamid").unwrap().default_mode, SdkMode::Auto);
         assert!(sdk_entry("steam").unwrap().has_skip_toggle());
         assert!(!sdk_entry("demonware").unwrap().has_skip_toggle());
@@ -373,13 +589,40 @@ mod tests {
 
     #[test]
     fn official_servers_keep_only_the_local_layers() {
-        let kept: Vec<&str> = LAYERS.iter().filter(|l| !is_network_layer(l.id)).map(|l| l.id).collect();
+        let kept: Vec<&str> = LAYERS
+            .iter()
+            .filter(|l| !is_network_layer(l.id))
+            .map(|l| l.id)
+            .collect();
         assert_eq!(kept, ["padblock", "present", "vlan"]);
-        for id in ["steam", "eos", "photon", "ugs", "playfab", "galaxy", "demonware", "xboxlive", "xgameui", "vivox", "invite", "ipfwd", "dns", "swap", "curl", "steamown", "calls", "PHOTON"] {
+        for id in [
+            "steam",
+            "eos",
+            "photon",
+            "ugs",
+            "playfab",
+            "galaxy",
+            "demonware",
+            "xboxlive",
+            "xgameui",
+            "vivox",
+            "invite",
+            "ipfwd",
+            "dns",
+            "swap",
+            "curl",
+            "steamown",
+            "calls",
+            "PHOTON",
+        ] {
             assert!(is_network_layer(id), "{id}");
         }
         // Not layers: only PEERPARTY_SKIP names them, and they're local.
-        assert!(!is_network_layer("input") && !is_network_layer("video") && !is_network_layer("nothing"));
+        assert!(
+            !is_network_layer("input")
+                && !is_network_layer("video")
+                && !is_network_layer("nothing")
+        );
         // Every service's own layer is a networking one.
         for s in SDKS {
             if let Some(l) = s.layer {
@@ -395,32 +638,108 @@ mod tests {
         // launcher/src/ui/settings.rs layers()
         assert_eq!(
             page,
-            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns"]
+            [
+                "steam",
+                "eos",
+                "party",
+                "pfmp",
+                "playfab",
+                "galaxy",
+                "photon",
+                "ugs",
+                "rallyhere",
+                "vivox",
+                "xboxlive",
+                "xgameui",
+                "invite",
+                "padblock",
+                "present",
+                "ipfwd",
+                "vlan",
+                "swap",
+                "dns"
+            ]
         );
         // hook/src/net.rs GENERAL_LAYERS, in any order
         let mut general: Vec<&str> = always_reported_layers().map(|l| l.id).collect();
         general.sort_unstable();
-        assert_eq!(general, ["dns", "invite", "ipfwd", "padblock", "present", "swap", "vlan"]);
+        assert_eq!(
+            general,
+            [
+                "dns", "invite", "ipfwd", "padblock", "present", "swap", "vlan"
+            ]
+        );
         // hook/src/invite.rs LOBBY_LAYERS
-        let mut lobbies: Vec<&str> = LAYERS.iter().filter(|l| l.carries_lobbies).map(|l| l.id).collect();
+        let mut lobbies: Vec<&str> = LAYERS
+            .iter()
+            .filter(|l| l.carries_lobbies)
+            .map(|l| l.id)
+            .collect();
         lobbies.sort_unstable();
-        assert_eq!(lobbies, ["eos", "galaxy", "party", "pfmp", "photon", "playfab", "rallyhere", "steam", "ugs"]);
+        assert_eq!(
+            lobbies,
+            [
+                "eos",
+                "galaxy",
+                "party",
+                "pfmp",
+                "photon",
+                "playfab",
+                "rallyhere",
+                "steam",
+                "ugs"
+            ]
+        );
         // Every layer the hook checks with skip().
-        for id in ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "demonware", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns", "steamown", "calls", "curl"] {
+        for id in [
+            "steam",
+            "eos",
+            "party",
+            "pfmp",
+            "playfab",
+            "galaxy",
+            "photon",
+            "ugs",
+            "rallyhere",
+            "vivox",
+            "xboxlive",
+            "xgameui",
+            "demonware",
+            "invite",
+            "padblock",
+            "present",
+            "ipfwd",
+            "vlan",
+            "swap",
+            "dns",
+            "steamown",
+            "calls",
+            "curl",
+        ] {
             assert!(layer(id).is_some(), "{id}");
         }
         let mut seen = std::collections::HashSet::new();
         assert!(LAYERS.iter().all(|l| seen.insert(l.id)), "no layer twice");
-        assert!(carries_lobbies("STEAM") && !carries_lobbies("vivox") && !carries_lobbies("nothing"));
+        assert!(
+            carries_lobbies("STEAM") && !carries_lobbies("vivox") && !carries_lobbies("nothing")
+        );
     }
 
     #[test]
     fn fronts_match_the_hook() {
         // hook/src/invite.rs CARRIERS
-        let carriers: Vec<&str> = FRONTS.iter().filter(|f| f.invite_carrier).map(|f| f.name).collect();
+        let carriers: Vec<&str> = FRONTS
+            .iter()
+            .filter(|f| f.invite_carrier)
+            .map(|f| f.name)
+            .collect();
         assert_eq!(carriers, ["Eos", "Steam", "PfLobby", "Galaxy"]);
         for f in FRONTS {
-            assert!(layer(f.layer).is_some_and(|l| l.carries_lobbies || !f.invite_carrier), "{}", f.name);
+            assert!(
+                layer(f.layer).is_some_and(|l| l.carries_lobbies || !f.invite_carrier),
+                "{}",
+                f.name
+            );
         }
         assert_eq!(front("PfLobby").unwrap().label, "PlayFab Lobby");
         assert_eq!(front("nothing"), None);
@@ -433,11 +752,19 @@ mod tests {
         assert!(is_anticheat_name("BEClient_x64.dll"));
         assert!(is_anticheat_name("BEService.exe"));
         assert!(is_anticheat_name("BEDaisy.sys"));
-        assert!(!is_anticheat_name("/games/foo/BattlEye/launcher.dll"), "a folder's name isn't the file's");
+        assert!(
+            !is_anticheat_name("/games/foo/BattlEye/launcher.dll"),
+            "a folder's name isn't the file's"
+        );
         assert!(is_anticheat_name("MyGame_BattlEye.exe"));
         assert!(is_anticheat_name(r"C:\Games\Foo\EAC_Launcher.exe"));
-        assert!(!is_anticheat_name(r"C:\Games\Foo\EOSSDK-Win64-Shipping.dll"));
+        assert!(!is_anticheat_name(
+            r"C:\Games\Foo\EOSSDK-Win64-Shipping.dll"
+        ));
         assert!(!is_anticheat_name(r"C:\Games\Foo\steam_api64.dll"));
-        assert!(!is_anticheat_name("my_beclient.dll"), "a prefix only at the start");
+        assert!(
+            !is_anticheat_name("my_beclient.dll"),
+            "a prefix only at the start"
+        );
     }
 }

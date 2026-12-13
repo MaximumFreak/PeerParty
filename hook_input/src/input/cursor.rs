@@ -21,20 +21,23 @@
 //!
 //! A copy alone (no input block) has the real cursor, and its calls go through.
 
-use std::cell::Cell;
 use peerparty_core::sync::{Mutex, traced};
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::{
-    CURSOR_CLIPPED, CURSOR_HAS_CLIP_RECT, CURSOR_HAS_SHAPE, CURSOR_HIDDEN_SHAPE, CURSOR_HIDDEN_SHOW,
-    CURSOR_RECENTERING, CursorFeedback, InputSnapshot, PaneProjection, WM_APP_CURSOR,
+    CURSOR_CLIPPED, CURSOR_HAS_CLIP_RECT, CURSOR_HAS_SHAPE, CURSOR_HIDDEN_SHAPE,
+    CURSOR_HIDDEN_SHOW, CURSOR_RECENTERING, CursorFeedback, InputSnapshot, PaneProjection,
+    WM_APP_CURSOR,
 };
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CopyIcon, DestroyIcon, GetClientRect, HICON, PostMessageW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CopyIcon, DestroyIcon, GetClientRect, HICON, PostMessageW,
+};
 
 use super::{Policy, arm_once, module, policy, proc_addr, shm};
 use crate::log;
@@ -108,20 +111,23 @@ pub(super) struct Own {
     pub held_next: usize,
 }
 
-static OWN: traced::Mutex<Own> = traced::Mutex::new("input.cursor.own", Own {
-    anchor: None,
-    last_set: None,
-    recentering: false,
-    clip: None,
-    clip_norm: None,
-    show_count: 0,
-    has_shape: false,
-    shape_handle: 0,
-    hidden_shape: false,
-    shape_gen: 0,
-    held_copies: [0; 2],
-    held_next: 0,
-});
+static OWN: traced::Mutex<Own> = traced::Mutex::new(
+    "input.cursor.own",
+    Own {
+        anchor: None,
+        last_set: None,
+        recentering: false,
+        clip: None,
+        clip_norm: None,
+        show_count: 0,
+        has_shape: false,
+        shape_handle: 0,
+        hidden_shape: false,
+        shape_gen: 0,
+        held_copies: [0; 2],
+        held_next: 0,
+    },
+);
 /// The session was told the cursor is locked (`HookMsg::CursorLock`, pipe fallback).
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// The session was told the cursor is hidden (`HookMsg::CursorHide`, pipe fallback).
@@ -171,7 +177,10 @@ pub(super) fn is_recentering_call(prev_set: Option<Instant>, now: Instant) -> bo
 /// Pure helper: clamps `(x, y)` inside `clip` (Win32 clip right/bottom are exclusive).
 fn clamp_clip((x, y): (i32, i32), clip: Option<RECT>) -> (i32, i32) {
     match clip {
-        Some(r) => (x.clamp(r.left, (r.right - 1).max(r.left)), y.clamp(r.top, (r.bottom - 1).max(r.top))),
+        Some(r) => (
+            x.clamp(r.left, (r.right - 1).max(r.left)),
+            y.clamp(r.top, (r.bottom - 1).max(r.top)),
+        ),
         None => (x, y),
     }
 }
@@ -181,14 +190,22 @@ fn clamp_clip((x, y): (i32, i32), clip: Option<RECT>) -> (i32, i32) {
 /// state at `now`. Moved by raw mouse deltas only while actively recentering; otherwise
 /// uses the live hardware pointer projection (or the snapshot's cursor fallback), inside
 /// any `ClipCursor` rect either way. Returns `(pos, recentering_expired)`.
-pub(super) fn position_with_live(snap: &InputSnapshot, live: Option<(i32, i32)>, own: &mut Own, now: Instant) -> ((i32, i32), bool) {
+pub(super) fn position_with_live(
+    snap: &InputSnapshot,
+    live: Option<(i32, i32)>,
+    own: &mut Own,
+    now: Instant,
+) -> ((i32, i32), bool) {
     let mut expired = false;
     let totals = (snap.mouse.delta_x, snap.mouse.delta_y);
     let pos = if own.recentering {
         match own.anchor.as_mut() {
             Some(a) if now.saturating_duration_since(a.at) < HELD_FOR => {
                 let (bx, by) = *a.base.get_or_insert(totals);
-                (a.x.saturating_add(totals.0.wrapping_sub(bx)), a.y.saturating_add(totals.1.wrapping_sub(by)))
+                (
+                    a.x.saturating_add(totals.0.wrapping_sub(bx)),
+                    a.y.saturating_add(totals.1.wrapping_sub(by)),
+                )
             }
             _ => {
                 own.recentering = false;
@@ -218,11 +235,19 @@ fn live_client_pos(pane: &PaneProjection, hwnd: HWND) -> Option<(i32, i32)> {
     if with_per_monitor_v2(|| super::real_cursor_pos(&mut phys)) == 0 {
         return None;
     }
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if unsafe { GetClientRect(hwnd, &mut rc) } == 0 {
         return None;
     }
-    let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+    let (cw, ch) = (
+        (rc.right - rc.left).max(0) as u32,
+        (rc.bottom - rc.top).max(0) as u32,
+    );
     pane.project_to_client(phys.x, phys.y, cw, ch)
 }
 
@@ -243,7 +268,9 @@ static PUBLISH_LOCK: Mutex<u32> = Mutex::new(0);
 /// Builds the `CursorFeedback` value from `own` and publishes it into `CursorChannel`,
 /// then wakes the compositor window immediately via `WM_APP_CURSOR`.
 fn publish_own(_own: &Own) {
-    let Some(ch) = shm::cursor_channel() else { return };
+    let Some(ch) = shm::cursor_channel() else {
+        return;
+    };
     let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
     let own = *crate::sys::lock(&OWN);
     if own.shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
@@ -273,7 +300,12 @@ fn publish_own(_own: &Own) {
         }
         None => [0; 4],
     };
-    let fb = CursorFeedback { seq: 0, handle: own.shape_handle, flags, clip_bits };
+    let fb = CursorFeedback {
+        seq: 0,
+        handle: own.shape_handle,
+        flags,
+        clip_bits,
+    };
     ch.publish_feedback(&fb, own.shape_gen);
     let comp = shm::compositor_hwnd();
     if comp != 0 {
@@ -297,8 +329,8 @@ pub(super) fn on_shm_attached() {
 fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
     use peerparty_protocol::input_shm::CURSOR_BITMAP_MAX_DIM;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-        GetDIBits, GetObjectW,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDIBits, GetObjectW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 
@@ -309,7 +341,10 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
     if unsafe { GetIconInfo(cursor as HICON, &mut info) } == 0 {
         return None;
     }
-    struct Guard(windows_sys::Win32::Graphics::Gdi::HBITMAP, windows_sys::Win32::Graphics::Gdi::HBITMAP);
+    struct Guard(
+        windows_sys::Win32::Graphics::Gdi::HBITMAP,
+        windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    );
     impl Drop for Guard {
         fn drop(&mut self) {
             unsafe {
@@ -335,28 +370,46 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
     }
     let _dcg = DcGuard(dc);
 
-    let read_bgra = |hbm: windows_sys::Win32::Graphics::Gdi::HBITMAP, w: i32, h: i32| -> Option<Vec<u8>> {
-        if hbm.is_null() || w <= 0 || h <= 0 || w > 512 || h > 512 {
-            return None;
-        }
-        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
-        bi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h, // top-down DIB
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..unsafe { std::mem::zeroed() }
+    let read_bgra =
+        |hbm: windows_sys::Win32::Graphics::Gdi::HBITMAP, w: i32, h: i32| -> Option<Vec<u8>> {
+            if hbm.is_null() || w <= 0 || h <= 0 || w > 512 || h > 512 {
+                return None;
+            }
+            let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..unsafe { std::mem::zeroed() }
+            };
+            let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+            let lines = unsafe {
+                GetDIBits(
+                    dc,
+                    hbm,
+                    0,
+                    h as u32,
+                    buf.as_mut_ptr().cast(),
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                )
+            };
+            (lines > 0).then_some(buf)
         };
-        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
-        let lines = unsafe { GetDIBits(dc, hbm, 0, h as u32, buf.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS) };
-        (lines > 0).then_some(buf)
-    };
 
     let (raw_w, raw_h, mut pixels) = if !info.hbmColor.is_null() {
         let mut bm: BITMAP = unsafe { std::mem::zeroed() };
-        if unsafe { GetObjectW(info.hbmColor, std::mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) } == 0 {
+        if unsafe {
+            GetObjectW(
+                info.hbmColor,
+                std::mem::size_of::<BITMAP>() as i32,
+                (&mut bm as *mut BITMAP).cast(),
+            )
+        } == 0
+        {
             return None;
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
@@ -366,7 +419,11 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
             if let Some(mask) = read_bgra(info.hbmMask, w, h) {
                 for (c, m) in color.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
                     // In AND mask: 0 = opaque, 255 = transparent (unless XOR color is non-black).
-                    c[3] = if m[0] == 0 || (c[0] | c[1] | c[2]) != 0 { 255 } else { 0 };
+                    c[3] = if m[0] == 0 || (c[0] | c[1] | c[2]) != 0 {
+                        255
+                    } else {
+                        0
+                    };
                 }
             } else {
                 for c in color.chunks_exact_mut(4) {
@@ -377,7 +434,14 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
         (w as u32, h as u32, color)
     } else if !info.hbmMask.is_null() {
         let mut bm: BITMAP = unsafe { std::mem::zeroed() };
-        if unsafe { GetObjectW(info.hbmMask, std::mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) } == 0 {
+        if unsafe {
+            GetObjectW(
+                info.hbmMask,
+                std::mem::size_of::<BITMAP>() as i32,
+                (&mut bm as *mut BITMAP).cast(),
+            )
+        } == 0
+        {
             return None;
         }
         let w = bm.bmWidth;
@@ -390,7 +454,11 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
         let half = (w as usize) * (h as usize) * 4;
         let (and_half, xor_half) = mask.split_at(half);
         let mut out = vec![0u8; half];
-        for ((dst, a), x) in out.chunks_exact_mut(4).zip(and_half.chunks_exact(4)).zip(xor_half.chunks_exact(4)) {
+        for ((dst, a), x) in out
+            .chunks_exact_mut(4)
+            .zip(and_half.chunks_exact(4))
+            .zip(xor_half.chunks_exact(4))
+        {
             let and_bit = a[0] != 0;
             let xor_bit = x[0] != 0;
             match (and_bit, xor_bit) {
@@ -432,7 +500,9 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
 
 /// Captures and publishes `cursor`'s bitmap into `CursorBitmapSlot` (or clears when 0).
 fn publish_bitmap_data(bmp: Option<(u32, u32, i32, i32, Vec<u8>)>, shape_gen: u32) {
-    let Some(slot) = shm::cursor_bitmap() else { return };
+    let Some(slot) = shm::cursor_bitmap() else {
+        return;
+    };
     let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
     if shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
@@ -446,7 +516,11 @@ fn publish_bitmap_data(bmp: Option<(u32, u32, i32, i32, Vec<u8>)>, shape_gen: u3
 }
 
 fn publish_bitmap(cursor: isize, shape_gen: u32) {
-    let bmp = if cursor != 0 { capture_cursor_bitmap(cursor) } else { None };
+    let bmp = if cursor != 0 {
+        capture_cursor_bitmap(cursor)
+    } else {
+        None
+    };
     publish_bitmap_data(bmp, shape_gen);
 }
 
@@ -459,7 +533,10 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         if snap.mouse.virtual_cursor {
             let hwnd = crate::window::game_window() as HWND;
             if !hwnd.is_null() {
-                let mut pt = POINT { x: snap.mouse.cursor_x, y: snap.mouse.cursor_y };
+                let mut pt = POINT {
+                    x: snap.mouse.cursor_x,
+                    y: snap.mouse.cursor_y,
+                };
                 unsafe { ClientToScreen(hwnd, &mut pt) };
                 Some((pt.x, pt.y))
             } else {
@@ -478,7 +555,10 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     if snap.mouse.virtual_cursor && live.is_none() && !guard.recentering {
         let hwnd = crate::window::game_window() as HWND;
         let raw = if !hwnd.is_null() {
-            let mut pt = POINT { x: snap.mouse.cursor_x, y: snap.mouse.cursor_y };
+            let mut pt = POINT {
+                x: snap.mouse.cursor_x,
+                y: snap.mouse.cursor_y,
+            };
             unsafe { ClientToScreen(hwnd, &mut pt) };
             (pt.x, pt.y)
         } else {
@@ -513,7 +593,9 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     if !ours() || RECENTERING.load(Ordering::Relaxed) {
         return lparam;
     }
-    let Policy::Virtual(snap) = policy() else { return lparam };
+    let Policy::Virtual(snap) = policy() else {
+        return lparam;
+    };
     if !snap.mouse.active {
         return lparam;
     }
@@ -582,7 +664,12 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
     if hwnd.is_null() {
         return None;
     }
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if unsafe { GetClientRect(hwnd, &mut rc) } == 0 {
         return None;
     }
@@ -590,8 +677,14 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
     if cw <= 1.0 || ch <= 1.0 {
         return None;
     }
-    let mut tl = POINT { x: r.left, y: r.top };
-    let mut br = POINT { x: r.right, y: r.bottom };
+    let mut tl = POINT {
+        x: r.left,
+        y: r.top,
+    };
+    let mut br = POINT {
+        x: r.right,
+        y: r.bottom,
+    };
     unsafe {
         ScreenToClient(hwnd, &mut tl);
         ScreenToClient(hwnd, &mut br);
@@ -609,13 +702,22 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
 /// its window as it thinks it is placed (its window kept in a pane elsewhere), so it's
 /// taken as the window where it is. Any other rect is as the game gave it.
 pub(super) fn shifted_clip(c: RECT, client: RECT) -> Option<RECT> {
-    let off = c.right <= client.left || c.left >= client.right || c.bottom <= client.top || c.top >= client.bottom;
-    let same = ((c.right - c.left) - (client.right - client.left)).abs() <= 2 && ((c.bottom - c.top) - (client.bottom - client.top)).abs() <= 2;
+    let off = c.right <= client.left
+        || c.left >= client.right
+        || c.bottom <= client.top
+        || c.top >= client.bottom;
+    let same = ((c.right - c.left) - (client.right - client.left)).abs() <= 2
+        && ((c.bottom - c.top) - (client.bottom - client.top)).abs() <= 2;
     if !off || !same || client.right - client.left <= 1 || client.bottom - client.top <= 1 {
         return None;
     }
     let (dx, dy) = (client.left - c.left, client.top - c.top);
-    Some(RECT { left: c.left + dx, top: c.top + dy, right: c.right + dx, bottom: c.bottom + dy })
+    Some(RECT {
+        left: c.left + dx,
+        top: c.top + dy,
+        right: c.right + dx,
+        bottom: c.bottom + dy,
+    })
 }
 
 /// `shifted_clip` against the game's window as it is now.
@@ -624,19 +726,36 @@ fn fit_clip_to_window(c: RECT) -> RECT {
     if hwnd.is_null() {
         return c;
     }
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     let mut tl = POINT { x: 0, y: 0 };
     if unsafe { GetClientRect(hwnd, &mut rc) == 0 || ClientToScreen(hwnd, &mut tl) == 0 } {
         return c;
     }
-    let client = RECT { left: tl.x, top: tl.y, right: tl.x + rc.right - rc.left, bottom: tl.y + rc.bottom - rc.top };
+    let client = RECT {
+        left: tl.x,
+        top: tl.y,
+        right: tl.x + rc.right - rc.left,
+        bottom: tl.y + rc.bottom - rc.top,
+    };
     match shifted_clip(c, client) {
         Some(s) => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 log!(
                     "input: the game confines its cursor to ({}, {})-({}, {}), its window's size but off it (it's at ({}, {})-({}, {})): taken as its window",
-                    c.left, c.top, c.right, c.bottom, client.left, client.top, client.right, client.bottom
+                    c.left,
+                    c.top,
+                    c.right,
+                    c.bottom,
+                    client.left,
+                    client.top,
+                    client.right,
+                    client.bottom
                 );
             }
             s
@@ -802,7 +921,11 @@ crate::sys::ffi::ffi_fn! {
 /// Pure helper: steps a copy's virtual `ShowCursor` display count (`show != 0` adds 1,
 /// else subtracts 1) and returns `(new_count, hidden)`.
 pub(super) fn step_show_count(count: &mut i32, show: bool) -> (i32, bool) {
-    *count = if show { count.saturating_add(1) } else { count.saturating_sub(1) };
+    *count = if show {
+        count.saturating_add(1)
+    } else {
+        count.saturating_sub(1)
+    };
     (*count, *count < 0)
 }
 
@@ -830,7 +953,9 @@ crate::sys::ffi::ffi_fn! {
 
 fn record_cursor_shape(cursor: isize) {
     let dgen = DESTROY_GEN.load(Ordering::Relaxed);
-    if LAST_SHAPE_RAW.load(Ordering::Relaxed) == cursor as usize && LAST_SHAPE_DESTROY_GEN.load(Ordering::Relaxed) == dgen {
+    if LAST_SHAPE_RAW.load(Ordering::Relaxed) == cursor as usize
+        && LAST_SHAPE_DESTROY_GEN.load(Ordering::Relaxed) == dgen
+    {
         return;
     }
     let held = if cursor == 0 {
@@ -846,7 +971,11 @@ fn record_cursor_shape(cursor: isize) {
     let is_ours = ours();
     // Capture the GDI bitmap before inserting `held` into `held_copies`, so a concurrent
     // `SetCursor` on another thread cannot evict and destroy `held` mid-capture.
-    let bmp = if is_ours && held != 0 { capture_cursor_bitmap(held) } else { None };
+    let bmp = if is_ours && held != 0 {
+        capture_cursor_bitmap(held)
+    } else {
+        None
+    };
     let (evicted, copy) = {
         let mut own = crate::sys::lock(&OWN);
         let evicted = if held != 0 && held != cursor {
@@ -875,14 +1004,20 @@ fn record_cursor_shape(cursor: isize) {
         static TOLD: AtomicUsize = AtomicUsize::new(0);
         if TOLD.fetch_add(1, Ordering::Relaxed) < 4 {
             if cursor == 0 {
-                log!("input: the game hides its cursor (SetCursor(NULL)): the session hides the pointer over its pane");
+                log!(
+                    "input: the game hides its cursor (SetCursor(NULL)): the session hides the pointer over its pane"
+                );
             } else {
-                log!("input: the game sets its cursor (SetCursor 0x{cursor:x}): the session's pointer takes it over its pane");
+                log!(
+                    "input: the game sets its cursor (SetCursor 0x{cursor:x}): the session's pointer takes it over its pane"
+                );
             }
         }
         publish_bitmap_data(bmp, copy.shape_gen);
         publish_own(&copy);
-        crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorShape { handle: copy.shape_handle });
+        crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorShape {
+            handle: copy.shape_handle,
+        });
     }
 }
 
@@ -919,7 +1054,9 @@ crate::sys::ffi::ffi_fn! {
 
 /// The cursor calls, in user32 (`hook_kbm`).
 pub(super) fn hook() -> usize {
-    let Some(m) = module("user32.dll") else { return 0 };
+    let Some(m) = module("user32.dll") else {
+        return 0;
+    };
     let mut n = 0;
     macro_rules! one {
         ($cell:expr, $sym:literal, $ty:ty, $detour:expr) => {
@@ -931,12 +1068,32 @@ pub(super) fn hook() -> usize {
     one!(SET_POS, c"SetCursorPos", SetCursorPosFn, set_cursor_pos);
     one!(CLIP, c"ClipCursor", ClipCursorFn, clip_cursor);
     one!(GET_CLIP, c"GetClipCursor", GetClipCursorFn, get_clip_cursor);
-    one!(MESSAGE_POS, c"GetMessagePos", GetMessagePosFn, get_message_pos);
-    one!(PHYSICAL_POS, c"GetPhysicalCursorPos", GetPhysicalCursorPosFn, get_physical_cursor_pos);
-    one!(CURSOR_INFO, c"GetCursorInfo", GetCursorInfoFn, get_cursor_info);
+    one!(
+        MESSAGE_POS,
+        c"GetMessagePos",
+        GetMessagePosFn,
+        get_message_pos
+    );
+    one!(
+        PHYSICAL_POS,
+        c"GetPhysicalCursorPos",
+        GetPhysicalCursorPosFn,
+        get_physical_cursor_pos
+    );
+    one!(
+        CURSOR_INFO,
+        c"GetCursorInfo",
+        GetCursorInfoFn,
+        get_cursor_info
+    );
     one!(SHOW_CURSOR, c"ShowCursor", ShowCursorFn, show_cursor);
     one!(SET_CURSOR, c"SetCursor", SetCursorFn, set_cursor);
-    one!(DESTROY_CURSOR, c"DestroyCursor", DestroyCursorFn, destroy_cursor);
+    one!(
+        DESTROY_CURSOR,
+        c"DestroyCursor",
+        DestroyCursorFn,
+        destroy_cursor
+    );
     one!(DESTROY_ICON, c"DestroyIcon", DestroyCursorFn, destroy_icon);
     n
 }
@@ -947,7 +1104,18 @@ mod tests {
     use peerparty_protocol::input_shm::{InputMode, VirtualMouse};
 
     fn snap(cursor: (i32, i32), totals: (i32, i32)) -> InputSnapshot {
-        InputSnapshot { mode: InputMode::Virtual, mouse: VirtualMouse { active: true, cursor_x: cursor.0, cursor_y: cursor.1, delta_x: totals.0, delta_y: totals.1, ..Default::default() }, ..Default::default() }
+        InputSnapshot {
+            mode: InputMode::Virtual,
+            mouse: VirtualMouse {
+                active: true,
+                cursor_x: cursor.0,
+                cursor_y: cursor.1,
+                delta_x: totals.0,
+                delta_y: totals.1,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 
     /// An aiming game puts its cursor in the middle each frame and reads the mouse's
@@ -957,24 +1125,69 @@ mod tests {
     fn a_game_that_recentres_reads_the_motion() {
         let t0 = Instant::now();
         let mut own = Own::default();
-        assert!(!is_recentering_call(None, t0), "first call is a one-shot warp");
-        assert!(is_recentering_call(Some(t0), t0 + Duration::from_millis(16)), "second frame call is recentering");
-        assert!(!is_recentering_call(Some(t0), t0 + RECENTER_WINDOW + Duration::from_millis(1)), "far-apart call is a one-shot warp");
+        assert!(
+            !is_recentering_call(None, t0),
+            "first call is a one-shot warp"
+        );
+        assert!(
+            is_recentering_call(Some(t0), t0 + Duration::from_millis(16)),
+            "second frame call is recentering"
+        );
+        assert!(
+            !is_recentering_call(Some(t0), t0 + RECENTER_WINDOW + Duration::from_millis(1)),
+            "far-apart call is a one-shot warp"
+        );
 
-        assert_eq!(position(&snap((10, 20), (100, 100)), &mut own, t0), (10, 20), "the session's mouse");
+        assert_eq!(
+            position(&snap((10, 20), (100, 100)), &mut own, t0),
+            (10, 20),
+            "the session's mouse"
+        );
         own.recentering = true;
-        own.anchor = Some(Anchor { x: 640, y: 360, base: None, at: t0 });
-        assert_eq!(position(&snap((10, 20), (100, 100)), &mut own, t0), (640, 360), "from where it put it");
-        assert_eq!(position(&snap((15, 20), (107, 95)), &mut own, t0), (647, 355), "moved by the motion since");
-        own.anchor = Some(Anchor { x: 640, y: 360, base: Some((107, 95)), at: t0 });
-        assert_eq!(position(&snap((15, 20), (107, 95)), &mut own, t0), (640, 360));
+        own.anchor = Some(Anchor {
+            x: 640,
+            y: 360,
+            base: None,
+            at: t0,
+        });
+        assert_eq!(
+            position(&snap((10, 20), (100, 100)), &mut own, t0),
+            (640, 360),
+            "from where it put it"
+        );
+        assert_eq!(
+            position(&snap((15, 20), (107, 95)), &mut own, t0),
+            (647, 355),
+            "moved by the motion since"
+        );
+        own.anchor = Some(Anchor {
+            x: 640,
+            y: 360,
+            base: Some((107, 95)),
+            at: t0,
+        });
+        assert_eq!(
+            position(&snap((15, 20), (107, 95)), &mut own, t0),
+            (640, 360)
+        );
         let later = t0 + HELD_FOR + Duration::from_millis(1);
         // Even with a clip rect set, stopping recentering returns to live/session coords clamped to clip.
-        own.clip = Some(RECT { left: 600, top: 300, right: 700, bottom: 400 });
-        let (pos, expired) = position_with_live(&snap((15, 20), (200, 95)), Some((650, 350)), &mut own, later);
+        own.clip = Some(RECT {
+            left: 600,
+            top: 300,
+            right: 700,
+            bottom: 400,
+        });
+        let (pos, expired) = position_with_live(
+            &snap((15, 20), (200, 95)),
+            Some((650, 350)),
+            &mut own,
+            later,
+        );
         assert!(expired && !own.recentering);
         assert_eq!(pos, (650, 350), "live pointer inside clip");
-        let (clamped, _) = position_with_live(&snap((15, 20), (0, 0)), Some((10, 20)), &mut own, later);
+        let (clamped, _) =
+            position_with_live(&snap((15, 20), (0, 0)), Some((10, 20)), &mut own, later);
         assert_eq!(clamped, (600, 300), "live pointer clamped to clip");
     }
 
@@ -982,13 +1195,27 @@ mod tests {
     /// is) is moved onto it; one inside it, or of another size, is the game's.
     #[test]
     fn a_clip_off_the_window_of_its_size_is_moved_onto_it() {
-        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let r = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
         let client = r(1720, 0, 3440, 1440);
         let s = shifted_clip(r(0, 0, 1720, 1440), client).unwrap();
         assert_eq!((s.left, s.top, s.right, s.bottom), (1720, 0, 3440, 1440));
-        assert!(shifted_clip(r(1800, 100, 1900, 200), client).is_none(), "inside the window");
-        assert!(shifted_clip(r(0, 0, 800, 600), client).is_none(), "another size");
-        assert!(shifted_clip(r(1720, 0, 3440, 1440), client).is_none(), "already the window");
+        assert!(
+            shifted_clip(r(1800, 100, 1900, 200), client).is_none(),
+            "inside the window"
+        );
+        assert!(
+            shifted_clip(r(0, 0, 800, 600), client).is_none(),
+            "another size"
+        );
+        assert!(
+            shifted_clip(r(1720, 0, 3440, 1440), client).is_none(),
+            "already the window"
+        );
     }
 
     #[test]
@@ -1004,9 +1231,21 @@ mod tests {
     #[test]
     fn cursor_info_is_windows_layout() {
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((std::mem::size_of::<CursorInfo>(), std::mem::offset_of!(CursorInfo, pos)), (24, 16));
+        assert_eq!(
+            (
+                std::mem::size_of::<CursorInfo>(),
+                std::mem::offset_of!(CursorInfo, pos)
+            ),
+            (24, 16)
+        );
         #[cfg(target_pointer_width = "32")]
-        assert_eq!((std::mem::size_of::<CursorInfo>(), std::mem::offset_of!(CursorInfo, pos)), (20, 12));
+        assert_eq!(
+            (
+                std::mem::size_of::<CursorInfo>(),
+                std::mem::offset_of!(CursorInfo, pos)
+            ),
+            (20, 12)
+        );
     }
 
     #[test]
@@ -1014,9 +1253,13 @@ mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IDC_ARROW, LoadCursorW};
         let cur = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) } as isize;
         assert_ne!(cur, 0);
-        let (w, h, _hx, _hy, pixels) = capture_cursor_bitmap(cur).expect("captures system arrow cursor");
+        let (w, h, _hx, _hy, pixels) =
+            capture_cursor_bitmap(cur).expect("captures system arrow cursor");
         assert!(w >= 16 && w <= 64 && h >= 16 && h <= 64, "{w}x{h}");
         assert_eq!(pixels.len(), (w * h * 4) as usize);
-        assert!(pixels.chunks_exact(4).any(|p| p[3] != 0), "at least some visible pixels");
+        assert!(
+            pixels.chunks_exact(4).any(|p| p[3] != 0),
+            "at least some visible pixels"
+        );
     }
 }

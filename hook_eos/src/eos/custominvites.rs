@@ -16,10 +16,10 @@
 //!
 //! Not tried in a game yet.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, PeerId};
@@ -82,9 +82,17 @@ const MAX_RECEIVED: usize = 64;
 
 impl State {
     fn ask(&mut self, peer: PeerId, now: Instant) {
-        self.asked.retain(|_, at| now.duration_since(*at) < ASKED_FOR);
+        self.asked
+            .retain(|_, at| now.duration_since(*at) < ASKED_FOR);
         while self.asked.len() >= MAX_ASKED {
-            let Some(oldest) = self.asked.iter().min_by_key(|(_, at)| **at).map(|(p, _)| *p) else { break };
+            let Some(oldest) = self
+                .asked
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(p, _)| *p)
+            else {
+                break;
+            };
             self.asked.remove(&oldest);
         }
         self.asked.insert(peer, now);
@@ -93,28 +101,39 @@ impl State {
     /// Whether `from` may answer a request to join (we asked them, lately); an answer
     /// uses the request up.
     fn answered_by(&mut self, from: PeerId, now: Instant) -> bool {
-        self.asked.remove(&from).is_some_and(|at| now.duration_since(at) < ASKED_FOR)
+        self.asked
+            .remove(&from)
+            .is_some_and(|at| now.duration_since(at) < ASKED_FOR)
     }
 
     /// Keeps a received custom invite for FinalizeInvite: its id.
     fn keep_received(&mut self, from: PeerId, payload: &str) -> String {
         while self.received.len() >= MAX_RECEIVED {
-            let oldest = self.received.keys().min_by_key(|id| invite_number(id)).cloned();
+            let oldest = self
+                .received
+                .keys()
+                .min_by_key(|id| invite_number(id))
+                .cloned();
             let Some(oldest) = oldest else { break };
             self.received.remove(&oldest);
         }
         self.next_id += 1;
         let id = format!("peerparty-custom-invite-{}", self.next_id);
-        self.received.insert(id.clone(), (from, payload.to_string()));
+        self.received
+            .insert(id.clone(), (from, payload.to_string()));
         id
     }
 }
 
 fn invite_number(id: &str) -> u64 {
-    id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+    id.rsplit('-')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
-static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("eos.custominvites.s", Default::default()));
+static S: LazyLock<Mutex<State>> =
+    LazyLock::new(|| Mutex::new("eos.custominvites.s", Default::default()));
 
 #[allow(non_snake_case)]
 #[repr(C)]
@@ -216,12 +235,22 @@ pub(super) fn resolve(name: &str) -> Option<usize> {
         "EOS_CustomInvites_AddNotifyCustomInviteReceived" => notify_received as *const () as usize,
         "EOS_CustomInvites_AddNotifyCustomInviteAccepted" => notify_accepted as *const () as usize,
         "EOS_CustomInvites_AddNotifyCustomInviteRejected" => notify_rejected as *const () as usize,
-        "EOS_CustomInvites_AddNotifyRequestToJoinReceived" => notify_rtj_received as *const () as usize,
-        "EOS_CustomInvites_AddNotifyRequestToJoinResponseReceived" => notify_rtj_response as *const () as usize,
-        "EOS_CustomInvites_AddNotifyRequestToJoinAccepted" => notify_rtj_accepted as *const () as usize,
-        "EOS_CustomInvites_AddNotifyRequestToJoinRejected" => notify_rtj_rejected as *const () as usize,
+        "EOS_CustomInvites_AddNotifyRequestToJoinReceived" => {
+            notify_rtj_received as *const () as usize
+        }
+        "EOS_CustomInvites_AddNotifyRequestToJoinResponseReceived" => {
+            notify_rtj_response as *const () as usize
+        }
+        "EOS_CustomInvites_AddNotifyRequestToJoinAccepted" => {
+            notify_rtj_accepted as *const () as usize
+        }
+        "EOS_CustomInvites_AddNotifyRequestToJoinRejected" => {
+            notify_rtj_rejected as *const () as usize
+        }
         // Only for integrated platforms that manage their own sessions; never fires here.
-        "EOS_CustomInvites_AddNotifySendCustomNativeInviteRequested" => notify_never as *const () as usize,
+        "EOS_CustomInvites_AddNotifySendCustomNativeInviteRequested" => {
+            notify_never as *const () as usize
+        }
         n if n.starts_with("EOS_CustomInvites_RemoveNotify") => remove_notify as *const () as usize,
         _ => return None,
     })
@@ -306,7 +335,11 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn local_target(o: *const LocalTargetOptions) -> (usize, usize) {
-    if o.is_null() { (0, 0) } else { unsafe { ((*o).LocalUserId, (*o).TargetUserId) } }
+    if o.is_null() {
+        (0, 0)
+    } else {
+        unsafe { ((*o).LocalUserId, (*o).TargetUserId) }
+    }
 }
 
 fn complete(cb: usize, cd: usize, r: i32, local: usize, target: usize) {
@@ -433,12 +466,16 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
     let Some(me) = me() else { return };
     // Games size their buffers by the SDK's limit; a sender can't go over it.
     if payload.len() > MAX_PAYLOAD {
-        trace("CustomInviteReceived", || format!("from {from}: dropped, a payload of {} bytes", payload.len()));
+        trace("CustomInviteReceived", || {
+            format!("from {from}: dropped, a payload of {} bytes", payload.len())
+        });
         return;
     }
     let decision = crate::invite::decision(from, connect, None);
     let id = crate::sys::lock(&S).keep_received(from, payload);
-    trace("CustomInviteReceived", || format!("{id} from {from}: {payload:?}"));
+    trace("CustomInviteReceived", || {
+        format!("{id} from {from}: {payload:?}")
+    });
     let info = |cd| CustomInviteInfo {
         ClientData: cd,
         TargetUserId: ids::puid(from),
@@ -465,13 +502,18 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
 fn receive_request(from: PeerId, connect: &str) {
     let Some(me) = me() else { return };
     if crate::sys::lock(&S).rtj_disabled {
-        trace("RequestToJoinReceived", || format!("from {from}: ignored, the game disabled requests to join"));
+        trace("RequestToJoinReceived", || {
+            format!("from {from}: ignored, the game disabled requests to join")
+        });
         return;
     }
     let decision = crate::invite::decision(from, connect, None);
     crate::sys::lock(&S).requests.insert(from);
     trace("RequestToJoinReceived", || format!("from {from}"));
-    for (f, cd) in listeners(Kind::RequestToJoinReceived, None).into_iter().filter(|_| decision.received()) {
+    for (f, cd) in listeners(Kind::RequestToJoinReceived, None)
+        .into_iter()
+        .filter(|_| decision.received())
+    {
         let info = RequestToJoinReceivedInfo {
             ClientData: cd,
             FromUserId: ids::puid(from),
@@ -497,16 +539,24 @@ fn receive_request(from: PeerId, connect: &str) {
 fn receive_response(from: PeerId, accepted: bool) {
     let Some(me) = me() else { return };
     if !crate::sys::lock(&S).answered_by(from, Instant::now()) {
-        trace("RequestToJoinResponseReceived", || format!("from {from}: dropped, we didn't ask them"));
+        trace("RequestToJoinResponseReceived", || {
+            format!("from {from}: dropped, we didn't ask them")
+        });
         return;
     }
-    trace("RequestToJoinResponseReceived", || format!("from {from}: accepted={accepted}"));
+    trace("RequestToJoinResponseReceived", || {
+        format!("from {from}: accepted={accepted}")
+    });
     for (f, cd) in listeners(Kind::RequestToJoinResponse, None) {
         let info = RequestToJoinResponseInfo {
             ClientData: cd,
             FromUserId: ids::puid(from),
             ToUserId: ids::puid(me),
-            Response: if accepted { RTJR_ACCEPTED } else { RTJR_REJECTED },
+            Response: if accepted {
+                RTJR_ACCEPTED
+            } else {
+                RTJR_REJECTED
+            },
         };
         unsafe { call(f, &info) };
     }
@@ -533,7 +583,14 @@ fn parse(connect: &str) -> Option<Message<'_>> {
 }
 
 pub fn on_event(_lan: &Lan, ev: &Event) {
-    let Event::Invite { from, connect, lobby: None } = ev else { return };
+    let Event::Invite {
+        from,
+        connect,
+        lobby: None,
+    } = ev
+    else {
+        return;
+    };
     match parse(connect) {
         Some(Message::Invite(p)) => receive_invite(*from, connect, p),
         Some(Message::RequestToJoin) => receive_request(*from, connect),
@@ -550,7 +607,10 @@ mod tests {
 
     #[test]
     fn messages_round_trip_and_stay_ours() {
-        assert_eq!(parse("peerparty:eosci:invite:{\"lobby\":\"x\"}"), Some(Message::Invite("{\"lobby\":\"x\"}")));
+        assert_eq!(
+            parse("peerparty:eosci:invite:{\"lobby\":\"x\"}"),
+            Some(Message::Invite("{\"lobby\":\"x\"}"))
+        );
         assert_eq!(parse("peerparty:eosci:invite:"), Some(Message::Invite("")));
         assert_eq!(parse(RTJ), Some(Message::RequestToJoin));
         assert_eq!(parse(RTJ_ACCEPT), Some(Message::Response(true)));
@@ -576,7 +636,10 @@ mod tests {
             s.ask(PeerId([n; 16]), t0 + Duration::from_millis(u64::from(n)));
         }
         assert_eq!(s.asked.len(), MAX_ASKED);
-        assert!(s.asked.contains_key(&PeerId([199; 16])), "the newest are kept");
+        assert!(
+            s.asked.contains_key(&PeerId([199; 16])),
+            "the newest are kept"
+        );
     }
 
     #[test]
@@ -607,17 +670,34 @@ mod tests {
     fn set_custom_invite_validates_null_and_max_payload_and_finalize_removes_once() {
         let _guard = super::super::test_lock();
         let prev_payload = crate::sys::lock(&S).payload.clone();
-        assert_eq!(unsafe { set_custom_invite(0, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { set_custom_invite(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
 
         let exact = std::ffi::CString::new("a".repeat(MAX_PAYLOAD)).unwrap();
-        let ok_opts = SetCustomInviteOptions { ApiVersion: 1, LocalUserId: 0, Payload: exact.as_ptr() };
+        let ok_opts = SetCustomInviteOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            Payload: exact.as_ptr(),
+        };
         assert_eq!(unsafe { set_custom_invite(0, &ok_opts) }, SUCCESS);
 
         let too_long = std::ffi::CString::new("a".repeat(MAX_PAYLOAD + 1)).unwrap();
-        let bad_opts = SetCustomInviteOptions { ApiVersion: 1, LocalUserId: 0, Payload: too_long.as_ptr() };
-        assert_eq!(unsafe { set_custom_invite(0, &bad_opts) }, INVALID_PARAMETERS);
+        let bad_opts = SetCustomInviteOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            Payload: too_long.as_ptr(),
+        };
+        assert_eq!(
+            unsafe { set_custom_invite(0, &bad_opts) },
+            INVALID_PARAMETERS
+        );
 
-        assert_eq!(unsafe { finalize_invite(0, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { finalize_invite(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
         let id = crate::sys::lock(&S).keep_received(PeerId([0x61; 16]), "hello");
         let cid = std::ffi::CString::new(id).unwrap();
         let fin = FinalizeInviteOptions {

@@ -130,7 +130,10 @@ impl CursorChannel {
 
     /// Hook: latest fallback client coordinates written by the host.
     pub fn latest_move_xy(&self) -> (i32, i32) {
-        (self.move_client_x.load(Ordering::Relaxed) as i32, self.move_client_y.load(Ordering::Relaxed) as i32)
+        (
+            self.move_client_x.load(Ordering::Relaxed) as i32,
+            self.move_client_y.load(Ordering::Relaxed) as i32,
+        )
     }
 
     /// Hook: publishes cursor state (`handle`, `flags`, `clip_bits`, `shape_gen`) via
@@ -151,14 +154,28 @@ impl CursorChannel {
     /// `None` if never published (`seq == 0`) or torn mid-write.
     pub fn read_feedback(&self) -> Option<(CursorFeedback, u32)> {
         SeqLock(&self.cursor_seq).read_retry(8, |seq| {
-            let handle = u64::from(get(&self.cursor_handle_lo)) | (u64::from(get(&self.cursor_handle_hi)) << 32);
+            let handle = u64::from(get(&self.cursor_handle_lo))
+                | (u64::from(get(&self.cursor_handle_hi)) << 32);
             let mut flags = get(&self.cursor_flags);
             if self.coalescing.load(Ordering::Relaxed) != 0 {
                 flags |= CURSOR_COALESCING;
             }
-            let clip_bits = [get(&self.clip_bits[0]), get(&self.clip_bits[1]), get(&self.clip_bits[2]), get(&self.clip_bits[3])];
+            let clip_bits = [
+                get(&self.clip_bits[0]),
+                get(&self.clip_bits[1]),
+                get(&self.clip_bits[2]),
+                get(&self.clip_bits[3]),
+            ];
             let shape_gen = get(&self.shape_gen);
-            Some((CursorFeedback { seq, handle, flags, clip_bits }, shape_gen))
+            Some((
+                CursorFeedback {
+                    seq,
+                    handle,
+                    flags,
+                    clip_bits,
+                },
+                shape_gen,
+            ))
         })
     }
 }
@@ -230,7 +247,15 @@ impl CursorBitmapSlot {
 
     /// Hook: publishes a `width x height` BGRA8 cursor bitmap (clamped to 64x64) via
     /// seqlock. Single writer (serialized by the hook's cursor state).
-    pub fn publish(&self, shape_gen: u32, width: u32, height: u32, hotspot_x: i32, hotspot_y: i32, bgra: &[u8]) {
+    pub fn publish(
+        &self,
+        shape_gen: u32,
+        width: u32,
+        height: u32,
+        hotspot_x: i32,
+        hotspot_y: i32,
+        bgra: &[u8],
+    ) {
         let count = (width as usize).saturating_mul(height as usize);
         if width == 0
             || height == 0

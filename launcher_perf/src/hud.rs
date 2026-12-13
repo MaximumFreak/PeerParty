@@ -8,9 +8,9 @@
 
 use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
-use peerparty_launcher_layout::PLAYER_COLORS;
 use crate::{CopyPerf, PerfHudMode, SystemPerf};
 use peerparty_launcher_gfx::raster;
+use peerparty_launcher_layout::PLAYER_COLORS;
 use peerparty_launcher_ui_kit::theme::{self, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
 const COL_GPU: Color32 = Color32::from_rgb(245, 182, 72);
@@ -83,7 +83,12 @@ pub fn paint_pane_osd(
     };
     let eff_graph = show_graph
         && eff_mode != PerfHudMode::Minimal
-        && max_h >= if eff_mode == PerfHudMode::Full { 132.0 } else { 96.0 }
+        && max_h
+            >= if eff_mode == PerfHudMode::Full {
+                132.0
+            } else {
+                96.0
+            }
         && copy.frame_ms_history.len() >= 2;
 
     let scale = (max_w / 320.0).clamp(0.84, 1.08);
@@ -103,7 +108,13 @@ pub fn paint_pane_osd(
         String::new()
     } else {
         let up = copy.api.to_uppercase();
-        if up == "VULKAN" { "VK".into() } else if up == "OPENGL" { "GL".into() } else { up }
+        if up == "VULKAN" {
+            "VK".into()
+        } else if up == "OPENGL" {
+            "GL".into()
+        } else {
+            up
+        }
     };
     let fps_col = fps_health_color(copy.fps, target_fps);
     let fps_txt = if copy.gone {
@@ -175,12 +186,24 @@ pub fn paint_pane_osd(
             if !r3.is_empty() {
                 r3.push((" │ ".into(), Color32::from_white_alpha(44)));
             }
-            let sc_col = if copy.render_scale < 100 { ACCENT_HI } else { TEXT2 };
-            let cas = if copy.render_scale < 100 && upscale { " CAS" } else { "" };
+            let sc_col = if copy.render_scale < 100 {
+                ACCENT_HI
+            } else {
+                TEXT2
+            };
+            let cas = if copy.render_scale < 100 && upscale {
+                " CAS"
+            } else {
+                ""
+            };
             r3.push((format!("{}%{cas}", copy.render_scale), sc_col));
             if copy.pacing_jitter_ms >= 0.1 {
                 r3.push((" │ ".into(), Color32::from_white_alpha(44)));
-                let jc = if copy.pacing_jitter_ms >= 3.0 { WARN } else { TEXT2 };
+                let jc = if copy.pacing_jitter_ms >= 3.0 {
+                    WARN
+                } else {
+                    TEXT2
+                };
                 r3.push((format!("±{:.1}ms", copy.pacing_jitter_ms), jc));
             }
             rows.push(r3);
@@ -188,7 +211,11 @@ pub fn paint_pane_osd(
     }
 
     // Measure header & row widths accurately with egui galleys.
-    let hdr_left_txt = if api_tag.is_empty() { p_tag } else { format!("{p_tag} {api_tag}") };
+    let hdr_left_txt = if api_tag.is_empty() {
+        p_tag
+    } else {
+        format!("{p_tag} {api_tag}")
+    };
     let hdr_left = p.layout_no_wrap(hdr_left_txt, mono(f_hdr), a(col));
     let hdr_right = p.layout_no_wrap(fps_txt, mono(f_hdr), a(fps_col));
     let hdr_w = hdr_left.size().x + 10.0 + hdr_right.size().x;
@@ -208,7 +235,8 @@ pub fn paint_pane_osd(
     let graph_h = if eff_graph { 24.0 * scale } else { 0.0 };
     let graph_gap = if eff_graph { 4.0 * scale } else { 0.0 };
     let box_w = (accent_w + pad_x * 2.0 + max_row_w + 4.0).min(max_w);
-    let box_h = (pad_y * 2.0 + (f_hdr + 4.0) + rows.len() as f32 * row_h + graph_gap + graph_h).min(max_h);
+    let box_h =
+        (pad_y * 2.0 + (f_hdr + 4.0) + rows.len() as f32 * row_h + graph_gap + graph_h).min(max_h);
     let rect = Rect::from_min_size(top_left, vec2(box_w, box_h));
 
     // Backdrop: deep RTSS obsidian pill with player left accent bar.
@@ -219,9 +247,17 @@ pub fn paint_pane_osd(
         Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * alpha).round() as u8)
     };
     p.rect_filled(rect, 5.5, bg);
-    p.rect_stroke(rect, 5.5, Stroke::new(if highlighted { 1.4 } else { 1.0 }, border), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        5.5,
+        Stroke::new(if highlighted { 1.4 } else { 1.0 }, border),
+        StrokeKind::Inside,
+    );
 
-    let bar = Rect::from_min_size(rect.min + vec2(1.0, 4.0), vec2(accent_w, (rect.height() - 8.0).max(4.0)));
+    let bar = Rect::from_min_size(
+        rect.min + vec2(1.0, 4.0),
+        vec2(accent_w, (rect.height() - 8.0).max(4.0)),
+    );
     p.rect_filled(bar, 1.2, a(col));
 
     let clip = p.with_clip_rect(rect.shrink(1.0));
@@ -248,7 +284,10 @@ pub fn paint_pane_osd(
     // Signature RTSS frametime line graph!
     if eff_graph && y + graph_gap + 12.0 <= rect.bottom() {
         y += graph_gap;
-        let gr = Rect::from_min_max(pos2(left_x, y), pos2(right_x, (y + graph_h).min(rect.bottom() - pad_y * 0.5)));
+        let gr = Rect::from_min_max(
+            pos2(left_x, y),
+            pos2(right_x, (y + graph_h).min(rect.bottom() - pad_y * 0.5)),
+        );
         paint_frametime_graph(&clip, gr, &copy.frame_ms_history, target_fps, col, alpha);
     }
 
@@ -269,8 +308,17 @@ pub fn paint_frametime_graph(
         return;
     }
     let a = |c: Color32| c.gamma_multiply(alpha);
-    p.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(4, 6, 10, (190.0 * alpha).round() as u8));
-    p.rect_stroke(rect, 3.0, Stroke::new(0.8, Color32::from_white_alpha((22.0 * alpha) as u8)), StrokeKind::Inside);
+    p.rect_filled(
+        rect,
+        3.0,
+        Color32::from_rgba_unmultiplied(4, 6, 10, (190.0 * alpha).round() as u8),
+    );
+    p.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(0.8, Color32::from_white_alpha((22.0 * alpha) as u8)),
+        StrokeKind::Inside,
+    );
 
     if samples_ms.len() < 2 {
         return;
@@ -283,7 +331,8 @@ pub fn paint_frametime_graph(
     let inner = rect.shrink2(vec2(2.0, 2.0));
 
     // Target frametime reference line (e.g. 16.7ms for 60 Hz).
-    let target_y = (inner.bottom() - (target_ms / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
+    let target_y = (inner.bottom() - (target_ms / y_max).clamp(0.0, 1.0) * inner.height())
+        .clamp(inner.top(), inner.bottom());
     p.line_segment(
         [pos2(inner.left(), target_y), pos2(inner.right(), target_y)],
         Stroke::new(0.8, Color32::from_white_alpha((32.0 * alpha) as u8)),
@@ -294,7 +343,8 @@ pub fn paint_frametime_graph(
     let mut pts = Vec::with_capacity(n);
     for (i, &ms) in samples_ms.iter().enumerate() {
         let x = inner.left() + i as f32 * dx;
-        let y = (inner.bottom() - (ms / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
+        let y = (inner.bottom() - (ms / y_max).clamp(0.0, 1.0) * inner.height())
+            .clamp(inner.top(), inner.bottom());
         pts.push(pos2(x, y));
     }
 
@@ -314,7 +364,13 @@ pub fn paint_frametime_graph(
 
 /// Paints a sleek floating System Telemetry Ribbon anchored at `top_right` inside the
 /// Performance tab's Live View Stage (`SYS  CPU 38% │ GPU 74% 62°C │ VRAM 6.4/12G │ RAM 14/32G`).
-pub fn paint_system_ribbon(p: &egui::Painter, top_right: Pos2, max_w: f32, sys: &SystemPerf, alpha: f32) -> Rect {
+pub fn paint_system_ribbon(
+    p: &egui::Painter,
+    top_right: Pos2,
+    max_w: f32,
+    sys: &SystemPerf,
+    alpha: f32,
+) -> Rect {
     if max_w < 140.0 || alpha <= 0.01 {
         return Rect::NOTHING;
     }
@@ -322,39 +378,89 @@ pub fn paint_system_ribbon(p: &egui::Painter, top_right: Pos2, max_w: f32, sys: 
     let font = mono(10.5);
     let mut job = egui::text::LayoutJob::default();
     let sep = |job: &mut egui::text::LayoutJob| {
-        job.append(" │ ", 0.0, egui::TextFormat::simple(font.clone(), a(Color32::from_white_alpha(46))));
+        job.append(
+            " │ ",
+            0.0,
+            egui::TextFormat::simple(font.clone(), a(Color32::from_white_alpha(46))),
+        );
     };
-    job.append("SYS ", 0.0, egui::TextFormat::simple(font.clone(), a(TEXT3)));
-    job.append("CPU ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_CPU)));
+    job.append(
+        "SYS ",
+        0.0,
+        egui::TextFormat::simple(font.clone(), a(TEXT3)),
+    );
+    job.append(
+        "CPU ",
+        0.0,
+        egui::TextFormat::simple(font.clone(), a(COL_CPU)),
+    );
     let cpu_col = if sys.cpu_pct >= 90.0 { WARN } else { TEXT };
-    job.append(&format!("{:.0}%", sys.cpu_pct), 0.0, egui::TextFormat::simple(font.clone(), a(cpu_col)));
+    job.append(
+        &format!("{:.0}%", sys.cpu_pct),
+        0.0,
+        egui::TextFormat::simple(font.clone(), a(cpu_col)),
+    );
 
     if let Some(gp) = sys.gpu_pct {
         sep(&mut job);
-        job.append("GPU ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_GPU)));
+        job.append(
+            "GPU ",
+            0.0,
+            egui::TextFormat::simple(font.clone(), a(COL_GPU)),
+        );
         let gc = if gp >= 95.0 { WARN } else { TEXT };
-        job.append(fmt_gpu_pct(gp).trim_start(), 0.0, egui::TextFormat::simple(font.clone(), a(gc)));
+        job.append(
+            fmt_gpu_pct(gp).trim_start(),
+            0.0,
+            egui::TextFormat::simple(font.clone(), a(gc)),
+        );
         if let Some(tc) = sys.gpu_temp_c {
             let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
-            job.append(&format!(" {tc:.0}°C"), 0.0, egui::TextFormat::simple(font.clone(), a(tc_col)));
+            job.append(
+                &format!(" {tc:.0}°C"),
+                0.0,
+                egui::TextFormat::simple(font.clone(), a(tc_col)),
+            );
         }
     }
     if sys.vram_budget_mib > 0 && max_w >= 280.0 {
         sep(&mut job);
-        job.append("VRAM ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_VRAM)));
-        let frac = sys.vram_used_mib as f32 / sys.vram_budget_mib.max(1) as f32;
-        let vc = if frac >= 0.90 { BAD } else if frac >= 0.82 { WARN } else { TEXT };
         job.append(
-            &format!("{}/{}", fmt_mem_compact(sys.vram_used_mib), fmt_mem_compact(sys.vram_budget_mib)),
+            "VRAM ",
+            0.0,
+            egui::TextFormat::simple(font.clone(), a(COL_VRAM)),
+        );
+        let frac = sys.vram_used_mib as f32 / sys.vram_budget_mib.max(1) as f32;
+        let vc = if frac >= 0.90 {
+            BAD
+        } else if frac >= 0.82 {
+            WARN
+        } else {
+            TEXT
+        };
+        job.append(
+            &format!(
+                "{}/{}",
+                fmt_mem_compact(sys.vram_used_mib),
+                fmt_mem_compact(sys.vram_budget_mib)
+            ),
             0.0,
             egui::TextFormat::simple(font.clone(), a(vc)),
         );
     }
     if sys.ram_total_mib > 0 && max_w >= 400.0 {
         sep(&mut job);
-        job.append("RAM ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_RAM)));
         job.append(
-            &format!("{}/{}", fmt_mem_compact(sys.ram_used_mib), fmt_mem_compact(sys.ram_total_mib)),
+            "RAM ",
+            0.0,
+            egui::TextFormat::simple(font.clone(), a(COL_RAM)),
+        );
+        job.append(
+            &format!(
+                "{}/{}",
+                fmt_mem_compact(sys.ram_used_mib),
+                fmt_mem_compact(sys.ram_total_mib)
+            ),
             0.0,
             egui::TextFormat::simple(font.clone(), a(TEXT)),
         );
@@ -366,9 +472,18 @@ pub fn paint_system_ribbon(p: &egui::Painter, top_right: Pos2, max_w: f32, sys: 
     let rect = Rect::from_min_size(pos2(top_right.x - w, top_right.y), vec2(w, h));
     let bg = Color32::from_rgba_unmultiplied(8, 10, 16, (212.0 * alpha).round() as u8);
     p.rect_filled(rect, 6.0, bg);
-    p.rect_stroke(rect, 6.0, Stroke::new(1.0, Color32::from_white_alpha((28.0 * alpha) as u8)), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0, Color32::from_white_alpha((28.0 * alpha) as u8)),
+        StrokeKind::Inside,
+    );
     let clip = p.with_clip_rect(rect.shrink(1.0));
-    clip.galley(pos2(rect.left() + 8.0, rect.center().y - gal.size().y * 0.5), gal, a(TEXT));
+    clip.galley(
+        pos2(rect.left() + 8.0, rect.center().y - gal.size().y * 0.5),
+        gal,
+        a(TEXT),
+    );
     rect
 }
 
@@ -420,11 +535,15 @@ impl HudRenderer {
             return None;
         }
         self.ensure_fonts();
-        let ppp = ((pane_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
+        let ppp =
+            ((pane_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
         let max_w = (pane_w as f32 / ppp - 16.0).clamp(96.0, 340.0);
         let max_h = (pane_h as f32 / ppp - 16.0).clamp(32.0, 200.0);
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(max_w + 16.0, max_h + 16.0))),
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(max_w + 16.0, max_h + 16.0),
+            )),
             time: Some(time),
             ..Default::default()
         };
@@ -432,7 +551,19 @@ impl HudRenderer {
         let mut drawn = Rect::NOTHING;
         let out = self.ctx.run_ui(input, |ui| {
             let p = ui.painter();
-            drawn = paint_pane_osd(p, pos2(2.0, 2.0), max_w, max_h, copy, target_fps, mode, show_graph, upscale, 1.0, false);
+            drawn = paint_pane_osd(
+                p,
+                pos2(2.0, 2.0),
+                max_w,
+                max_h,
+                copy,
+                target_fps,
+                mode,
+                show_graph,
+                upscale,
+                1.0,
+                false,
+            );
         });
         self.textures.apply(out.textures_delta);
         if drawn == Rect::NOTHING || drawn.width() < 4.0 || drawn.height() < 4.0 {
@@ -447,7 +578,8 @@ impl HudRenderer {
             self.canvas = raster::Canvas::new(cw, ch);
         }
         self.canvas.clear(Color32::TRANSPARENT);
-        self.textures.draw(&mut self.canvas, &prims, out.pixels_per_point, (x0, y0));
+        self.textures
+            .draw(&mut self.canvas, &prims, out.pixels_per_point, (x0, y0));
         let margin = (10.0 * ppp).round() as i32;
         Some((margin, margin, cw as u32, ch as u32))
     }
@@ -466,12 +598,22 @@ impl HudRenderer {
         show_graph: bool,
         upscale: bool,
     ) -> Option<std::sync::Arc<peerparty_launcher_gfx::gpu::PaneToast>> {
-        let (x, y, width, height) = self.rasterize_pane(pane_w, pane_h, scale, time, copy, target_fps, mode, show_graph, upscale)?;
+        let (x, y, width, height) = self.rasterize_pane(
+            pane_w, pane_h, scale, time, copy, target_fps, mode, show_graph, upscale,
+        )?;
         let mut bgra = Vec::with_capacity(self.canvas.px.len() * 4);
         for &px in &self.canvas.px {
             bgra.extend_from_slice(&px.to_le_bytes());
         }
-        Some(std::sync::Arc::new(peerparty_launcher_gfx::gpu::PaneToast { x, y, width, height, bgra }))
+        Some(std::sync::Arc::new(
+            peerparty_launcher_gfx::gpu::PaneToast {
+                x,
+                y,
+                width,
+                height,
+                bgra,
+            },
+        ))
     }
 
     #[cfg(any(unix, test))]
@@ -516,11 +658,23 @@ mod tests {
     fn hud_renderer_rasterizes_all_modes_with_non_empty_pixels() {
         let mut r = HudRenderer::default();
         let c = sample_copy();
-        assert!(r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, PerfHudMode::Off, true, true).is_none());
-        for mode in [PerfHudMode::Minimal, PerfHudMode::Compact, PerfHudMode::Full] {
-            let dims = r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, mode, true, true).expect("HUD rasterized");
+        assert!(
+            r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, PerfHudMode::Off, true, true)
+                .is_none()
+        );
+        for mode in [
+            PerfHudMode::Minimal,
+            PerfHudMode::Compact,
+            PerfHudMode::Full,
+        ] {
+            let dims = r
+                .rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, mode, true, true)
+                .expect("HUD rasterized");
             assert!(dims.2 > 40 && dims.3 > 16, "mode {mode:?} dims={dims:?}");
-            assert!(r.canvas().px.iter().any(|&px| (px >> 24) > 0), "mode {mode:?} produced visible pixels");
+            assert!(
+                r.canvas().px.iter().any(|&px| (px >> 24) > 0),
+                "mode {mode:?} produced visible pixels"
+            );
         }
     }
 }

@@ -45,7 +45,8 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
             _ => return Err("unknown optional header"),
         };
         let image_size = u32_at(base, opt + 56)? as usize;
-        let inside = |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
+        let inside =
+            |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         let num_dirs = u32_at(base, num_dirs_off)?;
         let (export_rva, export_size) = if num_dirs == 0 || !inside(dirs, 8) {
             (0, 0)
@@ -87,8 +88,15 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         if n_names > 100_000 || n_funcs > 100_000 {
             return Err("export table too large");
         }
-        let (funcs_rva, names_rva, ords_rva) = (u32_at(dir, 28)? as usize, u32_at(dir, 32)? as usize, u32_at(dir, 36)? as usize);
-        if !inside(funcs_rva, n_funcs as usize * 4) || !inside(names_rva, n_names as usize * 4) || !inside(ords_rva, n_names as usize * 2) {
+        let (funcs_rva, names_rva, ords_rva) = (
+            u32_at(dir, 28)? as usize,
+            u32_at(dir, 32)? as usize,
+            u32_at(dir, 36)? as usize,
+        );
+        if !inside(funcs_rva, n_funcs as usize * 4)
+            || !inside(names_rva, n_names as usize * 4)
+            || !inside(ords_rva, n_names as usize * 2)
+        {
             return Err("export tables outside the image");
         }
         let funcs = base.add(funcs_rva);
@@ -202,7 +210,9 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
             _ => return None,
         };
         let image_size = u32_at(base, opt + 56).ok()? as usize;
-        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size);
+        let inside = |rva: usize, len: usize| {
+            rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size)
+        };
         let num_dirs = u32_at(base, num_dirs_off).ok()?;
         if num_dirs <= 2 || !inside(dirs + 16, 8) {
             return None;
@@ -234,23 +244,40 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
             }
             None
         };
-        let (types, true) = entry(0, Some(RT_VERSION))? else { return None };
-        let (names, true) = entry(types, None)? else { return None };
-        let (data, false) = entry(names, None)? else { return None };
+        let (types, true) = entry(0, Some(RT_VERSION))? else {
+            return None;
+        };
+        let (names, true) = entry(types, None)? else {
+            return None;
+        };
+        let (data, false) = entry(names, None)? else {
+            return None;
+        };
         let data_rva = root.checked_add(data)?;
         if !inside(data_rva, 8) {
             return None;
         }
-        let (rva, size) = (u32_at(base, data_rva).ok()? as usize, u32_at(base, data_rva + 4).ok()? as usize);
+        let (rva, size) = (
+            u32_at(base, data_rva).ok()? as usize,
+            u32_at(base, data_rva + 4).ok()? as usize,
+        );
         if !inside(rva, size) {
             return None;
         }
         // VS_VERSIONINFO: its header and key ("VS_VERSION_INFO"), then VS_FIXEDFILEINFO
         // on a 4-byte boundary, which starts with its signature.
-        let at = (0..size.min(128).saturating_sub(16)).step_by(4).find(|o| u32_at(base, rva + o).ok() == Some(0xFEEF_04BD))?;
+        let at = (0..size.min(128).saturating_sub(16))
+            .step_by(4)
+            .find(|o| u32_at(base, rva + o).ok() == Some(0xFEEF_04BD))?;
         let ms = u32_at(base, rva + at + 8).ok()?;
         let ls = u32_at(base, rva + at + 12).ok()?;
-        Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff))
+        Some(format!(
+            "{}.{}.{}.{}",
+            ms >> 16,
+            ms & 0xffff,
+            ls >> 16,
+            ls & 0xffff
+        ))
     }
 }
 
@@ -300,7 +327,9 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
         let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
             return out;
         };
-        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size);
+        let inside = |rva: usize, len: usize| {
+            rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
+        };
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
@@ -339,10 +368,21 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
             if !dll.eq_ignore_ascii_case(dll_name) {
                 continue;
             }
-            let lookup = if oft != 0 && inside(oft as usize, entry) { oft } else { ft };
+            let lookup = if oft != 0 && inside(oft as usize, entry) {
+                oft
+            } else {
+                ft
+            };
             for i in 0..65536usize {
-                let Some(off) = i.checked_mul(entry) else { break };
-                let (Some(l_rva), Some(f_rva)) = ((lookup as usize).checked_add(off), (ft as usize).checked_add(off)) else { break };
+                let Some(off) = i.checked_mul(entry) else {
+                    break;
+                };
+                let (Some(l_rva), Some(f_rva)) = (
+                    (lookup as usize).checked_add(off),
+                    (ft as usize).checked_add(off),
+                ) else {
+                    break;
+                };
                 if !inside(l_rva, entry) || !inside(f_rva, entry) {
                     break;
                 }
@@ -358,7 +398,10 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
                 let by_ordinal = if wide { v >> 63 != 0 } else { v >> 31 != 0 };
                 let slot = base.add(f_rva) as *mut usize;
                 if by_ordinal {
-                    out.push(OrdinalImport { ordinal: (v & 0xffff) as u16, slot });
+                    out.push(OrdinalImport {
+                        ordinal: (v & 0xffff) as u16,
+                        slot,
+                    });
                 }
             }
         }
@@ -406,7 +449,9 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
             return out;
         };
-        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size);
+        let inside = |rva: usize, len: usize| {
+            rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
+        };
         let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
             return out;
         };
@@ -439,13 +484,24 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                 break;
             }
             desc_rva += 20;
-            if oft == 0 || !inside(name_rva as usize, 1) || !inside(oft as usize, entry) || !inside(ft as usize, entry) {
+            if oft == 0
+                || !inside(name_rva as usize, 1)
+                || !inside(oft as usize, entry)
+                || !inside(ft as usize, entry)
+            {
                 continue;
             }
             let dll = read_name(base, name_rva as usize, size);
             for i in 0..65536usize {
-                let Some(off) = i.checked_mul(entry) else { break };
-                let (Some(o_rva), Some(f_rva)) = ((oft as usize).checked_add(off), (ft as usize).checked_add(off)) else { break };
+                let Some(off) = i.checked_mul(entry) else {
+                    break;
+                };
+                let (Some(o_rva), Some(f_rva)) = (
+                    (oft as usize).checked_add(off),
+                    (ft as usize).checked_add(off),
+                ) else {
+                    break;
+                };
                 if !inside(o_rva, entry) || !inside(f_rva, entry) {
                     break;
                 }
@@ -462,7 +518,8 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                 if by_ordinal {
                     continue;
                 }
-                let Some(hint_name_rva) = usize::try_from(v).ok().and_then(|r| r.checked_add(2)) else {
+                let Some(hint_name_rva) = usize::try_from(v).ok().and_then(|r| r.checked_add(2))
+                else {
                     continue;
                 };
                 if !inside(hint_name_rva, 1) {
@@ -546,7 +603,10 @@ mod tests {
         // Every code export lies in one of the code ranges.
         let code = unsafe { code_ranges(base).unwrap() };
         assert!(!code.is_empty());
-        assert!(table.code.iter().all(|e| code.iter().any(|&(at, len)| (e.addr as usize) >= at && (e.addr as usize) < at + len)));
+        assert!(table.code.iter().all(|e| {
+            code.iter()
+                .any(|&(at, len)| (e.addr as usize) >= at && (e.addr as usize) < at + len)
+        }));
         assert!(unsafe { code_ranges(std::ptr::null()) }.is_err());
         // Windows' own DLLs carry their version: 10.0.<build>.<revision>.
         let v = unsafe { file_version(base) }.expect("kernel32's version");

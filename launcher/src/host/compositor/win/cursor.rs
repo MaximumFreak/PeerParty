@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use peerparty_core::sync::Mutex;
@@ -78,10 +78,24 @@ impl ShellCursor {
             Some(CursorIcon::PointingHand | CursorIcon::Grab) => ShellCursor::Hand,
             Some(CursorIcon::Grabbing | CursorIcon::Move) => ShellCursor::Move,
             Some(CursorIcon::Text) => ShellCursor::Text,
-            Some(CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest | CursorIcon::ResizeColumn) => ShellCursor::ResizeEw,
-            Some(CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth | CursorIcon::ResizeRow) => ShellCursor::ResizeNs,
-            Some(CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast) => ShellCursor::ResizeNwSe,
-            Some(CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest) => ShellCursor::ResizeNeSw,
+            Some(
+                CursorIcon::ResizeHorizontal
+                | CursorIcon::ResizeEast
+                | CursorIcon::ResizeWest
+                | CursorIcon::ResizeColumn,
+            ) => ShellCursor::ResizeEw,
+            Some(
+                CursorIcon::ResizeVertical
+                | CursorIcon::ResizeNorth
+                | CursorIcon::ResizeSouth
+                | CursorIcon::ResizeRow,
+            ) => ShellCursor::ResizeNs,
+            Some(
+                CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast,
+            ) => ShellCursor::ResizeNwSe,
+            Some(
+                CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest,
+            ) => ShellCursor::ResizeNeSw,
             Some(CursorIcon::Crosshair) => ShellCursor::Crosshair,
             Some(_) => ShellCursor::Arrow,
         }
@@ -181,7 +195,16 @@ pub(super) fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool 
         GetCursorPos(&mut pt);
         ScreenToClient(hwnd, &mut pt);
     }
-    on_frames(PaneRect { x, y, width: w as u32, height: h as u32 }, pt.x, pt.y)
+    on_frames(
+        PaneRect {
+            x,
+            y,
+            width: w as u32,
+            height: h as u32,
+        },
+        pt.x,
+        pt.y,
+    )
 }
 
 /// The cursor to show over `hwnd`'s client area right now: hidden for overlay/idle,
@@ -199,7 +222,11 @@ pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR 
         return std::ptr::null_mut();
     }
     if pointer_over_focused(hwnd, wd) {
-        if HIDE_POINTER.load(Ordering::Relaxed) { std::ptr::null_mut() } else { shown_cursor() }
+        if HIDE_POINTER.load(Ordering::Relaxed) {
+            std::ptr::null_mut()
+        } else {
+            shown_cursor()
+        }
     } else {
         arrow_cursor()
     }
@@ -210,12 +237,15 @@ pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR 
 /// `CopyIcon` fails on custom game cursors).
 fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) -> usize {
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 
     let mut pixels = Vec::new();
-    let Some(meta) = slot.read_into(&mut pixels) else { return 0 };
+    let Some(meta) = slot.read_into(&mut pixels) else {
+        return 0;
+    };
     let (w, h) = (meta.width as i32, meta.height as i32);
     let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
     bi.bmiHeader = BITMAPINFOHEADER {
@@ -228,7 +258,16 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
         ..unsafe { std::mem::zeroed() }
     };
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let color = unsafe { CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+    let color = unsafe {
+        CreateDIBSection(
+            std::ptr::null_mut(),
+            &bi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if color.is_null() || bits.is_null() {
         if !color.is_null() {
             unsafe { DeleteObject(color) };
@@ -262,7 +301,11 @@ fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) ->
 /// Takes the game's cursor `(shape, shape_gen)` (`shape == 0`: none to take, the arrow
 /// then). Falls back to reconstructing a native `HCURSOR` from `cursor_bmp` whenever
 /// cross-process `CopyIcon` fails on custom cursors. Returns the replaced copy to destroy.
-pub(super) fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>) -> Option<usize> {
+pub(super) fn take_game_cursor(
+    shape: u64,
+    shape_gen: u32,
+    cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+) -> Option<usize> {
     let prev_shape = GAME_CURSOR_FROM.load(Ordering::Relaxed);
     let prev_gen = GAME_CURSOR_GEN.load(Ordering::Relaxed);
     if prev_shape == shape && prev_gen == shape_gen {
@@ -270,7 +313,11 @@ pub(super) fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&p
     }
     GAME_CURSOR_FROM.store(shape, Ordering::Relaxed);
     GAME_CURSOR_GEN.store(shape_gen, Ordering::Relaxed);
-    let mut copy = if shape == 0 { 0 } else { (unsafe { CopyIcon(shape as usize as HICON) }) as usize };
+    let mut copy = if shape == 0 {
+        0
+    } else {
+        (unsafe { CopyIcon(shape as usize as HICON) }) as usize
+    };
     if shape != 0 && copy == 0 {
         let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
         if let Some(slot) = cursor_bmp {
@@ -279,10 +326,14 @@ pub(super) fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&p
         if copy != 0 {
             static TOLD_BMP: AtomicBool = AtomicBool::new(false);
             if !TOLD_BMP.swap(true, Ordering::Relaxed) {
-                eprintln!("peerparty: session: cross-process CopyIcon failed (error {err}); rebuilt hardware cursor from SHM bitmap");
+                eprintln!(
+                    "peerparty: session: cross-process CopyIcon failed (error {err}); rebuilt hardware cursor from SHM bitmap"
+                );
             }
         } else {
-            eprintln!("peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {err}): the pointer stays the arrow");
+            eprintln!(
+                "peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {err}): the pointer stays the arrow"
+            );
         }
     }
     Some(GAME_CURSOR.swap(copy, Ordering::AcqRel))
@@ -367,7 +418,6 @@ fn mouse_idle() -> bool {
     last == 0 || mono_ms().saturating_sub(last) >= IDLE_HIDE_MS
 }
 
-
 pub(super) fn reset_session_pointer_statics_with(
     mut destroy: impl FnMut(usize),
     mut post_update: impl FnMut(),
@@ -399,13 +449,20 @@ pub(super) fn reset_session_pointer_statics() {
     reset_session_pointer_statics_with(drop_game_cursor, post_borrowed_cursor_update);
 }
 
-
 impl HostWindow {
     /// Where the mouse is in copy `i`'s window, on screen as the game counts it: where
     /// it last was over its pane, else the middle of its window (a pane given the
     /// keyboard and mouse by Ctrl+Alt+1-4 hasn't had the mouse over it yet).
     pub fn pointer_into(&self, i: usize) -> bool {
-        let Some(d) = self.shown.get(i).and_then(|s| s.as_ref()).map(|s| s.dest).filter(|d| d.width > 0 && d.height > 0) else { return false };
+        let Some(d) = self
+            .shown
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .map(|s| s.dest)
+            .filter(|d| d.width > 0 && d.height > 0)
+        else {
+            return false;
+        };
         let mut tl = POINT { x: d.x, y: d.y };
         let mut at = POINT { x: 0, y: 0 };
         unsafe {
@@ -413,7 +470,9 @@ impl HostWindow {
             GetCursorPos(&mut at);
         }
         let (w, h) = (d.width as i32, d.height as i32);
-        if (tl.x..tl.x.saturating_add(w)).contains(&at.x) && (tl.y..tl.y.saturating_add(h)).contains(&at.y) {
+        if (tl.x..tl.x.saturating_add(w)).contains(&at.x)
+            && (tl.y..tl.y.saturating_add(h)).contains(&at.y)
+        {
             return false;
         }
         unsafe { SetCursorPos(tl.x.saturating_add(w / 2), tl.y.saturating_add(h / 2)) };
@@ -427,7 +486,10 @@ impl HostWindow {
         let src = self.shown.get(i)?.as_ref()?.source as HWND;
         Some(in_dpi_of(src, || {
             let (w, h) = client_size(src);
-            let mut pt = POINT { x: (w / 2) as i32, y: (h / 2) as i32 };
+            let mut pt = POINT {
+                x: (w / 2) as i32,
+                y: (h / 2) as i32,
+            };
             unsafe { ClientToScreen(src, &mut pt) };
             (pt.x, pt.y)
         }))
@@ -436,15 +498,22 @@ impl HostWindow {
     pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> PaneProjection {
         let hwnd = self.hwnd as usize as u64;
         let Some(s) = self.shown.get(i).and_then(|s| s.as_ref()) else {
-            return PaneProjection { compositor_hwnd: hwnd, ..Default::default() };
+            return PaneProjection {
+                compositor_hwnd: hwnd,
+                ..Default::default()
+            };
         };
         let d = s.dest;
         if d.width == 0 || d.height == 0 {
-            return PaneProjection { compositor_hwnd: hwnd, ..Default::default() };
+            return PaneProjection {
+                compositor_hwnd: hwnd,
+                ..Default::default()
+            };
         }
         let mut tl = POINT { x: d.x, y: d.y };
         unsafe { ClientToScreen(self.hwnd, &mut tl) };
-        let flags = if live_os { POINTER_LIVE_OS } else { 0 } | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+        let flags = if live_os { POINTER_LIVE_OS } else { 0 }
+            | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
         PaneProjection {
             dest_x: tl.x,
             dest_y: tl.y,
@@ -477,21 +546,35 @@ impl HostWindow {
         shape_gen: u32,
         cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
     ) -> bool {
-        let focus_dest = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.dest).unwrap_or(HIDDEN);
+        let focus_dest = self
+            .shown
+            .get(focus)
+            .and_then(|s| s.as_ref())
+            .map(|s| s.dest)
+            .unwrap_or(HIDDEN);
         let d = self.data();
         let dest_changed = d.focused_dest[0].swap(focus_dest.x, Ordering::Relaxed) != focus_dest.x
             || d.focused_dest[1].swap(focus_dest.y, Ordering::Relaxed) != focus_dest.y
-            || d.focused_dest[2].swap(focus_dest.width as i32, Ordering::Relaxed) != focus_dest.width as i32
-            || d.focused_dest[3].swap(focus_dest.height as i32, Ordering::Relaxed) != focus_dest.height as i32;
+            || d.focused_dest[2].swap(focus_dest.width as i32, Ordering::Relaxed)
+                != focus_dest.width as i32
+            || d.focused_dest[3].swap(focus_dest.height as i32, Ordering::Relaxed)
+                != focus_dest.height as i32;
 
         let replaced = take_game_cursor(shape, shape_gen, cursor_bmp);
-        let confine_shown = confine.and_then(|i| self.shown.get(i)?.as_ref()).filter(|s| s.dest.width > 0 && s.dest.height > 0);
+        let confine_shown = confine
+            .and_then(|i| self.shown.get(i)?.as_ref())
+            .filter(|s| s.dest.width > 0 && s.dest.height > 0);
         let i = confine.filter(|_| confine_shown.is_some());
         if let Some(s) = confine_shown {
             let d = s.dest;
             let mut tl = POINT { x: d.x, y: d.y };
             unsafe { ClientToScreen(self.hwnd, &mut tl) };
-            let full = RECT { left: tl.x, top: tl.y, right: tl.x.saturating_add(d.width as i32), bottom: tl.y.saturating_add(d.height as i32) };
+            let full = RECT {
+                left: tl.x,
+                top: tl.y,
+                right: tl.x.saturating_add(d.width as i32),
+                bottom: tl.y.saturating_add(d.height as i32),
+            };
             let proj = PaneProjection {
                 dest_x: tl.x,
                 dest_y: tl.y,
@@ -506,7 +589,12 @@ impl HostWindow {
             let r = clip_norm
                 .and_then(|n| proj.project_clip_rect(n))
                 .filter(|c| c[2].saturating_sub(c[0]) >= 16 && c[3].saturating_sub(c[1]) >= 16)
-                .map_or(full, |c| RECT { left: c[0], top: c[1], right: c[2], bottom: c[3] });
+                .map_or(full, |c| RECT {
+                    left: c[0],
+                    top: c[1],
+                    right: c[2],
+                    bottom: c[3],
+                });
             // Again every tick: Windows lets a clip go when another window takes the
             // foreground for a moment.
             unsafe { ClipCursor(&r) };
@@ -528,9 +616,17 @@ impl HostWindow {
         let want_idle = !force_hide && idle_hide && mouse_idle();
         let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
         if prev_idle != want_idle && !force_hide {
-            set_pointer_change(if want_idle { PointerChange::Hid } else { PointerChange::Showed });
+            set_pointer_change(if want_idle {
+                PointerChange::Hid
+            } else {
+                PointerChange::Showed
+            });
         }
-        let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
+        let visual_changed = dest_changed
+            || prev_overlay != overlay_owns
+            || prev_hide != game_hide
+            || prev_idle != want_idle
+            || (replaced.is_some() && !game_hide && !overlay_owns);
         if self.borrowed {
             let mut flush_hidden = false;
             if let Some(old) = replaced {
@@ -569,9 +665,17 @@ impl HostWindow {
             // Apply immediately on the compositor's thread without calling SetCursorPos
             // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
             let mut pt = POINT { x: 0, y: 0 };
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
             unsafe {
-                if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                if GetCursorPos(&mut pt) != 0
+                    && ScreenToClient(self.hwnd, &mut pt) != 0
+                    && GetClientRect(self.hwnd, &mut rc) != 0
+                {
                     if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
                         SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
                     }
@@ -605,11 +709,12 @@ impl HostWindow {
     /// Whether the pointer hid (true) or showed (false) for the mouse sitting idle or
     /// moving since the last look, and the moves left out as not moving meanwhile.
     pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
-        match PointerChange::from_u8(POINTER_CHANGED.swap(PointerChange::None as u8, Ordering::Relaxed)) {
+        match PointerChange::from_u8(
+            POINTER_CHANGED.swap(PointerChange::None as u8, Ordering::Relaxed),
+        ) {
             PointerChange::None => None,
             PointerChange::Hid => Some((true, STILL_MOVES.swap(0, Ordering::Relaxed))),
             PointerChange::Showed => Some((false, STILL_MOVES.swap(0, Ordering::Relaxed))),
         }
     }
-
 }

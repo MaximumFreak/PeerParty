@@ -71,13 +71,35 @@ pub fn synthetic_addr(token: &[u8; 16]) -> SocketAddr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
-    ChallengeReq { nonce: [u8; 8] },
-    ChallengeAck { nonce: [u8; 8], cookie: [u8; 16] },
-    Register { room_tag: [u8; 16], token: [u8; 16], nonce: [u8; 8], cookie: [u8; 16] },
-    Registered { nonce: [u8; 8] },
-    Forward { room_tag: [u8; 16], src: [u8; 16], dst: [u8; 16], payload: &'a [u8] },
-    List { room_tag: [u8; 16], token: [u8; 16] },
-    Peers { tokens: Vec<[u8; 16]> },
+    ChallengeReq {
+        nonce: [u8; 8],
+    },
+    ChallengeAck {
+        nonce: [u8; 8],
+        cookie: [u8; 16],
+    },
+    Register {
+        room_tag: [u8; 16],
+        token: [u8; 16],
+        nonce: [u8; 8],
+        cookie: [u8; 16],
+    },
+    Registered {
+        nonce: [u8; 8],
+    },
+    Forward {
+        room_tag: [u8; 16],
+        src: [u8; 16],
+        dst: [u8; 16],
+        payload: &'a [u8],
+    },
+    List {
+        room_tag: [u8; 16],
+        token: [u8; 16],
+    },
+    Peers {
+        tokens: Vec<[u8; 16]>,
+    },
 }
 
 pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
@@ -89,7 +111,9 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
             if d.len() < CHALLENGE_REQ_LEN {
                 return None;
             }
-            Some(Frame::ChallengeReq { nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()? })
+            Some(Frame::ChallengeReq {
+                nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()?,
+            })
         }
         OP_CHALLENGE_ACK => {
             if d.len() != CHALLENGE_ACK_LEN {
@@ -115,7 +139,9 @@ pub fn decode(d: &[u8]) -> Option<Frame<'_>> {
             if d.len() != REGISTERED_LEN {
                 return None;
             }
-            Some(Frame::Registered { nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()? })
+            Some(Frame::Registered {
+                nonce: d[HEAD_LEN..HEAD_LEN + 8].try_into().ok()?,
+            })
         }
         OP_FORWARD => {
             if d.len() <= FORWARD_HEAD_LEN {
@@ -170,7 +196,12 @@ pub fn encode_challenge_ack(nonce: &[u8; 8], cookie: &[u8; 16]) -> Vec<u8> {
     b
 }
 
-pub fn encode_register(room_tag: &[u8; 16], token: &[u8; 16], nonce: &[u8; 8], cookie: &[u8; 16]) -> Vec<u8> {
+pub fn encode_register(
+    room_tag: &[u8; 16],
+    token: &[u8; 16],
+    nonce: &[u8; 8],
+    cookie: &[u8; 16],
+) -> Vec<u8> {
     let mut b = Vec::with_capacity(REGISTER_LEN);
     b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_REGISTER]);
     b.extend_from_slice(room_tag);
@@ -187,7 +218,13 @@ pub fn encode_registered(nonce: &[u8; 8]) -> Vec<u8> {
     b
 }
 
-pub fn encode_forward_into(room_tag: &[u8; 16], src: &[u8; 16], dst: &[u8; 16], payload: &[u8], out: &mut [u8]) -> Option<usize> {
+pub fn encode_forward_into(
+    room_tag: &[u8; 16],
+    src: &[u8; 16],
+    dst: &[u8; 16],
+    payload: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
     if payload.is_empty() || payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
@@ -203,7 +240,12 @@ pub fn encode_forward_into(room_tag: &[u8; 16], src: &[u8; 16], dst: &[u8; 16], 
     Some(total)
 }
 
-pub fn encode_forward(room_tag: &[u8; 16], src: &[u8; 16], dst: &[u8; 16], payload: &[u8]) -> Option<Vec<u8>> {
+pub fn encode_forward(
+    room_tag: &[u8; 16],
+    src: &[u8; 16],
+    dst: &[u8; 16],
+    payload: &[u8],
+) -> Option<Vec<u8>> {
     if payload.is_empty() || payload.len() > MAX_RELAY_PAYLOAD {
         return None;
     }
@@ -223,7 +265,13 @@ pub fn encode_list(room_tag: &[u8; 16], token: &[u8; 16]) -> Vec<u8> {
 pub fn encode_peers(tokens: &[[u8; 16]]) -> Vec<u8> {
     let count = tokens.len().min(MAX_PEERS_LIST);
     let mut b = Vec::with_capacity(HEAD_LEN + 1 + count * 16);
-    b.extend_from_slice(&[RELAY_MAGIC[0], RELAY_MAGIC[1], RELAY_VER, OP_PEERS, count as u8]);
+    b.extend_from_slice(&[
+        RELAY_MAGIC[0],
+        RELAY_MAGIC[1],
+        RELAY_VER,
+        OP_PEERS,
+        count as u8,
+    ]);
     for t in &tokens[..count] {
         b.extend_from_slice(t);
     }
@@ -265,9 +313,17 @@ impl RelayServer {
         self.sock.local_addr()
     }
 
-    pub fn handle_packet(&mut self, from: SocketAddr, d: &[u8], now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
-        let Some(frame) = decode(d) else { return Vec::new() };
-        self.regs.retain(|_, e| now.duration_since(e.last_seen) < REG_TTL);
+    pub fn handle_packet(
+        &mut self,
+        from: SocketAddr,
+        d: &[u8],
+        now: Instant,
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
+        let Some(frame) = decode(d) else {
+            return Vec::new();
+        };
+        self.regs
+            .retain(|_, e| now.duration_since(e.last_seen) < REG_TTL);
         let mut out = Vec::new();
         match frame {
             Frame::ChallengeReq { nonce } => {
@@ -277,8 +333,15 @@ impl RelayServer {
                 let cookie = self.cookies.make(from, &nonce, now);
                 out.push((from, encode_challenge_ack(&nonce, &cookie)));
             }
-            Frame::Register { room_tag, token, nonce, cookie } => {
-                if !self.ctrl_limit.allow(from.ip(), now) || !self.cookies.verify(from, &nonce, &cookie, now) {
+            Frame::Register {
+                room_tag,
+                token,
+                nonce,
+                cookie,
+            } => {
+                if !self.ctrl_limit.allow(from.ip(), now)
+                    || !self.cookies.verify(from, &nonce, &cookie, now)
+                {
                     return out;
                 }
                 let key = (room_tag, token);
@@ -292,19 +355,31 @@ impl RelayServer {
                     if self.regs.len() >= MAX_REGISTRATIONS {
                         return out;
                     }
-                    let per_ip = self.regs.values().filter(|e| e.addr.ip() == from.ip()).count();
+                    let per_ip = self
+                        .regs
+                        .values()
+                        .filter(|e| e.addr.ip() == from.ip())
+                        .count();
                     if per_ip >= MAX_PER_IP {
                         return out;
                     }
                 }
-                self.regs.insert(key, RegEntry { addr: from, last_seen: now });
+                self.regs.insert(
+                    key,
+                    RegEntry {
+                        addr: from,
+                        last_seen: now,
+                    },
+                );
                 out.push((from, encode_registered(&nonce)));
             }
             Frame::List { room_tag, token } => {
                 if !self.ctrl_limit.allow(from.ip(), now) {
                     return out;
                 }
-                let Some(entry) = self.regs.get_mut(&(room_tag, token)) else { return out };
+                let Some(entry) = self.regs.get_mut(&(room_tag, token)) else {
+                    return out;
+                };
                 if entry.addr != from {
                     return out;
                 }
@@ -318,16 +393,25 @@ impl RelayServer {
                     .collect();
                 out.push((from, encode_peers(&peers)));
             }
-            Frame::Forward { room_tag, src, dst, payload } => {
+            Frame::Forward {
+                room_tag,
+                src,
+                dst,
+                payload,
+            } => {
                 if !self.fwd_limit.allow(from.ip(), now) {
                     return out;
                 }
-                let Some(src_entry) = self.regs.get_mut(&(room_tag, src)) else { return out };
+                let Some(src_entry) = self.regs.get_mut(&(room_tag, src)) else {
+                    return out;
+                };
                 if src_entry.addr != from {
                     return out;
                 }
                 src_entry.last_seen = now;
-                let Some(dst_addr) = self.regs.get(&(room_tag, dst)).map(|e| e.addr) else { return out };
+                let Some(dst_addr) = self.regs.get(&(room_tag, dst)).map(|e| e.addr) else {
+                    return out;
+                };
                 if let Some(pkt) = encode_forward(&room_tag, &src, &dst, payload) {
                     out.push((dst_addr, pkt));
                 }
@@ -358,7 +442,9 @@ impl RelayServer {
 pub fn serve(bind: SocketAddr) -> io::Result<()> {
     let mut srv = RelayServer::bind(bind)?;
     let addr = srv.local_addr()?;
-    eprintln!("peerparty: relay server listening on {addr} (UDP; zero-knowledge encrypted forwarding)");
+    eprintln!(
+        "peerparty: relay server listening on {addr} (UDP; zero-knowledge encrypted forwarding)"
+    );
     let stop = AtomicBool::new(false);
     srv.run(&stop);
     Ok(())
@@ -380,13 +466,35 @@ mod tests {
         let ack = encode_challenge_ack(&n, &c);
         assert!(ack.len() <= req.len(), "no amplification on challenge");
         assert_eq!(decode(&req), Some(Frame::ChallengeReq { nonce: n }));
-        assert_eq!(decode(&ack), Some(Frame::ChallengeAck { nonce: n, cookie: c }));
+        assert_eq!(
+            decode(&ack),
+            Some(Frame::ChallengeAck {
+                nonce: n,
+                cookie: c
+            })
+        );
 
         let reg = encode_register(&r, &a, &n, &c);
-        assert_eq!(decode(&reg), Some(Frame::Register { room_tag: r, token: a, nonce: n, cookie: c }));
+        assert_eq!(
+            decode(&reg),
+            Some(Frame::Register {
+                room_tag: r,
+                token: a,
+                nonce: n,
+                cookie: c
+            })
+        );
 
         let fwd = encode_forward(&r, &a, &b, b"hello").unwrap();
-        assert_eq!(decode(&fwd), Some(Frame::Forward { room_tag: r, src: a, dst: b, payload: b"hello" }));
+        assert_eq!(
+            decode(&fwd),
+            Some(Frame::Forward {
+                room_tag: r,
+                src: a,
+                dst: b,
+                payload: b"hello"
+            })
+        );
         assert!(encode_forward(&r, &a, &b, &[]).is_none());
         assert!(encode_forward(&r, &a, &b, &vec![0u8; MAX_RELAY_PAYLOAD + 1]).is_none());
 
@@ -412,18 +520,28 @@ mod tests {
         let na = [1u8; 8];
         let rep_a = srv.handle_packet(pa, &encode_challenge_req(&na), now);
         assert_eq!(rep_a.len(), 1);
-        let Some(Frame::ChallengeAck { cookie: ca, .. }) = decode(&rep_a[0].1) else { panic!() };
+        let Some(Frame::ChallengeAck { cookie: ca, .. }) = decode(&rep_a[0].1) else {
+            panic!()
+        };
         let reg_a = srv.handle_packet(pa, &encode_register(&room, &ta, &na, &ca), now);
         assert_eq!(decode(&reg_a[0].1), Some(Frame::Registered { nonce: na }));
 
         let nb = [2u8; 8];
         let rep_b = srv.handle_packet(pb, &encode_challenge_req(&nb), now);
-        let Some(Frame::ChallengeAck { cookie: cb, .. }) = decode(&rep_b[0].1) else { panic!() };
-        assert!(!srv.handle_packet(pb, &encode_register(&room, &tb, &nb, &cb), now).is_empty());
+        let Some(Frame::ChallengeAck { cookie: cb, .. }) = decode(&rep_b[0].1) else {
+            panic!()
+        };
+        assert!(
+            !srv.handle_packet(pb, &encode_register(&room, &tb, &nb, &cb), now)
+                .is_empty()
+        );
 
         // List returns only the other peer's token (no IP addresses).
         let list_a = srv.handle_packet(pa, &encode_list(&room, &ta), now);
-        assert_eq!(decode(&list_a[0].1), Some(Frame::Peers { tokens: vec![tb] }));
+        assert_eq!(
+            decode(&list_a[0].1),
+            Some(Frame::Peers { tokens: vec![tb] })
+        );
 
         // Forwarding from spoofed IP fails.
         let spoof: SocketAddr = "198.51.100.99:40001".parse().unwrap();
@@ -436,12 +554,20 @@ mod tests {
         assert_eq!(fwd[0].0, pb);
         assert_eq!(
             decode(&fwd[0].1),
-            Some(Frame::Forward { room_tag: room, src: ta, dst: tb, payload: b"secret-cipher" })
+            Some(Frame::Forward {
+                room_tag: room,
+                src: ta,
+                dst: tb,
+                payload: b"secret-cipher"
+            })
         );
 
         // Idle expiry drops stale entries.
         let later = now + REG_TTL + Duration::from_secs(1);
-        assert!(srv.handle_packet(pa, &encode_list(&room, &ta), later).is_empty());
+        assert!(
+            srv.handle_packet(pa, &encode_list(&room, &ta), later)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -456,30 +582,50 @@ mod tests {
 
         let register = |srv: &mut RelayServer, from: SocketAddr, nonce: [u8; 8], at: Instant| {
             let rep = srv.handle_packet(from, &encode_challenge_req(&nonce), at);
-            let Some(Frame::ChallengeAck { cookie, .. }) = decode(&rep[0].1) else { panic!() };
+            let Some(Frame::ChallengeAck { cookie, .. }) = decode(&rep[0].1) else {
+                panic!()
+            };
             srv.handle_packet(from, &encode_register(&room, &ta, &nonce, &cookie), at)
         };
 
-        assert_eq!(decode(&register(&mut srv, pa, [1; 8], now)[0].1), Some(Frame::Registered { nonce: [1; 8] }));
+        assert_eq!(
+            decode(&register(&mut srv, pa, [1; 8], now)[0].1),
+            Some(Frame::Registered { nonce: [1; 8] })
+        );
 
         // Another IP with a valid cookie cannot hijack an active registration.
         assert!(register(&mut srv, attacker, [2; 8], now).is_empty());
-        assert!(!srv.handle_packet(pa, &encode_list(&room, &ta), now).is_empty());
+        assert!(
+            !srv.handle_packet(pa, &encode_list(&room, &ta), now)
+                .is_empty()
+        );
 
         // Same IP on a new port (NAT rebind) can update its own registration.
-        assert_eq!(decode(&register(&mut srv, pa_rebind, [3; 8], now)[0].1), Some(Frame::Registered { nonce: [3; 8] }));
-        assert!(srv.handle_packet(pa, &encode_list(&room, &ta), now).is_empty());
-        assert!(!srv.handle_packet(pa_rebind, &encode_list(&room, &ta), now).is_empty());
+        assert_eq!(
+            decode(&register(&mut srv, pa_rebind, [3; 8], now)[0].1),
+            Some(Frame::Registered { nonce: [3; 8] })
+        );
+        assert!(
+            srv.handle_packet(pa, &encode_list(&room, &ta), now)
+                .is_empty()
+        );
+        assert!(
+            !srv.handle_packet(pa_rebind, &encode_list(&room, &ta), now)
+                .is_empty()
+        );
 
         // Once expired, another IP may register the token.
         let expired = now + REG_TTL + Duration::from_secs(1);
-        assert_eq!(decode(&register(&mut srv, attacker, [4; 8], expired)[0].1), Some(Frame::Registered { nonce: [4; 8] }));
+        assert_eq!(
+            decode(&register(&mut srv, attacker, [4; 8], expired)[0].1),
+            Some(Frame::Registered { nonce: [4; 8] })
+        );
     }
 
     #[test]
     fn two_peers_connect_through_loopback_relay() {
-        use std::sync::{Arc, Mutex};
         use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Mutex};
 
         struct TestHost {
             id: PeerId,
@@ -487,11 +633,23 @@ mod tests {
             conns: Mutex<Vec<crate::inet::DirectTunnel>>,
         }
         impl crate::inet::Host for TestHost {
-            fn me(&self) -> PeerId { self.id }
-            fn name(&self) -> String { "p".into() }
-            fn game(&self) -> String { "test:relay".into() }
-            fn knows(&self, _: PeerId) -> bool { false }
-            fn attach_tunnel(&self, tunnel: crate::inet::DirectTunnel, _expect: Option<PeerId>) -> std::io::Result<()> {
+            fn me(&self) -> PeerId {
+                self.id
+            }
+            fn name(&self) -> String {
+                "p".into()
+            }
+            fn game(&self) -> String {
+                "test:relay".into()
+            }
+            fn knows(&self, _: PeerId) -> bool {
+                false
+            }
+            fn attach_tunnel(
+                &self,
+                tunnel: crate::inet::DirectTunnel,
+                _expect: Option<PeerId>,
+            ) -> std::io::Result<()> {
                 self.conns.lock().unwrap().push(tunnel);
                 Ok(())
             }
@@ -514,8 +672,16 @@ mod tests {
 
         let ka = std::sync::Arc::new(crate::inet::public::IdentityKey::generate());
         let kb = std::sync::Arc::new(crate::inet::public::IdentityKey::generate());
-        let ha = Arc::new(TestHost { id: PeerId::of_key(&ka.public()), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
-        let hb = Arc::new(TestHost { id: PeerId::of_key(&kb.public()), ups: AtomicUsize::new(0), conns: Mutex::new(Vec::new()) });
+        let ha = Arc::new(TestHost {
+            id: PeerId::of_key(&ka.public()),
+            ups: AtomicUsize::new(0),
+            conns: Mutex::new(Vec::new()),
+        });
+        let hb = Arc::new(TestHost {
+            id: PeerId::of_key(&kb.public()),
+            ups: AtomicUsize::new(0),
+            conns: Mutex::new(Vec::new()),
+        });
 
         let room = crate::inet::RoomCode::generate();
         let mut ca = crate::inet::Config::new(room.clone());

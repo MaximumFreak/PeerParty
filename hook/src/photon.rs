@@ -25,11 +25,7 @@ pub mod wss {
         reads_root_early: peerparty_hook_photon::wss::reads_root_early,
     };
 
-    fn serve(
-        mut tls: crate::https::tls::TlsStream,
-        req: &crate::https::Request,
-        pending: Vec<u8>,
-    ) {
+    fn serve(mut tls: crate::https::tls::TlsStream, req: &crate::https::Request, pending: Vec<u8>) {
         if let Some(up) = peerparty_hook_photon::wss::connect_upstream(
             req.header("Host"),
             &req.method,

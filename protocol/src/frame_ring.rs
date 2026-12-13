@@ -179,7 +179,8 @@ pub struct RingPerfSummary {
 
 impl RingPerfSummary {
     pub fn pack_us(avg_us: u32, p99_us: u32, max_us: u32, jitter_us: u32) -> u64 {
-        let to_tenth_ms = |us: u32| -> u64 { u64::from(((us.saturating_add(50)) / 100).min(0xffff)) };
+        let to_tenth_ms =
+            |us: u32| -> u64 { u64::from(((us.saturating_add(50)) / 100).min(0xffff)) };
         let avg = to_tenth_ms(avg_us).max(1);
         let p99 = to_tenth_ms(p99_us).max(avg);
         let max = to_tenth_ms(max_us).max(p99);
@@ -195,7 +196,12 @@ impl RingPerfSummary {
         let p99 = ((raw >> 16) & 0xffff) as f32 * 0.1;
         let max = ((raw >> 32) & 0xffff) as f32 * 0.1;
         let jit = ((raw >> 48) & 0xffff) as f32 * 0.1;
-        (avg > 0.0).then_some(Self { avg_ms: avg, p99_ms: p99, max_ms: max, jitter_ms: jit })
+        (avg > 0.0).then_some(Self {
+            avg_ms: avg,
+            p99_ms: p99,
+            max_ms: max,
+            jitter_ms: jit,
+        })
     }
 }
 
@@ -298,7 +304,8 @@ impl RingHeader {
 
     /// Sets the compositor VSync divisor (`1..=4`).
     pub fn set_sync_divisor(&self, divisor: u8) {
-        self.sync_divisor.store(u32::from(divisor.clamp(1, 4)), Ordering::Release);
+        self.sync_divisor
+            .store(u32::from(divisor.clamp(1, 4)), Ordering::Release);
     }
 
     /// Whether any form of hook-side frame pacing is active (compositor sync, hidden-pane
@@ -314,12 +321,20 @@ impl RingHeader {
     /// The newest frame published, if any.
     pub fn published(&self) -> Option<Published> {
         let (generation, seq, slot) = unpack(self.published.load(Ordering::SeqCst))?;
-        Some(Published { generation, seq, slot, ready: self.ready[slot].load(Ordering::SeqCst) })
+        Some(Published {
+            generation,
+            seq,
+            slot,
+            ready: self.ready[slot].load(Ordering::SeqCst),
+        })
     }
 
     /// Writes a lazily computed hook-side frame-time summary (`~4 Hz`, relaxed ordering).
     pub fn set_perf_summary(&self, avg_us: u32, p99_us: u32, max_us: u32, jitter_us: u32) {
-        self.perf_summary.store(RingPerfSummary::pack_us(avg_us, p99_us, max_us, jitter_us), Ordering::Relaxed);
+        self.perf_summary.store(
+            RingPerfSummary::pack_us(avg_us, p99_us, max_us, jitter_us),
+            Ordering::Relaxed,
+        );
     }
 
     /// Reads the latest hook-side frame-time summary, or `None` if not yet populated.
@@ -340,7 +355,12 @@ impl RingHeader {
 
     /// `pick`, never a slot `taken` names: one the hook's copy into is still under way,
     /// though not published yet (a copy whose slot is published later, by another thread).
-    pub fn pick_except(&self, generation: u32, released_done: impl Fn(u64) -> bool, taken: impl Fn(usize) -> bool) -> Option<usize> {
+    pub fn pick_except(
+        &self,
+        generation: u32,
+        released_done: impl Fn(u64) -> bool,
+        taken: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
         self.pick_ready(generation, released_done, |_| true, taken)
     }
 
@@ -352,7 +372,8 @@ impl RingHeader {
         released_done: impl Fn(u64) -> bool,
         content_done: impl Fn(u64) -> bool,
     ) -> bool {
-        self.find_free_slot(generation, &released_done, &content_done, &|_| false, 0).is_some()
+        self.find_free_slot(generation, &released_done, &content_done, &|_| false, 0)
+            .is_some()
     }
 
     /// `pick_except`, also protecting any slot whose GPU copy is still in flight
@@ -369,7 +390,8 @@ impl RingHeader {
     ) -> Option<usize> {
         let mut skip_mask = 0u8;
         loop {
-            let s = self.find_free_slot(generation, &released_done, &content_done, &taken, skip_mask)?;
+            let s =
+                self.find_free_slot(generation, &released_done, &content_done, &taken, skip_mask)?;
             if self.slot_frame[s].load(Ordering::SeqCst) != 0 {
                 self.slot_frame[s].store(0, Ordering::SeqCst);
                 let r = self.reading.load(Ordering::SeqCst);
@@ -390,9 +412,12 @@ impl RingHeader {
         taken: &dyn Fn(usize) -> bool,
         skip_mask: u8,
     ) -> Option<usize> {
-        let newest = unpack(self.published.load(Ordering::SeqCst)).filter(|p| p.0 == generation).map(|p| p.2);
+        let newest = unpack(self.published.load(Ordering::SeqCst))
+            .filter(|p| p.0 == generation)
+            .map(|p| p.2);
         let reading = self.reading.load(Ordering::SeqCst);
-        let sampled = (reading != NONE && (reading >> 32) as u32 == generation).then_some((reading & 0xff) as usize);
+        let sampled = (reading != NONE && (reading >> 32) as u32 == generation)
+            .then_some((reading & 0xff) as usize);
         let mut in_flight = [false; SLOTS];
         let mut newest_completed: Option<(usize, u32)> = None;
         for s in 0..SLOTS {
@@ -409,18 +434,19 @@ impl RingHeader {
         }
         let protected_completed = newest_completed.map(|(s, _)| s);
         let start = newest.map_or(0, |n| n + 1);
-        let free = |s: usize| self.released_gen[s].load(Ordering::SeqCst) != generation || released_done(self.released[s].load(Ordering::SeqCst));
-        (0..SLOTS)
-            .map(|i| (start + i) % SLOTS)
-            .find(|&s| {
-                (skip_mask & (1 << s)) == 0
-                    && Some(s) != newest
-                    && Some(s) != sampled
-                    && Some(s) != protected_completed
-                    && !in_flight[s]
-                    && !taken(s)
-                    && free(s)
-            })
+        let free = |s: usize| {
+            self.released_gen[s].load(Ordering::SeqCst) != generation
+                || released_done(self.released[s].load(Ordering::SeqCst))
+        };
+        (0..SLOTS).map(|i| (start + i) % SLOTS).find(|&s| {
+            (skip_mask & (1 << s)) == 0
+                && Some(s) != newest
+                && Some(s) != sampled
+                && Some(s) != protected_completed
+                && !in_flight[s]
+                && !taken(s)
+                && free(s)
+        })
     }
 
     /// The copy into `slot` of `generation` is submitted: finished when the content fence
@@ -443,7 +469,9 @@ impl RingHeader {
     /// The frame `take` would give now, as (slot, seq), without taking it: nothing is
     /// marked as read, so the hook may still publish a newer one over it.
     pub fn peek(&self, generation: u32) -> Option<(usize, u32)> {
-        unpack(self.published.load(Ordering::SeqCst)).filter(|p| p.0 == generation).map(|(_, seq, slot)| (slot, seq))
+        unpack(self.published.load(Ordering::SeqCst))
+            .filter(|p| p.0 == generation)
+            .map(|(_, seq, slot)| (slot, seq))
     }
 
     /// Scans all slots of `generation` for the newest ready slot (`is_ready(ready)`) and
@@ -481,11 +509,16 @@ impl RingHeader {
     /// and `earliest_pending` is the smallest content-fence value `> content_done` still
     /// in flight across the slots (so the compositor can arm `SetEventOnCompletion` for
     /// the next frame that will finish).
-    pub fn inspect_slots(&self, generation: u32, content_done: u64) -> (Option<(usize, u32)>, Option<u64>) {
+    pub fn inspect_slots(
+        &self,
+        generation: u32,
+        content_done: u64,
+    ) -> (Option<(usize, u32)>, Option<u64>) {
         if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
             return (None, None);
         }
-        let (best, earliest_pending) = self.best_ready_slot(generation, |ready| ready == 0 || ready <= content_done);
+        let (best, earliest_pending) =
+            self.best_ready_slot(generation, |ready| ready == 0 || ready <= content_done);
         (best.map(|(_, seq, slot, _)| (slot, seq)), earliest_pending)
     }
 
@@ -501,20 +534,33 @@ impl RingHeader {
 
     /// Like `take_ready`, but strictly read-only: scans all slots of `generation` and
     /// returns the newest slot where `is_ready(ready)` is true without touching `reading`.
-    pub fn peek_ready(&self, generation: u32, is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
+    pub fn peek_ready(
+        &self,
+        generation: u32,
+        is_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Published> {
         if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
             return None;
         }
         self.best_ready_slot(generation, is_ready)
             .0
-            .map(|(_, seq, slot, ready)| Published { generation, seq, slot, ready })
+            .map(|(_, seq, slot, ready)| Published {
+                generation,
+                seq,
+                slot,
+                ready,
+            })
     }
 
     /// Like `take`, but scans all slots of `generation` and atomically claims the newest
     /// slot for which `is_ready(ready)` returns `true` (so a pipelined in-flight newer
     /// frame never starves an already-completed frame in another slot). If no slot is
     /// ready, `reading` stays pinned on its previous slot and `None` is returned.
-    pub fn take_ready(&self, generation: u32, mut is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
+    pub fn take_ready(
+        &self,
+        generation: u32,
+        mut is_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Published> {
         let prev = self.reading.load(Ordering::SeqCst);
         let mut touched = false;
         loop {
@@ -524,7 +570,8 @@ impl RingHeader {
                 }
                 return None;
             }
-            let Some((raw, seq, slot, ready)) = self.best_ready_slot(generation, &mut is_ready).0 else {
+            let Some((raw, seq, slot, ready)) = self.best_ready_slot(generation, &mut is_ready).0
+            else {
                 if touched {
                     self.reading.store(prev, Ordering::SeqCst);
                 }
@@ -532,12 +579,22 @@ impl RingHeader {
             };
             let want = u64::from(generation) << 32 | slot as u64;
             if self.reading.load(Ordering::SeqCst) == want {
-                return Some(Published { generation, seq, slot, ready });
+                return Some(Published {
+                    generation,
+                    seq,
+                    slot,
+                    ready,
+                });
             }
             self.reading.store(want, Ordering::SeqCst);
             touched = true;
             if self.slot_frame[slot].load(Ordering::SeqCst) == raw {
-                return Some(Published { generation, seq, slot, ready });
+                return Some(Published {
+                    generation,
+                    seq,
+                    slot,
+                    ready,
+                });
             }
         }
     }
@@ -567,7 +624,9 @@ impl RingHeader {
 
     /// Increments the cross-process futex wake sequence and returns the new value.
     pub fn bump_pace_seq(&self) -> u32 {
-        self.pace_seq.fetch_add(1, Ordering::Release).wrapping_add(1)
+        self.pace_seq
+            .fetch_add(1, Ordering::Release)
+            .wrapping_add(1)
     }
 
     /// Pointer to the 32-bit futex word (`pace_seq`) for Linux `SYS_futex` wait/wake.
@@ -656,7 +715,10 @@ mod tests {
         assert_eq!(r.pick(2, |_| true), Some(0));
         r.publish(2, 0, 3);
         assert_eq!(r.pick(2, |_| true), Some(1));
-        assert_eq!(r.take(2).map(|p| (p.generation, p.slot, p.ready)), Some((2, 0, 3)));
+        assert_eq!(
+            r.take(2).map(|p| (p.generation, p.slot, p.ready)),
+            Some((2, 0, 3))
+        );
         assert_eq!(r.take(1), None, "the newest is generation 2's");
     }
 
@@ -671,8 +733,16 @@ mod tests {
             r.take(1).unwrap();
             r.release(1, slot, value);
         }
-        assert_eq!(r.pick(1, |v| v == 0), None, "generation 1 still waits on its own fence");
-        assert_eq!(r.pick(2, |v| v == 0), Some(0), "generation 2 isn't held by generation 1's values");
+        assert_eq!(
+            r.pick(1, |v| v == 0),
+            None,
+            "generation 1 still waits on its own fence"
+        );
+        assert_eq!(
+            r.pick(2, |v| v == 0),
+            Some(0),
+            "generation 2 isn't held by generation 1's values"
+        );
         r.publish(2, 0, 1);
         r.take(2).unwrap();
         r.release(2, 0, 1);
@@ -685,7 +755,11 @@ mod tests {
         r.publish(2, 2, 3);
         r.take(2).unwrap();
         r.release(2, 2, 3);
-        assert_eq!(r.pick(2, |v| v == 0), None, "both other slots wait on generation 2's fence");
+        assert_eq!(
+            r.pick(2, |v| v == 0),
+            None,
+            "both other slots wait on generation 2's fence"
+        );
         assert_eq!(r.pick(2, |v| v <= 1), Some(0));
     }
 
@@ -695,12 +769,24 @@ mod tests {
     fn a_slot_still_being_copied_isnt_picked_again() {
         let r = block();
         assert_eq!(r.pick(1, |_| true), Some(0));
-        assert_eq!(r.pick(1, |_| true), Some(0), "plain pick doesn't know the copy is under way");
+        assert_eq!(
+            r.pick(1, |_| true),
+            Some(0),
+            "plain pick doesn't know the copy is under way"
+        );
         assert_eq!(r.pick_except(1, |_| true, |s| s == 0), Some(1));
         assert_eq!(r.pick_except(1, |_| true, |s| s <= 1), Some(2));
         r.publish(1, 0, 0);
-        assert_eq!(r.pick_except(1, |_| true, |s| s == 1), Some(2), "not the newest, not the one in flight");
-        assert_eq!(r.pick_except(1, |_| true, |s| s >= 1), None, "every slot busy: the frame isn't copied");
+        assert_eq!(
+            r.pick_except(1, |_| true, |s| s == 1),
+            Some(2),
+            "not the newest, not the one in flight"
+        );
+        assert_eq!(
+            r.pick_except(1, |_| true, |s| s >= 1),
+            None,
+            "every slot busy: the frame isn't copied"
+        );
     }
 
     #[test]
@@ -722,7 +808,6 @@ mod tests {
 
     #[test]
     fn sequences_wrap_in_24_bits() {
-
         let r = block();
         r.published.store(pack(7, 0xff_ffff, 1), Ordering::SeqCst);
         assert_eq!(r.publish(7, 2, 0), 0);
@@ -750,7 +835,12 @@ mod tests {
                 for _ in 0..50 {
                     std::hint::spin_loop();
                 }
-                assert_eq!(w2[p.slot].load(Ordering::SeqCst), before, "slot {} written while sampled", p.slot);
+                assert_eq!(
+                    w2[p.slot].load(Ordering::SeqCst),
+                    before,
+                    "slot {} written while sampled",
+                    p.slot
+                );
                 frames += 1;
             }
             frames
@@ -772,17 +862,31 @@ mod tests {
     fn take_ready_keeps_previous_reading_slot_pinned_when_unready() {
         let r = block();
         r.publish(1, 0, 1);
-        let first = r.take_ready(1, |ready| ready <= 1).expect("ready frame taken");
+        let first = r
+            .take_ready(1, |ready| ready <= 1)
+            .expect("ready frame taken");
         assert_eq!(first.slot, 0);
         assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32);
 
         r.publish(1, 1, 2);
-        let still = r.take_ready(1, |ready| ready <= 1).expect("keeps already-ready slot 0");
+        let still = r
+            .take_ready(1, |ready| ready <= 1)
+            .expect("keeps already-ready slot 0");
         assert_eq!(still.slot, 0);
-        assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32, "unready frame must not unpin slot 0");
-        assert_ne!(r.pick(1, |_| true), Some(0), "hook must not overwrite still-pinned slot 0");
+        assert_eq!(
+            r.reading.load(Ordering::SeqCst),
+            1 << 32,
+            "unready frame must not unpin slot 0"
+        );
+        assert_ne!(
+            r.pick(1, |_| true),
+            Some(0),
+            "hook must not overwrite still-pinned slot 0"
+        );
 
-        let second = r.take_ready(1, |ready| ready <= 2).expect("now-ready frame taken");
+        let second = r
+            .take_ready(1, |ready| ready <= 2)
+            .expect("now-ready frame taken");
         assert_eq!(second.slot, 1);
         assert_eq!(r.reading.load(Ordering::SeqCst), (1 << 32) | 1);
     }
@@ -803,13 +907,19 @@ mod tests {
         r.publish(1, 2, 3);
         // All 3 slots are busy (slot 0 displayed, slots 1 & 2 in flight).
         assert_eq!(r.pick_ready(1, |_| true, |v| v <= 1, |_| false), None);
-        assert_eq!(r.inspect_slots(1, 1), (Some((0, 0)), Some(2)), "earliest pending is 2, not 3");
+        assert_eq!(
+            r.inspect_slots(1, 1),
+            (Some((0, 0)), Some(2)),
+            "earliest pending is 2, not 3"
+        );
 
         // Frame 2 finishes while Frame 3 is STILL in flight (done == 2):
         // hook protects slot 1 until compositor takes it, and compositor takes slot 1!
         assert_eq!(r.pick_ready(1, |_| true, |v| v <= 2, |_| false), None);
         assert_eq!(r.inspect_slots(1, 2), (Some((1, 1)), Some(3)));
-        let f2 = r.take_ready(1, |v| v <= 2).expect("frame 2 taken despite frame 3 in flight");
+        let f2 = r
+            .take_ready(1, |v| v <= 2)
+            .expect("frame 2 taken despite frame 3 in flight");
         assert_eq!((f2.slot, f2.seq, f2.ready), (1, 1, 2));
         assert_eq!(r.reading.load(Ordering::SeqCst), (1 << 32) | 1);
 
@@ -835,11 +945,21 @@ mod tests {
         r.publish(1, 1, 2);
         let p_ready = r.peek_ready(1, |v| v <= 1).expect("peek_ready sees slot 0");
         assert_eq!((p_ready.slot, p_ready.seq), (0, 0));
-        assert_eq!(r.reading.load(Ordering::SeqCst), pinned, "peek_ready must not mutate reading");
+        assert_eq!(
+            r.reading.load(Ordering::SeqCst),
+            pinned,
+            "peek_ready must not mutate reading"
+        );
 
-        let p_latest = r.peek_published(1).expect("peek_published sees newest slot 1");
+        let p_latest = r
+            .peek_published(1)
+            .expect("peek_published sees newest slot 1");
         assert_eq!((p_latest.slot, p_latest.seq), (1, 1));
-        assert_eq!(r.reading.load(Ordering::SeqCst), pinned, "peek_published must not mutate reading");
+        assert_eq!(
+            r.reading.load(Ordering::SeqCst),
+            pinned,
+            "peek_published must not mutate reading"
+        );
     }
 
     #[test]
@@ -860,7 +980,10 @@ mod tests {
         assert!(!r.dmabuf_active());
         assert!(!r.set_flag(FLAG_DMABUF_ACTIVE, true));
         assert!(r.dmabuf_active());
-        assert!(!r.pace_active(), "DMA-BUF capture flag does not enable pacing");
+        assert!(
+            !r.pace_active(),
+            "DMA-BUF capture flag does not enable pacing"
+        );
         assert!(r.set_flag(FLAG_DMABUF_ACTIVE, true));
         assert!(r.set_flag(FLAG_DMABUF_ACTIVE, false));
         assert!(!r.dmabuf_active());

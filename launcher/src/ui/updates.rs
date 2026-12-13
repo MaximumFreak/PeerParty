@@ -15,9 +15,16 @@ fn format_mb(bytes: u64) -> String {
 }
 
 fn draw_download_progress(ui: &mut egui::Ui, downloaded: u64, total: Option<u64>) {
-    let frac = total.filter(|&t| t > 0).map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+    let frac = total
+        .filter(|&t| t > 0)
+        .map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
     let label = match (total, frac) {
-        (Some(t), Some(f)) => t!("update.downloading_of", got = format_mb(downloaded), total = format_mb(t), pct = (f * 100.0).round() as u32),
+        (Some(t), Some(f)) => t!(
+            "update.downloading_of",
+            got = format_mb(downloaded),
+            total = format_mb(t),
+            pct = (f * 100.0).round() as u32
+        ),
         _ => t!("update.downloading", got = format_mb(downloaded)),
     };
     ui.add(egui::Label::new(RichText::new(label).size(12.5).color(TEXT2)).wrap());
@@ -26,9 +33,16 @@ fn draw_download_progress(ui: &mut egui::Ui, downloaded: u64, total: Option<u64>
     let (rect, _) = ui.allocate_exact_size(vec2(w, 8.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 4.0, theme::CARD);
-    p.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, theme::line()),
+        egui::StrokeKind::Inside,
+    );
     if let Some(f) = frac {
-        let fill_w = (rect.width() * f).max(if downloaded > 0 { 8.0 } else { 0.0 }).min(rect.width());
+        let fill_w = (rect.width() * f)
+            .max(if downloaded > 0 { 8.0 } else { 0.0 })
+            .min(rect.width());
         if fill_w > 0.0 {
             let fill = egui::Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
             p.rect_filled(fill, 4.0, ACCENT_HI);
@@ -58,8 +72,13 @@ impl App {
             return false;
         }
         match update::status() {
-            Some(Status::Available(r)) => r.installable() && self.checks.update_modal_dismissed.as_deref() != Some(r.version.as_str()),
-            Some(Status::Downloading(r, ..) | Status::Ready(r, _)) => self.checks.update_modal_dismissed.as_deref() != Some(r.version.as_str()),
+            Some(Status::Available(r)) => {
+                r.installable()
+                    && self.checks.update_modal_dismissed.as_deref() != Some(r.version.as_str())
+            }
+            Some(Status::Downloading(r, ..) | Status::Ready(r, _)) => {
+                self.checks.update_modal_dismissed.as_deref() != Some(r.version.as_str())
+            }
             Some(Status::Restarting) => true,
             _ => false,
         }
@@ -88,7 +107,8 @@ impl App {
             return;
         }
         let now = update::now_secs();
-        let due = !self.checks.startup_update_checked || now.saturating_sub(self.settings.update_checked) >= update::EVERY.as_secs();
+        let due = !self.checks.startup_update_checked
+            || now.saturating_sub(self.settings.update_checked) >= update::EVERY.as_secs();
         if self.settings.check_updates && due && !update::busy() {
             self.checks.startup_update_checked = true;
             self.settings.update_checked = now;
@@ -126,7 +146,11 @@ impl App {
         {
             self.checks.update_told = Some(r.version.clone());
             self.checks.update_modal_focused = false;
-            if update::in_addon() || !r.installable() || self.embedded_live_session || !self.sessions.sessions.is_empty() {
+            if update::in_addon()
+                || !r.installable()
+                || self.embedded_live_session
+                || !self.sessions.sessions.is_empty()
+            {
                 self.say(t!("update.snack", version = r.version), true);
             }
         }
@@ -134,7 +158,9 @@ impl App {
 
     /// Centered update prompt shown over the launcher when a newer version is available.
     pub(super) fn update_modal(&mut self, ctx: &egui::Context) {
-        let Some(status) = update::status() else { return };
+        let Some(status) = update::status() else {
+            return;
+        };
         let restarting = matches!(status, Status::Restarting);
         let screen = ctx.content_rect();
         let card_margin: i8 = if screen.width() < 560.0 { 18 } else { 26 };
@@ -155,112 +181,213 @@ impl App {
             .inner_margin(egui::Margin::same(card_margin))
             .stroke(egui::Stroke::new(1.0, theme::line_strong()));
 
-        let needs_focus = !self.checks.update_modal_focused || (self.nav.pad_mode && ctx.memory(|m| m.focused()).is_none());
+        let needs_focus = !self.checks.update_modal_focused
+            || (self.nav.pad_mode && ctx.memory(|m| m.focused()).is_none());
 
         let modal_resp = egui::Modal::new(egui::Id::unique("update-modal"))
             .backdrop_color(Color32::from_black_alpha(185))
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 super::nav::scope_trapped(ui, "modal-update", |ui| {
-                let shell = ui.painter().add(egui::Shape::Noop);
-                let out = modal_frame.show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.set_max_width(width);
-                    match &status {
-                        Status::Available(r) => {
-                            ui.horizontal(|ui| {
-                                let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-                                Icon::Refresh.paint(ui.painter(), ir.center(), 18.0, ACCENT_HI);
-                                ui.add_space(4.0);
-                                ui.add(egui::Label::new(RichText::new(t!("update.available", version = r.version)).font(theme::strong(17.0)).color(TEXT)).wrap());
-                            });
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(format!("{} -> {}", update::current_version_tag(), r.version)).size(12.5).color(TEXT3));
-                            ui.add_space(10.0);
-                            ui.add(egui::Label::new(RichText::new(t!("update.available_sub")).size(13.0).color(TEXT2)).wrap());
-                            ui.add_space(18.0);
-                            ui.horizontal(|ui| {
-                                if widgets::button(ui, None, t!("update.later"), Kind::Ghost).clicked() {
-                                    do_dismiss = true;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn = widgets::button(ui, Some(Icon::Refresh), t!("update.update_now"), Kind::Primary);
-                                    if needs_focus {
-                                        btn.request_focus();
-                                        self.checks.update_modal_focused = true;
-                                    }
-                                    if btn.clicked() {
-                                        start_download = Some(r.clone());
-                                    }
+                    let shell = ui.painter().add(egui::Shape::Noop);
+                    let out = modal_frame.show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.set_max_width(width);
+                        match &status {
+                            Status::Available(r) => {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(
+                                        vec2(22.0, 22.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    Icon::Refresh.paint(ui.painter(), ir.center(), 18.0, ACCENT_HI);
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(t!(
+                                                "update.available",
+                                                version = r.version
+                                            ))
+                                            .font(theme::strong(17.0))
+                                            .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
                                 });
-                            });
-                        }
-                        Status::Downloading(r, got, total) => {
-                            ui.horizontal(|ui| {
-                                widgets::spinner(ui, 16.0, ACCENT_HI);
                                 ui.add_space(4.0);
-                                ui.add(egui::Label::new(RichText::new(t!("update.available", version = r.version)).font(theme::strong(17.0)).color(TEXT)).wrap());
-                            });
-                            ui.add_space(12.0);
-                            draw_download_progress(ui, *got, *total);
-                            ui.add_space(18.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = widgets::button(ui, Some(Icon::Close), t!("update.cancel"), Kind::Secondary);
-                                if needs_focus {
-                                    btn.request_focus();
-                                    self.checks.update_modal_focused = true;
-                                }
-                                if btn.clicked() {
-                                    do_cancel = true;
-                                }
-                            });
-                        }
-                        Status::Ready(r, file) => {
-                            ui.horizontal(|ui| {
-                                let (ir, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-                                Icon::Check.paint(ui.painter(), ir.center(), 18.0, theme::GOOD);
-                                ui.add_space(4.0);
-                                ui.add(egui::Label::new(RichText::new(t!("update.ready", version = r.version)).font(theme::strong(17.0)).color(TEXT)).wrap());
-                            });
-                            ui.add_space(18.0);
-                            ui.horizontal(|ui| {
-                                if widgets::button(ui, None, t!("update.later"), Kind::Ghost).clicked() {
-                                    do_dismiss = true;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn = widgets::button(ui, Some(Icon::Check), t!("update.install"), Kind::Primary);
-                                    if needs_focus {
-                                        btn.request_focus();
-                                        self.checks.update_modal_focused = true;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} -> {}",
+                                        update::current_version_tag(),
+                                        r.version
+                                    ))
+                                    .size(12.5)
+                                    .color(TEXT3),
+                                );
+                                ui.add_space(10.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t!("update.available_sub"))
+                                            .size(13.0)
+                                            .color(TEXT2),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(18.0);
+                                ui.horizontal(|ui| {
+                                    if widgets::button(ui, None, t!("update.later"), Kind::Ghost)
+                                        .clicked()
+                                    {
+                                        do_dismiss = true;
                                     }
-                                    if btn.clicked() {
-                                        start_install = Some((r.clone(), file.clone()));
-                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let btn = widgets::button(
+                                                ui,
+                                                Some(Icon::Refresh),
+                                                t!("update.update_now"),
+                                                Kind::Primary,
+                                            );
+                                            if needs_focus {
+                                                btn.request_focus();
+                                                self.checks.update_modal_focused = true;
+                                            }
+                                            if btn.clicked() {
+                                                start_download = Some(r.clone());
+                                            }
+                                        },
+                                    );
                                 });
-                            });
+                            }
+                            Status::Downloading(r, got, total) => {
+                                ui.horizontal(|ui| {
+                                    widgets::spinner(ui, 16.0, ACCENT_HI);
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(t!(
+                                                "update.available",
+                                                version = r.version
+                                            ))
+                                            .font(theme::strong(17.0))
+                                            .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                ui.add_space(12.0);
+                                draw_download_progress(ui, *got, *total);
+                                ui.add_space(18.0);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let btn = widgets::button(
+                                            ui,
+                                            Some(Icon::Close),
+                                            t!("update.cancel"),
+                                            Kind::Secondary,
+                                        );
+                                        if needs_focus {
+                                            btn.request_focus();
+                                            self.checks.update_modal_focused = true;
+                                        }
+                                        if btn.clicked() {
+                                            do_cancel = true;
+                                        }
+                                    },
+                                );
+                            }
+                            Status::Ready(r, file) => {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(
+                                        vec2(22.0, 22.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    Icon::Check.paint(ui.painter(), ir.center(), 18.0, theme::GOOD);
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(t!("update.ready", version = r.version))
+                                                .font(theme::strong(17.0))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                ui.add_space(18.0);
+                                ui.horizontal(|ui| {
+                                    if widgets::button(ui, None, t!("update.later"), Kind::Ghost)
+                                        .clicked()
+                                    {
+                                        do_dismiss = true;
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let btn = widgets::button(
+                                                ui,
+                                                Some(Icon::Check),
+                                                t!("update.install"),
+                                                Kind::Primary,
+                                            );
+                                            if needs_focus {
+                                                btn.request_focus();
+                                                self.checks.update_modal_focused = true;
+                                            }
+                                            if btn.clicked() {
+                                                start_install = Some((r.clone(), file.clone()));
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            Status::Restarting => {
+                                ui.horizontal(|ui| {
+                                    widgets::spinner(ui, 16.0, ACCENT_HI);
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(t!("update.restarting"))
+                                                .font(theme::strong(16.0))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                            _ => {}
                         }
-                        Status::Restarting => {
-                            ui.horizontal(|ui| {
-                                widgets::spinner(ui, 16.0, ACCENT_HI);
-                                ui.add_space(6.0);
-                                ui.add(egui::Label::new(RichText::new(t!("update.restarting")).font(theme::strong(16.0)).color(TEXT)).wrap());
-                            });
-                        }
-                        _ => {}
-                    }
-                });
-                let r = out.response.rect;
-                ui.painter().set(
-                    shell,
-                    egui::Shape::Vec(vec![
-                        fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 42.0),
-                        egui::Shadow { offset: [0, 16], blur: 44, spread: 0, color: Color32::from_black_alpha(160) }.as_shape(r, 18.0).into(),
-                    ]),
-                );
-                let p = ui.painter();
-                fx::spotlight(p, r, 18.0, pos2(r.center().x, r.top() + 2.0), r.width() * 0.6, ACCENT.gamma_multiply(0.12));
-                let top_hi = egui::Rect::from_min_size(r.min + vec2(18.0, 1.0), vec2((r.width() - 36.0).max(0.0), 1.0));
-                p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+                    });
+                    let r = out.response.rect;
+                    ui.painter().set(
+                        shell,
+                        egui::Shape::Vec(vec![
+                            fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 42.0),
+                            egui::Shadow {
+                                offset: [0, 16],
+                                blur: 44,
+                                spread: 0,
+                                color: Color32::from_black_alpha(160),
+                            }
+                            .as_shape(r, 18.0)
+                            .into(),
+                        ]),
+                    );
+                    let p = ui.painter();
+                    fx::spotlight(
+                        p,
+                        r,
+                        18.0,
+                        pos2(r.center().x, r.top() + 2.0),
+                        r.width() * 0.6,
+                        ACCENT.gamma_multiply(0.12),
+                    );
+                    let top_hi = egui::Rect::from_min_size(
+                        r.min + vec2(18.0, 1.0),
+                        vec2((r.width() - 36.0).max(0.0), 1.0),
+                    );
+                    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
                 });
             });
 
@@ -301,7 +428,13 @@ impl App {
         let mut channel_changed = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Refresh, theme::ACCENT, t!("update.title"), t!("update.sub"));
+            widgets::card_title(
+                ui,
+                Icon::Refresh,
+                theme::ACCENT,
+                t!("update.title"),
+                t!("update.sub"),
+            );
             let on = &mut self.settings.check_updates;
             let focus = &mut self.nav.focus_first;
             widgets::setting(ui, t!("update.auto"), t!("update.auto_sub"), |ui| {
@@ -320,20 +453,36 @@ impl App {
                 // so verbose locales don't crowd the 3-segment channel selector against the label.
                 ui.add_space(4.0);
                 ui.label(RichText::new(t!("update.channel")).size(13.5).color(TEXT));
-                ui.add(egui::Label::new(RichText::new(t!("update.channel_sub")).size(12.0).color(TEXT3)).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(t!("update.channel_sub"))
+                            .size(12.0)
+                            .color(TEXT3),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(6.0);
-                channel_changed = ui.add_enabled_ui(!restarting, |ui| widgets::segmented(ui, &mut self.settings.update_channel, &channels)).inner;
+                channel_changed = ui
+                    .add_enabled_ui(!restarting, |ui| {
+                        widgets::segmented(ui, &mut self.settings.update_channel, &channels)
+                    })
+                    .inner;
                 ui.add_space(4.0);
             } else {
                 widgets::setting(ui, t!("update.channel"), t!("update.channel_sub"), |ui| {
-                    channel_changed = ui.add_enabled_ui(!restarting, |ui| widgets::segmented(ui, &mut self.settings.update_channel, &channels)).inner;
+                    channel_changed = ui
+                        .add_enabled_ui(!restarting, |ui| {
+                            widgets::segmented(ui, &mut self.settings.update_channel, &channels)
+                        })
+                        .inner;
                 });
             }
             widgets::divider(ui);
             let status_row = |ui: &mut egui::Ui, dot: Option<egui::Color32>, text: &str, color| {
                 ui.horizontal(|ui| {
                     if let Some(c) = dot {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
                         super::fx::dot(ui.painter(), r.center(), 3.6, c);
                     }
                     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
@@ -345,21 +494,42 @@ impl App {
             match &status {
                 None | Some(Status::UpToDate) | Some(Status::Failed(_)) => {
                     match &status {
-                        Some(Status::UpToDate) => status_row(ui, Some(theme::GOOD), &t!("update.up_to_date", version = update::current_version()), TEXT),
-                        Some(Status::Failed(why)) => widgets::note(ui, Icon::Warning, theme::WARN, why),
+                        Some(Status::UpToDate) => status_row(
+                            ui,
+                            Some(theme::GOOD),
+                            &t!("update.up_to_date", version = update::current_version()),
+                            TEXT,
+                        ),
+                        Some(Status::Failed(why)) => {
+                            widgets::note(ui, Icon::Warning, theme::WARN, why)
+                        }
                         _ => status_row(ui, None, t!("update.never"), TEXT2),
                     }
                     ui.add_space(6.0);
-                    check = widgets::button(ui, Some(Icon::Refresh), t!("update.check"), Kind::Secondary).clicked();
+                    check = widgets::button(
+                        ui,
+                        Some(Icon::Refresh),
+                        t!("update.check"),
+                        Kind::Secondary,
+                    )
+                    .clicked();
                 }
                 Some(Status::Checking) => {
                     ui.horizontal(|ui| {
                         widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                        ui.add(egui::Label::new(RichText::new(t!("update.checking")).color(TEXT2)).wrap());
+                        ui.add(
+                            egui::Label::new(RichText::new(t!("update.checking")).color(TEXT2))
+                                .wrap(),
+                        );
                     });
                 }
                 Some(Status::Available(r)) => {
-                    status_row(ui, Some(theme::ACCENT_HI), &t!("update.available", version = r.version), TEXT);
+                    status_row(
+                        ui,
+                        Some(theme::ACCENT_HI),
+                        &t!("update.available", version = r.version),
+                        TEXT,
+                    );
                     if addon {
                         note(ui, &t!("update.addon"));
                     } else if !r.installable() {
@@ -369,40 +539,88 @@ impl App {
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if !addon && r.installable() && widgets::button(ui, Some(Icon::Refresh), t!("update.update_now"), Kind::Primary).clicked() {
+                        if !addon
+                            && r.installable()
+                            && widgets::button(
+                                ui,
+                                Some(Icon::Refresh),
+                                t!("update.update_now"),
+                                Kind::Primary,
+                            )
+                            .clicked()
+                        {
                             download = Some(r.clone());
                         }
-                        if widgets::button(ui, Some(Icon::Link), t!("update.notes"), Kind::Secondary).clicked() {
+                        if widgets::button(
+                            ui,
+                            Some(Icon::Link),
+                            t!("update.notes"),
+                            Kind::Secondary,
+                        )
+                        .clicked()
+                        {
                             notes = Some(r.page.clone());
                         }
                     });
                 }
                 Some(Status::Downloading(r, got, total)) => {
-                    status_row(ui, Some(theme::ACCENT_HI), &t!("update.available", version = r.version), TEXT);
+                    status_row(
+                        ui,
+                        Some(theme::ACCENT_HI),
+                        &t!("update.available", version = r.version),
+                        TEXT,
+                    );
                     ui.add_space(4.0);
                     draw_download_progress(ui, *got, *total);
                     ui.add_space(8.0);
-                    cancel = widgets::button(ui, Some(Icon::Close), t!("update.cancel"), Kind::Secondary).clicked();
+                    cancel = widgets::button(
+                        ui,
+                        Some(Icon::Close),
+                        t!("update.cancel"),
+                        Kind::Secondary,
+                    )
+                    .clicked();
                 }
                 Some(Status::Ready(r, file)) => {
-                    status_row(ui, Some(theme::GOOD), &t!("update.ready", version = r.version), TEXT);
+                    status_row(
+                        ui,
+                        Some(theme::GOOD),
+                        &t!("update.ready", version = r.version),
+                        TEXT,
+                    );
                     if games {
                         note(ui, t!("update.games_running"));
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.add_enabled_ui(!games, |ui| {
-                            if widgets::button(ui, Some(Icon::Check), t!("update.install"), Kind::Primary).clicked() {
+                            if widgets::button(
+                                ui,
+                                Some(Icon::Check),
+                                t!("update.install"),
+                                Kind::Primary,
+                            )
+                            .clicked()
+                            {
                                 install = Some((r.clone(), file.clone()));
                             }
                         });
-                        cancel = widgets::button(ui, Some(Icon::Close), t!("update.cancel"), Kind::Secondary).clicked();
+                        cancel = widgets::button(
+                            ui,
+                            Some(Icon::Close),
+                            t!("update.cancel"),
+                            Kind::Secondary,
+                        )
+                        .clicked();
                     });
                 }
                 Some(Status::Restarting) => {
                     ui.horizontal(|ui| {
                         widgets::spinner(ui, 14.0, theme::ACCENT_HI);
-                        ui.add(egui::Label::new(RichText::new(t!("update.restarting")).color(TEXT2)).wrap());
+                        ui.add(
+                            egui::Label::new(RichText::new(t!("update.restarting")).color(TEXT2))
+                                .wrap(),
+                        );
                     });
                 }
             }

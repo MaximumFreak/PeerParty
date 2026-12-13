@@ -21,13 +21,13 @@
 //! - Rate limits and caps against floods (`RateLimit`, and the caps in `mod.rs`).
 //! - Names are cleaned up (`sanitize_name`), and never the Windows user name.
 
+use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -35,7 +35,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use crate::id::PeerId;
 use crate::{hex, unhex};
 
-pub use crate::identity_key::{IdentityKey, KEY_LEN, SIG_LEN, fingerprint, hello_proves, normalize_fingerprint, relay_proves, ticket_proves, verify_bytes};
+pub use crate::identity_key::{
+    IdentityKey, KEY_LEN, SIG_LEN, fingerprint, hello_proves, normalize_fingerprint, relay_proves,
+    ticket_proves, verify_bytes,
+};
 fn local_dir() -> Option<PathBuf> {
     crate::sys::data_dir()
 }
@@ -61,7 +64,13 @@ fn transcript(room_id: &[u8; 8], sender: &[u8; 48], receiver: &[u8; 48], info: &
 /// What a public player seals into its CONFIRM: its details (`info`), its public key, and
 /// its signature binding them to this session's two ephemeral blobs (`mine`, then
 /// `theirs`).
-pub fn advert(key: &IdentityKey, room_id: &[u8; 8], mine: &[u8; 48], theirs: &[u8; 48], info: &[u8]) -> Vec<u8> {
+pub fn advert(
+    key: &IdentityKey,
+    room_id: &[u8; 8],
+    mine: &[u8; 48],
+    theirs: &[u8; 48],
+    info: &[u8],
+) -> Vec<u8> {
     let info = &info[..info.len().min(u16::MAX as usize)];
     let sig = key.sign(&transcript(room_id, mine, theirs, info));
     let mut out = Vec::with_capacity(2 + info.len() + KEY_LEN + SIG_LEN);
@@ -74,7 +83,12 @@ pub fn advert(key: &IdentityKey, room_id: &[u8; 8], mine: &[u8; 48], theirs: &[u
 
 /// Checks an `advert` from `sender` to `receiver`: its details and public key, or `None`
 /// for anything malformed, altered, or signed for another session.
-pub fn open_advert<'a>(plain: &'a [u8], room_id: &[u8; 8], sender: &[u8; 48], receiver: &[u8; 48]) -> Option<(&'a [u8], [u8; KEY_LEN])> {
+pub fn open_advert<'a>(
+    plain: &'a [u8],
+    room_id: &[u8; 8],
+    sender: &[u8; 48],
+    receiver: &[u8; 48],
+) -> Option<(&'a [u8], [u8; KEY_LEN])> {
     let len = u16::from_le_bytes(plain.get(..2)?.try_into().ok()?) as usize;
     if plain.len() != 2 + len + KEY_LEN + SIG_LEN {
         return None;
@@ -83,7 +97,11 @@ pub fn open_advert<'a>(plain: &'a [u8], room_id: &[u8; 8], sender: &[u8; 48], re
     let key: [u8; KEY_LEN] = plain[2 + len..2 + len + KEY_LEN].try_into().ok()?;
     let sig: [u8; SIG_LEN] = plain[2 + len + KEY_LEN..].try_into().ok()?;
     let vk = VerifyingKey::from_bytes(&key).ok()?;
-    vk.verify_strict(&transcript(room_id, sender, receiver, info), &Signature::from_bytes(&sig)).ok()?;
+    vk.verify_strict(
+        &transcript(room_id, sender, receiver, info),
+        &Signature::from_bytes(&sig),
+    )
+    .ok()?;
     Some((info, key))
 }
 
@@ -121,7 +139,11 @@ pub fn sanitize_name(s: &str) -> String {
         }
     }
     let out = out.trim().to_string();
-    if out.is_empty() || super::redact::has_address(&out) { "Player".into() } else { out }
+    if out.is_empty() || super::redact::has_address(&out) {
+        "Player".into()
+    } else {
+        out
+    }
 }
 
 /// The name public players see for us: the one chosen (`PublicCfg::name`, which
@@ -143,7 +165,10 @@ struct FilePoll {
 
 impl FilePoll {
     fn due(&mut self) -> bool {
-        if self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        if self
+            .checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
             return false;
         }
         self.checked = Some(Instant::now());
@@ -195,11 +220,18 @@ impl Blocklist {
     }
 
     pub fn open(path: Option<PathBuf>) -> Blocklist {
-        Blocklist::open_with(path, "# peerparty: players blocked in public sessions, one key fingerprint per line")
+        Blocklist::open_with(
+            path,
+            "# peerparty: players blocked in public sessions, one key fingerprint per line",
+        )
     }
 
     fn open_with(path: Option<PathBuf>, header: &'static str) -> Blocklist {
-        let b = Blocklist { path, st: Mutex::new(BlockState::default()), header };
+        let b = Blocklist {
+            path,
+            st: Mutex::new(BlockState::default()),
+            header,
+        };
         b.reload(&mut b.st.lock());
         b
     }
@@ -207,7 +239,10 @@ impl Blocklist {
     /// The friends list: the same kind of file (`public-friends.txt`), for friends-only
     /// public sessions.
     pub fn friends(path: Option<PathBuf>) -> Blocklist {
-        Blocklist::open_with(path, "# peerparty: friends for friends-only public sessions, one key fingerprint per line")
+        Blocklist::open_with(
+            path,
+            "# peerparty: friends for friends-only public sessions, one key fingerprint per line",
+        )
     }
 
     pub fn friends_path() -> Option<PathBuf> {
@@ -262,7 +297,11 @@ impl Blocklist {
         all.sort();
         for (fp, note) in all {
             let note: String = note.chars().filter(|c| !c.is_control()).collect();
-            text.push_str(&if note.is_empty() { format!("{fp}\n") } else { format!("{fp}  # {note}\n") });
+            text.push_str(&if note.is_empty() {
+                format!("{fp}\n")
+            } else {
+                format!("{fp}  # {note}\n")
+            });
         }
         ensure_parent_dir(p)?;
         std::fs::write(p, text)?;
@@ -272,7 +311,9 @@ impl Blocklist {
 
     /// Blocks a fingerprint (`note`: who it was). False if it already was.
     pub fn add(&self, fp: &str, note: &str) -> io::Result<bool> {
-        let fp = normalize_fingerprint(fp).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a player fingerprint"))?;
+        let fp = normalize_fingerprint(fp).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "not a player fingerprint")
+        })?;
         let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
@@ -289,7 +330,9 @@ impl Blocklist {
     }
 
     pub fn remove(&self, fp: &str) -> io::Result<bool> {
-        let Some(fp) = normalize_fingerprint(fp) else { return Ok(false) };
+        let Some(fp) = normalize_fingerprint(fp) else {
+            return Ok(false);
+        };
         let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
@@ -311,7 +354,13 @@ impl Blocklist {
 
     /// Every blocked fingerprint with its note, sorted.
     pub fn list(&self) -> Vec<(String, String)> {
-        let mut v: Vec<_> = self.st.lock().set.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+        let mut v: Vec<_> = self
+            .st
+            .lock()
+            .set
+            .iter()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect();
         v.sort();
         v
     }
@@ -419,7 +468,9 @@ impl fmt::Debug for Pins {
 
 /// A pins file's entries, from its first `MAX_PINS` lines.
 fn read_pins(p: &Path) -> Vec<(PeerId, [u8; KEY_LEN])> {
-    let Ok(text) = std::fs::read_to_string(p) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return Vec::new();
+    };
     text.lines()
         .take(MAX_PINS)
         .filter_map(|l| {
@@ -435,7 +486,10 @@ impl Pins {
     }
 
     pub fn open(path: Option<PathBuf>) -> Pins {
-        let pins = Pins { path, st: Mutex::new(PinState::default()) };
+        let pins = Pins {
+            path,
+            st: Mutex::new(PinState::default()),
+        };
         pins.reload();
         pins
     }
@@ -494,7 +548,11 @@ impl Pins {
         let Some(p) = &self.path else { return };
         use std::io::Write;
         let _ = ensure_parent_dir(p);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
             let _ = writeln!(f, "{line}");
         }
     }
@@ -528,7 +586,11 @@ pub fn limit_key(ip: IpAddr) -> IpAddr {
 
 impl RateLimit {
     pub fn new(burst: f32, per_sec: f32) -> RateLimit {
-        RateLimit { map: HashMap::new(), burst, per_sec }
+        RateLimit {
+            map: HashMap::new(),
+            burst,
+            per_sec,
+        }
     }
 
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
@@ -573,7 +635,10 @@ pub struct PublicCfg {
 
 impl fmt::Debug for PublicCfg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PublicCfg").field("key", &self.key).field("blocked", &self.blocked).finish()
+        f.debug_struct("PublicCfg")
+            .field("key", &self.key)
+            .field("blocked", &self.blocked)
+            .finish()
     }
 }
 
@@ -609,7 +674,11 @@ mod tests {
     use super::*;
 
     fn blobs() -> ([u8; 8], [u8; 48], [u8; 48]) {
-        (super::super::crypto::random_array(), super::super::crypto::random_array(), super::super::crypto::random_array())
+        (
+            super::super::crypto::random_array(),
+            super::super::crypto::random_array(),
+            super::super::crypto::random_array(),
+        )
     }
 
     #[test]
@@ -624,7 +693,10 @@ mod tests {
             for bit in [0x01u8, 0x80] {
                 let mut t = ad.clone();
                 t[i] ^= bit;
-                assert!(open_advert(&t, &room, &a, &b).is_none(), "byte {i} bit {bit:#x}");
+                assert!(
+                    open_advert(&t, &room, &a, &b).is_none(),
+                    "byte {i} bit {bit:#x}"
+                );
             }
         }
         // Another session (either blob), another room, the sides swapped, a trailing or
@@ -673,7 +745,10 @@ mod tests {
         let k = IdentityKey::generate();
         let fp = k.fingerprint();
         assert_eq!(fp.len(), 19);
-        assert_eq!(normalize_fingerprint(&fp.to_uppercase().replace('-', "")), Some(fp.clone()));
+        assert_eq!(
+            normalize_fingerprint(&fp.to_uppercase().replace('-', "")),
+            Some(fp.clone())
+        );
         assert_eq!(normalize_fingerprint("xyz"), None);
         assert_eq!(normalize_fingerprint("0123456789abcdeg"), None);
     }
@@ -685,20 +760,35 @@ mod tests {
         let a = IdentityKey::load_or_create(&p);
         let b = IdentityKey::load_or_create(&p);
         assert_eq!(a.public(), b.public());
-        assert_eq!(IdentityKey::from_text(&format!("{}\r\n", std::fs::read_to_string(&p).unwrap())).map(|k| k.public()), Some(a.public()));
+        assert_eq!(
+            IdentityKey::from_text(&format!("{}\r\n", std::fs::read_to_string(&p).unwrap()))
+                .map(|k| k.public()),
+            Some(a.public())
+        );
         // A file that reads as something else is kept aside, and a new key takes its place.
         std::fs::write(&p, "not a key").unwrap();
         let c = IdentityKey::load_or_create(&p);
         assert_ne!(c.public(), a.public());
-        assert_eq!(std::fs::read_to_string(dir.join("k.bad")).unwrap(), "not a key");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("k.bad")).unwrap(),
+            "not a key"
+        );
         assert_eq!(IdentityKey::load_or_create(&p).public(), c.public());
         // One that is there but can't be read (here a folder) isn't written over.
         let locked = dir.join("locked.ed25519");
         std::fs::create_dir_all(&locked).unwrap();
         let d = IdentityKey::load_or_create(&locked);
         assert!(locked.is_dir(), "left as it was");
-        assert_ne!(IdentityKey::load_or_create(&locked).public(), d.public(), "a key for one run each time");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "no temporary files left");
+        assert_ne!(
+            IdentityKey::load_or_create(&locked).public(),
+            d.public(),
+            "a key for one run each time"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "no temporary files left"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -730,7 +820,10 @@ mod tests {
     #[test]
     fn keys_met_before_are_remembered() {
         let p = Pins::in_memory();
-        let (k1, k2) = (IdentityKey::generate().public(), IdentityKey::generate().public());
+        let (k1, k2) = (
+            IdentityKey::generate().public(),
+            IdentityKey::generate().public(),
+        );
         p.remember(PeerId::of_key(&k1), &k1);
         p.remember(PeerId::of_key(&k1), &k1);
         p.remember(PeerId::of_key(&k2), &k2);
@@ -749,7 +842,10 @@ mod tests {
         }
         let late = IdentityKey::generate().public();
         p.remember(PeerId::of_key(&late), &late);
-        assert!(p.knows_key(&late), "past the file's limit a key is still remembered for the session");
+        assert!(
+            p.knows_key(&late),
+            "past the file's limit a key is still remembered for the session"
+        );
         let lines = std::fs::read_to_string(&path).unwrap().lines().count();
         assert_eq!(lines, MAX_PINS, "the file stops growing");
         let _ = std::fs::remove_dir_all(&dir);
@@ -763,7 +859,11 @@ mod tests {
         let path = dir.join("keys.txt");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (k1, k2, k3) = (IdentityKey::generate().public(), IdentityKey::generate().public(), IdentityKey::generate().public());
+        let (k1, k2, k3) = (
+            IdentityKey::generate().public(),
+            IdentityKey::generate().public(),
+            IdentityKey::generate().public(),
+        );
         let line = |k: &[u8; KEY_LEN]| format!("{} {}\n", PeerId::of_key(k).hex(), hex(k));
         std::fs::write(&path, line(&k1)).unwrap();
         let p = Pins::open(Some(path.clone()));
@@ -771,9 +871,13 @@ mod tests {
         // Another copy adds a key: not known until the file is looked at again.
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             f.write_all(line(&k2).as_bytes()).unwrap();
-            f.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+            f.set_modified(SystemTime::now() + Duration::from_secs(60))
+                .unwrap();
         }
         assert!(!p.knows_key(&k2), "answered from memory, not the file");
         assert!(p.refresh());
@@ -793,15 +897,37 @@ mod tests {
     /// connection and one other side.
     #[test]
     fn a_hello_is_proved_only_by_its_own_key_for_this_connection() {
-        let (ann, ben, eve) = (IdentityKey::generate(), IdentityKey::generate(), IdentityKey::generate());
+        let (ann, ben, eve) = (
+            IdentityKey::generate(),
+            IdentityKey::generate(),
+            IdentityKey::generate(),
+        );
         let id = |k: &IdentityKey| PeerId::of_key(&k.public());
         let (na, nb) = ([1u8; 16], [2u8; 16]);
         let sig = ann.sign_hello("game", (id(&ann), &na), (id(&ben), &nb));
-        let ok = |key: &IdentityKey, sig: &[u8; SIG_LEN], game: &str, signer: (PeerId, &[u8; 16]), verifier: (PeerId, &[u8; 16])| hello_proves(&key.public(), sig, game, signer, verifier);
+        let ok = |key: &IdentityKey,
+                  sig: &[u8; SIG_LEN],
+                  game: &str,
+                  signer: (PeerId, &[u8; 16]),
+                  verifier: (PeerId, &[u8; 16])| {
+            hello_proves(&key.public(), sig, game, signer, verifier)
+        };
         assert!(ok(&ann, &sig, "game", (id(&ann), &na), (id(&ben), &nb)));
         // Another connection (either number differs), another game, another listener.
-        assert!(!ok(&ann, &sig, "game", (id(&ann), &[9; 16]), (id(&ben), &nb)));
-        assert!(!ok(&ann, &sig, "game", (id(&ann), &na), (id(&ben), &[9; 16])));
+        assert!(!ok(
+            &ann,
+            &sig,
+            "game",
+            (id(&ann), &[9; 16]),
+            (id(&ben), &nb)
+        ));
+        assert!(!ok(
+            &ann,
+            &sig,
+            "game",
+            (id(&ann), &na),
+            (id(&ben), &[9; 16])
+        ));
         assert!(!ok(&ann, &sig, "other", (id(&ann), &na), (id(&ben), &nb)));
         assert!(!ok(&ann, &sig, "game", (id(&ann), &na), (id(&eve), &nb)));
         // Eve with her own key, saying she is Ann: the id isn't her key's.
@@ -827,7 +953,9 @@ mod tests {
         assert!(r.tracked() <= MAX_TRACKED);
         // Every address of one IPv6 /64 shares a bucket; another /64 has its own.
         let mut r = RateLimit::new(5.0, 2.0);
-        let n = (0..10u16).filter(|i| r.allow(format!("2001:db8:1:2::{i:x}").parse().unwrap(), t)).count();
+        let n = (0..10u16)
+            .filter(|i| r.allow(format!("2001:db8:1:2::{i:x}").parse().unwrap(), t))
+            .count();
         assert_eq!(n, 5);
         assert!(r.allow("2001:db8:1:3::1".parse().unwrap(), t));
         assert_eq!(limit_key("::ffff:203.0.113.1".parse().unwrap()), ip);
@@ -853,7 +981,13 @@ mod tests {
         assert!(bl.is_blocked("aaaa-1111-1111-1111") && bl.is_blocked("bbbb-2222-2222-2222"));
 
         let removed = bl.clear().unwrap();
-        assert_eq!(removed, vec![("aaaa-1111-1111-1111".into(), "first".into()), ("bbbb-2222-2222-2222".into(), "second".into())]);
+        assert_eq!(
+            removed,
+            vec![
+                ("aaaa-1111-1111-1111".into(), "first".into()),
+                ("bbbb-2222-2222-2222".into(), "second".into())
+            ]
+        );
         assert!(bl.is_empty());
         // Re-opening from disk confirms the single write persisted cleanly.
         assert!(Blocklist::open(Some(path)).is_empty());
@@ -862,8 +996,15 @@ mod tests {
         let blocker_file = dir.join("not-a-dir");
         std::fs::write(&blocker_file, "x").unwrap();
         let bad_bl = Blocklist::open(Some(blocker_file.join("blocked.txt")));
-        assert!(bad_bl.add_many(&[("cccc-3333-3333-3333".into(), "fail".into())]).is_err());
-        assert!(bad_bl.is_empty(), "failed add_many must roll back in-memory state");
+        assert!(
+            bad_bl
+                .add_many(&[("cccc-3333-3333-3333".into(), "fail".into())])
+                .is_err()
+        );
+        assert!(
+            bad_bl.is_empty(),
+            "failed add_many must roll back in-memory state"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

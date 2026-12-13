@@ -107,7 +107,8 @@ pub(crate) struct CaptureFuncs {
     pub destroy_image: vk::PfnVkDestroyImage,
     pub get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
     pub get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
-    pub get_image_drm_format_modifier_properties: Option<vk::PfnVkGetImageDrmFormatModifierPropertiesEXT>,
+    pub get_image_drm_format_modifier_properties:
+        Option<vk::PfnVkGetImageDrmFormatModifierPropertiesEXT>,
     pub allocate_memory: vk::PfnVkAllocateMemory,
     pub free_memory: vk::PfnVkFreeMemory,
     pub bind_image_memory: vk::PfnVkBindImageMemory,
@@ -205,7 +206,11 @@ pub(crate) fn find_memory_type(
 /// Checks whether a Linux `sync_file` fd has signaled without blocking.
 /// Returns `true` if signaled (or invalid/error so we don't stall permanently).
 pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
-    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc != 0
 }
@@ -282,7 +287,12 @@ impl SwapchainCapture {
         }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
-            negotiate_modifiers(local_mods, client.host_caps(), capture_vk_format, force_linear)
+            negotiate_modifiers(
+                local_mods,
+                client.host_caps(),
+                capture_vk_format,
+                force_linear,
+            )
         } else {
             Vec::new()
         };
@@ -321,7 +331,8 @@ impl SwapchainCapture {
             )
         });
 
-        let Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) = built
+        let Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes)) =
+            built
         else {
             unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
             return None;
@@ -377,7 +388,13 @@ impl SwapchainCapture {
         can_drm_mod: bool,
         use_fence_fd: bool,
         negotiated: &[(u64, u32)],
-    ) -> Option<(Vec<CaptureSlot>, Vec<RawFd>, u64, usize, [DmabufPlane; MAX_PLANES])> {
+    ) -> Option<(
+        Vec<CaptureSlot>,
+        Vec<RawFd>,
+        u64,
+        usize,
+        [DmabufPlane; MAX_PLANES],
+    )> {
         let mut slots = Vec::with_capacity(SLOTS);
         let mut export_fds = Vec::with_capacity(SLOTS);
         let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
@@ -426,7 +443,13 @@ impl SwapchainCapture {
             slots.push(slot);
             export_fds.push(fd);
         }
-        Some((slots, export_fds, surface_modifier, surface_plane_count, surface_planes))
+        Some((
+            slots,
+            export_fds,
+            surface_modifier,
+            surface_plane_count,
+            surface_planes,
+        ))
     }
 
     unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, slot: CaptureSlot) {
@@ -622,7 +645,11 @@ impl SwapchainCapture {
             } else {
                 vk::VK_IMAGE_ASPECT_COLOR_BIT
             };
-            let subres = vk::VkImageSubresource { aspect_mask, mip_level: 0, array_layer: 0 };
+            let subres = vk::VkImageSubresource {
+                aspect_mask,
+                mip_level: 0,
+                array_layer: 0,
+            };
             let mut layout = vk::VkSubresourceLayout::default();
             unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
             let offset = u32::try_from(layout.offset).ok()?;
@@ -707,7 +734,11 @@ impl SwapchainCapture {
             flags: 0,
             image_type: vk::VK_IMAGE_TYPE_2D,
             format: vk_format,
-            extent: vk::VkExtent3D { width, height, depth: 1 },
+            extent: vk::VkExtent3D {
+                width,
+                height,
+                depth: 1,
+            },
             mip_levels: 1,
             array_layers: 1,
             samples: vk::VK_SAMPLE_COUNT_1_BIT,
@@ -893,7 +924,11 @@ impl SwapchainCapture {
             src_offset: vk::VkOffset3D::default(),
             dst_subresource: color_layers,
             dst_offset: vk::VkOffset3D::default(),
-            extent: vk::VkExtent3D { width: self.width, height: self.height, depth: 1 },
+            extent: vk::VkExtent3D {
+                width: self.width,
+                height: self.height,
+                depth: 1,
+            },
         };
         unsafe {
             (funcs.cmd_copy_image)(
@@ -1014,7 +1049,11 @@ impl SwapchainCapture {
             has_sync_fd,
             seq: self.seq,
         });
-        let fds: &[RawFd] = if has_sync_fd { std::slice::from_ref(&sync_fd) } else { &[] };
+        let fds: &[RawFd] = if has_sync_fd {
+            std::slice::from_ref(&sync_fd)
+        } else {
+            &[]
+        };
         if client.send_msg(&frame_msg, fds).is_ok() {
             slot.host_busy = true;
         }
@@ -1077,7 +1116,11 @@ mod tests {
             supports_modifiers: true,
             formats: vec![DmabufFormatModifiers {
                 vk_format: 44,
-                modifiers: vec![0x0200_0000_0000_0002, 0x0200_0000_0000_0001, DRM_FORMAT_MOD_LINEAR],
+                modifiers: vec![
+                    0x0200_0000_0000_0002,
+                    0x0200_0000_0000_0001,
+                    DRM_FORMAT_MOD_LINEAR,
+                ],
             }],
         };
 
@@ -1118,16 +1161,58 @@ mod tests {
         };
 
         // Early linear ring created before HostCaps arrived upgrades once matching caps arrive.
-        assert!(should_upgrade_on_host_caps(false, true, false, Some(&local), Some(&host), 44));
+        assert!(should_upgrade_on_host_caps(
+            false,
+            true,
+            false,
+            Some(&local),
+            Some(&host),
+            44
+        ));
         // Already negotiated with caps: never rebuild again.
-        assert!(!should_upgrade_on_host_caps(true, true, false, Some(&local), Some(&host), 44));
+        assert!(!should_upgrade_on_host_caps(
+            true,
+            true,
+            false,
+            Some(&local),
+            Some(&host),
+            44
+        ));
         // No DRM modifier extension or forced linear after reject: never upgrade.
-        assert!(!should_upgrade_on_host_caps(false, false, false, Some(&local), Some(&host), 44));
-        assert!(!should_upgrade_on_host_caps(false, true, true, Some(&local), Some(&host), 44));
+        assert!(!should_upgrade_on_host_caps(
+            false,
+            false,
+            false,
+            Some(&local),
+            Some(&host),
+            44
+        ));
+        assert!(!should_upgrade_on_host_caps(
+            false,
+            true,
+            true,
+            Some(&local),
+            Some(&host),
+            44
+        ));
         // Caps not received yet or no mutually supported tiled modifier: stay linear.
-        assert!(!should_upgrade_on_host_caps(false, true, false, Some(&local), None, 44));
+        assert!(!should_upgrade_on_host_caps(
+            false,
+            true,
+            false,
+            Some(&local),
+            None,
+            44
+        ));
         let mut other_gpu = host;
         other_gpu.device_uuid = [0x99; 16];
-        assert!(!should_upgrade_on_host_caps(false, true, false, Some(&local), Some(&other_gpu), 44));
+        assert!(!should_upgrade_on_host_caps(
+            false,
+            true,
+            false,
+            Some(&local),
+            Some(&other_gpu),
+            44
+        ));
     }
 }

@@ -28,7 +28,8 @@ impl InputMapping {
     pub fn header(&self) -> &InputHeader {
         // SAFETY: the view is mapped (read and write) for as long as self, and holds
         // MAPPED bytes; the hook touches it only through its words.
-        unsafe { InputHeader::from_raw(self.view, MAPPED) }.expect("a mapped view is aligned and long enough")
+        unsafe { InputHeader::from_raw(self.view, MAPPED) }
+            .expect("a mapped view is aligned and long enough")
     }
 
     pub fn cursor_channel(&self) -> Option<&CursorChannel> {
@@ -57,7 +58,9 @@ impl Drop for InputMapping {
         #[cfg(windows)]
         unsafe {
             use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() });
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
             windows_sys::Win32::Foundation::CloseHandle(self.map);
         }
         if let Some(f) = self.file.take() {
@@ -112,9 +115,21 @@ impl InputBlock {
     pub(super) fn create_named(tag: &str, initial: InputMode) -> Option<InputBlock> {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
-        let name = format!(r"Local\peerparty-input-{tag}-{}", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>()));
+        let name = format!(
+            r"Local\peerparty-input-{tag}-{}",
+            token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())
+        );
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let map = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, MAPPED as u32, wide.as_ptr()) };
+        let map = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                MAPPED as u32,
+                wide.as_ptr(),
+            )
+        };
         if map.is_null() {
             return None;
         }
@@ -139,21 +154,41 @@ impl InputBlock {
     }
 
     #[cfg(windows)]
-    pub(super) fn create_file_tagged(dir: &Path, tag: &str, initial: InputMode) -> Option<InputBlock> {
+    pub(super) fn create_file_tagged(
+        dir: &Path,
+        tag: &str,
+        initial: InputMode,
+    ) -> Option<InputBlock> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
         let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
-        let map = unsafe { CreateFileMappingW(file.file.as_raw_handle(), std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()) };
+        let map = unsafe {
+            CreateFileMappingW(
+                file.file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
         if map.is_null() {
             let _ = file.remove();
             return None;
         }
-        let backing = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() };
+        let backing = ShmBacking::FileMmap {
+            path: file.path.to_string_lossy().into_owned(),
+        };
         InputBlock::map(backing, map, Some(file), initial)
     }
 
     #[cfg(windows)]
-    pub(super) fn map(backing: ShmBacking, map: windows_sys::Win32::Foundation::HANDLE, file: Option<FileShm>, initial: InputMode) -> Option<InputBlock> {
+    pub(super) fn map(
+        backing: ShmBacking,
+        map: windows_sys::Win32::Foundation::HANDLE,
+        file: Option<FileShm>,
+        initial: InputMode,
+    ) -> Option<InputBlock> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile};
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, MAPPED) };
@@ -164,8 +199,18 @@ impl InputBlock {
             }
             return None;
         }
-        let mapping = std::sync::Arc::new(InputMapping { map, view: view.Value.cast(), file });
-        let b = InputBlock { name: backing.to_env_string(), mapping, last: None, last_pad: None, direct_mouse: false };
+        let mapping = std::sync::Arc::new(InputMapping {
+            map,
+            view: view.Value.cast(),
+            file,
+        });
+        let b = InputBlock {
+            name: backing.to_env_string(),
+            mapping,
+            last: None,
+            last_pad: None,
+            direct_mouse: false,
+        };
         b.header().init_mode(initial);
         Some(b)
     }
@@ -184,7 +229,11 @@ impl InputBlock {
     }
 
     #[cfg(unix)]
-    pub(super) fn create_file_tagged(dir: &Path, tag: &str, initial: InputMode) -> Option<InputBlock> {
+    pub(super) fn create_file_tagged(
+        dir: &Path,
+        tag: &str,
+        initial: InputMode,
+    ) -> Option<InputBlock> {
         let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
         let map = match peerparty_launcher_rt::mmap::Mmap::shared(&file.file, MAPPED) {
             Ok(m) => m,
@@ -193,10 +242,23 @@ impl InputBlock {
                 return None;
             }
         };
-        let name = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() }.to_env_string();
+        let name = ShmBacking::FileMmap {
+            path: file.path.to_string_lossy().into_owned(),
+        }
+        .to_env_string();
         let view = map.as_ptr();
-        let mapping = std::sync::Arc::new(InputMapping { map, view, file: Some(file) });
-        let b = InputBlock { name, mapping, last: None, last_pad: None, direct_mouse: false };
+        let mapping = std::sync::Arc::new(InputMapping {
+            map,
+            view,
+            file: Some(file),
+        });
+        let b = InputBlock {
+            name,
+            mapping,
+            last: None,
+            last_pad: None,
+            direct_mouse: false,
+        };
         b.header().init_mode(initial);
         Some(b)
     }
@@ -238,8 +300,19 @@ impl InputBlock {
         let prev = self.last.as_ref();
         let mouse_changed = prev.is_none_or(|p| p.mouse != s.mouse);
         let kb_changed = prev.is_none_or(|p| p.keyboard != s.keyboard);
-        let pads_changed = prev.is_none_or(|p| p.pad_count != s.pad_count || p.pads != s.pads || p.pad != s.pad || p.pad_claim_mask != s.pad_claim_mask);
-        let core_changed = prev.is_none_or(|p| p.mode != s.mode || p.flags != s.flags || p.wheel != s.wheel || p.pane != s.pane || p.pad != s.pad);
+        let pads_changed = prev.is_none_or(|p| {
+            p.pad_count != s.pad_count
+                || p.pads != s.pads
+                || p.pad != s.pad
+                || p.pad_claim_mask != s.pad_claim_mask
+        });
+        let core_changed = prev.is_none_or(|p| {
+            p.mode != s.mode
+                || p.flags != s.flags
+                || p.wheel != s.wheel
+                || p.pane != s.pane
+                || p.pad != s.pad
+        });
         if mouse_changed && let Some(fm) = self.mapping.fast_mouse() {
             let direct_mouse_owned = s.mode == InputMode::Virtual
                 && s.mouse.active
@@ -254,7 +327,13 @@ impl InputBlock {
                 if s.mouse.virtual_cursor || s.mouse.device_key != 0 {
                     fm.write_meta(s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
                 } else {
-                    fm.write_cursor_and_meta(s.mouse.cursor_x, s.mouse.cursor_y, s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
+                    fm.write_cursor_and_meta(
+                        s.mouse.cursor_x,
+                        s.mouse.cursor_y,
+                        s.mouse.active,
+                        s.mouse.virtual_cursor,
+                        s.mouse.device_key,
+                    );
                 }
             } else {
                 fm.write(&s.mouse);
@@ -263,7 +342,9 @@ impl InputBlock {
         if kb_changed && let Some(fk) = self.mapping.fast_keyboard() {
             let direct_kb_owned = s.mode == InputMode::Virtual
                 && s.keyboard.device_key != 0
-                && prev.is_some_and(|p| p.mode == InputMode::Virtual && p.keyboard.device_key == s.keyboard.device_key);
+                && prev.is_some_and(|p| {
+                    p.mode == InputMode::Virtual && p.keyboard.device_key == s.keyboard.device_key
+                });
             if direct_kb_owned {
                 fk.write_meta(s.keyboard.active, s.keyboard.device_key);
             } else {
@@ -272,7 +353,8 @@ impl InputBlock {
         }
         if pads_changed && let Some(mp) = self.mapping.multi_pads() {
             let count = s.effective_pad_count();
-            let mut list = [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+            let mut list =
+                [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
             for (i, dst) in list.iter_mut().take(count).enumerate() {
                 if let Some(p) = s.pad_at(i) {
                     *dst = *p;
@@ -306,7 +388,10 @@ impl InputBlock {
         for i in 0..s.effective_pad_count() {
             if let Some(p) = s.pad_at(i) {
                 let slot_bits = p.xinput_slot.map_or(0xffu64, u64::from);
-                let mix = p.hid_key ^ p.wgi_id.rotate_left(13) ^ (slot_bits << 56) ^ (u64::from(p.connected) << 63);
+                let mix = p.hid_key
+                    ^ p.wgi_id.rotate_left(13)
+                    ^ (slot_bits << 56)
+                    ^ (u64::from(p.connected) << 63);
                 fp = fp.rotate_left(7) ^ mix.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             }
         }
@@ -321,6 +406,8 @@ impl InputBlock {
 
 /// A block file's name in `dir`, for a game's process or split-screen slot.
 pub(super) fn block_path_tagged(dir: &Path, tag: &str) -> std::path::PathBuf {
-    dir.join(format!("peerparty-input-{tag}-{}.bin", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())))
+    dir.join(format!(
+        "peerparty-input-{tag}-{}.bin",
+        token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())
+    ))
 }
-

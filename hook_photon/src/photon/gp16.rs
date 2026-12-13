@@ -15,15 +15,33 @@ impl GpCodec for Codec16 {
     const NULL_CODE: u8 = NULL;
     const STR_CODE: u8 = STR;
 
-    fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> { write_typed(w, v, depth) }
-    fn read_typed(r: &mut Rd, depth: usize) -> R<Value> { read_typed(r, depth) }
-    fn write_count(w: &mut Vec<u8>, n: usize) -> R<()> { len16(w, n) }
-    fn read_count(r: &mut Rd) -> R<usize> { count16(r) }
-    fn write_param_count(w: &mut Vec<u8>, n: usize) -> R<()> { len16(w, n) }
-    fn read_param_count(r: &mut Rd) -> R<usize> { count16(r) }
-    fn write_i16(w: &mut Vec<u8>, v: i16) { w.extend_from_slice(&v.to_be_bytes()); }
-    fn read_i16(r: &mut Rd) -> R<i16> { Ok(i16::from_be_bytes(r.be()?)) }
-    fn write_str(w: &mut Vec<u8>, s: &str) -> R<()> { w_str(w, s) }
+    fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
+        write_typed(w, v, depth)
+    }
+    fn read_typed(r: &mut Rd, depth: usize) -> R<Value> {
+        read_typed(r, depth)
+    }
+    fn write_count(w: &mut Vec<u8>, n: usize) -> R<()> {
+        len16(w, n)
+    }
+    fn read_count(r: &mut Rd) -> R<usize> {
+        count16(r)
+    }
+    fn write_param_count(w: &mut Vec<u8>, n: usize) -> R<()> {
+        len16(w, n)
+    }
+    fn read_param_count(r: &mut Rd) -> R<usize> {
+        count16(r)
+    }
+    fn write_i16(w: &mut Vec<u8>, v: i16) {
+        w.extend_from_slice(&v.to_be_bytes());
+    }
+    fn read_i16(r: &mut Rd) -> R<i16> {
+        Ok(i16::from_be_bytes(r.be()?))
+    }
+    fn write_str(w: &mut Vec<u8>, s: &str) -> R<()> {
+        w_str(w, s)
+    }
 }
 
 gp_common::gp_public_api!(Codec16);
@@ -259,11 +277,16 @@ fn array_payload(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
     }
     match v {
         Value::Bools(l) => prim!(l, BOOL, |w: &mut Vec<u8>, x: &bool| w.push(*x as u8)),
-        Value::Shorts(l) => prim!(l, SHORT, |w: &mut Vec<u8>, x: &i16| w.extend_from_slice(&x.to_be_bytes())),
-        Value::Ints(l) => prim!(l, INT, |w: &mut Vec<u8>, x: &i32| w.extend_from_slice(&x.to_be_bytes())),
-        Value::Longs(l) => prim!(l, LONG, |w: &mut Vec<u8>, x: &i64| w.extend_from_slice(&x.to_be_bytes())),
-        Value::Floats(l) => prim!(l, FLOAT, |w: &mut Vec<u8>, x: &f32| w.extend_from_slice(&x.to_be_bytes())),
-        Value::Doubles(l) => prim!(l, DOUBLE, |w: &mut Vec<u8>, x: &f64| w.extend_from_slice(&x.to_be_bytes())),
+        Value::Shorts(l) => prim!(l, SHORT, |w: &mut Vec<u8>, x: &i16| w
+            .extend_from_slice(&x.to_be_bytes())),
+        Value::Ints(l) => prim!(l, INT, |w: &mut Vec<u8>, x: &i32| w
+            .extend_from_slice(&x.to_be_bytes())),
+        Value::Longs(l) => prim!(l, LONG, |w: &mut Vec<u8>, x: &i64| w
+            .extend_from_slice(&x.to_be_bytes())),
+        Value::Floats(l) => prim!(l, FLOAT, |w: &mut Vec<u8>, x: &f32| w
+            .extend_from_slice(&x.to_be_bytes())),
+        Value::Doubles(l) => prim!(l, DOUBLE, |w: &mut Vec<u8>, x: &f64| w
+            .extend_from_slice(&x.to_be_bytes())),
         Value::Bytes(l) => prim!(l, BYTE, |w: &mut Vec<u8>, x: &u8| w.push(*x)),
         Value::Strs(l) => {
             len16(w, l.len())?;
@@ -392,7 +415,10 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         DICT => {
             let k = r.u8()?;
             let v = r.u8()?;
-            let ty = DictTy { key: code_ty(k)?, val: code_ty(v)? };
+            let ty = DictTy {
+                key: code_ty(k)?,
+                val: code_ty(v)?,
+            };
             Value::Dict(ty, read_entries(r, k, v, depth)?)
         }
         CUSTOM => {
@@ -403,13 +429,22 @@ fn read_payload(r: &mut Rd, tc: u8, depth: usize) -> R<Value> {
         ARRAY => read_array(r, depth)?,
         EVENT => {
             let code = r.u8()?;
-            Value::Event(Box::new(EventMsg { code, params: gp_common::read_params_at::<Codec16>(r, depth + 1)? }))
+            Value::Event(Box::new(EventMsg {
+                code,
+                params: gp_common::read_params_at::<Codec16>(r, depth + 1)?,
+            }))
         }
         REQUEST => {
             let code = r.u8()?;
-            Value::Request(Box::new(Request { code, params: gp_common::read_params_at::<Codec16>(r, depth + 1)? }))
+            Value::Request(Box::new(Request {
+                code,
+                params: gp_common::read_params_at::<Codec16>(r, depth + 1)?,
+            }))
         }
-        RESPONSE => Value::Response(Box::new(gp_common::read_response_at::<Codec16>(r, depth + 1)?)),
+        RESPONSE => Value::Response(Box::new(gp_common::read_response_at::<Codec16>(
+            r,
+            depth + 1,
+        )?)),
         _ => return Err("unknown v1.6 type code"),
     })
 }
@@ -470,7 +505,10 @@ fn read_array(r: &mut Rd, depth: usize) -> R<Value> {
         DICT => {
             let k = r.u8()?;
             let val = r.u8()?;
-            let ty = DictTy { key: code_ty(k)?, val: code_ty(val)? };
+            let ty = DictTy {
+                key: code_ty(k)?,
+                val: code_ty(val)?,
+            };
             let mut v = Vec::with_capacity(cap(n, r));
             for _ in 0..n {
                 v.push(read_entries(r, k, val, depth + 1)?);

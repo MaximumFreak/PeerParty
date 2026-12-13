@@ -26,12 +26,20 @@ impl HelloRewriter {
     /// Feeds bytes of the stream; returns what may pass on (nothing until the whole Hello
     /// is in, then the rewritten Hello and whatever followed it). None once the Hello went
     /// by: `data` passes as it is, without a copy of everything after the Hello.
-    pub(crate) fn edit(&mut self, data: &[u8], f: &mut HelloEdit) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn edit(
+        &mut self,
+        data: &[u8],
+        f: &mut HelloEdit,
+    ) -> Result<Option<Vec<u8>>, String> {
         if self.done {
             return Ok(None);
         }
         self.buf.extend_from_slice(data);
-        let Some(len) = self.buf.get(..4).map(|l| u32::from_le_bytes(l.try_into().unwrap()) as usize) else {
+        let Some(len) = self
+            .buf
+            .get(..4)
+            .map(|l| u32::from_le_bytes(l.try_into().unwrap()) as usize)
+        else {
             return Ok(Some(Vec::new()));
         };
         if len > HELLO_MAX {
@@ -40,11 +48,29 @@ impl HelloRewriter {
         if self.buf.len() < 4 + len {
             return Ok(Some(Vec::new()));
         }
-        let Some(Msg::Hello { version, game, id, mut name, mut udp, key, nonce }) = Msg::decode(&self.buf[4..4 + len]) else {
+        let Some(Msg::Hello {
+            version,
+            game,
+            id,
+            mut name,
+            mut udp,
+            key,
+            nonce,
+        }) = Msg::decode(&self.buf[4..4 + len])
+        else {
             return Err("the first message isn't a hello".into());
         };
         f(id, &mut name, &mut udp)?;
-        let hello = Msg::Hello { version, game, id, name, udp, key, nonce }.encode();
+        let hello = Msg::Hello {
+            version,
+            game,
+            id,
+            name,
+            udp,
+            key,
+            nonce,
+        }
+        .encode();
         let mut out = (hello.len() as u32).to_le_bytes().to_vec();
         out.extend_from_slice(&hello);
         out.extend_from_slice(&self.buf[4 + len..]);
@@ -69,7 +95,16 @@ mod tests {
     use super::*;
 
     fn stream() -> Vec<u8> {
-        let hello = Msg::Hello { version: 8, game: "g".into(), id: PeerId([1; 16]), name: "n".into(), udp: 5000, key: [2; 32], nonce: [3; 16] }.encode();
+        let hello = Msg::Hello {
+            version: 8,
+            game: "g".into(),
+            id: PeerId([1; 16]),
+            name: "n".into(),
+            udp: 5000,
+            key: [2; 32],
+            nonce: [3; 16],
+        }
+        .encode();
         let mut s = (hello.len() as u32).to_le_bytes().to_vec();
         s.extend_from_slice(&hello);
         s.extend_from_slice(b"after");
@@ -87,10 +122,21 @@ mod tests {
         assert_eq!(f.no_udp(b"more").unwrap(), None, "passes as it is");
         out.extend(b"more");
         let len = u32::from_le_bytes(out[..4].try_into().unwrap()) as usize;
-        assert!(matches!(Msg::decode(&out[4..4 + len]), Some(Msg::Hello { udp: 0, .. })));
+        assert!(matches!(
+            Msg::decode(&out[4..4 + len]),
+            Some(Msg::Hello { udp: 0, .. })
+        ));
         assert_eq!(&out[4 + len..], b"aftermore");
-        assert!(HelloRewriter::default().no_udp(&[5, 0, 0, 0, 21, 0, 0, 0, 0]).is_err(), "not a hello");
-        assert!(HelloRewriter::default().no_udp(&[0, 0, 2, 0]).is_err(), "too big for a hello");
+        assert!(
+            HelloRewriter::default()
+                .no_udp(&[5, 0, 0, 0, 21, 0, 0, 0, 0])
+                .is_err(),
+            "not a hello"
+        );
+        assert!(
+            HelloRewriter::default().no_udp(&[0, 0, 2, 0]).is_err(),
+            "too big for a hello"
+        );
     }
 
     #[test]
@@ -110,6 +156,10 @@ mod tests {
             Some(Msg::Hello { name, udp, .. }) => assert_eq!((name.as_str(), udp), ("renamed", 7)),
             m => panic!("{m:?}"),
         }
-        assert!(HelloRewriter::default().edit(&stream(), &mut |_, _, _| Err("refused".into())).is_err());
+        assert!(
+            HelloRewriter::default()
+                .edit(&stream(), &mut |_, _, _| Err("refused".into()))
+                .is_err()
+        );
     }
 }

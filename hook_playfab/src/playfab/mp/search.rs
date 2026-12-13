@@ -116,7 +116,10 @@ pub(super) fn parse_sort(s: &str) -> Vec<SortKey> {
             let mut words = part.split_whitespace();
             let first = words.next()?;
             let descending = words.next().is_some_and(|w| w.eq_ignore_ascii_case("desc"));
-            if let Some(inner) = first.strip_prefix("distance{").and_then(|r| r.strip_suffix('}')) {
+            if let Some(inner) = first
+                .strip_prefix("distance{")
+                .and_then(|r| r.strip_suffix('}'))
+            {
                 let (k, v) = inner.split_once('=')?;
                 return Some(SortKey {
                     key: k.trim().to_string(),
@@ -141,9 +144,12 @@ pub(super) fn search_value(l: &Lobby, me: PeerId, key: &str) -> Option<String> {
         "lobby/membercountremaining" => l.open_slots().to_string(),
         "lobby/ammember" => l.member(me).is_some().to_string(),
         "lobby/amowner" => (l.owner == me).to_string(),
-        "lobby/membershiplock" => {
-            if num_attr(l, "lock") == 1 { "Locked" } else { "Unlocked" }.to_string()
+        "lobby/membershiplock" => if num_attr(l, "lock") == 1 {
+            "Locked"
+        } else {
+            "Unlocked"
         }
+        .to_string(),
         _ => l.attr(&format!("s:{key}"))?.value.text(),
     })
 }
@@ -158,7 +164,9 @@ pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
             Ok(h) => h.partial_cmp(n),
             Err(_) => return c.op == CmpOp::Ne,
         },
-        Operand::Text(t) if have == "true" || have == "false" => Some(have.as_str().cmp(&t.to_ascii_lowercase())),
+        Operand::Text(t) if have == "true" || have == "false" => {
+            Some(have.as_str().cmp(&t.to_ascii_lowercase()))
+        }
         Operand::Text(t) => Some(have.as_str().cmp(t.as_str())),
     };
     let Some(ord) = ord else { return false };
@@ -184,8 +192,14 @@ pub(super) fn sort_lobbies(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) 
                     Err(_) => (2, 0.0, t),
                 },
             };
-            let (ra, rb) = (rank(search_value(a, me, &k.key)), rank(search_value(b, me, &k.key)));
-            let ord = ra.0.cmp(&rb.0).then(ra.1.total_cmp(&rb.1)).then_with(|| ra.2.cmp(&rb.2));
+            let (ra, rb) = (
+                rank(search_value(a, me, &k.key)),
+                rank(search_value(b, me, &k.key)),
+            );
+            let ord =
+                ra.0.cmp(&rb.0)
+                    .then(ra.1.total_cmp(&rb.1))
+                    .then_with(|| ra.2.cmp(&rb.2));
             let ord = if k.descending { ord.reverse() } else { ord };
             if ord != std::cmp::Ordering::Equal {
                 return ord;
@@ -212,7 +226,14 @@ pub(crate) struct Summary {
 }
 
 pub(super) fn texts(v: &[(CString, CString)]) -> Vec<(String, String)> {
-    v.iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
+    v.iter()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn summary(l: &Lobby) -> Summary {
@@ -228,20 +249,36 @@ pub(super) fn summary(l: &Lobby) -> Summary {
         locked: view.lock == 1,
         search: texts(&view.search),
         props: texts(&view.props),
-        member_list: view.members.iter().map(|m| (m.entity.clone(), m.ty.clone(), texts(&m.props))).collect(),
+        member_list: view
+            .members
+            .iter()
+            .map(|m| (m.entity.clone(), m.ty.clone(), texts(&m.props)))
+            .collect(),
     }
 }
 
 /// The REST API's `GetLobby`: a lobby this copy is in, or None.
 pub(crate) fn rest_lobby(id: &str) -> Option<Summary> {
-    net::lan()?.lobby(id).filter(|l| l.namespace == NS).map(|l| summary(&l))
+    net::lan()?
+        .lobby(id)
+        .filter(|l| l.namespace == NS)
+        .map(|l| summary(&l))
 }
 
 /// Lobbies found on the LAN, filtered, sorted and cut to `count` the way
 /// `PFMultiplayerFindLobbies` does, for the REST API's `FindLobbies`.
-pub(crate) fn summaries(results: Vec<Lobby>, me: PeerId, filter: &str, sort: &str, count: usize) -> Vec<Summary> {
+pub(crate) fn summaries(
+    results: Vec<Lobby>,
+    me: PeerId,
+    filter: &str,
+    sort: &str,
+    count: usize,
+) -> Vec<Summary> {
     let filter = parse_filter(filter);
-    let mut lobbies: Vec<Lobby> = results.into_iter().filter(|l| filter.iter().all(|c| clause_holds(l, me, c))).collect();
+    let mut lobbies: Vec<Lobby> = results
+        .into_iter()
+        .filter(|l| filter.iter().all(|c| clause_holds(l, me, c)))
+        .collect();
     sort_lobbies(&mut lobbies, me, &parse_sort(sort));
     lobbies.truncate(count);
     lobbies.iter().map(summary).collect()
@@ -256,7 +293,9 @@ pub(super) struct Found {
 }
 
 pub(super) fn on_search_done(s: &mut State, lan: &Lan, id: u64, results: Vec<Lobby>) {
-    let Some(search) = s.searches.remove(&id) else { return };
+    let Some(search) = s.searches.remove(&id) else {
+        return;
+    };
     let me = lan.me();
     let mut lobbies: Vec<Lobby> = results
         .into_iter()
@@ -270,19 +309,34 @@ pub(super) fn on_search_done(s: &mut State, lan: &Lan, id: u64, results: Vec<Lob
     let mut out = Vec::new();
     for l in &lobbies {
         let view = View::of(l);
-        let skeys: Vec<String> = view.search.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-        let svals: Vec<String> = view.search.iter().map(|(_, v)| v.to_string_lossy().into_owned()).collect();
+        let skeys: Vec<String> = view
+            .search
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        let svals: Vec<String> = view
+            .search
+            .iter()
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .collect();
         let keys = text.array(&skeys);
         let vals = text.array(&svals);
         let friends: Vec<EntityKey> = if search.friends {
-            view.members.iter().filter(|m| m.peer != me).map(|m| key(&m.entity, &m.ty)).collect()
+            view.members
+                .iter()
+                .filter(|m| m.peer != me)
+                .map(|m| key(&m.entity, &m.ty))
+                .collect()
         } else {
             Vec::new()
         };
         out.push(SearchResult {
             lobby_id: text.add(&l.id),
             connection: text.add(&format!("{CONNECT_PREFIX}{}", l.id)),
-            owner: view.owner.as_ref().map_or(0, |(e, t)| key_ref(e, t) as *const EntityKey as usize),
+            owner: view
+                .owner
+                .as_ref()
+                .map_or(0, |(e, t)| key_ref(e, t) as *const EntityKey as usize),
             max_members: l.max_members,
             members: l.members.len() as u32,
             search_count: keys.len() as u32,
@@ -376,7 +430,9 @@ pub(super) fn match_mem(match_id: &str, members: &[(String, String)]) -> Box<Mat
 pub(super) fn pump_tickets(s: &mut State) {
     let hs: Vec<usize> = s.tickets.keys().copied().collect();
     for h in hs {
-        let Some(t) = s.tickets.get_mut(&h) else { continue };
+        let Some(t) = s.tickets.get_mut(&h) else {
+            continue;
+        };
         if t.done {
             continue;
         }
@@ -391,10 +447,16 @@ pub(super) fn pump_tickets(s: &mut State) {
             );
             continue;
         }
-        let Some(outcome) = t.outcome.take() else { continue };
+        let Some(outcome) = t.outcome.take() else {
+            continue;
+        };
         let result = match &outcome {
             Poll::Matched(match_id, members) => {
-                log!("pfmp-lan ticket {} matched: {match_id} ({} members)", t.id, members.len());
+                log!(
+                    "pfmp-lan ticket {} matched: {match_id} ({} members)",
+                    t.id,
+                    members.len()
+                );
                 t.details = Some(match_mem(match_id, members));
                 t.status = TICKET_MATCHED;
                 S_OK
@@ -431,4 +493,3 @@ pub(super) fn pump_tickets(s: &mut State) {
         );
     }
 }
-

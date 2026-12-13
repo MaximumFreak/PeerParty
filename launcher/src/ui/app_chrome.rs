@@ -2,10 +2,10 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, Sense, pos2, vec2};
 
-use super::*;
-use crate::host::pad;
 use super::icons::Glyph;
 use super::theme::{SIDEBAR, TEXT2};
+use super::*;
+use crate::host::pad;
 
 impl App {
     pub(super) fn controller(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -17,7 +17,11 @@ impl App {
         self.nav.pads.set_front(front);
         let now = Instant::now();
         let held = if front { self.nav.pads.held() } else { 0 };
-        let ry = if front { self.nav.pads.right_stick_y() } else { 0.0 };
+        let ry = if front {
+            self.nav.pads.right_stick_y()
+        } else {
+            0.0
+        };
         let triggers = if front { self.nav.pads.triggers() } else { 0 };
         self.nav.pad_scroll_y = 0.0;
         if self.nav.recording.is_some() {
@@ -27,7 +31,9 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some() || self.input_stage.as_ref().is_some_and(|s| s.wizard_active()) {
+        if self.nav.binding_input.is_some()
+            || self.input_stage.as_ref().is_some_and(|s| s.wizard_active())
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }
@@ -45,8 +51,15 @@ impl App {
             }
             return;
         }
-        let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
-        if ry_gated.abs() > 0.25 && self.welcome.is_none() && !self.update_modal_open() && stage_scrolling {
+        let stage_scrolling = self
+            .input_stage
+            .as_ref()
+            .is_none_or(|s| !s.wizard_active() && !s.is_closing());
+        if ry_gated.abs() > 0.25
+            && self.welcome.is_none()
+            && !self.update_modal_open()
+            && stage_scrolling
+        {
             let norm = ((ry_gated.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
             self.nav.pad_scroll_y = ry_gated.signum() * norm.powf(1.5) * 1400.0;
             self.nav.pad_mode = true;
@@ -66,9 +79,11 @@ impl App {
             let both_trigs = trig_held == (pad::TRIG_LT | pad::TRIG_RT);
             let single_trig = if both_trigs { 0 } else { trig_held };
             let pressed_trig = if both_trigs { 0 } else { trig_pressed };
-            let trig_fire = pressed_trig | (self.nav.trig_repeat.step(u32::from(single_trig), now) as u8);
+            let trig_fire =
+                pressed_trig | (self.nav.trig_repeat.step(u32::from(single_trig), now) as u8);
             if trig_fire != 0 {
-                let delta = i32::from(trig_fire & pad::TRIG_RT != 0) - i32::from(trig_fire & pad::TRIG_LT != 0);
+                let delta = i32::from(trig_fire & pad::TRIG_RT != 0)
+                    - i32::from(trig_fire & pad::TRIG_LT != 0);
                 if delta != 0 {
                     self.nav.pad_page_jump += delta;
                     self.nav.pad_mode = true;
@@ -85,14 +100,20 @@ impl App {
         let focused = ctx.memory(|m| m.focused());
         let active_danger = self.focused_danger_confirm(focused);
         let hold_target = active_danger.and(focused);
-        match self.nav.close_hold.step_target(hold_target, b & pad::SOUTH != 0, now) {
+        match self
+            .nav
+            .close_hold
+            .step_target(hold_target, b & pad::SOUTH != 0, now)
+        {
             shared::HoldStep::Idle => {
                 if self.nav.close_hold.is_animating(now) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 }
             }
             shared::HoldStep::Holding(haptic) => {
-                if let Some(h) = haptic && self.settings.prefs.haptics {
+                if let Some(h) = haptic
+                    && self.settings.prefs.haptics
+                {
                     self.nav.pads.pulse(h);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -127,7 +148,13 @@ impl App {
         let popup = egui::Popup::is_any_open(ctx);
         let key = |raw: &mut egui::RawInput, k: Key| {
             for pressed in [true, false] {
-                raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+                raw.events.push(egui::Event::Key {
+                    key: k,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
             }
         };
         // Full controller navigation inside the Input Stage modal (when not running the
@@ -155,7 +182,9 @@ impl App {
                 }
                 return;
             }
-            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            if focused.is_none()
+                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+            {
                 stage.request_focus_first();
                 ctx.request_repaint();
                 return;
@@ -164,7 +193,11 @@ impl App {
             return;
         }
         // B dismisses a problem's snack first.
-        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| s.tone.is_error()) {
+        if fire & pad::EAST != 0
+            && !popup
+            && self.welcome.is_none()
+            && self.snack.as_ref().is_some_and(|s| s.tone.is_error())
+        {
             self.snack = None;
             return;
         }
@@ -191,13 +224,19 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
-            if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now() {
+            if fire & pad::SOUTH != 0
+                && !popup
+                && widgets::focused_is_text_edit(ctx)
+                && self.trigger_osk_now()
+            {
                 fire &= !pad::SOUTH;
                 if fire == 0 {
                     return;
                 }
             }
-            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            if focused.is_none()
+                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+            {
                 self.nav.focus_first = true;
                 return;
             }
@@ -210,7 +249,9 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
-            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            if focused.is_none()
+                && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+            {
                 self.checks.update_modal_focused = false;
                 ctx.request_repaint();
                 return;
@@ -242,7 +283,8 @@ impl App {
         if fire & pad::START != 0
             && !popup
             && self.view == View::Library
-            && !focused.is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
+            && !focused
+                .is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);
@@ -258,7 +300,10 @@ impl App {
             match self.view {
                 View::Library => {
                     let cats = self.categories();
-                    let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
+                    let i = cats
+                        .iter()
+                        .position(|(c, _)| *c == self.lib.shown())
+                        .unwrap_or(0) as i32;
                     let next_cat = cats[(i + d).rem_euclid(cats.len() as i32) as usize].0;
                     if next_cat != self.lib.shown() && self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
@@ -319,7 +364,11 @@ impl App {
             }
             return;
         }
-        if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now() {
+        if fire & pad::SOUTH != 0
+            && !popup
+            && widgets::focused_is_text_edit(ctx)
+            && self.trigger_osk_now()
+        {
             // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
             fire &= !pad::SOUTH;
             if fire == 0 {
@@ -356,13 +405,17 @@ impl App {
         }
         // If Play Together or Settings lost focus (e.g. after switching back from a popup),
         // any directional or confirm press lands focus cleanly on the page's first control.
-        if self.view != View::Library && focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+        if self.view != View::Library
+            && focused.is_none()
+            && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0
+        {
             self.nav.focus_first = true;
             return;
         }
         // Down from Library header rows steps cleanly through search -> chips -> SteamOS banner
         // -> visible game cards (or empty-state actions), never trapping focus on an empty grid.
-        if self.view == View::Library && fire & pad::DOWN != 0
+        if self.view == View::Library
+            && fire & pad::DOWN != 0
             && let Some(id) = focused
         {
             if self.lib.search_id == Some(id) {
@@ -428,7 +481,8 @@ impl App {
         let Some(dr) = self.lib.details_rect else {
             return false;
         };
-        ctx.read_response(id).is_some_and(|r| r.rect.center().x >= dr.left())
+        ctx.read_response(id)
+            .is_some_and(|r| r.rect.center().x >= dr.left())
     }
 
     /// True when right-stick scrolling should drive the Library grid/list rather than the
@@ -438,7 +492,9 @@ impl App {
         focused.is_none()
             || (self.embedded_live_session
                 && !self.focus_in_details(ctx)
-                && focused.is_some_and(|id| !self.lib.is_header_id(id) && !self.nav.shell_bar_ids.contains(&id)))
+                && focused.is_some_and(|id| {
+                    !self.lib.is_header_id(id) && !self.nav.shell_bar_ids.contains(&id)
+                }))
     }
 
     /// Ensures `self.lib.selected` points to a currently visible game after leaving the
@@ -451,12 +507,20 @@ impl App {
             self.select_game(None);
             return;
         }
-        if let Some(pref) = preferred.filter(|k| visible.iter().any(|&i| self.lib.entry_key(i).as_ref() == k.as_str())) {
+        if let Some(pref) = preferred.filter(|k| {
+            visible
+                .iter()
+                .any(|&i| self.lib.entry_key(i).as_ref() == k.as_str())
+        }) {
             self.select_game(Some(pref));
             self.lib.scroll_to_selected = true;
             return;
         }
-        let cur_visible = self.lib.selected.as_ref().is_some_and(|k| visible.iter().any(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
+        let cur_visible = self.lib.selected.as_ref().is_some_and(|k| {
+            visible
+                .iter()
+                .any(|&i| self.lib.entry_key(i).as_ref() == k.as_str())
+        });
         if !cur_visible {
             let first = self.lib.entry_key(visible[0]).to_string();
             self.select_game(Some(first));
@@ -467,7 +531,9 @@ impl App {
     /// Recording the chord: two or more buttons (Home aside) held unchanged for a second
     /// become it, as in the overlay; nothing held for a while gives up.
     pub(super) fn record_chord(&mut self, pad: u32, now: Instant) {
-        let Some((started, held, since)) = self.nav.recording else { return };
+        let Some((started, held, since)) = self.nav.recording else {
+            return;
+        };
         let buttons = pad & !pad::HOME;
         if buttons != held {
             self.nav.recording = Some((started, buttons, now));
@@ -485,8 +551,14 @@ impl App {
         }
     }
 
-    pub(super) fn keys_for(&mut self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
-        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0 && self.settings.prefs.haptics {
+    pub(super) fn keys_for(
+        &mut self,
+        raw: &mut egui::RawInput,
+        fire: u32,
+        key: &dyn Fn(&mut egui::RawInput, Key),
+    ) {
+        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0 && self.settings.prefs.haptics
+        {
             self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
             self.nav.nav_haptic_armed = true;
         }
@@ -521,8 +593,16 @@ impl App {
         if visible.is_empty() {
             return;
         }
-        let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
-        let step = if self.settings.list_view { 1 } else { self.lib.grid_cols.max(1) as i32 };
+        let at = self.lib.selected.as_ref().and_then(|k| {
+            visible
+                .iter()
+                .position(|&i| self.lib.entry_key(i).as_ref() == k.as_str())
+        });
+        let step = if self.settings.list_view {
+            1
+        } else {
+            self.lib.grid_cols.max(1) as i32
+        };
         if fire & pad::UP != 0 && at.is_some_and(|a| (a as i32) < step) {
             if let Some(bid) = self.lib.steamos_banner_first {
                 ctx.memory_mut(|m| m.request_focus(bid));
@@ -532,7 +612,11 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let mv = |d: i32| at.map_or(0, |a| (a as i32 + d).clamp(0, visible.len() as i32 - 1) as usize);
+        let mv = |d: i32| {
+            at.map_or(0, |a| {
+                (a as i32 + d).clamp(0, visible.len() as i32 - 1) as usize
+            })
+        };
         let page_step = if self.settings.list_view { 8 } else { step * 2 };
         let next = if page_jump != 0 {
             Some(mv(page_jump.saturating_mul(page_step)))
@@ -549,7 +633,10 @@ impl App {
         };
         if let Some(n) = next {
             let next_key = self.lib.entry_key(visible[n]).to_string();
-            if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && self.settings.prefs.haptics {
+            if self.lib.selected.as_deref() != Some(next_key.as_str())
+                && self.nav.pad_mode
+                && self.settings.prefs.haptics
+            {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             self.select_game(Some(next_key));
@@ -575,7 +662,11 @@ impl App {
 
     pub(super) fn select_game(&mut self, key: Option<String>) {
         if self.lib.selected != key {
-            self.details_anim_at = if key.is_some() && theme::effects() { Some(Instant::now()) } else { None };
+            self.details_anim_at = if key.is_some() && theme::effects() {
+                Some(Instant::now())
+            } else {
+                None
+            };
             self.lib.selected = key;
         }
     }
@@ -601,8 +692,14 @@ impl App {
 
     pub(super) fn set_settings_tab(&mut self, next: settings::Tab, focus: bool) {
         if self.settings_tab != next {
-            let old_idx = settings::Tab::ALL.iter().position(|t| *t == self.settings_tab).unwrap_or(0);
-            let new_idx = settings::Tab::ALL.iter().position(|t| *t == next).unwrap_or(0);
+            let old_idx = settings::Tab::ALL
+                .iter()
+                .position(|t| *t == self.settings_tab)
+                .unwrap_or(0);
+            let new_idx = settings::Tab::ALL
+                .iter()
+                .position(|t| *t == next)
+                .unwrap_or(0);
             self.settings_tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
             self.settings_tab_anim_at = Some(Instant::now());
             self.settings_tab = next;
@@ -660,172 +757,288 @@ impl App {
         let mut cancel_pending: Option<String> = None;
         let mut invite = false;
         let mut close_all = false;
-        egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
-        ui.set_min_height(shell_chrome::TOP_BAR_H);
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            shell_chrome::brand_header(ui, "PeerParty", false);
-            ui.add_space(10.0);
-            let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
-            for v in View::ALL {
-                let active = self.view == v;
-                let badge = match v {
-                    View::Library if !self.lib.entries.is_empty() => Some(self.lib.entries.len().to_string()),
-                    _ => None,
-                };
-                let tab_r = shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(v.icon()), v.name(), badge.as_deref(), false, active);
-                self.nav.shell_bar_ids.insert(tab_r.id);
-                if tab_r.clicked() {
-                    self.open_view(v, false);
-                }
-            }
-            tab_strip.finish(ui);
-            if self.nav.pad_mode {
-                let gw = icons::glyph_width(Glyph::North);
-                let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
-                icons::glyph_alpha(ui.painter(), gr.center(), Glyph::North, self.glyph_style(), 0.85);
-            }
-            if self.sessions.sessions.is_empty() {
-                self.sessions.confirm_close = None;
-            }
-            self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if self.custom_chrome && !self.embedded_live_session {
-                    if let Some(act) = shell_chrome::window_controls(ui, self.window_maximized) {
-                        match act {
-                            shell_chrome::WindowChromeAction::Minimize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                            shell_chrome::WindowChromeAction::ToggleMaximize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized)),
-                            shell_chrome::WindowChromeAction::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                        }
-                    }
-                    ui.add_space(6.0);
-                }
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
-                    if !self.sessions.sessions.is_empty() {
-                        ui.push_id("top-bar-close-all", |ui| {
-                            if self.sessions.confirm_close.is_some() {
-                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
-                                self.nav.shell_bar_ids.insert(r.id);
-                                self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
-                                if self.nav.pad_mode && widgets::is_focused(&r) {
-                                    widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
-                                }
-                                let clicked_close = r.clicked();
-                                let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
-                                self.nav.shell_bar_ids.insert(cancel.id);
-                                if self.sessions.confirm_close.as_mut().is_some_and(|c| std::mem::take(&mut c.focus)) {
-                                    cancel.request_focus();
-                                }
-                                if clicked_close {
-                                    close_all = true;
-                                    self.sessions.confirm_close = None;
-                                } else if cancel.clicked() {
-                                    self.sessions.confirm_close = None;
-                                }
-                            } else {
-                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
-                                self.nav.shell_bar_ids.insert(r.id);
-                                if r.clicked() {
-                                    self.sessions.confirm_close = Some(super::CloseConfirm { focus: widgets::nav_mode() });
-                                }
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(16, 0))
+            .show(ui, |ui| {
+                ui.set_min_height(shell_chrome::TOP_BAR_H);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    shell_chrome::brand_header(ui, "PeerParty", false);
+                    ui.add_space(10.0);
+                    let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
+                    for v in View::ALL {
+                        let active = self.view == v;
+                        let badge = match v {
+                            View::Library if !self.lib.entries.is_empty() => {
+                                Some(self.lib.entries.len().to_string())
                             }
-                        });
-                        ui.push_id("top-bar-invite", |ui| {
-                            let inv_r = widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
-                                .on_hover_text(t!("nav.invite_everyone_tip"));
-                            self.nav.shell_bar_ids.insert(inv_r.id);
-                            if inv_r.clicked() {
-                                invite = true;
-                            }
-                        });
-                    }
-                    ui.push_id("top-bar-pending", |ui| {
-                        if let Some(pend) = self.sessions.pending.first() {
-                            let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
-                            let r_cancel = widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
-                            self.nav.shell_bar_ids.insert(r_cancel.id);
-                            if r_cancel.clicked() {
-                                cancel_pending = Some(pend.key.clone());
-                            }
-                            let r_start = widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary);
-                            self.nav.shell_bar_ids.insert(r_start.id);
-                            if r_start.clicked() {
-                                start_now = Some(pend.key.clone());
-                            }
-                            ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
-                        } else {
-                            let count = self.sessions.sessions.len();
-                            shell_chrome::status_pill(ui, &t!("shell.n_running", n = count), Some(theme::GOOD), false);
-                        }
-                    });
-                } else {
-                    ui.push_id("top-bar-idle-pills", |ui| {
-                        let pad_count = self.nav.pads.device_count();
-                        let summary = together::summary(&self.settings.prefs);
-                        let ver_text = crate::update::current_version_tag();
-                        let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
-                        let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
-                        let room_w = (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
-                        let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
-                            ui.available_width(),
-                            ver_w,
-                            pad_w,
-                            room_w,
-                            ui.spacing().item_spacing.x,
+                            _ => None,
+                        };
+                        let tab_r = shell_chrome::tab_pill_in_strip(
+                            ui,
+                            &mut tab_strip,
+                            Some(v.icon()),
+                            v.name(),
+                            badge.as_deref(),
+                            false,
+                            active,
                         );
-                        if show_ver {
-                            shell_chrome::status_pill(ui, &ver_text, None, false);
+                        self.nav.shell_bar_ids.insert(tab_r.id);
+                        if tab_r.clicked() {
+                            self.open_view(v, false);
                         }
-                        if show_pad {
-                            let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
-                            if gp.hovered() {
-                                let tip: String = self.nav.pads.devices().into_iter().map(|d| d.label).collect::<Vec<_>>().join("\n");
-                                if !tip.is_empty() {
-                                    gp.on_hover_text(tip);
+                    }
+                    tab_strip.finish(ui);
+                    if self.nav.pad_mode {
+                        let gw = icons::glyph_width(Glyph::North);
+                        let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
+                        icons::glyph_alpha(
+                            ui.painter(),
+                            gr.center(),
+                            Glyph::North,
+                            self.glyph_style(),
+                            0.85,
+                        );
+                    }
+                    if self.sessions.sessions.is_empty() {
+                        self.sessions.confirm_close = None;
+                    }
+                    self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if self.custom_chrome && !self.embedded_live_session {
+                            if let Some(act) =
+                                shell_chrome::window_controls(ui, self.window_maximized)
+                            {
+                                match act {
+                                    shell_chrome::WindowChromeAction::Minimize => ui
+                                        .ctx()
+                                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                                    shell_chrome::WindowChromeAction::ToggleMaximize => ui
+                                        .ctx()
+                                        .send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                            !self.window_maximized,
+                                        )),
+                                    shell_chrome::WindowChromeAction::Close => {
+                                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                                    }
                                 }
                             }
+                            ui.add_space(6.0);
                         }
-                        if show_room {
-                            ui.push_id("top-bar-room-pill", |ui| {
-                                let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
-                                    Some(if self.settings.prefs.internet { theme::GOOD } else { theme::WARN })
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
+                            if !self.sessions.sessions.is_empty() {
+                                ui.push_id("top-bar-close-all", |ui| {
+                                    if self.sessions.confirm_close.is_some() {
+                                        let r = widgets::button(
+                                            ui,
+                                            Some(Icon::Close),
+                                            t!("nav.close_all_confirm"),
+                                            widgets::Kind::Danger,
+                                        );
+                                        self.nav.shell_bar_ids.insert(r.id);
+                                        self.nav.danger_confirm_btns
+                                            [DangerConfirm::CloseAll as usize] = Some(r.id);
+                                        if self.nav.pad_mode && widgets::is_focused(&r) {
+                                            widgets::paint_hold_confirm_overlay(
+                                                ui,
+                                                r.rect,
+                                                8.0,
+                                                self.nav.close_hold.progress(Instant::now()),
+                                                self.glyph_style(),
+                                            );
+                                        }
+                                        let clicked_close = r.clicked();
+                                        let cancel = widgets::button(
+                                            ui,
+                                            None,
+                                            t!("common.cancel"),
+                                            widgets::Kind::Ghost,
+                                        );
+                                        self.nav.shell_bar_ids.insert(cancel.id);
+                                        if self
+                                            .sessions
+                                            .confirm_close
+                                            .as_mut()
+                                            .is_some_and(|c| std::mem::take(&mut c.focus))
+                                        {
+                                            cancel.request_focus();
+                                        }
+                                        if clicked_close {
+                                            close_all = true;
+                                            self.sessions.confirm_close = None;
+                                        } else if cancel.clicked() {
+                                            self.sessions.confirm_close = None;
+                                        }
+                                    } else {
+                                        let r = widgets::button(
+                                            ui,
+                                            Some(Icon::Close),
+                                            t!("nav.close_all"),
+                                            widgets::Kind::Secondary,
+                                        );
+                                        self.nav.shell_bar_ids.insert(r.id);
+                                        if r.clicked() {
+                                            self.sessions.confirm_close =
+                                                Some(super::CloseConfirm {
+                                                    focus: widgets::nav_mode(),
+                                                });
+                                        }
+                                    }
+                                });
+                                ui.push_id("top-bar-invite", |ui| {
+                                    let inv_r = widgets::button(
+                                        ui,
+                                        Some(Icon::People),
+                                        t!("nav.invite_everyone"),
+                                        widgets::Kind::Secondary,
+                                    )
+                                    .on_hover_text(t!("nav.invite_everyone_tip"));
+                                    self.nav.shell_bar_ids.insert(inv_r.id);
+                                    if inv_r.clicked() {
+                                        invite = true;
+                                    }
+                                });
+                            }
+                            ui.push_id("top-bar-pending", |ui| {
+                                if let Some(pend) = self.sessions.pending.first() {
+                                    let left =
+                                        pend.at.saturating_duration_since(Instant::now()).as_secs()
+                                            + 1;
+                                    let r_cancel =
+                                        widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
+                                    self.nav.shell_bar_ids.insert(r_cancel.id);
+                                    if r_cancel.clicked() {
+                                        cancel_pending = Some(pend.key.clone());
+                                    }
+                                    let r_start = widgets::button(
+                                        ui,
+                                        None,
+                                        t!("nav.start_now"),
+                                        widgets::Kind::Primary,
+                                    );
+                                    self.nav.shell_bar_ids.insert(r_start.id);
+                                    if r_start.clicked() {
+                                        start_now = Some(pend.key.clone());
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(t!(
+                                            "nav.instance_in",
+                                            game = pend.name,
+                                            player = pend.player,
+                                            n = left
+                                        ))
+                                        .size(12.0)
+                                        .color(TEXT2),
+                                    );
                                 } else {
-                                    Some(ACCENT)
-                                };
-                                let pill_r = shell_chrome::status_pill(ui, &summary, dot, true);
-                                self.nav.shell_bar_ids.insert(pill_r.id);
-                                if pill_r.clicked() {
-                                    self.open_view(View::Together, false);
+                                    let count = self.sessions.sessions.len();
+                                    shell_chrome::status_pill(
+                                        ui,
+                                        &t!("shell.n_running", n = count),
+                                        Some(theme::GOOD),
+                                        false,
+                                    );
+                                }
+                            });
+                        } else {
+                            ui.push_id("top-bar-idle-pills", |ui| {
+                                let pad_count = self.nav.pads.device_count();
+                                let summary = together::summary(&self.settings.prefs);
+                                let ver_text = crate::update::current_version_tag();
+                                let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
+                                let pad_w = (pad_count > 0)
+                                    .then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
+                                let room_w = (!summary.is_empty())
+                                    .then(|| shell_chrome::status_pill_width(ui, &summary, true));
+                                let (show_ver, show_pad, show_room) =
+                                    shell_chrome::fit_idle_top_bar_pills(
+                                        ui.available_width(),
+                                        ver_w,
+                                        pad_w,
+                                        room_w,
+                                        ui.spacing().item_spacing.x,
+                                    );
+                                if show_ver {
+                                    shell_chrome::status_pill(ui, &ver_text, None, false);
+                                }
+                                if show_pad {
+                                    let gp = shell_chrome::gamepad_pill(
+                                        ui,
+                                        pad_count,
+                                        self.nav.pad_mode,
+                                    );
+                                    if gp.hovered() {
+                                        let tip: String = self
+                                            .nav
+                                            .pads
+                                            .devices()
+                                            .into_iter()
+                                            .map(|d| d.label)
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        if !tip.is_empty() {
+                                            gp.on_hover_text(tip);
+                                        }
+                                    }
+                                }
+                                if show_room {
+                                    ui.push_id("top-bar-room-pill", |ui| {
+                                        let dot = if !self.settings.prefs.room.is_empty()
+                                            || self.settings.prefs.public
+                                        {
+                                            Some(if self.settings.prefs.internet {
+                                                theme::GOOD
+                                            } else {
+                                                theme::WARN
+                                            })
+                                        } else {
+                                            Some(ACCENT)
+                                        };
+                                        let pill_r =
+                                            shell_chrome::status_pill(ui, &summary, dot, true);
+                                        self.nav.shell_bar_ids.insert(pill_r.id);
+                                        if pill_r.clicked() {
+                                            self.open_view(View::Together, false);
+                                        }
+                                    });
                                 }
                             });
                         }
-                    });
-                }
-                if self.custom_chrome && !self.embedded_live_session {
-                    let mut drag_rect = ui.available_rect_before_wrap();
-                    drag_rect.min.y = full.min.y;
-                    drag_rect.max.y = full.max.y;
-                    if drag_rect.width() > 4.0 {
-                        #[cfg(windows)]
-                        {
-                            self.titlebar_drag_rect = Some(drag_rect);
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let bar_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
-                            if bar_resp.double_clicked() {
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized));
-                            } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        if self.custom_chrome && !self.embedded_live_session {
+                            let mut drag_rect = ui.available_rect_before_wrap();
+                            drag_rect.min.y = full.min.y;
+                            drag_rect.max.y = full.max.y;
+                            if drag_rect.width() > 4.0 {
+                                #[cfg(windows)]
+                                {
+                                    self.titlebar_drag_rect = Some(drag_rect);
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    let bar_resp = ui.interact(
+                                        drag_rect,
+                                        ui.scope_id().with("titlebar-drag"),
+                                        Sense::click_and_drag(),
+                                    );
+                                    if bar_resp.double_clicked() {
+                                        ui.ctx().send_viewport_cmd(
+                                            egui::ViewportCommand::Maximized(
+                                                !self.window_maximized,
+                                            ),
+                                        );
+                                    } else if bar_resp.drag_started_by(egui::PointerButton::Primary)
+                                    {
+                                        ui.ctx()
+                                            .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                    }
+                                }
                             }
                         }
-                    }
-                }
+                    });
+                });
             });
-        });
-        });
         if invite {
             self.invite_everyone();
         }
@@ -852,8 +1065,12 @@ impl App {
             .find(|&kind| self.nav.danger_confirm_btns[kind as usize] == Some(fid))
             .filter(|kind| match kind {
                 DangerConfirm::CloseAll => self.sessions.confirm_close.is_some(),
-                DangerConfirm::LeaveRoom => self.view == View::Together && self.together.confirming_leave(),
-                DangerConfirm::UnblockAll => self.view == View::Together && self.together.confirming_unblock(),
+                DangerConfirm::LeaveRoom => {
+                    self.view == View::Together && self.together.confirming_leave()
+                }
+                DangerConfirm::UnblockAll => {
+                    self.view == View::Together && self.together.confirming_unblock()
+                }
             })
     }
 
@@ -874,7 +1091,11 @@ impl App {
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) -> usize {
         let style = self.glyph_style();
-        let visible_count = if self.view == View::Library { self.visible_len() } else { 0 };
+        let visible_count = if self.view == View::Library {
+            self.visible_len()
+        } else {
+            0
+        };
         let right = if self.view == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()
@@ -887,11 +1108,20 @@ impl App {
         if self.nav.pad_mode {
             let focused = ui.ctx().memory(|m| m.focused());
             let typing = widgets::focused_is_text_edit(ui.ctx());
-            let grid = self.view == View::Library && focused.is_none() && self.welcome.is_none() && self.input_stage.is_none() && !self.update_modal_open();
-            let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
+            let grid = self.view == View::Library
+                && focused.is_none()
+                && self.welcome.is_none()
+                && self.input_stage.is_none()
+                && !self.update_modal_open();
+            let next = View::ALL
+                [(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3]
+                .name();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
             if self.update_modal_open() {
-                if !matches!(crate::update::status(), Some(crate::update::Status::Restarting)) {
+                if !matches!(
+                    crate::update::status(),
+                    Some(crate::update::Status::Restarting)
+                ) {
                     hints.push((Some(Glyph::South), "", t!("hint.select")));
                     hints.push((Some(Glyph::East), "", t!("hint.back")));
                 }
@@ -917,18 +1147,32 @@ impl App {
                 hints.push((Some(Glyph::North), "", next));
                 hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
                 hints.push((Some(Glyph::Back), "", t!("shell.hint_search")));
-                let page_step = if self.settings.list_view { 8 } else { self.lib.grid_cols.max(1) * 2 };
+                let page_step = if self.settings.list_view {
+                    8
+                } else {
+                    self.lib.grid_cols.max(1) * 2
+                };
                 if visible_count > page_step {
                     hints.push((Some(Glyph::Rt), "", t!("hint.page")));
                 }
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
             } else {
                 let on_danger_confirm = self.focused_danger_confirm(focused).is_some();
-                hints.push((Some(Glyph::South), "", if on_danger_confirm { t!("hint.hold_confirm") } else { t!("hint.select") }));
+                hints.push((
+                    Some(Glyph::South),
+                    "",
+                    if on_danger_confirm {
+                        t!("hint.hold_confirm")
+                    } else {
+                        t!("hint.select")
+                    },
+                ));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 if self.view == View::Library
                     && self.lib.selected.is_some()
-                    && !focused.is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
+                    && !focused.is_some_and(|id| {
+                        self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id)
+                    })
                 {
                     hints.push((Some(Glyph::Start), "", t!("hint.play")));
                 }
@@ -977,11 +1221,19 @@ impl App {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("snack"));
         let p = ctx.layer_painter(layer);
         let text_col = TEXT.gamma_multiply(fade);
-        let g = p.layout(s.text.clone(), theme::font(13.5), text_col, (area.width() - 120.0).max(200.0));
+        let g = p.layout(
+            s.text.clone(),
+            theme::font(13.5),
+            text_col,
+            (area.width() - 120.0).max(200.0),
+        );
         let is_err = s.tone.is_error();
         // A problem's snack has a close mark: it stays until it's clicked (or B).
         let w = g.size().x + if is_err { 80.0 } else { 54.0 };
-        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0), vec2(w, g.size().y + 22.0));
+        let rect = Rect::from_center_size(
+            pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0),
+            vec2(w, g.size().y + 22.0),
+        );
         let (color, icon) = match s.tone {
             SnackTone::Ok => (theme::GOOD, Icon::Check),
             SnackTone::Error => (theme::BAD, Icon::Warning),
@@ -991,11 +1243,28 @@ impl App {
         fx::shadow(&p, rect, 12.0, 24, 8, (120.0 * fade) as u8);
         fx::glow(&p, rect, 12.0, color.gamma_multiply(0.18 * fade), 14.0);
         p.rect_filled(rect, 12.0, theme::CARD_HI.gamma_multiply(fade));
-        let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
+        let top_hi = Rect::from_min_size(
+            rect.min + vec2(12.0, 1.0),
+            vec2((rect.width() - 24.0).max(0.0), 1.0),
+        );
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * fade) as u8));
-        p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)), egui::StrokeKind::Inside);
-        icon.paint(&p, pos2(rect.left() + 20.0, rect.center().y), 15.0, color.gamma_multiply(fade));
-        p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, text_col);
+        p.rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)),
+            egui::StrokeKind::Inside,
+        );
+        icon.paint(
+            &p,
+            pos2(rect.left() + 20.0, rect.center().y),
+            15.0,
+            color.gamma_multiply(fade),
+        );
+        p.galley(
+            pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0),
+            g,
+            text_col,
+        );
         if !is_err {
             return;
         }
@@ -1003,19 +1272,34 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
-                let r = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let r = ui
+                    .allocate_rect(rect, Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 widgets::ring(ui, &r, 12.0);
                 r
             })
             .inner;
-        let xhot = theme::anim(ctx, hit.id.with("hot"), hit.hovered() || widgets::is_focused(&hit));
+        let xhot = theme::anim(
+            ctx,
+            hit.id.with("hot"),
+            hit.hovered() || widgets::is_focused(&hit),
+        );
         let xpress = theme::anim(ctx, hit.id.with("down"), hit.is_pointer_button_down_on());
         let xc = pos2(rect.right() - 20.0, rect.center().y);
         if xhot > 0.01 {
-            p.circle_filled(xc, 11.0, Color32::from_white_alpha((22.0 * xhot * fade) as u8));
+            p.circle_filled(
+                xc,
+                11.0,
+                Color32::from_white_alpha((22.0 * xhot * fade) as u8),
+            );
         }
         let x = theme::mix(TEXT2, TEXT, xhot);
-        Icon::Close.paint(&p, xc + vec2(0.0, 0.6 * xpress), 12.0, x.gamma_multiply(fade));
+        Icon::Close.paint(
+            &p,
+            xc + vec2(0.0, 0.6 * xpress),
+            12.0,
+            x.gamma_multiply(fade),
+        );
         #[cfg(test)]
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("snack-rect"), rect));
         if hit.clicked() {
@@ -1077,7 +1361,11 @@ impl App {
                     widgets::set_nav_mode(false);
                     self.nav.pad_mode = false;
                 }
-                egui::Event::Key { key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, .. } => {
+                egui::Event::Key {
+                    key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight,
+                    pressed: true,
+                    ..
+                } => {
                     widgets::set_nav_mode(true);
                     self.nav.pad_mode = false;
                 }
@@ -1138,17 +1426,28 @@ impl App {
         {
             return;
         }
-        if let Some((_, name)) = cur.iter().find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id)) {
-            self.say_tone(t!("snack.pad_connected", name = name), SnackTone::PadConnected);
+        if let Some((_, name)) = cur
+            .iter()
+            .find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id))
+        {
+            self.say_tone(
+                t!("snack.pad_connected", name = name),
+                SnackTone::PadConnected,
+            );
         } else {
             #[cfg(not(windows))]
             let couch = self.couch_mode;
             #[cfg(windows)]
             let couch = false;
             if (couch || self.nav.pad_mode)
-                && let Some((_, name)) = prev.iter().find(|(id, _)| !cur.iter().any(|(cid, _)| cid == id))
+                && let Some((_, name)) = prev
+                    .iter()
+                    .find(|(id, _)| !cur.iter().any(|(cid, _)| cid == id))
             {
-                self.say_tone(t!("snack.pad_disconnected", name = name), SnackTone::PadDisconnected);
+                self.say_tone(
+                    t!("snack.pad_disconnected", name = name),
+                    SnackTone::PadDisconnected,
+                );
             }
         }
     }
@@ -1162,7 +1461,9 @@ impl App {
         if !self.couch_mode {
             return;
         }
-        let Some((phys_w, phys_h)) = couch_physical_size(ctx.content_rect(), ctx.pixels_per_point()) else {
+        let Some((phys_w, phys_h)) =
+            couch_physical_size(ctx.content_rect(), ctx.pixels_per_point())
+        else {
             return;
         };
         let native_ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
@@ -1178,7 +1479,14 @@ impl App {
         self.last_couch_phys_w = rw;
         self.last_couch_phys_h = rh;
         self.last_couch_native_milli = nm;
-        let target_ppp = couch_target_ppp(true, phys_w, phys_h, std::env::var(peerparty_protocol::env::UI_SCALE).ok().as_deref());
+        let target_ppp = couch_target_ppp(
+            true,
+            phys_w,
+            phys_h,
+            std::env::var(peerparty_protocol::env::UI_SCALE)
+                .ok()
+                .as_deref(),
+        );
         let zoom = couch_zoom_for_native(target_ppp, native_ppp);
         if (zoom - self.last_couch_zoom).abs() > 0.001 {
             eprintln!(
@@ -1195,15 +1503,26 @@ impl App {
         if !widgets::nav_mode() || ctx.memory(|m| m.focused()).is_none() {
             widgets::reset_focus_scroll(&ctx);
         }
-        let modal_open = self.welcome.is_some() || self.input_stage.is_some() || self.update_modal_open();
+        let modal_open =
+            self.welcome.is_some() || self.input_stage.is_some() || self.update_modal_open();
         let popup_open = egui::Popup::is_any_open(&ctx);
         if !modal_open && !popup_open {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
                 self.open_view(View::Library, false);
                 self.lib.focus_search = true;
             }
-            let prev_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, Key::Tab));
-            let next_tab = !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
+            let prev_tab = ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers {
+                        command: true,
+                        shift: true,
+                        ..egui::Modifiers::NONE
+                    },
+                    Key::Tab,
+                )
+            });
+            let next_tab =
+                !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
             if prev_tab || next_tab {
                 let idx = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
                 let next = if prev_tab {
@@ -1215,7 +1534,11 @@ impl App {
                 self.nav.pad_mode = false;
                 self.open_view(next, true);
             }
-            for (k, v) in [(Key::Num1, View::Library), (Key::Num2, View::Together), (Key::Num3, View::Settings)] {
+            for (k, v) in [
+                (Key::Num1, View::Library),
+                (Key::Num2, View::Together),
+                (Key::Num3, View::Settings),
+            ] {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
                     widgets::set_nav_mode(true);
                     self.nav.pad_mode = false;
@@ -1225,13 +1548,21 @@ impl App {
             }
             if self.view == View::Library
                 && !self.lib.scanning
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5) || i.consume_key(egui::Modifiers::COMMAND, Key::R))
+                && ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, Key::F5)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::R)
+                })
             {
                 self.rescan();
             }
         }
         let typing = widgets::focused_is_text_edit(&ctx);
-        if !modal_open && !typing && !popup_open && self.view == View::Library && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash)) {
+        if !modal_open
+            && !typing
+            && !popup_open
+            && self.view == View::Library
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash))
+        {
             self.lib.focus_search = true;
         }
         if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open {
@@ -1245,19 +1576,33 @@ impl App {
                 self.lib.search.clear();
             }
         }
-        let enter = !modal_open && !typing && self.view == View::Library && ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = !modal_open
+            && !typing
+            && self.view == View::Library
+            && ctx.memory(|m| m.focused()).is_none()
+            && ctx.input(|i| i.key_pressed(Key::Enter));
         if self.view == View::Library && !modal_open {
             if !typing && ctx.memory(|m| m.focused()).is_none() && !popup_open {
-                for (k, bit) in [(Key::ArrowUp, pad::UP), (Key::ArrowDown, pad::DOWN), (Key::ArrowLeft, pad::LEFT), (Key::ArrowRight, pad::RIGHT)] {
+                for (k, bit) in [
+                    (Key::ArrowUp, pad::UP),
+                    (Key::ArrowDown, pad::DOWN),
+                    (Key::ArrowLeft, pad::LEFT),
+                    (Key::ArrowRight, pad::RIGHT),
+                ] {
                     if ctx.input(|i| i.key_pressed(k)) {
                         self.nav.pad_fire |= bit;
                     }
                 }
                 let home = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Home));
-                let end = !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::End));
+                let end =
+                    !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::End));
                 if home || end {
                     let visible = self.visible();
-                    if let Some(&idx) = if home { visible.first() } else { visible.last() } {
+                    if let Some(&idx) = if home {
+                        visible.first()
+                    } else {
+                        visible.last()
+                    } {
                         widgets::set_nav_mode(true);
                         self.nav.pad_mode = false;
                         self.select_game(Some(self.lib.entry_key(idx).to_string()));
@@ -1272,7 +1617,9 @@ impl App {
             .resizable(false)
             .exact_size(52.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui)));
+            .show(ui, |ui| {
+                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui))
+            });
         let active_scope = match self.view {
             View::Library => "app-library",
             View::Together => "app-together",
@@ -1286,7 +1633,8 @@ impl App {
                 self.bottom_bar(ui);
             });
         let view_t = if theme::effects() {
-            self.view_anim_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
+            self.view_anim_at
+                .map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
         } else {
             1.0
         };
@@ -1302,7 +1650,12 @@ impl App {
         } else {
             0.0
         };
-        if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
+        if let Some(key) = self
+            .lib
+            .selected
+            .clone()
+            .filter(|_| self.view == View::Library)
+        {
             let (det_ease, det_slide) = self.details_anim(&ctx);
             let panel_ease = view_ease * det_ease;
             let wide = ui.ctx().content_rect().width() >= 1220.0;
@@ -1310,21 +1663,42 @@ impl App {
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(if wide { 436.0 } else { 392.0 })
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (6 + det_slide).max(0), right: (18 - det_slide).max(0), top: 14, bottom: 14 }))
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                    left: (6 + det_slide).max(0),
+                    right: (18 - det_slide).max(0),
+                    top: 14,
+                    bottom: 14,
+                }))
                 .show(ui, |ui| {
                     if panel_ease < 1.0 {
                         ui.multiply_opacity(panel_ease);
                     }
                     let card_out = egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
+                        .fill(Color32::from_rgba_unmultiplied(
+                            theme::SURFACE.r(),
+                            theme::SURFACE.g(),
+                            theme::SURFACE.b(),
+                            248,
+                        ))
                         .stroke(egui::Stroke::new(1.0, theme::line_strong()))
                         .corner_radius(egui::CornerRadius::same(14))
-                        .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
+                        .shadow(egui::Shadow {
+                            offset: [0, 4],
+                            blur: 12,
+                            spread: 0,
+                            color: Color32::from_black_alpha(76),
+                        })
                         .inner_margin(Margin::ZERO)
-                        .show(ui, |ui| nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key)));
+                        .show(ui, |ui| {
+                            nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key))
+                        });
                     let pr = card_out.response.rect;
-                    let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
-                    ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+                    let phi = Rect::from_min_size(
+                        pr.min + vec2(14.0, 1.0),
+                        vec2((pr.width() - 28.0).max(0.0), 1.0),
+                    );
+                    ui.painter()
+                        .rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
         } else {
             self.lib.details_rect = None;
@@ -1336,44 +1710,101 @@ impl App {
             .and_then(|k| self.lib.game(k).map(|g| self.icons.glow_of(g, k)));
         let target_ambient = selected_glow.unwrap_or(ACCENT);
         let amb_dt = if theme::effects() { 0.28 } else { 0.0 };
-        let amb_r = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-r"), f32::from(target_ambient.r()), amb_dt);
-        let amb_g = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-g"), f32::from(target_ambient.g()), amb_dt);
-        let amb_b = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-b"), f32::from(target_ambient.b()), amb_dt);
-        let amb_strength = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-a"), if selected_glow.is_some() { 0.11 } else { 0.07 }, amb_dt);
-        let ambient = Color32::from_rgb(amb_r.round().clamp(0.0, 255.0) as u8, amb_g.round().clamp(0.0, 255.0) as u8, amb_b.round().clamp(0.0, 255.0) as u8);
+        let amb_r = ctx.animate_value_with_time(
+            egui::Id::unique("ambient-glow-r"),
+            f32::from(target_ambient.r()),
+            amb_dt,
+        );
+        let amb_g = ctx.animate_value_with_time(
+            egui::Id::unique("ambient-glow-g"),
+            f32::from(target_ambient.g()),
+            amb_dt,
+        );
+        let amb_b = ctx.animate_value_with_time(
+            egui::Id::unique("ambient-glow-b"),
+            f32::from(target_ambient.b()),
+            amb_dt,
+        );
+        let amb_strength = ctx.animate_value_with_time(
+            egui::Id::unique("ambient-glow-a"),
+            if selected_glow.is_some() { 0.11 } else { 0.07 },
+            amb_dt,
+        );
+        let ambient = Color32::from_rgb(
+            amb_r.round().clamp(0.0, 255.0) as u8,
+            amb_g.round().clamp(0.0, 255.0) as u8,
+            amb_b.round().clamp(0.0, 255.0) as u8,
+        );
         let mut content = Rect::NOTHING;
         let slide_px = view_slide.round() as i8;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (26 + slide_px).max(0), right: (26 - slide_px).max(0), top: 0, bottom: 0 })).show(ui, |ui| {
-            let p = ui.painter();
-            let full = ui.clip_rect();
-            content = full;
-            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ambient.gamma_multiply(amb_strength));
-            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::mix(theme::VIOLET, ambient, 0.35).gamma_multiply(0.06));
-            if view_ease < 1.0 {
-                ui.multiply_opacity(view_ease);
-            }
-            match self.view {
-                View::Library => nav::scope(ui, "app-library", |ui| self.library(ui)),
-                View::Together => nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui)),
-                View::Settings => nav::scope_trapped(ui, "app-settings", |ui| self.settings_page(ui)),
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                left: (26 + slide_px).max(0),
+                right: (26 - slide_px).max(0),
+                top: 0,
+                bottom: 0,
+            }))
+            .show(ui, |ui| {
+                let p = ui.painter();
+                let full = ui.clip_rect();
+                content = full;
+                fx::light(
+                    p,
+                    pos2(full.left() + full.width() * 0.3, full.top() - 40.0),
+                    vec2(full.width() * 0.6, 280.0),
+                    ambient.gamma_multiply(amb_strength),
+                );
+                fx::light(
+                    p,
+                    pos2(full.right() + 40.0, full.top() + full.height() * 0.35),
+                    vec2(320.0, full.height() * 0.5),
+                    theme::mix(theme::VIOLET, ambient, 0.35).gamma_multiply(0.06),
+                );
+                if view_ease < 1.0 {
+                    ui.multiply_opacity(view_ease);
+                }
+                match self.view {
+                    View::Library => nav::scope(ui, "app-library", |ui| self.library(ui)),
+                    View::Together => {
+                        nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui))
+                    }
+                    View::Settings => {
+                        nav::scope_trapped(ui, "app-settings", |ui| self.settings_page(ui))
+                    }
+                }
+            });
         if self.welcome.is_some() {
             self.welcome_modal(&ctx);
         }
         if let Some(mut stage) = self.input_stage.take() {
             let key = stage.game_key.clone();
             let mut o = self.settings.options(&key);
-            let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+            let count = usize::from(
+                o.players
+                    .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8),
+            );
             let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
             let pads = self.nav.pads.devices();
             #[cfg(unix)]
-            let stage_front = ctx.input(|i| i.focused) && platform::in_front() && !self.hidden_for_session;
+            let stage_front =
+                ctx.input(|i| i.focused) && platform::in_front() && !self.hidden_for_session;
             #[cfg(not(unix))]
             let stage_front = ctx.input(|i| i.focused) && platform::in_front();
-            let active_pad = if stage_front { self.nav.pads.active_device() } else { None };
+            let active_pad = if stage_front {
+                self.nav.pads.active_device()
+            } else {
+                None
+            };
             let kbm = crate::host::input_hub::list_kbm_devices();
-            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
+            let (closed, changed) = input_stage::show_modal(
+                &ctx,
+                &mut stage,
+                &mut o,
+                &names,
+                &pads,
+                active_pad.as_ref(),
+                &kbm,
+            );
             if changed {
                 self.settings.games.insert(key, o);
                 self.save_settings();
@@ -1419,7 +1850,12 @@ impl App {
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
-        crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true)
+        crate::steamos::should_open_steam_keyboard(
+            self.nav.pad_mode,
+            in_gamescope,
+            self.steamos.on_steamos,
+            true,
+        )
     }
 
     /// Invokes Steam's native on-screen keyboard when the user explicitly presses `A` on a
@@ -1430,11 +1866,20 @@ impl App {
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
-        if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true) {
+        if !crate::steamos::should_open_steam_keyboard(
+            self.nav.pad_mode,
+            in_gamescope,
+            self.steamos.on_steamos,
+            true,
+        ) {
             return false;
         }
         let now = Instant::now();
-        if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
+        if self
+            .nav
+            .osk_last_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600))
+        {
             self.nav.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }

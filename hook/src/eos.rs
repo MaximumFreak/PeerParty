@@ -13,7 +13,10 @@ pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayLis
 /// join are EOS's alone (`hook_eos/src/eos/custominvites.rs`).
 pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
     front: crate::net::Front::Eos,
-    namespaces: &[peerparty_hook_eos::LOBBY_NS, peerparty_hook_eos::SESSIONS_NS],
+    namespaces: &[
+        peerparty_hook_eos::LOBBY_NS,
+        peerparty_hook_eos::SESSIONS_NS,
+    ],
     current_lobby,
     my_connect: || Some(join_info()).filter(|c| !c.is_empty()),
     in_our_session: |_| false,

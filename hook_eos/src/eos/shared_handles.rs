@@ -34,7 +34,9 @@ impl InviteQueue {
         }
         self.invites.push((id.clone(), lobby.clone(), from));
         while self.ui_events.len() >= MAX_INVITES {
-            let Some(&oldest) = self.ui_events.keys().min() else { break };
+            let Some(&oldest) = self.ui_events.keys().min() else {
+                break;
+            };
             self.ui_events.remove(&oldest);
         }
         self.ui_events.insert(n, lobby);
@@ -44,7 +46,11 @@ impl InviteQueue {
     pub(super) fn reject(&mut self, id: &str) -> i32 {
         let before = self.invites.len();
         self.invites.retain(|(i, _, _)| *i != id);
-        if self.invites.len() < before { SUCCESS } else { NOT_FOUND }
+        if self.invites.len() < before {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        }
     }
 
     pub(super) fn count(&self) -> u32 {
@@ -52,7 +58,10 @@ impl InviteQueue {
     }
 
     pub(super) fn by_invite_id(&self, id: &str) -> Option<Lobby> {
-        self.invites.iter().find(|(i, _, _)| *i == id).map(|(_, l, _)| l.clone())
+        self.invites
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, l, _)| l.clone())
     }
 
     pub(super) fn by_ui_event(&self, ev: u64) -> Option<Lobby> {
@@ -109,7 +118,12 @@ impl<M> Default for SearchStore<M> {
 }
 
 impl<M> SearchStore<M> {
-    pub(super) unsafe fn create(&mut self, ns: &str, o: *const abi::U32Options, out: *mut usize) -> i32 {
+    pub(super) unsafe fn create(
+        &mut self,
+        ns: &str,
+        o: *const abi::U32Options,
+        out: *mut usize,
+    ) -> i32 {
         if out.is_null() {
             return INVALID_PARAMETERS;
         }
@@ -397,21 +411,47 @@ mod tests {
         let mut q = InviteQueue::default();
         let from = PeerId([0x22; 16]);
         let (id, _) = q.record("peerparty-invite-", Lobby::new("eos.lobby"), from);
-        let opts = abi::IndexOptions { ApiVersion: 1, LocalUserId: 0, Index: 0 };
-        let oob = abi::IndexOptions { ApiVersion: 1, LocalUserId: 0, Index: 5 };
+        let opts = abi::IndexOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            Index: 0,
+        };
+        let oob = abi::IndexOptions {
+            ApiVersion: 1,
+            LocalUserId: 0,
+            Index: 5,
+        };
         let mut buf = [0 as c_char; 64];
         let mut len = 64;
 
-        assert_eq!(unsafe { q.copy_id_by_index(std::ptr::null(), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { q.copy_id_by_index(&oob, buf.as_mut_ptr(), &mut len) }, NOT_FOUND);
+        assert_eq!(
+            unsafe { q.copy_id_by_index(std::ptr::null(), buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { q.copy_id_by_index(&oob, buf.as_mut_ptr(), &mut len) },
+            NOT_FOUND
+        );
 
         len = 4;
-        assert_eq!(unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) }, LIMIT_EXCEEDED);
+        assert_eq!(
+            unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) },
+            LIMIT_EXCEEDED
+        );
         assert_eq!(len, id.len() as i32 + 1);
 
-        assert_eq!(unsafe { q.copy_id_by_index(&opts, std::ptr::null_mut(), &mut len) }, LIMIT_EXCEEDED);
-        assert_eq!(unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) }, SUCCESS);
+        assert_eq!(
+            unsafe { q.copy_id_by_index(&opts, std::ptr::null_mut(), &mut len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(
+            unsafe { q.copy_id_by_index(&opts, buf.as_mut_ptr(), &mut len) },
+            SUCCESS
+        );
         let got = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
         assert_eq!(got, id);
     }
@@ -419,11 +459,20 @@ mod tests {
     #[test]
     fn search_store_lifecycle_bounds_and_null_guards() {
         let mut store: SearchStore<()> = SearchStore::default();
-        assert_eq!(unsafe { store.create("eos.lobby", std::ptr::null(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { store.create("eos.lobby", std::ptr::null(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
 
         let mut h = 0usize;
-        let max_opts = abi::U32Options { ApiVersion: 1, Value: 500 };
-        assert_eq!(unsafe { store.create("eos.lobby", &max_opts, &mut h) }, SUCCESS);
+        let max_opts = abi::U32Options {
+            ApiVersion: 1,
+            Value: 500,
+        };
+        assert_eq!(
+            unsafe { store.create("eos.lobby", &max_opts, &mut h) },
+            SUCCESS
+        );
         assert_ne!(h, 0);
         assert_eq!(store.searches[&h].query.max_results, 200);
 
@@ -431,11 +480,23 @@ mod tests {
         assert_eq!(store.set_id(h, Some("lob-42".into())), SUCCESS);
         assert_eq!(store.searches[&h].query.lobby_id.as_deref(), Some("lob-42"));
 
-        assert_eq!(unsafe { store.set_target(h, std::ptr::null()) }, INVALID_PARAMETERS);
-        let bad_target = abi::PtrOptions { ApiVersion: 1, Value: 0xDEAD };
-        assert_eq!(unsafe { store.set_target(h, &bad_target) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { store.set_target(h, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        let bad_target = abi::PtrOptions {
+            ApiVersion: 1,
+            Value: 0xDEAD,
+        };
+        assert_eq!(
+            unsafe { store.set_target(h, &bad_target) },
+            INVALID_PARAMETERS
+        );
         let peer = PeerId([0x23; 16]);
-        let ok_target = abi::PtrOptions { ApiVersion: 1, Value: ids::puid(peer) };
+        let ok_target = abi::PtrOptions {
+            ApiVersion: 1,
+            Value: ids::puid(peer),
+        };
         assert_eq!(unsafe { store.set_target(h, &ok_target) }, SUCCESS);
         assert_eq!(store.searches[&h].query.member, Some(peer));
 
@@ -446,17 +507,35 @@ mod tests {
             entry.searching = true;
         }
         assert_eq!(store.count(h), 0, "hidden while searching");
-        let idx0 = abi::U32Options { ApiVersion: 1, Value: 0 };
-        assert_eq!(unsafe { store.get_result(h, std::ptr::null(), NOT_FOUND) }, Err(INVALID_PARAMETERS));
-        assert_eq!(unsafe { store.get_result(h, &idx0, NOT_FOUND) }, Err(NOT_FOUND));
+        let idx0 = abi::U32Options {
+            ApiVersion: 1,
+            Value: 0,
+        };
+        assert_eq!(
+            unsafe { store.get_result(h, std::ptr::null(), NOT_FOUND) },
+            Err(INVALID_PARAMETERS)
+        );
+        assert_eq!(
+            unsafe { store.get_result(h, &idx0, NOT_FOUND) },
+            Err(NOT_FOUND)
+        );
 
         if let Some(entry) = store.searches.get_mut(&h) {
             entry.searching = false;
         }
         assert_eq!(store.count(h), 1);
-        assert_eq!(unsafe { store.get_result(h, &idx0, NOT_FOUND) }.map(|l| l.id), Ok("found-1".into()));
-        let idx1 = abi::U32Options { ApiVersion: 1, Value: 1 };
-        assert_eq!(unsafe { store.get_result(h, &idx1, NOT_FOUND) }, Err(NOT_FOUND));
+        assert_eq!(
+            unsafe { store.get_result(h, &idx0, NOT_FOUND) }.map(|l| l.id),
+            Ok("found-1".into())
+        );
+        let idx1 = abi::U32Options {
+            ApiVersion: 1,
+            Value: 1,
+        };
+        assert_eq!(
+            unsafe { store.get_result(h, &idx1, NOT_FOUND) },
+            Err(NOT_FOUND)
+        );
 
         store.finds.insert(77, (h, 1, 2, ()));
         store.release(h);
@@ -487,7 +566,9 @@ mod tests {
         let null_str = abi::AttributeData {
             ApiVersion: 1,
             Key: c"empty_str".as_ptr(),
-            Value: abi::AttrValue { AsUtf8: std::ptr::null() },
+            Value: abi::AttrValue {
+                AsUtf8: std::ptr::null(),
+            },
             ValueType: abi::ATTR_STRING,
         };
         let parsed = unsafe { AttrCopy::read(&null_str, 1) }.unwrap();
@@ -496,13 +577,33 @@ mod tests {
         assert!(!parsed.public);
 
         let samples = [
-            Attr { key: "flag".into(), value: Value::Bool(true), public: true },
-            Attr { key: "count".into(), value: Value::Int(-42), public: false },
-            Attr { key: "ratio".into(), value: Value::Double(3.25), public: true },
-            Attr { key: "mode".into(), value: Value::Str("coop".into()), public: true },
+            Attr {
+                key: "flag".into(),
+                value: Value::Bool(true),
+                public: true,
+            },
+            Attr {
+                key: "count".into(),
+                value: Value::Int(-42),
+                public: false,
+            },
+            Attr {
+                key: "ratio".into(),
+                value: Value::Double(3.25),
+                public: true,
+            },
+            Attr {
+                key: "mode".into(),
+                value: Value::Str("coop".into()),
+                public: true,
+            },
         ];
         for sample in &samples {
-            let vis = if sample.public { abi::VISIBILITY_PUBLIC } else { 1 };
+            let vis = if sample.public {
+                abi::VISIBILITY_PUBLIC
+            } else {
+                1
+            };
             let ptr = AttrCopy::hand_out(sample, vis);
             let attr = unsafe { &*(ptr as *const abi::Attribute) };
             assert_eq!(attr.Visibility, vis);
@@ -536,7 +637,9 @@ mod tests {
     fn hand_out_details_rejects_null_and_stores_valid_handle() {
         let mut details = HashMap::new();
         assert_eq!(
-            unsafe { hand_out_details(&mut details, Lobby::new("eos.lobby"), std::ptr::null_mut()) },
+            unsafe {
+                hand_out_details(&mut details, Lobby::new("eos.lobby"), std::ptr::null_mut())
+            },
             INVALID_PARAMETERS
         );
         assert!(details.is_empty());
@@ -544,7 +647,10 @@ mod tests {
         let mut out = 0usize;
         let mut l = Lobby::new("eos.lobby");
         l.id = "det-1".into();
-        assert_eq!(unsafe { hand_out_details(&mut details, l, &mut out) }, SUCCESS);
+        assert_eq!(
+            unsafe { hand_out_details(&mut details, l, &mut out) },
+            SUCCESS
+        );
         assert_ne!(out, 0);
         assert_eq!(details[&out].id, "det-1");
     }

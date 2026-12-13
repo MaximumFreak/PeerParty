@@ -24,17 +24,20 @@
 //! Tested from two Python copies on the EOS SDK (tests/sdk/eos_rtc_test.py); not
 //! yet in a game.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use peerparty_core::{Event, Lan};
 
 use super::abi::result::*;
 use super::ids::{self, intern, text};
-use super::{Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener, trace};
+use super::{
+    Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener,
+    trace,
+};
 use crate::voice::{self, Frame, RoomEvent};
 
 const LOBBY_ROOM_SUFFIX: &str = ":peerparty-voice";
@@ -53,7 +56,8 @@ const DATA_HANDLE: usize = 0x5050_DA7A;
 /// The game uses lobby voice rooms.
 static LOBBY_VOICE: AtomicBool = AtomicBool::new(false);
 /// Lobby ids whose room we're in, and lobbies whose room the game left by hand.
-static LOBBY_ROOMS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new("eos.rtc.lobby_rooms", Default::default()));
+static LOBBY_ROOMS: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new("eos.rtc.lobby_rooms", Default::default()));
 static LOCAL: AtomicUsize = AtomicUsize::new(0);
 
 fn key(room: &str) -> String {
@@ -111,13 +115,18 @@ impl RoomWish {
                 std::ptr::addr_of!((*ptr).bLocalAudioDeviceInputStartsMuted).read() != 0,
             )
         };
-        RoomWish { manual_in, manual_out, muted }
+        RoomWish {
+            manual_in,
+            manual_out,
+            muted,
+        }
     }
 }
 
 /// What the game asked for each lobby's room (CreateLobby's or JoinRTCRoom's
 /// LocalRTCOptions); a lobby not here gets the SDK's defaults.
-static LOBBY_WISHES: LazyLock<Mutex<HashMap<String, RoomWish>>> = LazyLock::new(|| Mutex::new("eos.rtc.lobby_wishes", Default::default()));
+static LOBBY_WISHES: LazyLock<Mutex<HashMap<String, RoomWish>>> =
+    LazyLock::new(|| Mutex::new("eos.rtc.lobby_wishes", Default::default()));
 
 /// The game created a lobby with a voice room (`lobby`), or asked for one's room again;
 /// `options` is its LocalRTCOptions.
@@ -148,8 +157,6 @@ fn log_once(what: &str) {
     crate::log::throttled_key(("eos-rtc", &what), 1, |_| crate::log!("eos-rtc {what}"));
 }
 
-
-
 pub(super) fn resolve(name: &str) -> Option<usize> {
     Some(match name {
         "EOS_RTC_GetAudioInterface" => get_audio as *const () as usize,
@@ -157,7 +164,9 @@ pub(super) fn resolve(name: &str) -> Option<usize> {
         "EOS_RTC_JoinRoom" => join_room as *const () as usize,
         "EOS_RTC_LeaveRoom" => leave_room as *const () as usize,
         "EOS_RTC_BlockParticipant" => block_participant as *const () as usize,
-        "EOS_RTC_AddNotifyParticipantStatusChanged" => notify_participant_status as *const () as usize,
+        "EOS_RTC_AddNotifyParticipantStatusChanged" => {
+            notify_participant_status as *const () as usize
+        }
         "EOS_RTC_AddNotifyDisconnected"
         | "EOS_RTC_AddNotifyRoomBeforeJoin"
         | "EOS_RTC_AddNotifyRoomStatisticsUpdated"
@@ -172,19 +181,25 @@ pub(super) fn resolve(name: &str) -> Option<usize> {
         "EOS_RTCAudio_UpdateSendingVolume" => update_sending_volume as *const () as usize,
         "EOS_RTCAudio_UpdateReceivingVolume" => update_receiving_volume as *const () as usize,
         "EOS_RTCAudio_UpdateParticipantVolume" => update_participant_volume as *const () as usize,
-        "EOS_RTCAudio_AddNotifyParticipantUpdated" => notify_audio_participant as *const () as usize,
-        "EOS_RTCAudio_AddNotifyAudioBeforeRender" => notify_before_render as *const () as usize,
-        "EOS_RTCAudio_RegisterPlatformUser" | "EOS_RTCAudio_UnregisterPlatformUser" => platform_user as *const () as usize,
-        "EOS_RTCAudio_QueryInputDevicesInformation" | "EOS_RTCAudio_QueryOutputDevicesInformation" => {
-            query_devices as *const () as usize
+        "EOS_RTCAudio_AddNotifyParticipantUpdated" => {
+            notify_audio_participant as *const () as usize
         }
-        "EOS_RTCAudio_GetInputDevicesCount" | "EOS_RTCAudio_GetAudioInputDevicesCount" => input_count as *const () as usize,
-        "EOS_RTCAudio_GetOutputDevicesCount" | "EOS_RTCAudio_GetAudioOutputDevicesCount" => output_count as *const () as usize,
+        "EOS_RTCAudio_AddNotifyAudioBeforeRender" => notify_before_render as *const () as usize,
+        "EOS_RTCAudio_RegisterPlatformUser" | "EOS_RTCAudio_UnregisterPlatformUser" => {
+            platform_user as *const () as usize
+        }
+        "EOS_RTCAudio_QueryInputDevicesInformation"
+        | "EOS_RTCAudio_QueryOutputDevicesInformation" => query_devices as *const () as usize,
+        "EOS_RTCAudio_GetInputDevicesCount" | "EOS_RTCAudio_GetAudioInputDevicesCount" => {
+            input_count as *const () as usize
+        }
+        "EOS_RTCAudio_GetOutputDevicesCount" | "EOS_RTCAudio_GetAudioOutputDevicesCount" => {
+            output_count as *const () as usize
+        }
         "EOS_RTCAudio_CopyInputDeviceInformationByIndex" => copy_input as *const () as usize,
         "EOS_RTCAudio_CopyOutputDeviceInformationByIndex" => copy_output as *const () as usize,
-        "EOS_RTCAudio_InputDeviceInformation_Release" | "EOS_RTCAudio_OutputDeviceInformation_Release" => {
-            release_device as *const () as usize
-        }
+        "EOS_RTCAudio_InputDeviceInformation_Release"
+        | "EOS_RTCAudio_OutputDeviceInformation_Release" => release_device as *const () as usize,
         "EOS_RTCAudio_GetAudioInputDeviceByIndex" => input_by_index as *const () as usize,
         "EOS_RTCAudio_GetAudioOutputDeviceByIndex" => output_by_index as *const () as usize,
         "EOS_RTCAudio_SetInputDeviceSettings" => input_settings as *const () as usize,
@@ -295,7 +310,13 @@ struct PeerVolume {
 fn complete<T: Send + 'static>(cb: usize, cd: usize, r: i32, local: usize, room: &str, tail: T) {
     let room = intern(room) as usize;
     later(move || {
-        let info = RoomDone { result: r, client_data: cd, local, room: room as *const c_char, tail };
+        let info = RoomDone {
+            result: r,
+            client_data: cd,
+            local,
+            room: room as *const c_char,
+            tail,
+        };
         unsafe { call(cb, &info) };
     });
 }
@@ -413,7 +434,11 @@ crate::sys::ffi::ffi_fn! {
 /// after that hears, on the next tick, who is already there (only it; earlier
 /// listeners heard the joins as they happened). Not once it's removed: its client data
 /// may be freed by then.
-fn replay_members(o: *const RoomOptions, id: u64, f: impl Fn(usize, *const c_char, usize) + Send + 'static) {
+fn replay_members(
+    o: *const RoomOptions,
+    id: u64,
+    f: impl Fn(usize, *const c_char, usize) + Send + 'static,
+) {
     let Some((_, room)) = room_of(o) else { return };
     let members = voice::members(&key(&room));
     if members.is_empty() {
@@ -548,7 +573,14 @@ fn update_volume(o: *const VolumeOptions, cd: usize, cb: usize, set: impl Fn(&st
     let o = unsafe { &*o };
     let room = str_of(o.RoomName);
     let ok = set(&key(&room), o.Volume);
-    complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.Volume);
+    complete(
+        cb,
+        cd,
+        if ok { SUCCESS } else { NOT_FOUND },
+        o.LocalUserId,
+        &room,
+        o.Volume,
+    );
 }
 
 #[allow(non_snake_case)]
@@ -640,7 +672,10 @@ struct IndexOptions {
 fn device_list(output: bool) -> Vec<(voice::Endpoint, bool)> {
     let snap = voice::snapshot();
     let side = snap.side(output);
-    side.list.iter().map(|e| (e.clone(), side.system.as_deref() == Some(e.id.as_str()))).collect()
+    side.list
+        .iter()
+        .map(|e| (e.clone(), side.system.as_deref() == Some(e.id.as_str())))
+        .collect()
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -660,7 +695,10 @@ unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> 
         return INVALID_PARAMETERS;
     }
     unsafe { *out = 0 };
-    let Some((e, default)) = device_list(output).into_iter().nth(unsafe { (*o).DeviceIndex } as usize) else {
+    let Some((e, default)) = device_list(output)
+        .into_iter()
+        .nth(unsafe { (*o).DeviceIndex } as usize)
+    else {
         return NOT_FOUND;
     };
     let mut keep = Vec::new();
@@ -697,21 +735,29 @@ crate::sys::ffi::ffi_fn! {
 fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     struct Kept(DeviceInfo);
     unsafe impl Send for Kept {}
-    static KEPT: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>> = LazyLock::new(|| Mutex::new("eos.rtc.kept", Default::default()));
+    static KEPT: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>> =
+        LazyLock::new(|| Mutex::new("eos.rtc.kept", Default::default()));
     if o.is_null() {
         return 0;
     }
-    let Some((e, default)) = device_list(output).into_iter().nth(unsafe { (*o).DeviceIndex } as usize) else { return 0 };
+    let Some((e, default)) = device_list(output)
+        .into_iter()
+        .nth(unsafe { (*o).DeviceIndex } as usize)
+    else {
+        return 0;
+    };
     let mut kept = crate::sys::lock(&KEPT);
-    *kept.entry((output, e.id.clone(), e.name.clone(), default)).or_insert_with(|| {
-        let info = Box::leak(Box::new(Kept(DeviceInfo {
-            ApiVersion: 1,
-            bDefaultDevice: default as i32,
-            DeviceId: intern(&e.id),
-            DeviceName: intern(&e.name),
-        })));
-        &info.0 as *const DeviceInfo as usize
-    })
+    *kept
+        .entry((output, e.id.clone(), e.name.clone(), default))
+        .or_insert_with(|| {
+            let info = Box::leak(Box::new(Kept(DeviceInfo {
+                ApiVersion: 1,
+                bDefaultDevice: default as i32,
+                DeviceId: intern(&e.id),
+                DeviceName: intern(&e.name),
+            })));
+            &info.0 as *const DeviceInfo as usize
+        })
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -745,15 +791,30 @@ struct DeviceSettingsInfo {
 
 /// The game's device: an empty id is the default device.
 unsafe fn choose(o: *const DeviceSettingsOptions, output: bool) -> String {
-    let id = if o.is_null() { String::new() } else { str_of(unsafe { (*o).RealDeviceId }) };
-    voice::choose_device(output, if id.is_empty() { voice::Choice::System } else { voice::Choice::Device(id.clone()) });
+    let id = if o.is_null() {
+        String::new()
+    } else {
+        str_of(unsafe { (*o).RealDeviceId })
+    };
+    voice::choose_device(
+        output,
+        if id.is_empty() {
+            voice::Choice::System
+        } else {
+            voice::Choice::Device(id.clone())
+        },
+    );
     id
 }
 
 unsafe fn device_settings(o: *const DeviceSettingsOptions, cd: usize, cb: usize, output: bool) {
     let device = intern(&unsafe { choose(o, output) }) as usize;
     later(move || {
-        let info = DeviceSettingsInfo { result: SUCCESS, client_data: cd, device: device as *const c_char };
+        let info = DeviceSettingsInfo {
+            result: SUCCESS,
+            client_data: cd,
+            device: device as *const c_char,
+        };
         unsafe { call(cb, &info) };
     });
 }
@@ -910,7 +971,11 @@ struct LobbyRoomOptions {
 
 /// Whether we're in `lobby` and it has a voice room.
 fn in_room_lobby(lobby: &str) -> bool {
-    lan().is_some_and(|l| l.my_lobbies("eos.lobby").iter().any(|x| x.id == lobby && lobby_has_room(x)))
+    lan().is_some_and(|l| {
+        l.my_lobbies("eos.lobby")
+            .iter()
+            .any(|x| x.id == lobby && lobby_has_room(x))
+    })
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -973,7 +1038,11 @@ struct LobbyRoomDone {
 fn lobby_done(cb: usize, cd: usize, r: i32, lobby: &str) {
     let lobby = intern(lobby) as usize;
     later(move || {
-        let info = LobbyRoomDone { result: r, client_data: cd, lobby: lobby as *const c_char };
+        let info = LobbyRoomDone {
+            result: r,
+            client_data: cd,
+            lobby: lobby as *const c_char,
+        };
         unsafe { call(cb, &info) };
     });
 }
@@ -1054,7 +1123,12 @@ fn sync_lobby_rooms() {
 fn sync_lobby_rooms_now() {
     let Some(lan) = lan() else { return };
     // Only lobbies with a voice room: each joined as the game asked for it.
-    let lobbies: Vec<String> = lan.my_lobbies("eos.lobby").into_iter().filter(lobby_has_room).map(|l| l.id).collect();
+    let lobbies: Vec<String> = lan
+        .my_lobbies("eos.lobby")
+        .into_iter()
+        .filter(lobby_has_room)
+        .map(|l| l.id)
+        .collect();
     let mut changes = Vec::new();
     {
         let mut rooms = crate::sys::lock(&LOBBY_ROOMS);
@@ -1064,7 +1138,11 @@ fn sync_lobby_rooms_now() {
                 changes.push((l.clone(), true));
             }
         }
-        let gone: Vec<String> = rooms.keys().filter(|l| !lobbies.contains(l)).cloned().collect();
+        let gone: Vec<String> = rooms
+            .keys()
+            .filter(|l| !lobbies.contains(l))
+            .cloned()
+            .collect();
         for l in gone {
             if rooms.remove(&l) == Some(true) {
                 changes.push((l, false));
@@ -1074,7 +1152,10 @@ fn sync_lobby_rooms_now() {
     for (l, join) in changes {
         let room = key(&lobby_room(&l));
         if join {
-            let wish = crate::sys::lock(&LOBBY_WISHES).get(&l).copied().unwrap_or_default();
+            let wish = crate::sys::lock(&LOBBY_WISHES)
+                .get(&l)
+                .copied()
+                .unwrap_or_default();
             voice::join(lan, &room, !wish.manual_in, !wish.manual_out);
             if wish.muted {
                 voice::set_sending(&room, false);
@@ -1155,7 +1236,9 @@ pub fn pump(lan: &Lan) {
     voice::pump(lan);
     let me = local();
     for k in voice::rooms() {
-        let Some(room) = k.strip_prefix("eos:") else { continue };
+        let Some(room) = k.strip_prefix("eos:") else {
+            continue;
+        };
         let name = intern(room);
         for ev in voice::take(&k) {
             match ev {
@@ -1256,7 +1339,10 @@ mod tests {
         assert_eq!(offset_of!(JoinRoomOptions, Flags), 48);
         assert_eq!(offset_of!(JoinRoomOptions, bManualAudioOutputEnabled), 56);
         assert_eq!(offset_of!(ParticipantStatusInfo, ParticipantStatus), 32);
-        assert_eq!(offset_of!(ParticipantStatusInfo, bParticipantInBlocklist), 48);
+        assert_eq!(
+            offset_of!(ParticipantStatusInfo, bParticipantInBlocklist),
+            48
+        );
         assert_eq!(offset_of!(BeforeRenderInfo, ParticipantId), 32);
         assert_eq!(offset_of!(DataReceivedInfo, Data), 32);
         assert_eq!(offset_of!(AudioBuffer, SampleRate), 20);
@@ -1286,10 +1372,21 @@ mod tests {
         let (other_url, other_token) = (CString::new("").unwrap(), CString::new("x").unwrap());
         let a = options(ids::puid(PeerId([1; 16])), &room, &token, &url);
         let b = options(ids::puid(PeerId([2; 16])), &room, &other_token, &other_url);
-        assert_eq!(join_target(&a), Some(("rallyhere-abc".to_string(), "eos:rallyhere-abc".to_string())));
-        assert_eq!(join_target(&a), join_target(&b), "another user, token and base URL: the same room");
+        assert_eq!(
+            join_target(&a),
+            Some(("rallyhere-abc".to_string(), "eos:rallyhere-abc".to_string()))
+        );
+        assert_eq!(
+            join_target(&a),
+            join_target(&b),
+            "another user, token and base URL: the same room"
+        );
         let none = CString::new("").unwrap();
-        assert_eq!(join_target(&options(0, &none, &token, &url)), None, "no room name is refused");
+        assert_eq!(
+            join_target(&options(0, &none, &token, &url)),
+            None,
+            "no room name is refused"
+        );
     }
 
     #[test]
@@ -1308,7 +1405,10 @@ mod tests {
             ApiVersion: i32,
         }
         let v0 = LocalRtcOptionsV0 { ApiVersion: 0 };
-        assert_eq!(RoomWish::of(&v0 as *const LocalRtcOptionsV0 as usize), RoomWish::default());
+        assert_eq!(
+            RoomWish::of(&v0 as *const LocalRtcOptionsV0 as usize),
+            RoomWish::default()
+        );
 
         // Version 1 already includes bLocalAudioDeviceInputStartsMuted (v2 added Reserved).
         let v1 = LocalRtcOptions {
@@ -1319,7 +1419,14 @@ mod tests {
             bLocalAudioDeviceInputStartsMuted: 1,
         };
         let wish1 = RoomWish::of(&v1 as *const LocalRtcOptions as usize);
-        assert_eq!(wish1, RoomWish { manual_in: true, manual_out: false, muted: true });
+        assert_eq!(
+            wish1,
+            RoomWish {
+                manual_in: true,
+                manual_out: false,
+                muted: true
+            }
+        );
 
         let v2 = LocalRtcOptions {
             ApiVersion: 2,
@@ -1329,7 +1436,14 @@ mod tests {
             bLocalAudioDeviceInputStartsMuted: 1,
         };
         let wish2 = RoomWish::of(&v2 as *const LocalRtcOptions as usize);
-        assert_eq!(wish2, RoomWish { manual_in: false, manual_out: true, muted: true });
+        assert_eq!(
+            wish2,
+            RoomWish {
+                manual_in: false,
+                manual_out: true,
+                muted: true
+            }
+        );
     }
 
     #[test]
@@ -1354,20 +1468,49 @@ mod tests {
         }
         assert!(resolve("EOS_RTC_Unknown").is_none());
 
-        assert_eq!(unsafe { send_audio(0, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { send_data(0, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { send_audio(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { send_data(0, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
 
         let mut len = 64u32;
         let mut buf = [0 as c_char; 64];
-        assert_eq!(unsafe { get_rtc_room_name(0, std::ptr::null(), buf.as_mut_ptr(), &mut len) }, INVALID_PARAMETERS);
-        let lopt = LobbyRoomOptions { ApiVersion: 1, LobbyId: c"no-such-lobby".as_ptr(), LocalUserId: 0, LocalRTCOptions: 0 };
-        assert_eq!(unsafe { get_rtc_room_name(0, &lopt, buf.as_mut_ptr(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { get_rtc_room_name(0, &lopt, buf.as_mut_ptr(), &mut len) }, NOT_FOUND);
+        assert_eq!(
+            unsafe { get_rtc_room_name(0, std::ptr::null(), buf.as_mut_ptr(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        let lopt = LobbyRoomOptions {
+            ApiVersion: 1,
+            LobbyId: c"no-such-lobby".as_ptr(),
+            LocalUserId: 0,
+            LocalRTCOptions: 0,
+        };
+        assert_eq!(
+            unsafe { get_rtc_room_name(0, &lopt, buf.as_mut_ptr(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { get_rtc_room_name(0, &lopt, buf.as_mut_ptr(), &mut len) },
+            NOT_FOUND
+        );
 
         let mut connected = 0i32;
-        assert_eq!(unsafe { is_rtc_room_connected(0, std::ptr::null(), &mut connected) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { is_rtc_room_connected(0, &lopt, std::ptr::null_mut()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { is_rtc_room_connected(0, &lopt, &mut connected) }, NOT_FOUND);
+        assert_eq!(
+            unsafe { is_rtc_room_connected(0, std::ptr::null(), &mut connected) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { is_rtc_room_connected(0, &lopt, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { is_rtc_room_connected(0, &lopt, &mut connected) },
+            NOT_FOUND
+        );
     }
 
     #[test]

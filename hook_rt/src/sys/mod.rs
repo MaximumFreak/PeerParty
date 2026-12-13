@@ -23,8 +23,8 @@ pub mod vtable;
 pub mod win;
 pub mod wine;
 
-use std::sync::OnceLock;
 use peerparty_core::sync::{Mutex, MutexGuard, traced};
+use std::sync::OnceLock;
 
 static STARTING_FN: OnceLock<fn() -> bool> = OnceLock::new();
 static IN_LOADER_FN: OnceLock<fn() -> bool> = OnceLock::new();

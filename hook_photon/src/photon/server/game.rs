@@ -4,8 +4,10 @@ use std::net::{IpAddr, SocketAddr};
 use super::super::enet::Peer;
 use super::super::message::Proto;
 use super::super::value::*;
+use super::{
+    EMPTY_ROOM_TTL_MAX, PENDING_GAME_TTL, Player, Role, err, flag, is_custom, prop, socket_role,
+};
 use crate::util::crypto::Aes256;
-use super::{Player, Role, EMPTY_ROOM_TTL_MAX, PENDING_GAME_TTL, err, flag, is_custom, prop, socket_role};
 
 pub(super) type AppKey = (String, String);
 pub(super) type LobbyKey = (AppKey, String, u8);
@@ -134,14 +136,42 @@ impl Game {
     /// Luxon `Game::get_game_props`.
     pub(super) fn props(&self) -> Table {
         let mut t = self.custom.clone();
-        table_set(&mut t, Value::Byte(prop::MAX_PLAYERS), Value::Byte(self.max_players));
-        table_set(&mut t, Value::Byte(prop::IS_VISIBLE), Value::Bool(self.visible));
+        table_set(
+            &mut t,
+            Value::Byte(prop::MAX_PLAYERS),
+            Value::Byte(self.max_players),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::IS_VISIBLE),
+            Value::Bool(self.visible),
+        );
         table_set(&mut t, Value::Byte(prop::IS_OPEN), Value::Bool(self.open));
-        table_set(&mut t, Value::Byte(prop::PLAYER_TTL), Value::Int(self.player_ttl));
-        table_set(&mut t, Value::Byte(prop::EMPTY_ROOM_TTL), Value::Int(self.empty_ttl));
-        table_set(&mut t, Value::Byte(prop::MASTER_CLIENT_ID), Value::Int(self.master));
-        table_set(&mut t, Value::Byte(prop::LOBBY_PROPERTIES), Value::Strs(self.lobby_props.clone()));
-        table_set(&mut t, Value::Byte(prop::PLAYER_COUNT), Value::Byte(self.count()));
+        table_set(
+            &mut t,
+            Value::Byte(prop::PLAYER_TTL),
+            Value::Int(self.player_ttl),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::EMPTY_ROOM_TTL),
+            Value::Int(self.empty_ttl),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::MASTER_CLIENT_ID),
+            Value::Int(self.master),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::LOBBY_PROPERTIES),
+            Value::Strs(self.lobby_props.clone()),
+        );
+        table_set(
+            &mut t,
+            Value::Byte(prop::PLAYER_COUNT),
+            Value::Byte(self.count()),
+        );
         t
     }
 
@@ -150,7 +180,10 @@ impl Game {
         let mut t = vec![
             (Value::Byte(prop::PLAYER_COUNT), Value::Byte(self.count())),
             (Value::Byte(prop::IS_OPEN), Value::Bool(self.open)),
-            (Value::Byte(prop::MAX_PLAYERS), Value::Byte(self.max_players)),
+            (
+                Value::Byte(prop::MAX_PLAYERS),
+                Value::Byte(self.max_players),
+            ),
         ];
         if let Some(v) = table_get(&self.custom, &Value::Byte(prop::MAX_PLAYERS_INT)) {
             t.push((Value::Byte(prop::MAX_PLAYERS_INT), v.clone()));
@@ -186,7 +219,10 @@ impl Game {
     /// property matches null).
     /// A lobby property by name, for SQL filters.
     pub(super) fn sql_prop(&self, name: &str) -> Option<Value> {
-        self.custom.iter().find(|(k, _)| matches!(k, Value::Str(s) if s.eq_ignore_ascii_case(name))).map(|(_, v)| v.clone())
+        self.custom
+            .iter()
+            .find(|(k, _)| matches!(k, Value::Str(s) if s.eq_ignore_ascii_case(name)))
+            .map(|(_, v)| v.clone())
     }
 
     pub(super) fn matches(&self, expected: &Table) -> bool {
@@ -276,24 +312,43 @@ impl Game {
 
     /// Luxon `Game::validate_join`, with expected users that expire and the
     /// CheckUserOnJoin relaxation for different IP addresses (see the module docs).
-    pub(super) fn validate_join(&self, user: &str, ip: IpAddr, now: i64) -> Result<(), (i16, &'static str)> {
+    pub(super) fn validate_join(
+        &self,
+        user: &str,
+        ip: IpAddr,
+        now: i64,
+    ) -> Result<(), (i16, &'static str)> {
         if !self.created {
             return Err((err::GAME_DOES_NOT_EXIST, "Game does not exist"));
         }
         if !self.open {
             return Err((err::GAME_CLOSED, "Game is closed"));
         }
-        let reserved = self.expected.iter().filter(|(u, t)| **t > now && u.as_str() != user).count();
+        let reserved = self
+            .expected
+            .iter()
+            .filter(|(u, t)| **t > now && u.as_str() != user)
+            .count();
         if self.max_players > 0 && self.actors.len() + reserved + 1 > self.max_players as usize {
             return Err((err::GAME_FULL, "Game is full"));
         }
         if self.actors.len() + 1 > 254 {
             return Err((err::ACTOR_LIST_FULL, "Game is full"));
         }
-        if self.flags & flag::CHECK_USER_ON_JOIN != 0 && self.actors.iter().any(|a| a.user_id == user && a.ip == ip && a.inactive_until.is_none()) {
+        if self.flags & flag::CHECK_USER_ON_JOIN != 0
+            && self
+                .actors
+                .iter()
+                .any(|a| a.user_id == user && a.ip == ip && a.inactive_until.is_none())
+        {
             return Err((err::ALREADY_JOINED, "Game already joined"));
         }
-        if !user.is_empty() && self.actors.iter().any(|a| a.user_id == user && a.inactive_until.is_some()) {
+        if !user.is_empty()
+            && self
+                .actors
+                .iter()
+                .any(|a| a.user_id == user && a.inactive_until.is_some())
+        {
             return Err((err::FOUND_INACTIVE_JOINER, "Found inactive UserId"));
         }
         Ok(())
@@ -303,12 +358,22 @@ impl Game {
     /// A user id is whatever the game sends, so it alone doesn't give the actor back:
     /// the rejoin must come from the PeerParty player the actor joined as, when that is
     /// known (another player is told the user id isn't there, as Photon would).
-    pub(super) fn validate_rejoin(&self, user: &str, player: Option<Player>) -> Result<i32, (i16, &'static str)> {
+    pub(super) fn validate_rejoin(
+        &self,
+        user: &str,
+        player: Option<Player>,
+    ) -> Result<i32, (i16, &'static str)> {
         if !self.created {
             return Err((err::GAME_DOES_NOT_EXIST, "Game does not exist"));
         }
-        match self.actors.iter().find(|a| !user.is_empty() && a.user_id == user) {
-            Some(a) if a.player.is_some() && a.player != player => Err((err::REJOINER_NOT_FOUND, "UserId not found")),
+        match self
+            .actors
+            .iter()
+            .find(|a| !user.is_empty() && a.user_id == user)
+        {
+            Some(a) if a.player.is_some() && a.player != player => {
+                Err((err::REJOINER_NOT_FOUND, "UserId not found"))
+            }
             Some(a) if a.inactive_until.is_some() => Ok(a.nr),
             Some(_) => Err((err::FOUND_ACTIVE_JOINER, "Found active UserId")),
             None => Err((err::REJOINER_NOT_FOUND, "UserId not found")),
@@ -327,7 +392,13 @@ impl Game {
 /// Value equality for property matching: numbers compare by value whatever their
 /// width (clients send MaxPlayers as byte or int).
 pub(super) fn same(a: &Value, b: &Value) -> bool {
-    let num = |v: &Value| if matches!(v, Value::Bool(_)) { None } else { v.as_i64() };
+    let num = |v: &Value| {
+        if matches!(v, Value::Bool(_)) {
+            None
+        } else {
+            v.as_i64()
+        }
+    };
     match (num(a), num(b)) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,

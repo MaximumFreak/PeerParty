@@ -19,7 +19,6 @@
 //! A copy alone (`host::run`) has no block: its hook holds the controllers back while
 //! the overlay shows, as before (`HostMsg::Overlay`).
 
-
 #[cfg(any(windows, unix))]
 mod direct;
 #[cfg(any(unix, test))]
@@ -33,15 +32,15 @@ mod tests;
 #[allow(unused_imports)]
 #[cfg(windows)]
 pub use raw::RawInput;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use routing::route_profile;
 #[allow(unused_imports)]
 pub use routing::{
     Devices, DirectKbTarget, DirectMouseTarget, DirectRouting, Kbm, KbmDeviceInfo, KbmKind,
     RawEvent, compute_pad_standby, pad_standby_env_enabled, reading_pad, reading_wheel, route,
     virtual_pad, xinput_buttons,
 };
-#[cfg(test)]
-#[allow(unused_imports)]
-pub use routing::route_profile;
 pub use shm::InputBlock;
 #[cfg(windows)]
 pub use shm::InputMapping;
@@ -191,7 +190,9 @@ impl InputHub {
     pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
         let mut next = vec![(pad::State::default(), 0u32); new_len];
         for &(old, new) in old_to_new {
-            if new < new_len && let Some(prev) = self.last_pads.get(old) {
+            if new < new_len
+                && let Some(prev) = self.last_pads.get(old)
+            {
                 next[new] = *prev;
             }
         }
@@ -266,7 +267,8 @@ impl InputHub {
     /// moves on for each one whose state changed), the keyboards and mice, the wheels.
     pub fn devices(&mut self) -> Devices {
         let readings = self.pads.readings();
-        self.last_pads.resize(readings.len(), (pad::State::default(), 0));
+        self.last_pads
+            .resize(readings.len(), (pad::State::default(), 0));
         let mut pads = Vec::with_capacity(readings.len());
         let mut pad_wheels = Vec::with_capacity(readings.len());
         let mut pad_names = Vec::with_capacity(readings.len());
@@ -290,14 +292,26 @@ impl InputHub {
             pad_claim_press.push(r.claim_press);
         }
         let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
-        Devices { pads, pad_wheels, pad_names, pad_claim_press, keyboards, mice, wheels: self.wheels.clone(), pairs: self.pairs.clone() }
+        Devices {
+            pads,
+            pad_wheels,
+            pad_names,
+            pad_claim_press,
+            keyboards,
+            mice,
+            wheels: self.wheels.clone(),
+            pairs: self.pairs.clone(),
+        }
     }
 
     /// Updates the lock-free direct routing table used by the dedicated high-priority
     /// Raw Input thread so pinned keyboards and mice write straight into SHM and post
     /// directly to their target game windows with zero host-tick wait.
     pub fn set_direct_routing(&mut self, routing: DirectRouting) {
-        if !routing.keyboards.is_empty() || !routing.mice.is_empty() || routing.shared_mouse.is_some() {
+        if !routing.keyboards.is_empty()
+            || !routing.mice.is_empty()
+            || routing.shared_mouse.is_some()
+        {
             self.want_kbm();
         }
         #[cfg(windows)]
@@ -342,7 +356,9 @@ impl InputHub {
         self.scratch_pinned_kbs.clear();
         self.scratch_pinned_mice.clear();
         for (i, p) in profiles.iter().enumerate() {
-            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.is_gone()) {
+            if p.mode == InstanceInputMode::WatchOnly
+                || !instances.get(i).is_some_and(|inst| !inst.is_gone())
+            {
                 continue;
             }
             if let KbmDeviceBinding::Pinned(k) = p.keyboard {
@@ -361,21 +377,40 @@ impl InputHub {
         let pinned_kbs = &self.scratch_pinned_kbs;
         let pinned_mice = &self.scratch_pinned_mice;
         for (idx, inst) in instances.iter_mut().enumerate() {
-            let Some(block) = inst.input_block_mut() else { continue };
-            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
-            let Some(prof) = profiles.get(idx) else { continue };
+            let Some(block) = inst.input_block_mut() else {
+                continue;
+            };
+            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else {
+                continue;
+            };
+            let Some(prof) = profiles.get(idx) else {
+                continue;
+            };
             if prof.mode == InstanceInputMode::WatchOnly {
                 continue;
             }
             let is_focus = focus == Some(idx);
             let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
-            let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
+            let idle_pane = PaneProjection {
+                compositor_hwnd: pane_hwnd,
+                ..Default::default()
+            };
+            let active_focus_pane = PaneProjection {
+                compositor_hwnd: pane_hwnd,
+                ..focus_pane
+            };
             s.pane = idle_pane;
             let shared_kbm = if is_focus
-                && (prof.keyboard == KbmDeviceBinding::Shared || prof.mouse == KbmDeviceBinding::Shared)
+                && (prof.keyboard == KbmDeviceBinding::Shared
+                    || prof.mouse == KbmDeviceBinding::Shared)
             {
-                Some(combined_excluding(&k.keyboards, &k.mice, focus_cursor, pinned_kbs, pinned_mice))
+                Some(combined_excluding(
+                    &k.keyboards,
+                    &k.mice,
+                    focus_cursor,
+                    pinned_kbs,
+                    pinned_mice,
+                ))
             } else {
                 None
             };
@@ -442,20 +477,36 @@ impl InputHub {
             {
                 continue;
             }
-            let Some(prof) = profiles.get(idx) else { continue };
+            let Some(prof) = profiles.get(idx) else {
+                continue;
+            };
             if prof.mode == InstanceInputMode::WatchOnly {
                 continue;
             }
-            let Some(block) = inst.input_block_mut() else { continue };
-            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
+            let Some(block) = inst.input_block_mut() else {
+                continue;
+            };
+            let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else {
+                continue;
+            };
             let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
-            let mut pads = [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+            let mut pads =
+                [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
             let mut pad_count = 0usize;
             let mut claim_mask = 0u32;
             let mut wheel = VirtualWheel::default();
-            for (port, &flat) in flat_seats.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE).enumerate() {
+            for (port, &flat) in flat_seats
+                .iter()
+                .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+                .enumerate()
+            {
                 let p = self.scratch_pads.get(flat).copied().unwrap_or_default();
-                if self.scratch_pad_claim_press.get(flat).copied().unwrap_or(false) {
+                if self
+                    .scratch_pad_claim_press
+                    .get(flat)
+                    .copied()
+                    .unwrap_or(false)
+                {
                     claim_mask |= 1u32 << port;
                 }
                 if !wheel.connected
@@ -482,7 +533,8 @@ impl InputHub {
     /// from the latest controller poll without allocating `Vec`s, `String`s, or cloning `HashMap`s.
     fn refresh_pad_scratch(&mut self) {
         self.pads.fill_readings(&mut self.scratch_readings, false);
-        self.last_pads.resize(self.scratch_readings.len(), (pad::State::default(), 0));
+        self.last_pads
+            .resize(self.scratch_readings.len(), (pad::State::default(), 0));
         self.scratch_pads.clear();
         self.scratch_pad_wheels.clear();
         self.scratch_pad_claim_press.clear();
@@ -541,7 +593,9 @@ impl InputHub {
         }
         if multi_mouse
             && let Some(f) = focus
-            && profiles.get(f).is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+            && profiles
+                .get(f)
+                .is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
             && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
         {
             self.scratch_unpinned_mice.clear();
@@ -550,14 +604,25 @@ impl InputHub {
             #[cfg(any(windows, unix))]
             {
                 let mut k = raw_kbm().lock();
-                unpinned.extend(k.mice.keys().copied().filter(|id| !pinned_bounds.contains(id)));
+                unpinned.extend(
+                    k.mice
+                        .keys()
+                        .copied()
+                        .filter(|id| !pinned_bounds.contains(id)),
+                );
                 for &id in unpinned.iter() {
                     k.set_bounds(id, w, h);
                 }
             }
             #[cfg(not(any(windows, unix)))]
             {
-                unpinned.extend(self.kbm.mice.keys().copied().filter(|id| !pinned_bounds.contains(id)));
+                unpinned.extend(
+                    self.kbm
+                        .mice
+                        .keys()
+                        .copied()
+                        .filter(|id| !pinned_bounds.contains(id)),
+                );
                 for &id in unpinned.iter() {
                     self.kbm.set_bounds(id, w, h);
                 }
@@ -574,7 +639,9 @@ impl InputHub {
         self.scratch_pinned_kbs.clear();
         self.scratch_pinned_mice.clear();
         for (i, p) in profiles.iter().enumerate() {
-            if p.mode == InstanceInputMode::WatchOnly || !instances.get(i).is_some_and(|inst| !inst.is_gone()) {
+            if p.mode == InstanceInputMode::WatchOnly
+                || !instances.get(i).is_some_and(|inst| !inst.is_gone())
+            {
                 continue;
             }
             if let KbmDeviceBinding::Pinned(k) = p.keyboard {
@@ -597,8 +664,14 @@ impl InputHub {
                 let prof = profiles.get(idx).unwrap_or(&default_prof);
                 let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
                 let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-                let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
-                let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
+                let idle_pane = PaneProjection {
+                    compositor_hwnd: pane_hwnd,
+                    ..Default::default()
+                };
+                let active_focus_pane = PaneProjection {
+                    compositor_hwnd: pane_hwnd,
+                    ..focus_pane
+                };
                 let mut snapshot = route_profile_from(
                     prof,
                     flat_seats,
@@ -622,7 +695,11 @@ impl InputHub {
                     .any(|&flat| self.scratch_pads.get(flat).is_some_and(|p| p.connected));
                 let standby_active = compute_pad_standby(
                     prof,
-                    if snapshot.mode == InputMode::Virtual { snapshot.any_pad_connected() } else { any_seated_connected },
+                    if snapshot.mode == InputMode::Virtual {
+                        snapshot.any_pad_connected()
+                    } else {
+                        any_seated_connected
+                    },
                     has_any_physical_pad,
                     self.standby_enabled,
                     &mut self.standby_latched[idx],
@@ -630,7 +707,10 @@ impl InputHub {
                 if (snapshot.mode == InputMode::Virtual && standby_active)
                     || (snapshot.mode == InputMode::BlockAll
                         && prof.mode != InstanceInputMode::WatchOnly
-                        && (standby_active || (any_seated_connected && self.standby_enabled && !prof.pads.is_empty())))
+                        && (standby_active
+                            || (any_seated_connected
+                                && self.standby_enabled
+                                && !prof.pads.is_empty())))
                 {
                     snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
                 }
@@ -654,12 +734,19 @@ impl InputHub {
                     .enumerate()
                     .filter_map(|(port, &flat)| {
                         let p = snapshot.pad_at(port).filter(|p| p.connected)?;
-                        let name = named.get(flat).and_then(|r| r.as_ref()).map_or("pad", |r| r.name.as_str());
-                        Some(format!("port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})", p.xinput_slot, p.hid_key, p.wgi_id))
+                        let name = named
+                            .get(flat)
+                            .and_then(|r| r.as_ref())
+                            .map_or("pad", |r| r.name.as_str());
+                        Some(format!(
+                            "port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})",
+                            p.xinput_slot, p.hid_key, p.wgi_id
+                        ))
                     })
                     .collect();
                 let text = if names.is_empty() && snapshot.is_pad_standby() {
-                    "input: this copy's controller moved away; staying in cloaked standby at rest".into()
+                    "input: this copy's controller moved away; staying in cloaked standby at rest"
+                        .into()
                 } else if names.is_empty() {
                     "input: this copy's controller(s) went away".into()
                 } else {
@@ -678,7 +765,15 @@ impl InputHub {
     pub fn publish<I: InputInstance>(&mut self, instances: &mut [I], overlay_open: bool) {
         let open = vec![overlay_open; instances.len()];
         let held = vec![false; instances.len()];
-        self.publish_session(instances, &open, &held, None, None, PaneProjection::default(), &[]);
+        self.publish_session(
+            instances,
+            &open,
+            &held,
+            None,
+            None,
+            PaneProjection::default(),
+            &[],
+        );
     }
 
     /// Writes each copy's block from its assignment (`route`; `open[i]`: copy `i`'s
@@ -725,15 +820,27 @@ impl InputHub {
                 apply_pad_held(&mut snapshot);
             }
             let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
-            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
+            let idle_pane = PaneProjection {
+                compositor_hwnd: pane_hwnd,
+                ..Default::default()
+            };
             snapshot.pane = idle_pane;
             if let Some((kb, ms)) = focused_kbm
                 && focus == Some(idx)
-                && matches!(inst.input_assignment(), InputAssignment::Controller { .. } | InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD })
+                && matches!(
+                    inst.input_assignment(),
+                    InputAssignment::Controller { .. }
+                        | InputAssignment::KeyboardMouse {
+                            device_id: ANY_KEYBOARD
+                        }
+                )
             {
                 snapshot.keyboard = kb;
                 snapshot.mouse = ms;
-                snapshot.pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
+                snapshot.pane = PaneProjection {
+                    compositor_hwnd: pane_hwnd,
+                    ..focus_pane
+                };
             }
             if let Some(block) = inst.input_block_mut() {
                 block.publish(&snapshot);
@@ -757,7 +864,9 @@ impl InputHub {
                             "input: this copy's controller connected (xinput_slot={:?}, hid_key={:#x})",
                             snapshot.pad.xinput_slot, snapshot.pad.hid_key
                         ),
-                        (false, Some(seat), _) => format!("input: this copy's controller (seat {seat}) went away"),
+                        (false, Some(seat), _) => {
+                            format!("input: this copy's controller (seat {seat}) went away")
+                        }
                         (false, None, _) => "input: this copy's controller went away".into(),
                     };
                     inst.send_host_msg(&peerparty_protocol::ipc::HostMsg::Note { text });
@@ -771,7 +880,11 @@ impl InputHub {
 /// Resolves pane `idx`'s compositor HWND from `pane_hwnds`, falling back to `fallback`
 /// when `pane_hwnds` is empty, shorter than `idx + 1`, or holds `0`.
 fn pane_hwnd_for(pane_hwnds: &[u64], idx: usize, fallback: u64) -> u64 {
-    pane_hwnds.get(idx).copied().filter(|&h| h != 0).unwrap_or(fallback)
+    pane_hwnds
+        .get(idx)
+        .copied()
+        .filter(|&h| h != 0)
+        .unwrap_or(fallback)
 }
 
 /// Holds all controller ports at rest after an overlay close or seat swap while keeping

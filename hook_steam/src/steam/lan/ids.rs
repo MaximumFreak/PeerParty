@@ -4,10 +4,10 @@ use std::sync::atomic::Ordering;
 use peerparty_core::PeerId;
 use peerparty_core::sync::Mutex;
 
+use super::{BOOK, ME, OWN_CHECKED, publish_presence, real};
 use crate::log;
 use crate::net;
 use crate::steam::obj::{call_flat_id, call_real};
-use super::{BOOK, ME, OWN_CHECKED, publish_presence, real};
 
 // ---- ids ----
 
@@ -81,7 +81,9 @@ pub(super) fn dump_max() -> usize {
             x => x.parse().unwrap_or(400),
         };
         if n > 0 {
-            log!("steam-lan dump on (PEERPARTY_STEAM_DUMP): up to {n} packets each way, IDs flagged");
+            log!(
+                "steam-lan dump on (PEERPARTY_STEAM_DUMP): up to {n} packets each way, IDs flagged"
+            );
         }
         n
     })
@@ -103,7 +105,10 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
     let found = crate::steam::ids::find_ids(data, &all);
     let k = {
         let mut g = crate::sys::lock(&SEEN);
-        let c = g.get_or_insert_with(HashMap::new).entry(what.to_string()).or_insert(0);
+        let c = g
+            .get_or_insert_with(HashMap::new)
+            .entry(what.to_string())
+            .or_insert(0);
         if *c >= max || (*c >= 60 && found.is_empty()) {
             return;
         }
@@ -111,8 +116,16 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
         *c
     };
     let who = peer.map(|p| format!(" {}", p)).unwrap_or_default();
-    let found = if found.is_empty() { String::new() } else { format!(" ids=[{}]", found.join(", ")) };
-    log!("steam-lan dump {what}{who} #{k} len={}{found}: {}", data.len(), crate::steam::ids::hex_head(data, 160));
+    let found = if found.is_empty() {
+        String::new()
+    } else {
+        format!(" ids=[{}]", found.join(", "))
+    };
+    log!(
+        "steam-lan dump {what}{who} #{k} len={}{found}: {}",
+        data.len(),
+        crate::steam::ids::hex_head(data, 160)
+    );
 }
 
 /// For the dump: what the game was told for `what` (a lobby's members in order, its
@@ -125,7 +138,10 @@ pub fn dump_answer(what: &str, answer: impl FnOnce() -> String) {
     static LAST: Mutex<Option<HashMap<String, (String, usize)>>> = Mutex::new(None);
     let answer = answer();
     let mut g = crate::sys::lock(&LAST);
-    let e = g.get_or_insert_with(HashMap::new).entry(what.to_string()).or_insert((String::new(), 0));
+    let e = g
+        .get_or_insert_with(HashMap::new)
+        .entry(what.to_string())
+        .or_insert((String::new(), 0));
     if e.0 == answer || e.1 >= max {
         return;
     }
@@ -141,7 +157,9 @@ pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
     if n.any() {
         let (ids, accounts) = (n.ids, n.accounts);
         crate::log_throttled!(3, |k| {
-            log!("steam-lan SteamID clash: swapped {ids} SteamID(s) and {accounts} account ID(s) in what a LAN player sent (n={k})")
+            log!(
+                "steam-lan SteamID clash: swapped {ids} SteamID(s) and {accounts} account ID(s) in what a LAN player sent (n={k})"
+            )
         });
     }
 }
@@ -188,7 +206,9 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
         return net::lan().map(|l| l.me());
     }
     // Our network SteamID, should the game have picked it up.
-    if let Some(lan) = net::lan().filter(|l| id == lan_steam_id(l.me()) && crate::sys::lock(&BOOK).clashed) {
+    if let Some(lan) =
+        net::lan().filter(|l| id == lan_steam_id(l.me()) && crate::sys::lock(&BOOK).clashed)
+    {
         return Some(lan.me());
     }
     lan_peer(id).or_else(|| crate::steam::gs::host_of(id))
@@ -196,7 +216,13 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
 
 /// Decides what SteamID this copy presents to the game, whether `steam_api`'s SteamID
 /// must be mapped to it (`steamown`), and whether the first copy adopts saves under it.
-pub(super) fn resolve_steam_id(first: bool, server: bool, own_id: bool, lan_id: u64, real: Option<u64>) -> (u64, Option<u64>, bool) {
+pub(super) fn resolve_steam_id(
+    first: bool,
+    server: bool,
+    own_id: bool,
+    lan_id: u64,
+    real: Option<u64>,
+) -> (u64, Option<u64>, bool) {
     if server {
         // A dedicated/companion server that also initializes Steam's client API
         // (e.g. TerrariaServer.exe) gets a LAN SteamID while steam_api underneath still
@@ -251,8 +277,13 @@ pub fn my_steam_id() -> u64 {
     let Some(lan) = net::lan() else { return 0 };
     let first = lan.slot() == 0 && !lan.server();
     let real = real_steam_id();
-    let own_id = if first && real.is_some() { own_id_on() } else { false };
-    let (id, map_from, own) = resolve_steam_id(first, lan.server(), own_id, lan_steam_id(lan.me()), real);
+    let own_id = if first && real.is_some() {
+        own_id_on()
+    } else {
+        false
+    };
+    let (id, map_from, own) =
+        resolve_steam_id(first, lan.server(), own_id, lan_steam_id(lan.me()), real);
     if let Some(game) = map_from {
         // steam_api still knows the player by its own SteamID: what goes to it and comes
         // back from it is mapped (steamown.rs).
@@ -266,7 +297,10 @@ pub fn my_steam_id() -> u64 {
     // The first copy waits for the game to fetch its ISteamUser before settling. Once
     // SteamUser is seen and SteamAPI_Init has run, settle anyway if steam_api gave no
     // plausible SteamID when we're assigning this PC's own ID, so presence still publishes.
-    let no_real_needed = first && own_id_on() && crate::steam::obj::seen("SteamUser").is_some() && crate::steam::client_started();
+    let no_real_needed = first
+        && own_id_on()
+        && crate::steam::obj::seen("SteamUser").is_some()
+        && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
         ME.store(id, Ordering::Relaxed);
         if real.is_some() {
@@ -294,16 +328,25 @@ pub fn my_steam_id() -> u64 {
         log!(
             "steam-lan our SteamID is {id} ({})",
             if own {
-                format!("this PC's own, account {}; steam_api's is {}", id as u32, real.unwrap_or(0))
+                format!(
+                    "this PC's own, account {}; steam_api's is {}",
+                    id as u32,
+                    real.unwrap_or(0)
+                )
             } else if first && real.is_some() {
                 "the game's own from steam_api".to_string()
             } else if lan.server() {
                 match real {
-                    Some(game) => format!("a LAN one: this is a dedicated server; steam_api's is {game}"),
+                    Some(game) => {
+                        format!("a LAN one: this is a dedicated server; steam_api's is {game}")
+                    }
                     None => "a LAN one: this is a dedicated server".to_string(),
                 }
             } else if first && no_real_needed {
-                format!("this PC's own, account {}; steam_api gave no SteamID", id as u32)
+                format!(
+                    "this PC's own, account {}; steam_api gave no SteamID",
+                    id as u32
+                )
             } else if let Some(game) = real {
                 format!("a LAN one: another copy has this PC's; steam_api's is {game}")
             } else {
@@ -329,7 +372,14 @@ pub(crate) fn own_id_on() -> bool {
             _ if steam_client_in_game() => (false, "auto: Steam runs the game"),
             _ => (true, "auto: Steam isn't running the game"),
         };
-        log!("steam-lan {} ({why})", if on { "the game gets a SteamID of its own for this PC" } else { "the game keeps steam_api's SteamID" });
+        log!(
+            "steam-lan {} ({why})",
+            if on {
+                "the game gets a SteamID of its own for this PC"
+            } else {
+                "the game keeps steam_api's SteamID"
+            }
+        );
         on
     })
 }
@@ -392,30 +442,46 @@ pub(super) fn lan_friends() -> Vec<(PeerId, String)> {
     v
 }
 
-
 /// The game's Steam app id: `SteamAppId` (the launcher sets it), else `SteamGameId`'s low
 /// 24 bits (Steam sets both for a game it starts), else a `steam_appid.txt` in the
 /// working folder or beside the exe (where steam_api itself looks). Found once.
 pub fn app_id() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| {
-        let env = |k: &str| std::env::var(k).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let env = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        };
         if let Some(id) = env("SteamAppId").filter(|&id| id != 0) {
             return id as u32;
         }
-        if let Some(id) = env("SteamGameId").map(|g| (g & 0xFF_FFFF) as u32).filter(|&id| id != 0) {
+        if let Some(id) = env("SteamGameId")
+            .map(|g| (g & 0xFF_FFFF) as u32)
+            .filter(|&id| id != 0)
+        {
             return id;
         }
         let mut dirs = Vec::new();
         dirs.extend(std::env::current_dir().ok());
-        dirs.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())));
-        dirs.iter().find_map(|d| appid_in(&std::fs::read_to_string(d.join("steam_appid.txt")).ok()?)).unwrap_or(0)
+        dirs.extend(
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|p| p.to_path_buf())),
+        );
+        dirs.iter()
+            .find_map(|d| appid_in(&std::fs::read_to_string(d.join("steam_appid.txt")).ok()?))
+            .unwrap_or(0)
     })
 }
 
 /// The id in a steam_appid.txt's text: its first number.
 pub(super) fn appid_in(text: &str) -> Option<u32> {
-    let digits: String = text.trim_start_matches('\u{feff}').trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = text
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     digits.parse().ok().filter(|&id| id != 0)
 }
-

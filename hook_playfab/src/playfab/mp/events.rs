@@ -1,6 +1,6 @@
+use super::search::on_search_done;
 #[allow(unused_imports)]
 use super::*;
-use super::search::on_search_done;
 
 // ---- lobby events ----
 
@@ -24,7 +24,9 @@ impl State {
     /// holds. As the service does: a game may learn the lobby's properties (the host's
     /// network to connect to) only from that update, and who owns it from MemberAdded.
     pub(super) fn joined(&mut self, lan: &Lan, h: usize, kind: JoinKind, ctx: usize) {
-        let Some(l) = self.lobbies.get_mut(&h) else { return };
+        let Some(l) = self.lobbies.get_mut(&h) else {
+            return;
+        };
         l.phase = Phase::Joined;
         let _ = lan.update(&l.id, None, &l.member_attrs, &[]);
         let (id, entity, ty) = (l.id.clone(), l.entity.clone(), l.ty.clone());
@@ -56,7 +58,11 @@ impl State {
         );
         self.lobby_changes.push(
             JoinCompleted {
-                ty: if kind == JoinKind::Arranged { JOIN_ARRANGED_COMPLETED } else { JOIN_COMPLETED },
+                ty: if kind == JoinKind::Arranged {
+                    JOIN_ARRANGED_COMPLETED
+                } else {
+                    JOIN_COMPLETED
+                },
                 result: S_OK,
                 member: me,
                 ctx,
@@ -74,13 +80,19 @@ impl State {
     }
 
     pub(super) fn join_failed(&mut self, h: usize, kind: JoinKind, ctx: usize, result: i32) {
-        let Some(l) = self.lobbies.get_mut(&h) else { return };
+        let Some(l) = self.lobbies.get_mut(&h) else {
+            return;
+        };
         l.phase = Phase::Gone;
         let me = key(&l.entity, &l.ty);
         log!("pfmp-lan could not join lobby {}: {:#x}", l.id, result);
         self.lobby_changes.push(
             JoinCompleted {
-                ty: if kind == JoinKind::Arranged { JOIN_ARRANGED_COMPLETED } else { JOIN_COMPLETED },
+                ty: if kind == JoinKind::Arranged {
+                    JOIN_ARRANGED_COMPLETED
+                } else {
+                    JOIN_COMPLETED
+                },
                 result,
                 member: me,
                 ctx,
@@ -93,8 +105,15 @@ impl State {
 
     /// We're out of a lobby we were in. `removed` is why, when it's about us (we left,
     /// or were removed); None when the lobby itself went away.
-    pub(super) fn gone(&mut self, h: usize, removed: Option<u32>, leave_ctx: Option<(usize, usize)>) {
-        let Some(l) = self.lobbies.get_mut(&h) else { return };
+    pub(super) fn gone(
+        &mut self,
+        h: usize,
+        removed: Option<u32>,
+        leave_ctx: Option<(usize, usize)>,
+    ) {
+        let Some(l) = self.lobbies.get_mut(&h) else {
+            return;
+        };
         let was_in = matches!(l.phase, Phase::Joined);
         l.phase = Phase::Gone;
         let me = key(&l.entity, &l.ty);
@@ -121,7 +140,11 @@ impl State {
                 Vec::new(),
             );
         }
-        let why = if removed == Some(LOCAL_LEFT) { NO_LOCAL_MEMBERS } else { LOBBY_DELETED };
+        let why = if removed == Some(LOCAL_LEFT) {
+            NO_LOCAL_MEMBERS
+        } else {
+            LOBBY_DELETED
+        };
         self.lobby_changes.push(
             Disconnecting {
                 ty: DISCONNECTING,
@@ -142,12 +165,16 @@ impl State {
 
     /// Brings the game's snapshot of a lobby in line with the LAN's.
     pub(super) fn reconcile(&mut self, lan: &Lan, h: usize) {
-        let Some(l) = self.lobbies.get_mut(&h) else { return };
+        let Some(l) = self.lobbies.get_mut(&h) else {
+            return;
+        };
         l.dirty = false;
         if !matches!(l.phase, Phase::Joined) {
             return;
         }
-        let Some(lobby) = lan.lobby(&l.id) else { return };
+        let Some(lobby) = lan.lobby(&l.id) else {
+            return;
+        };
         let me = l.entity.clone();
         let new = View::of(&lobby);
         let d = diff(&l.view, &new);
@@ -186,7 +213,8 @@ impl State {
         let mut text = Strings::default();
         let search = text.array(&d.search);
         let props = text.array(&d.props);
-        let member_keys: Vec<Vec<usize>> = d.members.iter().map(|(_, _, k)| text.array(k)).collect();
+        let member_keys: Vec<Vec<usize>> =
+            d.members.iter().map(|(_, _, k)| text.array(k)).collect();
         let summaries: Vec<MemberUpdateSummary> = d
             .members
             .iter()
@@ -237,9 +265,17 @@ pub(super) fn pump(s: &mut State) {
         match ev {
             Event::JoinDone { lobby, result } => on_join_done(s, lan, &lobby, result),
             Event::SearchDone { search, results } => on_search_done(s, lan, search, results),
-            Event::MemberStatus { lobby, member, status } => {
-                let Some(h) = s.lobby_of(&lobby) else { continue };
-                if member == lan.me() && matches!(status, MemberStatus::Closed | MemberStatus::Kicked) {
+            Event::MemberStatus {
+                lobby,
+                member,
+                status,
+            } => {
+                let Some(h) = s.lobby_of(&lobby) else {
+                    continue;
+                };
+                if member == lan.me()
+                    && matches!(status, MemberStatus::Closed | MemberStatus::Kicked)
+                {
                     let removed = (status == MemberStatus::Kicked).then_some(LOCAL_REMOVED);
                     if matches!(s.lobbies[&h].phase, Phase::Joined) {
                         s.gone(h, removed, None);
@@ -271,7 +307,12 @@ pub(super) fn pump(s: &mut State) {
         .lobbies
         .iter_mut()
         .filter_map(|(&h, l)| match &mut l.phase {
-            Phase::Joining { kind, ctx, first_try, .. } if first_try.is_some_and(|at| at <= now) => {
+            Phase::Joining {
+                kind,
+                ctx,
+                first_try,
+                ..
+            } if first_try.is_some_and(|at| at <= now) => {
                 *first_try = None;
                 Some((h, l.id.clone(), *kind, *ctx))
             }
@@ -288,7 +329,12 @@ pub(super) fn pump(s: &mut State) {
             }
         }
     }
-    let dirty: Vec<usize> = s.lobbies.iter().filter(|(_, l)| l.dirty).map(|(h, _)| *h).collect();
+    let dirty: Vec<usize> = s
+        .lobbies
+        .iter()
+        .filter(|(_, l)| l.dirty)
+        .map(|(h, _)| *h)
+        .collect();
     for h in dirty {
         s.reconcile(lan, h);
     }
@@ -306,7 +352,14 @@ pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinRe
     let Some(l) = s.lobbies.get_mut(&h) else {
         return;
     };
-    let Phase::Joining { kind, ctx, until, create, .. } = &mut l.phase else {
+    let Phase::Joining {
+        kind,
+        ctx,
+        until,
+        create,
+        ..
+    } = &mut l.phase
+    else {
         return;
     };
     let (kind, ctx, until) = (*kind, *ctx, *until);
@@ -350,7 +403,9 @@ pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinRe
 pub(super) fn on_invite(s: &mut State, from: PeerId, connect: &str) {
     let listener = s.listening.iter().next().cloned();
     let Some((lid, lty)) = listener else {
-        log!("pfmp-lan invite to {connect} arrived, but the game isn't listening for lobby invites");
+        log!(
+            "pfmp-lan invite to {connect} arrived, but the game isn't listening for lobby invites"
+        );
         return;
     };
     let mut text = Strings::default();
@@ -368,4 +423,3 @@ pub(super) fn on_invite(s: &mut State, from: PeerId, connect: &str) {
         vec![Box::new(text.owned)],
     );
 }
-

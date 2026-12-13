@@ -2,16 +2,20 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, RECT, SIZE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::BOOL;
 
 use super::maintain::restore_dialog_focus;
 use super::{GAME_CHROME, HostWindow, Shown, is_peer_compositor, notify_active};
-use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect, compute_fit_rotated_aspect, effective_source_size};
-use peerparty_protocol::session::VirtualAspect;
+use crate::host::compositor::{
+    MonitorBounds, PaneFit, PaneRect, compute_fit_rotated_aspect, effective_source_size,
+};
 use crate::host::gpu::{FULL_UV, PaneDraw, RingBlock, SharedSurface};
+use peerparty_protocol::session::VirtualAspect;
 
 pub(super) type Thumbnail = isize;
 
@@ -31,7 +35,6 @@ const DWM_TNP_OPACITY: u32 = 0x4;
 const DWM_TNP_VISIBLE: u32 = 0x8;
 const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
 
-
 /// dwmapi.dll's thumbnail calls, from System32 only (see `only_system_dlls` in
 /// main.rs): looked up when the first window is made.
 pub(super) struct Dwm {
@@ -45,12 +48,22 @@ pub(super) fn dwm() -> Option<&'static Dwm> {
     static DWM: OnceLock<Option<Dwm>> = OnceLock::new();
     DWM.get_or_init(|| {
         let name: Vec<u16> = "dwmapi.dll".encode_utf16().chain(Some(0)).collect();
-        let m = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let m = unsafe {
+            LoadLibraryExW(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if m.is_null() {
             return None;
         }
         let get = |f: &std::ffi::CStr| unsafe { GetProcAddress(m, f.as_ptr().cast()) };
-        let (r, u, p) = (get(c"DwmRegisterThumbnail")?, get(c"DwmUnregisterThumbnail")?, get(c"DwmUpdateThumbnailProperties")?);
+        let (r, u, p) = (
+            get(c"DwmRegisterThumbnail")?,
+            get(c"DwmUnregisterThumbnail")?,
+            get(c"DwmUpdateThumbnailProperties")?,
+        );
         let q = get(c"DwmQueryThumbnailSourceSize");
         // SAFETY: dwmapi's exports have these signatures (dwmapi.h).
         unsafe {
@@ -65,12 +78,14 @@ pub(super) fn dwm() -> Option<&'static Dwm> {
     .as_ref()
 }
 
-
 /// Where a dialog box of `size` goes in `pane` (client coordinates): centred, or at
 /// the pane's top left when it's bigger than the pane.
 pub(in super::super) fn dialog_spot(pane: PaneRect, size: (i32, i32)) -> (i32, i32) {
     let free = |room: u32, n: i32| ((room as i32).saturating_sub(n) / 2).max(0);
-    (pane.x + free(pane.width, size.0), pane.y + free(pane.height, size.1))
+    (
+        pane.x + free(pane.width, size.0),
+        pane.y + free(pane.height, size.1),
+    )
 }
 
 /// What a pane has to show.
@@ -89,7 +104,9 @@ pub(in super::super) enum PaneState {
 /// Each pane's label: a copy that ended says so; one with nothing to show yet (no
 /// window, no frames) is starting, and one not started yet is starting soon. A pane
 /// hidden (another one zoomed) has none.
-pub(in super::super) fn pane_labels(panes: &[(PaneRect, PaneState)]) -> Vec<(usize, PaneRect, String)> {
+pub(in super::super) fn pane_labels(
+    panes: &[(PaneRect, PaneState)],
+) -> Vec<(usize, PaneRect, String)> {
     panes
         .iter()
         .enumerate()
@@ -112,11 +129,16 @@ pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
     if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
         return (0, 0);
     }
-    ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
+    (
+        (r.right - r.left).max(0) as u32,
+        (r.bottom - r.top).max(0) as u32,
+    )
 }
 
 fn dwm_source_size(dwm: &Dwm, thumbnail: Thumbnail) -> (u32, u32) {
-    let Some(query) = dwm.query_size else { return (0, 0) };
+    let Some(query) = dwm.query_size else {
+        return (0, 0);
+    };
     let mut sz = SIZE { cx: 0, cy: 0 };
     if unsafe { query(thumbnail, &mut sz) } >= 0 {
         (sz.cx.max(0) as u32, sz.cy.max(0) as u32)
@@ -124,7 +146,6 @@ fn dwm_source_size(dwm: &Dwm, thumbnail: Thumbnail) -> (u32, u32) {
         (0, 0)
     }
 }
-
 
 /// True if `candidate` sits above `anchor` in the Win32 Z-order.
 pub(super) fn is_above(candidate: HWND, anchor: HWND) -> bool {
@@ -144,7 +165,13 @@ pub(super) fn is_above(candidate: HWND, anchor: HWND) -> bool {
 /// `SWP_ASYNCWINDOWPOS`): a game busy loading, or hung, mustn't stall the session's
 /// window, its overlays and every other player's input with it. A hung one isn't
 /// touched at all (its style changes would wait for it). False when it wasn't.
-pub(super) fn contain_window(compositor: HWND, src: HWND, pane: PaneRect, bounds: MonitorBounds, hidden: bool) -> bool {
+pub(super) fn contain_window(
+    compositor: HWND,
+    src: HWND,
+    pane: PaneRect,
+    bounds: MonitorBounds,
+    hidden: bool,
+) -> bool {
     if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
         return false;
     }
@@ -173,7 +200,15 @@ pub(super) fn contain_window(compositor: HWND, src: HWND, pane: PaneRect, bounds
         // A topmost window stays above the session's whatever goes behind what: it's
         // made a plain one first.
         if ex & WS_EX_TOPMOST != 0 {
-            SetWindowPos(src, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            SetWindowPos(
+                src,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
         }
         if hidden {
             ShowWindowAsync(src, SW_HIDE);
@@ -183,7 +218,10 @@ pub(super) fn contain_window(compositor: HWND, src: HWND, pane: PaneRect, bounds
         if iconic {
             ShowWindowAsync(src, SW_RESTORE);
         }
-        let (w, h) = (i32::try_from(pane.width).unwrap_or(i32::MAX), i32::try_from(pane.height).unwrap_or(i32::MAX));
+        let (w, h) = (
+            i32::try_from(pane.width).unwrap_or(i32::MAX),
+            i32::try_from(pane.height).unwrap_or(i32::MAX),
+        );
         if w > 0 && h > 0 {
             SetWindowPos(
                 src,
@@ -202,7 +240,12 @@ pub(super) fn contain_window(compositor: HWND, src: HWND, pane: PaneRect, bounds
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_FRAMECHANGED
+                    | SWP_SHOWWINDOW
+                    | SWP_ASYNCWINDOWPOS,
             );
         }
         if iconic {
@@ -222,7 +265,17 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
         return;
     }
     if unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0 {
-        unsafe { SetWindowPos(src, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        unsafe {
+            SetWindowPos(
+                src,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+        };
     }
     if unsafe { GetForegroundWindow() } == src {
         restore_dialog_focus(compositor, src, true);
@@ -232,8 +285,16 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
         let have_rect = GetWindowRect(src, &mut wr) != 0;
         let actual_w = wr.right - wr.left;
         let actual_h = wr.bottom - wr.top;
-        let max_x = bounds.x.saturating_add(bounds.width as i32).saturating_sub(actual_w).max(bounds.x);
-        let max_y = bounds.y.saturating_add(bounds.height as i32).saturating_sub(actual_h).max(bounds.y);
+        let max_x = bounds
+            .x
+            .saturating_add(bounds.width as i32)
+            .saturating_sub(actual_w)
+            .max(bounds.x);
+        let max_y = bounds
+            .y
+            .saturating_add(bounds.height as i32)
+            .saturating_sub(actual_h)
+            .max(bounds.y);
         let clamped_x = wr.left.clamp(bounds.x, max_x);
         let clamped_y = wr.top.clamp(bounds.y, max_y);
         let needs_move = have_rect && (clamped_x != wr.left || clamped_y != wr.top);
@@ -251,13 +312,28 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
             }
         }
         if needs_move {
-            SetWindowPos(src, compositor, clamped_x, clamped_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            SetWindowPos(
+                src,
+                compositor,
+                clamped_x,
+                clamped_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
         } else if above {
-            SetWindowPos(src, compositor, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            SetWindowPos(
+                src,
+                compositor,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
         }
     }
 }
-
 
 impl HostWindow {
     /// Releases pane `i` from this monitor's output without restoring game chrome
@@ -323,7 +399,10 @@ impl HostWindow {
     }
 
     pub fn is_dwm_fallback(&self, i: usize) -> bool {
-        self.shown.get(i).and_then(Option::as_ref).is_some_and(|s| !s.drawn && self.pane_allows_dwm(i))
+        self.shown
+            .get(i)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| !s.drawn && self.pane_allows_dwm(i))
     }
 
     pub fn mark_surface_failed(&mut self, i: usize) {
@@ -341,12 +420,17 @@ impl HostWindow {
         self.sync_transparency();
     }
 
-
     /// Adopts and contains game window `source` behind this monitor's compositor without
     /// modifying `self.display[i]` or registering a DWM thumbnail — used while this monitor
     /// is hosting a cross-monitor Live Stage preview (`previewing_other`) so panes moved
     /// onto this monitor are never left orphaned/uncontained on the desktop.
-    pub fn contain_only(&mut self, i: usize, source: u64, layout_pane: PaneRect, bounds: MonitorBounds) {
+    pub fn contain_only(
+        &mut self,
+        i: usize,
+        source: u64,
+        layout_pane: PaneRect,
+        bounds: MonitorBounds,
+    ) {
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }
@@ -364,7 +448,12 @@ impl HostWindow {
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
         if self.shown[i].is_none() {
             let src = source as HWND;
-            let style = unsafe { (GetWindowLongW(src, GWL_STYLE) as u32, GetWindowLongW(src, GWL_EXSTYLE) as u32) };
+            let style = unsafe {
+                (
+                    GetWindowLongW(src, GWL_STYLE) as u32,
+                    GetWindowLongW(src, GWL_EXSTYLE) as u32,
+                )
+            };
             if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
                 self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
             }
@@ -392,7 +481,10 @@ impl HostWindow {
             self.panes_dirty = true;
             return;
         }
-        if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
+        if self.shown[i]
+            .as_ref()
+            .is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds)
+        {
             if let Some(s) = self.shown[i].as_mut() {
                 s.layout_pane = layout_pane;
                 s.bounds = bounds;
@@ -404,9 +496,27 @@ impl HostWindow {
     /// Updates pane `i`'s visual destination, fit mode, Z-order, rotation, and virtual aspect
     /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
     #[allow(clippy::too_many_arguments)]
-    pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, aspect: VirtualAspect, viewport: Option<(u32, u32)>) {
+    pub fn preview_pane(
+        &mut self,
+        i: usize,
+        display_pane: PaneRect,
+        fit: PaneFit,
+        z: u8,
+        rotation: u8,
+        aspect: VirtualAspect,
+        viewport: Option<(u32, u32)>,
+    ) {
         if self.display.len() <= i {
-            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
+            self.display.resize(
+                i + 1,
+                (
+                    crate::host::compositor::HIDDEN,
+                    PaneFit::Fit,
+                    0,
+                    0,
+                    VirtualAspect::MatchPane,
+                ),
+            );
         }
         self.display[i] = (display_pane, fit, z, rotation, aspect);
         self.panes_dirty = true;
@@ -422,12 +532,33 @@ impl HostWindow {
     /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
     /// of no size hides its thumbnail.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, i: usize, source: u64, layout_pane: PaneRect, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, aspect: VirtualAspect, bounds: MonitorBounds, viewport: Option<(u32, u32)>) {
+    pub fn show(
+        &mut self,
+        i: usize,
+        source: u64,
+        layout_pane: PaneRect,
+        display_pane: PaneRect,
+        fit: PaneFit,
+        z: u8,
+        rotation: u8,
+        aspect: VirtualAspect,
+        bounds: MonitorBounds,
+        viewport: Option<(u32, u32)>,
+    ) {
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }
         if self.display.len() <= i {
-            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
+            self.display.resize(
+                i + 1,
+                (
+                    crate::host::compositor::HIDDEN,
+                    PaneFit::Fit,
+                    0,
+                    0,
+                    VirtualAspect::MatchPane,
+                ),
+            );
         }
         self.display[i] = (display_pane, fit, z, rotation, aspect);
         self.panes_dirty = true;
@@ -445,7 +576,12 @@ impl HostWindow {
         let minimized = unsafe { IsIconic(self.hwnd) } != 0;
         if self.shown[i].is_none() {
             let src = source as HWND;
-            let style = unsafe { (GetWindowLongW(src, GWL_STYLE) as u32, GetWindowLongW(src, GWL_EXSTYLE) as u32) };
+            let style = unsafe {
+                (
+                    GetWindowLongW(src, GWL_STYLE) as u32,
+                    GetWindowLongW(src, GWL_EXSTYLE) as u32,
+                )
+            };
             if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
                 self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
             }
@@ -482,7 +618,10 @@ impl HostWindow {
             s.rotation = rotation;
             s.aspect = aspect;
         }
-        if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
+        if self.shown[i]
+            .as_ref()
+            .is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds)
+        {
             if let Some(s) = self.shown[i].as_mut() {
                 s.layout_pane = layout_pane;
                 s.bounds = bounds;
@@ -493,17 +632,33 @@ impl HostWindow {
     }
 
     /// Copy `i`'s textures and ring block (None: it has none, or ended).
-    pub fn set_surface(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>) {
+    pub fn set_surface(
+        &mut self,
+        i: usize,
+        surface: Option<Arc<SharedSurface>>,
+        ring: Option<Arc<RingBlock>>,
+    ) {
         self.set_surface_inner(i, surface, ring, false);
     }
 
     /// Borrows another monitor's copy `i` frames for cross-monitor Live Stage preview
     /// without mutating ring ownership flags or signaling release fences.
-    pub fn set_preview_surface(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>) {
+    pub fn set_preview_surface(
+        &mut self,
+        i: usize,
+        surface: Option<Arc<SharedSurface>>,
+        ring: Option<Arc<RingBlock>>,
+    ) {
         self.set_surface_inner(i, surface, ring, true);
     }
 
-    fn set_surface_inner(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>, preview: bool) {
+    fn set_surface_inner(
+        &mut self,
+        i: usize,
+        surface: Option<Arc<SharedSurface>>,
+        ring: Option<Arc<RingBlock>>,
+        preview: bool,
+    ) {
         if self.surfaces.len() <= i {
             self.surfaces.resize(i + 1, (None, None, false));
         }
@@ -516,14 +671,23 @@ impl HostWindow {
         self.surfaces[i] = (ring, surface, preview);
         self.panes_dirty = true;
         // Fitted to the new frames' size before the drawing thread hears of them.
-        if let Some((pane, src)) = self.shown.get(i).and_then(|s| s.as_ref()).map(|s| (s.display_pane, s.src_size)) {
+        if let Some((pane, src)) = self
+            .shown
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .map(|s| (s.display_pane, s.src_size))
+        {
             self.update(i, pane, Some(src).filter(|s| s.0 > 0), false, true);
         }
         self.push_panes();
     }
 
     /// Updates pane `i`'s corner toast bitmap; returns true if it changed.
-    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::host::gpu::PaneToast>>) -> bool {
+    pub fn set_pane_toast(
+        &mut self,
+        i: usize,
+        toast: Option<Arc<crate::host::gpu::PaneToast>>,
+    ) -> bool {
         if self.pane_toasts.len() <= i {
             self.pane_toasts.resize(i + 1, None);
         }
@@ -541,7 +705,11 @@ impl HostWindow {
     }
 
     /// Updates pane `i`'s top-left performance HUD bitmap; returns true if it changed.
-    pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::host::gpu::PaneToast>>) -> bool {
+    pub fn set_pane_hud(
+        &mut self,
+        i: usize,
+        hud: Option<Arc<crate::host::gpu::PaneToast>>,
+    ) -> bool {
         if self.pane_huds.len() <= i {
             self.pane_huds.resize(i + 1, None);
         }
@@ -563,10 +731,17 @@ impl HostWindow {
     pub fn push_panes(&mut self) {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let gpu_rev = gpu.state_rev();
-        let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len()).max(self.pane_huds.len());
+        let n = self
+            .shown
+            .len()
+            .max(self.surfaces.len())
+            .max(self.display.len())
+            .max(self.pane_toasts.len())
+            .max(self.pane_huds.len());
         let panes: Vec<PaneDraw> = (0..n)
             .map(|i| {
-                let (ring, surface, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
+                let (ring, surface, preview) =
+                    self.surfaces.get(i).cloned().unwrap_or((None, None, false));
                 // Frames before the copy's window is known go in its pane too, fitted
                 // by their own size.
                 let (dest, uv, z, rotation) = match self.shown.get(i).and_then(|s| s.as_ref()) {
@@ -576,7 +751,12 @@ impl HostWindow {
                             let (d, uv) = compute_fit_rotated_aspect(p, w, h, fit, rot, aspect);
                             (d, uv, z, rot)
                         }
-                        _ => (crate::host::compositor::HIDDEN, FULL_UV, self.display.get(i).map_or(0, |&(_, _, z, _, _)| z), 0),
+                        _ => (
+                            crate::host::compositor::HIDDEN,
+                            FULL_UV,
+                            self.display.get(i).map_or(0, |&(_, _, z, _, _)| z),
+                            0,
+                        ),
                     },
                 };
                 let pane = self
@@ -590,11 +770,27 @@ impl HostWindow {
                 let accent = crate::host::layout_studio::player_accent_rgba(i);
                 let toast = self.pane_toasts.get(i).cloned().flatten();
                 let hud = self.pane_huds.get(i).cloned().flatten();
-                PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast, hud, preview }
+                PaneDraw {
+                    dest,
+                    pane,
+                    uv,
+                    z,
+                    rotation,
+                    sharpen: self.upscale,
+                    ring,
+                    surface,
+                    input,
+                    accent,
+                    toast,
+                    hud,
+                    preview,
+                }
             })
             .collect();
         gpu.set(panes);
-        let states: Vec<(bool, bool)> = (0..self.shown.len()).map(|i| (gpu.live(i), self.pane_allows_dwm(i))).collect();
+        let states: Vec<(bool, bool)> = (0..self.shown.len())
+            .map(|i| (gpu.live(i), self.pane_allows_dwm(i)))
+            .collect();
         self.panes_dirty = false;
         self.last_gpu_state_rev = gpu_rev;
         for (i, (drawn, allow)) in states.into_iter().enumerate() {
@@ -637,29 +833,60 @@ impl HostWindow {
         gpu.set_transparency(has_labels || need_fallback || !any_drawn);
     }
 
-
-    pub(super) fn update(&mut self, i: usize, display_pane: PaneRect, viewport: Option<(u32, u32)>, force: bool, log: bool) {
+    pub(super) fn update(
+        &mut self,
+        i: usize,
+        display_pane: PaneRect,
+        viewport: Option<(u32, u32)>,
+        force: bool,
+        log: bool,
+    ) {
         let dwm = dwm();
         // The frames the window draws itself are fitted by their own size: the game
         // may draw at a size its window and viewport don't say.
-        let frames = self.surfaces.get(i).and_then(|(_, s, _)| s.as_ref()).map(|s| s.size).filter(|s| s.0 > 0 && s.1 > 0);
-        let Some(s) = self.shown[i].as_mut() else { return };
+        let frames = self
+            .surfaces
+            .get(i)
+            .and_then(|(_, s, _)| s.as_ref())
+            .map(|s| s.size)
+            .filter(|s| s.0 > 0 && s.1 > 0);
+        let Some(s) = self.shown[i].as_mut() else {
+            return;
+        };
         let client = client_size(s.source as HWND);
         let dwm_src = match dwm {
             Some(d) if s.thumbnail != 0 => dwm_source_size(d, s.thumbnail),
             _ => (0, 0),
         };
         let src_size = frames.unwrap_or_else(|| effective_source_size(client, dwm_src, viewport));
-        let (dest, uv) = compute_fit_rotated_aspect(display_pane, src_size.0, src_size.1, s.fit, s.rotation, s.aspect);
-        if !force && s.display_pane == display_pane && s.dest == dest && s.uv == uv && s.src_size == src_size {
+        let (dest, uv) = compute_fit_rotated_aspect(
+            display_pane,
+            src_size.0,
+            src_size.1,
+            s.fit,
+            s.rotation,
+            s.aspect,
+        );
+        if !force
+            && s.display_pane == display_pane
+            && s.dest == dest
+            && s.uv == uv
+            && s.src_size == src_size
+        {
             return;
         }
-        let changed_geom = s.display_pane != display_pane || s.dest != dest || s.uv != uv || s.src_size != src_size;
+        let changed_geom = s.display_pane != display_pane
+            || s.dest != dest
+            || s.uv != uv
+            || s.src_size != src_size;
         if log && (s.dest != dest || s.uv != uv || s.src_size != src_size) {
             let from = match (frames, viewport) {
                 (Some(_), _) => "its frames".to_string(),
                 (None, Some(v)) if v == src_size => "the game's viewport".to_string(),
-                _ => format!("its window (client {}x{}, thumbnail {}x{})", client.0, client.1, dwm_src.0, dwm_src.1),
+                _ => format!(
+                    "its window (client {}x{}, thumbnail {}x{})",
+                    client.0, client.1, dwm_src.0, dwm_src.1
+                ),
             };
             let d = dest;
             self.notes.push((
@@ -674,7 +901,9 @@ impl HostWindow {
         if changed_geom {
             self.panes_dirty = true;
         }
-        let Some(s) = self.shown[i].as_mut() else { return };
+        let Some(s) = self.shown[i].as_mut() else {
+            return;
+        };
         s.display_pane = display_pane;
         s.dest = dest;
         s.uv = uv;
@@ -691,8 +920,13 @@ impl HostWindow {
             }
             return;
         }
-        let visible = crate::host::compositor::geometry::dwm_thumbnail_visible(allow_dwm, self.stage_transform.is_some(), dest);
-        if visible && s.thumbnail == 0
+        let visible = crate::host::compositor::geometry::dwm_thumbnail_visible(
+            allow_dwm,
+            self.stage_transform.is_some(),
+            dest,
+        );
+        if visible
+            && s.thumbnail == 0
             && let Some(dwm) = dwm
         {
             let mut thumb: Thumbnail = 0;
@@ -700,11 +934,27 @@ impl HostWindow {
                 s.thumbnail = thumb;
             }
         }
-        let (w, h) = (i32::try_from(dest.width).unwrap_or(i32::MAX), i32::try_from(dest.height).unwrap_or(i32::MAX));
+        let (w, h) = (
+            i32::try_from(dest.width).unwrap_or(i32::MAX),
+            i32::try_from(dest.height).unwrap_or(i32::MAX),
+        );
         let props = ThumbnailProperties {
-            flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-            destination: RECT { left: dest.x, top: dest.y, right: dest.x.saturating_add(w), bottom: dest.y.saturating_add(h) },
-            source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            flags: DWM_TNP_RECTDESTINATION
+                | DWM_TNP_OPACITY
+                | DWM_TNP_VISIBLE
+                | DWM_TNP_SOURCECLIENTAREAONLY,
+            destination: RECT {
+                left: dest.x,
+                top: dest.y,
+                right: dest.x.saturating_add(w),
+                bottom: dest.y.saturating_add(h),
+            },
+            source: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
             opacity: 255,
             visible: BOOL::from(visible),
             client_area_only: 1,
@@ -719,17 +969,23 @@ impl HostWindow {
     pub fn apply_stage_local(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
         let changed = self.stage_transform != stage;
         self.stage_transform = stage;
-        self.data().stage_active.store(stage.is_some(), Ordering::Release);
+        self.data()
+            .stage_active
+            .store(stage.is_some(), Ordering::Release);
         if !changed {
             return;
         }
         if stage.is_none() {
-            unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1)
+            };
         }
         let Some(dwm) = dwm() else { return };
         for i in 0..self.shown.len() {
             let allow_dwm = self.pane_allows_dwm(i);
-            let Some(s) = self.shown[i].as_mut() else { continue };
+            let Some(s) = self.shown[i].as_mut() else {
+                continue;
+            };
             s.dwm_allowed = allow_dwm;
             if s.drawn || !allow_dwm {
                 if s.thumbnail != 0 {
@@ -738,7 +994,11 @@ impl HostWindow {
                 }
                 continue;
             }
-            let visible = crate::host::compositor::geometry::dwm_thumbnail_visible(allow_dwm, stage.is_some(), s.dest);
+            let visible = crate::host::compositor::geometry::dwm_thumbnail_visible(
+                allow_dwm,
+                stage.is_some(),
+                s.dest,
+            );
             if visible && s.thumbnail == 0 {
                 let mut thumb: Thumbnail = 0;
                 if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
@@ -746,11 +1006,27 @@ impl HostWindow {
                 }
             }
             if s.thumbnail != 0 {
-                let (w, h) = (i32::try_from(s.dest.width).unwrap_or(i32::MAX), i32::try_from(s.dest.height).unwrap_or(i32::MAX));
+                let (w, h) = (
+                    i32::try_from(s.dest.width).unwrap_or(i32::MAX),
+                    i32::try_from(s.dest.height).unwrap_or(i32::MAX),
+                );
                 let props = ThumbnailProperties {
-                    flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                    destination: RECT { left: s.dest.x, top: s.dest.y, right: s.dest.x.saturating_add(w), bottom: s.dest.y.saturating_add(h) },
-                    source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+                    flags: DWM_TNP_RECTDESTINATION
+                        | DWM_TNP_OPACITY
+                        | DWM_TNP_VISIBLE
+                        | DWM_TNP_SOURCECLIENTAREAONLY,
+                    destination: RECT {
+                        left: s.dest.x,
+                        top: s.dest.y,
+                        right: s.dest.x.saturating_add(w),
+                        bottom: s.dest.y.saturating_add(h),
+                    },
+                    source: RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
                     opacity: 255,
                     visible: BOOL::from(visible),
                     client_area_only: 1,

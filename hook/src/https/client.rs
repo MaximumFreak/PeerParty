@@ -11,19 +11,22 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use windows_sys::Win32::Security::Authentication::Identity::{
-    AcquireCredentialsHandleW, DeleteSecurityContext, FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW, QueryContextAttributesW,
-    SCHANNEL_CRED, SecPkgContext_StreamSizes, UNISP_NAME_W,
+    AcquireCredentialsHandleW, DeleteSecurityContext, FreeContextBuffer, FreeCredentialsHandle,
+    InitializeSecurityContextW, QueryContextAttributesW, SCHANNEL_CRED, SecPkgContext_StreamSizes,
+    UNISP_NAME_W,
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
-    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CONTEXT, CertFreeCertificateChain, CertFreeCertificateContext,
-    CertGetCertificateChain, CertVerifyCertificateChainPolicy,
+    CERT_CHAIN_PARA, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CONTEXT,
+    CertFreeCertificateChain, CertFreeCertificateContext, CertGetCertificateChain,
+    CertVerifyCertificateChainPolicy,
 };
 
 use super::server::Request;
 use super::tls::{
-    MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTINUE_NEEDED, SECBUFFER_EMPTY, SECBUFFER_EXTRA, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES,
-    TlsStream, buf, desc, is_peerparty, os_error, read_more,
+    MAX_HANDSHAKE, SEC_E_INCOMPLETE_MESSAGE, SEC_E_OK, SEC_I_CONTINUE_NEEDED, SECBUFFER_EMPTY,
+    SECBUFFER_EXTRA, SECBUFFER_TOKEN, SECPKG_ATTR_STREAM_SIZES, TlsStream, buf, desc, is_peerparty,
+    os_error, read_more,
 };
 use crate::sys::win::wide;
 use crate::util::http::Dechunk;
@@ -47,24 +50,61 @@ impl TlsStream {
         sc.dwVersion = 4;
         // No client certificate offered; the server's checked by Schannel and below.
         sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
-        let mut creds = SecHandle { dwLower: 0, dwUpper: 0 };
+        let mut creds = SecHandle {
+            dwLower: 0,
+            dwUpper: 0,
+        };
         let rc = unsafe {
-            AcquireCredentialsHandleW(ptr::null(), UNISP_NAME_W, SECPKG_CRED_OUTBOUND, ptr::null(), &sc as *const _ as *const _, None, ptr::null(), &mut creds, ptr::null_mut())
+            AcquireCredentialsHandleW(
+                ptr::null(),
+                UNISP_NAME_W,
+                SECPKG_CRED_OUTBOUND,
+                ptr::null(),
+                &sc as *const _ as *const _,
+                None,
+                ptr::null(),
+                &mut creds,
+                ptr::null_mut(),
+            )
         };
         if rc != SEC_E_OK {
-            return Err(io::Error::other(format!("AcquireCredentialsHandle (client) {rc:#x}")));
+            return Err(io::Error::other(format!(
+                "AcquireCredentialsHandle (client) {rc:#x}"
+            )));
         }
         let target = wide(host);
-        let mut ctx = SecHandle { dwLower: 0, dwUpper: 0 };
+        let mut ctx = SecHandle {
+            dwLower: 0,
+            dwUpper: 0,
+        };
         let mut incoming = Vec::new();
-        let done = client_handshake(&mut sock, &creds, &target, &mut ctx, false, &mut incoming).and_then(|()| check_server(&ctx, host));
+        let done = client_handshake(&mut sock, &creds, &target, &mut ctx, false, &mut incoming)
+            .and_then(|()| check_server(&ctx, host));
         let sizes = done.and_then(|()| {
             let mut sizes: SecPkgContext_StreamSizes = unsafe { std::mem::zeroed() };
-            let rc = unsafe { QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &mut sizes as *mut _ as *mut _) };
-            if rc == SEC_E_OK { Ok(sizes) } else { Err(io::Error::other(format!("QueryContextAttributes {rc:#x}"))) }
+            let rc = unsafe {
+                QueryContextAttributesW(
+                    &ctx,
+                    SECPKG_ATTR_STREAM_SIZES,
+                    &mut sizes as *mut _ as *mut _,
+                )
+            };
+            if rc == SEC_E_OK {
+                Ok(sizes)
+            } else {
+                Err(io::Error::other(format!("QueryContextAttributes {rc:#x}")))
+            }
         });
         match sizes {
-            Ok(sizes) => Ok(TlsStream { sock, ctx, sizes, incoming, plain: Vec::new(), eof: false, client: Some((creds, target)) }),
+            Ok(sizes) => Ok(TlsStream {
+                sock,
+                ctx,
+                sizes,
+                incoming,
+                plain: Vec::new(),
+                eof: false,
+                client: Some((creds, target)),
+            }),
             Err(e) => {
                 if ctx.dwLower != 0 || ctx.dwUpper != 0 {
                     unsafe { DeleteSecurityContext(&ctx) };
@@ -78,7 +118,14 @@ impl TlsStream {
 
 /// The client side of a handshake on `ctx`: the first (`have_ctx` false), or one the
 /// server starts later (TLS 1.3's tickets and key updates come as SEC_I_RENEGOTIATE).
-pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: &[u16], ctx: &mut SecHandle, mut have_ctx: bool, incoming: &mut Vec<u8>) -> io::Result<()> {
+pub(crate) fn client_handshake(
+    sock: &mut TcpStream,
+    creds: &SecHandle,
+    target: &[u16],
+    ctx: &mut SecHandle,
+    mut have_ctx: bool,
+    incoming: &mut Vec<u8>,
+) -> io::Result<()> {
     // A later handshake with nothing read yet starts by reading what the server sent.
     let mut need_more = have_ctx && incoming.is_empty();
     loop {
@@ -88,7 +135,10 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
         if incoming.len() > MAX_HANDSHAKE {
             return Err(io::Error::other("handshake too long"));
         }
-        let mut in_bufs = [buf(SECBUFFER_TOKEN, incoming.as_mut_ptr(), incoming.len()), buf(SECBUFFER_EMPTY, ptr::null_mut(), 0)];
+        let mut in_bufs = [
+            buf(SECBUFFER_TOKEN, incoming.as_mut_ptr(), incoming.len()),
+            buf(SECBUFFER_EMPTY, ptr::null_mut(), 0),
+        ];
         let in_desc = desc(&mut in_bufs);
         let mut out_bufs = [buf(SECBUFFER_TOKEN, ptr::null_mut(), 0)];
         let mut out_desc = desc(&mut out_bufs);
@@ -101,7 +151,11 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
                 ISC_FLAGS,
                 0,
                 0,
-                if have_ctx && !incoming.is_empty() { &in_desc } else { ptr::null() },
+                if have_ctx && !incoming.is_empty() {
+                    &in_desc
+                } else {
+                    ptr::null()
+                },
                 0,
                 &mut *ctx,
                 &mut out_desc,
@@ -112,7 +166,9 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
         have_ctx = true;
         let out = out_bufs[0];
         if out.cbBuffer > 0 && !out.pvBuffer.is_null() {
-            let token = unsafe { std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize) };
+            let token = unsafe {
+                std::slice::from_raw_parts(out.pvBuffer as *const u8, out.cbBuffer as usize)
+            };
             let sent = sock.write_all(token);
             unsafe { FreeContextBuffer(out.pvBuffer) };
             sent?;
@@ -131,7 +187,11 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
                 }
                 need_more = incoming.is_empty();
             }
-            other => return Err(io::Error::other(format!("InitializeSecurityContext {other:#x}"))),
+            other => {
+                return Err(io::Error::other(format!(
+                    "InitializeSecurityContext {other:#x}"
+                )));
+            }
         }
     }
 }
@@ -140,11 +200,21 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
 /// policy, as .NET checks it), and isn't PeerParty's own.
 fn check_server(ctx: &SecHandle, host: &str) -> io::Result<()> {
     let mut cert: *const CERT_CONTEXT = ptr::null();
-    let rc = unsafe { QueryContextAttributesW(ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &mut cert as *mut _ as *mut _) };
+    let rc = unsafe {
+        QueryContextAttributesW(
+            ctx,
+            SECPKG_ATTR_REMOTE_CERT_CONTEXT,
+            &mut cert as *mut _ as *mut _,
+        )
+    };
     if rc != SEC_E_OK || cert.is_null() {
         return Err(io::Error::other(format!("no server certificate ({rc:#x})")));
     }
-    let verdict = if is_peerparty(cert) { Err(io::Error::other("the server is PeerParty's own")) } else { ssl_policy(cert, host) };
+    let verdict = if is_peerparty(cert) {
+        Err(io::Error::other("the server is PeerParty's own"))
+    } else {
+        ssl_policy(cert, host)
+    };
     unsafe { CertFreeCertificateContext(cert) };
     verdict
 }
@@ -163,28 +233,64 @@ fn ssl_policy(cert: *const CERT_CONTEXT, host: &str) -> io::Result<()> {
     let mut para: CERT_CHAIN_PARA = unsafe { std::mem::zeroed() };
     para.cbSize = std::mem::size_of::<CERT_CHAIN_PARA>() as u32;
     let mut chain = ptr::null_mut();
-    let built = unsafe { CertGetCertificateChain(ptr::null_mut(), cert, ptr::null(), ptr::null_mut(), &para, 0, ptr::null(), &mut chain) };
+    let built = unsafe {
+        CertGetCertificateChain(
+            ptr::null_mut(),
+            cert,
+            ptr::null(),
+            ptr::null_mut(),
+            &para,
+            0,
+            ptr::null(),
+            &mut chain,
+        )
+    };
     if built == 0 {
         return Err(io::Error::other(os_error("CertGetCertificateChain")));
     }
     let name = wide(host);
-    let mut ssl = SslPolicy { size: std::mem::size_of::<SslPolicy>() as u32, auth_type: 2, checks: 0, server_name: name.as_ptr() };
-    let policy = CERT_CHAIN_POLICY_PARA { cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32, dwFlags: 0, pvExtraPolicyPara: &mut ssl as *mut _ as *mut _ };
+    let mut ssl = SslPolicy {
+        size: std::mem::size_of::<SslPolicy>() as u32,
+        auth_type: 2,
+        checks: 0,
+        server_name: name.as_ptr(),
+    };
+    let policy = CERT_CHAIN_POLICY_PARA {
+        cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+        dwFlags: 0,
+        pvExtraPolicyPara: &mut ssl as *mut _ as *mut _,
+    };
     let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
     status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
     let ok = unsafe { CertVerifyCertificateChainPolicy(4 as _, chain, &policy, &mut status) };
     unsafe { CertFreeCertificateChain(chain) };
     match (ok, status.dwError) {
-        (0, _) => Err(io::Error::other(os_error("CertVerifyCertificateChainPolicy"))),
+        (0, _) => Err(io::Error::other(os_error(
+            "CertVerifyCertificateChainPolicy",
+        ))),
         (_, 0) => Ok(()),
-        (_, e) => Err(io::Error::other(format!("the server's certificate isn't trusted for {host} ({e:#x})"))),
+        (_, e) => Err(io::Error::other(format!(
+            "the server's certificate isn't trusted for {host} ({e:#x})"
+        ))),
     }
 }
 
 // ---- a game's request, passed on to the real host ----
 
 /// Headers not passed on: about this connection, or ours to set.
-const HOP: &[&str] = &["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "keep-alive", "te", "upgrade", "expect", "proxy-connection", "proxy-authorization"];
+const HOP: &[&str] = &[
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "accept-encoding",
+    "keep-alive",
+    "te",
+    "upgrade",
+    "expect",
+    "proxy-connection",
+    "proxy-authorization",
+];
 /// The longest answer read.
 const MAX_ANSWER: usize = 1 << 20;
 
@@ -208,14 +314,23 @@ pub fn pass_on(host: &'static str, req: &Request, waits: Waits) -> Result<(u16, 
             let _ = tx.send(exchange(host, &raw, waits));
         })
         .map_err(|e| e.to_string())?;
-    rx.recv_timeout(waits.answer).unwrap_or_else(|_| Err(format!("no answer in {} s", waits.answer.as_secs())))
+    rx.recv_timeout(waits.answer)
+        .unwrap_or_else(|_| Err(format!("no answer in {} s", waits.answer.as_secs())))
 }
 
 /// The game's request as it goes to `host`.
 pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
-    let clean_token = |s: &str| s.chars().filter(|c| !matches!(c, '\r' | '\n' | ' ' | '\t')).collect::<String>();
+    let clean_token = |s: &str| {
+        s.chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | ' ' | '\t'))
+            .collect::<String>()
+    };
     let clean_host: String = host.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-    let mut head = format!("{} {} HTTP/1.1\r\nHost: {clean_host}\r\n", clean_token(&req.method), clean_token(&req.path));
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {clean_host}\r\n",
+        clean_token(&req.method),
+        clean_token(&req.path)
+    );
     for (k, v) in &req.headers {
         if !k.is_empty()
             && !HOP.iter().any(|h| k.eq_ignore_ascii_case(h))
@@ -225,7 +340,10 @@ pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
             head.push_str(&format!("{k}: {v}\r\n"));
         }
     }
-    head.push_str(&format!("Content-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", req.body.len()));
+    head.push_str(&format!(
+        "Content-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        req.body.len()
+    ));
     let mut out = head.into_bytes();
     out.extend_from_slice(&req.body);
     out
@@ -233,11 +351,16 @@ pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
 
 /// Sends `raw` to `host` on port 443 and reads the whole answer: (status, body).
 pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), String> {
-    let addr = (host, 443).to_socket_addrs().map_err(|e| format!("lookup: {e}"))?.find(|a| a.is_ipv4()).ok_or("no IPv4 address")?;
+    let addr = (host, 443)
+        .to_socket_addrs()
+        .map_err(|e| format!("lookup: {e}"))?
+        .find(|a| a.is_ipv4())
+        .ok_or("no IPv4 address")?;
     if addr.ip().is_loopback() {
         return Err("the name points at this PC".into());
     }
-    let sock = TcpStream::connect_timeout(&addr, waits.connect).map_err(|e| format!("connect to {addr}: {e}"))?;
+    let sock = TcpStream::connect_timeout(&addr, waits.connect)
+        .map_err(|e| format!("connect to {addr}: {e}"))?;
     let _ = sock.set_read_timeout(Some(waits.answer));
     let _ = sock.set_write_timeout(Some(waits.answer));
     let mut tls = TlsStream::connect(sock, host).map_err(|e| format!("TLS: {e}"))?;
@@ -259,7 +382,8 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
             break;
         }
     }
-    let (status, body, complete, framed) = parse_response_framed(&got).ok_or("not an HTTP answer")?;
+    let (status, body, complete, framed) =
+        parse_response_framed(&got).ok_or("not an HTTP answer")?;
     if framed && !complete {
         return Err("truncated HTTP answer".into());
     }
@@ -306,7 +430,12 @@ fn parse_response_framed(mut got: &[u8]) -> Option<(u16, String, bool, bool)> {
         // read stops at MAX_ANSWER), never a sum that wraps.
         let mut d = Dechunk::new(MAX_ANSWER);
         let complete = d.feed(&mut rest.to_vec()).ok()?;
-        return Some((status, String::from_utf8_lossy(d.body()).into(), complete, true));
+        return Some((
+            status,
+            String::from_utf8_lossy(d.body()).into(),
+            complete,
+            true,
+        ));
     }
     let content_length = head
         .split("\r\n")
@@ -315,7 +444,12 @@ fn parse_response_framed(mut got: &[u8]) -> Option<(u16, String, bool, bool)> {
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("Content-Length"))
         .and_then(|(_, v)| v.trim().parse::<usize>().ok());
     match content_length {
-        Some(n) => Some((status, String::from_utf8_lossy(&rest[..rest.len().min(n)]).into(), rest.len() >= n, true)),
+        Some(n) => Some((
+            status,
+            String::from_utf8_lossy(&rest[..rest.len().min(n)]).into(),
+            rest.len() >= n,
+            true,
+        )),
         None => Some((status, String::from_utf8_lossy(rest).into(), false, false)),
     }
 }
@@ -325,7 +459,15 @@ mod tests {
     use super::*;
 
     fn req(method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Request {
-        Request { method: method.into(), path: path.into(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: body.as_bytes().to_vec() }
+        Request {
+            method: method.into(),
+            path: path.into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body: body.as_bytes().to_vec(),
+        }
     }
 
     #[test]
@@ -333,12 +475,32 @@ mod tests {
         let r = req(
             "POST",
             "/users/xuid(1)/permission/validate",
-            &[("Host", "privacy.xboxlive.com"), ("Authorization", "XBL3.0 x=1;tok"), ("Signature", "AAAA"), ("x-xbl-contract-version", "3"), ("Accept-Encoding", "gzip"), ("Connection", "keep-alive"), ("Content-Length", "2")],
+            &[
+                ("Host", "privacy.xboxlive.com"),
+                ("Authorization", "XBL3.0 x=1;tok"),
+                ("Signature", "AAAA"),
+                ("x-xbl-contract-version", "3"),
+                ("Accept-Encoding", "gzip"),
+                ("Connection", "keep-alive"),
+                ("Content-Length", "2"),
+            ],
             "{}",
         );
         let text = String::from_utf8(request_bytes("privacy.xboxlive.com", &r)).unwrap();
-        assert!(text.starts_with("POST /users/xuid(1)/permission/validate HTTP/1.1\r\nHost: privacy.xboxlive.com\r\n"), "{text}");
-        for kept in ["Authorization: XBL3.0 x=1;tok\r\n", "Signature: AAAA\r\n", "x-xbl-contract-version: 3\r\n", "Content-Length: 2\r\n", "Accept-Encoding: identity\r\n", "Connection: close\r\n"] {
+        assert!(
+            text.starts_with(
+                "POST /users/xuid(1)/permission/validate HTTP/1.1\r\nHost: privacy.xboxlive.com\r\n"
+            ),
+            "{text}"
+        );
+        for kept in [
+            "Authorization: XBL3.0 x=1;tok\r\n",
+            "Signature: AAAA\r\n",
+            "x-xbl-contract-version: 3\r\n",
+            "Content-Length: 2\r\n",
+            "Accept-Encoding: identity\r\n",
+            "Connection: close\r\n",
+        ] {
             assert!(text.contains(kept), "{kept} in {text}");
         }
         assert!(!text.contains("gzip") && !text.contains("keep-alive"));
@@ -349,17 +511,29 @@ mod tests {
     fn answers_are_read_whole_plain_or_chunked() {
         let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
         assert_eq!(parse_response(plain), Some((200, "hello".into(), true)));
-        assert_eq!(parse_response(&plain[..plain.len() - 2]).map(|r| r.2), Some(false));
+        assert_eq!(
+            parse_response(&plain[..plain.len() - 2]).map(|r| r.2),
+            Some(false)
+        );
         let chunked = b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n";
         assert_eq!(parse_response(chunked), Some((403, "abcde".into(), true)));
         assert_eq!(parse_response(&chunked[..60]).map(|r| r.2), Some(false));
-        assert_eq!(parse_response(&chunked[..30]), None, "headers not all here yet");
+        assert_eq!(
+            parse_response(&chunked[..30]),
+            None,
+            "headers not all here yet"
+        );
         assert_eq!(parse_response(b"garbage"), None);
     }
 
     #[test]
     fn request_bytes_strips_crlf_from_request_line_and_host() {
-        let r = req("GET\r\nX-Bad: 1", "/ok HTTP/1.1\r\nEvil: yes", &[("Bad:Name", "v"), ("X-Ok", "1")], "");
+        let r = req(
+            "GET\r\nX-Bad: 1",
+            "/ok HTTP/1.1\r\nEvil: yes",
+            &[("Bad:Name", "v"), ("X-Ok", "1")],
+            "",
+        );
         let text = String::from_utf8(request_bytes("example.com\r\nInjected: 1", &r)).unwrap();
         assert!(!text.contains("\r\nEvil:"), "{text}");
         assert!(!text.contains("\r\nInjected:"), "{text}");
@@ -369,19 +543,32 @@ mod tests {
 
     #[test]
     fn handles_multi_value_chunked_and_bodiless_statuses() {
-        let multi = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
+        let multi =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
         assert_eq!(parse_response(multi), Some((200, "hi".into(), true)));
         let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
         assert_eq!(parse_response(no_content), Some((204, String::new(), true)));
         let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi";
-        assert_eq!(parse_response_framed(truncated), Some((200, "hi".into(), false, true)));
+        assert_eq!(
+            parse_response_framed(truncated),
+            Some((200, "hi".into(), false, true))
+        );
         // Interim 1xx responses are skipped so the final response is parsed instead.
         let interim_only = b"HTTP/1.1 100 Continue\r\n\r\n";
         assert_eq!(parse_response(interim_only), None);
-        let interim_then_ok = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        assert_eq!(parse_response(interim_then_ok), Some((200, "ok".into(), true)));
+        let interim_then_ok =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        assert_eq!(
+            parse_response(interim_then_ok),
+            Some((200, "ok".into(), true))
+        );
         // Expect is hop-by-hop and never forwarded with an already-complete request body.
-        let r = req("POST", "/test", &[("Expect", "100-continue"), ("X-Ok", "1")], "{}");
+        let r = req(
+            "POST",
+            "/test",
+            &[("Expect", "100-continue"), ("X-Ok", "1")],
+            "{}",
+        );
         let text = String::from_utf8(request_bytes("example.com", &r)).unwrap();
         assert!(!text.to_ascii_lowercase().contains("expect:"), "{text}");
     }

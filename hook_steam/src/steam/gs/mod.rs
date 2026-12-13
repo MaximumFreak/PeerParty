@@ -37,22 +37,21 @@
 //! PlayFab lobby advertises for that port (a crossplay server's, which a game looks up
 //! through PlayFab).
 
+use peerparty_core::sync::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 
-use peerparty_core::{Attr, Event, Lan, Lobby, Permission, PeerId, Query, Value};
+use peerparty_core::{Attr, Event, Lan, Lobby, PeerId, Permission, Query, Value};
 use retour::GenericDetour;
 
 use crate::log;
 use crate::net;
-use crate::sys::pe::Export;
 use crate::steam::lan::{bytes, peer_of, steam_id};
 use crate::steam::obj::call_real;
+use crate::sys::pe::Export;
 use crate::sys::vtable::vmethod;
-
 
 mod advert;
 mod browser;
@@ -60,12 +59,14 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub use advert::{SERVER_INVITE, is_server_invite, join_server, note_join_socket, server_invite, tick};
 use advert::hosted_by;
-use server::RUN_CALLBACKS;
 pub(crate) use advert::note_join_activity;
+#[allow(unused_imports)]
+pub use advert::{
+    SERVER_INVITE, is_server_invite, join_server, note_join_socket, server_invite, tick,
+};
 pub use browser::{browser, finish_empty, on_event};
+use server::RUN_CALLBACKS;
 pub use server::{attach, server};
 
 pub const NS: &str = "steam.server";
@@ -95,7 +96,8 @@ struct AuthResponse {
     owner: u64,
 }
 
-const _: () = assert!(std::mem::offset_of!(AuthResponse, owner) == 12 && size_of::<AuthResponse>() == 20);
+const _: () =
+    assert!(std::mem::offset_of!(AuthResponse, owner) == 12 && size_of::<AuthResponse>() == 20);
 
 #[repr(C, packed)]
 struct ClientApprove {
@@ -130,9 +132,8 @@ pub struct SteamIpAddress {
     kind: i32,
 }
 
-const _: () = assert!(
-    std::mem::offset_of!(SteamIpAddress, kind) == 16 && size_of::<SteamIpAddress>() == 20
-);
+const _: () =
+    assert!(std::mem::offset_of!(SteamIpAddress, kind) == 16 && size_of::<SteamIpAddress>() == 20);
 
 impl SteamIpAddress {
     pub fn ipv4(ip: u32) -> Self {
@@ -366,7 +367,11 @@ fn with_server(f: impl FnOnce(&mut Server)) {
 
 /// The game server SteamID we're using, 0 before logging on.
 pub fn my_server_id() -> u64 {
-    crate::sys::lock(&S).server.as_ref().filter(|s| s.logged_on).map_or(0, |s| s.id)
+    crate::sys::lock(&S)
+        .server
+        .as_ref()
+        .filter(|s| s.logged_on)
+        .map_or(0, |s| s.id)
 }
 
 /// The LAN host of game server `id` (us included).
@@ -381,7 +386,11 @@ pub fn host_of(id: u64) -> Option<PeerId> {
     if let Some(p) = crate::sys::lock(&S).hosts.get(&id).copied() {
         return Some(p);
     }
-    let found = lan.peers().into_iter().map(|(p, _)| p).find(|p| server_id_of(*p) == Some(id));
+    let found = lan
+        .peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| server_id_of(*p) == Some(id));
     if let Some(p) = found {
         crate::sys::lock(&S).hosts.insert(id, p);
     }
@@ -440,7 +449,9 @@ pub fn server_pipe() -> Option<i32> {
         let verdict = match (started, pick) {
             (_, Some(_)) => "the game server's dispatch",
             (false, None) => "no game server started, so all callbacks go to the game",
-            (true, None) => "not a separate pipe: the game server's callbacks go to a dispatch that asked for the server's pipe first, the rest to the game",
+            (true, None) => {
+                "not a separate pipe: the game server's callbacks go to a dispatch that asked for the server's pipe first, the rest to the game"
+            }
         };
         log!("steam-lan pipes: game {client}, game server {server} ({verdict})");
     }
@@ -463,7 +474,10 @@ fn server_side(pipe: i32) -> (bool, bool) {
         return (true, false);
     }
     let shared = SERVER_STARTED.load(Ordering::Relaxed) && call_pipe(&GET_PIPE) == pipe;
-    (shared_server_dispatch(shared, ASKED.with(|a| a.get())), true)
+    (
+        shared_server_dispatch(shared, ASKED.with(|a| a.get())),
+        true,
+    )
 }
 
 /// Whether an interface the game fetches on `pipe` (ISteamClient's `getter`) is its game
@@ -473,7 +487,9 @@ pub fn for_server(pipe: i32, getter: &str) -> bool {
     let (server, shared) = server_side(pipe);
     if server && shared {
         crate::log::throttled_key(("steam-lan shared-pipe getter", getter), 1, |_| {
-            log!("steam-lan {getter} on the game's own pipe ({pipe}) right after it asked for the game server's: the game server's interface")
+            log!(
+                "steam-lan {getter} on the game's own pipe ({pipe}) right after it asked for the game server's: the game server's interface"
+            )
         });
     }
     server
@@ -486,7 +502,9 @@ pub fn server_dispatch(pipe: i32) -> bool {
         return server;
     }
     if !SHARED_SERVER_DISPATCH.swap(true, Ordering::Relaxed) {
-        log!("steam-lan the game dispatches its game server's callbacks on its own pipe ({pipe}): they go to the dispatch that asks for the server's pipe first");
+        log!(
+            "steam-lan the game dispatches its game server's callbacks on its own pipe ({pipe}): they go to the dispatch that asks for the server's pipe first"
+        );
     }
     true
 }
@@ -527,7 +545,9 @@ unsafe extern "C" fn detour_client_pipe() -> i32 {
 
 unsafe extern "C" fn detour_client_pipe_old() -> i32 {
     asked(Asked::Client);
-    CLIENT_PIPE_HOOK_OLD.get().map_or(0, |h| unsafe { h.call() })
+    CLIENT_PIPE_HOOK_OLD
+        .get()
+        .map_or(0, |h| unsafe { h.call() })
 }
 
 /// Calls a pipe getter; PeerParty's own asking doesn't count as the game's (`asked`).
@@ -542,4 +562,3 @@ fn call_pipe(slot: &AtomicUsize) -> i32 {
     OWN_ASK.with(|o| o.set(was));
     pipe
 }
-

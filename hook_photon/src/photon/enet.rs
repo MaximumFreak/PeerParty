@@ -76,7 +76,13 @@ pub struct Cmd {
 
 impl Cmd {
     fn new(ty: u8, ch: u8, flags: u8) -> Cmd {
-        Cmd { ty, ch, flags, reserved: 4, ..Cmd::default() }
+        Cmd {
+            ty,
+            ch,
+            flags,
+            reserved: 4,
+            ..Cmd::default()
+        }
     }
 
     fn extra(&self) -> usize {
@@ -104,7 +110,9 @@ impl Cmd {
     fn flags_match_type(&self) -> bool {
         match self.ty {
             ct::RELIABLE | ct::FRAGMENT => self.reliable() && !self.unsequenced(),
-            ct::RELIABLE_UNSEQUENCED | ct::FRAGMENT_UNSEQUENCED => self.reliable() && self.unsequenced(),
+            ct::RELIABLE_UNSEQUENCED | ct::FRAGMENT_UNSEQUENCED => {
+                self.reliable() && self.unsequenced()
+            }
             ct::UNRELIABLE => !self.reliable() && !self.unsequenced(),
             ct::UNSEQUENCED => !self.reliable() && self.unsequenced(),
             _ => true,
@@ -119,9 +127,13 @@ impl Cmd {
             ct::ACK | ct::ACK_UNSEQUENCED => &[self.ack_seq, self.ack_time],
             ct::UNRELIABLE => &[self.unrel_seq],
             ct::UNSEQUENCED => &[self.group],
-            ct::FRAGMENT | ct::FRAGMENT_UNSEQUENCED => {
-                &[self.frag_start, self.frag_count, self.frag_no, self.frag_total, self.frag_off]
-            }
+            ct::FRAGMENT | ct::FRAGMENT_UNSEQUENCED => &[
+                self.frag_start,
+                self.frag_count,
+                self.frag_no,
+                self.frag_total,
+                self.frag_off,
+            ],
             _ => &[],
         };
         for f in fields {
@@ -151,7 +163,11 @@ fn crc_table() -> &'static [u32; 256] {
         for (i, v) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
             }
             *v = c;
         }
@@ -162,7 +178,9 @@ fn crc_table() -> &'static [u32; 256] {
 /// Photon's CRC: CRC-32 table, start 0xFFFFFFFF, no final xor, CRC field zeroed.
 pub fn crc(data: &[u8]) -> u32 {
     let t = crc_table();
-    data.iter().fold(0xFFFF_FFFFu32, |c, b| (c >> 8) ^ t[((c as u8) ^ b) as usize])
+    data.iter().fold(0xFFFF_FFFFu32, |c, b| {
+        (c >> 8) ^ t[((c as u8) ^ b) as usize]
+    })
 }
 
 pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
@@ -355,7 +373,12 @@ impl Peer {
         self.channels
             .values()
             .map(|ch| {
-                let cmds = ch.in_reliable.values().chain(ch.in_unreliable.values()).chain(ch.unseq_frags.values()).chain(ch.in_unsequenced.iter());
+                let cmds = ch
+                    .in_reliable
+                    .values()
+                    .chain(ch.in_unreliable.values())
+                    .chain(ch.unseq_frags.values())
+                    .chain(ch.in_unsequenced.iter());
                 cmds.map(|c| c.payload.len() + CMD_COST).sum::<usize>() + ch.unseq_seen.len() * 32
             })
             .sum()
@@ -460,7 +483,9 @@ impl Peer {
                 } else {
                     None
                 };
-                let Some(ch) = self.channel(channel) else { return false };
+                let Some(ch) = self.channel(channel) else {
+                    return false;
+                };
                 match unseq_group {
                     Some(g) => c.group = g,
                     None => {
@@ -473,14 +498,24 @@ impl Peer {
             }
             return true;
         }
-        let Some(ch) = self.channel(channel) else { return false };
-        let start = if unsequenced { ch.out_unseq_rel_seq } else { ch.out_rel_seq } + 1;
+        let Some(ch) = self.channel(channel) else {
+            return false;
+        };
+        let start = if unsequenced {
+            ch.out_unseq_rel_seq
+        } else {
+            ch.out_rel_seq
+        } + 1;
         let count = payload.len().div_ceil(frag_len) as u32;
         for i in 0..count {
             let off = i as usize * frag_len;
             let end = (off + frag_len).min(payload.len());
             let mut c = if unsequenced {
-                Cmd::new(ct::FRAGMENT_UNSEQUENCED, channel, FLAG_RELIABLE | FLAG_UNSEQUENCED)
+                Cmd::new(
+                    ct::FRAGMENT_UNSEQUENCED,
+                    channel,
+                    FLAG_RELIABLE | FLAG_UNSEQUENCED,
+                )
             } else {
                 Cmd::new(ct::FRAGMENT, channel, FLAG_RELIABLE)
             };
@@ -508,7 +543,9 @@ impl Peer {
 
     /// One received datagram (already parsed).
     pub fn handle(&mut self, hdr: &Header, cmds: Vec<Cmd>, now: i64) {
-        if matches!(self.state, State::Disconnected | State::TimedOut) || hdr.challenge != self.challenge {
+        if matches!(self.state, State::Disconnected | State::TimedOut)
+            || hdr.challenge != self.challenge
+        {
             return;
         }
         self.last_receive = now;
@@ -517,15 +554,20 @@ impl Peer {
         }
         // Acks first: the client puts them first anyway, and the VerifyConnect ack
         // must land before the Init that follows it.
-        let (acks, rest): (Vec<Cmd>, Vec<Cmd>) =
-            cmds.into_iter().partition(|c| c.ty == ct::ACK || c.ty == ct::ACK_UNSEQUENCED);
+        let (acks, rest): (Vec<Cmd>, Vec<Cmd>) = cmds
+            .into_iter()
+            .partition(|c| c.ty == ct::ACK || c.ty == ct::ACK_UNSEQUENCED);
         for c in acks {
             self.on_ack(&c, now);
         }
         for c in rest {
             if c.reliable() {
                 let mut a = Cmd::new(
-                    if c.unsequenced() { ct::ACK_UNSEQUENCED } else { ct::ACK },
+                    if c.unsequenced() {
+                        ct::ACK_UNSEQUENCED
+                    } else {
+                        ct::ACK
+                    },
                     c.ch,
                     0,
                 );
@@ -575,12 +617,19 @@ impl Peer {
                 }
             }
             ct::DISCONNECT => self.state = State::Disconnected,
-            ct::RELIABLE | ct::RELIABLE_UNSEQUENCED | ct::UNRELIABLE | ct::UNSEQUENCED | ct::FRAGMENT
+            ct::RELIABLE
+            | ct::RELIABLE_UNSEQUENCED
+            | ct::UNRELIABLE
+            | ct::UNSEQUENCED
+            | ct::FRAGMENT
             | ct::FRAGMENT_UNSEQUENCED => {
                 if self.state == State::Connecting && !self.is_client {
                     self.state = State::Connected;
                 }
-                if self.state != State::Connected || !c.flags_match_type() || !self.room_for(c.payload.len()) {
+                if self.state != State::Connected
+                    || !c.flags_match_type()
+                    || !self.room_for(c.payload.len())
+                {
                     return;
                 }
                 if c.ty == ct::FRAGMENT || c.ty == ct::FRAGMENT_UNSEQUENCED {
@@ -593,8 +642,13 @@ impl Peer {
                     {
                         return;
                     }
-                    let (start, count, total, ch, seqd) =
-                        (c.frag_start, c.frag_count, c.frag_total, c.ch, c.ty == ct::FRAGMENT);
+                    let (start, count, total, ch, seqd) = (
+                        c.frag_start,
+                        c.frag_count,
+                        c.frag_total,
+                        c.ch,
+                        c.ty == ct::FRAGMENT,
+                    );
                     if self.queue_incoming(c) {
                         self.try_assemble(ch, start, count, total, seqd);
                     }
@@ -630,13 +684,20 @@ impl Peer {
                 return false;
             }
             self.group_window[(idx / 32) as usize] |= 1 << (idx % 32);
-            let Some(ch) = self.channel(c.ch) else { return false };
+            let Some(ch) = self.channel(c.ch) else {
+                return false;
+            };
             ch.in_unsequenced.push_back(c);
             return true;
         }
-        let Some(ch) = self.channel(c.ch) else { return false };
+        let Some(ch) = self.channel(c.ch) else {
+            return false;
+        };
         if reliable && unseq {
-            if c.seq <= ch.unseq_done || ch.unseq_seen.contains(&c.seq) || c.seq > ch.unseq_done.saturating_add(WINDOW) {
+            if c.seq <= ch.unseq_done
+                || ch.unseq_seen.contains(&c.seq)
+                || c.seq > ch.unseq_done.saturating_add(WINDOW)
+            {
                 return false;
             }
             if c.seq == ch.unseq_done + 1 {
@@ -655,14 +716,21 @@ impl Peer {
             return true;
         }
         if reliable {
-            let covered = ch.in_reliable.range(..=c.seq).next_back().is_some_and(|(_, prev)| c.seq <= prev.seq);
+            let covered = ch
+                .in_reliable
+                .range(..=c.seq)
+                .next_back()
+                .is_some_and(|(_, prev)| c.seq <= prev.seq);
             if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq.saturating_add(WINDOW) || covered {
                 return false;
             }
             ch.in_reliable.insert(c.seq, c);
             return true;
         }
-        if c.seq < ch.in_rel_seq || c.unrel_seq <= ch.in_unrel_seq || c.unrel_seq > ch.in_unrel_seq.saturating_add(WINDOW) {
+        if c.seq < ch.in_rel_seq
+            || c.unrel_seq <= ch.in_unrel_seq
+            || c.unrel_seq > ch.in_unrel_seq.saturating_add(WINDOW)
+        {
             return false;
         }
         if ch.in_unreliable.contains_key(&c.unrel_seq) {
@@ -675,25 +743,37 @@ impl Peer {
     fn try_assemble(&mut self, chn: u8, start: u32, count: u32, total: u32, sequenced: bool) {
         let Some(ch) = self.channel(chn) else { return };
         fn store(ch: &Channel, s: u32, sequenced: bool) -> Option<&Cmd> {
-            if sequenced { ch.in_reliable.get(&s) } else { ch.unseq_frags.get(&s) }
+            if sequenced {
+                ch.in_reliable.get(&s)
+            } else {
+                ch.unseq_frags.get(&s)
+            }
         }
         // Each fragment was checked against what it says of itself; what the run is
         // built from is what they all agree on. One that names another run, or a whole
         // command sitting at a sequence number of this run, would be copied past the
         // end of the buffer.
-        let Some(end) = start.checked_add(count) else { return };
+        let Some(end) = start.checked_add(count) else {
+            return;
+        };
         let fits = |i: u32, f: &Cmd| {
             (f.ty == ct::FRAGMENT || f.ty == ct::FRAGMENT_UNSEQUENCED)
                 && (f.frag_start, f.frag_count, f.frag_no, f.frag_total) == (start, count, i, total)
                 && f.frag_off as usize + f.payload.len() <= total as usize
         };
-        if count == 0 || !(0..count).all(|i| store(ch, start + i, sequenced).is_some_and(|f| fits(i, f))) {
+        if count == 0
+            || !(0..count).all(|i| store(ch, start + i, sequenced).is_some_and(|f| fits(i, f)))
+        {
             return;
         }
         let mut full = vec![0u8; total as usize];
         let mut head = Cmd::default();
         for s in start..end {
-            let Some(f) = (if sequenced { ch.in_reliable.remove(&s) } else { ch.unseq_frags.remove(&s) }) else {
+            let Some(f) = (if sequenced {
+                ch.in_reliable.remove(&s)
+            } else {
+                ch.unseq_frags.remove(&s)
+            }) else {
                 return;
             };
             let off = f.frag_off as usize;
@@ -723,9 +803,15 @@ impl Peer {
         let mut keys: Vec<u8> = self.channels.keys().copied().collect();
         keys.sort();
         for k in keys {
-            let Some(ch) = self.channels.get_mut(&k) else { continue };
+            let Some(ch) = self.channels.get_mut(&k) else {
+                continue;
+            };
             if let Some(c) = ch.in_unsequenced.pop_front() {
-                return Some(Delivery { channel: k, reliable: c.reliable(), payload: c.payload });
+                return Some(Delivery {
+                    channel: k,
+                    reliable: c.reliable(),
+                    payload: c.payload,
+                });
             }
             // Unreliable, oldest first, dropping ones overtaken by reliable traffic.
             while let Some((&u, c)) = ch.in_unreliable.iter().next() {
@@ -737,7 +823,11 @@ impl Peer {
                     && let Some(c) = ch.in_unreliable.remove(&u)
                 {
                     ch.in_unrel_seq = c.unrel_seq;
-                    return Some(Delivery { channel: k, reliable: false, payload: c.payload });
+                    return Some(Delivery {
+                        channel: k,
+                        reliable: false,
+                        payload: c.payload,
+                    });
                 }
                 break;
             }
@@ -749,7 +839,11 @@ impl Peer {
                 if let Some(c) = ch.in_reliable.remove(&next) {
                     ch.in_rel_seq = c.seq;
                     if c.ty == ct::RELIABLE {
-                        return Some(Delivery { channel: k, reliable: true, payload: c.payload });
+                        return Some(Delivery {
+                            channel: k,
+                            reliable: true,
+                            payload: c.payload,
+                        });
                     }
                 }
             }
@@ -799,15 +893,31 @@ impl Peer {
         // Control channel first, then data channels in order.
         keys.sort_by_key(|k| if *k == CONTROL { -1 } else { *k as i32 });
         for k in keys {
-            let Some(ch) = self.channels.get_mut(&k) else { continue };
+            let Some(ch) = self.channels.get_mut(&k) else {
+                continue;
+            };
             for c in ch.out_reliable.drain(..) {
-                queue.push((c, Some(Sent { cmd: Cmd::default(), sent_at: 0, count: 0, rto: 0, deadline: 0 })));
+                queue.push((
+                    c,
+                    Some(Sent {
+                        cmd: Cmd::default(),
+                        sent_at: 0,
+                        count: 0,
+                        rto: 0,
+                        deadline: 0,
+                    }),
+                ));
             }
             for c in ch.out_unreliable.drain(..) {
                 queue.push((c, None));
             }
         }
-        let hdr = Header { peer_id: self.peer_id, crc: self.crc, sent_time: now as u32, challenge: self.challenge };
+        let hdr = Header {
+            peer_id: self.peer_id,
+            crc: self.crc,
+            sent_time: now as u32,
+            challenge: self.challenge,
+        };
         let room = self.mtu - HEADER - if self.crc { 4 } else { 0 };
         let mut out = Vec::new();
         let mut batch: Vec<Cmd> = Vec::new();
@@ -851,7 +961,10 @@ impl Peer {
 
     pub fn has_outgoing(&self) -> bool {
         !self.acks.is_empty()
-            || self.channels.values().any(|c| !c.out_reliable.is_empty() || !c.out_unreliable.is_empty())
+            || self
+                .channels
+                .values()
+                .any(|c| !c.out_reliable.is_empty() || !c.out_unreliable.is_empty())
     }
 }
 
@@ -901,7 +1014,12 @@ mod tests {
         a.ack_seq = 9;
         a.ack_time = 77;
         for crc in [false, true] {
-            let h = Header { peer_id: 5, crc, sent_time: 100, challenge: 42 };
+            let h = Header {
+                peer_id: 5,
+                crc,
+                sent_time: 100,
+                challenge: 42,
+            };
             let d = build(&h, &[c.clone(), a.clone()]);
             assert_eq!(parse(&d).unwrap(), (h, vec![c.clone(), a.clone()]));
             if crc {
@@ -911,7 +1029,15 @@ mod tests {
             }
         }
         // Header layout per Luxon: id, type, count, time, challenge.
-        let d = build(&Header { peer_id: -1, crc: false, sent_time: 1, challenge: 2 }, &[]);
+        let d = build(
+            &Header {
+                peer_id: -1,
+                crc: false,
+                sent_time: 1,
+                challenge: 2,
+            },
+            &[],
+        );
         assert_eq!(d, [0xFF, 0xFF, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]);
         assert!(parse(&d[..11]).is_err());
         assert!(parse(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
@@ -924,10 +1050,20 @@ mod tests {
             assert!(client.send(0, &[i], true, false));
         }
         pump(&mut client, &mut server, 10, |_| false);
-        let got: Vec<u8> = std::iter::from_fn(|| server.dispatch()).map(|d| d.payload[0]).collect();
+        let got: Vec<u8> = std::iter::from_fn(|| server.dispatch())
+            .map(|d| d.payload[0])
+            .collect();
         assert_eq!(got, [0, 1, 2, 3, 4]);
         // Wrong challenge is ignored.
-        let d = build(&Header { peer_id: 7, crc: false, sent_time: 0, challenge: 1 }, &[]);
+        let d = build(
+            &Header {
+                peer_id: 7,
+                crc: false,
+                sent_time: 0,
+                challenge: 1,
+            },
+            &[],
+        );
         let (h, cmds) = parse(&d).unwrap();
         server.handle(&h, cmds, 11);
         assert_eq!(server.last_receive, 10);
@@ -965,7 +1101,14 @@ mod tests {
 
     fn frag(seq: u32, run: (u32, u32, u32), no: u32, off: u32, len: usize) -> Cmd {
         let mut c = Cmd::new(ct::FRAGMENT, 0, FLAG_RELIABLE);
-        (c.seq, c.frag_start, c.frag_count, c.frag_total, c.frag_no, c.frag_off) = (seq, run.0, run.1, run.2, no, off);
+        (
+            c.seq,
+            c.frag_start,
+            c.frag_count,
+            c.frag_total,
+            c.frag_no,
+            c.frag_off,
+        ) = (seq, run.0, run.1, run.2, no, off);
         c.payload = vec![7; len];
         c
     }
@@ -974,9 +1117,21 @@ mod tests {
     /// should be, were copied past the end of the buffer: a panic that ended the server.
     #[test]
     fn fragments_that_disagree_arent_put_together() {
-        let h = Header { peer_id: 7, crc: false, sent_time: 5, challenge: 0x1234_5678 };
+        let h = Header {
+            peer_id: 7,
+            crc: false,
+            sent_time: 5,
+            challenge: 0x1234_5678,
+        };
         let (_c, mut s) = pair();
-        s.handle(&h, vec![frag(1, (1, 2, 1000), 0, 900, 100), frag(2, (1, 2, 10), 1, 0, 10)], 5);
+        s.handle(
+            &h,
+            vec![
+                frag(1, (1, 2, 1000), 0, 900, 100),
+                frag(2, (1, 2, 10), 1, 0, 10),
+            ],
+            5,
+        );
         assert_eq!(s.dispatch(), None);
 
         let (_c, mut s) = pair();
@@ -988,13 +1143,27 @@ mod tests {
 
         // The same fragments, agreeing, are a message.
         let (_c, mut s) = pair();
-        s.handle(&h, vec![frag(2, (1, 2, 20), 1, 10, 10), frag(1, (1, 2, 20), 0, 0, 10)], 5);
+        s.handle(
+            &h,
+            vec![
+                frag(2, (1, 2, 20), 1, 10, 10),
+                frag(1, (1, 2, 20), 0, 0, 10),
+            ],
+            5,
+        );
         assert_eq!(s.dispatch().unwrap().payload, vec![7; 20]);
 
         // A fragment run assembled behind a missing earlier sequence ignores late
         // retransmits of its tail fragments instead of leaving orphans in in_reliable.
         let (_c, mut s) = pair();
-        s.handle(&h, vec![frag(2, (2, 2, 20), 0, 0, 10), frag(3, (2, 2, 20), 1, 10, 10)], 5);
+        s.handle(
+            &h,
+            vec![
+                frag(2, (2, 2, 20), 0, 0, 10),
+                frag(3, (2, 2, 20), 1, 10, 10),
+            ],
+            5,
+        );
         s.handle(&h, vec![frag(3, (2, 2, 20), 1, 10, 10)], 6);
         let mut first = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
         first.seq = 1;
@@ -1007,7 +1176,12 @@ mod tests {
 
     #[test]
     fn a_peer_holding_too_much_is_dropped() {
-        let h = Header { peer_id: 7, crc: false, sent_time: 5, challenge: 0x1234_5678 };
+        let h = Header {
+            peer_id: 7,
+            crc: false,
+            sent_time: 5,
+            challenge: 0x1234_5678,
+        };
         let (_c, mut s) = pair();
         // Sequence 1 never comes, so everything after it waits: on two channels, more
         // than the limit in all.
@@ -1040,13 +1214,23 @@ mod tests {
         client.send(0, b"u2", false, false);
         client.send(0, b"s1", false, true);
         pump(&mut client, &mut server, 10, |_| false);
-        let got: Vec<Vec<u8>> = std::iter::from_fn(|| server.dispatch()).map(|d| d.payload).collect();
+        let got: Vec<Vec<u8>> = std::iter::from_fn(|| server.dispatch())
+            .map(|d| d.payload)
+            .collect();
         assert_eq!(got, [b"s1".to_vec(), b"u1".to_vec(), b"u2".to_vec()]);
         // A duplicate of an old unreliable is dropped.
         let mut c = Cmd::new(ct::UNRELIABLE, 0, 0);
         c.unrel_seq = 1;
         c.payload = b"dup".to_vec();
-        let d = build(&Header { peer_id: 7, crc: false, sent_time: 0, challenge: 0x1234_5678 }, &[c]);
+        let d = build(
+            &Header {
+                peer_id: 7,
+                crc: false,
+                sent_time: 0,
+                challenge: 0x1234_5678,
+            },
+            &[c],
+        );
         let (h, cmds) = parse(&d).unwrap();
         server.handle(&h, cmds, 11);
         assert_eq!(server.dispatch(), None);
@@ -1063,7 +1247,15 @@ mod tests {
             c.flags |= FLAG_UNSEQUENCED;
             c.group = g;
             c.payload = g.to_le_bytes().to_vec();
-            let d = build(&Header { peer_id: 7, crc: false, sent_time: 0, challenge: 0x1234_5678 }, &[c]);
+            let d = build(
+                &Header {
+                    peer_id: 7,
+                    crc: false,
+                    sent_time: 0,
+                    challenge: 0x1234_5678,
+                },
+                &[c],
+            );
             let (h, cmds) = parse(&d).unwrap();
             t += 1;
             server.handle(&h, cmds, t);
@@ -1102,7 +1294,12 @@ mod tests {
 
     #[test]
     fn mismatched_command_flags_are_rejected() {
-        let h = Header { peer_id: 7, crc: false, sent_time: 5, challenge: 0x1234_5678 };
+        let h = Header {
+            peer_id: 7,
+            crc: false,
+            sent_time: 5,
+            challenge: 0x1234_5678,
+        };
         let (_c, mut s) = pair();
 
         let mut bad_frag_unrel = frag(1, (1, 2, 20), 0, 0, 10);

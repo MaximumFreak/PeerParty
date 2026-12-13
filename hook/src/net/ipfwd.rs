@@ -18,33 +18,60 @@
 //! for socket and pipe handles only (GetFileType says "pipe" for both).
 //! `PEERPARTY_SKIP=ipfwd` turns it off.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
-use peerparty_core::fwd::{self, Forwarder};
 use peerparty_core::Event;
+use peerparty_core::fwd::{self, Forwarder};
 use retour::GenericDetour;
 
 use crate::log;
-use crate::sys::win::proc_addr;
 use crate::sys::pe::Export;
+use crate::sys::win::proc_addr;
 
 type Connect = unsafe extern "system" fn(usize, *const u8, i32) -> i32;
-type WsaConnect = unsafe extern "system" fn(usize, *const u8, i32, *mut u8, *mut u8, *mut u8, *mut u8) -> i32;
+type WsaConnect =
+    unsafe extern "system" fn(usize, *const u8, i32, *mut u8, *mut u8, *mut u8, *mut u8) -> i32;
 type SendTo = unsafe extern "system" fn(usize, *const u8, i32, i32, *const u8, i32) -> i32;
-type WsaSendTo =
-    unsafe extern "system" fn(usize, *const u8, u32, *mut u32, u32, *const u8, i32, *mut u8, *mut u8) -> i32;
+type WsaSendTo = unsafe extern "system" fn(
+    usize,
+    *const u8,
+    u32,
+    *mut u32,
+    u32,
+    *const u8,
+    i32,
+    *mut u8,
+    *mut u8,
+) -> i32;
 type RecvFrom = unsafe extern "system" fn(usize, *mut u8, i32, i32, *mut u8, *mut i32) -> i32;
-type WsaRecvFrom =
-    unsafe extern "system" fn(usize, *const u8, u32, *mut u32, *mut u32, *mut u8, *mut i32, *mut u8, *mut u8) -> i32;
+type WsaRecvFrom = unsafe extern "system" fn(
+    usize,
+    *const u8,
+    u32,
+    *mut u32,
+    *mut u32,
+    *mut u8,
+    *mut i32,
+    *mut u8,
+    *mut u8,
+) -> i32;
 type Accept = unsafe extern "system" fn(usize, *mut u8, *mut i32) -> usize;
 type WsaAccept = unsafe extern "system" fn(usize, *mut u8, *mut i32, *const u8, usize) -> usize;
 type GetPeerName = unsafe extern "system" fn(usize, *mut u8, *mut i32) -> i32;
-type GetAcceptExSockaddrs =
-    unsafe extern "system" fn(*mut u8, u32, u32, u32, *mut *mut u8, *mut i32, *mut *mut u8, *mut i32);
+type GetAcceptExSockaddrs = unsafe extern "system" fn(
+    *mut u8,
+    u32,
+    u32,
+    u32,
+    *mut *mut u8,
+    *mut i32,
+    *mut *mut u8,
+    *mut i32,
+);
 
 macro_rules! detours {
     ($($(#[$meta:meta])* $name:ident : $ty:ty;)*) => {
@@ -81,11 +108,22 @@ pub fn connect_prologue() -> Option<[u8; 14]> {
 static REAL_GETACCEPTEXSOCKADDRS: OnceLock<usize> = OnceLock::new();
 const INVALID_SOCKET: usize = usize::MAX;
 
-type WsaIoctl =
-    unsafe extern "system" fn(usize, u32, *const u8, u32, *mut u8, u32, *mut u32, *mut u8, *mut u8) -> i32;
-type ConnectEx = unsafe extern "system" fn(usize, *const u8, i32, *const u8, u32, *mut u32, *mut u8) -> i32;
+type WsaIoctl = unsafe extern "system" fn(
+    usize,
+    u32,
+    *const u8,
+    u32,
+    *mut u8,
+    u32,
+    *mut u32,
+    *mut u8,
+    *mut u8,
+) -> i32;
+type ConnectEx =
+    unsafe extern "system" fn(usize, *const u8, i32, *const u8, u32, *mut u32, *mut u8) -> i32;
 type GetQueued = unsafe extern "system" fn(usize, *mut u32, *mut usize, *mut *mut u8, u32) -> i32;
-type GetQueuedEx = unsafe extern "system" fn(usize, *mut OverlappedEntry, u32, *mut u32, u32, i32) -> i32;
+type GetQueuedEx =
+    unsafe extern "system" fn(usize, *mut OverlappedEntry, u32, *mut u32, u32, i32) -> i32;
 type WsaGetResult = unsafe extern "system" fn(usize, *mut u8, *mut u32, i32, *mut u32) -> i32;
 type Completion = unsafe extern "system" fn(u32, u32, *mut u8, u32);
 type CreateTpIo = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
@@ -188,7 +226,8 @@ type WaitMany = unsafe extern "system" fn(u32, *const usize, i32, u32) -> u32;
 type WaitManyEx = unsafe extern "system" fn(u32, *const usize, i32, u32, i32) -> u32;
 type WsaWaitEvents = unsafe extern "system" fn(u32, *const usize, i32, u32, i32) -> u32;
 type WsaRecvMsg = unsafe extern "system" fn(usize, *mut u8, *mut u32, *mut u8, *mut u8) -> i32;
-type WsaSendMsg = unsafe extern "system" fn(usize, *const u8, u32, *mut u32, *mut u8, *mut u8) -> i32;
+type WsaSendMsg =
+    unsafe extern "system" fn(usize, *const u8, u32, *mut u32, *mut u8, *mut u8) -> i32;
 
 static WAIT_ONE: OnceLock<GenericDetour<WaitOne>> = OnceLock::new();
 static WAIT_ONE_EX: OnceLock<GenericDetour<WaitOneEx>> = OnceLock::new();
@@ -200,11 +239,16 @@ static REAL_SENDMSG: OnceLock<usize> = OnceLock::new();
 
 /// WSAID_WSARECVMSG {f689d7c8-6f1f-436b-8a53-e54fe351c322} and WSAID_WSASENDMSG
 /// {a441e712-754f-43ca-84a7-0dee44cf606d}, as laid out in memory.
-const WSAID_WSARECVMSG: [u8; 16] = [0xc8, 0xd7, 0x89, 0xf6, 0x1f, 0x6f, 0x6b, 0x43, 0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22];
-const WSAID_WSASENDMSG: [u8; 16] = [0x12, 0xe7, 0x41, 0xa4, 0x4f, 0x75, 0xca, 0x43, 0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d];
+const WSAID_WSARECVMSG: [u8; 16] = [
+    0xc8, 0xd7, 0x89, 0xf6, 0x1f, 0x6f, 0x6b, 0x43, 0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22,
+];
+const WSAID_WSASENDMSG: [u8; 16] = [
+    0x12, 0xe7, 0x41, 0xa4, 0x4f, 0x75, 0xca, 0x43, 0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d,
+];
 /// WSAID_GETACCEPTEXSOCKADDRS {b5367df2-cbac-11cf-95ca-00805f48a192}, as laid out in memory.
-const WSAID_GETACCEPTEXSOCKADDRS: [u8; 16] =
-    [0xf2, 0x7d, 0x36, 0xb5, 0xac, 0xcb, 0xcf, 0x11, 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92];
+const WSAID_GETACCEPTEXSOCKADDRS: [u8; 16] = [
+    0xf2, 0x7d, 0x36, 0xb5, 0xac, 0xcb, 0xcf, 0x11, 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92,
+];
 
 /// The handles a wait that returned `r` found signalled: all of them for a wait-all, the
 /// one it names otherwise (WAIT_OBJECT_0 + i). Read in place: no copy.
@@ -213,7 +257,11 @@ unsafe fn signalled<'a>(r: u32, n: u32, handles: *const usize, all: bool) -> &'a
         return &[];
     }
     let hs = unsafe { std::slice::from_raw_parts(handles, n as usize) };
-    if all { hs } else { &hs[r as usize..r as usize + 1] }
+    if all {
+        hs
+    } else {
+        &hs[r as usize..r as usize + 1]
+    }
 }
 
 /// Whether a wait could have finished a receive we track: one noted with an event is
@@ -232,7 +280,10 @@ fn event_bit(h: usize) -> u64 {
 #[inline]
 fn handles_may_match(handles: &[usize]) -> bool {
     let mask = EVENT_MASK.load(Ordering::Acquire);
-    mask != 0 && handles.iter().any(|&h| h != 0 && (mask & event_bit(h)) != 0)
+    mask != 0
+        && handles
+            .iter()
+            .any(|&h| h != 0 && (mask & event_bit(h)) != 0)
 }
 
 /// After a wait: fixes what finished, keeping the thread's last error.
@@ -300,7 +351,12 @@ unsafe fn msg_name(msg: *const u8) -> (*mut u8, *mut i32) {
     if msg.is_null() {
         return (std::ptr::null_mut(), std::ptr::null_mut());
     }
-    unsafe { (std::ptr::read_unaligned(msg.cast::<*mut u8>()), msg.add(size_of::<usize>()) as *mut i32) }
+    unsafe {
+        (
+            std::ptr::read_unaligned(msg.cast::<*mut u8>()),
+            msg.add(size_of::<usize>()) as *mut i32,
+        )
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -384,13 +440,18 @@ unsafe fn msg_buffers(msg: *const u8) -> (*const u8, u32) {
     if msg.is_null() {
         return (std::ptr::null(), 0);
     }
-    let bufs = unsafe { std::ptr::read_unaligned(msg.add(2 * size_of::<usize>()).cast::<*const u8>()) };
+    let bufs =
+        unsafe { std::ptr::read_unaligned(msg.add(2 * size_of::<usize>()).cast::<*const u8>()) };
     let count = unsafe { std::ptr::read_unaligned(msg.add(3 * size_of::<usize>()).cast::<u32>()) };
     (bufs, count)
 }
 
 /// Checks if an outbound UDP send is a game LAN broadcast/multicast to relay to remote peers.
-unsafe fn broadcast_target(s: usize, to: *const u8, len: i32) -> Option<(&'static Arc<Forwarder>, u16, SocketAddrV4)> {
+unsafe fn broadcast_target(
+    s: usize,
+    to: *const u8,
+    len: i32,
+) -> Option<(&'static Arc<Forwarder>, u16, SocketAddrV4)> {
     let f = FWD.get()?;
     if !f.has_relay_peers() {
         return None;
@@ -407,10 +468,19 @@ unsafe fn broadcast_target(s: usize, to: *const u8, len: i32) -> Option<(&'stati
     Some((f, local, dest))
 }
 
-const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") { 56 } else { 28 };
+const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") {
+    56
+} else {
+    28
+};
 
 /// Calls `f` with a stack copy of `WSAMSG` whose `name`/`namelen` point to `addr`/`len`.
-unsafe fn with_wsamsg_addr<R>(msg: *const u8, addr: *const u8, len: i32, f: impl FnOnce(*const u8) -> R) -> R {
+unsafe fn with_wsamsg_addr<R>(
+    msg: *const u8,
+    addr: *const u8,
+    len: i32,
+    f: impl FnOnce(*const u8) -> R,
+) -> R {
     let mut copy = [0u8; WSAMSG_SIZE];
     unsafe {
         std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE);
@@ -421,8 +491,14 @@ unsafe fn with_wsamsg_addr<R>(msg: *const u8, addr: *const u8, len: i32, f: impl
 }
 
 enum UdpSendKind {
-    Sync { len: i32 },
-    Wsa { sent: *mut u32, ov: *mut u8, done: *mut u8 },
+    Sync {
+        len: i32,
+    },
+    Wsa {
+        sent: *mut u32,
+        ov: *mut u8,
+        done: *mut u8,
+    },
 }
 
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
@@ -436,7 +512,11 @@ unsafe fn dispatch_udp_send(
     send_orig: impl FnOnce() -> i32,
 ) -> i32 {
     let (wsa_sent, wsa_ov, wsa_done) = match kind {
-        UdpSendKind::Sync { .. } => (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()),
+        UdpSendKind::Sync { .. } => (
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ),
         UdpSendKind::Wsa { sent, ov, done } => (sent, ov, done),
     };
     if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
@@ -452,7 +532,11 @@ unsafe fn dispatch_udp_send(
                 own
             }
         };
-        match if own { crate::net::vlan::UdpSendAction::Pass } else { unsafe { crate::net::vlan::plan_udp_send(s, to, len) } } {
+        match if own {
+            crate::net::vlan::UdpSendAction::Pass
+        } else {
+            unsafe { crate::net::vlan::plan_udp_send(s, to, len) }
+        } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -461,10 +545,21 @@ unsafe fn dispatch_udp_send(
             crate::net::vlan::UdpSendAction::Rewrite(buf) => {
                 return send_to(buf.as_ptr(), len.min(ADDR_MAX), wsa_sent, wsa_ov, wsa_done);
             }
-            crate::net::vlan::UdpSendAction::FanOut { targets, v6, local_port, dest } => {
+            crate::net::vlan::UdpSendAction::FanOut {
+                targets,
+                v6,
+                local_port,
+                dest,
+            } => {
                 let need_payload = FWD.get().is_some_and(|f| f.has_relay_peers())
-                    || (matches!(kind, UdpSendKind::Wsa { .. }) && targets.is_empty() && !wsa_sent.is_null());
-                let payload = if need_payload { gather(fwd::MAX_BROADCAST_PAYLOAD, false) } else { None };
+                    || (matches!(kind, UdpSendKind::Wsa { .. })
+                        && targets.is_empty()
+                        && !wsa_sent.is_null());
+                let payload = if need_payload {
+                    gather(fwd::MAX_BROADCAST_PAYLOAD, false)
+                } else {
+                    None
+                };
                 if let Some(f) = FWD.get()
                     && f.has_relay_peers()
                     && let Some(p) = &payload
@@ -476,7 +571,13 @@ unsafe fn dispatch_udp_send(
                         let mut sent = sync_len;
                         for t in targets {
                             let buf = unsafe { rewritten(to, len, t, v6) };
-                            let r = send_to(buf.as_ptr(), len.min(ADDR_MAX), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                            let r = send_to(
+                                buf.as_ptr(),
+                                len.min(ADDR_MAX),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                            );
                             if r >= 0 {
                                 sent = r;
                             }
@@ -491,9 +592,14 @@ unsafe fn dispatch_udp_send(
                             let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
                                 (sent, ov, done)
                             } else {
-                                (&mut dummy_sent as *mut u32, std::ptr::null_mut(), std::ptr::null_mut())
+                                (
+                                    &mut dummy_sent as *mut u32,
+                                    std::ptr::null_mut(),
+                                    std::ptr::null_mut(),
+                                )
                             };
-                            last_rc = send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
+                            last_rc =
+                                send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
                         }
                         if targets.is_empty() {
                             if (!ov.is_null() || !done.is_null())
@@ -520,7 +626,13 @@ unsafe fn dispatch_udp_send(
                                     && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
                                 {
                                     let buf = unsafe { rewritten(to, len, sink, v6) };
-                                    return send_to(buf.as_ptr(), len.min(ADDR_MAX), sent, ov, done);
+                                    return send_to(
+                                        buf.as_ptr(),
+                                        len.min(ADDR_MAX),
+                                        sent,
+                                        ov,
+                                        done,
+                                    );
                                 }
                                 if !sent.is_null() {
                                     unsafe { *sent = n as u32 };
@@ -529,7 +641,11 @@ unsafe fn dispatch_udp_send(
                             }
                         },
                         Err(e) => {
-                            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(e.raw_os_error().unwrap_or(10051)) };
+                            unsafe {
+                                windows_sys::Win32::Networking::WinSock::WSASetLastError(
+                                    e.raw_os_error().unwrap_or(10051),
+                                )
+                            };
                             -1
                         }
                     };
@@ -602,7 +718,8 @@ crate::sys::ffi::ffi_fn! {
 
 /// Receives in flight, by their OVERLAPPED. ANY_PENDING spares the completion hooks a
 /// lock when there are none.
-static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> = LazyLock::new(|| Mutex::new("net.ipfwd.pending", HashMap::new()));
+static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> =
+    LazyLock::new(|| Mutex::new("net.ipfwd.pending", HashMap::new()));
 static ANY_PENDING: AtomicBool = AtomicBool::new(false);
 /// How many of those name an event (`Pending::event`): only then can a wait finish one.
 static EVENT_PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -629,7 +746,9 @@ const MAX_PENDING: usize = 4096;
 
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xC800_0006;
 /// WSAID_CONNECTEX, {25a207b9-ddf3-4660-8ee9-76e58c74063e}, as laid out in memory.
-const WSAID_CONNECTEX: [u8; 16] = [0xb9, 0x07, 0xa2, 0x25, 0xf3, 0xdd, 0x60, 0x46, 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e];
+const WSAID_CONNECTEX: [u8; 16] = [
+    0xb9, 0x07, 0xa2, 0x25, 0xf3, 0xdd, 0x60, 0x46, 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e,
+];
 const WSA_IO_PENDING: i32 = 997;
 const WSA_IO_INCOMPLETE: i32 = 996;
 
@@ -678,80 +797,189 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     }
     let mut n = 0;
     n += hook_one(exports, "connect", |a| {
-        let ok = arm(&CONNECT, unsafe { std::mem::transmute::<*const (), Connect>(a) }, detour_connect, "connect");
+        let ok = arm(
+            &CONNECT,
+            unsafe { std::mem::transmute::<*const (), Connect>(a) },
+            detour_connect,
+            "connect",
+        );
         if ok {
             let mut bytes = [0u8; 14];
-            unsafe { std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len()) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len())
+            };
             let _ = CONNECT_PROLOGUE.set(bytes);
         }
         ok
     });
     n += hook_one(exports, "WSAConnect", |a| {
-        arm(&WSACONNECT, unsafe { std::mem::transmute::<*const (), WsaConnect>(a) }, detour_wsaconnect, "WSAConnect")
+        arm(
+            &WSACONNECT,
+            unsafe { std::mem::transmute::<*const (), WsaConnect>(a) },
+            detour_wsaconnect,
+            "WSAConnect",
+        )
     });
-    n += hook_one(exports, "sendto", |a| arm(&SENDTO, unsafe { std::mem::transmute::<*const (), SendTo>(a) }, detour_sendto, "sendto"));
+    n += hook_one(exports, "sendto", |a| {
+        arm(
+            &SENDTO,
+            unsafe { std::mem::transmute::<*const (), SendTo>(a) },
+            detour_sendto,
+            "sendto",
+        )
+    });
     n += hook_one(exports, "WSASendTo", |a| {
-        arm(&WSASENDTO, unsafe { std::mem::transmute::<*const (), WsaSendTo>(a) }, detour_wsasendto, "WSASendTo")
+        arm(
+            &WSASENDTO,
+            unsafe { std::mem::transmute::<*const (), WsaSendTo>(a) },
+            detour_wsasendto,
+            "WSASendTo",
+        )
     });
     n += hook_one(exports, "recvfrom", |a| {
-        arm(&RECVFROM, unsafe { std::mem::transmute::<*const (), RecvFrom>(a) }, detour_recvfrom, "recvfrom")
+        arm(
+            &RECVFROM,
+            unsafe { std::mem::transmute::<*const (), RecvFrom>(a) },
+            detour_recvfrom,
+            "recvfrom",
+        )
     });
     n += hook_one(exports, "WSARecvFrom", |a| {
-        arm(&WSARECVFROM, unsafe { std::mem::transmute::<*const (), WsaRecvFrom>(a) }, detour_wsarecvfrom, "WSARecvFrom")
+        arm(
+            &WSARECVFROM,
+            unsafe { std::mem::transmute::<*const (), WsaRecvFrom>(a) },
+            detour_wsarecvfrom,
+            "WSARecvFrom",
+        )
     });
     n += hook_one(exports, "accept", |a| {
-        arm(&ACCEPT, unsafe { std::mem::transmute::<*const (), Accept>(a) }, detour_accept, "accept")
+        arm(
+            &ACCEPT,
+            unsafe { std::mem::transmute::<*const (), Accept>(a) },
+            detour_accept,
+            "accept",
+        )
     });
     n += hook_one(exports, "WSAAccept", |a| {
-        arm(&WSAACCEPT, unsafe { std::mem::transmute::<*const (), WsaAccept>(a) }, detour_wsaaccept, "WSAAccept")
+        arm(
+            &WSAACCEPT,
+            unsafe { std::mem::transmute::<*const (), WsaAccept>(a) },
+            detour_wsaaccept,
+            "WSAAccept",
+        )
     });
     n += hook_one(exports, "getpeername", |a| {
-        arm(&GETPEERNAME, unsafe { std::mem::transmute::<*const (), GetPeerName>(a) }, detour_getpeername, "getpeername")
+        arm(
+            &GETPEERNAME,
+            unsafe { std::mem::transmute::<*const (), GetPeerName>(a) },
+            detour_getpeername,
+            "getpeername",
+        )
     });
     n += hook_one(exports, "WSAIoctl", |a| {
-        arm(&WSAIOCTL, unsafe { std::mem::transmute::<*const (), WsaIoctl>(a) }, detour_wsaioctl, "WSAIoctl")
+        arm(
+            &WSAIOCTL,
+            unsafe { std::mem::transmute::<*const (), WsaIoctl>(a) },
+            detour_wsaioctl,
+            "WSAIoctl",
+        )
     });
     n += hook_one(exports, "WSAGetOverlappedResult", |a| {
-        arm(&WSAGETRESULT, unsafe { std::mem::transmute::<*const (), WsaGetResult>(a) }, detour_wsagetresult, "WSAGetOverlappedResult")
+        arm(
+            &WSAGETRESULT,
+            unsafe { std::mem::transmute::<*const (), WsaGetResult>(a) },
+            detour_wsagetresult,
+            "WSAGetOverlappedResult",
+        )
     });
     // IO completion ports and thread-pool IO live in kernelbase (kernel32's call there).
     if let Some(kb) = module("kernelbase.dll") {
         if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatus") {
-            n += usize::from(arm(&GETQUEUED, unsafe { std::mem::transmute::<usize, GetQueued>(a) }, detour_getqueued, "GetQueuedCompletionStatus"));
+            n += usize::from(arm(
+                &GETQUEUED,
+                unsafe { std::mem::transmute::<usize, GetQueued>(a) },
+                detour_getqueued,
+                "GetQueuedCompletionStatus",
+            ));
         }
         if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatusEx") {
-            n += usize::from(arm(&GETQUEUED_EX, unsafe { std::mem::transmute::<usize, GetQueuedEx>(a) }, detour_getqueued_ex, "GetQueuedCompletionStatusEx"));
+            n += usize::from(arm(
+                &GETQUEUED_EX,
+                unsafe { std::mem::transmute::<usize, GetQueuedEx>(a) },
+                detour_getqueued_ex,
+                "GetQueuedCompletionStatusEx",
+            ));
         }
         if let Some(a) = proc_addr(kb, c"CreateThreadpoolIo") {
-            n += usize::from(arm(&CREATE_TP_IO, unsafe { std::mem::transmute::<usize, CreateTpIo>(a) }, detour_create_tp_io, "CreateThreadpoolIo"));
+            n += usize::from(arm(
+                &CREATE_TP_IO,
+                unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
+                detour_create_tp_io,
+                "CreateThreadpoolIo",
+            ));
         }
         // Waits on an OVERLAPPED's event, after which a game reads the result itself.
         if let Some(a) = proc_addr(kb, c"WaitForSingleObject") {
-            n += usize::from(arm(&WAIT_ONE, unsafe { std::mem::transmute::<usize, WaitOne>(a) }, detour_wait_one, "WaitForSingleObject"));
+            n += usize::from(arm(
+                &WAIT_ONE,
+                unsafe { std::mem::transmute::<usize, WaitOne>(a) },
+                detour_wait_one,
+                "WaitForSingleObject",
+            ));
         }
         if let Some(a) = proc_addr(kb, c"WaitForSingleObjectEx") {
-            n += usize::from(arm(&WAIT_ONE_EX, unsafe { std::mem::transmute::<usize, WaitOneEx>(a) }, detour_wait_one_ex, "WaitForSingleObjectEx"));
+            n += usize::from(arm(
+                &WAIT_ONE_EX,
+                unsafe { std::mem::transmute::<usize, WaitOneEx>(a) },
+                detour_wait_one_ex,
+                "WaitForSingleObjectEx",
+            ));
         }
         if let Some(a) = proc_addr(kb, c"WaitForMultipleObjects") {
-            n += usize::from(arm(&WAIT_MANY, unsafe { std::mem::transmute::<usize, WaitMany>(a) }, detour_wait_many, "WaitForMultipleObjects"));
+            n += usize::from(arm(
+                &WAIT_MANY,
+                unsafe { std::mem::transmute::<usize, WaitMany>(a) },
+                detour_wait_many,
+                "WaitForMultipleObjects",
+            ));
         }
         if let Some(a) = proc_addr(kb, c"WaitForMultipleObjectsEx") {
-            n += usize::from(arm(&WAIT_MANY_EX, unsafe { std::mem::transmute::<usize, WaitManyEx>(a) }, detour_wait_many_ex, "WaitForMultipleObjectsEx"));
+            n += usize::from(arm(
+                &WAIT_MANY_EX,
+                unsafe { std::mem::transmute::<usize, WaitManyEx>(a) },
+                detour_wait_many_ex,
+                "WaitForMultipleObjectsEx",
+            ));
         }
     }
     n += hook_one(exports, "WSAWaitForMultipleEvents", |a| {
-        arm(&WSA_WAIT, unsafe { std::mem::transmute::<*const (), WsaWaitEvents>(a) }, detour_wsa_wait, "WSAWaitForMultipleEvents")
+        arm(
+            &WSA_WAIT,
+            unsafe { std::mem::transmute::<*const (), WsaWaitEvents>(a) },
+            detour_wsa_wait,
+            "WSAWaitForMultipleEvents",
+        )
     });
     // kernel32's own code, on ntdll's thread pool.
     if let Some(k32) = module("kernel32.dll") {
         if let Some(a) = proc_addr(k32, c"BindIoCompletionCallback") {
-            n += usize::from(arm(&BIND_IO, unsafe { std::mem::transmute::<usize, BindIo>(a) }, detour_bind_io, "BindIoCompletionCallback"));
+            n += usize::from(arm(
+                &BIND_IO,
+                unsafe { std::mem::transmute::<usize, BindIo>(a) },
+                detour_bind_io,
+                "BindIoCompletionCallback",
+            ));
         }
         let kb = module("kernelbase.dll").and_then(|kb| proc_addr(kb, c"CreateThreadpoolIo"));
         if let Some(a) = proc_addr(k32, c"CreateThreadpoolIo").map(|a| unsafe { past_jump(a) })
             && Some(a) != kb
         {
-            n += usize::from(arm(&CREATE_TP_IO_K32, unsafe { std::mem::transmute::<usize, CreateTpIo>(a) }, detour_create_tp_io_k32, "kernel32 CreateThreadpoolIo"));
+            n += usize::from(arm(
+                &CREATE_TP_IO_K32,
+                unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
+                detour_create_tp_io_k32,
+                "kernel32 CreateThreadpoolIo",
+            ));
         }
     }
     // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
@@ -817,7 +1045,10 @@ fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {
             return None;
         }
         let waited = since.elapsed();
-        if crate::child::sdk_seen() || (waited >= STARTER_WAIT && !crate::child::starter_pending()) || waited >= STARTER_WAIT_MAX {
+        if crate::child::sdk_seen()
+            || (waited >= STARTER_WAIT && !crate::child::starter_pending())
+            || waited >= STARTER_WAIT_MAX
+        {
             return crate::net::lan();
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -840,10 +1071,15 @@ pub fn event(ev: &Event) {
     }
     if let Event::PeerJoined(peer) = ev
         && let Some(lan) = crate::net::lan_if_started()
-        && lan.peer_ip(*peer).is_some_and(|ip| matches!(ip, std::net::IpAddr::V4(v) if fwd::is_stand_in(v)))
+        && lan
+            .peer_ip(*peer)
+            .is_some_and(|ip| matches!(ip, std::net::IpAddr::V4(v) if fwd::is_stand_in(v)))
     {
         let name = lan.peer_name(*peer).unwrap_or_default();
-        log!("ipfwd: {name} is at {} for games that ask for an IP", Forwarder::address_of(*peer));
+        log!(
+            "ipfwd: {name} is at {} for games that ask for an IP",
+            Forwarder::address_of(*peer)
+        );
     }
 }
 
@@ -883,10 +1119,15 @@ unsafe fn parse(sa: *const u8, len: i32) -> Option<(SocketAddrV4, bool)> {
     let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
     let port = u16::from_be_bytes([b[2], b[3]]);
     match u16::from_le_bytes([b[0], b[1]]) {
-        AF_INET => Some((SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port), false)),
+        AF_INET => Some((
+            SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port),
+            false,
+        )),
         AF_INET6 if b.len() >= 24 => {
             let a: [u8; 16] = b[8..24].try_into().ok()?;
-            std::net::Ipv6Addr::from(a).to_ipv4_mapped().map(|v4| (SocketAddrV4::new(v4, port), true))
+            std::net::Ipv6Addr::from(a)
+                .to_ipv4_mapped()
+                .map(|v4| (SocketAddrV4::new(v4, port), true))
         }
         _ => None,
     }
@@ -895,7 +1136,11 @@ unsafe fn parse(sa: *const u8, len: i32) -> Option<(SocketAddrV4, bool)> {
 /// Writes `to` over the address part of `sa` (its family kept, clearing `sin6_scope_id`
 /// on IPv6 buffers of full size so IPv4-mapped stand-ins carry no stale link scope).
 unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool, len: i32) {
-    let n = if v6 { if len >= 28 { 28 } else { 24 } } else { 8 };
+    let n = if v6 {
+        if len >= 28 { 28 } else { 24 }
+    } else {
+        8
+    };
     let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
     b[2..4].copy_from_slice(&to.port().to_be_bytes());
     if v6 {
@@ -923,13 +1168,22 @@ unsafe fn parse_addr(sa: *const u8, len: i32) -> Option<(std::net::SocketAddr, b
     let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
     let port = u16::from_be_bytes([b[2], b[3]]);
     match u16::from_le_bytes([b[0], b[1]]) {
-        AF_INET => Some((std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port)), false)),
+        AF_INET => Some((
+            std::net::SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::new(b[4], b[5], b[6], b[7]),
+                port,
+            )),
+            false,
+        )),
         AF_INET6 if b.len() >= 24 => {
             let a: [u8; 16] = b[8..24].try_into().ok()?;
             let ip6 = std::net::Ipv6Addr::from(a);
             match ip6.to_ipv4_mapped() {
                 Some(v4) => Some((std::net::SocketAddr::V4(SocketAddrV4::new(v4, port)), true)),
-                None => Some((std::net::SocketAddr::V6(std::net::SocketAddrV6::new(ip6, port, 0, 0)), true)),
+                None => Some((
+                    std::net::SocketAddr::V6(std::net::SocketAddrV6::new(ip6, port, 0, 0)),
+                    true,
+                )),
             }
         }
         _ => None,
@@ -946,7 +1200,12 @@ unsafe fn rewritten(sa: *const u8, len: i32, to: SocketAddrV4, v6: bool) -> [u8;
     buf
 }
 
-unsafe fn rewritten_addr(sa: *const u8, len: i32, to: std::net::SocketAddr, v6: bool) -> Option<[u8; 28]> {
+unsafe fn rewritten_addr(
+    sa: *const u8,
+    len: i32,
+    to: std::net::SocketAddr,
+    v6: bool,
+) -> Option<[u8; 28]> {
     match (to, v6) {
         (std::net::SocketAddr::V4(a), _) => Some(unsafe { rewritten(sa, len, a, v6) }),
         (std::net::SocketAddr::V6(a), true) if len >= 28 => {
@@ -1073,7 +1332,14 @@ unsafe fn fix_accepted_peer(s: usize, sa: *mut u8, salen: *mut i32) {
         if let Some((src, v6)) = unsafe { parse_addr(sa, len) }
             && let Some(peer) = f.forwarded_tcp_peer(src)
         {
-            unsafe { put(sa, SocketAddrV4::new(f.display_address_of(peer), src.port()), v6, len) };
+            unsafe {
+                put(
+                    sa,
+                    SocketAddrV4::new(f.display_address_of(peer), src.port()),
+                    v6,
+                    len,
+                )
+            };
             return;
         }
     }
@@ -1111,7 +1377,14 @@ unsafe fn fix_peer_name(s: usize, name: *mut u8, namelen: *mut i32) {
                 if f.has_incoming_tcp()
                     && let Some(peer) = f.forwarded_tcp_peer(src)
                 {
-                    unsafe { put(name, SocketAddrV4::new(f.display_address_of(peer), src.port()), v6, len) };
+                    unsafe {
+                        put(
+                            name,
+                            SocketAddrV4::new(f.display_address_of(peer), src.port()),
+                            v6,
+                            len,
+                        )
+                    };
                     return;
                 }
             }
@@ -1127,7 +1400,10 @@ unsafe fn is_datagram(s: usize) -> bool {
     use windows_sys::Win32::Networking::WinSock::{SO_TYPE, SOCK_DGRAM, SOL_SOCKET, getsockopt};
     let mut t = 0i32;
     let mut n = size_of::<i32>() as i32;
-    unsafe { getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0 && t == SOCK_DGRAM }
+    unsafe {
+        getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0
+            && t == SOCK_DGRAM
+    }
 }
 
 /// Where a `connect` to `to` really goes: a UDP socket to the forwarder's local socket
@@ -1136,7 +1412,9 @@ unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> 
     if unsafe { is_datagram(s) } {
         let via = unsafe { udp_target(s, to, len) };
         if via.is_some() {
-            crate::log_throttled!(4, |n| log!("ipfwd: a UDP socket connected to a stand-in goes over peerparty (n={n})"));
+            crate::log_throttled!(4, |n| log!(
+                "ipfwd: a UDP socket connected to a stand-in goes over peerparty (n={n})"
+            ));
         }
         return via;
     }
@@ -1184,7 +1462,16 @@ unsafe fn plan_connect_with(
 
 /// Logs stand-in / Photon connect fallthroughs or unexpected failures while preserving
 /// the thread's Winsock last error.
-unsafe fn log_connect_diag(api: &str, s: usize, name: *const u8, len: i32, own: bool, plan: &str, rc: i32, err: i32) {
+unsafe fn log_connect_diag(
+    api: &str,
+    s: usize,
+    name: *const u8,
+    len: i32,
+    own: bool,
+    plan: &str,
+    rc: i32,
+    err: i32,
+) {
     let failed = rc != 0 && err != 10035 && err != WSA_IO_PENDING;
     if let Some((dest, v6)) = unsafe { parse(name, len) } {
         let ip = *dest.ip();
@@ -1195,19 +1482,35 @@ unsafe fn log_connect_diag(api: &str, s: usize, name: *const u8, len: i32, own: 
             let fwd_on = FWD.get().is_some();
             let show_ip = ip.is_loopback() || ip.is_private() || routable;
             let port = dest.port();
-            crate::log::throttled_key(("ipfwd diag", api, show_ip.then_some(ip), port, plan, err), 4, |n| {
-                let shown_ip = if show_ip { ip.to_string() } else { "<redacted>".to_string() };
-                log!("ipfwd: diag {api} dest={shown_ip}:{port} v6={v6} udp={is_udp} own={own} fwd={fwd_on} plan={plan} rc={rc} wsa={err} (n={n})");
-            });
+            crate::log::throttled_key(
+                ("ipfwd diag", api, show_ip.then_some(ip), port, plan, err),
+                4,
+                |n| {
+                    let shown_ip = if show_ip {
+                        ip.to_string()
+                    } else {
+                        "<redacted>".to_string()
+                    };
+                    log!(
+                        "ipfwd: diag {api} dest={shown_ip}:{port} v6={v6} udp={is_udp} own={own} fwd={fwd_on} plan={plan} rc={rc} wsa={err} (n={n})"
+                    );
+                },
+            );
         }
     } else if !name.is_null() && len >= 4 && failed {
         let is_udp = unsafe { is_datagram(s) };
         let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
         let family = u16::from_le_bytes([b[0], b[1]]);
         let port = u16::from_be_bytes([b[2], b[3]]);
-        crate::log::throttled_key(("ipfwd diag-unparsed", api, family, len, port, err), 4, |n| {
-            log!("ipfwd: diag {api} unparsed fam={family} len={len} port={port} udp={is_udp} own={own} rc={rc} wsa={err} (n={n})");
-        });
+        crate::log::throttled_key(
+            ("ipfwd diag-unparsed", api, family, len, port, err),
+            4,
+            |n| {
+                log!(
+                    "ipfwd: diag {api} unparsed fam={family} len={len} port={port} udp={is_udp} own={own} rc={rc} wsa={err} (n={n})"
+                );
+            },
+        );
     }
     if rc != 0 {
         unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -1458,12 +1761,15 @@ crate::sys::ffi::ffi_fn! {
 /// WSAGetOverlappedResult while its routine is still to run), and the routine must
 /// still be found when ours runs. Only the shim (or a receive that failed at once)
 /// takes one out.
-static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> = LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new()));
+static ROUTINES: LazyLock<Mutex<HashMap<usize, Completion>>> =
+    LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new()));
 
 fn note_pending(ov: usize, p: Pending) {
     let mut m = crate::sys::lock(&PENDING);
     if m.len() >= MAX_PENDING && !m.contains_key(&ov) {
-        log!("ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them");
+        log!(
+            "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
+        );
         // Not the ones with a completion routine: ours has to find the game's to call.
         m.retain(|_, p| p.routine.is_some());
         counted(&m);
@@ -1516,10 +1822,16 @@ fn overlapped_reused(ov: usize) {
 
 /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
 fn completed(ov: usize, ok: bool) -> Option<Pending> {
-    completed_with(ov, ok, |s, from, fromlen| unsafe { fix_from(s, from, fromlen) })
+    completed_with(ov, ok, |s, from, fromlen| unsafe {
+        fix_from(s, from, fromlen)
+    })
 }
 
-fn completed_with(ov: usize, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i32)) -> Option<Pending> {
+fn completed_with(
+    ov: usize,
+    ok: bool,
+    fix: impl FnOnce(usize, *mut u8, *mut i32),
+) -> Option<Pending> {
     let p = take_pending(ov)?;
     // fix_from checks the buffer still holds one of the forwarder's loopback aliases
     // or a virtual LAN backing address, so one the game has reused since is left alone;
@@ -1536,7 +1848,10 @@ fn completed_on(s: usize, ov: usize, ok: bool) -> Option<Pending> {
     if ov == 0 || !ANY_PENDING.load(Ordering::Relaxed) {
         return None;
     }
-    if crate::sys::lock(&PENDING).get(&ov).is_some_and(|p| p.socket != s) {
+    if crate::sys::lock(&PENDING)
+        .get(&ov)
+        .is_some_and(|p| p.socket != s)
+    {
         return None;
     }
     completed(ov, ok)
@@ -1585,8 +1900,18 @@ fn should_wrap_io(callback: usize, active: bool, is_socket: impl FnOnce() -> boo
     callback != 0 && active && is_socket()
 }
 
-unsafe fn wrap_tp_io(real: &GenericDetour<CreateTpIo>, file: usize, callback: usize, context: usize, env: usize) -> usize {
-    if !should_wrap_io(callback, FWD.get().is_some() || crate::net::vlan::active(), || socket_like(file)) {
+unsafe fn wrap_tp_io(
+    real: &GenericDetour<CreateTpIo>,
+    file: usize,
+    callback: usize,
+    context: usize,
+    env: usize,
+) -> usize {
+    if !should_wrap_io(
+        callback,
+        FWD.get().is_some() || crate::net::vlan::active(),
+        || socket_like(file),
+    ) {
         return unsafe { real.call(file, callback, context, env) };
     }
     let callback = unsafe { std::mem::transmute::<usize, TpIoCallback>(callback) };
@@ -1795,8 +2120,20 @@ mod tests {
     #[test]
     fn overlapped_receives_are_tracked_until_collected() {
         let _one = crate::sys::lock(&SERIAL);
-        let plain = Pending { socket: 5, from: 0x1000, cap: 16, routine: None, event: 0 };
-        let with_routine = Pending { socket: 5, from: 0x2000, cap: 16, routine: Some(routine), event: 0 };
+        let plain = Pending {
+            socket: 5,
+            from: 0x1000,
+            cap: 16,
+            routine: None,
+            event: 0,
+        };
+        let with_routine = Pending {
+            socket: 5,
+            from: 0x2000,
+            cap: 16,
+            routine: Some(routine),
+            event: 0,
+        };
         note_pending(1, plain);
         note_pending(2, with_routine);
         assert!(ANY_PENDING.load(Ordering::Relaxed));
@@ -1849,20 +2186,45 @@ mod tests {
         let at = ov.as_mut_ptr() as usize;
         assert_eq!(unsafe { ov_event(at as *mut u8) }, 0x1234);
         let from = [0u8; 16];
-        note_pending(at, Pending { socket: 5, from: from.as_ptr() as usize, cap: 16, routine: None, event: 0x1234 });
+        note_pending(
+            at,
+            Pending {
+                socket: 5,
+                from: from.as_ptr() as usize,
+                cap: 16,
+                routine: None,
+                event: 0x1234,
+            },
+        );
         assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 1);
         completed_by_events(&[0x1234]);
-        assert!(crate::sys::lock(&PENDING).contains_key(&at), "still running");
+        assert!(
+            crate::sys::lock(&PENDING).contains_key(&at),
+            "still running"
+        );
         ov[0] = 0;
         completed_by_events(&[0x9999]);
-        assert!(crate::sys::lock(&PENDING).contains_key(&at), "another event");
+        assert!(
+            crate::sys::lock(&PENDING).contains_key(&at),
+            "another event"
+        );
         completed_by_events(&[0x1234]);
-        assert!(!crate::sys::lock(&PENDING).contains_key(&at), "finished and waited for");
+        assert!(
+            !crate::sys::lock(&PENDING).contains_key(&at),
+            "finished and waited for"
+        );
         let hs = [7usize, 8, 9];
         assert_eq!(unsafe { signalled(1, 3, hs.as_ptr(), false) }, [8]);
         assert_eq!(unsafe { signalled(0, 3, hs.as_ptr(), true) }, [7, 8, 9]);
-        assert!(unsafe { signalled(258, 3, hs.as_ptr(), false) }.is_empty(), "WAIT_TIMEOUT");
-        assert_eq!(EVENT_PENDING.load(Ordering::Relaxed), 0, "counted out again");
+        assert!(
+            unsafe { signalled(258, 3, hs.as_ptr(), false) }.is_empty(),
+            "WAIT_TIMEOUT"
+        );
+        assert_eq!(
+            EVENT_PENDING.load(Ordering::Relaxed),
+            0,
+            "counted out again"
+        );
     }
 
     #[test]
@@ -1872,7 +2234,10 @@ mod tests {
         v4[2..4].copy_from_slice(&7777u16.to_be_bytes());
         v4[4..8].copy_from_slice(&[198, 18, 3, 4]);
         let (a, v6) = unsafe { parse(v4.as_ptr(), 16) }.unwrap();
-        assert_eq!((a, v6), (SocketAddrV4::new(Ipv4Addr::new(198, 18, 3, 4), 7777), false));
+        assert_eq!(
+            (a, v6),
+            (SocketAddrV4::new(Ipv4Addr::new(198, 18, 3, 4), 7777), false)
+        );
         let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 50000);
         let b = unsafe { rewritten(v4.as_ptr(), 16, to, false) };
         assert_eq!(unsafe { parse(b.as_ptr(), 16) }, Some((to, false)));
@@ -1881,7 +2246,10 @@ mod tests {
         v6[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
         v6[2..4].copy_from_slice(&7777u16.to_be_bytes());
         v6[8..24].copy_from_slice(&Ipv4Addr::new(198, 19, 1, 2).to_ipv6_mapped().octets());
-        assert_eq!(unsafe { parse(v6.as_ptr(), 28) }, Some((SocketAddrV4::new(Ipv4Addr::new(198, 19, 1, 2), 7777), true)));
+        assert_eq!(
+            unsafe { parse(v6.as_ptr(), 28) },
+            Some((SocketAddrV4::new(Ipv4Addr::new(198, 19, 1, 2), 7777), true))
+        );
         let b = unsafe { rewritten(v6.as_ptr(), 28, to, true) };
         assert_eq!(unsafe { parse(b.as_ptr(), 28) }, Some((to, true)));
         assert_eq!(&b[0..2], &AF_INET6.to_le_bytes());
@@ -1903,11 +2271,27 @@ mod tests {
         let parsed = unsafe { parse_addr(v6.as_ptr(), 28) };
         assert_eq!(
             parsed,
-            Some((std::net::SocketAddr::V6(std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 4567, 0, 0)), true))
+            Some((
+                std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                    std::net::Ipv6Addr::LOCALHOST,
+                    4567,
+                    0,
+                    0
+                )),
+                true
+            ))
         );
-        let target = std::net::SocketAddr::V6(std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 54321, 0, 0));
+        let target = std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+            std::net::Ipv6Addr::LOCALHOST,
+            54321,
+            0,
+            0,
+        ));
         let out = unsafe { rewritten_addr(v6.as_ptr(), 28, target, true) }.unwrap();
-        assert_eq!(unsafe { parse_addr(out.as_ptr(), 28) }, Some((target, true)));
+        assert_eq!(
+            unsafe { parse_addr(out.as_ptr(), 28) },
+            Some((target, true))
+        );
     }
 
     #[test]
@@ -1915,9 +2299,18 @@ mod tests {
         let a = b"hello ";
         let b = b"world";
         let bufs = [
-            WsaBuf { len: a.len() as u32, buf: a.as_ptr() },
-            WsaBuf { len: 0, buf: std::ptr::null() },
-            WsaBuf { len: b.len() as u32, buf: b.as_ptr() },
+            WsaBuf {
+                len: a.len() as u32,
+                buf: a.as_ptr(),
+            },
+            WsaBuf {
+                len: 0,
+                buf: std::ptr::null(),
+            },
+            WsaBuf {
+                len: b.len() as u32,
+                buf: b.as_ptr(),
+            },
         ];
         let got = unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 64) };
         assert_eq!(got.as_deref(), Some(&b"hello world"[..]));
@@ -1938,7 +2331,9 @@ mod tests {
         // (such as Photon's wss:// proxy) must still mark the socket as own AND reach the
         // ipfwd target resolver instead of returning early before connect_target/tcp_target.
         let plan = unsafe {
-            plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, || Some(expected))
+            plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, || {
+                Some(expected)
+            })
         };
         assert_eq!(plan, ConnectPlan::Rewrite(expected));
         assert!(crate::net::vlan::is_own_socket(fake_sock));
@@ -1950,7 +2345,9 @@ mod tests {
         lan[2..4].copy_from_slice(&9093u16.to_be_bytes());
         lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
         let pass = unsafe {
-            plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || tcp_target(lan.as_ptr(), 16))
+            plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || {
+                tcp_target(lan.as_ptr(), 16)
+            })
         };
         assert_eq!(pass, ConnectPlan::Pass);
 
@@ -1968,7 +2365,10 @@ mod tests {
             probed = true;
             true
         }));
-        assert!(!probed, "should not probe handle type when callback is null or inactive");
+        assert!(
+            !probed,
+            "should not probe handle type when callback is null or inactive"
+        );
 
         assert!(should_wrap_io(0x1234, true, || true));
         assert!(!should_wrap_io(0x1234, true, || false));
@@ -1985,7 +2385,16 @@ mod tests {
         from[4..8].copy_from_slice(&[127, 0, 0, 1]);
 
         let mut fixed = None;
-        note_pending(11, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        note_pending(
+            11,
+            Pending {
+                socket: 42,
+                from: from.as_mut_ptr() as usize,
+                cap: 16,
+                routine: None,
+                event: 0,
+            },
+        );
         assert!(
             completed_with(11, true, |s, ptr, len| {
                 fixed = Some((s, ptr as usize, unsafe { *len }));
@@ -1995,7 +2404,16 @@ mod tests {
         assert_eq!(fixed, Some((42, from.as_ptr() as usize, 16)));
 
         let mut fixed_on_err = false;
-        note_pending(12, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        note_pending(
+            12,
+            Pending {
+                socket: 42,
+                from: from.as_mut_ptr() as usize,
+                cap: 16,
+                routine: None,
+                event: 0,
+            },
+        );
         assert!(
             completed_with(12, false, |_, _, _| {
                 fixed_on_err = true;
@@ -2005,7 +2423,16 @@ mod tests {
         assert!(!fixed_on_err);
 
         // Calling completed() directly when FWD is None leaves the address untouched and does not panic.
-        note_pending(13, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        note_pending(
+            13,
+            Pending {
+                socket: 42,
+                from: from.as_mut_ptr() as usize,
+                cap: 16,
+                routine: None,
+                event: 0,
+            },
+        );
         assert!(completed(13, true).is_some());
     }
 }

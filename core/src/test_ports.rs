@@ -22,10 +22,10 @@
 //! few lost their timing races, a goodbye or a path switch arriving after a test's
 //! deadline, though the CPU was mostly idle.
 
+use crate::sync::Mutex;
 use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::OnceLock;
-use crate::sync::Mutex;
 
 /// Ports in a block.
 pub const BLOCK: u16 = 64;
@@ -39,7 +39,10 @@ static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 /// UDP, kept from every other test on this PC for as long as this process runs. Each call
 /// claims a block of its own.
 pub fn claim(n: u16) -> u16 {
-    assert!((1..=BLOCK).contains(&n), "a test claims 1..={BLOCK} ports at a time, not {n}");
+    assert!(
+        (1..=BLOCK).contains(&n),
+        "a test claims 1..={BLOCK} ports at a time, not {n}"
+    );
     let blocks = (END - FIRST) / BLOCK;
     let dir = std::env::temp_dir().join("peerparty-test-ports");
     let _ = std::fs::create_dir_all(&dir);
@@ -50,10 +53,16 @@ pub fn claim(n: u16) -> u16 {
     let ephemeral = ephemeral();
     // Blocks clear of the ephemeral range first, then the others.
     let order = (0..blocks).map(|i| (start + i) % blocks);
-    let (clear, inside): (Vec<u16>, Vec<u16>) = order.partition(|b| !overlaps(ephemeral, FIRST + b * BLOCK));
+    let (clear, inside): (Vec<u16>, Vec<u16>) =
+        order.partition(|b| !overlaps(ephemeral, FIRST + b * BLOCK));
     for block in clear.into_iter().chain(inside) {
         let base = FIRST + block * BLOCK;
-        let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{block}.lock"))) else {
+        let Ok(file) = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{block}.lock")))
+        else {
             continue;
         };
         if file.try_lock().is_err() {
@@ -81,7 +90,10 @@ fn ephemeral() -> &'static [(u32, u32)] {
     RANGES.get_or_init(|| {
         #[cfg(windows)]
         {
-            let netsh = std::env::var_os("SystemRoot").map_or_else(|| "netsh.exe".into(), |r| std::path::Path::new(&r).join("System32").join("netsh.exe"));
+            let netsh = std::env::var_os("SystemRoot").map_or_else(
+                || "netsh.exe".into(),
+                |r| std::path::Path::new(&r).join("System32").join("netsh.exe"),
+            );
             ["tcp", "udp"]
                 .iter()
                 .map(|proto| {
@@ -97,7 +109,11 @@ fn ephemeral() -> &'static [(u32, u32)] {
         #[cfg(not(windows))]
         {
             let read = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").ok();
-            vec![read.as_deref().and_then(parse_linux).unwrap_or((32768, 61000))]
+            vec![
+                read.as_deref()
+                    .and_then(parse_linux)
+                    .unwrap_or((32768, 61000)),
+            ]
         }
     })
 }
@@ -106,7 +122,10 @@ fn ephemeral() -> &'static [(u32, u32)] {
 /// each after a colon.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_netsh(text: &str) -> Option<(u32, u32)> {
-    let mut nums = text.lines().filter_map(|l| l.rsplit_once(':')).filter_map(|(_, v)| v.trim().parse::<u32>().ok());
+    let mut nums = text
+        .lines()
+        .filter_map(|l| l.rsplit_once(':'))
+        .filter_map(|(_, v)| v.trim().parse::<u32>().ok());
     let (start, count) = (nums.next()?, nums.next()?);
     (start <= 65535 && count >= 1).then(|| (start, (start + count).min(65536)))
 }
@@ -130,10 +149,15 @@ pub struct Turn {
 /// (overridable via `PEERPARTY_TEST_TURNS` for I/O-bound CI runs).
 /// Every process works out the same number.
 fn turns() -> usize {
-    if let Some(n) = std::env::var(crate::env::TEST_TURNS).ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(n) = std::env::var(crate::env::TEST_TURNS)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         return n.clamp(1, 32);
     }
-    std::thread::available_parallelism().map_or(8, |n| n.get() / 2).max(4)
+    std::thread::available_parallelism()
+        .map_or(8, |n| n.get() / 2)
+        .max(4)
 }
 
 /// Waits for a turn: a lock file of `turns()` in the temp folder
@@ -150,19 +174,30 @@ pub fn turn() -> Turn {
         for i in 0..n {
             let index = (start + i) % n;
             let path = dir.join(format!("{index}.lock"));
-            let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(path) else {
+            let Ok(file) = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)
+            else {
                 continue;
             };
             if file.try_lock().is_ok() {
                 let turn = Turn { _file: file, index };
                 if said {
-                    eprintln!("test_ports: got test turn {} after {:?}", turn.index, t0.elapsed());
+                    eprintln!(
+                        "test_ports: got test turn {} after {:?}",
+                        turn.index,
+                        t0.elapsed()
+                    );
                 }
                 return turn;
             }
         }
         if !said && t0.elapsed() > std::time::Duration::from_secs(2) {
-            eprintln!("test_ports: waiting for one of {n} test turns (other tests on this PC hold them)");
+            eprintln!(
+                "test_ports: waiting for one of {n} test turns (other tests on this PC hold them)"
+            );
             said = true;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -171,7 +206,8 @@ pub fn turn() -> Turn {
 
 /// Whether `port` binds on 127.0.0.1, TCP and UDP, now (the sockets close again).
 fn binds(port: u16) -> bool {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() && UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+        && UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
 #[cfg(test)]
@@ -194,7 +230,10 @@ mod tests {
         assert_eq!(super::parse_netsh(other), Some((1024, 65535)));
         let en = "Protocol udp Dynamic Port Range\n---------\nStart Port      : 49152\nNumber of Ports : 16384\n";
         assert_eq!(super::parse_netsh(en), Some((49152, 65536)));
-        assert_eq!(super::parse_netsh("The requested operation requires elevation."), None);
+        assert_eq!(
+            super::parse_netsh("The requested operation requires elevation."),
+            None
+        );
         assert_eq!(super::parse_linux("32768\t60999\n"), Some((32768, 61000)));
         assert_eq!(super::parse_linux("60999 32768"), None);
         let r = [(32768, 61000)];

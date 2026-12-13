@@ -20,21 +20,51 @@ pub const CURTAIN_H: u32 = 720;
 /// renders crisp branded typography with zero external font dependencies.
 fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
         _ => [0; 7],
     }
 }
@@ -46,9 +76,15 @@ fn blend_xrgb(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, r: u8, g: u8, 
     let off = (y as usize * w + x as usize) * 4;
     let a = a.clamp(0.0, 1.0);
     let inv = 1.0 - a;
-    buf[off] = (buf[off] as f32 * inv + b as f32 * a).round().clamp(0.0, 255.0) as u8;
-    buf[off + 1] = (buf[off + 1] as f32 * inv + g as f32 * a).round().clamp(0.0, 255.0) as u8;
-    buf[off + 2] = (buf[off + 2] as f32 * inv + r as f32 * a).round().clamp(0.0, 255.0) as u8;
+    buf[off] = (buf[off] as f32 * inv + b as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    buf[off + 1] = (buf[off + 1] as f32 * inv + g as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    buf[off + 2] = (buf[off + 2] as f32 * inv + r as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
     buf[off + 3] = 0xff;
 }
 
@@ -150,7 +186,16 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
 
     let title_scale = (min_dim / 140).clamp(2, 6);
     let title_y = icon_y0 + icon_size as i32 + (min_dim / 14).max(20);
-    draw_centered_text(&mut out, w, h, "PEERPARTY", title_y, title_scale, title_scale * 2, (241, 245, 249));
+    draw_centered_text(
+        &mut out,
+        w,
+        h,
+        "PEERPARTY",
+        title_y,
+        title_scale,
+        title_scale * 2,
+        (241, 245, 249),
+    );
 
     let sub_text = if label == "return" {
         "RETURNING TO GAMING MODE..."
@@ -159,7 +204,16 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     };
     let sub_scale = (min_dim / 260).clamp(1, 3);
     let sub_y = title_y + 7 * title_scale + (min_dim / 24).max(16);
-    draw_centered_text(&mut out, w, h, sub_text, sub_y, sub_scale, sub_scale + 1, (148, 163, 184));
+    draw_centered_text(
+        &mut out,
+        w,
+        h,
+        sub_text,
+        sub_y,
+        sub_scale,
+        sub_scale + 1,
+        (148, 163, 184),
+    );
 
     // Sleek rounded cyan -> indigo accent bar under the loading message.
     let bar_w = (width as f32 * 0.22).round() as i32;
@@ -173,7 +227,17 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
             let r = (56.0 * (1.0 - t) + 129.0 * t).round() as u8;
             let g = (189.0 * (1.0 - t) + 140.0 * t).round() as u8;
             let b = 248u8;
-            blend_xrgb(&mut out, w, h, bar_x0 + dx, bar_y0 + dy, r, g, b, 0.85 * edge);
+            blend_xrgb(
+                &mut out,
+                w,
+                h,
+                bar_x0 + dx,
+                bar_y0 + dy,
+                r,
+                g,
+                b,
+                0.85 * edge,
+            );
         }
     }
 
@@ -198,7 +262,10 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::protocol::{
+        wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool,
+        wl_surface,
+    };
     use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
     use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -260,7 +327,9 @@ mod imp {
             }
             let Some(shm) = &self.shm else { return false };
             let pixels = render_curtain_xrgb_for(CURTAIN_W, CURTAIN_H, self.label);
-            let Some(mut file) = create_shm_file() else { return false };
+            let Some(mut file) = create_shm_file() else {
+                return false;
+            };
             if file.write_all(&pixels).is_err() || file.flush().is_err() {
                 return false;
             }
@@ -280,7 +349,12 @@ mod imp {
             true
         }
 
-        fn attach_output(&mut self, global_name: u32, output: wl_output::WlOutput, qh: &QueueHandle<Self>) {
+        fn attach_output(
+            &mut self,
+            global_name: u32,
+            output: wl_output::WlOutput,
+            qh: &QueueHandle<Self>,
+        ) {
             if self.compositor.is_none() || self.wm_base.is_none() || !self.ensure_buffer(qh) {
                 self.pending_outputs.push((global_name, output));
                 return;
@@ -293,7 +367,10 @@ mod imp {
             surface.set_input_region(Some(&empty_region));
             empty_region.destroy();
 
-            let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+            let viewport = self
+                .viewporter
+                .as_ref()
+                .map(|vp| vp.get_viewport(&surface, qh, ()));
             let xdg_surface = wm_base.get_xdg_surface(&surface, qh, global_name);
             let toplevel = xdg_surface.get_toplevel(qh, global_name);
             toplevel.set_title("PeerParty".to_string());
@@ -344,11 +421,26 @@ mod imp {
     delegate_noop!(CurtainState: ignore wp_viewport::WpViewport);
 
     impl Dispatch<wl_output::WlOutput, u32> for CurtainState {
-        fn event(_: &mut Self, _: &wl_output::WlOutput, _: wl_output::Event, _: &u32, _: &Connection, _: &QueueHandle<Self>) {}
+        fn event(
+            _: &mut Self,
+            _: &wl_output::WlOutput,
+            _: wl_output::Event,
+            _: &u32,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
     }
 
     impl Dispatch<xdg_wm_base::XdgWmBase, ()> for CurtainState {
-        fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        fn event(
+            _: &mut Self,
+            wm: &xdg_wm_base::XdgWmBase,
+            event: xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
             if let xdg_wm_base::Event::Ping { serial } = event {
                 wm.pong(serial);
             }
@@ -365,22 +457,44 @@ mod imp {
             qh: &QueueHandle<Self>,
         ) {
             match event {
-                wl_registry::Event::Global { name, interface, version } => {
+                wl_registry::Event::Global {
+                    name,
+                    interface,
+                    version,
+                } => {
                     match interface.as_str() {
                         "wl_compositor" if state.compositor.is_none() => {
-                            state.compositor = Some(registry.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(4), qh, ()));
+                            state.compositor =
+                                Some(registry.bind::<wl_compositor::WlCompositor, _, _>(
+                                    name,
+                                    version.min(4),
+                                    qh,
+                                    (),
+                                ));
                         }
                         "wl_shm" if state.shm.is_none() => {
                             state.shm = Some(registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ()));
                         }
                         "xdg_wm_base" if state.wm_base.is_none() => {
-                            state.wm_base = Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, version.min(2), qh, ()));
+                            state.wm_base = Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(
+                                name,
+                                version.min(2),
+                                qh,
+                                (),
+                            ));
                         }
                         "wp_viewporter" if state.viewporter.is_none() => {
-                            state.viewporter = Some(registry.bind::<wp_viewporter::WpViewporter, _, _>(name, 1, qh, ()));
+                            state.viewporter = Some(
+                                registry.bind::<wp_viewporter::WpViewporter, _, _>(name, 1, qh, ()),
+                            );
                         }
                         "wl_output" => {
-                            let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
+                            let out = registry.bind::<wl_output::WlOutput, _, _>(
+                                name,
+                                version.min(4),
+                                qh,
+                                name,
+                            );
                             if state.phase == CurtainPhase::Active {
                                 state.attach_output(name, out, qh);
                             } else {
@@ -446,19 +560,32 @@ mod imp {
         ) {
             if let xdg_surface::Event::Configure { serial } = event {
                 xdg_surf.ack_configure(serial);
-                let Some(buf) = state.buffer.as_ref() else { return };
-                let Some(c) = state.curtains.get_mut(&global_name) else { return };
+                let Some(buf) = state.buffer.as_ref() else {
+                    return;
+                };
+                let Some(c) = state.curtains.get_mut(&global_name) else {
+                    return;
+                };
                 if let Some((w, h)) = c.pending_size.take() {
                     c.logical_size = (w, h);
                 }
                 if let Some(vp) = &c.viewport {
-                    vp.set_destination(c.logical_size.0.max(1) as i32, c.logical_size.1.max(1) as i32);
+                    vp.set_destination(
+                        c.logical_size.0.max(1) as i32,
+                        c.logical_size.1.max(1) as i32,
+                    );
                 }
                 c.surface.attach(Some(buf), 0, 0);
                 if c.surface.version() >= 4 {
-                    c.surface.damage_buffer(0, 0, CURTAIN_W as i32, CURTAIN_H as i32);
+                    c.surface
+                        .damage_buffer(0, 0, CURTAIN_W as i32, CURTAIN_H as i32);
                 } else {
-                    c.surface.damage(0, 0, c.logical_size.0.max(1) as i32, c.logical_size.1.max(1) as i32);
+                    c.surface.damage(
+                        0,
+                        0,
+                        c.logical_size.0.max(1) as i32,
+                        c.logical_size.1.max(1) as i32,
+                    );
                 }
                 c.surface.commit();
                 if !c.committed {
@@ -479,9 +606,17 @@ mod imp {
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::{FromRawFd, OwnedFd};
-            let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"peerparty-curtain".as_ptr(), libc::MFD_CLOEXEC as libc::c_uint) };
+            let fd = unsafe {
+                libc::syscall(
+                    libc::SYS_memfd_create,
+                    c"peerparty-curtain".as_ptr(),
+                    libc::MFD_CLOEXEC as libc::c_uint,
+                )
+            };
             if fd >= 0 {
-                return Some(File::from(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }));
+                return Some(File::from(unsafe {
+                    OwnedFd::from_raw_fd(fd as libc::c_int)
+                }));
             }
         }
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -489,7 +624,13 @@ mod imp {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         let path = dir.join(format!("peerparty-curtain-{}.shm", std::process::id()));
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).ok()?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .ok()?;
         let _ = std::fs::remove_file(&path);
         Some(file)
     }
@@ -503,7 +644,11 @@ mod imp {
     impl WaylandCurtain {
         /// Starts a fullscreen Wayland curtain on a background thread. Returns `None` if no
         /// live Wayland compositor is reachable.
-        pub fn start(dismiss_file: Option<PathBuf>, max_lifetime: Duration, label: &'static str) -> Option<Self> {
+        pub fn start(
+            dismiss_file: Option<PathBuf>,
+            max_lifetime: Duration,
+            label: &'static str,
+        ) -> Option<Self> {
             let conn = Connection::connect_to_env().ok()?;
             let stop = Arc::new(AtomicBool::new(false));
             let stop_bg = stop.clone();
@@ -511,7 +656,10 @@ mod imp {
                 .name(format!("peerparty-curtain-{label}"))
                 .spawn(move || run_curtain(conn, stop_bg, dismiss_file, max_lifetime, label))
                 .ok()?;
-            Some(Self { stop, thread: Some(thread) })
+            Some(Self {
+                stop,
+                thread: Some(thread),
+            })
         }
 
         /// Dismisses the curtain and waits briefly for its Wayland surfaces to be destroyed.
@@ -527,10 +675,18 @@ mod imp {
         /// Wayland compositor disconnected (e.g. KWin exited cleanly), or `false` if the
         /// safety timeout elapsed with the compositor still alive.
         pub fn wait(&mut self) -> bool {
-            let Some(t) = self.thread.take() else { return false };
+            let Some(t) = self.thread.take() else {
+                return false;
+            };
             matches!(
                 t.join().ok(),
-                Some("compositor-closed" | "compositor-hangup" | "read-error" | "dispatch-error" | "roundtrip-error")
+                Some(
+                    "compositor-closed"
+                        | "compositor-hangup"
+                        | "read-error"
+                        | "dispatch-error"
+                        | "roundtrip-error"
+                )
             )
         }
     }
@@ -568,7 +724,9 @@ mod imp {
             phase: CurtainPhase::Initializing,
         };
         if queue.roundtrip(&mut state).is_err() {
-            peerparty_launcher_rt::logging::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "curtain[{label}]: initial roundtrip failed"
+            ));
             return "roundtrip-error";
         }
         if state.phase == CurtainPhase::Initializing {
@@ -599,7 +757,11 @@ mod imp {
             }
             let _ = conn.flush();
             if let Some(guard) = queue.prepare_read() {
-                let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let mut pfd = libc::pollfd {
+                    fd: guard.connection_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
                 let rc = unsafe { libc::poll(&mut pfd, 1, 40) };
                 if rc > 0 {
                     if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
@@ -656,13 +818,22 @@ mod tests {
 
         // Corner pixel is deep OLED-friendly slate with full XRGB alpha byte.
         assert_eq!(buf[3], 0xff);
-        assert!(buf[0] <= 28 && buf[1] <= 22 && buf[2] <= 20, "corner should be dark slate: {:?}", &buf[0..4]);
+        assert!(
+            buf[0] <= 28 && buf[1] <= 22 && buf[2] <= 20,
+            "corner should be dark slate: {:?}",
+            &buf[0..4]
+        );
 
         // Center region has a brighter glow/emblem than the dark corner.
         let center_off = (((CURTAIN_H / 2) * CURTAIN_W + (CURTAIN_W / 2)) * 4) as usize;
         assert_eq!(buf[center_off + 3], 0xff);
         let corner_luma = u32::from(buf[0]) + u32::from(buf[1]) + u32::from(buf[2]);
-        let center_luma = u32::from(buf[center_off]) + u32::from(buf[center_off + 1]) + u32::from(buf[center_off + 2]);
-        assert!(center_luma > corner_luma, "center glow/emblem should lift above dark corner");
+        let center_luma = u32::from(buf[center_off])
+            + u32::from(buf[center_off + 1])
+            + u32::from(buf[center_off + 2]);
+        assert!(
+            center_luma > corner_luma,
+            "center glow/emblem should lift above dark corner"
+        );
     }
 }

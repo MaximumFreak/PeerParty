@@ -383,7 +383,11 @@ impl Parser<'_> {
 
     fn value(&mut self) -> Option<Json> {
         self.depth += 1;
-        let v = if self.depth > MAX_DEPTH { None } else { self.one() };
+        let v = if self.depth > MAX_DEPTH {
+            None
+        } else {
+            self.one()
+        };
         self.depth -= 1;
         v
     }
@@ -459,7 +463,9 @@ impl Parser<'_> {
                                         // low half is no character.
                                         let low = self.hex4()?;
                                         code = match low.checked_sub(0xdc00) {
-                                            Some(low) if low < 0x400 => 0x10000 + ((code - 0xd800) << 10) + low,
+                                            Some(low) if low < 0x400 => {
+                                                0x10000 + ((code - 0xd800) << 10) + low
+                                            }
                                             _ => 0xfffd,
                                         };
                                     }
@@ -487,7 +493,10 @@ impl Parser<'_> {
             _ => {
                 let start = self.i;
                 while self.i < self.s.len()
-                    && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                    && matches!(
+                        self.s[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
                 {
                     self.i += 1;
                 }
@@ -549,8 +558,16 @@ mod tests {
     #[test]
     fn integers_keep_every_bit() {
         let steam_id = 76561198012345679u64;
-        assert_ne!(steam_id as f64 as u64, steam_id, "the case an f64 gets wrong");
-        let v = Json::parse(&format!("{{\"id\":{steam_id},\"max\":{},\"neg\":{}}}", u64::MAX, i64::MIN)).unwrap();
+        assert_ne!(
+            steam_id as f64 as u64, steam_id,
+            "the case an f64 gets wrong"
+        );
+        let v = Json::parse(&format!(
+            "{{\"id\":{steam_id},\"max\":{},\"neg\":{}}}",
+            u64::MAX,
+            i64::MIN
+        ))
+        .unwrap();
         assert_eq!(v.get("id"), &Json::U64(steam_id));
         assert_eq!(v.get("id").as_u64(), Some(steam_id));
         assert_eq!(v.get("max").as_u64(), Some(u64::MAX));
@@ -558,7 +575,14 @@ mod tests {
         assert_eq!(v.get("neg"), &Json::Int(i64::MIN));
         assert_eq!(v.get("neg").as_i64(), Some(i64::MIN));
         assert_eq!(v.get("neg").as_u64(), None);
-        assert_eq!(v.to_string(), format!("{{\"id\":{steam_id},\"max\":{},\"neg\":{}}}", u64::MAX, i64::MIN));
+        assert_eq!(
+            v.to_string(),
+            format!(
+                "{{\"id\":{steam_id},\"max\":{},\"neg\":{}}}",
+                u64::MAX,
+                i64::MIN
+            )
+        );
         // Built either way, the same value is the same JSON.
         assert_eq!(Json::Int(7), Json::U64(7));
         assert_eq!(Json::int(7), Json::U64(7));
@@ -578,8 +602,14 @@ mod tests {
         assert_eq!(Json::Num(1.5).as_i64(), None);
         assert_eq!(Json::Num(1e300).as_u64(), None, "not exact");
         // Past 64 bits: a float, not an error.
-        assert!(matches!(Json::parse("18446744073709551616"), Some(Json::Num(_))));
-        assert!(matches!(Json::parse("-9223372036854775809"), Some(Json::Num(_))));
+        assert!(matches!(
+            Json::parse("18446744073709551616"),
+            Some(Json::Num(_))
+        ));
+        assert!(matches!(
+            Json::parse("-9223372036854775809"),
+            Some(Json::Num(_))
+        ));
         assert_eq!(Json::parse("-0"), Some(Json::U64(0)));
         assert_eq!(Json::parse("1-2"), None);
     }
@@ -588,7 +618,10 @@ mod tests {
     fn strings_are_escaped_and_unescaped() {
         let s = "quote \" backslash \\ newline \n tab \t bell \u{7} é😀";
         let written = Json::str(s).to_string();
-        assert_eq!(written, "\"quote \\\" backslash \\\\ newline \\n tab \\t bell \\u0007 é😀\"");
+        assert_eq!(
+            written,
+            "\"quote \\\" backslash \\\\ newline \\n tab \\t bell \\u0007 é😀\""
+        );
         assert_eq!(Json::parse(&written), Some(Json::str(s)));
         assert_eq!(Json::parse(r#""é\b\f\/""#), Some(Json::str("é\u{8}\u{c}/")));
     }
@@ -602,7 +635,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_refused_not_followed() {
-        let nest = |open: &str, close: &str, n: usize| format!("{}1{}", open.repeat(n), close.repeat(n));
+        let nest =
+            |open: &str, close: &str, n: usize| format!("{}1{}", open.repeat(n), close.repeat(n));
         assert!(Json::parse(&nest("[", "]", MAX_DEPTH - 1)).is_some());
         assert!(Json::parse(&nest("{\"a\":", "}", MAX_DEPTH - 1)).is_some());
         // On a small stack: without the limit this ends the test run, as it ended games.
@@ -623,11 +657,31 @@ mod tests {
     #[test]
     fn half_a_surrogate_pair_is_no_character() {
         // A string of escapes: each code as a backslash, 'u' and four hex digits.
-        let text = |codes: &[&str], tail: &str| format!("\"{}{tail}\"", codes.iter().map(|c| format!("{}u{c}", char::from(92u8))).collect::<String>());
-        assert_eq!(Json::parse(&text(&["d83d", "de00"], "")), Some(Json::str(char::from_u32(0x1f600).unwrap().to_string())));
+        let text = |codes: &[&str], tail: &str| {
+            format!(
+                "\"{}{tail}\"",
+                codes
+                    .iter()
+                    .map(|c| format!("{}u{c}", char::from(92u8)))
+                    .collect::<String>()
+            )
+        };
+        assert_eq!(
+            Json::parse(&text(&["d83d", "de00"], "")),
+            Some(Json::str(char::from_u32(0x1f600).unwrap().to_string()))
+        );
         let lone = char::from_u32(0xfffd).unwrap();
-        assert_eq!(Json::parse(&text(&["d83d", "0041"], "")), Some(Json::str(lone.to_string())));
-        assert_eq!(Json::parse(&text(&["d83d", "ffff"], "")), Some(Json::str(lone.to_string())));
-        assert_eq!(Json::parse(&text(&["d83d"], "x")), Some(Json::str(format!("{lone}x"))));
+        assert_eq!(
+            Json::parse(&text(&["d83d", "0041"], "")),
+            Some(Json::str(lone.to_string()))
+        );
+        assert_eq!(
+            Json::parse(&text(&["d83d", "ffff"], "")),
+            Some(Json::str(lone.to_string()))
+        );
+        assert_eq!(
+            Json::parse(&text(&["d83d"], "x")),
+            Some(Json::str(format!("{lone}x")))
+        );
     }
 }

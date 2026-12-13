@@ -65,7 +65,8 @@ pub const VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2: VkStructureType = 1000059002;
 pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2: VkStructureType = 1000059003;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2: VkStructureType = 1000059004;
 pub const VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR: VkStructureType = 1000060010;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStructureType = 1000071000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: VkStructureType =
+    1000071000;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES: VkStructureType = 1000071001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 1000071004;
 pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
@@ -80,8 +81,10 @@ pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
 pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: VkStructureType = 1000127001;
 pub const VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO: VkStructureType = 1000147000;
 pub const VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: VkStructureType = 1000158000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: VkStructureType = 1000158002;
-pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType = 1000158003;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT: VkStructureType =
+    1000158002;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType =
+    1000158003;
 pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
 
 // --- Khronos loader layer interface constants --------------------------------------------
@@ -160,47 +163,107 @@ pub const VK_MAX_MEMORY_HEAPS: usize = 16;
 // --- Function pointer types --------------------------------------------------------------
 
 pub type PfnVkVoidFunction = Option<unsafe extern "C" fn()>;
-pub type PfnVkGetInstanceProcAddr = unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
-pub type PfnVkGetDeviceProcAddr = unsafe extern "C" fn(VkDevice, *const c_char) -> PfnVkVoidFunction;
-pub type PfnGetPhysicalDeviceProcAddr = unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
+pub type PfnVkGetInstanceProcAddr =
+    unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
+pub type PfnVkGetDeviceProcAddr =
+    unsafe extern "C" fn(VkDevice, *const c_char) -> PfnVkVoidFunction;
+pub type PfnGetPhysicalDeviceProcAddr =
+    unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
 
-pub type PfnVkCreateInstance = unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult;
+pub type PfnVkCreateInstance =
+    unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult;
 pub type PfnVkDestroyInstance = unsafe extern "C" fn(VkInstance, *const c_void);
-pub type PfnVkEnumeratePhysicalDevices = unsafe extern "C" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult;
-pub type PfnVkCreateDevice = unsafe extern "C" fn(VkPhysicalDevice, *const VkDeviceCreateInfo, *const c_void, *mut VkDevice) -> VkResult;
+pub type PfnVkEnumeratePhysicalDevices =
+    unsafe extern "C" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult;
+pub type PfnVkCreateDevice = unsafe extern "C" fn(
+    VkPhysicalDevice,
+    *const VkDeviceCreateInfo,
+    *const c_void,
+    *mut VkDevice,
+) -> VkResult;
 pub type PfnVkDestroyDevice = unsafe extern "C" fn(VkDevice, *const c_void);
-pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(VkPhysicalDevice, *const c_char, *mut u32, *mut VkExtensionProperties) -> VkResult;
-pub type PfnVkGetPhysicalDeviceMemoryProperties = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties);
-pub type PfnVkGetPhysicalDeviceProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2);
-pub type PfnVkGetPhysicalDeviceFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, VkFormat, *mut VkFormatProperties2);
-pub type PfnVkGetPhysicalDeviceImageFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *const VkPhysicalDeviceImageFormatInfo2, *mut VkImageFormatProperties2) -> VkResult;
-pub type PfnVkGetPhysicalDeviceExternalSemaphoreProperties = unsafe extern "C" fn(VkPhysicalDevice, *const VkPhysicalDeviceExternalSemaphoreInfo, *mut VkExternalSemaphoreProperties);
+pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(
+    VkPhysicalDevice,
+    *const c_char,
+    *mut u32,
+    *mut VkExtensionProperties,
+) -> VkResult;
+pub type PfnVkGetPhysicalDeviceMemoryProperties =
+    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties);
+pub type PfnVkGetPhysicalDeviceProperties2 =
+    unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2);
+pub type PfnVkGetPhysicalDeviceFormatProperties2 =
+    unsafe extern "C" fn(VkPhysicalDevice, VkFormat, *mut VkFormatProperties2);
+pub type PfnVkGetPhysicalDeviceImageFormatProperties2 = unsafe extern "C" fn(
+    VkPhysicalDevice,
+    *const VkPhysicalDeviceImageFormatInfo2,
+    *mut VkImageFormatProperties2,
+) -> VkResult;
+pub type PfnVkGetPhysicalDeviceExternalSemaphoreProperties = unsafe extern "C" fn(
+    VkPhysicalDevice,
+    *const VkPhysicalDeviceExternalSemaphoreInfo,
+    *mut VkExternalSemaphoreProperties,
+);
 pub type PfnVkGetDeviceQueue = unsafe extern "C" fn(VkDevice, u32, u32, *mut VkQueue);
-pub type PfnVkGetDeviceQueue2 = unsafe extern "C" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue);
+pub type PfnVkGetDeviceQueue2 =
+    unsafe extern "C" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue);
 
-pub type PfnVkCreateSwapchainKHR = unsafe extern "C" fn(VkDevice, *const VkSwapchainCreateInfoKHR, *const c_void, *mut VkSwapchainKHR) -> VkResult;
+pub type PfnVkCreateSwapchainKHR = unsafe extern "C" fn(
+    VkDevice,
+    *const VkSwapchainCreateInfoKHR,
+    *const c_void,
+    *mut VkSwapchainKHR,
+) -> VkResult;
 pub type PfnVkDestroySwapchainKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
-pub type PfnVkGetSwapchainImagesKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut u32, *mut VkImage) -> VkResult;
-pub type PfnVkAcquireNextImageKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u64, VkSemaphore, VkFence, *mut u32) -> VkResult;
-pub type PfnVkAcquireNextImage2KHR = unsafe extern "C" fn(VkDevice, *const VkAcquireNextImageInfoKHR, *mut u32) -> VkResult;
+pub type PfnVkGetSwapchainImagesKHR =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut u32, *mut VkImage) -> VkResult;
+pub type PfnVkAcquireNextImageKHR =
+    unsafe extern "C" fn(VkDevice, VkSwapchainKHR, u64, VkSemaphore, VkFence, *mut u32) -> VkResult;
+pub type PfnVkAcquireNextImage2KHR =
+    unsafe extern "C" fn(VkDevice, *const VkAcquireNextImageInfoKHR, *mut u32) -> VkResult;
 pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
 pub type PfnVkQueueSubmit2 = unsafe extern "C" fn(VkQueue, u32, *const c_void, VkFence) -> VkResult;
 
-pub type PfnVkCreateImage = unsafe extern "C" fn(VkDevice, *const VkImageCreateInfo, *const c_void, *mut VkImage) -> VkResult;
+pub type PfnVkCreateImage = unsafe extern "C" fn(
+    VkDevice,
+    *const VkImageCreateInfo,
+    *const c_void,
+    *mut VkImage,
+) -> VkResult;
 pub type PfnVkDestroyImage = unsafe extern "C" fn(VkDevice, VkImage, *const c_void);
-pub type PfnVkGetImageMemoryRequirements = unsafe extern "C" fn(VkDevice, VkImage, *mut VkMemoryRequirements);
-pub type PfnVkGetImageSubresourceLayout = unsafe extern "C" fn(VkDevice, VkImage, *const VkImageSubresource, *mut VkSubresourceLayout);
-pub type PfnVkGetImageDrmFormatModifierPropertiesEXT = unsafe extern "C" fn(VkDevice, VkImage, *mut VkImageDrmFormatModifierPropertiesEXT) -> VkResult;
-pub type PfnVkAllocateMemory = unsafe extern "C" fn(VkDevice, *const VkMemoryAllocateInfo, *const c_void, *mut VkDeviceMemory) -> VkResult;
+pub type PfnVkGetImageMemoryRequirements =
+    unsafe extern "C" fn(VkDevice, VkImage, *mut VkMemoryRequirements);
+pub type PfnVkGetImageSubresourceLayout =
+    unsafe extern "C" fn(VkDevice, VkImage, *const VkImageSubresource, *mut VkSubresourceLayout);
+pub type PfnVkGetImageDrmFormatModifierPropertiesEXT =
+    unsafe extern "C" fn(VkDevice, VkImage, *mut VkImageDrmFormatModifierPropertiesEXT) -> VkResult;
+pub type PfnVkAllocateMemory = unsafe extern "C" fn(
+    VkDevice,
+    *const VkMemoryAllocateInfo,
+    *const c_void,
+    *mut VkDeviceMemory,
+) -> VkResult;
 pub type PfnVkFreeMemory = unsafe extern "C" fn(VkDevice, VkDeviceMemory, *const c_void);
-pub type PfnVkBindImageMemory = unsafe extern "C" fn(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) -> VkResult;
-pub type PfnVkGetMemoryFdKHR = unsafe extern "C" fn(VkDevice, *const VkMemoryGetFdInfoKHR, *mut c_int) -> VkResult;
+pub type PfnVkBindImageMemory =
+    unsafe extern "C" fn(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) -> VkResult;
+pub type PfnVkGetMemoryFdKHR =
+    unsafe extern "C" fn(VkDevice, *const VkMemoryGetFdInfoKHR, *mut c_int) -> VkResult;
 
-pub type PfnVkCreateCommandPool = unsafe extern "C" fn(VkDevice, *const VkCommandPoolCreateInfo, *const c_void, *mut VkCommandPool) -> VkResult;
+pub type PfnVkCreateCommandPool = unsafe extern "C" fn(
+    VkDevice,
+    *const VkCommandPoolCreateInfo,
+    *const c_void,
+    *mut VkCommandPool,
+) -> VkResult;
 pub type PfnVkDestroyCommandPool = unsafe extern "C" fn(VkDevice, VkCommandPool, *const c_void);
-pub type PfnVkAllocateCommandBuffers = unsafe extern "C" fn(VkDevice, *const VkCommandBufferAllocateInfo, *mut VkCommandBuffer) -> VkResult;
+pub type PfnVkAllocateCommandBuffers = unsafe extern "C" fn(
+    VkDevice,
+    *const VkCommandBufferAllocateInfo,
+    *mut VkCommandBuffer,
+) -> VkResult;
 pub type PfnVkResetCommandBuffer = unsafe extern "C" fn(VkCommandBuffer, VkFlags) -> VkResult;
-pub type PfnVkBeginCommandBuffer = unsafe extern "C" fn(VkCommandBuffer, *const VkCommandBufferBeginInfo) -> VkResult;
+pub type PfnVkBeginCommandBuffer =
+    unsafe extern "C" fn(VkCommandBuffer, *const VkCommandBufferBeginInfo) -> VkResult;
 pub type PfnVkEndCommandBuffer = unsafe extern "C" fn(VkCommandBuffer) -> VkResult;
 pub type PfnVkCmdPipelineBarrier = unsafe extern "C" fn(
     VkCommandBuffer,
@@ -214,26 +277,32 @@ pub type PfnVkCmdPipelineBarrier = unsafe extern "C" fn(
     u32,
     *const VkImageMemoryBarrier,
 );
-pub type PfnVkCmdCopyImage = unsafe extern "C" fn(
-    VkCommandBuffer,
-    VkImage,
-    u32,
-    VkImage,
-    u32,
-    u32,
-    *const VkImageCopy,
-);
-pub type PfnVkQueueSubmit = unsafe extern "C" fn(VkQueue, u32, *const VkSubmitInfo, VkFence) -> VkResult;
+pub type PfnVkCmdCopyImage =
+    unsafe extern "C" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy);
+pub type PfnVkQueueSubmit =
+    unsafe extern "C" fn(VkQueue, u32, *const VkSubmitInfo, VkFence) -> VkResult;
 
-pub type PfnVkCreateFence = unsafe extern "C" fn(VkDevice, *const VkFenceCreateInfo, *const c_void, *mut VkFence) -> VkResult;
+pub type PfnVkCreateFence = unsafe extern "C" fn(
+    VkDevice,
+    *const VkFenceCreateInfo,
+    *const c_void,
+    *mut VkFence,
+) -> VkResult;
 pub type PfnVkDestroyFence = unsafe extern "C" fn(VkDevice, VkFence, *const c_void);
 pub type PfnVkResetFences = unsafe extern "C" fn(VkDevice, u32, *const VkFence) -> VkResult;
 pub type PfnVkGetFenceStatus = unsafe extern "C" fn(VkDevice, VkFence) -> VkResult;
-pub type PfnVkGetFenceFdKHR = unsafe extern "C" fn(VkDevice, *const VkFenceGetFdInfoKHR, *mut c_int) -> VkResult;
+pub type PfnVkGetFenceFdKHR =
+    unsafe extern "C" fn(VkDevice, *const VkFenceGetFdInfoKHR, *mut c_int) -> VkResult;
 
-pub type PfnVkCreateSemaphore = unsafe extern "C" fn(VkDevice, *const VkSemaphoreCreateInfo, *const c_void, *mut VkSemaphore) -> VkResult;
+pub type PfnVkCreateSemaphore = unsafe extern "C" fn(
+    VkDevice,
+    *const VkSemaphoreCreateInfo,
+    *const c_void,
+    *mut VkSemaphore,
+) -> VkResult;
 pub type PfnVkDestroySemaphore = unsafe extern "C" fn(VkDevice, VkSemaphore, *const c_void);
-pub type PfnVkGetSemaphoreFdKHR = unsafe extern "C" fn(VkDevice, *const VkSemaphoreGetFdInfoKHR, *mut c_int) -> VkResult;
+pub type PfnVkGetSemaphoreFdKHR =
+    unsafe extern "C" fn(VkDevice, *const VkSemaphoreGetFdInfoKHR, *mut c_int) -> VkResult;
 pub type PfnVkDeviceWaitIdle = unsafe extern "C" fn(VkDevice) -> VkResult;
 
 // --- Loader layer interface structs ------------------------------------------------------
@@ -841,18 +910,30 @@ mod tests {
         assert_eq!(VK_TIMEOUT, 2);
         assert_eq!(VK_INCOMPLETE, 5);
         assert_eq!(VK_ERROR_OUT_OF_DATE_KHR, -1000001004);
-        assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 1000072001);
+        assert_eq!(
+            VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            1000072001
+        );
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, 1000072002);
         assert_eq!(VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 1000074002);
-        assert_eq!(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, 1000076000);
+        assert_eq!(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+            1000076000
+        );
         assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, 1000076001);
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, 1000077000);
         assert_eq!(VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, 1000079001);
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO, 1000113000);
         assert_eq!(VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR, 1000115001);
         assert_eq!(VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, 1000127001);
-        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, 1000158003);
-        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT, 1000158005);
+        assert_eq!(
+            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            1000158003
+        );
+        assert_eq!(
+            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+            1000158005
+        );
         assert_eq!(VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, 0x0000_0200);
         assert_eq!(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT, 0x0000_0001);
         assert_eq!(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, 0x0000_0010);
@@ -871,30 +952,105 @@ mod tests {
         assert_eq!(size_of::<VkMemoryRequirements>(), 24);
         assert_eq!(size_of::<VkSubresourceLayout>(), 40);
         assert_eq!(size_of::<VkImageCopy>(), 68);
-        assert_eq!(offset_of!(VkLayerInstanceCreateInfo, p_layer_info), size_of::<usize>() * 3);
-        assert_eq!(offset_of!(VkLayerDeviceCreateInfo, p_layer_info), size_of::<usize>() * 3);
-        assert_eq!(size_of::<VkNegotiateLayerInterface>(), size_of::<usize>() * 6);
-        assert_eq!(offset_of!(VkExternalMemoryImageCreateInfo, handle_types), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkExportMemoryAllocateInfo, handle_types), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkMemoryDedicatedAllocateInfo, image), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkMemoryGetFdInfoKHR, memory), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkPhysicalDeviceExternalSemaphoreInfo, handle_type), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkExternalSemaphoreProperties, export_from_imported_handle_types), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkExternalSemaphoreProperties, external_semaphore_features), size_of::<usize>() * 2 + 8);
-        assert_eq!(offset_of!(VkExportSemaphoreCreateInfo, handle_types), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkSemaphoreGetFdInfoKHR, semaphore), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkExportFenceCreateInfo, handle_types), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkFenceGetFdInfoKHR, fence), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkImageDrmFormatModifierPropertiesEXT, drm_format_modifier), size_of::<usize>() * 2);
+        assert_eq!(
+            offset_of!(VkLayerInstanceCreateInfo, p_layer_info),
+            size_of::<usize>() * 3
+        );
+        assert_eq!(
+            offset_of!(VkLayerDeviceCreateInfo, p_layer_info),
+            size_of::<usize>() * 3
+        );
+        assert_eq!(
+            size_of::<VkNegotiateLayerInterface>(),
+            size_of::<usize>() * 6
+        );
+        assert_eq!(
+            offset_of!(VkExternalMemoryImageCreateInfo, handle_types),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkExportMemoryAllocateInfo, handle_types),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkMemoryDedicatedAllocateInfo, image),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkMemoryGetFdInfoKHR, memory),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceExternalSemaphoreInfo, handle_type),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(
+                VkExternalSemaphoreProperties,
+                export_from_imported_handle_types
+            ),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkExternalSemaphoreProperties, external_semaphore_features),
+            size_of::<usize>() * 2 + 8
+        );
+        assert_eq!(
+            offset_of!(VkExportSemaphoreCreateInfo, handle_types),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkSemaphoreGetFdInfoKHR, semaphore),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkExportFenceCreateInfo, handle_types),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkFenceGetFdInfoKHR, fence),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkImageDrmFormatModifierPropertiesEXT, drm_format_modifier),
+            size_of::<usize>() * 2
+        );
         assert_eq!(size_of::<VkDrmFormatModifierPropertiesEXT>(), 16);
-        assert_eq!(offset_of!(VkPhysicalDeviceIDProperties, device_uuid), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkPhysicalDeviceIDProperties, driver_uuid), size_of::<usize>() * 2 + 16);
-        assert_eq!(offset_of!(VkDrmFormatModifierPropertiesListEXT, p_drm_format_modifier_properties), size_of::<usize>() * 3);
-        assert_eq!(offset_of!(VkPhysicalDeviceImageDrmFormatModifierInfoEXT, drm_format_modifier), size_of::<usize>() * 2);
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceIDProperties, device_uuid),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkPhysicalDeviceIDProperties, driver_uuid),
+            size_of::<usize>() * 2 + 16
+        );
+        assert_eq!(
+            offset_of!(
+                VkDrmFormatModifierPropertiesListEXT,
+                p_drm_format_modifier_properties
+            ),
+            size_of::<usize>() * 3
+        );
+        assert_eq!(
+            offset_of!(
+                VkPhysicalDeviceImageDrmFormatModifierInfoEXT,
+                drm_format_modifier
+            ),
+            size_of::<usize>() * 2
+        );
         assert_eq!(size_of::<VkImageFormatProperties>(), 32);
         assert_eq!(size_of::<VkExternalMemoryProperties>(), 12);
-        assert_eq!(offset_of!(VkAcquireNextImageInfoKHR, swapchain), size_of::<usize>() * 2);
-        assert_eq!(offset_of!(VkAcquireNextImageInfoKHR, device_mask), size_of::<usize>() * 2 + 32);
-        assert_eq!(offset_of!(VkImageFormatListCreateInfo, view_format_count), size_of::<usize>() * 2);
+        assert_eq!(
+            offset_of!(VkAcquireNextImageInfoKHR, swapchain),
+            size_of::<usize>() * 2
+        );
+        assert_eq!(
+            offset_of!(VkAcquireNextImageInfoKHR, device_mask),
+            size_of::<usize>() * 2 + 32
+        );
+        assert_eq!(
+            offset_of!(VkImageFormatListCreateInfo, view_format_count),
+            size_of::<usize>() * 2
+        );
     }
 }

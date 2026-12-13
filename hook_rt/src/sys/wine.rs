@@ -19,8 +19,8 @@ use std::borrow::Cow;
 use std::ffi::c_char;
 use std::sync::OnceLock;
 
-use crate::util::json::Json;
 use crate::log;
+use crate::util::json::Json;
 
 /// What the game is running under.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,15 +47,25 @@ impl WineInfo {
     /// "Wine 9.0", "Proton (Wine 9.0)", "Proton (Wine 9.0) in Gamescope"; None on Windows.
     pub fn describe(&self) -> Option<String> {
         let v = self.version.as_deref()?;
-        let wine = if self.proton { format!("Proton (Wine {v})") } else { format!("Wine {v}") };
-        Some(if self.gamescope { format!("{wine} in Gamescope") } else { wine })
+        let wine = if self.proton {
+            format!("Proton (Wine {v})")
+        } else {
+            format!("Wine {v}")
+        };
+        Some(if self.gamescope {
+            format!("{wine} in Gamescope")
+        } else {
+            wine
+        })
     }
 }
 
 /// The detection itself, on Wine's version (None: not Wine) and a way to read the
 /// environment, so every case can be tested on Windows. Not Wine, `get_env` isn't called.
 pub fn detect_env(wine_ver: Option<&str>, get_env: impl Fn(&str) -> Option<String>) -> WineInfo {
-    let Some(version) = wine_ver else { return WineInfo::default() };
+    let Some(version) = wine_ver else {
+        return WineInfo::default();
+    };
     let set = |k: &str| get_env(k).is_some_and(|v| !v.trim().is_empty());
     let one = |k: &str| get_env(k).is_some_and(|v| v.trim() == "1");
     let proton = set("STEAM_COMPAT_DATA_PATH")
@@ -63,11 +73,16 @@ pub fn detect_env(wine_ver: Option<&str>, get_env: impl Fn(&str) -> Option<Strin
         || get_env("WINEPREFIX").is_some_and(|p| p.to_ascii_lowercase().contains("compatdata"))
         || set("SteamGameId");
     let gamescope = set("GAMESCOPE_WAYLAND_DISPLAY")
-        || get_env("XDG_CURRENT_DESKTOP").is_some_and(|d| d.trim().eq_ignore_ascii_case("gamescope"))
+        || get_env("XDG_CURRENT_DESKTOP")
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("gamescope"))
         || one("SteamDeck")
         || one("STEAM_DECK")
         || one("SteamGamepadUI");
-    WineInfo { version: Some(version.to_string()), proton, gamescope }
+    WineInfo {
+        version: Some(version.to_string()),
+        proton,
+        gamescope,
+    }
 }
 
 /// Wine's version, from ntdll's `wine_get_version` (looked up once). None on Windows.
@@ -94,10 +109,18 @@ fn probe_version() -> Option<String> {
             if b == 0 {
                 break;
             }
-            text.push(if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' });
+            text.push(if b.is_ascii_graphic() || b == b' ' {
+                b as char
+            } else {
+                '?'
+            });
         }
     }
-    Some(if text.trim().is_empty() { "unknown".to_string() } else { text })
+    Some(if text.trim().is_empty() {
+        "unknown".to_string()
+    } else {
+        text
+    })
 }
 
 /// What the game is running under (looked up once).
@@ -136,7 +159,10 @@ pub fn draw_ingame(draw: Option<&str>, prefer: bool) -> bool {
 
 /// " (under Wine 9.0)" for a log line about something that failed, "" on Windows.
 pub fn tag() -> String {
-    info().describe().map(|d| format!(" (under {d})")).unwrap_or_default()
+    info()
+        .describe()
+        .map(|d| format!(" (under {d})"))
+        .unwrap_or_default()
 }
 
 /// Says in the log what the game runs under, when it isn't Windows itself.
@@ -145,7 +171,11 @@ pub fn log_if_present() {
     let Some(what) = info.describe() else { return };
     log!(
         "wine: running under {what}{}",
-        if info.prefer_ingame_overlay() { "; the overlay draws inside the game's frames unless set to a window" } else { "" }
+        if info.prefer_ingame_overlay() {
+            "; the overlay draws inside the game's frames unless set to a window"
+        } else {
+            ""
+        }
     );
 }
 
@@ -153,7 +183,11 @@ pub fn log_if_present() {
 pub fn to_json() -> Json {
     match version() {
         None => Json::Null,
-        Some(v) => Json::obj(vec![("version", Json::str(v)), ("proton", Json::Bool(is_proton())), ("gamescope", Json::Bool(is_gamescope()))]),
+        Some(v) => Json::obj(vec![
+            ("version", Json::str(v)),
+            ("proton", Json::Bool(is_proton())),
+            ("gamescope", Json::Bool(is_gamescope())),
+        ]),
     }
 }
 
@@ -215,7 +249,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| map.get(k).cloned()
     }
 
@@ -230,7 +267,9 @@ mod tests {
         });
         assert_eq!(info, WineInfo::default());
         assert_eq!(reads.get(), 0);
-        assert!(!info.is_wine() && !info.proton && !info.gamescope && !info.prefer_ingame_overlay());
+        assert!(
+            !info.is_wine() && !info.proton && !info.gamescope && !info.prefer_ingame_overlay()
+        );
         assert_eq!(info.describe(), None);
     }
 
@@ -245,26 +284,45 @@ mod tests {
             assert_eq!(tag(), "");
             assert!(matches!(to_json(), Json::Null));
             // Paths are never rewritten on Windows.
-            assert!(matches!(windows_path("/run/user/1000/f.bin"), Cow::Borrowed("/run/user/1000/f.bin")));
+            assert!(matches!(
+                windows_path("/run/user/1000/f.bin"),
+                Cow::Borrowed("/run/user/1000/f.bin")
+            ));
         }
     }
 
     #[test]
     fn plain_wine_is_neither_proton_nor_gamescope() {
-        let info = detect_env(Some("9.0"), env(&[("WINEPREFIX", "/home/me/.wine"), ("HOME", "/home/me")]));
+        let info = detect_env(
+            Some("9.0"),
+            env(&[("WINEPREFIX", "/home/me/.wine"), ("HOME", "/home/me")]),
+        );
         assert!(info.is_wine() && !info.proton && !info.gamescope && !info.prefer_ingame_overlay());
         assert_eq!(info.describe().as_deref(), Some("Wine 9.0"));
         // Variables that are there but empty, or 0, say nothing.
-        let info = detect_env(Some("9.0"), env(&[("STEAM_COMPAT_DATA_PATH", " "), ("SteamDeck", "0"), ("SteamGamepadUI", "")]));
+        let info = detect_env(
+            Some("9.0"),
+            env(&[
+                ("STEAM_COMPAT_DATA_PATH", " "),
+                ("SteamDeck", "0"),
+                ("SteamGamepadUI", ""),
+            ]),
+        );
         assert!(!info.proton && !info.gamescope);
     }
 
     #[test]
     fn proton_is_told_by_any_of_its_variables() {
         for pairs in [
-            &[("STEAM_COMPAT_DATA_PATH", "/home/me/.steam/steam/steamapps/compatdata/480")][..],
+            &[(
+                "STEAM_COMPAT_DATA_PATH",
+                "/home/me/.steam/steam/steamapps/compatdata/480",
+            )][..],
             &[("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/home/me/.steam/steam")],
-            &[("WINEPREFIX", "/home/me/.steam/steam/steamapps/CompatData/480/pfx")],
+            &[(
+                "WINEPREFIX",
+                "/home/me/.steam/steam/steamapps/CompatData/480/pfx",
+            )],
             &[("SteamGameId", "480")],
         ] {
             let info = detect_env(Some("8.0-5"), env(pairs));
@@ -287,9 +345,18 @@ mod tests {
             let info = detect_env(Some("9.0"), env(pairs));
             assert!(info.gamescope && info.prefer_ingame_overlay(), "{pairs:?}");
         }
-        let info = detect_env(Some("9.0"), env(&[("SteamGameId", "480"), ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")]));
+        let info = detect_env(
+            Some("9.0"),
+            env(&[
+                ("SteamGameId", "480"),
+                ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0"),
+            ]),
+        );
         assert!(info.proton && info.gamescope);
-        assert_eq!(info.describe().as_deref(), Some("Proton (Wine 9.0) in Gamescope"));
+        assert_eq!(
+            info.describe().as_deref(),
+            Some("Proton (Wine 9.0) in Gamescope")
+        );
         // Gamescope's variables on Windows: nothing.
         assert!(!detect_env(None, env(&[("SteamDeck", "1")])).prefer_ingame_overlay());
         // A desktop session isn't Gamescope.
@@ -309,12 +376,18 @@ mod tests {
         assert!(!draw_ingame(None, false));
         let deck = detect_env(Some("9.0"), env(&[("SteamDeck", "1")]));
         assert!(draw_ingame(Some("auto"), deck.prefer_ingame_overlay()));
-        assert!(!draw_ingame(Some("auto"), WineInfo::default().prefer_ingame_overlay()));
+        assert!(!draw_ingame(
+            Some("auto"),
+            WineInfo::default().prefer_ingame_overlay()
+        ));
     }
 
     #[test]
     fn unix_paths_land_on_drive_z() {
-        assert_eq!(unix_to_dos("/run/user/1000/peerparty/frame-1.bin").as_deref(), Some(r"Z:\run\user\1000\peerparty\frame-1.bin"));
+        assert_eq!(
+            unix_to_dos("/run/user/1000/peerparty/frame-1.bin").as_deref(),
+            Some(r"Z:\run\user\1000\peerparty\frame-1.bin")
+        );
         assert_eq!(unix_to_dos("/tmp/a b/c").as_deref(), Some(r"Z:\tmp\a b\c"));
         assert_eq!(unix_to_dos(r"Z:\run\user\1000\f.bin"), None);
         assert_eq!(unix_to_dos("Z:/run/f.bin"), None);

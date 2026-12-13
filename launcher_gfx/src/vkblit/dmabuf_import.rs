@@ -129,10 +129,22 @@ pub(super) fn query_host_dmabuf_caps(
     }
     type GetProps2 = unsafe extern "system" fn(usize, *mut PhysicalDeviceProperties2);
     type GetFmt2 = unsafe extern "system" fn(usize, u32, *mut FormatProperties2);
-    type GetImgFmt2 = unsafe extern "system" fn(usize, *const PhysicalDeviceImageFormatInfo2, *mut ImageFormatProperties2) -> i32;
+    type GetImgFmt2 = unsafe extern "system" fn(
+        usize,
+        *const PhysicalDeviceImageFormatInfo2,
+        *mut ImageFormatProperties2,
+    ) -> i32;
 
-    let get_props2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2"), GetProps2)
-        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2KHR"), GetProps2))?;
+    let get_props2 = vkfn!(
+        vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2"),
+        GetProps2
+    )
+    .or_else(|| {
+        vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties2KHR"),
+            GetProps2
+        )
+    })?;
     let mut id_props = PhysicalDeviceIDProperties {
         s_type: 1_000_071_004,
         next: ptr::null_mut(),
@@ -153,15 +165,30 @@ pub(super) fn query_host_dmabuf_caps(
     }
 
     let mut formats = Vec::new();
-    let get_fmt2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2"), GetFmt2)
-        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2KHR"), GetFmt2));
-    let get_img_fmt2 = vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2"), GetImgFmt2)
-        .or_else(|| vkfn!(vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2KHR"), GetImgFmt2));
+    let get_fmt2 = vkfn!(
+        vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2"),
+        GetFmt2
+    )
+    .or_else(|| {
+        vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceFormatProperties2KHR"),
+            GetFmt2
+        )
+    });
+    let get_img_fmt2 = vkfn!(
+        vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2"),
+        GetImgFmt2
+    )
+    .or_else(|| {
+        vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceImageFormatProperties2KHR"),
+            GetImgFmt2
+        )
+    });
 
-    if supports_modifiers
-        && let (Some(get_fmt2), Some(get_img_fmt2)) = (get_fmt2, get_img_fmt2)
-    {
-        let need_features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if supports_modifiers && let (Some(get_fmt2), Some(get_img_fmt2)) = (get_fmt2, get_img_fmt2) {
+        let need_features =
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         for &vk_format in &RAW_VK_FORMATS {
             let mut mod_list = DrmFormatModifierPropertiesList {
                 s_type: 1_000_158_000,
@@ -206,12 +233,14 @@ pub(super) fn query_host_dmabuf_caps(
                 };
                 let ext_info = PhysicalDeviceExternalImageFormatInfo {
                     s_type: 1_000_071_000,
-                    next: (&mod_info as *const PhysicalDeviceImageDrmFormatModifierInfo).cast::<c_void>(),
+                    next: (&mod_info as *const PhysicalDeviceImageDrmFormatModifierInfo)
+                        .cast::<c_void>(),
                     handle_type: VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
                 };
                 let img_info = PhysicalDeviceImageFormatInfo2 {
                     s_type: 1_000_059_004,
-                    next: (&ext_info as *const PhysicalDeviceExternalImageFormatInfo).cast::<c_void>(),
+                    next: (&ext_info as *const PhysicalDeviceExternalImageFormatInfo)
+                        .cast::<c_void>(),
                     format: vk_format,
                     image_type: 1,
                     tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
@@ -231,14 +260,19 @@ pub(super) fn query_host_dmabuf_caps(
                     _props: [0u64; 4],
                 };
                 if unsafe { get_img_fmt2(phys, &img_info, &mut img_props) } == 0
-                    && (ext_props.external_memory_features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0
+                    && (ext_props.external_memory_features
+                        & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
+                        != 0
                     && !modifiers.contains(&m)
                 {
                     modifiers.push(m);
                 }
             }
             if !modifiers.is_empty() {
-                formats.push(DmabufFormatModifiers { vk_format, modifiers });
+                formats.push(DmabufFormatModifiers {
+                    vk_format,
+                    modifiers,
+                });
             }
         }
     }
@@ -322,8 +356,10 @@ pub(super) struct DmabufExt {
     pub(super) external_memory_fd: bool,
     pub(super) external_memory_dma_buf: bool,
     pub(super) image_drm_format_modifier: bool,
-    pub(super) get_memory_fd_properties: Option<unsafe extern "system" fn(usize, u32, i32, *mut MemoryFdProperties) -> i32>,
-    pub(super) import_semaphore_fd: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreFdInfo) -> i32>,
+    pub(super) get_memory_fd_properties:
+        Option<unsafe extern "system" fn(usize, u32, i32, *mut MemoryFdProperties) -> i32>,
+    pub(super) import_semaphore_fd:
+        Option<unsafe extern "system" fn(usize, *const ImportSemaphoreFdInfo) -> i32>,
 }
 
 impl DmabufExt {
@@ -350,7 +386,6 @@ pub(super) struct DmabufPane {
     pub(super) last_seq: u32,
     pub(super) needs_barrier: bool,
 }
-
 
 impl Blitter {
     fn drop_dmabuf_slots(&self, slots: Vec<ImportedSlot>) {
@@ -385,7 +420,12 @@ impl Blitter {
         }
     }
 
-    pub(super) fn import_dmabuf_surface(&self, pane_idx: usize, dmabuf: &Arc<DmabufReceiver>, set: &DmabufSurfaceSet) -> Option<DmabufPane> {
+    pub(super) fn import_dmabuf_surface(
+        &self,
+        pane_idx: usize,
+        dmabuf: &Arc<DmabufReceiver>,
+        set: &DmabufSurfaceSet,
+    ) -> Option<DmabufPane> {
         let s = &set.surface;
         let (vk_fmt, _bpp, shader_mode) = raw_vk_format(s.dxgi_format, s.color_space)?;
         let plane_count = usize::from(s.plane_count);
@@ -393,15 +433,21 @@ impl Blitter {
             return None;
         }
         let gfx = self.gfx.as_ref()?;
-        let use_modifier = s.drm_modifier != DRM_FORMAT_MOD_INVALID && self.dmabuf_ext.image_drm_format_modifier;
+        let use_modifier =
+            s.drm_modifier != DRM_FORMAT_MOD_INVALID && self.dmabuf_ext.image_drm_format_modifier;
         if !use_modifier
-            && ((s.drm_modifier != DRM_FORMAT_MOD_INVALID && s.drm_modifier != DRM_FORMAT_MOD_LINEAR)
+            && ((s.drm_modifier != DRM_FORMAT_MOD_INVALID
+                && s.drm_modifier != DRM_FORMAT_MOD_LINEAR)
                 || plane_count != 1)
         {
             return None;
         }
         let mut plane_layouts = [SubresourceLayout::default(); MAX_PLANES];
-        for (dst, src) in plane_layouts.iter_mut().zip(s.planes.iter()).take(plane_count) {
+        for (dst, src) in plane_layouts
+            .iter_mut()
+            .zip(s.planes.iter())
+            .take(plane_count)
+        {
             dst.offset = u64::from(src.offset);
             dst.row_pitch = u64::from(src.stride);
         }
@@ -413,12 +459,16 @@ impl Blitter {
         impl Drop for SlotGuard<'_> {
             fn drop(&mut self) {
                 if !self.slots.is_empty() {
-                    self.blitter.drop_dmabuf_slots(std::mem::take(&mut self.slots));
+                    self.blitter
+                        .drop_dmabuf_slots(std::mem::take(&mut self.slots));
                 }
             }
         }
 
-        let mut guard = SlotGuard { blitter: self, slots: Vec::with_capacity(set.fds.len()) };
+        let mut guard = SlotGuard {
+            blitter: self,
+            slots: Vec::with_capacity(set.fds.len()),
+        };
         for fd in &set.fds {
             let dup_raw = unsafe { libc::dup(fd.as_raw_fd()) };
             if dup_raw < 0 {
@@ -435,7 +485,11 @@ impl Blitter {
             };
             let ext_info = ExternalMemoryImageCreateInfo {
                 s_type: 1_000_072_001,
-                next: if use_modifier { &mod_info as *const _ as usize } else { 0 },
+                next: if use_modifier {
+                    &mod_info as *const _ as usize
+                } else {
+                    0
+                },
                 handle_types: VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
             };
             let ii = ImageInfo {
@@ -448,7 +502,11 @@ impl Blitter {
                 mips: 1,
                 layers: 1,
                 samples: 1,
-                tiling: if use_modifier { VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT } else { VK_IMAGE_TILING_LINEAR },
+                tiling: if use_modifier {
+                    VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+                } else {
+                    VK_IMAGE_TILING_LINEAR
+                },
                 usage: 0x4, // SAMPLED
                 sharing: 0,
                 family_count: 0,
@@ -463,16 +521,36 @@ impl Blitter {
             unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
             let mut type_bits = reqs[2];
             if let Some(get_props) = self.dmabuf_ext.get_memory_fd_properties {
-                let mut fd_props = MemoryFdProperties { s_type: 1_000_074_001, next: 0, memory_type_bits: 0 };
-                if unsafe { get_props(self.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dup_fd.as_raw_fd(), &mut fd_props) } == 0 {
+                let mut fd_props = MemoryFdProperties {
+                    s_type: 1_000_074_001,
+                    next: 0,
+                    memory_type_bits: 0,
+                };
+                if unsafe {
+                    get_props(
+                        self.dev,
+                        VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                        dup_fd.as_raw_fd(),
+                        &mut fd_props,
+                    )
+                } == 0
+                {
                     type_bits &= u64::from(fd_props.memory_type_bits);
                 }
             }
-            let Some(type_index) = self.memory_type(type_bits, 0x1).or_else(|| self.memory_type(type_bits, 0)) else {
+            let Some(type_index) = self
+                .memory_type(type_bits, 0x1)
+                .or_else(|| self.memory_type(type_bits, 0))
+            else {
                 unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
                 return None;
             };
-            let dedicated = MemoryDedicatedAllocateInfo { s_type: 1_000_127_001, next: 0, image, buffer: 0 };
+            let dedicated = MemoryDedicatedAllocateInfo {
+                s_type: 1_000_127_001,
+                next: 0,
+                image,
+                buffer: 0,
+            };
             let import_info = ImportMemoryFdInfo {
                 s_type: 1_000_074_000,
                 next: &dedicated as *const _ as usize,
@@ -508,7 +586,12 @@ impl Blitter {
                 }
                 return None;
             };
-            guard.slots.push(ImportedSlot { image, mem, view, set: desc_set });
+            guard.slots.push(ImportedSlot {
+                image,
+                mem,
+                view,
+                set: desc_set,
+            });
         }
 
         let slots = std::mem::take(&mut guard.slots);
@@ -559,7 +642,11 @@ impl Blitter {
             }
         }
         // Fallback when VK_KHR_external_semaphore_fd is unavailable: bounded poll on sync_fd.
-        let mut pfd = libc::pollfd { fd: sync_fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut pfd = libc::pollfd {
+            fd: sync_fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         unsafe { libc::poll(&mut pfd, 1, 16) };
     }
 
@@ -658,5 +745,4 @@ impl Blitter {
         }
         has_slot
     }
-
 }

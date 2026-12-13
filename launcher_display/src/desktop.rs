@@ -30,7 +30,13 @@ pub struct Foreground {
 #[cfg(test)]
 pub fn landscape_mode(line: &str) -> Option<(i32, i32)> {
     let (w, h) = line.trim().split_once('x')?;
-    let (w, h): (i32, i32) = (w.trim().parse().ok()?, h.trim().trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?);
+    let (w, h): (i32, i32) = (
+        w.trim().parse().ok()?,
+        h.trim()
+            .trim_end_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .ok()?,
+    );
     (w > 0 && h > 0).then_some((w.max(h), w.min(h)))
 }
 
@@ -53,7 +59,11 @@ mod win {
 
     /// Per-monitor DPI awareness, so the game's window is measured in real pixels.
     pub fn dpi_aware() {
-        unsafe { windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            )
+        };
     }
 
     fn input_wake_event() -> HANDLE {
@@ -107,7 +117,9 @@ mod win {
 
     /// Whether the game has ended, without waiting.
     pub fn has_ended(process: &Ended) -> bool {
-        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(*process, 0) == WAIT_OBJECT_0 }
+        unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(*process, 0) == WAIT_OBJECT_0
+        }
     }
 
     /// Whether key `vk` is down.
@@ -119,7 +131,12 @@ mod win {
         let mut pid = 0u32;
         let fg = unsafe { GetForegroundWindow() };
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
-        Foreground { pid, none: fg.is_null(), console: !fg.is_null() && is_console(fg), dialog: !fg.is_null() && is_dialog(fg) }
+        Foreground {
+            pid,
+            none: fg.is_null(),
+            console: !fg.is_null() && is_console(fg),
+            dialog: !fg.is_null() && is_dialog(fg),
+        }
     }
 
     /// The process whose window is in front is `pid`.
@@ -158,18 +175,64 @@ mod win {
 
     /// UTF-16 class names for zero-allocation foreground / dialog classification.
     const CONSOLE_CLASS: [u16; 18] = [
-        b'C' as u16, b'o' as u16, b'n' as u16, b's' as u16, b'o' as u16, b'l' as u16,
-        b'e' as u16, b'W' as u16, b'i' as u16, b'n' as u16, b'd' as u16, b'o' as u16,
-        b'w' as u16, b'C' as u16, b'l' as u16, b'a' as u16, b's' as u16, b's' as u16,
+        b'C' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b's' as u16,
+        b'o' as u16,
+        b'l' as u16,
+        b'e' as u16,
+        b'W' as u16,
+        b'i' as u16,
+        b'n' as u16,
+        b'd' as u16,
+        b'o' as u16,
+        b'w' as u16,
+        b'C' as u16,
+        b'l' as u16,
+        b'a' as u16,
+        b's' as u16,
+        b's' as u16,
     ];
     const TERMINAL_CLASS: [u16; 29] = [
-        b'C' as u16, b'A' as u16, b'S' as u16, b'C' as u16, b'A' as u16, b'D' as u16,
-        b'I' as u16, b'A' as u16, b'_' as u16, b'H' as u16, b'O' as u16, b'S' as u16,
-        b'T' as u16, b'I' as u16, b'N' as u16, b'G' as u16, b'_' as u16, b'W' as u16,
-        b'I' as u16, b'N' as u16, b'D' as u16, b'O' as u16, b'W' as u16, b'_' as u16,
-        b'C' as u16, b'L' as u16, b'A' as u16, b'S' as u16, b'S' as u16,
+        b'C' as u16,
+        b'A' as u16,
+        b'S' as u16,
+        b'C' as u16,
+        b'A' as u16,
+        b'D' as u16,
+        b'I' as u16,
+        b'A' as u16,
+        b'_' as u16,
+        b'H' as u16,
+        b'O' as u16,
+        b'S' as u16,
+        b'T' as u16,
+        b'I' as u16,
+        b'N' as u16,
+        b'G' as u16,
+        b'_' as u16,
+        b'W' as u16,
+        b'I' as u16,
+        b'N' as u16,
+        b'D' as u16,
+        b'O' as u16,
+        b'W' as u16,
+        b'_' as u16,
+        b'C' as u16,
+        b'L' as u16,
+        b'A' as u16,
+        b'S' as u16,
+        b'S' as u16,
     ];
-    const DIALOG_CLASS: [u16; 6] = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16];
+    const DIALOG_CLASS: [u16; 6] = [
+        b'#' as u16,
+        b'3' as u16,
+        b'2' as u16,
+        b'7' as u16,
+        b'7' as u16,
+        b'0' as u16,
+    ];
 
     /// A console's window: the classic console host's, or Windows Terminal's (where Windows 11
     /// opens a program's console by default, a mod loader's log window among them).
@@ -202,12 +265,19 @@ mod win {
             let f = unsafe { &mut *(l as *mut Find<'_>) };
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
-            if pid != 0 && f.pids.contains(&pid) && unsafe { IsWindowVisible(h) } != 0 && is_dialog(h) {
+            if pid != 0
+                && f.pids.contains(&pid)
+                && unsafe { IsWindowVisible(h) } != 0
+                && is_dialog(h)
+            {
                 f.found.push((pid, h));
             }
             1
         }
-        let mut f = Find { pids, found: Vec::new() };
+        let mut f = Find {
+            pids,
+            found: Vec::new(),
+        };
         unsafe { EnumWindows(Some(each), &mut f as *mut Find<'_> as isize) };
         f.found
     }
@@ -267,9 +337,19 @@ mod win {
                 }
                 1
             }
-            let mut f = Find { pid, best: std::ptr::null_mut(), area: 0, best_tool: std::ptr::null_mut(), tool_area: 0 };
+            let mut f = Find {
+                pid,
+                best: std::ptr::null_mut(),
+                area: 0,
+                best_tool: std::ptr::null_mut(),
+                tool_area: 0,
+            };
             unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
-            GameWindow(if !f.best.is_null() { f.best } else { f.best_tool })
+            GameWindow(if !f.best.is_null() {
+                f.best
+            } else {
+                f.best_tool
+            })
         }
 
         /// Its client area on screen, when it's big enough to draw over.
@@ -284,7 +364,12 @@ mod win {
                 windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.0, &mut tl);
             }
             let (w, h) = (r.right - r.left, r.bottom - r.top);
-            (w > 100 && h > 100).then_some(Rect { left: tl.x, top: tl.y, right: tl.x + w, bottom: tl.y + h })
+            (w > 100 && h > 100).then_some(Rect {
+                left: tl.x,
+                top: tl.y,
+                right: tl.x + w,
+                bottom: tl.y + h,
+            })
         }
     }
 }
@@ -294,9 +379,9 @@ pub use unix::*;
 
 #[cfg(unix)]
 mod unix {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use peerparty_core::sync::{Condvar, Mutex};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use super::{Foreground, Rect};
@@ -367,7 +452,12 @@ mod unix {
     }
 
     pub fn foreground() -> Foreground {
-        Foreground { pid: 0, none: true, console: false, dialog: false }
+        Foreground {
+            pid: 0,
+            none: true,
+            console: false,
+            dialog: false,
+        }
     }
 
     /// The game has the screen.
@@ -414,7 +504,12 @@ mod unix {
 
         pub fn find(_pid: u32) -> GameWindow {
             let (w, h) = screen();
-            GameWindow(Some(Rect { left: 0, top: 0, right: w, bottom: h }))
+            GameWindow(Some(Rect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            }))
         }
 
         pub fn rect(&self) -> Option<Rect> {
@@ -430,7 +525,11 @@ mod tests {
     #[test]
     fn display_modes_read_landscape() {
         assert_eq!(landscape_mode("1280x800"), Some((1280, 800)));
-        assert_eq!(landscape_mode("800x1280\n"), Some((1280, 800)), "a portrait panel turned on its side");
+        assert_eq!(
+            landscape_mode("800x1280\n"),
+            Some((1280, 800)),
+            "a portrait panel turned on its side"
+        );
         assert_eq!(landscape_mode("1920x1080i"), Some((1920, 1080)));
         assert_eq!(landscape_mode("0x0"), None);
         assert_eq!(landscape_mode("wide"), None);
@@ -455,7 +554,10 @@ mod tests {
         assert!(!wait(&ended, 1000));
         let elapsed = start.elapsed();
         handle.join().unwrap();
-        assert!(elapsed < Duration::from_millis(250), "wait() should wake on notify_input(), took {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "wait() should wake on notify_input(), took {elapsed:?}"
+        );
     }
 
     #[cfg(windows)]
@@ -464,7 +566,12 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let ended = unsafe {
-            windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null())
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                1,
+                0,
+                std::ptr::null(),
+            )
         };
         assert!(!ended.is_null());
         // Clear any leftover wake signal from another test.
@@ -479,6 +586,9 @@ mod tests {
         let elapsed = start.elapsed();
         handle.join().unwrap();
         unsafe { windows_sys::Win32::Foundation::CloseHandle(ended) };
-        assert!(elapsed < Duration::from_millis(250), "wait() should wake on notify_input(), took {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "wait() should wake on notify_input(), took {elapsed:?}"
+        );
     }
 }

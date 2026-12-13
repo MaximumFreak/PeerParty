@@ -41,7 +41,9 @@ impl IdentityKey {
     }
 
     pub fn from_seed(seed: [u8; 32]) -> IdentityKey {
-        IdentityKey { key: SigningKey::from_bytes(&seed) }
+        IdentityKey {
+            key: SigningKey::from_bytes(&seed),
+        }
     }
 
     /// The key in a key file's text (its 32-byte seed in hex), as `load_or_create`
@@ -75,7 +77,9 @@ impl IdentityKey {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension(format!("new-{}", std::process::id()));
-        if write_private(&tmp, hex(k.key.as_bytes()).as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        if write_private(&tmp, hex(k.key.as_bytes()).as_bytes()).is_ok()
+            && std::fs::rename(&tmp, path).is_err()
+        {
             let _ = std::fs::remove_file(&tmp);
         }
         k
@@ -84,7 +88,12 @@ impl IdentityKey {
     /// Proof for the mesh's hello that the signer holds this key: its signature over
     /// the game, and over both sides' ids and the numbers each made up for this one
     /// connection (so it is no use on another connection, or to anyone but `to`).
-    pub fn sign_hello(&self, game: &str, mine: (PeerId, &[u8; 16]), to: (PeerId, &[u8; 16])) -> [u8; SIG_LEN] {
+    pub fn sign_hello(
+        &self,
+        game: &str,
+        mine: (PeerId, &[u8; 16]),
+        to: (PeerId, &[u8; 16]),
+    ) -> [u8; SIG_LEN] {
         self.sign(&hello_transcript(game, mine, to))
     }
 
@@ -120,7 +129,11 @@ impl IdentityKey {
     }
 }
 
-fn hello_transcript(game: &str, signer: (PeerId, &[u8; 16]), verifier: (PeerId, &[u8; 16])) -> Vec<u8> {
+fn hello_transcript(
+    game: &str,
+    signer: (PeerId, &[u8; 16]),
+    verifier: (PeerId, &[u8; 16]),
+) -> Vec<u8> {
     let mut t = Vec::with_capacity(HELLO_CONTEXT.len() + 4 + game.len() + 64);
     t.extend_from_slice(HELLO_CONTEXT);
     t.extend_from_slice(&(game.len() as u32).to_le_bytes());
@@ -143,20 +156,43 @@ fn ticket_transcript(game: &str, nonce: &[u8; 16]) -> Vec<u8> {
 
 /// Whether `sig` is `IdentityKey::sign_ticket` by the holder of `key`; the id it proves
 /// is `PeerId::of_key(key)`.
-pub fn ticket_proves(key: &[u8; KEY_LEN], sig: &[u8; SIG_LEN], game: &str, nonce: &[u8; 16]) -> bool {
-    VerifyingKey::from_bytes(key).is_ok_and(|vk| vk.verify_strict(&ticket_transcript(game, nonce), &Signature::from_bytes(sig)).is_ok())
+pub fn ticket_proves(
+    key: &[u8; KEY_LEN],
+    sig: &[u8; SIG_LEN],
+    game: &str,
+    nonce: &[u8; 16],
+) -> bool {
+    VerifyingKey::from_bytes(key).is_ok_and(|vk| {
+        vk.verify_strict(&ticket_transcript(game, nonce), &Signature::from_bytes(sig))
+            .is_ok()
+    })
 }
 
 /// Whether `sig` is `IdentityKey::sign_hello` by the holder of `key`, as `signer`, for
 /// `verifier` (us), and `key` is the one `signer`'s id comes from.
-pub fn hello_proves(key: &[u8; KEY_LEN], sig: &[u8; SIG_LEN], game: &str, signer: (PeerId, &[u8; 16]), verifier: (PeerId, &[u8; 16])) -> bool {
+pub fn hello_proves(
+    key: &[u8; KEY_LEN],
+    sig: &[u8; SIG_LEN],
+    game: &str,
+    signer: (PeerId, &[u8; 16]),
+    verifier: (PeerId, &[u8; 16]),
+) -> bool {
     PeerId::of_key(key) == signer.0
-        && VerifyingKey::from_bytes(key).is_ok_and(|vk| vk.verify_strict(&hello_transcript(game, signer, verifier), &Signature::from_bytes(sig)).is_ok())
+        && VerifyingKey::from_bytes(key).is_ok_and(|vk| {
+            vk.verify_strict(
+                &hello_transcript(game, signer, verifier),
+                &Signature::from_bytes(sig),
+            )
+            .is_ok()
+        })
 }
 
 /// Whether `sig` is `IdentityKey::sign_relay` of `t` by the holder of `key`.
 pub fn relay_proves(key: &[u8; KEY_LEN], sig: &[u8; SIG_LEN], t: &[u8]) -> bool {
-    VerifyingKey::from_bytes(key).is_ok_and(|vk| vk.verify_strict(&[RELAY_CONTEXT, t].concat(), &Signature::from_bytes(sig)).is_ok())
+    VerifyingKey::from_bytes(key).is_ok_and(|vk| {
+        vk.verify_strict(&[RELAY_CONTEXT, t].concat(), &Signature::from_bytes(sig))
+            .is_ok()
+    })
 }
 
 fn app_transcript(context: &str, msg: &[u8]) -> Vec<u8> {
@@ -170,25 +206,40 @@ fn app_transcript(context: &str, msg: &[u8]) -> Vec<u8> {
 
 /// Whether `sig` is `IdentityKey::sign_bytes(context, msg)` by the holder of `key`.
 pub fn verify_bytes(key: &[u8; KEY_LEN], context: &str, msg: &[u8], sig: &[u8; SIG_LEN]) -> bool {
-    VerifyingKey::from_bytes(key).is_ok_and(|vk| vk.verify_strict(&app_transcript(context, msg), &Signature::from_bytes(sig)).is_ok())
+    VerifyingKey::from_bytes(key).is_ok_and(|vk| {
+        vk.verify_strict(&app_transcript(context, msg), &Signature::from_bytes(sig))
+            .is_ok()
+    })
 }
 
 /// A public key's short, shareable form: "3fa9-c1d2-0b7e-55aa" (64 bits of a hash).
 pub fn fingerprint(key: &[u8; KEY_LEN]) -> String {
-    let h = Sha256::new().chain_update(b"peerparty public id").chain_update(key).finalize();
+    let h = Sha256::new()
+        .chain_update(b"peerparty public id")
+        .chain_update(key)
+        .finalize();
     let s = hex(&h[..8]);
     format!("{}-{}-{}-{}", &s[..4], &s[4..8], &s[8..12], &s[12..16])
 }
 
 /// A fingerprint as typed (any case, with or without dashes), in its usual form.
 pub fn normalize_fingerprint(s: &str) -> Option<String> {
-    let h: String = s.chars().filter(|c| !matches!(c, '-' | ' ' | ':')).collect::<String>().to_ascii_lowercase();
+    let h: String = s
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | ':'))
+        .collect::<String>()
+        .to_ascii_lowercase();
     if h.len() != 16 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!("{}-{}-{}-{}", &h[..4], &h[4..8], &h[8..12], &h[12..16]))
+    Some(format!(
+        "{}-{}-{}-{}",
+        &h[..4],
+        &h[4..8],
+        &h[8..12],
+        &h[12..16]
+    ))
 }
-
 
 #[cfg(unix)]
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -238,7 +289,12 @@ mod tests {
         assert!(!verify_bytes(&k.public(), "ctx", b"msh", &sig));
         // Never one of PeerParty's own proofs.
         let nonce = [7u8; 16];
-        assert!(!ticket_proves(&k.public(), &k.sign_bytes("", &nonce), "", &nonce));
+        assert!(!ticket_proves(
+            &k.public(),
+            &k.sign_bytes("", &nonce),
+            "",
+            &nonce
+        ));
     }
 
     #[cfg(unix)]
@@ -259,7 +315,10 @@ mod tests {
         let loaded = IdentityKey::load_or_create(&path);
         assert_eq!(created.public(), loaded.public());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "loaded key file should be tightened to 0600, got {mode:o}");
+        assert_eq!(
+            mode, 0o600,
+            "loaded key file should be tightened to 0600, got {mode:o}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

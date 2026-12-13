@@ -13,8 +13,8 @@
 //! - Otherwise: uploaded into the shared textures of a `D3d11Ring` on a Direct3D 11
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
-use std::sync::Arc;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::Arc;
 
 use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;
@@ -51,19 +51,40 @@ impl PixelFile {
     /// A file in `dir` (the session's directory, as it names it) for frames of `kind`.
     pub fn create(dir: &str, kind: Kind) -> Option<PixelFile> {
         use windows_sys::Win32::Storage::FileSystem::{
-            CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+        };
         let stride = kind.width.checked_mul(bytes_per_pixel(kind.format)?)?;
-        let (Some(size), Some(slot)) = (pixels_size(stride, kind.height), slot_bytes(stride, kind.height)) else {
-            log!("video: no pixel file for {}x{} frames: too big for this process to map", kind.width, kind.height);
+        let (Some(size), Some(slot)) = (
+            pixels_size(stride, kind.height),
+            slot_bytes(stride, kind.height),
+        ) else {
+            log!(
+                "video: no pixel file for {}x{} frames: too big for this process to map",
+                kind.width,
+                kind.height
+            );
             return None;
         };
         let generation = capture::next_generation();
-        let sep = if dir.contains('\\') && !dir.contains('/') { '\\' } else { '/' };
+        let sep = if dir.contains('\\') && !dir.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
         // A random part too: copies in Wine prefixes of their own can share a process id.
-        let token: String = crate::util::crypto::random_bytes(4).iter().map(|b| format!("{b:02x}")).collect();
-        let path = format!("{}{sep}pixels-{}-{token}-{generation}", dir.trim_end_matches(['/', '\\']), std::process::id());
+        let token: String = crate::util::crypto::random_bytes(4)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let path = format!(
+            "{}{sep}pixels-{}-{token}-{generation}",
+            dir.trim_end_matches(['/', '\\']),
+            std::process::id()
+        );
         let local = crate::sys::wine::windows_path(&path).into_owned();
         let file = unsafe {
             CreateFileW(
@@ -80,7 +101,16 @@ impl PixelFile {
             log!("video: the frames' pixel file {local} couldn't be made");
             return None;
         }
-        let map = unsafe { CreateFileMappingW(file, std::ptr::null(), PAGE_READWRITE, (size as u64 >> 32) as u32, size as u32, std::ptr::null()) };
+        let map = unsafe {
+            CreateFileMappingW(
+                file,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                (size as u64 >> 32) as u32,
+                size as u32,
+                std::ptr::null(),
+            )
+        };
         if map.is_null() {
             unsafe { CloseHandle(file) };
             log!("video: the frames' pixel file couldn't be sized to {size} bytes");
@@ -94,7 +124,16 @@ impl PixelFile {
             }
             return None;
         }
-        Some(PixelFile { generation, kind, stride, slot, path, file, map, view })
+        Some(PixelFile {
+            generation,
+            kind,
+            stride,
+            slot,
+            path,
+            file,
+            map,
+            view,
+        })
     }
 
     /// Lets go of the mapping (a whole generation of frames, hundreds of megabytes of
@@ -103,7 +142,9 @@ impl PixelFile {
     fn into_file(mut self) -> RetiredFile {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
         unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() });
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
             CloseHandle(self.map);
         }
         self.view = std::ptr::null_mut();
@@ -145,7 +186,9 @@ impl PixelFile {
         let base = unsafe { self.view.add(slot * self.slot) };
         for y in 0..h {
             let src_y = h - 1 - y;
-            unsafe { std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row)
+            };
         }
     }
 
@@ -155,7 +198,9 @@ impl PixelFile {
     /// # Safety
     /// `bits` must hold `kind.height` rows of at least `stride` bytes, `pitch` apart.
     pub unsafe fn deliver_slot(&self, bits: *const u8, pitch: usize) -> bool {
-        let Some(slot) = capture::pick(self.generation, u64::MAX) else { return false };
+        let Some(slot) = capture::pick(self.generation, u64::MAX) else {
+            return false;
+        };
         unsafe { self.write(slot, bits, pitch) };
         capture::publish(self.generation, slot, 0);
         true
@@ -163,8 +208,16 @@ impl PixelFile {
 
     /// Tells the session about it.
     pub fn report(&self, api: &str) {
-        let Kind { width, height, format, color_space } = self.kind;
-        log!("video: frames for the session's window as {width}x{height} pixels (format {format}, colour space {color_space}, {api}, set {})", self.generation);
+        let Kind {
+            width,
+            height,
+            format,
+            color_space,
+        } = self.kind;
+        log!(
+            "video: frames for the session's window as {width}x{height} pixels (format {format}, colour space {color_space}, {api}, set {})",
+            self.generation
+        );
         capture::send_surface(SurfaceMsg {
             pid: std::process::id(),
             generation: self.generation,
@@ -187,7 +240,9 @@ impl Drop for PixelFile {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
         unsafe {
             if !self.view.is_null() {
-                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() });
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.view.cast(),
+                });
             }
             if !self.map.is_null() {
                 CloseHandle(self.map);
@@ -249,7 +304,13 @@ impl CpuFrames {
     /// For frames of graphics `api`, shared textures made on the adapter `luid` (the
     /// default one when None).
     pub fn new(luid: Option<(u32, i32)>, api: &'static str) -> CpuFrames {
-        CpuFrames { luid, api, private: None, target: Target::None, made_for: None }
+        CpuFrames {
+            luid,
+            api,
+            private: None,
+            target: Target::None,
+            made_for: None,
+        }
     }
 
     fn ensure(&mut self, kind: Kind) -> bool {
@@ -266,7 +327,9 @@ impl CpuFrames {
         self.made_for = Some((kind, pixels, epoch));
         if pixels {
             let Some(dir) = capture::pixel_dir() else {
-                log!("video: pixels asked for, but the ring block isn't a file; no frames for the session");
+                log!(
+                    "video: pixels asked for, but the ring block isn't a file; no frames for the session"
+                );
                 return false;
             };
             if let Some(f) = PixelFile::create(&dir, kind) {
@@ -277,8 +340,16 @@ impl CpuFrames {
             if self.private.is_none() {
                 self.private = private_device(self.luid);
             }
-            let Some((device, _)) = self.private else { return false };
-            if let Some(mut r) = D3d11Ring::new(device, kind.width, kind.height, typeless(kind.format), 0x08 | 0x20) {
+            let Some((device, _)) = self.private else {
+                return false;
+            };
+            if let Some(mut r) = D3d11Ring::new(
+                device,
+                kind.width,
+                kind.height,
+                typeless(kind.format),
+                0x08 | 0x20,
+            ) {
                 r.color_space = kind.color_space;
                 r.report(self.api);
                 self.target = Target::Textures(r);
@@ -326,7 +397,17 @@ impl CpuFrames {
             Target::Textures(r) => {
                 let Some(slot) = r.pick() else { return false };
                 // ID3D11DeviceContext::UpdateSubresource is slot 48.
-                vcall!(r.ctx, 48, fn(usize, u32, usize, *const u8, u32, u32) -> (), r.textures[slot], 0, 0, bits, pitch as u32, 0);
+                vcall!(
+                    r.ctx,
+                    48,
+                    fn(usize, u32, usize, *const u8, u32, u32) -> (),
+                    r.textures[slot],
+                    0,
+                    0,
+                    bits,
+                    pitch as u32,
+                    0
+                );
                 r.finish(slot);
                 true
             }
@@ -340,22 +421,36 @@ impl CpuFrames {
     ///
     /// # Safety
     /// `bits` must hold `kind.height` rows of `kind.width` pixels, `pitch` apart.
-    pub unsafe fn deliver_flipped(&mut self, kind: Kind, bits: *const u8, pitch: usize, scratch: &mut Vec<u8>) -> bool {
+    pub unsafe fn deliver_flipped(
+        &mut self,
+        kind: Kind,
+        bits: *const u8,
+        pitch: usize,
+        scratch: &mut Vec<u8>,
+    ) -> bool {
         if bits.is_null() || !self.ensure(kind) {
             return false;
         }
         match &mut self.target {
             Target::File(f) => {
-                let Some(slot) = capture::pick(f.generation, u64::MAX) else { return false };
+                let Some(slot) = capture::pick(f.generation, u64::MAX) else {
+                    return false;
+                };
                 unsafe { f.write_flipped(slot, bits, pitch) };
                 capture::publish(f.generation, slot, 0);
                 true
             }
             Target::Textures(r) => {
-                let Some(bpp) = bytes_per_pixel(kind.format) else { return false };
-                let Some(row) = (kind.width as usize).checked_mul(bpp as usize) else { return false };
+                let Some(bpp) = bytes_per_pixel(kind.format) else {
+                    return false;
+                };
+                let Some(row) = (kind.width as usize).checked_mul(bpp as usize) else {
+                    return false;
+                };
                 let h = kind.height as usize;
-                let Some(need) = row.checked_mul(h) else { return false };
+                let Some(need) = row.checked_mul(h) else {
+                    return false;
+                };
                 if pitch < row {
                     return false;
                 }
@@ -365,9 +460,25 @@ impl CpuFrames {
                 }
                 for y in 0..h {
                     let src_y = h - 1 - y;
-                    unsafe { std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), scratch.as_mut_ptr().add(y * row), row) };
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bits.add(src_y * pitch),
+                            scratch.as_mut_ptr().add(y * row),
+                            row,
+                        )
+                    };
                 }
-                vcall!(r.ctx, 48, fn(usize, u32, usize, *const u8, u32, u32) -> (), r.textures[slot], 0, 0, scratch.as_ptr(), row as u32, 0);
+                vcall!(
+                    r.ctx,
+                    48,
+                    fn(usize, u32, usize, *const u8, u32, u32) -> (),
+                    r.textures[slot],
+                    0,
+                    0,
+                    scratch.as_ptr(),
+                    row as u32,
+                    0
+                );
                 r.finish(slot);
                 true
             }

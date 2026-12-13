@@ -17,9 +17,9 @@
 //! GL-on-Vulkan driver (Zink) the Vulkan hooks see the frames last and draw and copy them
 //! there (`super::lower_layer_presents`).
 
+use peerparty_core::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -195,18 +195,26 @@ fn gl() -> Option<&'static Gl> {
 
 /// Detours `addr` with `detour` (once). Callers resolve `addr` outside the hook lock so
 /// `GetProcAddress` / `GetModuleHandleW` never acquire the loader lock under `HOOK_LOCK`.
-fn arm<T>(slot: &'static OnceLock<GenericDetour<T>>, addr: Option<usize>, name: &str, detour: T) -> bool
+fn arm<T>(
+    slot: &'static OnceLock<GenericDetour<T>>,
+    addr: Option<usize>,
+    name: &str,
+    detour: T,
+) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     let Some(addr) = addr else { return false };
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    crate::sys::detour::try_arm(slot, target, detour, "present", name, true) == crate::sys::detour::Armed::Hooked
+    crate::sys::detour::try_arm(slot, target, detour, "present", name, true)
+        == crate::sys::detour::Armed::Hooked
 }
 
 pub fn install() -> bool {
     let m = com::module("opengl32.dll");
-    let Some(swap) = com::proc(m, c"wglSwapBuffers") else { return false };
+    let Some(swap) = com::proc(m, c"wglSwapBuffers") else {
+        return false;
+    };
     if gl().is_none() {
         return false;
     }
@@ -214,12 +222,18 @@ pub fn install() -> bool {
     // the loader lock (under Wine especially), while module-load callbacks take HOOK_LOCK
     // under the loader lock.
     let layer_addr = com::proc(m, c"wglSwapLayerBuffers").filter(|&a| a != swap);
-    let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers").filter(|&a| a != swap && Some(a) != layer_addr);
+    let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers")
+        .filter(|&a| a != swap && Some(a) != layer_addr);
     crate::sys::detour::batch(|| {
         if !arm(&SWAP, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
             return;
         }
-        arm(&SWAP_LAYER, layer_addr, "wglSwapLayerBuffers", swap_layer_hook as SwapLayer);
+        arm(
+            &SWAP_LAYER,
+            layer_addr,
+            "wglSwapLayerBuffers",
+            swap_layer_hook as SwapLayer,
+        );
         arm(&GDI_SWAP, gdi_addr, "SwapBuffers", gdi_swap_hook as Swap);
     });
     if !SWAP.get().is_some_and(|h| h.is_enabled()) {
@@ -227,7 +241,11 @@ pub fn install() -> bool {
     }
     let layer = SWAP_LAYER.get().is_some_and(|h| h.is_enabled());
     let gdi = GDI_SWAP.get().is_some_and(|h| h.is_enabled());
-    log!("present: OpenGL's swaps hooked (wglSwapBuffers{}{})", if layer { ", wglSwapLayerBuffers" } else { "" }, if gdi { ", gdi32 SwapBuffers" } else { "" });
+    log!(
+        "present: OpenGL's swaps hooked (wglSwapBuffers{}{})",
+        if layer { ", wglSwapLayerBuffers" } else { "" },
+        if gdi { ", gdi32 SwapBuffers" } else { "" }
+    );
     true
 }
 
@@ -244,7 +262,8 @@ fn is_window(hwnd: usize) -> bool {
 /// context goes. The calling thread's context is put back.
 fn retire(g: &Gl, mut c: Ctx) {
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };
-    let current = (c.hwnd == 0 || is_window(c.hwnd)) && unsafe { (g.make_current)(c.dc, c.ctx) } != 0;
+    let current =
+        (c.hwnd == 0 || is_window(c.hwnd)) && unsafe { (g.make_current)(c.dc, c.ctx) } != 0;
     if current {
         if c.tex != 0 {
             unsafe { (g.delete_textures)(1, &c.tex) };
@@ -273,7 +292,10 @@ fn evict_gone(g: &Gl, all: &mut Vec<Ctx>) {
     while i < all.len() {
         if all[i].hwnd != 0 && !is_window(all[i].hwnd) {
             let c = all.remove(i);
-            log!("video: an OpenGL window (0x{:x}) is gone; PeerParty's context on it goes too", c.hwnd);
+            log!(
+                "video: an OpenGL window (0x{:x}) is gone; PeerParty's context on it goes too",
+                c.hwnd
+            );
             retire(g, c);
         } else {
             i += 1;
@@ -284,7 +306,13 @@ fn evict_gone(g: &Gl, all: &mut Vec<Ctx>) {
 /// Our context for `hwnd` (or, without a window, for `dc`), made the first time, moved to
 /// the back as the most recently used, with `dc` as the one it's made current on.
 fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a mut Ctx> {
-    let found = all.iter().position(|c| if hwnd != 0 { c.hwnd == hwnd } else { c.hwnd == 0 && c.dc == dc });
+    let found = all.iter().position(|c| {
+        if hwnd != 0 {
+            c.hwnd == hwnd
+        } else {
+            c.hwnd == 0 && c.dc == dc
+        }
+    });
     let c = match found {
         Some(i) => {
             let mut c = all.remove(i);
@@ -297,7 +325,9 @@ fn own<'a>(g: &Gl, all: &'a mut Vec<Ctx>, dc: usize, hwnd: usize) -> Option<&'a 
             }
             let ctx = unsafe { (g.create_context)(dc) };
             if ctx == 0 {
-                crate::log_throttled!(2, |n| log!("video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"));
+                crate::log_throttled!(2, |n| log!(
+                    "video: no OpenGL context of PeerParty's could be made on the game's device context (call {n})"
+                ));
                 return None;
             }
             Ctx {
@@ -335,7 +365,10 @@ fn on_swap(dc: usize) -> SwapOutcome {
         super::report_viewport(w, h, hwnd, "opengl");
     }
     if super::lower_layer_presents(|| hwnd) {
-        return SwapOutcome { handled: false, skip_real: false };
+        return SwapOutcome {
+            handled: false,
+            skip_real: false,
+        };
     }
     super::presented();
     let pacing_wanted = super::capture::pacing_wanted();
@@ -355,7 +388,10 @@ fn on_swap(dc: usize) -> SwapOutcome {
         false
     };
     let skip_real = swap_turn(dc, size, frame(), cap, drop_readback, pacing_wanted);
-    SwapOutcome { handled: true, skip_real }
+    SwapOutcome {
+        handled: true,
+        skip_real,
+    }
 }
 
 /// In PeerParty's context on `dc` (its window's client area `size`): the overlay `f` drawn,
@@ -398,7 +434,9 @@ fn swap_turn(
             retire(g, c);
         }
         if attempt == 1 {
-            crate::log_throttled!(2, |n| log!("video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"));
+            crate::log_throttled!(2, |n| log!(
+                "video: PeerParty's OpenGL context couldn't be made current on the game's device context (call {n})"
+            ));
         }
     }
     if !current {
@@ -418,7 +456,11 @@ fn swap_turn(
                 draw(g, c, &f, w, h);
             }
         }
-        if cap && let Some((w, h, _)) = size && w > 0 && h > 0 {
+        if cap
+            && let Some((w, h, _)) = size
+            && w > 0
+            && h > 0
+        {
             captured_gpu = copy(c, w, h);
         }
     }
@@ -457,7 +499,9 @@ fn swap_turn(
     if skip_real {
         static LOGGED: AtomicBool = AtomicBool::new(false);
         if !LOGGED.swap(true, Ordering::Relaxed) {
-            log!("video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)");
+            log!(
+                "video: skipping hidden-window OpenGL SwapBuffers while GPU compositor is live (periodic keepalive every {KEEPALIVE_SWAP_INTERVAL} frames; set PEERPARTY_GL_SKIP_SWAP=0 to disable)"
+            );
         }
     }
     skip_real
@@ -473,7 +517,9 @@ fn copy(c: &mut Ctx, w: u32, h: u32) -> bool {
                 glcapture::CaptureOutcome::Captured => return true,
                 glcapture::CaptureOutcome::Skipped => return false,
                 glcapture::CaptureOutcome::Failed => {
-                    log!("video: OpenGL frames can't go through shared textures here; read back instead");
+                    log!(
+                        "video: OpenGL frames can't go through shared textures here; read back instead"
+                    );
                     c.capture = Some(None);
                 }
             }
@@ -499,14 +545,34 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
         if c.size != (f.w, f.h) {
             (g.tex_parameteri)(TEXTURE_2D, 0x2801, 0x2600); // MIN_FILTER NEAREST
             (g.tex_parameteri)(TEXTURE_2D, 0x2800, 0x2600); // MAG_FILTER NEAREST
-            (g.tex_image)(TEXTURE_2D, 0, 0x8058, f.w as i32, f.h as i32, 0, BGRA, UNSIGNED_BYTE, std::ptr::null());
+            (g.tex_image)(
+                TEXTURE_2D,
+                0,
+                0x8058,
+                f.w as i32,
+                f.h as i32,
+                0,
+                BGRA,
+                UNSIGNED_BYTE,
+                std::ptr::null(),
+            );
             c.size = (f.w, f.h);
             c.seq = None;
         }
         if c.seq != Some(f.seq)
             && let Some(px) = f.stable()
         {
-            (g.tex_sub_image)(TEXTURE_2D, 0, 0, 0, f.w as i32, f.h as i32, BGRA, UNSIGNED_BYTE, px.as_ptr() as *const u8);
+            (g.tex_sub_image)(
+                TEXTURE_2D,
+                0,
+                0,
+                0,
+                f.w as i32,
+                f.h as i32,
+                BGRA,
+                UNSIGNED_BYTE,
+                px.as_ptr() as *const u8,
+            );
             c.seq = Some(f.seq);
         }
         if c.seq.is_some() {
@@ -541,7 +607,10 @@ fn draw(g: &Gl, c: &mut Ctx, f: &super::Frame, w: u32, h: u32) {
 }
 
 fn rect_size(left: i32, top: i32, right: i32, bottom: i32) -> (u32, u32) {
-    (right.saturating_sub(left).max(0) as u32, bottom.saturating_sub(top).max(0) as u32)
+    (
+        right.saturating_sub(left).max(0) as u32,
+        bottom.saturating_sub(top).max(0) as u32,
+    )
 }
 
 fn client_size(dc: usize) -> Option<(u32, u32, usize)> {
@@ -578,7 +647,8 @@ fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
         .get_or_init(|| {
             let m = com::module("opengl32.dll");
             type GetProc = unsafe extern "system" fn(*const u8) -> usize;
-            let get_proc: GetProc = unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
+            let get_proc: GetProc =
+                unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
             let ext = |n: &std::ffi::CStr| {
                 let p = unsafe { get_proc(n.as_ptr().cast()) };
                 (p > 3 && p != usize::MAX).then_some(p)
@@ -678,10 +748,15 @@ fn swapping(dc: usize, real: impl FnOnce() -> i32) -> i32 {
     let outer = !IN_SWAP.with(|s| s.replace(true));
     let _guard = outer.then_some(SwapGuard);
     let outcome = if outer {
-        std::panic::catch_unwind(|| on_swap(dc))
-            .unwrap_or(SwapOutcome { handled: false, skip_real: false })
+        std::panic::catch_unwind(|| on_swap(dc)).unwrap_or(SwapOutcome {
+            handled: false,
+            skip_real: false,
+        })
     } else {
-        SwapOutcome { handled: false, skip_real: false }
+        SwapOutcome {
+            handled: false,
+            skip_real: false,
+        }
     };
     let r = if outcome.skip_real {
         flush_current_context();
@@ -738,7 +813,10 @@ mod tests {
             let _ = swapping(0, || -> i32 { panic!("boom") });
         });
         assert!(res.is_err());
-        assert!(!IN_SWAP.with(|s| s.get()), "IN_SWAP must be cleared even when real swap panics");
+        assert!(
+            !IN_SWAP.with(|s| s.get()),
+            "IN_SWAP must be cleared even when real swap panics"
+        );
     }
 
     #[test]
@@ -754,20 +832,35 @@ mod tests {
         let mut saved = None;
         let mut suppressed = false;
         // Game has VSync on (1) and PeerParty pacing starts -> suppress to 0.
-        assert_eq!(desired_swap_interval(true, Some(1), &mut saved, &mut suppressed), Some(0));
+        assert_eq!(
+            desired_swap_interval(true, Some(1), &mut saved, &mut suppressed),
+            Some(0)
+        );
         assert_eq!(saved, Some(1));
         assert!(suppressed);
         // Subsequent frame already at 0 -> no-op.
-        assert_eq!(desired_swap_interval(true, Some(0), &mut saved, &mut suppressed), None);
+        assert_eq!(
+            desired_swap_interval(true, Some(0), &mut saved, &mut suppressed),
+            None
+        );
         // Game changes VSync to 2 while pacing is still active -> re-suppress and update saved.
-        assert_eq!(desired_swap_interval(true, Some(2), &mut saved, &mut suppressed), Some(0));
+        assert_eq!(
+            desired_swap_interval(true, Some(2), &mut saved, &mut suppressed),
+            Some(0)
+        );
         assert_eq!(saved, Some(2));
         // Pacing stops -> restore 2.
-        assert_eq!(desired_swap_interval(false, Some(0), &mut saved, &mut suppressed), Some(2));
+        assert_eq!(
+            desired_swap_interval(false, Some(0), &mut saved, &mut suppressed),
+            Some(2)
+        );
         assert_eq!(saved, None);
         assert!(!suppressed);
         // Further frames with pacing off -> no-op.
-        assert_eq!(desired_swap_interval(false, Some(2), &mut saved, &mut suppressed), None);
+        assert_eq!(
+            desired_swap_interval(false, Some(2), &mut saved, &mut suppressed),
+            None
+        );
     }
 
     #[test]
@@ -775,14 +868,29 @@ mod tests {
         let mut saved = None;
         let mut suppressed = false;
         // Game already has VSync off -> never touch swap interval.
-        assert_eq!(desired_swap_interval(true, Some(0), &mut saved, &mut suppressed), None);
+        assert_eq!(
+            desired_swap_interval(true, Some(0), &mut saved, &mut suppressed),
+            None
+        );
         assert!(!suppressed);
-        assert_eq!(desired_swap_interval(false, Some(0), &mut saved, &mut suppressed), None);
+        assert_eq!(
+            desired_swap_interval(false, Some(0), &mut saved, &mut suppressed),
+            None
+        );
 
         // Driver lacks wglGetSwapIntervalEXT -> suppress once, do not spam, do not guess restore.
-        assert_eq!(desired_swap_interval(true, None, &mut saved, &mut suppressed), Some(0));
-        assert_eq!(desired_swap_interval(true, None, &mut saved, &mut suppressed), None);
-        assert_eq!(desired_swap_interval(false, None, &mut saved, &mut suppressed), None);
+        assert_eq!(
+            desired_swap_interval(true, None, &mut saved, &mut suppressed),
+            Some(0)
+        );
+        assert_eq!(
+            desired_swap_interval(true, None, &mut saved, &mut suppressed),
+            None
+        );
+        assert_eq!(
+            desired_swap_interval(false, None, &mut saved, &mut suppressed),
+            None
+        );
         assert!(!suppressed);
     }
 
@@ -805,25 +913,93 @@ mod tests {
     fn should_skip_real_swap_enforces_capture_compositor_pacing_resize_and_keepalive() {
         let dims = Some((1280, 720));
         // Steady-state captured frame with live compositor and PeerParty pacing -> skip.
-        assert!(should_skip_real_swap(true, true, true, true, None, dims, dims, 0));
+        assert!(should_skip_real_swap(
+            true, true, true, true, None, dims, dims, 0
+        ));
         // Opt-out env var -> do not skip.
-        assert!(!should_skip_real_swap(false, true, true, true, None, dims, dims, 0));
+        assert!(!should_skip_real_swap(
+            false, true, true, true, None, dims, dims, 0
+        ));
         // Capture did not succeed this frame (busy slot / readback / Zink) -> do not skip.
-        assert!(!should_skip_real_swap(true, false, true, true, None, dims, dims, 0));
+        assert!(!should_skip_real_swap(
+            true, false, true, true, None, dims, dims, 0
+        ));
         // Compositor not live -> do not skip.
-        assert!(!should_skip_real_swap(true, true, false, true, None, dims, dims, 0));
+        assert!(!should_skip_real_swap(
+            true, true, false, true, None, dims, dims, 0
+        ));
         // Pacing off and game VSync on or unknown -> do not skip (prevents 5000 FPS spin).
-        assert!(!should_skip_real_swap(true, true, true, false, Some(1), dims, dims, 0));
-        assert!(!should_skip_real_swap(true, true, true, false, None, dims, dims, 0));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            true,
+            false,
+            Some(1),
+            dims,
+            dims,
+            0
+        ));
+        assert!(!should_skip_real_swap(
+            true, true, true, false, None, dims, dims, 0
+        ));
         // Pacing off but game explicitly has VSync off (0) -> safe to skip.
-        assert!(should_skip_real_swap(true, true, true, false, Some(0), dims, dims, 0));
+        assert!(should_skip_real_swap(
+            true,
+            true,
+            true,
+            false,
+            Some(0),
+            dims,
+            dims,
+            0
+        ));
         // First frame (no prior real swap) or resize -> force real swap so ICD reallocates.
-        assert!(!should_skip_real_swap(true, true, true, true, None, dims, None, 0));
-        assert!(!should_skip_real_swap(true, true, true, true, None, Some((1920, 1080)), dims, 0));
-        assert!(!should_skip_real_swap(true, true, true, true, None, Some((0, 720)), Some((0, 720)), 0));
-        assert!(!should_skip_real_swap(true, true, true, true, None, None, dims, 0));
+        assert!(!should_skip_real_swap(
+            true, true, true, true, None, dims, None, 0
+        ));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            true,
+            true,
+            None,
+            Some((1920, 1080)),
+            dims,
+            0
+        ));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            true,
+            true,
+            None,
+            Some((0, 720)),
+            Some((0, 720)),
+            0
+        ));
+        assert!(!should_skip_real_swap(
+            true, true, true, true, None, None, dims, 0
+        ));
         // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
-        assert!(should_skip_real_swap(true, true, true, true, None, dims, dims, KEEPALIVE_SWAP_INTERVAL - 2));
-        assert!(!should_skip_real_swap(true, true, true, true, None, dims, dims, KEEPALIVE_SWAP_INTERVAL - 1));
+        assert!(should_skip_real_swap(
+            true,
+            true,
+            true,
+            true,
+            None,
+            dims,
+            dims,
+            KEEPALIVE_SWAP_INTERVAL - 2
+        ));
+        assert!(!should_skip_real_swap(
+            true,
+            true,
+            true,
+            true,
+            None,
+            dims,
+            dims,
+            KEEPALIVE_SWAP_INTERVAL - 1
+        ));
     }
 }

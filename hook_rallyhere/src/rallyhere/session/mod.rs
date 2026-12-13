@@ -25,33 +25,34 @@
 //! attribute reads as unset, and what is read is bounded (`MAX_*`): over a bound an item is
 //! dropped or cut, and the first time is logged.
 
-
 mod events;
 mod routes;
 #[cfg(test)]
 mod tests;
 
+use peerparty_core::sync::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Once, OnceLock};
-use peerparty_core::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use peerparty_core::{Attr, Event, Filter, JoinResult, Lan, LobbyError, Lobby, Member, MemberStatus, Op, Permission, PeerId, Query, Value, find_attr};
+use peerparty_core::{
+    Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, Member, MemberStatus, Op, PeerId,
+    Permission, Query, Value, find_attr,
+};
 
 use super::users::{player_id, player_uuid};
 use super::{etag_of, instance};
 use crate::log;
 use crate::util::json::Json;
 
-
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use events::{Why, changes, on_events, start_pump, told};
-pub(super) use routes::{apply, find, no_lan, not_found, not_owner, search};
 #[allow(unused_imports)]
 pub use routes::{
     action, audit, browser, browser_entry, browser_set, create, get, health_config, join, kick,
     leave, my_sessions, patch, queues, regions, templates,
 };
+pub(super) use routes::{apply, find, no_lan, not_found, not_owner, search};
 
 /// The LAN namespace of RallyHere sessions.
 pub const NS: &str = "rallyhere.session";
@@ -133,12 +134,20 @@ impl Joinability {
     }
 
     fn to_json(self) -> Json {
-        Json::obj(vec![("open", Json::Bool(self.open)), ("friends", Json::Bool(self.friends)), ("platform", Json::Bool(self.platform))])
+        Json::obj(vec![
+            ("open", Json::Bool(self.open)),
+            ("friends", Json::Bool(self.friends)),
+            ("platform", Json::Bool(self.platform)),
+        ])
     }
 
     fn from_json(j: &Json) -> Joinability {
         let flag = |k: &str| j.get(k).as_bool().unwrap_or(false);
-        Joinability { open: flag("open"), friends: flag("friends"), platform: flag("platform") }
+        Joinability {
+            open: flag("open"),
+            friends: flag("friends"),
+            platform: flag("platform"),
+        }
     }
 }
 
@@ -165,7 +174,11 @@ impl PlayerFields {
         if let Some(t) = self.team {
             out.push(attr(M_TEAM, Value::Int(t)));
         }
-        for (k, v) in [(M_STATUS, &self.status), (M_VERSION, &self.version), (M_JOINED, &self.joined)] {
+        for (k, v) in [
+            (M_STATUS, &self.status),
+            (M_VERSION, &self.version),
+            (M_JOINED, &self.joined),
+        ] {
             if let Some(v) = v {
                 out.push(attr(k, Value::Str(v.clone())));
             }
@@ -191,7 +204,11 @@ impl PlayerFields {
         if let Some(t) = self.team {
             out.push(("team_id", Json::int(t)));
         }
-        for (k, v) in [("status", &self.status), ("version", &self.version), ("joined", &self.joined)] {
+        for (k, v) in [
+            ("status", &self.status),
+            ("version", &self.version),
+            ("joined", &self.joined),
+        ] {
             if let Some(v) = v {
                 out.push((k, Json::str(v)));
             }
@@ -219,7 +236,10 @@ impl PlayerFields {
             team: over.team.or(self.team),
             status: over.status.clone().or_else(|| self.status.clone()),
             version: over.version.clone().or_else(|| self.version.clone()),
-            client_settings: over.client_settings.clone().or_else(|| self.client_settings.clone()),
+            client_settings: over
+                .client_settings
+                .clone()
+                .or_else(|| self.client_settings.clone()),
             joined: over.joined.clone().or_else(|| self.joined.clone()),
         }
     }
@@ -251,16 +271,47 @@ impl Session {
             attr(K_TYPE, Value::Str(self.kind.clone())),
             attr(K_REGION, Value::Str(self.region.clone())),
             attr(K_CREATED, Value::Str(self.created.clone())),
-            attr(K_JOINABILITY, Value::Str(self.joinability.to_json().to_string())),
-            attr(K_TEAMS, Value::Str(Json::Arr(self.teams.iter().map(|t| Json::obj(vec![("team_id", Json::int(t.id)), ("max_size", Json::int(t.max_size))])).collect()).to_string())),
+            attr(
+                K_JOINABILITY,
+                Value::Str(self.joinability.to_json().to_string()),
+            ),
+            attr(
+                K_TEAMS,
+                Value::Str(
+                    Json::Arr(
+                        self.teams
+                            .iter()
+                            .map(|t| {
+                                Json::obj(vec![
+                                    ("team_id", Json::int(t.id)),
+                                    ("max_size", Json::int(t.max_size)),
+                                ])
+                            })
+                            .collect(),
+                    )
+                    .to_string(),
+                ),
+            ),
         ];
         if let Some(b) = &self.browser {
             out.push(attr(K_BROWSER, Value::Str(b.to_string())));
         }
         if let Some(i) = &self.instance {
-            out.push(Attr { public: false, ..attr(K_INSTANCE, Value::Str(i.to_string())) });
+            out.push(Attr {
+                public: false,
+                ..attr(K_INSTANCE, Value::Str(i.to_string()))
+            });
             let field = |k: &str| Json::str(short(i.get(k).as_str().unwrap_or_default(), MAX_TEXT));
-            out.push(attr(K_INSTANCE_STATE, Value::Str(Json::obj(vec![("instance_health", field("instance_health")), ("join_status", field("join_status"))]).to_string())));
+            out.push(attr(
+                K_INSTANCE_STATE,
+                Value::Str(
+                    Json::obj(vec![
+                        ("instance_health", field("instance_health")),
+                        ("join_status", field("join_status")),
+                    ])
+                    .to_string(),
+                ),
+            ));
         }
         if let Some(p) = &self.platform_session {
             out.push(attr(K_PLATFORM_SESSION, Value::Str(p.to_string())));
@@ -270,7 +321,11 @@ impl Session {
             out.push(attr(K_SHORT_CODE, Value::Str(c.clone())));
         }
         if !self.overrides.is_empty() {
-            let players = self.overrides.iter().map(|(u, f)| (u.clone(), f.to_json())).collect();
+            let players = self
+                .overrides
+                .iter()
+                .map(|(u, f)| (u.clone(), f.to_json()))
+                .collect();
             out.push(attr(K_PLAYERS, Value::Str(Json::Obj(players).to_string())));
         }
         out
@@ -279,8 +334,16 @@ impl Session {
     pub fn from_lobby(l: &Lobby) -> Session {
         let a = &l.attrs;
         let mut teams: Vec<Team> = Vec::new();
-        for t in json_attr(a, K_TEAMS).as_ref().map(Json::as_arr).unwrap_or_default() {
-            let (Some(id), Some(max_size)) = (t.get("team_id").as_i64(), t.get("max_size").as_i64()) else { continue };
+        for t in json_attr(a, K_TEAMS)
+            .as_ref()
+            .map(Json::as_arr)
+            .unwrap_or_default()
+        {
+            let (Some(id), Some(max_size)) =
+                (t.get("team_id").as_i64(), t.get("max_size").as_i64())
+            else {
+                continue;
+            };
             if teams.len() >= MAX_TEAMS as usize {
                 over_bound("teams");
                 break;
@@ -289,24 +352,48 @@ impl Session {
                 if !(0..=MAX_TEAM_SIZE).contains(&max_size) {
                     over_bound("team size");
                 }
-                teams.push(Team { id, max_size: max_size.clamp(0, MAX_TEAM_SIZE) });
+                teams.push(Team {
+                    id,
+                    max_size: max_size.clamp(0, MAX_TEAM_SIZE),
+                });
             }
         }
         if teams.is_empty() {
-            teams.push(Team { id: 0, max_size: DEFAULT_TEAM_SIZE });
+            teams.push(Team {
+                id: 0,
+                max_size: DEFAULT_TEAM_SIZE,
+            });
         }
         let overrides = json_attr(a, K_PLAYERS)
-            .map(|p| p.as_obj().iter().take(MAX_PLAYERS).map(|(u, f)| (short(&u.to_ascii_lowercase(), MAX_TEXT), PlayerFields::from_json(f))).collect())
+            .map(|p| {
+                p.as_obj()
+                    .iter()
+                    .take(MAX_PLAYERS)
+                    .map(|(u, f)| {
+                        (
+                            short(&u.to_ascii_lowercase(), MAX_TEXT),
+                            PlayerFields::from_json(f),
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         Session {
             kind: text_attr(a, K_TYPE).unwrap_or_default(),
             region: text_attr(a, K_REGION).unwrap_or_else(|| DEFAULT_REGION.into()),
             created: text_attr(a, K_CREATED).unwrap_or_default(),
-            joinability: json_attr(a, K_JOINABILITY).map(|j| Joinability::from_json(&j)).unwrap_or_default(),
+            joinability: json_attr(a, K_JOINABILITY)
+                .map(|j| Joinability::from_json(&j))
+                .unwrap_or_default(),
             teams,
-            browser: json_attr(a, K_BROWSER).filter(|j| matches!(j, Json::Obj(_))).map(|j| bound_browser(&j)),
-            instance: json_attr(a, K_INSTANCE).filter(|j| matches!(j, Json::Obj(_))).map(bound_instance),
-            platform_session: json_attr(a, K_PLATFORM_SESSION).filter(|j| matches!(j, Json::Arr(_))),
+            browser: json_attr(a, K_BROWSER)
+                .filter(|j| matches!(j, Json::Obj(_)))
+                .map(|j| bound_browser(&j)),
+            instance: json_attr(a, K_INSTANCE)
+                .filter(|j| matches!(j, Json::Obj(_)))
+                .map(bound_instance),
+            platform_session: json_attr(a, K_PLATFORM_SESSION)
+                .filter(|j| matches!(j, Json::Arr(_))),
             short_code: code_attr(a),
             overrides,
         }
@@ -324,16 +411,25 @@ impl Session {
 
     /// The team a player is on: its own if the session has it, else the first.
     fn team_of(&self, f: &PlayerFields) -> i64 {
-        f.team.filter(|t| self.teams.iter().any(|x| x.id == *t)).unwrap_or(self.teams[0].id)
+        f.team
+            .filter(|t| self.teams.iter().any(|x| x.id == *t))
+            .unwrap_or(self.teams[0].id)
     }
 
     fn max_members(&self) -> u32 {
-        self.teams.iter().map(|t| t.max_size.clamp(0, MAX_TEAM_SIZE)).sum::<i64>() as u32
+        self.teams
+            .iter()
+            .map(|t| t.max_size.clamp(0, MAX_TEAM_SIZE))
+            .sum::<i64>() as u32
     }
 }
 
 fn attr(key: &str, value: Value) -> Attr {
-    Attr { key: key.into(), value, public: true }
+    Attr {
+        key: key.into(),
+        value,
+        public: true,
+    }
 }
 
 /// Logs, the first time only, that lobby data went over a bound.
@@ -426,7 +522,10 @@ fn bound_browser(j: &Json) -> Json {
         Json::Int(_) | Json::U64(_) => j.get("created_timestamp").to_string(),
         _ => String::new(),
     };
-    Json::obj(vec![("custom_data", bounded_map(j.get("custom_data"))), ("created_timestamp", Json::str(ts))])
+    Json::obj(vec![
+        ("custom_data", bounded_map(j.get("custom_data"))),
+        ("created_timestamp", Json::str(ts)),
+    ])
 }
 
 /// An instance (`API §6.4`) read from a lobby: its connection strings and custom data
@@ -478,7 +577,14 @@ pub(super) fn text_field(j: &Json) -> Option<String> {
 /// The client settings of a request (`{"platform", "input"}`), the known keys only.
 fn client_settings(j: &Json) -> Option<Json> {
     let Json::Obj(_) = j else { return None };
-    let kept: Vec<(String, Json)> = ["platform", "input"].iter().filter_map(|k| j.get(k).as_str().map(|s| (k.to_string(), Json::str(short(s, MAX_TEXT))))).collect();
+    let kept: Vec<(String, Json)> = ["platform", "input"]
+        .iter()
+        .filter_map(|k| {
+            j.get(k)
+                .as_str()
+                .map(|s| (k.to_string(), Json::str(short(s, MAX_TEXT))))
+        })
+        .collect();
     Some(Json::Obj(kept))
 }
 
@@ -491,38 +597,74 @@ pub fn render(l: &Lobby) -> Json {
     if l.members.len() > MAX_PLAYERS {
         over_bound("player list");
     }
-    let players: Vec<(PeerId, PlayerFields)> = l.members.iter().take(MAX_PLAYERS).map(|m| (m.id, s.fields_of(m))).collect();
+    let players: Vec<(PeerId, PlayerFields)> = l
+        .members
+        .iter()
+        .take(MAX_PLAYERS)
+        .map(|m| (m.id, s.fields_of(m)))
+        .collect();
     // A player on a team the session doesn't have is shown on the first one.
     let team_of = |f: &PlayerFields| s.team_of(f);
     let teams: Vec<Json> = s
         .teams
         .iter()
         .map(|t| {
-            let on: Vec<Json> = players.iter().filter(|(_, f)| team_of(f) == t.id).map(|(p, f)| player_json(*p, f, *p == l.owner)).collect();
-            Json::obj(vec![("team_id", Json::int(t.id)), ("max_size", Json::int(t.max_size)), ("players", Json::Arr(on))])
+            let on: Vec<Json> = players
+                .iter()
+                .filter(|(_, f)| team_of(f) == t.id)
+                .map(|(p, f)| player_json(*p, f, *p == l.owner))
+                .collect();
+            Json::obj(vec![
+                ("team_id", Json::int(t.id)),
+                ("max_size", Json::int(t.max_size)),
+                ("players", Json::Arr(on)),
+            ])
         })
         .collect();
     // Each platform's first player.
     let mut scouts: Vec<(String, Json)> = Vec::new();
     for (p, f) in &players {
-        let platform = f.client_settings.as_ref().and_then(|c| c.get("platform").as_str()).unwrap_or_default();
+        let platform = f
+            .client_settings
+            .as_ref()
+            .and_then(|c| c.get("platform").as_str())
+            .unwrap_or_default();
         if !platform.is_empty() && !scouts.iter().any(|(k, _)| k == platform) {
-            scouts.push((platform.to_string(), Json::obj(vec![("player_uuid", Json::str(player_uuid(*p))), ("platform", Json::str(platform))])));
+            scouts.push((
+                platform.to_string(),
+                Json::obj(vec![
+                    ("player_uuid", Json::str(player_uuid(*p))),
+                    ("platform", Json::str(platform)),
+                ]),
+            ));
         }
     }
-    let mut out: Vec<(&str, Json)> = vec![("type", Json::str(&s.kind)), ("session_id", Json::str(short(&l.id, MAX_TEXT)))];
+    let mut out: Vec<(&str, Json)> = vec![
+        ("type", Json::str(&s.kind)),
+        ("session_id", Json::str(short(&l.id, MAX_TEXT))),
+    ];
     if let Some(i) = s.instance {
         out.push(("instance", instance::visible(i)));
     }
     out.extend([
         ("joinable", Json::Bool(s.joinability.joinable())),
-        ("joinability", Json::obj(vec![("open", Json::Bool(s.joinability.open)), ("friends", Json::Bool(s.joinability.friends))])),
+        (
+            "joinability",
+            Json::obj(vec![
+                ("open", Json::Bool(s.joinability.open)),
+                ("friends", Json::Bool(s.joinability.friends)),
+            ]),
+        ),
         ("teams", Json::Arr(teams)),
     ]);
     if let Some(p) = s.platform_session {
         out.push(("platform_session", p));
     }
-    out.extend([("platform_scouts", Json::Obj(scouts)), ("created", Json::str(&s.created)), ("region_id", Json::str(&s.region))]);
+    out.extend([
+        ("platform_scouts", Json::Obj(scouts)),
+        ("created", Json::str(&s.created)),
+        ("region_id", Json::str(&s.region)),
+    ]);
     if let Some(c) = s.short_code {
         out.push(("short_code", Json::str(c)));
     }
@@ -536,7 +678,11 @@ fn player_json(peer: PeerId, f: &PlayerFields, leader: bool) -> Json {
         Some(s @ ("member" | "invited" | "reserved")) => s,
         _ => "member",
     };
-    let mut out = vec![("player_id", Json::int(player_id(peer))), ("player_uuid", Json::str(player_uuid(peer))), ("status", Json::str(status))];
+    let mut out = vec![
+        ("player_id", Json::int(player_id(peer))),
+        ("player_uuid", Json::str(player_uuid(peer))),
+        ("status", Json::str(status)),
+    ];
     if let Some(v) = &f.version {
         out.push(("version", Json::str(v)));
     }
@@ -566,4 +712,3 @@ pub fn render_for(lan: &Lan, l: &Lobby) -> Json {
 fn etag_for(lan: &Lan, l: &Lobby) -> String {
     etag_of(&render_for(lan, l).to_string())
 }
-

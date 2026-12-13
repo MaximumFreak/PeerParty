@@ -54,9 +54,17 @@ impl Library {
         }
         #[cfg(windows)]
         {
-            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+            use windows_sys::Win32::System::LibraryLoader::{
+                GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+            };
             let name: Vec<u16> = "vulkan-1.dll".encode_utf16().chain(Some(0)).collect();
-            let h = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            let h = unsafe {
+                LoadLibraryExW(
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
             if h.is_null() {
                 return None;
             }
@@ -69,7 +77,14 @@ impl Library {
 impl Vk {
     pub fn load() -> Option<Vk> {
         let (lib, gipa) = Library::open()?;
-        Some(Vk { gipa: unsafe { std::mem::transmute::<Pfn, unsafe extern "system" fn(usize, *const c_char) -> Pfn>(gipa) }, _lib: lib })
+        Some(Vk {
+            gipa: unsafe {
+                std::mem::transmute::<Pfn, unsafe extern "system" fn(usize, *const c_char) -> Pfn>(
+                    gipa,
+                )
+            },
+            _lib: lib,
+        })
     }
 
     pub fn instance_fn(&self, instance: usize, name: &CStr) -> Pfn {
@@ -82,7 +97,11 @@ impl Vk {
 macro_rules! vkfn {
     ($p:expr, $t:ty) => {{
         let p: $crate::vkblit::Pfn = $p;
-        if p == 0 { None } else { Some(unsafe { ::std::mem::transmute::<$crate::vkblit::Pfn, $t>(p) }) }
+        if p == 0 {
+            None
+        } else {
+            Some(unsafe { ::std::mem::transmute::<$crate::vkblit::Pfn, $t>(p) })
+        }
     }};
 }
 
@@ -477,7 +496,13 @@ pub const CAS_STRENGTH: f32 = 0.6;
 /// UV crop `uv`, source texture dimensions `src_size`, destination pixel rect `dest`,
 /// `sharpen_on` toggle, and quarter-turn `rotation`. Activates only when enabled AND
 /// strictly upscaling (`dest > effective source`).
-pub fn cas_strength_for_pane(uv: [f32; 4], src_size: (u32, u32), dest: PaneRect, sharpen_on: bool, rotation: u8) -> f32 {
+pub fn cas_strength_for_pane(
+    uv: [f32; 4],
+    src_size: (u32, u32),
+    dest: PaneRect,
+    sharpen_on: bool,
+    rotation: u8,
+) -> f32 {
     if !sharpen_on || src_size.0 == 0 || src_size.1 == 0 {
         return 0.0;
     }
@@ -486,8 +511,16 @@ pub fn cas_strength_for_pane(uv: [f32; 4], src_size: (u32, u32), dest: PaneRect,
     let uv_h = (uv[3] - uv[1]).abs();
     let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
     let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
-    let (cmp_w, cmp_h) = if rot % 2 == 1 { (eff_h, eff_w) } else { (eff_w, eff_h) };
-    if dest.width > cmp_w || dest.height > cmp_h { CAS_STRENGTH } else { 0.0 }
+    let (cmp_w, cmp_h) = if rot % 2 == 1 {
+        (eff_h, eff_w)
+    } else {
+        (eff_w, eff_h)
+    };
+    if dest.width > cmp_w || dest.height > cmp_h {
+        CAS_STRENGTH
+    } else {
+        0.0
+    }
 }
 
 pub const UNDEFINED: u32 = 0;
@@ -533,7 +566,15 @@ pub(super) fn raw_vk_format(dxgi: u32, color_space: u32) -> Option<(u32, usize, 
     match dxgi {
         87 | 91 | 88 | 93 => Some((B8G8R8A8_UNORM, 4, 0)),
         28 | 29 => Some((R8G8B8A8_UNORM, 4, 0)),
-        24 => Some((A2B10G10R10_UNORM, 4, if color_space == COLOR_SPACE_HDR10 { 2 } else { 0 })),
+        24 => Some((
+            A2B10G10R10_UNORM,
+            4,
+            if color_space == COLOR_SPACE_HDR10 {
+                2
+            } else {
+                0
+            },
+        )),
         10 => Some((R16G16B16A16_SFLOAT, 8, 1)),
         _ => None,
     }
@@ -541,37 +582,48 @@ pub(super) fn raw_vk_format(dxgi: u32, color_space: u32) -> Option<(u32, usize, 
 
 /// Graphics pipeline functions (optional: only required for the full-GPU shader compositor).
 pub(super) struct GfxFns {
-    pub(super) create_view: unsafe extern "system" fn(usize, *const ViewInfo, usize, *mut u64) -> i32,
+    pub(super) create_view:
+        unsafe extern "system" fn(usize, *const ViewInfo, usize, *mut u64) -> i32,
     pub(super) destroy_view: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_sampler: unsafe extern "system" fn(usize, *const SamplerInfo, usize, *mut u64) -> i32,
+    pub(super) create_sampler:
+        unsafe extern "system" fn(usize, *const SamplerInfo, usize, *mut u64) -> i32,
     pub(super) destroy_sampler: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_set_layout: unsafe extern "system" fn(usize, *const SetLayoutInfo, usize, *mut u64) -> i32,
+    pub(super) create_set_layout:
+        unsafe extern "system" fn(usize, *const SetLayoutInfo, usize, *mut u64) -> i32,
     pub(super) destroy_set_layout: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_desc_pool: unsafe extern "system" fn(usize, *const DescPoolInfo, usize, *mut u64) -> i32,
+    pub(super) create_desc_pool:
+        unsafe extern "system" fn(usize, *const DescPoolInfo, usize, *mut u64) -> i32,
     pub(super) destroy_desc_pool: unsafe extern "system" fn(usize, u64, usize),
     pub(super) alloc_sets: unsafe extern "system" fn(usize, *const SetAllocInfo, *mut u64) -> i32,
     pub(super) free_sets: unsafe extern "system" fn(usize, u64, u32, *const u64) -> i32,
     pub(super) update_sets: unsafe extern "system" fn(usize, u32, *const WriteSet, u32, usize),
-    pub(super) create_pipeline_layout: unsafe extern "system" fn(usize, *const PipelineLayoutInfo, usize, *mut u64) -> i32,
+    pub(super) create_pipeline_layout:
+        unsafe extern "system" fn(usize, *const PipelineLayoutInfo, usize, *mut u64) -> i32,
     pub(super) destroy_pipeline_layout: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_shader: unsafe extern "system" fn(usize, *const ShaderInfo, usize, *mut u64) -> i32,
+    pub(super) create_shader:
+        unsafe extern "system" fn(usize, *const ShaderInfo, usize, *mut u64) -> i32,
     pub(super) destroy_shader: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_render_pass: unsafe extern "system" fn(usize, *const RenderPassInfo, usize, *mut u64) -> i32,
+    pub(super) create_render_pass:
+        unsafe extern "system" fn(usize, *const RenderPassInfo, usize, *mut u64) -> i32,
     pub(super) destroy_render_pass: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_pipelines: unsafe extern "system" fn(usize, u64, u32, *const PipelineInfo, usize, *mut u64) -> i32,
+    pub(super) create_pipelines:
+        unsafe extern "system" fn(usize, u64, u32, *const PipelineInfo, usize, *mut u64) -> i32,
     pub(super) destroy_pipeline: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_framebuffer: unsafe extern "system" fn(usize, *const FramebufferInfo, usize, *mut u64) -> i32,
+    pub(super) create_framebuffer:
+        unsafe extern "system" fn(usize, *const FramebufferInfo, usize, *mut u64) -> i32,
     pub(super) destroy_framebuffer: unsafe extern "system" fn(usize, u64, usize),
     pub(super) begin_pass: unsafe extern "system" fn(usize, *const PassBegin, u32),
     pub(super) end_pass: unsafe extern "system" fn(usize),
     pub(super) bind_pipeline: unsafe extern "system" fn(usize, u32, u64),
-    pub(super) bind_sets: unsafe extern "system" fn(usize, u32, u64, u32, u32, *const u64, u32, usize),
+    pub(super) bind_sets:
+        unsafe extern "system" fn(usize, u32, u64, u32, u32, *const u64, u32, usize),
     pub(super) push: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const Push),
     pub(super) push_raw: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const c_void),
     pub(super) set_viewport: unsafe extern "system" fn(usize, u32, u32, *const [f32; 6]),
     pub(super) set_scissor: unsafe extern "system" fn(usize, u32, u32, *const [u32; 4]),
     pub(super) draw: unsafe extern "system" fn(usize, u32, u32, u32, u32),
-    pub(super) bind_vertex_buffers: unsafe extern "system" fn(usize, u32, u32, *const u64, *const u64),
+    pub(super) bind_vertex_buffers:
+        unsafe extern "system" fn(usize, u32, u32, *const u64, *const u64),
     pub(super) bind_index_buffer: unsafe extern "system" fn(usize, u64, u64, u32),
     pub(super) draw_indexed: unsafe extern "system" fn(usize, u32, u32, u32, i32, u32),
 }
@@ -584,24 +636,42 @@ pub struct DeviceFns {
     pub begin: unsafe extern "system" fn(usize, *const [usize; 4]) -> i32,
     pub end: unsafe extern "system" fn(usize) -> i32,
     pub reset_cmd: unsafe extern "system" fn(usize, u32) -> i32,
-    pub barrier: unsafe extern "system" fn(usize, u32, u32, u32, u32, usize, u32, usize, u32, *const ImageBarrier),
-    pub(super) copy_to_image: unsafe extern "system" fn(usize, u64, u64, u32, u32, *const BufferImageCopy),
+    pub barrier: unsafe extern "system" fn(
+        usize,
+        u32,
+        u32,
+        u32,
+        u32,
+        usize,
+        u32,
+        usize,
+        u32,
+        *const ImageBarrier,
+    ),
+    pub(super) copy_to_image:
+        unsafe extern "system" fn(usize, u64, u64, u32, u32, *const BufferImageCopy),
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) copy_to_buffer: unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy),
-    pub(super) blit: unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [i32; 20], u32),
-    pub(super) clear: unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]),
+    pub(super) copy_to_buffer:
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy),
+    pub(super) blit:
+        unsafe extern "system" fn(usize, u64, u32, u64, u32, u32, *const [i32; 20], u32),
+    pub(super) clear:
+        unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]),
     pub submit: unsafe extern "system" fn(usize, u32, *const SubmitInfo, u64) -> i32,
     pub create_fence: unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
     pub destroy_fence: unsafe extern "system" fn(usize, u64, usize),
     pub wait_fences: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32,
     pub reset_fences: unsafe extern "system" fn(usize, u32, *const u64) -> i32,
-    pub create_semaphore: unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
+    pub create_semaphore:
+        unsafe extern "system" fn(usize, *const [usize; 3], usize, *mut u64) -> i32,
     pub destroy_semaphore: unsafe extern "system" fn(usize, u64, usize),
-    pub(super) create_image: unsafe extern "system" fn(usize, *const ImageInfo, usize, *mut u64) -> i32,
+    pub(super) create_image:
+        unsafe extern "system" fn(usize, *const ImageInfo, usize, *mut u64) -> i32,
     pub(super) destroy_image: unsafe extern "system" fn(usize, u64, usize),
     pub(super) image_reqs: unsafe extern "system" fn(usize, u64, *mut [u64; 3]),
     pub(super) bind_image: unsafe extern "system" fn(usize, u64, u64, u64) -> i32,
-    pub(super) create_buffer: unsafe extern "system" fn(usize, *const BufferInfo, usize, *mut u64) -> i32,
+    pub(super) create_buffer:
+        unsafe extern "system" fn(usize, *const BufferInfo, usize, *mut u64) -> i32,
     pub(super) destroy_buffer: unsafe extern "system" fn(usize, u64, usize),
     pub(super) buffer_reqs: unsafe extern "system" fn(usize, u64, *mut [u64; 3]),
     pub(super) bind_buffer: unsafe extern "system" fn(usize, u64, u64, u64) -> i32,
@@ -667,4 +737,3 @@ pub(super) struct DeviceInfo {
     pub(super) exts: *const *const c_char,
     pub(super) features: usize,
 }
-

@@ -3,19 +3,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
+use super::{method_of, real};
 use crate::log;
 use crate::steam::obj::{call_real, unwrap};
 use crate::sys::vtable::vmethod;
-use super::{method_of, real};
 
 /// Steam Input's XInput slot for controller `input` (`GetGamepadIndexForController`,
 /// -1 for one that isn't an XInput controller): a stand-in's real object's own method,
 /// else steam_api's flat function, found beside the hooked read `sibling`.
 pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i32> {
     if unsafe { crate::steam::obj::real_method(this, "GetGamepadIndexForController") }.is_some() {
-        return Some(call_real!(this, "GetGamepadIndexForController", fn(u64) -> i32, -1, input));
+        return Some(call_real!(
+            this,
+            "GetGamepadIndexForController",
+            fn(u64) -> i32,
+            -1,
+            input
+        ));
     }
-    let flat = format!("{}GetGamepadIndexForController", &sibling[..sibling.len() - method_of(sibling).len()]);
+    let flat = format!(
+        "{}GetGamepadIndexForController",
+        &sibling[..sibling.len() - method_of(sibling).len()]
+    );
     let f = flat_beside(sibling, &flat)?;
     let f: unsafe extern "C" fn(usize, u64) -> i32 = unsafe { std::mem::transmute(f) };
     Some(unsafe { f(unwrap(this), input) })
@@ -23,14 +32,19 @@ pub(super) fn gamepad_index(this: usize, sibling: &str, input: u64) -> Option<i3
 
 /// steam_api's flat function `want`, from the module the real `sibling` is in.
 pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
-    static FOUND: Mutex<Vec<(String, Option<usize>)>> = Mutex::new("steam.lan.input.found", Vec::new());
+    static FOUND: Mutex<Vec<(String, Option<usize>)>> =
+        Mutex::new("steam.lan.input.found", Vec::new());
     if let Some((_, f)) = crate::sys::lock(&FOUND).iter().find(|(n, _)| n == want) {
         return *f;
     }
-    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW, GetProcAddress};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW, GetProcAddress,
+    };
     let f = real(sibling).and_then(|at| {
         let mut m = std::ptr::null_mut();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         if unsafe { GetModuleHandleExW(flags, at as *const u16, &mut m) } == 0 {
             return None;
         }
@@ -48,10 +62,20 @@ pub(super) fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
 /// read through the real object's own `GetConnectedControllers` or the sibling flat export.
 pub(super) fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
     let mut handles = [0u64; 16];
-    let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some() {
-        call_real!(this, "GetConnectedControllers", fn(*mut u64) -> i32, 0, handles.as_mut_ptr())
+    let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some()
+    {
+        call_real!(
+            this,
+            "GetConnectedControllers",
+            fn(*mut u64) -> i32,
+            0,
+            handles.as_mut_ptr()
+        )
     } else {
-        let flat = format!("{}GetConnectedControllers", &sibling[..sibling.len() - method_of(sibling).len()]);
+        let flat = format!(
+            "{}GetConnectedControllers",
+            &sibling[..sibling.len() - method_of(sibling).len()]
+        );
         let Some(f) = real(&flat).or_else(|| flat_beside(sibling, &flat)) else {
             return Vec::new();
         };
@@ -81,7 +105,9 @@ pub(super) fn filter_connected(this: usize, sibling: &str, handles_out: *mut u64
     if kept < count {
         static FILTERED_TOLD: AtomicBool = AtomicBool::new(false);
         if !FILTERED_TOLD.swap(true, Ordering::Relaxed) {
-            log!("input: Steam Input GetConnectedControllers kept {kept} of {count} controllers for this copy");
+            log!(
+                "input: Steam Input GetConnectedControllers kept {kept} of {count} controllers for this copy"
+            );
         }
     }
     kept as i32
@@ -89,7 +115,11 @@ pub(super) fn filter_connected(this: usize, sibling: &str, handles_out: *mut u64
 
 /// Whether controller `input`'s actions read at rest now (`input::steam_input_held`).
 pub(super) fn held(this: usize, sibling: &str, input: u64) -> bool {
-    crate::input::steam_input_held(input, |h| gamepad_index(this, sibling, h), || connected_handles(this, sibling))
+    crate::input::steam_input_held(
+        input,
+        |h| gamepad_index(this, sibling, h),
+        || connected_handles(this, sibling),
+    )
 }
 
 /// `InputDigitalActionData_t { bool bState; bool bActive; }`: two bytes, returned in a
@@ -100,7 +130,11 @@ pub(super) fn digital(name: &str, this: usize, input: u64, action: u64) -> u16 {
     let f: unsafe extern "C" fn(usize, u64, u64) -> u16 = unsafe { std::mem::transmute(f) };
     // The real object: a stand-in's methods would gate the read a second time.
     let r = unsafe { f(unwrap(this), input, action) };
-    if held(this, name, input) { r & 0xFF00 } else { r }
+    if held(this, name, input) {
+        r & 0xFF00
+    } else {
+        r
+    }
 }
 
 /// `InputAnalogActionData_t { EInputSourceMode eMode; float x; float y; bool bActive; }`:
@@ -114,7 +148,8 @@ pub(super) fn analog(name: &str, out: *mut u8, this: usize, input: u64, action: 
         }
         return out;
     };
-    let f: unsafe extern "C" fn(*mut u8, usize, u64, u64) -> *mut u8 = unsafe { std::mem::transmute(f) };
+    let f: unsafe extern "C" fn(*mut u8, usize, u64, u64) -> *mut u8 =
+        unsafe { std::mem::transmute(f) };
     let r = unsafe { f(out, unwrap(this), input, action) };
     if !r.is_null() && held(this, name, input) {
         unsafe { std::ptr::write_bytes(r.add(4), 0, 8) };
@@ -127,8 +162,14 @@ pub(super) fn analog(name: &str, out: *mut u8, this: usize, input: u64, action: 
 /// struct through a hidden pointer after `this`, whatever its size.
 pub fn input() -> Vec<(&'static str, usize)> {
     vec![
-        ("GetConnectedControllers", v_input_connected as *const () as usize),
-        ("GetDigitalActionData", v_input_digital as *const () as usize),
+        (
+            "GetConnectedControllers",
+            v_input_connected as *const () as usize,
+        ),
+        (
+            "GetDigitalActionData",
+            v_input_digital as *const () as usize,
+        ),
         ("GetAnalogActionData", v_input_analog as *const () as usize),
     ]
 }

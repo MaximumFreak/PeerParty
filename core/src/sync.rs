@@ -143,7 +143,9 @@ impl Condvar {
         guard: MutexGuard<'a, T>,
         dur: Duration,
     ) -> (MutexGuard<'a, T>, WaitTimeoutResult) {
-        self.0.wait_timeout(guard, dur).unwrap_or_else(|e| e.into_inner())
+        self.0
+            .wait_timeout(guard, dur)
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn wait_timeout_while<'a, T, F>(
@@ -155,7 +157,9 @@ impl Condvar {
     where
         F: FnMut(&mut T) -> bool,
     {
-        self.0.wait_timeout_while(guard, dur, condition).unwrap_or_else(|e| e.into_inner())
+        self.0
+            .wait_timeout_while(guard, dur, condition)
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn notify_one(&self) {
@@ -199,7 +203,9 @@ mod tests {
 
         assert_eq!(*m.lock(), 2);
         {
-            let mut g = m.try_lock().expect("uncontended try_lock succeeds after poison");
+            let mut g = m
+                .try_lock()
+                .expect("uncontended try_lock succeeds after poison");
             *g = 3;
         }
         let mut owned = Arc::try_unwrap(m).unwrap();
@@ -246,7 +252,9 @@ mod tests {
         drop(g);
 
         // wait_timeout_while recovers and returns immediately when condition is false.
-        let (g, _) = pair.1.wait_timeout_while(pair.0.lock(), Duration::from_millis(5), |&mut ready| ready);
+        let (g, _) =
+            pair.1
+                .wait_timeout_while(pair.0.lock(), Duration::from_millis(5), |&mut ready| ready);
         assert!(!*g);
         drop(g);
 

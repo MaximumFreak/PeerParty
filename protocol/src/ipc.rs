@@ -60,7 +60,13 @@ fn text(v: &Json, key: &str) -> Option<String> {
 }
 
 fn texts(v: &Json, key: &str) -> Vec<String> {
-    v.get(key).as_arr().iter().filter_map(Json::as_str).take(MAX_ITEMS).map(|s| s.chars().take(MAX_TEXT).collect()).collect()
+    v.get(key)
+        .as_arr()
+        .iter()
+        .filter_map(Json::as_str)
+        .take(MAX_ITEMS)
+        .map(|s| s.chars().take(MAX_TEXT).collect())
+        .collect()
 }
 
 fn flag(v: &Json, key: &str) -> bool {
@@ -123,7 +129,9 @@ impl InviteBlock {
 
     pub fn to_json(&self) -> Json {
         match self {
-            InviteBlock::Official(items) | InviteBlock::LayersOff(items) | InviteBlock::Unsupported(items) => {
+            InviteBlock::Official(items)
+            | InviteBlock::LayersOff(items)
+            | InviteBlock::Unsupported(items) => {
                 json_obj! { "code" => self.code(), "items" => items }
             }
             InviteBlock::PhotonRoom(room) => json_obj! { "code" => self.code(), "room" => room },
@@ -225,7 +233,14 @@ pub struct Notice {
 
 impl Notice {
     fn new(code: NoticeCode) -> Notice {
-        Notice { code, name: None, count: None, reason: None, fallback_title: None, fallback_detail: None }
+        Notice {
+            code,
+            name: None,
+            count: None,
+            reason: None,
+            fallback_title: None,
+            fallback_detail: None,
+        }
     }
 
     /// An invite reached these players (by name).
@@ -239,7 +254,10 @@ impl Notice {
     }
 
     pub fn cant_invite(reason: InviteBlock) -> Notice {
-        Notice { reason: Some(reason), ..Notice::new(NoticeCode::CantInvite) }
+        Notice {
+            reason: Some(reason),
+            ..Notice::new(NoticeCode::CantInvite)
+        }
     }
 
     pub fn nobody_to_invite() -> Notice {
@@ -247,19 +265,31 @@ impl Notice {
     }
 
     pub fn join_asked(reason: InviteBlock) -> Notice {
-        Notice { reason: Some(reason), ..Notice::new(NoticeCode::JoinAsked) }
+        Notice {
+            reason: Some(reason),
+            ..Notice::new(NoticeCode::JoinAsked)
+        }
     }
 
     pub fn already_together(name: &str) -> Notice {
-        Notice { name: Some(name.into()), ..Notice::new(NoticeCode::AlreadyTogether) }
+        Notice {
+            name: Some(name.into()),
+            ..Notice::new(NoticeCode::AlreadyTogether)
+        }
     }
 
     pub fn cant_join(name: &str) -> Notice {
-        Notice { name: Some(name.into()), ..Notice::new(NoticeCode::CantJoin) }
+        Notice {
+            name: Some(name.into()),
+            ..Notice::new(NoticeCode::CantJoin)
+        }
     }
 
     pub fn join_in_browser(name: &str) -> Notice {
-        Notice { name: Some(name.into()), ..Notice::new(NoticeCode::JoinInBrowser) }
+        Notice {
+            name: Some(name.into()),
+            ..Notice::new(NoticeCode::JoinInBrowser)
+        }
     }
 
     pub fn no_code_to_paste() -> Notice {
@@ -267,11 +297,18 @@ impl Notice {
     }
 
     pub fn achievement(name: &str) -> Notice {
-        Notice { name: Some(name.into()), ..Notice::new(NoticeCode::Achievement) }
+        Notice {
+            name: Some(name.into()),
+            ..Notice::new(NoticeCode::Achievement)
+        }
     }
 
     pub fn text(title: &str, detail: &str) -> Notice {
-        Notice { fallback_title: Some(title.into()), fallback_detail: Some(detail.into()), ..Notice::new(NoticeCode::Text) }
+        Notice {
+            fallback_title: Some(title.into()),
+            fallback_detail: Some(detail.into()),
+            ..Notice::new(NoticeCode::Text)
+        }
     }
 
     /// Its title in English, as the hook's log and older launchers know it.
@@ -293,7 +330,12 @@ impl Notice {
     /// Its detail in English.
     pub fn detail(&self) -> String {
         let name = self.name.as_deref().unwrap_or("That player");
-        let reason = || self.reason.as_ref().map(InviteBlock::english).unwrap_or_default();
+        let reason = || {
+            self.reason
+                .as_ref()
+                .map(InviteBlock::english)
+                .unwrap_or_default()
+        };
         match self.code {
             NoticeCode::InviteSent => match &self.name {
                 Some(one) => format!("To {one}"),
@@ -312,7 +354,10 @@ impl Notice {
 
     /// The `note` message: its code and arguments, and its English as `title` / `detail`.
     pub fn to_json(&self) -> Json {
-        let mut pairs = vec![("t", Json::str("note")), ("code", Json::str(self.code.as_str()))];
+        let mut pairs = vec![
+            ("t", Json::str("note")),
+            ("code", Json::str(self.code.as_str())),
+        ];
         if let Some(n) = &self.name {
             pairs.push(("name", Json::str(n.as_str())));
         }
@@ -334,17 +379,30 @@ impl Notice {
         let reason = InviteBlock::from_json(v.get("reason"));
         let known = match code {
             Some(NoticeCode::CantInvite | NoticeCode::JoinAsked) => reason.is_some(),
-            Some(NoticeCode::AlreadyTogether | NoticeCode::CantJoin | NoticeCode::JoinInBrowser | NoticeCode::Achievement) => {
-                v.get("name").as_str().is_some()
-            }
+            Some(
+                NoticeCode::AlreadyTogether
+                | NoticeCode::CantJoin
+                | NoticeCode::JoinInBrowser
+                | NoticeCode::Achievement,
+            ) => v.get("name").as_str().is_some(),
             Some(_) => true,
             None => false,
         };
         let Some(code) = code.filter(|c| known && *c != NoticeCode::Text) else {
-            return Notice::text(&text(v, "title").unwrap_or_default(), &text(v, "detail").unwrap_or_default());
+            return Notice::text(
+                &text(v, "title").unwrap_or_default(),
+                &text(v, "detail").unwrap_or_default(),
+            );
         };
         // A known code's English is made again from its arguments.
-        Notice { code, name: text(v, "name"), count: v.get("count").as_u64(), reason, fallback_title: None, fallback_detail: None }
+        Notice {
+            code,
+            name: text(v, "name"),
+            count: v.get("count").as_u64(),
+            reason,
+            fallback_title: None,
+            fallback_detail: None,
+        }
     }
 }
 
@@ -352,40 +410,76 @@ impl Notice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostMsg {
     /// Invite one player (their peer id, hex) or, with None, everyone on this network.
-    Invite { to: Option<String> },
+    Invite {
+        to: Option<String>,
+    },
     /// Answer a waiting invite.
-    Accept { id: u64 },
-    Decline { id: u64 },
+    Accept {
+        id: u64,
+    },
+    Decline {
+        id: u64,
+    },
     /// Type the clipboard's room code into the game (the overlay is closing).
     Paste,
     /// Put a room code on the clipboard.
-    Copy { text: String },
+    Copy {
+        text: String,
+    },
     /// Ask a player to invite us.
-    Join { peer: String },
+    Join {
+        peer: String,
+    },
     /// Block a public player, or undo that (in this run).
-    Block { peer: String },
-    Unblock { peer: String },
+    Block {
+        peer: String,
+    },
+    Unblock {
+        peer: String,
+    },
     /// The overlay's voice switches: the microphone, one player.
-    Mic { on: bool },
-    Mute { peer: String, on: bool },
+    Mic {
+        on: bool,
+    },
+    Mute {
+        peer: String,
+        on: bool,
+    },
     /// A setting changed (`auto_accept`, `internet`, ...).
-    Set { key: String, value: String },
+    Set {
+        key: String,
+        value: String,
+    },
     /// The overlay showed (with what opened it) or hid (with whether controller buttons
     /// are still held down from it).
-    Overlay { visible: bool, why: Option<String>, pads_held: bool },
+    Overlay {
+        visible: bool,
+        why: Option<String>,
+        pads_held: bool,
+    },
     /// Whether the buttons down when the overlay closed are still down.
-    PadsHeld { on: bool },
+    PadsHeld {
+        on: bool,
+    },
     /// Virtual-key codes PeerParty claims with Shift for its overlay (e.g. `VK_TAB`,
     /// `VK_F3`), so the hook masks those chords from the game and any in-process overlay.
-    Hotkeys { vks: Vec<u32> },
+    Hotkeys {
+        vks: Vec<u32>,
+    },
     /// A line for the game's log.
-    Note { text: String },
+    Note {
+        text: String,
+    },
     /// The overlay frame's block (a mapping name, or a `ShmBacking` string).
-    Frame { name: String },
+    Frame {
+        name: String,
+    },
     /// This copy's place changed: its pane, virtual screen, focus spoofing or input.
     Instance(crate::session::InstanceSpec),
     /// This copy's virtual input block (`input_shm`), a `ShmBacking` string.
-    InputShm { name: String },
+    InputShm {
+        name: String,
+    },
     /// Share this copy's frames with the compositor (textures reported in a `surface`,
     /// the newest finished one said in the `frame_ring` block `ring`, a mapping name or a
     /// `ShmBacking` string, the event named `event` set after each, and an optional
@@ -393,7 +487,13 @@ pub enum HostMsg {
     /// `pixels`, the frames are read back and written into a file of the hook's own next
     /// to the ring's (`SurfaceMsg::pixels`) instead: what a game under Wine can share with
     /// a native Linux window, which can't open Windows' shared textures.
-    Capture { enabled: bool, ring: Option<String>, event: Option<String>, pace: Option<String>, pixels: bool },
+    Capture {
+        enabled: bool,
+        ring: Option<String>,
+        event: Option<String>,
+        pace: Option<String>,
+        pixels: bool,
+    },
     /// This copy's assigned controller arrived, changed, or went away: tell its windows
     /// so engines that only re-check controllers on `WM_DEVICECHANGE` scan again.
     DevicesChanged,
@@ -406,28 +506,79 @@ pub enum HostMsg {
 /// game window's Win32 message queue (`PostMessageW` in `hook`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinInput {
-    MouseMove { x: i32, y: i32, buttons: u32 },
-    MouseButton { x: i32, y: i32, bit: u32, down: bool, buttons: u32 },
-    MouseWheel { x: i32, y: i32, delta: i32, buttons: u32 },
-    Key { vk: u8, down: bool },
+    MouseMove {
+        x: i32,
+        y: i32,
+        buttons: u32,
+    },
+    MouseButton {
+        x: i32,
+        y: i32,
+        bit: u32,
+        down: bool,
+        buttons: u32,
+    },
+    MouseWheel {
+        x: i32,
+        y: i32,
+        delta: i32,
+        buttons: u32,
+    },
+    Key {
+        vk: u8,
+        down: bool,
+    },
 }
 
 impl WinInput {
     pub fn to_json(&self) -> Json {
         match *self {
-            WinInput::MouseMove { x, y, buttons } => json_obj! { "kind" => "mm", "x" => x, "y" => y, "b" => buttons },
-            WinInput::MouseButton { x, y, bit, down, buttons } => json_obj! { "kind" => "mb", "x" => x, "y" => y, "bit" => bit, "d" => down, "b" => buttons },
-            WinInput::MouseWheel { x, y, delta, buttons } => json_obj! { "kind" => "mw", "x" => x, "y" => y, "w" => delta, "b" => buttons },
+            WinInput::MouseMove { x, y, buttons } => {
+                json_obj! { "kind" => "mm", "x" => x, "y" => y, "b" => buttons }
+            }
+            WinInput::MouseButton {
+                x,
+                y,
+                bit,
+                down,
+                buttons,
+            } => {
+                json_obj! { "kind" => "mb", "x" => x, "y" => y, "bit" => bit, "d" => down, "b" => buttons }
+            }
+            WinInput::MouseWheel {
+                x,
+                y,
+                delta,
+                buttons,
+            } => json_obj! { "kind" => "mw", "x" => x, "y" => y, "w" => delta, "b" => buttons },
             WinInput::Key { vk, down } => json_obj! { "kind" => "k", "vk" => vk, "d" => down },
         }
     }
 
     pub fn from_json(v: &Json) -> Option<WinInput> {
         match v.get_str("kind")? {
-            "mm" => Some(WinInput::MouseMove { x: v.get_i32("x")?, y: v.get_i32("y")?, buttons: v.get_u32("b").unwrap_or(0) }),
-            "mb" => Some(WinInput::MouseButton { x: v.get_i32("x")?, y: v.get_i32("y")?, bit: v.get_u32("bit")?, down: flag(v, "d"), buttons: v.get_u32("b").unwrap_or(0) }),
-            "mw" => Some(WinInput::MouseWheel { x: v.get_i32("x")?, y: v.get_i32("y")?, delta: v.get_i32("w")?, buttons: v.get_u32("b").unwrap_or(0) }),
-            "k" => Some(WinInput::Key { vk: v.get_u8("vk")?, down: flag(v, "d") }),
+            "mm" => Some(WinInput::MouseMove {
+                x: v.get_i32("x")?,
+                y: v.get_i32("y")?,
+                buttons: v.get_u32("b").unwrap_or(0),
+            }),
+            "mb" => Some(WinInput::MouseButton {
+                x: v.get_i32("x")?,
+                y: v.get_i32("y")?,
+                bit: v.get_u32("bit")?,
+                down: flag(v, "d"),
+                buttons: v.get_u32("b").unwrap_or(0),
+            }),
+            "mw" => Some(WinInput::MouseWheel {
+                x: v.get_i32("x")?,
+                y: v.get_i32("y")?,
+                delta: v.get_i32("w")?,
+                buttons: v.get_u32("b").unwrap_or(0),
+            }),
+            "k" => Some(WinInput::Key {
+                vk: v.get_u8("vk")?,
+                down: flag(v, "d"),
+            }),
             _ => None,
         }
     }
@@ -446,15 +597,29 @@ impl HostMsg {
             HostMsg::Unblock { peer } => json_obj! { "t" => "unblock", "peer" => peer },
             HostMsg::Mic { on } => json_obj! { "t" => "mic", "on" => on },
             HostMsg::Mute { peer, on } => json_obj! { "t" => "mute", "peer" => peer, "on" => on },
-            HostMsg::Set { key, value } => json_obj! { "t" => "set", "key" => key, "value" => value },
-            HostMsg::Overlay { visible, why, pads_held } => json_obj! { "t" => "overlay", "visible" => visible, "why" => why, "pads_held" => pads_held },
+            HostMsg::Set { key, value } => {
+                json_obj! { "t" => "set", "key" => key, "value" => value }
+            }
+            HostMsg::Overlay {
+                visible,
+                why,
+                pads_held,
+            } => {
+                json_obj! { "t" => "overlay", "visible" => visible, "why" => why, "pads_held" => pads_held }
+            }
             HostMsg::PadsHeld { on } => json_obj! { "t" => "pads_held", "on" => on },
             HostMsg::Hotkeys { vks } => json_obj! { "t" => "hotkeys", "vks" => vks },
             HostMsg::Note { text } => json_obj! { "t" => "note", "text" => text },
             HostMsg::Frame { name } => json_obj! { "t" => "frame", "name" => name },
             HostMsg::Instance(spec) => json_obj! { "t" => "instance", "spec" => spec.to_json() },
             HostMsg::InputShm { name } => json_obj! { "t" => "input_shm", "name" => name },
-            HostMsg::Capture { enabled, ring, event, pace, pixels } => {
+            HostMsg::Capture {
+                enabled,
+                ring,
+                event,
+                pace,
+                pixels,
+            } => {
                 let mut obj = json_obj! { "t" => "capture", "enabled" => enabled, "ring" => ring, "event" => event, "pixels" => pixels };
                 if let (Some(p), Json::Obj(fields)) = (pace, &mut obj) {
                     fields.push(("pace".into(), Json::str(p.as_str())));
@@ -471,17 +636,31 @@ impl HostMsg {
         let s = |k: &str| text(v, k);
         Some(match msg_type(v)? {
             "invite" => HostMsg::Invite { to: s("to") },
-            "accept" => HostMsg::Accept { id: v.get_u64("id")? },
-            "decline" => HostMsg::Decline { id: v.get_u64("id")? },
+            "accept" => HostMsg::Accept {
+                id: v.get_u64("id")?,
+            },
+            "decline" => HostMsg::Decline {
+                id: v.get_u64("id")?,
+            },
             "paste" => HostMsg::Paste,
             "copy" => HostMsg::Copy { text: s("text")? },
             "join" => HostMsg::Join { peer: s("peer")? },
             "block" => HostMsg::Block { peer: s("peer")? },
             "unblock" => HostMsg::Unblock { peer: s("peer")? },
             "mic" => HostMsg::Mic { on: flag(v, "on") },
-            "mute" => HostMsg::Mute { peer: s("peer")?, on: flag(v, "on") },
-            "set" => HostMsg::Set { key: s("key")?, value: s("value").unwrap_or_default() },
-            "overlay" => HostMsg::Overlay { visible: flag(v, "visible"), why: s("why"), pads_held: flag(v, "pads_held") },
+            "mute" => HostMsg::Mute {
+                peer: s("peer")?,
+                on: flag(v, "on"),
+            },
+            "set" => HostMsg::Set {
+                key: s("key")?,
+                value: s("value").unwrap_or_default(),
+            },
+            "overlay" => HostMsg::Overlay {
+                visible: flag(v, "visible"),
+                why: s("why"),
+                pads_held: flag(v, "pads_held"),
+            },
             "pads_held" => HostMsg::PadsHeld { on: flag(v, "on") },
             "hotkeys" => HostMsg::Hotkeys {
                 vks: v
@@ -493,9 +672,17 @@ impl HostMsg {
             },
             "note" => HostMsg::Note { text: s("text")? },
             "frame" => HostMsg::Frame { name: s("name")? },
-            "instance" => HostMsg::Instance(crate::session::InstanceSpec::from_json(v.get("spec"))?),
+            "instance" => {
+                HostMsg::Instance(crate::session::InstanceSpec::from_json(v.get("spec"))?)
+            }
             "input_shm" => HostMsg::InputShm { name: s("name")? },
-            "capture" => HostMsg::Capture { enabled: flag(v, "enabled"), ring: s("ring"), event: s("event"), pace: s("pace"), pixels: flag(v, "pixels") },
+            "capture" => HostMsg::Capture {
+                enabled: flag(v, "enabled"),
+                ring: s("ring"),
+                event: s("event"),
+                pace: s("pace"),
+                pixels: flag(v, "pixels"),
+            },
             "devices_changed" => HostMsg::DevicesChanged,
             "win_input" => HostMsg::WinInput(WinInput::from_json(v.get("ev"))?),
             _ => return None,
@@ -541,7 +728,11 @@ impl SurfaceMsg {
     fn from_json(v: &Json) -> Option<SurfaceMsg> {
         let pixels = match v.get("pixels") {
             Json::Null => None,
-            p => Some(p.as_str().filter(|p| !p.is_empty() && p.len() <= MAX_TEXT)?.to_string()),
+            p => Some(
+                p.as_str()
+                    .filter(|p| !p.is_empty() && p.len() <= MAX_TEXT)?
+                    .to_string(),
+            ),
         };
         let width = v.get_u32("width").filter(|w| *w != 0)?;
         let height = v.get_u32("height").filter(|h| *h != 0)?;
@@ -555,9 +746,19 @@ impl SurfaceMsg {
             }
             (Vec::new(), 0, 0)
         } else {
-            let textures: Option<Vec<u64>> = v.get("textures").as_arr().iter().map(Json::as_u64).collect();
-            let textures = textures.filter(|t| t.len() == crate::frame_ring::SLOTS && t.iter().all(|h| *h != 0))?;
-            (textures, v.get_u64("content").filter(|h| *h != 0)?, v.get_u64("release").filter(|h| *h != 0)?)
+            let textures: Option<Vec<u64>> = v
+                .get("textures")
+                .as_arr()
+                .iter()
+                .map(Json::as_u64)
+                .collect();
+            let textures = textures
+                .filter(|t| t.len() == crate::frame_ring::SLOTS && t.iter().all(|h| *h != 0))?;
+            (
+                textures,
+                v.get_u64("content").filter(|h| *h != 0)?,
+                v.get_u64("release").filter(|h| *h != 0)?,
+            )
         };
         Some(SurfaceMsg {
             pid: v.get_u32("pid")?,
@@ -604,7 +805,12 @@ pub enum HookMsg {
     Log(String),
     /// The game's frames: their size in pixels, its window (0: none known) and the
     /// graphics API drawing them (`d3d11`, `d3d12`, `vulkan`, `opengl`, ...).
-    Viewport { width: u32, height: u32, hwnd: u64, api: String },
+    Viewport {
+        width: u32,
+        height: u32,
+        hwnd: u64,
+        api: String,
+    },
     /// One generation of the textures the game's frames are copied into (`frame_ring`):
     /// NT handles in process `pid` for the textures (one per slot), the content fence and
     /// the release fence, their size and format (a `DXGI_FORMAT`), and the graphics API
@@ -623,15 +829,30 @@ impl HookMsg {
                 pairs.extend(v.as_obj().iter().filter(|(k, _)| k != "t").cloned());
                 Json::Obj(pairs)
             }
-            HookMsg::Open { page, peer } => json_obj! { "t" => "open", "page" => page, "peer" => peer },
+            HookMsg::Open { page, peer } => {
+                json_obj! { "t" => "open", "page" => page, "peer" => peer }
+            }
             HookMsg::Note(n) => n.to_json(),
-            HookMsg::LocalSaves { service, path } => json_obj! { "t" => "local_saves", "service" => service, "path" => path },
+            HookMsg::LocalSaves { service, path } => {
+                json_obj! { "t" => "local_saves", "service" => service, "path" => path }
+            }
             HookMsg::Close => json_obj! { "t" => "close" },
             HookMsg::CursorLock { on } => json_obj! { "t" => "cursor_lock", "on" => on },
-            HookMsg::CursorHide { hidden } => json_obj! { "t" => "cursor_hide", "hidden" => hidden },
-            HookMsg::CursorShape { handle } => json_obj! { "t" => "cursor_shape", "handle" => handle },
+            HookMsg::CursorHide { hidden } => {
+                json_obj! { "t" => "cursor_hide", "hidden" => hidden }
+            }
+            HookMsg::CursorShape { handle } => {
+                json_obj! { "t" => "cursor_shape", "handle" => handle }
+            }
             HookMsg::Log(text) => json_obj! { "t" => "log", "text" => text },
-            HookMsg::Viewport { width, height, hwnd, api } => json_obj! { "t" => "viewport", "width" => width, "height" => height, "hwnd" => hwnd, "api" => api },
+            HookMsg::Viewport {
+                width,
+                height,
+                hwnd,
+                api,
+            } => {
+                json_obj! { "t" => "viewport", "width" => width, "height" => height, "hwnd" => hwnd, "api" => api }
+            }
             HookMsg::Surface(m) => json_obj! {
                 "t" => "surface",
                 "pid" => m.pid,
@@ -655,13 +876,25 @@ impl HookMsg {
     pub fn from_json(v: &Json) -> Option<HookMsg> {
         Some(match msg_type(v)? {
             "state" => HookMsg::State(v.clone()),
-            "open" => HookMsg::Open { page: text(v, "page").unwrap_or_else(|| "home".into()), peer: text(v, "peer") },
+            "open" => HookMsg::Open {
+                page: text(v, "page").unwrap_or_else(|| "home".into()),
+                peer: text(v, "peer"),
+            },
             "note" => HookMsg::Note(Notice::from_json(v)),
-            "local_saves" => HookMsg::LocalSaves { service: text(v, "service")?, path: text(v, "path").unwrap_or_default() },
+            "local_saves" => HookMsg::LocalSaves {
+                service: text(v, "service")?,
+                path: text(v, "path").unwrap_or_default(),
+            },
             "close" => HookMsg::Close,
-            "cursor_lock" => HookMsg::CursorLock { on: v.get_bool("on")? },
-            "cursor_hide" => HookMsg::CursorHide { hidden: v.get_bool("hidden")? },
-            "cursor_shape" => HookMsg::CursorShape { handle: v.get_u64("handle")? },
+            "cursor_lock" => HookMsg::CursorLock {
+                on: v.get_bool("on")?,
+            },
+            "cursor_hide" => HookMsg::CursorHide {
+                hidden: v.get_bool("hidden")?,
+            },
+            "cursor_shape" => HookMsg::CursorShape {
+                handle: v.get_u64("handle")?,
+            },
             "log" => HookMsg::Log(text(v, "text")?),
             "viewport" => HookMsg::Viewport {
                 width: v.get_u32("width")?,
@@ -702,9 +935,15 @@ mod tests {
         assert_eq!(line, b"{\"t\":1}");
         assert!(read_line_capped(&mut r, &mut line, 8));
         assert_eq!(line, b"abc");
-        assert!(!read_line_capped(&mut r, &mut line, 8), "a 10-byte line under an 8-byte cap");
+        assert!(
+            !read_line_capped(&mut r, &mut line, 8),
+            "a 10-byte line under an 8-byte cap"
+        );
         let mut r = std::io::Cursor::new(b"last".to_vec());
-        assert!(!read_line_capped(&mut r, &mut line, 8), "no newline at the end");
+        assert!(
+            !read_line_capped(&mut r, &mut line, 8),
+            "no newline at the end"
+        );
         let mut r = std::io::Cursor::new(b"12345678\n".to_vec());
         assert!(read_line_capped(&mut r, &mut line, 8), "exactly the cap");
         assert!(!read_line_capped(&mut r, &mut line, 8), "the end");
@@ -734,7 +973,10 @@ mod tests {
         for (n, title, detail) in cases {
             assert_eq!((n.title().as_str(), n.detail()), (title, detail), "{n:?}");
             // And each comes back as it went.
-            assert_eq!(HookMsg::from_line(&HookMsg::Note(n.clone()).to_line()), Some(HookMsg::Note(n.clone())));
+            assert_eq!(
+                HookMsg::from_line(&HookMsg::Note(n.clone()).to_line()),
+                Some(HookMsg::Note(n.clone()))
+            );
         }
         let english = |b: InviteBlock| b.english();
         assert_eq!(
@@ -745,7 +987,10 @@ mod tests {
             english(InviteBlock::PhotonRoom("ROOM1".into())),
             "This game has no invites: players on your network join your session from the game's own menu (room ROOM1)"
         );
-        assert_eq!(english(InviteBlock::LayersOff(names(&["eos", "galaxy"]))), "Turned off for this game in PeerParty: eos, galaxy");
+        assert_eq!(
+            english(InviteBlock::LayersOff(names(&["eos", "galaxy"]))),
+            "Turned off for this game in PeerParty: eos, galaxy"
+        );
         assert_eq!(
             english(InviteBlock::Unsupported(names(&["PlayFab Party", "Vivox"]))),
             "Not supported for this game yet: PeerParty can't hand it an invite through PlayFab Party or Vivox"
@@ -766,7 +1011,10 @@ mod tests {
         }
         let n = Notice::join_in_browser("Alex");
         assert_eq!(Notice::from_json(&n.to_json()), n);
-        assert_eq!(n.detail(), "This game joins a server only from its own server list: find Alex's game there");
+        assert_eq!(
+            n.detail(),
+            "This game joins a server only from its own server list: find Alex's game there"
+        );
     }
 
     /// A note from an older hook (no code), or with a code this build doesn't know or
@@ -774,40 +1022,88 @@ mod tests {
     #[test]
     fn notes_without_a_known_code_are_text() {
         let old = Json::parse(r#"{"t":"note","title":"Invite sent","detail":"To Alex"}"#).unwrap();
-        assert_eq!(HookMsg::from_json(&old), Some(HookMsg::Note(Notice::text("Invite sent", "To Alex"))));
-        let future = Json::parse(r#"{"t":"note","code":"from_the_future","title":"T","detail":"D"}"#).unwrap();
+        assert_eq!(
+            HookMsg::from_json(&old),
+            Some(HookMsg::Note(Notice::text("Invite sent", "To Alex")))
+        );
+        let future =
+            Json::parse(r#"{"t":"note","code":"from_the_future","title":"T","detail":"D"}"#)
+                .unwrap();
         assert_eq!(Notice::from_json(&future), Notice::text("T", "D"));
-        let no_reason = Json::parse(r#"{"t":"note","code":"cant_invite","title":"Can't invite","detail":"why"}"#).unwrap();
-        assert_eq!(Notice::from_json(&no_reason), Notice::text("Can't invite", "why"));
+        let no_reason = Json::parse(
+            r#"{"t":"note","code":"cant_invite","title":"Can't invite","detail":"why"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Notice::from_json(&no_reason),
+            Notice::text("Can't invite", "why")
+        );
         let n = Notice::from_json(&Json::parse(r#"{"t":"note","code":"cant_invite","reason":{"code":"layers_off","items":["steam"]}}"#).unwrap());
         assert_eq!(n.code, NoticeCode::CantInvite);
         assert_eq!(n.detail(), "Turned off for this game in PeerParty: steam");
         // Lists from the wire are bounded.
-        let many = format!(r#"{{"code":"layers_off","items":[{}]}}"#, vec!["\"x\""; 1000].join(","));
-        assert!(matches!(InviteBlock::from_json(&Json::parse(&many).unwrap()), Some(InviteBlock::LayersOff(v)) if v.len() == MAX_ITEMS));
+        let many = format!(
+            r#"{{"code":"layers_off","items":[{}]}}"#,
+            vec!["\"x\""; 1000].join(",")
+        );
+        assert!(
+            matches!(InviteBlock::from_json(&Json::parse(&many).unwrap()), Some(InviteBlock::LayersOff(v)) if v.len() == MAX_ITEMS)
+        );
     }
 
     #[test]
     fn commands_round_trip() {
         let all = [
             HostMsg::Invite { to: None },
-            HostMsg::Invite { to: Some("00aa".into()) },
+            HostMsg::Invite {
+                to: Some("00aa".into()),
+            },
             HostMsg::Accept { id: u64::MAX },
-            HostMsg::Decline { id: 76561198012345679 },
+            HostMsg::Decline {
+                id: 76561198012345679,
+            },
             HostMsg::Paste,
-            HostMsg::Copy { text: "ROOM1".into() },
-            HostMsg::Join { peer: "00aa".into() },
-            HostMsg::Block { peer: "00aa".into() },
-            HostMsg::Unblock { peer: "00aa".into() },
+            HostMsg::Copy {
+                text: "ROOM1".into(),
+            },
+            HostMsg::Join {
+                peer: "00aa".into(),
+            },
+            HostMsg::Block {
+                peer: "00aa".into(),
+            },
+            HostMsg::Unblock {
+                peer: "00aa".into(),
+            },
             HostMsg::Mic { on: true },
-            HostMsg::Mute { peer: "00aa".into(), on: false },
-            HostMsg::Set { key: "auto_accept".into(), value: "ask".into() },
-            HostMsg::Overlay { visible: true, why: Some("Shift+Tab".into()), pads_held: false },
-            HostMsg::Overlay { visible: false, why: None, pads_held: true },
+            HostMsg::Mute {
+                peer: "00aa".into(),
+                on: false,
+            },
+            HostMsg::Set {
+                key: "auto_accept".into(),
+                value: "ask".into(),
+            },
+            HostMsg::Overlay {
+                visible: true,
+                why: Some("Shift+Tab".into()),
+                pads_held: false,
+            },
+            HostMsg::Overlay {
+                visible: false,
+                why: None,
+                pads_held: true,
+            },
             HostMsg::PadsHeld { on: false },
-            HostMsg::Hotkeys { vks: vec![0x09, 0x72] },
-            HostMsg::Note { text: "overlay: hello".into() },
-            HostMsg::Frame { name: r"Local\peerparty-frame-1-00".into() },
+            HostMsg::Hotkeys {
+                vks: vec![0x09, 0x72],
+            },
+            HostMsg::Note {
+                text: "overlay: hello".into(),
+            },
+            HostMsg::Frame {
+                name: r"Local\peerparty-frame-1-00".into(),
+            },
         ];
         for m in all {
             let line = m.to_line();
@@ -815,10 +1111,27 @@ mod tests {
             assert_eq!(HostMsg::from_line(&line), Some(m), "{line}");
         }
         // What the launcher sends today reads the same.
-        assert_eq!(HostMsg::from_line(r#"{"t":"invite","to":null}"#), Some(HostMsg::Invite { to: None }));
-        assert_eq!(HostMsg::from_line(r#"{"t":"accept","id":12}"#), Some(HostMsg::Accept { id: 12 }));
-        assert_eq!(HostMsg::from_line(r#"{"t":"accept","id":12.0}"#), Some(HostMsg::Accept { id: 12 }), "an older writer's float");
-        assert_eq!(HostMsg::from_line(r#"{"t":"overlay","visible":true,"why":"the game"}"#), Some(HostMsg::Overlay { visible: true, why: Some("the game".into()), pads_held: false }));
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"invite","to":null}"#),
+            Some(HostMsg::Invite { to: None })
+        );
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"accept","id":12}"#),
+            Some(HostMsg::Accept { id: 12 })
+        );
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"accept","id":12.0}"#),
+            Some(HostMsg::Accept { id: 12 }),
+            "an older writer's float"
+        );
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"overlay","visible":true,"why":"the game"}"#),
+            Some(HostMsg::Overlay {
+                visible: true,
+                why: Some("the game".into()),
+                pads_held: false
+            })
+        );
         assert_eq!(HostMsg::from_line(r#"{"t":"accept"}"#), None, "no id");
         assert_eq!(HostMsg::from_line(r#"{"t":"nothing"}"#), None);
         assert_eq!(HostMsg::from_line("not json"), None);
@@ -828,16 +1141,30 @@ mod tests {
     fn hook_messages_round_trip() {
         let state = Json::parse(r#"{"t":"state","pid":4242,"me":{"id":"00aa","name":"Alex","slot":1},"pending":[{"id":18446744073709551615,"name":"Sam"}]}"#).unwrap();
         let m = HookMsg::from_json(&state).unwrap();
-        let HookMsg::State(v) = &m else { panic!("{m:?}") };
-        assert_eq!(v.get("pending").as_arr()[0].get("id").as_u64(), Some(u64::MAX));
+        let HookMsg::State(v) = &m else {
+            panic!("{m:?}")
+        };
+        assert_eq!(
+            v.get("pending").as_arr()[0].get("id").as_u64(),
+            Some(u64::MAX)
+        );
         assert_eq!(HookMsg::from_line(&m.to_line()), Some(m.clone()));
         // A state built without its `t` gets one, first.
         let bare = HookMsg::State(Json::obj(vec![("pid", Json::u64(1))]));
         assert_eq!(bare.to_line(), r#"{"t":"state","pid":1}"#);
         for m in [
-            HookMsg::Open { page: "profile".into(), peer: Some("00aa".into()) },
-            HookMsg::Open { page: "friends".into(), peer: None },
-            HookMsg::LocalSaves { service: "PlayFab".into(), path: r"C:\Users\Alex\AppData\Local\peerparty".into() },
+            HookMsg::Open {
+                page: "profile".into(),
+                peer: Some("00aa".into()),
+            },
+            HookMsg::Open {
+                page: "friends".into(),
+                peer: None,
+            },
+            HookMsg::LocalSaves {
+                service: "PlayFab".into(),
+                path: r"C:\Users\Alex\AppData\Local\peerparty".into(),
+            },
             HookMsg::Close,
             HookMsg::CursorLock { on: true },
             HookMsg::CursorHide { hidden: true },
@@ -847,12 +1174,31 @@ mod tests {
         ] {
             assert_eq!(HookMsg::from_line(&m.to_line()), Some(m));
         }
-        assert_eq!(HookMsg::from_line(r#"{"t":"open"}"#), Some(HookMsg::Open { page: "home".into(), peer: None }));
+        assert_eq!(
+            HookMsg::from_line(r#"{"t":"open"}"#),
+            Some(HookMsg::Open {
+                page: "home".into(),
+                peer: None
+            })
+        );
         assert_eq!(HookMsg::from_line(r#"{"t":"unknown"}"#), None);
     }
 
     fn surface() -> SurfaceMsg {
-        SurfaceMsg { pid: 4242, generation: 3, textures: vec![0x2c4, 0x2c8, 0x2cc], content: 0x2d0, release: 0x2d4, width: 1920, height: 1080, format: 87, api: "d3d11".into(), color_space: 12, pixels: None, stride: 0 }
+        SurfaceMsg {
+            pid: 4242,
+            generation: 3,
+            textures: vec![0x2c4, 0x2c8, 0x2cc],
+            content: 0x2d0,
+            release: 0x2d4,
+            width: 1920,
+            height: 1080,
+            format: 87,
+            api: "d3d11".into(),
+            color_space: 12,
+            pixels: None,
+            stride: 0,
+        }
     }
 
     /// The split-screen messages: a copy's place, its input block and capture going down,
@@ -861,7 +1207,12 @@ mod tests {
     fn session_messages_round_trip() {
         use crate::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect};
         let mut spec = InstanceSpec::solo(InstanceId(1), 1);
-        spec.pane = Some(PaneRect { x: 960, y: 0, width: 960, height: 1080 });
+        spec.pane = Some(PaneRect {
+            x: 960,
+            y: 0,
+            width: 960,
+            height: 1080,
+        });
         spec.virtual_width = Some(960);
         spec.virtual_height = Some(1080);
         spec.focus_spoof = true;
@@ -870,29 +1221,95 @@ mod tests {
         for m in [
             HostMsg::Instance(spec.clone()),
             HostMsg::Instance(InstanceSpec::solo(InstanceId(0), 0)),
-            HostMsg::InputShm { name: r"Local\peerparty-input-1-00".into() },
-            HostMsg::Capture { enabled: true, ring: Some(r"Local\peerparty-ring-1-00".into()), event: Some(r"Local\peerparty-frames-00".into()), pace: Some(r"Local\peerparty-pace-1-00".into()), pixels: false },
-            HostMsg::Capture { enabled: true, ring: Some("file:/run/user/1000/peerparty/ring-1-00".into()), event: None, pace: None, pixels: true },
-            HostMsg::Capture { enabled: true, ring: None, event: None, pace: None, pixels: false },
-            HostMsg::Capture { enabled: false, ring: None, event: None, pace: None, pixels: false },
+            HostMsg::InputShm {
+                name: r"Local\peerparty-input-1-00".into(),
+            },
+            HostMsg::Capture {
+                enabled: true,
+                ring: Some(r"Local\peerparty-ring-1-00".into()),
+                event: Some(r"Local\peerparty-frames-00".into()),
+                pace: Some(r"Local\peerparty-pace-1-00".into()),
+                pixels: false,
+            },
+            HostMsg::Capture {
+                enabled: true,
+                ring: Some("file:/run/user/1000/peerparty/ring-1-00".into()),
+                event: None,
+                pace: None,
+                pixels: true,
+            },
+            HostMsg::Capture {
+                enabled: true,
+                ring: None,
+                event: None,
+                pace: None,
+                pixels: false,
+            },
+            HostMsg::Capture {
+                enabled: false,
+                ring: None,
+                event: None,
+                pace: None,
+                pixels: false,
+            },
             HostMsg::DevicesChanged,
-            HostMsg::WinInput(WinInput::MouseMove { x: 320, y: 240, buttons: 1 }),
-            HostMsg::WinInput(WinInput::MouseButton { x: 100, y: 200, bit: 1, down: true, buttons: 1 }),
-            HostMsg::WinInput(WinInput::MouseWheel { x: 100, y: 200, delta: -120, buttons: 0 }),
-            HostMsg::WinInput(WinInput::Key { vk: 0x41, down: true }),
+            HostMsg::WinInput(WinInput::MouseMove {
+                x: 320,
+                y: 240,
+                buttons: 1,
+            }),
+            HostMsg::WinInput(WinInput::MouseButton {
+                x: 100,
+                y: 200,
+                bit: 1,
+                down: true,
+                buttons: 1,
+            }),
+            HostMsg::WinInput(WinInput::MouseWheel {
+                x: 100,
+                y: 200,
+                delta: -120,
+                buttons: 0,
+            }),
+            HostMsg::WinInput(WinInput::Key {
+                vk: 0x41,
+                down: true,
+            }),
         ] {
             let line = m.to_line();
             assert!(!line.contains('\n'));
             assert_eq!(HostMsg::from_line(&line), Some(m), "{line}");
         }
         assert_eq!(
-            HostMsg::Capture { enabled: false, ring: None, event: None, pace: None, pixels: false }.to_line(),
+            HostMsg::Capture {
+                enabled: false,
+                ring: None,
+                event: None,
+                pace: None,
+                pixels: false
+            }
+            .to_line(),
             r#"{"t":"capture","enabled":false,"ring":null,"event":null,"pixels":false}"#
         );
-        assert_eq!(HostMsg::InputShm { name: "x".into() }.to_line(), r#"{"t":"input_shm","name":"x"}"#);
+        assert_eq!(
+            HostMsg::InputShm { name: "x".into() }.to_line(),
+            r#"{"t":"input_shm","name":"x"}"#
+        );
         // The least a launcher writes, and what lacks what it needs.
-        assert_eq!(HostMsg::from_line(r#"{"t":"instance","spec":{"id":2,"slot":1}}"#), Some(HostMsg::Instance(InstanceSpec::solo(InstanceId(2), 1))));
-        assert_eq!(HostMsg::from_line(r#"{"t":"capture"}"#), Some(HostMsg::Capture { enabled: false, ring: None, event: None, pace: None, pixels: false }));
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"instance","spec":{"id":2,"slot":1}}"#),
+            Some(HostMsg::Instance(InstanceSpec::solo(InstanceId(2), 1)))
+        );
+        assert_eq!(
+            HostMsg::from_line(r#"{"t":"capture"}"#),
+            Some(HostMsg::Capture {
+                enabled: false,
+                ring: None,
+                event: None,
+                pace: None,
+                pixels: false
+            })
+        );
         for bad in [
             r#"{"t":"instance"}"#,
             r#"{"t":"instance","spec":null}"#,
@@ -906,10 +1323,27 @@ mod tests {
         }
 
         for m in [
-            HookMsg::Viewport { width: 3840, height: 2160, hwnd: u64::MAX, api: "d3d12".into() },
-            HookMsg::Viewport { width: 1, height: 1, hwnd: 0, api: String::new() },
+            HookMsg::Viewport {
+                width: 3840,
+                height: 2160,
+                hwnd: u64::MAX,
+                api: "d3d12".into(),
+            },
+            HookMsg::Viewport {
+                width: 1,
+                height: 1,
+                hwnd: 0,
+                api: String::new(),
+            },
             HookMsg::Surface(surface()),
-            HookMsg::Surface(SurfaceMsg { textures: vec![u64::MAX; 3], width: u32::MAX, format: 0, api: String::new(), color_space: 0, ..surface() }),
+            HookMsg::Surface(SurfaceMsg {
+                textures: vec![u64::MAX; 3],
+                width: u32::MAX,
+                format: 0,
+                api: String::new(),
+                color_space: 0,
+                ..surface()
+            }),
             HookMsg::Surface(SurfaceMsg {
                 textures: Vec::new(),
                 content: 0,
@@ -925,14 +1359,43 @@ mod tests {
             assert_eq!(HookMsg::from_line(&line), Some(m), "{line}");
         }
         assert_eq!(
-            HookMsg::Viewport { width: 1920, height: 1080, hwnd: 0x10a2e, api: "vulkan".into() }.to_line(),
+            HookMsg::Viewport {
+                width: 1920,
+                height: 1080,
+                hwnd: 0x10a2e,
+                api: "vulkan".into()
+            }
+            .to_line(),
             r#"{"t":"viewport","width":1920,"height":1080,"hwnd":68142,"api":"vulkan"}"#
         );
         // What an older or plainer hook leaves out has its default.
-        assert_eq!(HookMsg::from_line(r#"{"t":"viewport","width":800,"height":600}"#), Some(HookMsg::Viewport { width: 800, height: 600, hwnd: 0, api: String::new() }));
         assert_eq!(
-            HookMsg::from_line(r#"{"t":"surface","pid":9,"generation":1,"textures":[4,8,12],"content":16,"release":20,"width":2,"height":3}"#),
-            Some(HookMsg::Surface(SurfaceMsg { pid: 9, generation: 1, textures: vec![4, 8, 12], content: 16, release: 20, width: 2, height: 3, format: 0, api: String::new(), color_space: 0, pixels: None, stride: 0 }))
+            HookMsg::from_line(r#"{"t":"viewport","width":800,"height":600}"#),
+            Some(HookMsg::Viewport {
+                width: 800,
+                height: 600,
+                hwnd: 0,
+                api: String::new()
+            })
+        );
+        assert_eq!(
+            HookMsg::from_line(
+                r#"{"t":"surface","pid":9,"generation":1,"textures":[4,8,12],"content":16,"release":20,"width":2,"height":3}"#
+            ),
+            Some(HookMsg::Surface(SurfaceMsg {
+                pid: 9,
+                generation: 1,
+                textures: vec![4, 8, 12],
+                content: 16,
+                release: 20,
+                width: 2,
+                height: 3,
+                format: 0,
+                api: String::new(),
+                color_space: 0,
+                pixels: None,
+                stride: 0
+            }))
         );
         for bad in [
             r#"{"t":"viewport"}"#,
@@ -958,7 +1421,6 @@ mod tests {
             r#"{"t":"surface","pid":9,"generation":1,"pixels":"","width":2,"height":3,"format":87,"stride":8}"#,
             r#"{"t":"surface","pid":9,"generation":1,"pixels":7,"width":2,"height":3,"format":87,"stride":8}"#,
         ] {
-
             assert_eq!(HookMsg::from_line(bad), None, "{bad}");
         }
     }

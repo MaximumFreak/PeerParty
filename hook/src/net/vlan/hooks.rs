@@ -1,7 +1,9 @@
+use super::board::{board_mcast_op, board_port_op};
+use super::routing::{
+    copy_with_addr, is_udp_socket, parse_sa, real_bind_addr, real_sockname, rewrite_local_addr,
+};
 #[allow(unused_imports)]
 use super::*;
-use super::board::{board_mcast_op, board_port_op};
-use super::routing::{copy_with_addr, is_udp_socket, parse_sa, real_bind_addr, real_sockname, rewrite_local_addr};
 
 // --- Winsock detours (`bind`, `listen`, `getsockname`, `setsockopt`, `closesocket`, `gethostname`) ---
 
@@ -27,22 +29,61 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     }
     init();
     let mut n = 0;
-    n += hook_one(exports, "bind", |a| arm(&BIND, unsafe { std::mem::transmute::<*const (), Bind>(a) }, detour_bind, "bind"));
-    n += hook_one(exports, "listen", |a| arm(&LISTEN, unsafe { std::mem::transmute::<*const (), Listen>(a) }, detour_listen, "listen"));
+    n += hook_one(exports, "bind", |a| {
+        arm(
+            &BIND,
+            unsafe { std::mem::transmute::<*const (), Bind>(a) },
+            detour_bind,
+            "bind",
+        )
+    });
+    n += hook_one(exports, "listen", |a| {
+        arm(
+            &LISTEN,
+            unsafe { std::mem::transmute::<*const (), Listen>(a) },
+            detour_listen,
+            "listen",
+        )
+    });
     n += hook_one(exports, "getsockname", |a| {
-        arm(&GETSOCKNAME, unsafe { std::mem::transmute::<*const (), GetSockName>(a) }, detour_getsockname, "getsockname")
+        arm(
+            &GETSOCKNAME,
+            unsafe { std::mem::transmute::<*const (), GetSockName>(a) },
+            detour_getsockname,
+            "getsockname",
+        )
     });
     n += hook_one(exports, "setsockopt", |a| {
-        arm(&SETSOCKOPT, unsafe { std::mem::transmute::<*const (), SetSockOpt>(a) }, detour_setsockopt, "setsockopt")
+        arm(
+            &SETSOCKOPT,
+            unsafe { std::mem::transmute::<*const (), SetSockOpt>(a) },
+            detour_setsockopt,
+            "setsockopt",
+        )
     });
     n += hook_one(exports, "closesocket", |a| {
-        arm(&CLOSESOCKET, unsafe { std::mem::transmute::<*const (), CloseSocket>(a) }, detour_closesocket, "closesocket")
+        arm(
+            &CLOSESOCKET,
+            unsafe { std::mem::transmute::<*const (), CloseSocket>(a) },
+            detour_closesocket,
+            "closesocket",
+        )
     });
     n += hook_one(exports, "gethostname", |a| {
-        arm(&GETHOSTNAME, unsafe { std::mem::transmute::<*const (), GetHostName>(a) }, detour_gethostname, "gethostname")
+        arm(
+            &GETHOSTNAME,
+            unsafe { std::mem::transmute::<*const (), GetHostName>(a) },
+            detour_gethostname,
+            "gethostname",
+        )
     });
     n += hook_one(exports, "GetHostNameW", |a| {
-        arm(&GETHOSTNAMEW, unsafe { std::mem::transmute::<*const (), GetHostNameW>(a) }, detour_gethostnamew, "GetHostNameW")
+        arm(
+            &GETHOSTNAMEW,
+            unsafe { std::mem::transmute::<*const (), GetHostNameW>(a) },
+            detour_gethostnamew,
+            "GetHostNameW",
+        )
     });
     n
 }
@@ -129,7 +170,10 @@ crate::sys::ffi::ffi_fn! {
 
 /// Binds a `DeferredTcp` socket onto `backing_ip:0` and promotes its `SOCKETS` entry
 /// to `VlanBound`. Drops `SOCKETS` before calling WinSock or updating the map.
-pub(super) unsafe fn materialize_deferred_tcp(s: usize, backing_ip: Ipv4Addr) -> Option<Result<u16, i32>> {
+pub(super) unsafe fn materialize_deferred_tcp(
+    s: usize,
+    backing_ip: Ipv4Addr,
+) -> Option<Result<u16, i32>> {
     let v6 = match crate::sys::lock(&SOCKETS).get(&s).copied() {
         Some(SockKind::DeferredTcp { v6 }) => v6,
         _ => return None,
@@ -138,10 +182,20 @@ pub(super) unsafe fn materialize_deferred_tcp(s: usize, backing_ip: Ipv4Addr) ->
     if rc != 0 {
         return Some(Err(rc));
     }
-    let port = unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0);
+    let port = unsafe { real_sockname(s) }
+        .map(|(a, _)| a.port())
+        .unwrap_or(0);
     let mut map = crate::sys::lock(&SOCKETS);
     if matches!(map.get(&s), Some(SockKind::DeferredTcp { .. })) {
-        map.insert(s, SockKind::VlanBound { is_udp: false, port, v6, mcast_loop: false });
+        map.insert(
+            s,
+            SockKind::VlanBound {
+                is_udp: false,
+                port,
+                v6,
+                mcast_loop: false,
+            },
+        );
     }
     Some(Ok(port))
 }
@@ -353,11 +407,20 @@ crate::sys::ffi::ffi_fn! {
 
 // --- iphlpapi.dll adapter enumeration hooks -------------------------------------------
 
-pub(super) type GetAdaptersAddressesFn = unsafe extern "system" fn(u32, u32, *mut core::ffi::c_void, *mut IP_ADAPTER_ADDRESSES_LH, *mut u32) -> u32;
-pub(super) type GetAdaptersInfoFn = unsafe extern "system" fn(*mut IP_ADAPTER_INFO, *mut u32) -> u32;
-pub(super) type GetIpAddrTableFn = unsafe extern "system" fn(*mut MIB_IPADDRTABLE, *mut u32, i32) -> u32;
+pub(super) type GetAdaptersAddressesFn = unsafe extern "system" fn(
+    u32,
+    u32,
+    *mut core::ffi::c_void,
+    *mut IP_ADAPTER_ADDRESSES_LH,
+    *mut u32,
+) -> u32;
+pub(super) type GetAdaptersInfoFn =
+    unsafe extern "system" fn(*mut IP_ADAPTER_INFO, *mut u32) -> u32;
+pub(super) type GetIpAddrTableFn =
+    unsafe extern "system" fn(*mut MIB_IPADDRTABLE, *mut u32, i32) -> u32;
 
-pub(super) static GET_ADAPTERS_ADDRESSES: OnceLock<GenericDetour<GetAdaptersAddressesFn>> = OnceLock::new();
+pub(super) static GET_ADAPTERS_ADDRESSES: OnceLock<GenericDetour<GetAdaptersAddressesFn>> =
+    OnceLock::new();
 pub(super) static GET_ADAPTERS_INFO: OnceLock<GenericDetour<GetAdaptersInfoFn>> = OnceLock::new();
 pub(super) static GET_IP_ADDR_TABLE: OnceLock<GenericDetour<GetIpAddrTableFn>> = OnceLock::new();
 
@@ -368,13 +431,28 @@ pub fn attach_iphlpapi(exports: &[Export]) -> usize {
     init();
     let mut n = 0;
     n += hook_one(exports, "GetAdaptersAddresses", |a| {
-        arm(&GET_ADAPTERS_ADDRESSES, unsafe { std::mem::transmute::<*const (), GetAdaptersAddressesFn>(a) }, detour_get_adapters_addresses, "GetAdaptersAddresses")
+        arm(
+            &GET_ADAPTERS_ADDRESSES,
+            unsafe { std::mem::transmute::<*const (), GetAdaptersAddressesFn>(a) },
+            detour_get_adapters_addresses,
+            "GetAdaptersAddresses",
+        )
     });
     n += hook_one(exports, "GetAdaptersInfo", |a| {
-        arm(&GET_ADAPTERS_INFO, unsafe { std::mem::transmute::<*const (), GetAdaptersInfoFn>(a) }, detour_get_adapters_info, "GetAdaptersInfo")
+        arm(
+            &GET_ADAPTERS_INFO,
+            unsafe { std::mem::transmute::<*const (), GetAdaptersInfoFn>(a) },
+            detour_get_adapters_info,
+            "GetAdaptersInfo",
+        )
     });
     n += hook_one(exports, "GetIpAddrTable", |a| {
-        arm(&GET_IP_ADDR_TABLE, unsafe { std::mem::transmute::<*const (), GetIpAddrTableFn>(a) }, detour_get_ip_addr_table, "GetIpAddrTable")
+        arm(
+            &GET_IP_ADDR_TABLE,
+            unsafe { std::mem::transmute::<*const (), GetIpAddrTableFn>(a) },
+            detour_get_ip_addr_table,
+            "GetIpAddrTable",
+        )
     });
     n
 }
@@ -519,7 +597,11 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-pub(super) fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> bool) -> usize {
+pub(super) fn hook_one(
+    exports: &[Export],
+    name: &str,
+    install: impl FnOnce(*const ()) -> bool,
+) -> usize {
     crate::sys::detour::hook_one(exports, "vlan", name, install)
 }
 

@@ -9,12 +9,12 @@
 //! fallback to Device Flow if revoked. A pre-filled bug-report link (and QR code) is then
 //! shown with the Gist URL already embedded.
 
+use peerparty_core::sync::Mutex;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use peerparty_core::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
@@ -113,7 +113,12 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
     f.write_all(token.trim().as_bytes())?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     Ok(())
@@ -123,20 +128,32 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
 fn load_token_from(path: &Path) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 #[cfg(windows)]
 fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let plain = token.trim().as_bytes();
-    let in_blob = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
-    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
         CryptProtectData(
             &in_blob,
@@ -151,7 +168,8 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
     if ok == 0 || out_blob.pbData.is_null() {
         return Err(std::io::Error::last_os_error());
     }
-    let protected = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    let protected =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     unsafe { LocalFree(out_blob.pbData.cast()) };
     fs::write(path, protected)
 }
@@ -159,14 +177,22 @@ fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
 #[cfg(windows)]
 fn load_token_from(path: &Path) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
 
     let protected = fs::read(path).ok()?;
     if protected.is_empty() {
         return None;
     }
-    let in_blob = CRYPT_INTEGER_BLOB { cbData: protected.len() as u32, pbData: protected.as_ptr() as *mut u8 };
-    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: protected.len() as u32,
+        pbData: protected.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
         CryptUnprotectData(
             &in_blob,
@@ -181,11 +207,16 @@ fn load_token_from(path: &Path) -> Option<String> {
     if ok == 0 || out_blob.pbData.is_null() {
         return None;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    let bytes =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     unsafe { LocalFree(out_blob.pbData.cast()) };
     let text = String::from_utf8(bytes).ok()?;
     let trimmed = text.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// Only HTTP 401 indicates an invalid, expired, or revoked OAuth token. HTTP 403 on
@@ -233,20 +264,29 @@ pub fn run_cli() -> Result<u32, String> {
     let log_dir = crate::platform::logs_dir();
     let bundle = build_bundle(&log_dir)?;
     let file_count = bundle.log_count;
-    eprintln!("peerparty: bundled {file_count} redacted log file(s) from {}", log_dir.display());
+    eprintln!(
+        "peerparty: bundled {file_count} redacted log file(s) from {}",
+        log_dir.display()
+    );
 
     let gist_url = if let Some(saved) = load_saved_token() {
         eprintln!("Uploading secret Gist using saved GitHub sign-in...");
         match upload_gist(&saved, &bundle) {
             Ok(url) => Some(url),
             Err(e) if is_auth_error(&e) => {
-                crate::launch::shell_note(&format!("log-upload: saved GitHub token rejected ({e}); clearing saved token"));
+                crate::launch::shell_note(&format!(
+                    "log-upload: saved GitHub token rejected ({e}); clearing saved token"
+                ));
                 let _ = fs::remove_file(token_path());
-                eprintln!("Saved GitHub sign-in expired or was revoked; starting a fresh sign-in...");
+                eprintln!(
+                    "Saved GitHub sign-in expired or was revoked; starting a fresh sign-in..."
+                );
                 None
             }
             Err(e) if is_forbidden_error(&e) => {
-                crate::launch::shell_note(&format!("log-upload: GitHub returned 403 ({e}); keeping saved token"));
+                crate::launch::shell_note(&format!(
+                    "log-upload: GitHub returned 403 ({e}); keeping saved token"
+                ));
                 return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
             }
             Err(e) => return Err(e),
@@ -287,7 +327,11 @@ pub fn run_cli() -> Result<u32, String> {
     Ok(0)
 }
 
-fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) -> Result<(), String> {
+fn run_flow(
+    generation: u64,
+    log_dir: &Path,
+    wake: &(dyn Fn() + Send + Sync),
+) -> Result<(), String> {
     let bundle = build_bundle(log_dir)?;
     let file_count = bundle.log_count;
     let cid = client_id();
@@ -299,18 +343,30 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
         match upload_gist(&saved, &bundle) {
             Ok(gist_url) => {
                 let issue_url = build_issue_url(&gist_url);
-                set_status(generation, Status::Done { gist_url, issue_url, file_count }, wake);
+                set_status(
+                    generation,
+                    Status::Done {
+                        gist_url,
+                        issue_url,
+                        file_count,
+                    },
+                    wake,
+                );
                 return Ok(());
             }
             Err(e) if is_auth_error(&e) => {
-                crate::launch::shell_note(&format!("log-upload: saved GitHub token rejected ({e}); clearing saved token"));
+                crate::launch::shell_note(&format!(
+                    "log-upload: saved GitHub token rejected ({e}); clearing saved token"
+                ));
                 let _ = fs::remove_file(token_path());
                 if !set_status(generation, Status::RequestingCode, wake) {
                     return Ok(());
                 }
             }
             Err(e) if is_forbidden_error(&e) => {
-                crate::launch::shell_note(&format!("log-upload: GitHub returned 403 ({e}); keeping saved token"));
+                crate::launch::shell_note(&format!(
+                    "log-upload: GitHub returned 403 ({e}); keeping saved token"
+                ));
                 return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
             }
             Err(e) => return Err(e),
@@ -343,7 +399,15 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
         return Ok(());
     }
     let issue_url = build_issue_url(&gist_url);
-    set_status(generation, Status::Done { gist_url, issue_url, file_count }, wake);
+    set_status(
+        generation,
+        Status::Done {
+            gist_url,
+            issue_url,
+            file_count,
+        },
+        wake,
+    );
     Ok(())
 }
 
@@ -377,7 +441,9 @@ fn collect_log_paths(log_dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 fn build_bundle(log_dir: &Path) -> Result<LogBundle, String> {
     let paths = collect_log_paths(log_dir);
     if paths.is_empty() {
-        return Err("No PeerParty log files found yet. Launch a game through PeerParty first.".into());
+        return Err(
+            "No PeerParty log files found yet. Launch a game through PeerParty first.".into(),
+        );
     }
 
     let mut files = BTreeMap::new();
@@ -389,7 +455,9 @@ fn build_bundle(log_dir: &Path) -> Result<LogBundle, String> {
             break;
         }
         let remaining = (MAX_TOTAL_BYTES - total).min(MAX_FILE_BYTES);
-        let Ok((bytes, truncated)) = read_tail(path, remaining) else { continue };
+        let Ok((bytes, truncated)) = read_tail(path, remaining) else {
+            continue;
+        };
         let slice = if truncated {
             // Advance to the next newline so we don't split a UTF-8 sequence or line mid-way.
             let nl = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
@@ -413,7 +481,10 @@ fn build_bundle(log_dir: &Path) -> Result<LogBundle, String> {
 
         let name = safe_gist_filename(path, &files);
         total += redacted.len();
-        manifest.push(format!("- {name} ({orig_len} bytes{})", if truncated { ", tail" } else { "" }));
+        manifest.push(format!(
+            "- {name} ({orig_len} bytes{})",
+            if truncated { ", tail" } else { "" }
+        ));
         files.insert(name, redacted);
     }
 
@@ -445,13 +516,26 @@ fn read_tail(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)> 
 }
 
 fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> String {
-    let raw = path.file_name().and_then(|s| s.to_str()).unwrap_or("peerparty.log");
+    let raw = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("peerparty.log");
     let redacted = peerparty_core::redact::log_line(raw);
     let base: String = redacted
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    let base = if base.is_empty() { "peerparty.log".to_string() } else { base };
+    let base = if base.is_empty() {
+        "peerparty.log".to_string()
+    } else {
+        base
+    };
     if !existing.contains_key(&base) {
         return base;
     }
@@ -466,26 +550,51 @@ fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> Strin
 
 fn system_info_text(manifest: &[String]) -> String {
     let mut out = String::new();
-    let sha = if BUILD_SHA.is_empty() { "dev" } else { &BUILD_SHA[..BUILD_SHA.len().min(7)] };
-    if crate::update::is_nightly_build() {
-        out.push_str(&format!("PeerParty: {} (base v{})\n", crate::update::current_version_tag(), env!("CARGO_PKG_VERSION")));
+    let sha = if BUILD_SHA.is_empty() {
+        "dev"
     } else {
-        out.push_str(&format!("PeerParty: {} ({sha})\n", crate::update::current_version_tag()));
+        &BUILD_SHA[..BUILD_SHA.len().min(7)]
+    };
+    if crate::update::is_nightly_build() {
+        out.push_str(&format!(
+            "PeerParty: {} (base v{})\n",
+            crate::update::current_version_tag(),
+            env!("CARGO_PKG_VERSION")
+        ));
+    } else {
+        out.push_str(&format!(
+            "PeerParty: {} ({sha})\n",
+            crate::update::current_version_tag()
+        ));
     }
-    out.push_str(&format!("OS: {}/{}\n", std::env::consts::OS, std::env::consts::ARCH));
+    out.push_str(&format!(
+        "OS: {}/{}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
     #[cfg(target_os = "linux")]
     {
         if let Ok(os_release) = fs::read_to_string("/etc/os-release") {
             for key in ["PRETTY_NAME=", "VERSION_ID="] {
                 if let Some(line) = os_release.lines().find(|l| l.starts_with(key)) {
                     let val = line[key.len()..].trim().trim_matches('"');
-                    let label = if key.starts_with("PRETTY") { "Distro" } else { "Distro Version" };
-                    out.push_str(&format!("{label}: {}\n", peerparty_core::redact::log_line(val)));
+                    let label = if key.starts_with("PRETTY") {
+                        "Distro"
+                    } else {
+                        "Distro Version"
+                    };
+                    out.push_str(&format!(
+                        "{label}: {}\n",
+                        peerparty_core::redact::log_line(val)
+                    ));
                 }
             }
         }
         let gaming = crate::backend::linux::display::in_gamescope();
-        out.push_str(&format!("SteamOS Gaming Mode: {}\n", if gaming { "yes" } else { "no" }));
+        out.push_str(&format!(
+            "SteamOS Gaming Mode: {}\n",
+            if gaming { "yes" } else { "no" }
+        ));
     }
     out.push_str("\nAttached logs:\n");
     for item in manifest {
@@ -535,11 +644,15 @@ fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, String> {
     let url = format!("{GITHUB}/login/device/code");
     let resp = http::post(
         &url,
-        &[("Accept", "application/json"), ("Content-Type", "application/json")],
+        &[
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json"),
+        ],
         body.as_bytes(),
         MAX_RESPONSE_BYTES,
     )?;
-    let parsed: DeviceCodeResponse = serde_json::from_slice(&resp).map_err(|e| format!("GitHub device code response: {e}"))?;
+    let parsed: DeviceCodeResponse =
+        serde_json::from_slice(&resp).map_err(|e| format!("GitHub device code response: {e}"))?;
     let gh_prefix = format!("{GITHUB}/");
     if !parsed.verification_uri.starts_with(&gh_prefix) {
         return Err("unexpected verification URL from GitHub".into());
@@ -550,7 +663,11 @@ fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, String> {
     Ok(parsed)
 }
 
-fn poll_for_token(cid: &str, device: &DeviceCodeResponse, cancelled: impl Fn() -> bool) -> Result<String, String> {
+fn poll_for_token(
+    cid: &str,
+    device: &DeviceCodeResponse,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, String> {
     let mut interval = Duration::from_secs(device.interval.max(5));
     let deadline = Instant::now() + Duration::from_secs(device.expires_in.clamp(60, 1800));
     let body = serde_json::json!({
@@ -576,24 +693,31 @@ fn poll_for_token(cid: &str, device: &DeviceCodeResponse, cancelled: impl Fn() -
         let url = format!("{GITHUB}/login/oauth/access_token");
         let resp = http::post(
             &url,
-            &[("Accept", "application/json"), ("Content-Type", "application/json")],
+            &[
+                ("Accept", "application/json"),
+                ("Content-Type", "application/json"),
+            ],
             body.as_bytes(),
             MAX_RESPONSE_BYTES,
         )?;
-        let parsed: AccessTokenResponse = serde_json::from_slice(&resp).map_err(|e| format!("GitHub token response: {e}"))?;
+        let parsed: AccessTokenResponse =
+            serde_json::from_slice(&resp).map_err(|e| format!("GitHub token response: {e}"))?;
         if let Some(tok) = parsed.access_token.filter(|t| !t.is_empty()) {
             return Ok(tok);
         }
         match parsed.error.as_deref() {
             Some("authorization_pending") => continue,
             Some("slow_down") => {
-                interval = Duration::from_secs(parsed.interval.unwrap_or(interval.as_secs() + 5).max(5));
+                interval =
+                    Duration::from_secs(parsed.interval.unwrap_or(interval.as_secs() + 5).max(5));
                 continue;
             }
             Some("expired_token") => return Err("GitHub sign-in code expired. Try again.".into()),
             Some("access_denied") => return Err("GitHub authorization was cancelled.".into()),
             Some(other) => {
-                let desc = parsed.error_description.unwrap_or_else(|| other.to_string());
+                let desc = parsed
+                    .error_description
+                    .unwrap_or_else(|| other.to_string());
                 return Err(format!("GitHub sign-in failed: {desc}"));
             }
             None => return Err("GitHub returned neither a token nor an error.".into()),
@@ -626,7 +750,8 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
         body.as_bytes(),
         MAX_GIST_RESPONSE_BYTES,
     )?;
-    let parsed: GistResponse = serde_json::from_slice(&resp).map_err(|e| format!("GitHub Gist response: {e}"))?;
+    let parsed: GistResponse =
+        serde_json::from_slice(&resp).map_err(|e| format!("GitHub Gist response: {e}"))?;
     let gist_prefix = format!("{GIST_HOST}/");
     if !parsed.html_url.starts_with(&gist_prefix) {
         return Err("unexpected Gist URL from GitHub".into());
@@ -641,14 +766,19 @@ pub fn build_issue_url(gist_url: &str) -> String {
         std::env::consts::OS,
         std::env::consts::ARCH
     );
-    format!("https://github.com/{REPO}/issues/new?labels=bug&body={}", percent_encode(&body))
+    format!(
+        "https://github.com/{REPO}/issues/new?labels=bug&body={}",
+        percent_encode(&body)
+    )
 }
 
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -665,15 +795,24 @@ mod tests {
         let url = build_issue_url(&gist);
         assert!(url.starts_with(&format!("{GITHUB}/{REPO}/issues/new?labels=bug&body=")));
         assert!(url.contains("gist.github.com"));
-        assert!(QrCode::encode(url.as_bytes()).is_some(), "issue URL ({} bytes) should fit in QR", url.len());
+        assert!(
+            QrCode::encode(url.as_bytes()).is_some(),
+            "issue URL ({} bytes) should fit in QR",
+            url.len()
+        );
     }
 
     #[test]
     fn bundle_redacts_and_truncates_logs() {
-        let dir = std::env::temp_dir().join(format!("peerparty-log-upload-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-log-upload-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("game-1.log"), "ok line\npath=/home/alice/games/foo\nmail=alice@example.com\n").unwrap();
+        fs::write(
+            dir.join("game-1.log"),
+            "ok line\npath=/home/alice/games/foo\nmail=alice@example.com\n",
+        )
+        .unwrap();
         fs::write(dir.join("empty.log"), "").unwrap();
 
         let bundle = build_bundle(&dir).unwrap();
@@ -682,8 +821,14 @@ mod tests {
         assert_eq!(bundle.log_count, 1);
         assert!(bundle.files.contains_key("00-system-info.txt"));
         let content = bundle.files.get("game-1.log").unwrap();
-        assert!(!content.contains("alice"), "username should be redacted: {content}");
-        assert!(!content.contains("example.com"), "email should be redacted: {content}");
+        assert!(
+            !content.contains("alice"),
+            "username should be redacted: {content}"
+        );
+        assert!(
+            !content.contains("example.com"),
+            "email should be redacted: {content}"
+        );
     }
 
     #[test]
@@ -692,14 +837,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("github-gist-token");
         save_token_to(&path, "gho_testToken12345").unwrap();
-        assert_eq!(load_token_from(&path).as_deref(), Some("gho_testToken12345"));
+        assert_eq!(
+            load_token_from(&path).as_deref(),
+            Some("gho_testToken12345")
+        );
         let _ = fs::remove_dir_all(&dir);
 
         assert!(is_auth_error("HTTP 401"));
-        assert!(is_auth_error("curl: (22) The requested URL returned error: 401"));
+        assert!(is_auth_error(
+            "curl: (22) The requested URL returned error: 401"
+        ));
         assert!(!is_auth_error("HTTP 403"));
         assert!(is_forbidden_error("HTTP 403"));
-        assert!(is_forbidden_error("curl: (22) The requested URL returned error: 403"));
+        assert!(is_forbidden_error(
+            "curl: (22) The requested URL returned error: 403"
+        ));
         assert!(!is_auth_error("HTTP 500"));
         assert!(!is_auth_error("could not resolve host"));
     }

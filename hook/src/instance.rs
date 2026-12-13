@@ -19,12 +19,14 @@
 //! any named object the game finds already there that isn't renamed is logged once by
 //! name.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::log;
@@ -36,13 +38,17 @@ type CreateMutexExW =
     unsafe extern "system" fn(*const core::ffi::c_void, *const u16, u32, u32) -> isize;
 type OpenMutexW = unsafe extern "system" fn(u32, i32, *const u16) -> isize;
 /// CreateEventW: (attributes, manual reset, initial state, name).
-type CreateEventW = unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16) -> isize;
+type CreateEventW =
+    unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16) -> isize;
 /// CreateSemaphoreW: (attributes, initial count, maximum, name).
-type CreateSemaphoreW = unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16) -> isize;
+type CreateSemaphoreW =
+    unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16) -> isize;
 /// CreateSemaphoreExW: (attributes, initial, maximum, name, flags, access).
-type CreateSemaphoreExW = unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16, u32, u32) -> isize;
+type CreateSemaphoreExW =
+    unsafe extern "system" fn(*const core::ffi::c_void, i32, i32, *const u16, u32, u32) -> isize;
 /// CreateFileMappingW: (file, attributes, protection, size high, size low, name).
-type CreateFileMappingW = unsafe extern "system" fn(isize, *const core::ffi::c_void, u32, u32, u32, *const u16) -> isize;
+type CreateFileMappingW =
+    unsafe extern "system" fn(isize, *const core::ffi::c_void, u32, u32, u32, *const u16) -> isize;
 
 macro_rules! detours {
     ($($name:ident : $ty:ty;)*) => {
@@ -97,7 +103,9 @@ fn single_instance(name: &str, stem: &str) -> bool {
     }
     let lower = name.to_ascii_lowercase();
     let bare = lower.rsplit('\\').next().unwrap_or(&lower);
-    bare.contains("instance") || bare.contains("singleton") || (stem.len() >= 4 && bare.contains(stem))
+    bare.contains("instance")
+        || bare.contains("singleton")
+        || (stem.len() >= 4 && bare.contains(stem))
 }
 
 /// Whether `name` is an SDK's, Windows' or PeerParty's object (`NEVER`): shared with
@@ -166,7 +174,10 @@ fn game_dirs() -> &'static Vec<String> {
         if let Some(root) = crate::config::HookConfig::global().game_root.as_deref() {
             push(root);
         }
-        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())) {
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+        {
             push(&dir);
         }
         out
@@ -176,8 +187,10 @@ fn game_dirs() -> &'static Vec<String> {
 /// Classifies a module by its full path (lower case) against the game's directories.
 fn classify_path(path: &str, dirs: &[String]) -> Caller {
     let file = path.rsplit('\\').next().unwrap_or(path);
-    if matches!(file, "kernelbase.dll" | "kernel32.dll" | "ntdll.dll" | "ucrtbase.dll" | "ucrtbased.dll")
-        || file.starts_with("vcruntime")
+    if matches!(
+        file,
+        "kernelbase.dll" | "kernel32.dll" | "ntdll.dll" | "ucrtbase.dll" | "ucrtbased.dll"
+    ) || file.starts_with("vcruntime")
         || file.starts_with("msvcr")
         || file.starts_with("msvcp")
         || file.starts_with("api-ms-win-")
@@ -207,7 +220,13 @@ fn caller_kind(m: usize) -> (Caller, String) {
         return (*k, name.clone());
     }
     let mut buf = [0u16; 520];
-    let len = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(m as _, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let len = unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(
+            m as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
     let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
     let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
     let kind = classify_path(&path, game_dirs());
@@ -222,17 +241,31 @@ fn caller_kind(m: usize) -> (Caller, String) {
 /// and kernel/CRT wrappers only), returns that module's filename.
 #[inline(never)]
 fn game_caller() -> Option<String> {
-    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW,
+    };
     let mut frames = [std::ptr::null_mut(); 12];
-    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let n = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
+            1,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
     let owner = |addr: usize| {
         let mut m = std::ptr::null_mut();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0).then_some(m as usize)
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
+            .then_some(m as usize)
     };
     let ours = owner(game_caller as *const () as usize);
     for &f in &frames[..n.min(frames.len())] {
-        let Some(m) = owner(f as usize) else { return None };
+        let Some(m) = owner(f as usize) else {
+            return None;
+        };
         if Some(m) == ours {
             continue;
         }
@@ -250,7 +283,13 @@ fn game_caller() -> Option<String> {
 fn stem() -> &'static str {
     static STEM: OnceLock<String> = OnceLock::new();
     STEM.get_or_init(|| {
-        std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase())).unwrap_or_default()
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            })
+            .unwrap_or_default()
     })
 }
 
@@ -274,14 +313,70 @@ pub fn attach_kernelbase(exports: &[Export]) -> usize {
         let target: OpenMutexW = unsafe { std::mem::transmute(addr) };
         arm(&OPEN, target, detour_open, "OpenMutexW")
     });
-    n += hook_one(exports, "CreateEventW", |a| arm(&EVENT, unsafe { std::mem::transmute::<*const (), CreateEventW>(a) }, detour_event, "CreateEventW"));
-    n += hook_one(exports, "CreateEventExW", |a| arm(&EVENT_EX, unsafe { std::mem::transmute::<*const (), CreateMutexExW>(a) }, detour_event_ex, "CreateEventExW"));
-    n += hook_one(exports, "OpenEventW", |a| arm(&OPEN_EVENT, unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) }, detour_open_event, "OpenEventW"));
-    n += hook_one(exports, "CreateSemaphoreW", |a| arm(&SEMAPHORE, unsafe { std::mem::transmute::<*const (), CreateSemaphoreW>(a) }, detour_semaphore, "CreateSemaphoreW"));
-    n += hook_one(exports, "CreateSemaphoreExW", |a| arm(&SEMAPHORE_EX, unsafe { std::mem::transmute::<*const (), CreateSemaphoreExW>(a) }, detour_semaphore_ex, "CreateSemaphoreExW"));
-    n += hook_one(exports, "OpenSemaphoreW", |a| arm(&OPEN_SEMAPHORE, unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) }, detour_open_semaphore, "OpenSemaphoreW"));
-    n += hook_one(exports, "CreateFileMappingW", |a| arm(&MAPPING, unsafe { std::mem::transmute::<*const (), CreateFileMappingW>(a) }, detour_mapping, "CreateFileMappingW"));
-    n += hook_one(exports, "OpenFileMappingW", |a| arm(&OPEN_MAPPING, unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) }, detour_open_mapping, "OpenFileMappingW"));
+    n += hook_one(exports, "CreateEventW", |a| {
+        arm(
+            &EVENT,
+            unsafe { std::mem::transmute::<*const (), CreateEventW>(a) },
+            detour_event,
+            "CreateEventW",
+        )
+    });
+    n += hook_one(exports, "CreateEventExW", |a| {
+        arm(
+            &EVENT_EX,
+            unsafe { std::mem::transmute::<*const (), CreateMutexExW>(a) },
+            detour_event_ex,
+            "CreateEventExW",
+        )
+    });
+    n += hook_one(exports, "OpenEventW", |a| {
+        arm(
+            &OPEN_EVENT,
+            unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
+            detour_open_event,
+            "OpenEventW",
+        )
+    });
+    n += hook_one(exports, "CreateSemaphoreW", |a| {
+        arm(
+            &SEMAPHORE,
+            unsafe { std::mem::transmute::<*const (), CreateSemaphoreW>(a) },
+            detour_semaphore,
+            "CreateSemaphoreW",
+        )
+    });
+    n += hook_one(exports, "CreateSemaphoreExW", |a| {
+        arm(
+            &SEMAPHORE_EX,
+            unsafe { std::mem::transmute::<*const (), CreateSemaphoreExW>(a) },
+            detour_semaphore_ex,
+            "CreateSemaphoreExW",
+        )
+    });
+    n += hook_one(exports, "OpenSemaphoreW", |a| {
+        arm(
+            &OPEN_SEMAPHORE,
+            unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
+            detour_open_semaphore,
+            "OpenSemaphoreW",
+        )
+    });
+    n += hook_one(exports, "CreateFileMappingW", |a| {
+        arm(
+            &MAPPING,
+            unsafe { std::mem::transmute::<*const (), CreateFileMappingW>(a) },
+            detour_mapping,
+            "CreateFileMappingW",
+        )
+    });
+    n += hook_one(exports, "OpenFileMappingW", |a| {
+        arm(
+            &OPEN_MAPPING,
+            unsafe { std::mem::transmute::<*const (), OpenMutexW>(a) },
+            detour_open_mapping,
+            "OpenFileMappingW",
+        )
+    });
     n
 }
 
@@ -299,7 +394,8 @@ where
 /// Normalized keys of caller-isolated sync objects that this process successfully created
 /// via a `Create*` call, so later `Open*` / `Create*` calls on the same name from unpacked
 /// code or helper DLLs in the same process still resolve to this process's renamed object.
-static RENAMED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.renamed", Default::default()));
+static RENAMED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new("instance.renamed", Default::default()));
 const MAX_RENAMED: usize = 512;
 
 /// Normalizes a Win32 sync object name for `RENAMED`: lower-cased, with an optional
@@ -371,7 +467,8 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
 }
 
 fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
+    static SEEN: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= 64 || !seen.insert(text.to_string()) {
@@ -382,7 +479,8 @@ fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
 }
 
 fn log_unrenamed_open(api: &str, text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
+    static SEEN: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= MAX_FOUND || !seen.insert(format!("{api}:{text}")) {
@@ -423,7 +521,13 @@ unsafe fn open_sync(
                         return h;
                     }
                     let fb_err = unsafe { GetLastError() };
-                    unsafe { SetLastError(if fb_err != ERROR_FILE_NOT_FOUND { fb_err } else { err }) };
+                    unsafe {
+                        SetLastError(if fb_err != ERROR_FILE_NOT_FOUND {
+                            fb_err
+                        } else {
+                            err
+                        })
+                    };
                     return 0;
                 }
             }
@@ -499,8 +603,11 @@ fn found(api: &str, name: *const u16, renamed: bool, handle: isize, open: bool) 
 
 #[inline(never)]
 fn note_found(api: &str, name: *const u16, open: bool) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
-    let Some(text) = read::wstr(name as usize) else { return };
+    static SEEN: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
+    let Some(text) = read::wstr(name as usize) else {
+        return;
+    };
     if text.contains("-peerparty-") || shared_on_purpose(&text) {
         return;
     }
@@ -513,7 +620,11 @@ fn note_found(api: &str, name: *const u16, open: bool) {
     crate::log_throttled!(u64::MAX, |_| {
         log!(
             "instance {api} {text}: {}, and shared (not renamed: not named like a single-instance check)",
-            if open { "opened one another program made" } else { "already there" }
+            if open {
+                "opened one another program made"
+            } else {
+                "already there"
+            }
         )
     });
 }
@@ -522,8 +633,16 @@ fn note_found(api: &str, name: *const u16, open: bool) {
 /// stops early while one is has likely met its own single-instance check.
 fn log_other_copies() {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    let Some(mine) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let Some(mine) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+    else {
+        return;
+    };
     let me = unsafe { GetCurrentProcessId() };
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
@@ -534,8 +653,15 @@ fn log_other_copies() {
     let mut others = Vec::new();
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok && others.len() < 16 {
-        let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-        if e.th32ProcessID != me && String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(&mine) && same_program(e.th32ProcessID) {
+        let n = e
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(e.szExeFile.len());
+        if e.th32ProcessID != me
+            && String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(&mine)
+            && same_program(e.th32ProcessID)
+        {
             others.push(e.th32ProcessID);
         }
         ok = unsafe { Process32NextW(snap, &mut e) } != 0;
@@ -557,7 +683,9 @@ fn log_other_copies() {
 /// Whether process `pid` runs this program (the same file).
 fn same_program(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return false;
@@ -567,7 +695,9 @@ fn same_program(pid: u32) -> bool {
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     unsafe { CloseHandle(h) };
     let theirs = ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase());
-    let mine = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_ascii_lowercase());
+    let mine = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_ascii_lowercase());
     theirs.is_some() && theirs == mine
 }
 
@@ -652,7 +782,8 @@ fn stem_only_match(name: &str, stem: &str) -> bool {
 }
 
 fn log_starter_mapping(text: &str) {
-    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
+    static SEEN: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new("instance.seen", Default::default()));
     {
         let mut seen = crate::sys::lock(&SEEN);
         if seen.len() >= MAX_FOUND || !seen.insert(text.to_string()) {
@@ -707,17 +838,47 @@ static FIND_EX_A: OnceLock<GenericDetour<FindWindowExA>> = OnceLock::new();
 /// Hooks user32's FindWindow(Ex)W/A.
 pub fn attach_user32(exports: &[Export]) -> usize {
     let mut n = 0;
-    n += hook_one(exports, "FindWindowW", |addr| arm(&FIND_W, unsafe { std::mem::transmute::<*const (), FindWindowW>(addr) }, detour_find_w, "FindWindowW"));
-    n += hook_one(exports, "FindWindowA", |addr| arm(&FIND_A, unsafe { std::mem::transmute::<*const (), FindWindowA>(addr) }, detour_find_a, "FindWindowA"));
-    n += hook_one(exports, "FindWindowExW", |addr| arm(&FIND_EX_W, unsafe { std::mem::transmute::<*const (), FindWindowExW>(addr) }, detour_find_ex_w, "FindWindowExW"));
-    n += hook_one(exports, "FindWindowExA", |addr| arm(&FIND_EX_A, unsafe { std::mem::transmute::<*const (), FindWindowExA>(addr) }, detour_find_ex_a, "FindWindowExA"));
+    n += hook_one(exports, "FindWindowW", |addr| {
+        arm(
+            &FIND_W,
+            unsafe { std::mem::transmute::<*const (), FindWindowW>(addr) },
+            detour_find_w,
+            "FindWindowW",
+        )
+    });
+    n += hook_one(exports, "FindWindowA", |addr| {
+        arm(
+            &FIND_A,
+            unsafe { std::mem::transmute::<*const (), FindWindowA>(addr) },
+            detour_find_a,
+            "FindWindowA",
+        )
+    });
+    n += hook_one(exports, "FindWindowExW", |addr| {
+        arm(
+            &FIND_EX_W,
+            unsafe { std::mem::transmute::<*const (), FindWindowExW>(addr) },
+            detour_find_ex_w,
+            "FindWindowExW",
+        )
+    });
+    n += hook_one(exports, "FindWindowExA", |addr| {
+        arm(
+            &FIND_EX_A,
+            unsafe { std::mem::transmute::<*const (), FindWindowExA>(addr) },
+            detour_find_ex_a,
+            "FindWindowExA",
+        )
+    });
     n
 }
 
 /// Whether a window belongs to another running copy of this program.
 fn other_copy(hwnd: isize) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     if hwnd == 0 {
         return false;
@@ -736,7 +897,9 @@ fn other_copy(hwnd: isize) -> bool {
     let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0;
     unsafe { CloseHandle(h) };
     let theirs = ok.then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase());
-    let mine = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_ascii_lowercase());
+    let mine = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_ascii_lowercase());
     let same = theirs.is_some() && theirs == mine;
     if same {
         log!("instance FindWindow: a window of the other copy (pid {pid}) is passed over");
@@ -818,7 +981,10 @@ mod tests {
         assert!(single_instance("Global\\SpaceGame_Instance", "launcher"));
         assert!(single_instance("engine_singleton_mutex", "spacegame"));
         assert!(single_instance("SpaceGameRunning", "spacegame"));
-        assert!(!single_instance("Steam3Master_SharedMemLock", "steam3master"), "a store's own");
+        assert!(
+            !single_instance("Steam3Master_SharedMemLock", "steam3master"),
+            "a store's own"
+        );
         assert!(!single_instance("Global\\EOSOverlayInstance", "spacegame"));
         assert!(!single_instance("DBWinMutex", "spacegame"));
         assert!(!single_instance("Local\\RenderLock", "spacegame"));
@@ -827,7 +993,10 @@ mod tests {
         assert!(!single_instance("Local\\GameInputRedistSvcMutex", "game"));
         assert!(!single_instance("GameBarPresenceWriter", "game"));
         assert!(single_instance("Local\\GameLauncherRunning", "game"));
-        assert!(!single_instance("Local\\peerparty-frame-7-0102", "frame"), "PeerParty's own mappings");
+        assert!(
+            !single_instance("Local\\peerparty-frame-7-0102", "frame"),
+            "PeerParty's own mappings"
+        );
         // An object remembered from a prior Create* in this process is renamed case-insensitively
         // (treating Local\Foo and Foo as the same session-local object, while keeping Global\ distinct).
         remember_renamed("Local\\CustomSyncLock");
@@ -849,7 +1018,10 @@ mod tests {
         assert!(contains_pid("Crashpad_7108_Lock", 7108));
         assert!(contains_pid("7108", 7108));
         assert!(!contains_pid("Local\\SM0:11124:168:WilStaging_02", 7108));
-        assert!(!contains_pid("Global\\{52817108-3561-4705-820a-2b3b78be92ba}", 7108));
+        assert!(!contains_pid(
+            "Global\\{52817108-3561-4705-820a-2b3b78be92ba}",
+            7108
+        ));
         assert!(!contains_pid("engine_7108x_mutex", 7108));
         assert!(!contains_pid("app_42_lock", 42));
     }
@@ -857,16 +1029,49 @@ mod tests {
     #[test]
     fn caller_classification_isolates_game_modules_only() {
         let dirs = vec![r"c:\games\space game\".to_string()];
-        assert_eq!(classify_path(r"c:\games\space game\spacegame.exe", &dirs), Caller::Game);
-        assert_eq!(classify_path(r"c:\games\space game\bin\launcher.dll", &dirs), Caller::Game);
-        assert_eq!(classify_path(r"c:\windows\system32\kernelbase.dll", &dirs), Caller::Passed);
-        assert_eq!(classify_path(r"c:\windows\syswow64\kernel32.dll", &dirs), Caller::Passed);
-        assert_eq!(classify_path(r"c:\games\space game\vcruntime140.dll", &dirs), Caller::Passed);
-        assert_eq!(classify_path(r"c:\windows\system32\d3d9.dll", &dirs), Caller::Other);
-        assert_eq!(classify_path(r"c:\windows\system32\driverstore\filerepository\nv\nvd3dum.dll", &dirs), Caller::Other);
-        assert_eq!(classify_path(r"c:\games\space game\bin\steam_api.dll", &dirs), Caller::Other);
-        assert_eq!(classify_path(r"c:\games\space game\bin\libcef.dll", &dirs), Caller::Other);
-        assert_eq!(classify_path(r"c:\program files (x86)\steam\steamclient.dll", &dirs), Caller::Other);
+        assert_eq!(
+            classify_path(r"c:\games\space game\spacegame.exe", &dirs),
+            Caller::Game
+        );
+        assert_eq!(
+            classify_path(r"c:\games\space game\bin\launcher.dll", &dirs),
+            Caller::Game
+        );
+        assert_eq!(
+            classify_path(r"c:\windows\system32\kernelbase.dll", &dirs),
+            Caller::Passed
+        );
+        assert_eq!(
+            classify_path(r"c:\windows\syswow64\kernel32.dll", &dirs),
+            Caller::Passed
+        );
+        assert_eq!(
+            classify_path(r"c:\games\space game\vcruntime140.dll", &dirs),
+            Caller::Passed
+        );
+        assert_eq!(
+            classify_path(r"c:\windows\system32\d3d9.dll", &dirs),
+            Caller::Other
+        );
+        assert_eq!(
+            classify_path(
+                r"c:\windows\system32\driverstore\filerepository\nv\nvd3dum.dll",
+                &dirs
+            ),
+            Caller::Other
+        );
+        assert_eq!(
+            classify_path(r"c:\games\space game\bin\steam_api.dll", &dirs),
+            Caller::Other
+        );
+        assert_eq!(
+            classify_path(r"c:\games\space game\bin\libcef.dll", &dirs),
+            Caller::Other
+        );
+        assert_eq!(
+            classify_path(r"c:\program files (x86)\steam\steamclient.dll", &dirs),
+            Caller::Other
+        );
     }
 
     #[test]

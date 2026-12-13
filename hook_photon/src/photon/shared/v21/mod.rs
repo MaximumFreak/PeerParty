@@ -45,18 +45,17 @@
 //! for an object it holds over its own state): that one gets only the state authority
 //! word, and when it takes the object over, what the one before it wrote.
 
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Out, RoomCore, accepted, distance};
 
-mod state;
 mod codec;
+mod state;
 #[cfg(test)]
 mod tests;
 
-use state::*;
 use codec::*;
+use state::*;
 
 // ------------------------------------------------------------------ the server
 
@@ -111,7 +110,12 @@ impl Server {
 
     /// When the next server tick is due.
     pub fn next_tick(&self, now: i64) -> i64 {
-        self.core.next_tick(now, !self.conns.is_empty(), self.tick_step(), self.tick_ms())
+        self.core.next_tick(
+            now,
+            !self.conns.is_empty(),
+            self.tick_step(),
+            self.tick_ms(),
+        )
     }
 
     /// A relayed packet from `actor`.
@@ -124,7 +128,9 @@ impl Server {
                 self.conns.get_mut(&actor).unwrap().last_recv_ms = now;
                 self.transport(actor, data, now, &mut out);
             }
-            Some(_) if !self.conns.contains_key(&actor) => self.log_unknown(actor, "before Connect", data),
+            Some(_) if !self.conns.contains_key(&actor) => {
+                self.log_unknown(actor, "before Connect", data)
+            }
             Some(_) => self.log_unknown(actor, "unknown packet type", data),
             None => {}
         }
@@ -138,7 +144,8 @@ impl Server {
     }
 
     fn log_unknown(&mut self, actor: i32, why: &str, data: &[u8]) {
-        self.core.log_unknown(&mut self.log, "Fusion 2.1 Shared", actor, why, data);
+        self.core
+            .log_unknown(&mut self.log, "Fusion 2.1 Shared", actor, why, data);
     }
 
     fn parse_failed(&mut self, actor: i32, part: &str, at: usize, len: usize, object: Option<u32>) {
@@ -164,18 +171,24 @@ impl Server {
                 let remote = u64::from_le_bytes(data[8..16].try_into().unwrap());
                 let used: HashSet<usize> = self.conns.values().map(|c| c.player).collect();
                 // Fusion 2.1's players start at 1 (its plugin never gives 0).
-                let Some(player) = self.core.assign_player(actor, &used, true, "Fusion 2.1 Shared", &mut self.log) else {
+                let Some(player) =
+                    self.core
+                        .assign_player(actor, &used, true, "Fusion 2.1 Shared", &mut self.log)
+                else {
                     out.push((actor, vec![wire::COMMAND, wire::REFUSED, wire::SERVER_FULL]));
                     return;
                 };
                 let (local_id, counter) = self.core.alloc_local_id(player);
                 out.push((actor, accepted(local_id, remote, counter)));
-                self.conns.insert(actor, Conn::new(player, local_id, remote, counter, now));
+                self.conns
+                    .insert(actor, Conn::new(player, local_id, remote, counter, now));
                 self.joined(actor, now);
             }
             Some(wire::DISCONNECT) => {
                 let reason = data.get(2).copied().unwrap_or(0);
-                self.log.push(format!("photon: Fusion 2.1 Shared actor {actor} disconnects (Fusion reason {reason})"));
+                self.log.push(format!(
+                    "photon: Fusion 2.1 Shared actor {actor} disconnects (Fusion reason {reason})"
+                ));
                 self.drop_conn(actor);
             }
             _ => self.log_unknown(actor, "unknown command", data),
@@ -208,8 +221,20 @@ impl Server {
             c.set(rc::TOPOLOGY, TOPOLOGY_SHARED, tick);
             self.objects.insert(RUNTIME_CONFIG, c);
             // Their state authority is the master client, whoever that is at the time.
-            self.objects.insert(SCENE_INFO, Obj::structure(SCENE_INFO, SCENE_INFO_WORDS, (0, 0), MASTER_CLIENT, tick));
-            self.objects.insert(PHYSICS_INFO, Obj::structure(PHYSICS_INFO, PHYSICS_INFO_WORDS, (0, 0), MASTER_CLIENT, tick));
+            self.objects.insert(
+                SCENE_INFO,
+                Obj::structure(SCENE_INFO, SCENE_INFO_WORDS, (0, 0), MASTER_CLIENT, tick),
+            );
+            self.objects.insert(
+                PHYSICS_INFO,
+                Obj::structure(
+                    PHYSICS_INFO,
+                    PHYSICS_INFO_WORDS,
+                    (0, 0),
+                    MASTER_CLIENT,
+                    tick,
+                ),
+            );
             let r = self.rates;
             self.log.push(format!(
                 "photon: Fusion 2.1 Shared: runtime config (tick rates client {} / send {}, server {} / send {}; {} players), scene info and physics info objects up",
@@ -228,17 +253,30 @@ impl Server {
         o.set(w::STRUCT_DATA, raw, tick);
         o.set(w::STRUCT_DATA + 2, actor, tick);
         self.objects.insert(id, o);
-        self.log.push(format!("photon: Fusion 2.1 Shared player {} is actor {actor} (player data object {id})", raw - 1));
+        self.log.push(format!(
+            "photon: Fusion 2.1 Shared player {} is actor {actor} (player data object {id})",
+            raw - 1
+        ));
         self.sync_master();
     }
 
     /// `actor`'s connection is gone (its Disconnect, a timeout, or it left the room).
     fn drop_conn(&mut self, actor: i32) {
-        let Some(c) = self.conns.remove(&actor) else { return };
+        let Some(c) = self.conns.remove(&actor) else {
+            return;
+        };
         let raw = c.raw();
-        self.log.push(format!("photon: Fusion 2.1 Shared player {} (actor {actor}) left", c.player));
+        self.log.push(format!(
+            "photon: Fusion 2.1 Shared player {} (actor {actor}) left",
+            c.player
+        ));
         let tick = self.core.tick + 1;
-        let owned: Vec<u32> = self.objects.iter().filter(|(_, o)| o.authority() == raw).map(|(id, _)| *id).collect();
+        let owned: Vec<u32> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o.authority() == raw)
+            .map(|(id, _)| *id)
+            .collect();
         let (mut gone, mut kept) = (0, 0);
         for id in owned {
             if self.objects[&id].flags() & f::DESTROY_WHEN_STATE_AUTHORITY_LEAVES != 0 {
@@ -267,7 +305,10 @@ impl Server {
     /// The master client's PlayerRef: the room's master; while that one isn't connected to
     /// Fusion, the one RuntimeConfig names if it still is, else the first player.
     fn master_raw(&self) -> i32 {
-        let named = self.objects.get(&RUNTIME_CONFIG).map_or(NONE, |o| o.words[rc::MASTER]);
+        let named = self
+            .objects
+            .get(&RUNTIME_CONFIG)
+            .map_or(NONE, |o| o.words[rc::MASTER]);
         self.core.resolve_master_raw(
             named,
             self.conns.get(&self.core.master).map(Conn::raw),
@@ -280,17 +321,28 @@ impl Server {
     fn sync_master(&mut self) {
         let raw = self.master_raw();
         let tick = self.core.tick + 1;
-        let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else { return };
+        let Some(o) = self.objects.get_mut(&RUNTIME_CONFIG) else {
+            return;
+        };
         if o.words[rc::MASTER] == raw {
             return;
         }
         o.set(rc::MASTER, raw, tick);
-        for o in self.objects.values_mut().filter(|o| o.authority() == MASTER_CLIENT) {
+        for o in self
+            .objects
+            .values_mut()
+            .filter(|o| o.authority() == MASTER_CLIENT)
+        {
             o.authority_tick = tick;
         }
-        let actor = self.conns.iter().find(|(_, c)| c.raw() == raw).map(|(a, _)| *a);
+        let actor = self
+            .conns
+            .iter()
+            .find(|(_, c)| c.raw() == raw)
+            .map(|(a, _)| *a);
         let who = self.core.master_who(raw, actor);
-        self.log.push(format!("photon: Fusion 2.1 Shared: master client is {who}"));
+        self.log
+            .push(format!("photon: Fusion 2.1 Shared: master client is {who}"));
     }
 
     fn room_for(&self, words: usize) -> bool {
@@ -349,7 +401,10 @@ impl Server {
         let body = &data[wire::HEADER..];
         // Delivered already, or more than this server holds for a client: not taken (and not
         // acknowledged: a reliable one comes again).
-        if h.group <= r.group || h.index >= GROUP_FRAGMENTS_MAX || r.bytes + body.len() > RECV_BYTES_MAX {
+        if h.group <= r.group
+            || h.index >= GROUP_FRAGMENTS_MAX
+            || r.bytes + body.len() > RECV_BYTES_MAX
+        {
             return;
         }
         if d > 0 {
@@ -373,9 +428,13 @@ impl Server {
     /// follows it.
     fn deliver(&mut self, actor: i32, ch: usize, now: i64, out: &mut Out) {
         loop {
-            let Some(c) = self.conns.get_mut(&actor) else { return };
+            let Some(c) = self.conns.get_mut(&actor) else {
+                return;
+            };
             let r = &mut c.recv[ch];
-            let Some(&(head, _)) = r.queue.keys().next() else { return };
+            let Some(&(head, _)) = r.queue.keys().next() else {
+                return;
+            };
             let target = if ch == 0 { head } else { r.group + 1 };
             let mut n = 0u32;
             let mut complete = false;
@@ -407,7 +466,11 @@ impl Server {
             if ch != 0 || r.queue.keys().next_back().is_none_or(|&(g, _)| g <= target) {
                 return;
             }
-            let dropped: Vec<(u32, u32)> = r.queue.range((target, 0)..(target + 1, 0)).map(|(k, _)| *k).collect();
+            let dropped: Vec<(u32, u32)> = r
+                .queue
+                .range((target, 0)..(target + 1, 0))
+                .map(|(k, _)| *k)
+                .collect();
             for k in dropped {
                 if let Some((_, d)) = r.queue.remove(&k) {
                     r.bytes -= d.len();
@@ -418,7 +481,9 @@ impl Server {
 
     /// What a client acknowledged of what this server sent.
     fn acks(&mut self, actor: i32, h: Header) {
-        let Some(c) = self.conns.get_mut(&actor) else { return };
+        let Some(c) = self.conns.get_mut(&actor) else {
+            return;
+        };
         let mut delivered = Vec::new();
         let mut lost = Vec::new();
         while let Some(f) = c.window.front() {
@@ -434,7 +499,9 @@ impl Server {
                 }
                 continue;
             }
-            let Some(g) = c.game_groups.get_mut(&f.group) else { continue };
+            let Some(g) = c.game_groups.get_mut(&f.group) else {
+                continue;
+            };
             if ok {
                 g.left -= 1;
                 if g.left == 0 {
@@ -548,7 +615,9 @@ impl Server {
         for id in destroys {
             // The server's own objects are its own: no player destroys them.
             let ours = id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
-            let Some(authority) = self.objects.get(&id).map(|o| o.authority()) else { continue };
+            let Some(authority) = self.objects.get(&id).map(|o| o.authority()) else {
+                continue;
+            };
             if !ours && (authority == NONE || may_write(authority, raw, master_raw)) {
                 self.destroy(id, Some(actor));
             } else {
@@ -569,8 +638,17 @@ impl Server {
         if !self.objects.contains_key(&id) {
             // A new object: its header gives its size. One never heard of without it can't
             // be kept.
-            let Some(count) = words.iter().find(|(i, _)| *i == w::COUNTS).map(|(_, v)| (*v & 0xffff) as usize) else { return };
-            if id <= MAX_RESERVED_ID || !self.room_for(count) || words.iter().any(|(i, _)| *i >= count) {
+            let Some(count) = words
+                .iter()
+                .find(|(i, _)| *i == w::COUNTS)
+                .map(|(_, v)| (*v & 0xffff) as usize)
+            else {
+                return;
+            };
+            if id <= MAX_RESERVED_ID
+                || !self.room_for(count)
+                || words.iter().any(|(i, _)| *i >= count)
+            {
                 if self.refused.len() < 512 && self.refused.insert((-raw, id)) {
                     self.log.push(format!("photon: Fusion 2.1 Shared: player {} created object {id} ({count} words), not kept (logged once per object)", raw - 1));
                 }
@@ -586,10 +664,21 @@ impl Server {
             // The creator holds state authority (or the master client, for an object it gives
             // the master client), until it says otherwise.
             let a = ws[w::STATE_AUTHORITY];
-            ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw { MASTER_CLIENT } else { raw };
+            ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw {
+                MASTER_CLIENT
+            } else {
+                raw
+            };
             self.objects.insert(id, Obj::new(ws, tick));
             // Its creator has it.
-            self.conns.get_mut(&actor).unwrap().objects.insert(id, SentObj { tick, create: false, create_in_flight: false });
+            self.conns.get_mut(&actor).unwrap().objects.insert(
+                id,
+                SentObj {
+                    tick,
+                    create: false,
+                    create_in_flight: false,
+                },
+            );
             return;
         }
         let o = self.objects.get_mut(&id).unwrap();
@@ -597,7 +686,11 @@ impl Server {
             // The server's structs come back unchanged from clients now and then; only a
             // player writing another player's object is news.
             let authority = o.authority();
-            if authority != NONE && !words.is_empty() && self.refused.len() < 512 && self.refused.insert((raw, id)) {
+            if authority != NONE
+                && !words.is_empty()
+                && self.refused.len() < 512
+                && self.refused.insert((raw, id))
+            {
                 self.log.push(format!(
                     "photon: Fusion 2.1 Shared: player {} wrote object {id}, whose state authority is {authority}; not taken (logged once per object)",
                     raw - 1
@@ -608,7 +701,11 @@ impl Server {
         for (i, v) in words {
             // The state authority only moves on requests; the interest word is the server's,
             // per receiver; the header's start is fixed at creation.
-            if i >= w::READ_ONLY && i != w::STATE_AUTHORITY && i != w::PLAYER_FLAGS && i != w::PLUGIN_VERSION {
+            if i >= w::READ_ONLY
+                && i != w::STATE_AUTHORITY
+                && i != w::PLAYER_FLAGS
+                && i != w::PLUGIN_VERSION
+            {
                 o.set(i, v, tick);
             }
         }
@@ -616,7 +713,10 @@ impl Server {
             let now = o.words[w::STRUCT_DATA..].to_vec();
             if self.scene != now {
                 self.scene = now.clone();
-                self.log.push(format!("photon: Fusion 2.1 Shared: scene info from player {} is {now:?}", raw - 1));
+                self.log.push(format!(
+                    "photon: Fusion 2.1 Shared: scene info from player {} is {now:?}",
+                    raw - 1
+                ));
             }
         }
     }
@@ -695,18 +795,27 @@ impl Server {
         let tick = self.core.tick + 1;
         match m.kind {
             internal::REQUEST_STATE_AUTHORITY => {
-                let (Some(id), Some(acquire)) = (m.u32_at(0), m.u32_at(4)) else { return };
-                let ours = id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
+                let (Some(id), Some(acquire)) = (m.u32_at(0), m.u32_at(4)) else {
+                    return;
+                };
+                let ours =
+                    id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
                 if ours {
                     return;
                 }
-                let Some(o) = self.objects.get_mut(&id) else { return };
+                let Some(o) = self.objects.get_mut(&id) else {
+                    return;
+                };
                 let now = o.authority();
                 let mine = may_write(now, raw, master_raw);
                 let next = if acquire != 0 {
                     if now == NONE || mine || o.flags() & f::ALLOW_STATE_AUTHORITY_OVERRIDE != 0 {
                         // A master client object stays the master client's.
-                        if now == MASTER_CLIENT && mine { now } else { raw }
+                        if now == MASTER_CLIENT && mine {
+                            now
+                        } else {
+                            raw
+                        }
                     } else {
                         now
                     }
@@ -719,7 +828,10 @@ impl Server {
                     o.set_authority(next, tick);
                     self.log.push(format!("photon: Fusion 2.1 Shared: object {id}'s state authority {now} -> {next} (asked by player {})", raw - 1));
                 } else if acquire != 0 && !mine {
-                    self.log.push(format!("photon: Fusion 2.1 Shared: player {} may not take object {id} from {now}", raw - 1));
+                    self.log.push(format!(
+                        "photon: Fusion 2.1 Shared: player {} may not take object {id} from {now}",
+                        raw - 1
+                    ));
                 }
             }
             internal::SET_PLAYER_OBJECT => {
@@ -727,12 +839,21 @@ impl Server {
                 let pd = self.conns[&actor].player_data;
                 if let Some(o) = self.objects.get_mut(&pd) {
                     o.set(w::STRUCT_DATA + 1, obj as i32, tick);
-                    self.log.push(format!("photon: Fusion 2.1 Shared: player {}'s player object is {obj}", raw - 1));
+                    self.log.push(format!(
+                        "photon: Fusion 2.1 Shared: player {}'s player object is {obj}",
+                        raw - 1
+                    ));
                 }
             }
             // Interest management isn't done: everyone gets every object.
-            internal::SET_ALWAYS_INTERESTED | internal::SET_AREA_OF_INTEREST | internal::SET_PRIORITY | internal::TEST => {}
-            other => self.log.push(format!("photon: Fusion 2.1 Shared: internal message {other} from player {} not served", raw - 1)),
+            internal::SET_ALWAYS_INTERESTED
+            | internal::SET_AREA_OF_INTEREST
+            | internal::SET_PRIORITY
+            | internal::TEST => {}
+            other => self.log.push(format!(
+                "photon: Fusion 2.1 Shared: internal message {other} from player {} not served",
+                raw - 1
+            )),
         }
     }
 
@@ -772,9 +893,15 @@ impl Server {
     /// Timers: the server tick (state to everyone) and timeouts.
     pub fn tick(&mut self, now: i64) -> Out {
         let mut out = Out::new();
-        let dead: Vec<i32> = self.conns.iter().filter(|(_, c)| now - c.last_recv_ms > TIMEOUT_MS).map(|(a, _)| *a).collect();
+        let dead: Vec<i32> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| now - c.last_recv_ms > TIMEOUT_MS)
+            .map(|(a, _)| *a)
+            .collect();
         for a in dead {
-            self.log.push(format!("photon: Fusion 2.1 Shared actor {a} timed out"));
+            self.log
+                .push(format!("photon: Fusion 2.1 Shared actor {a} timed out"));
             out.push((a, disconnect(wire::DISCONNECT_REQUESTED)));
             self.drop_conn(a);
         }
@@ -784,10 +911,22 @@ impl Server {
         }
         self.sync_master();
         if self.core.status_due(now) {
-            let mut who: Vec<String> = self.conns.iter().map(|(a, c)| format!("{} (actor {a})", c.player)).collect();
+            let mut who: Vec<String> = self
+                .conns
+                .iter()
+                .map(|(a, c)| format!("{} (actor {a})", c.player))
+                .collect();
             who.sort();
-            let scene = self.objects.get(&SCENE_INFO).map_or("-".into(), |o| format!("{:?}", &o.words[w::STRUCT_DATA..]));
-            self.log.push(format!("photon: Fusion 2.1 Shared tick {}: players {}, {} objects, scene {scene}", self.core.tick, who.join(", "), self.objects.len()));
+            let scene = self
+                .objects
+                .get(&SCENE_INFO)
+                .map_or("-".into(), |o| format!("{:?}", &o.words[w::STRUCT_DATA..]));
+            self.log.push(format!(
+                "photon: Fusion 2.1 Shared tick {}: players {}, {} objects, scene {scene}",
+                self.core.tick,
+                who.join(", "),
+                self.objects.len()
+            ));
         }
         let mut actors: Vec<i32> = self.conns.keys().copied().collect();
         actors.sort();
@@ -827,7 +966,12 @@ impl Server {
         let message_bytes = (b.len() - 8) as i32;
         b[4..8].copy_from_slice(&message_bytes.to_le_bytes());
         b.push(0);
-        for v in [c.input_offset.val, c.input_offset.dev, c.packet_interval.val, c.packet_interval.dev] {
+        for v in [
+            c.input_offset.val,
+            c.input_offset.dev,
+            c.packet_interval.val,
+            c.packet_interval.dev,
+        ] {
             put_ivar(&mut b, compress(v));
         }
         let n = c.destroys.len().min(4096);
@@ -842,9 +986,16 @@ impl Server {
         let mut sent = Vec::new();
         let cursor = c.object_cursor.max(MAX_RESERVED_ID);
         let reserved = self.objects.range(..=MAX_RESERVED_ID);
-        let tail = self.objects.range((std::ops::Bound::Excluded(cursor), std::ops::Bound::Unbounded));
-        let head = (cursor > MAX_RESERVED_ID)
-            .then(|| self.objects.range((std::ops::Bound::Excluded(MAX_RESERVED_ID), std::ops::Bound::Included(cursor))));
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head = (cursor > MAX_RESERVED_ID).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(MAX_RESERVED_ID),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
         let mut hit_budget = false;
         let mut last_dynamic = c.object_cursor;
         for (id, o) in reserved.chain(tail).chain(head.into_iter().flatten()) {
@@ -852,7 +1003,11 @@ impl Server {
                 hit_budget = true;
                 break;
             }
-            let s = c.objects.entry(*id).or_insert(SentObj { tick: 0, create: true, create_in_flight: false });
+            let s = c.objects.entry(*id).or_insert(SentObj {
+                tick: 0,
+                create: true,
+                create_in_flight: false,
+            });
             if s.tick == tick || (s.create && s.create_in_flight) {
                 if *id > MAX_RESERVED_ID {
                     last_dynamic = *id;
@@ -876,7 +1031,17 @@ impl Server {
         c.object_cursor = if hit_budget { last_dynamic } else { 0 };
         put_uvar(&mut b, 0);
         let (group, packets) = c.group(wire::GAME, &b);
-        c.game_groups.insert(group, GameGroup { left: packets.len(), env: Envelope { objects: sent, destroys, messages } });
+        c.game_groups.insert(
+            group,
+            GameGroup {
+                left: packets.len(),
+                env: Envelope {
+                    objects: sent,
+                    destroys,
+                    messages,
+                },
+            },
+        );
         for p in packets {
             c.push(actor, p, out);
         }
@@ -888,7 +1053,13 @@ impl Server {
             if c.window.len() >= WINDOW_LIMIT {
                 break;
             }
-            let Some(p) = c.stream_resend.pop_front().or_else(|| c.stream_out.pop_front()) else { break };
+            let Some(p) = c
+                .stream_resend
+                .pop_front()
+                .or_else(|| c.stream_out.pop_front())
+            else {
+                break;
+            };
             c.push(actor, p, out);
         }
     }

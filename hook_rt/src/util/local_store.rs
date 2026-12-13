@@ -12,7 +12,10 @@ use std::path::PathBuf;
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder
 /// `PEERPARTY_DATA_DIR` names (tests give each run one of its own).
 pub fn peerparty_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os(peerparty_protocol::env::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute()) {
+    if let Some(d) = std::env::var_os(peerparty_protocol::env::DATA_DIR)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
         return Some(d);
     }
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("peerparty"))
@@ -25,7 +28,13 @@ pub fn sdk_dir(sdk: &str) -> Option<PathBuf> {
 
 /// This game's name for its folders: the exe's file name without `.exe`, lowercase.
 pub fn game_name() -> Option<String> {
-    Some(std::env::current_exe().ok()?.file_stem()?.to_string_lossy().to_ascii_lowercase())
+    Some(
+        std::env::current_exe()
+            .ok()?
+            .file_stem()?
+            .to_string_lossy()
+            .to_ascii_lowercase(),
+    )
 }
 
 /// `%LOCALAPPDATA%\peerparty\<sdk>\<game>`.
@@ -36,7 +45,15 @@ pub fn game_dir(sdk: &str) -> Option<PathBuf> {
 /// A name from a request (an owner, an access class) as one path component: anything
 /// but ASCII letters, digits, `-` and `_` becomes `_`.
 pub fn component(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// A file name a game gave (a cloud-storage file), as one file in one folder: path
@@ -45,18 +62,36 @@ pub fn component(name: &str) -> String {
 /// device name (`CON`, `NUL`, `COM1.sav`...), which would open the device instead of a
 /// file, gets one in front. Empty, `.` and `..` are no name.
 pub fn file_name(name: &str) -> Option<String> {
-    let mut n: String = name.chars().map(|c| if c < ' ' || "/\\:<>\"|?*".contains(c) { '_' } else { c }).collect();
+    let mut n: String = name
+        .chars()
+        .map(|c| {
+            if c < ' ' || "/\\:<>\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     if n.is_empty() || n == "." || n == ".." {
         return None;
     }
     if n.ends_with(['.', ' ']) {
         n.push('_');
     }
-    let stem = n.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem[3..].chars().count() == 1
-            && stem[3..].chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+    let stem = n
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem[3..].chars().count() == 1
+        && stem[3..]
+            .chars()
+            .all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
     if device {
         n.insert(0, '_');
     }
@@ -71,7 +106,10 @@ mod tests {
     fn stored_file_names_stay_one_ordinary_file() {
         assert_eq!(file_name("../save.dat").as_deref(), Some(".._save.dat"));
         assert_eq!(file_name(r"a\b:c").as_deref(), Some("a_b_c"));
-        assert_eq!(file_name("what?<x>|\"*\u{1}").as_deref(), Some("what__x_____"));
+        assert_eq!(
+            file_name("what?<x>|\"*\u{1}").as_deref(),
+            Some("what__x_____")
+        );
         assert_eq!(file_name("slot1.").as_deref(), Some("slot1._"));
         assert_eq!(file_name("slot1 ").as_deref(), Some("slot1 _"));
         assert_eq!(file_name("CON").as_deref(), Some("_CON"));

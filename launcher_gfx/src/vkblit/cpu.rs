@@ -2,11 +2,27 @@
 
 use super::{OverlayPixels, PaneRect};
 
-pub(super) fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], rotation: u8, dst: &mut [u8], dw: usize, dh: usize, dest: PaneRect) {
+pub(super) fn blit_bgra_cpu(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    uv: [f32; 4],
+    rotation: u8,
+    dst: &mut [u8],
+    dw: usize,
+    dh: usize,
+    dest: PaneRect,
+) {
     let x0 = dest.x.clamp(0, dw as i32) as usize;
     let y0 = dest.y.clamp(0, dh as i32) as usize;
-    let x1 = dest.x.saturating_add(dest.width as i32).clamp(x0 as i32, dw as i32) as usize;
-    let y1 = dest.y.saturating_add(dest.height as i32).clamp(y0 as i32, dh as i32) as usize;
+    let x1 = dest
+        .x
+        .saturating_add(dest.width as i32)
+        .clamp(x0 as i32, dw as i32) as usize;
+    let y1 = dest
+        .y
+        .saturating_add(dest.height as i32)
+        .clamp(y0 as i32, dh as i32) as usize;
     if x1 <= x0 || y1 <= y0 || sw == 0 || sh == 0 {
         return;
     }
@@ -32,7 +48,12 @@ pub(super) fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], rota
     }
 }
 
-pub(super) fn blend_overlay_rgba_over_bgra(ov: &OverlayPixels, dst: &mut [u8], dw: usize, dh: usize) {
+pub(super) fn blend_overlay_rgba_over_bgra(
+    ov: &OverlayPixels,
+    dst: &mut [u8],
+    dw: usize,
+    dh: usize,
+) {
     let ow = ov.width as usize;
     let oh = ov.height as usize;
     let w = dw.min(ow);
@@ -54,9 +75,15 @@ pub(super) fn blend_overlay_rgba_over_bgra(ov: &OverlayPixels, dst: &mut [u8], d
                 dst[d + 3] = 255;
             } else {
                 let inv = 255u16 - u16::from(sa);
-                dst[d] = u16::from(ov.rgba[s + 2]).saturating_add((u16::from(dst[d]) * inv + 127) / 255).min(255) as u8;
-                dst[d + 1] = u16::from(ov.rgba[s + 1]).saturating_add((u16::from(dst[d + 1]) * inv + 127) / 255).min(255) as u8;
-                dst[d + 2] = u16::from(ov.rgba[s]).saturating_add((u16::from(dst[d + 2]) * inv + 127) / 255).min(255) as u8;
+                dst[d] = u16::from(ov.rgba[s + 2])
+                    .saturating_add((u16::from(dst[d]) * inv + 127) / 255)
+                    .min(255) as u8;
+                dst[d + 1] = u16::from(ov.rgba[s + 1])
+                    .saturating_add((u16::from(dst[d + 1]) * inv + 127) / 255)
+                    .min(255) as u8;
+                dst[d + 2] = u16::from(ov.rgba[s])
+                    .saturating_add((u16::from(dst[d + 2]) * inv + 127) / 255)
+                    .min(255) as u8;
                 dst[d + 3] = 255;
             }
         }
@@ -68,4 +95,3 @@ pub(super) fn swizzle_bgra_to_rgba_in_place(pixels: &mut [u8]) {
         px.swap(0, 2);
     }
 }
-

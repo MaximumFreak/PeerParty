@@ -122,7 +122,9 @@ impl Link {
             return;
         }
         while self.kept_bytes > KEEP_MAX {
-            let Some(old) = self.kept.pop_front() else { break };
+            let Some(old) = self.kept.pop_front() else {
+                break;
+            };
             self.kept_bytes -= size(&old);
         }
     }
@@ -156,7 +158,11 @@ impl Link {
             self.fill();
         } else {
             self.beyond.insert(n);
-            self.gap.get_or_insert(GapState { since: now, asks: 0, last_asked: None });
+            self.gap.get_or_insert(GapState {
+                since: now,
+                asks: 0,
+                last_asked: None,
+            });
         }
         true
     }
@@ -197,7 +203,11 @@ impl Link {
     /// everything) or given up on (`Gap::GaveUp`, how many messages were lost).
     pub fn gap_due(&mut self, now: Instant) -> Option<Gap> {
         let gap = self.gap.as_mut()?;
-        if now.duration_since(gap.since) < GAP_WAIT || gap.last_asked.is_some_and(|t| now.duration_since(t) < GAP_WAIT) {
+        if now.duration_since(gap.since) < GAP_WAIT
+            || gap
+                .last_asked
+                .is_some_and(|t| now.duration_since(t) < GAP_WAIT)
+        {
             return None;
         }
         if gap.asks >= GAP_TRIES {
@@ -213,7 +223,10 @@ impl Link {
     /// What we keep past `from`, with its numbers, for a peer that asked for it again
     /// (`Msg::Resend`); nothing when it asked a moment ago.
     pub fn resend(&mut self, from: u64, now: Instant) -> Vec<(u64, Msg)> {
-        if self.resent_at.is_some_and(|t| now.duration_since(t) < RESEND_EVERY) {
+        if self
+            .resent_at
+            .is_some_and(|t| now.duration_since(t) < RESEND_EVERY)
+        {
             return Vec::new();
         }
         self.resent_at = Some(now);
@@ -223,18 +236,29 @@ impl Link {
 
     fn numbered(&self) -> Vec<(u64, Msg)> {
         let first = self.standing().first;
-        self.kept.iter().cloned().enumerate().map(|(i, m)| (first + i as u64, m)).collect()
+        self.kept
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, m)| (first + i as u64, m))
+            .collect()
     }
 
     pub fn standing(&self) -> Standing {
-        Standing { sent: self.sent, recv: self.recv, first: self.sent + 1 - self.kept.len() as u64 }
+        Standing {
+            sent: self.sent,
+            recv: self.recv,
+            first: self.sent + 1 - self.kept.len() as u64,
+        }
     }
 
     /// The peer has everything up to `upto`: no need to keep it.
     pub fn acked(&mut self, upto: u64) {
         let mut first = self.standing().first;
         while first <= upto.min(self.sent) {
-            let Some(old) = self.kept.pop_front() else { break };
+            let Some(old) = self.kept.pop_front() else {
+                break;
+            };
             self.kept_bytes -= size(&old);
             first += 1;
         }
@@ -245,7 +269,10 @@ impl Link {
         if self.recv == self.acked {
             return None;
         }
-        if self.acked_at.is_some_and(|t| now.duration_since(t) < ACK_EVERY) {
+        if self
+            .acked_at
+            .is_some_and(|t| now.duration_since(t) < ACK_EVERY)
+        {
             return None;
         }
         self.acked = self.recv;
@@ -303,11 +330,19 @@ mod tests {
         assert!(l.received(6, t) && l.recv() == 3);
         l.give_up_gap();
         assert_eq!(l.recv(), 6);
-        assert!(!l.received(4, t), "one of the given-up turning up late is old");
+        assert!(
+            !l.received(4, t),
+            "one of the given-up turning up late is old"
+        );
     }
 
     fn data(n: u8, len: usize) -> Msg {
-        Msg::ChanData { socket: "s".into(), channel: 0, reliable: true, data: vec![n; len] }
+        Msg::ChanData {
+            socket: "s".into(),
+            channel: 0,
+            reliable: true,
+            data: vec![n; len],
+        }
     }
 
     /// A full gap list given up on for a message below it: nothing past `recv` is left
@@ -329,12 +364,34 @@ mod tests {
     fn only_messages_on_the_ordered_stream_count() {
         let mut l = Link::new(1);
         l.sent(&Msg::Ack { recv: 3 }, false);
-        l.sent(&Msg::ChanData { socket: "s".into(), channel: 0, reliable: false, data: vec![1] }, false);
+        l.sent(
+            &Msg::ChanData {
+                socket: "s".into(),
+                channel: 0,
+                reliable: false,
+                data: vec![1],
+            },
+            false,
+        );
         l.sent(&Msg::Moved, false);
-        assert_eq!(l.standing(), Standing { sent: 0, recv: 0, first: 1 });
+        assert_eq!(
+            l.standing(),
+            Standing {
+                sent: 0,
+                recv: 0,
+                first: 1
+            }
+        );
         l.sent(&data(1, 10), false);
         l.sent(&Msg::Leave { lobby: "x".into() }, false);
-        assert_eq!(l.standing(), Standing { sent: 2, recv: 0, first: 1 });
+        assert_eq!(
+            l.standing(),
+            Standing {
+                sent: 2,
+                recv: 0,
+                first: 1
+            }
+        );
         assert_eq!(l.next(), 3);
     }
 
@@ -345,7 +402,14 @@ mod tests {
             l.sent(&data(n, 4), false);
         }
         l.acked(2);
-        assert_eq!(l.standing(), Standing { sent: 5, recv: 0, first: 3 });
+        assert_eq!(
+            l.standing(),
+            Standing {
+                sent: 5,
+                recv: 0,
+                first: 3
+            }
+        );
         l.acked(9);
         assert_eq!(l.standing().first, 6, "never past what was sent");
         for n in 6..=8 {
@@ -453,7 +517,10 @@ mod tests {
             l.sent(&data(n, 2), false);
         }
         let again = l.resend(2, t);
-        assert_eq!(again.iter().map(|(n, _)| *n).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(
+            again.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
         assert!(l.resend(2, t).is_empty(), "asked again at once");
         assert_eq!(l.resend(2, t + RESEND_EVERY).len(), 2);
     }

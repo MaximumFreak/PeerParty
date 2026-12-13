@@ -99,10 +99,18 @@ pub fn gamescope_steam_overlay_active() -> bool {
 pub fn want_couch_fullscreen() -> bool {
     if let Ok(v) = std::env::var(peerparty_protocol::env::COUCH) {
         let t = v.trim();
-        if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") {
+        if t == "1"
+            || t.eq_ignore_ascii_case("true")
+            || t.eq_ignore_ascii_case("yes")
+            || t.eq_ignore_ascii_case("on")
+        {
             return true;
         }
-        if t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("no") || t.eq_ignore_ascii_case("off") {
+        if t == "0"
+            || t.eq_ignore_ascii_case("false")
+            || t.eq_ignore_ascii_case("no")
+            || t.eq_ignore_ascii_case("off")
+        {
             return false;
         }
     }

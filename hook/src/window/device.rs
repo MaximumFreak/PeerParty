@@ -7,12 +7,15 @@ pub(super) const DBT_DEVICEARRIVAL: usize = 0x8000;
 pub(super) const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
 pub(super) const DBT_DEVTYP_DEVICEINTERFACE: u32 = 5;
 // GUID_DEVINTERFACE_HID {4D1E55B2-F16F-11CF-88CB-001111000030}.
-pub(super) const GUID_DEVINTERFACE_HID: [u8; 16] = [0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11, 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30];
+pub(super) const GUID_DEVINTERFACE_HID: [u8; 16] = [
+    0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11, 0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30,
+];
 
 /// Fallback HID interface path when the seated controller's real path isn't cached yet:
 /// valid `\\?\HID#...#{GUID_DEVINTERFACE_HID}` format so handlers that require a non-empty
 /// `dbcc_name` (or inspect its prefix/GUID) accept the notification.
-pub(super) const SYNTHETIC_HID_PATH: &str = r"\\?\HID#VID_045E&PID_028E&IG_00#0&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+pub(super) const SYNTHETIC_HID_PATH: &str =
+    r"\\?\HID#VID_045E&PID_028E&IG_00#0&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
 /// Builds a 4-byte-aligned `DEV_BROADCAST_DEVICEINTERFACE_W` buffer for `path` (falling
 /// back to `SYNTHETIC_HID_PATH` when absent or empty). Returns `(buffer, used_real_path)`.
@@ -69,18 +72,24 @@ pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
     if d.flags & RIDEV_DEVNOTIFY_FLAG == 0 {
         return false;
     }
-    (d.usage_page == 1 && (matches!(d.usage, 4 | 5 | 8) || (d.usage == 0 && d.flags & RIDEV_PAGEONLY_FLAG != 0)))
+    (d.usage_page == 1
+        && (matches!(d.usage, 4 | 5 | 8) || (d.usage == 0 && d.flags & RIDEV_PAGEONLY_FLAG != 0)))
         || d.usage_page == 2
 }
 
 pub(super) fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
     let mut hwnds = RAW_DEVNOTIFY_HWNDS.lock();
     for d in slice {
-        let target = if d.hwnd_target != 0 { d.hwnd_target as usize } else { fallback as usize };
+        let target = if d.hwnd_target != 0 {
+            d.hwnd_target as usize
+        } else {
+            fallback as usize
+        };
         if target == 0 {
             continue;
         }
-        let controller_usage = (d.usage_page == 1 && matches!(d.usage, 0 | 4 | 5 | 8)) || d.usage_page == 2;
+        let controller_usage =
+            (d.usage_page == 1 && matches!(d.usage, 0 | 4 | 5 | 8)) || d.usage_page == 2;
         if d.flags & RIDEV_REMOVE_FLAG != 0 && controller_usage {
             hwnds.retain(|&h| h != target);
         } else if is_controller_raw_devnotify(d) && !hwnds.contains(&target) {
@@ -109,7 +118,9 @@ pub(super) struct DeviceNotifyJob {
 /// windows and converts to `_A` for ANSI windows automatically.
 pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32) {
     use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW,
+    };
     let mut delivered = 0usize;
     let mut failed = 0usize;
     let mut last_err = 0u32;
@@ -175,7 +186,8 @@ pub(super) fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32
     (delivered, failed, last_err)
 }
 
-pub(super) fn device_notify_sender() -> Option<&'static Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
+pub(super) fn device_notify_sender()
+-> Option<&'static Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
     static TX: OnceLock<Option<Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>>> = OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<DeviceNotifyJob>();
@@ -235,7 +247,10 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             1
         }
     }
-    let mut c = Collect { pid: unsafe { GetCurrentProcessId() }, hwnds: Vec::new() };
+    let mut c = Collect {
+        pid: unsafe { GetCurrentProcessId() },
+        hwnds: Vec::new(),
+    };
     unsafe { EnumWindows(Some(each), &mut c as *mut Collect as isize) };
     // Message-only windows (SDL's and Unity's device watchers) aren't top-level ones:
     // EnumWindows doesn't list them.
@@ -244,13 +259,15 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
         let mut after: HWND = std::ptr::null_mut();
         for _ in 0..4096 {
-            let h = unsafe { FindWindowExW(HWND_MESSAGE, after, std::ptr::null(), std::ptr::null()) };
+            let h =
+                unsafe { FindWindowExW(HWND_MESSAGE, after, std::ptr::null(), std::ptr::null()) };
             if h.is_null() {
                 break;
             }
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
-            if pid == c.pid && !c.hwnds.contains(&(h as usize)) && !msg_only.contains(&(h as usize)) {
+            if pid == c.pid && !c.hwnds.contains(&(h as usize)) && !msg_only.contains(&(h as usize))
+            {
                 msg_only.push(h as usize);
             }
             after = h;
@@ -276,17 +293,29 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
     }
     let raw_notify_hwnds = {
         let mut reg = RAW_DEVNOTIFY_HWNDS.lock();
-        reg.retain(|&h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0);
+        reg.retain(
+            |&h| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0,
+        );
         reg.clone()
     };
     let job = DeviceNotifyJob {
         hwnds,
         message_only,
-        arrival: change.arrived.then(|| build_dev_broadcast_w(change.arrival_path.as_deref())),
-        removal: change.removed.then(|| build_dev_broadcast_w(change.removal_path.as_deref())),
+        arrival: change
+            .arrived
+            .then(|| build_dev_broadcast_w(change.arrival_path.as_deref())),
+        removal: change
+            .removed
+            .then(|| build_dev_broadcast_w(change.removal_path.as_deref())),
         raw_notify_hwnds,
-        arrival_raw_handle: change.arrived.then_some(change.arrival_raw_handle).flatten(),
-        removal_raw_handle: change.removed.then_some(change.removal_raw_handle).flatten(),
+        arrival_raw_handle: change
+            .arrived
+            .then_some(change.arrival_raw_handle)
+            .flatten(),
+        removal_raw_handle: change
+            .removed
+            .then_some(change.removal_raw_handle)
+            .flatten(),
     };
     if let Some(tx) = device_notify_sender() {
         let _ = tx.lock().send(job);
@@ -294,4 +323,3 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         let _ = deliver_device_change(&job);
     }
 }
-

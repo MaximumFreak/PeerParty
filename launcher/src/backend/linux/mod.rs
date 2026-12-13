@@ -20,21 +20,19 @@
 // Linux's alone and unused there.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+pub use peerparty_launcher_rt::linux_display as display;
+pub use peerparty_launcher_steamos::handoff;
 pub use peerparty_launcher_sys::linux_audio_map as audio_map;
 #[cfg(unix)]
 pub use peerparty_launcher_sys::linux_console as console;
 #[cfg(unix)]
 pub use peerparty_launcher_sys::linux_control as control;
-pub use peerparty_launcher_rt::linux_display as display;
-pub use peerparty_launcher_steamos::handoff;
 #[cfg(unix)]
 pub use peerparty_launcher_sys::linux_http as http;
 pub mod launch;
 pub use peerparty_launcher_input::linux_pads as pads;
-pub use peerparty_launcher_sys::linux_proton as proton;
 pub use peerparty_launcher_scan::linux_scan as scan;
+pub use peerparty_launcher_sys::linux_proton as proton;
 pub use peerparty_launcher_sys::linux_vk_layer as vk_layer;
 
-pub use peerparty_launcher_rt::os::linux::{
-    processes, runtime_dir, shared_frame_dir, xdg_dir,
-};
+pub use peerparty_launcher_rt::os::linux::{processes, runtime_dir, shared_frame_dir, xdg_dir};

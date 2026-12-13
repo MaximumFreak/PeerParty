@@ -10,10 +10,10 @@
 //! hidden attributes ("PeerParty:..."), never listed to the game. A session whose
 //! host never set an address reads as the host's LAN IP on the other copies.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, Permission, Value};
 
@@ -23,9 +23,7 @@ use super::shared_handles::{
     AttrCopy, InviteQueue, NotifyRegistry, SearchStore, eos_count_fn, eos_fn, eos_notify_pair,
     eos_release, hand_out_details as insert_details, handle_key,
 };
-use super::{
-    Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace,
-};
+use super::{Kind, call, hand_out, lan, later, later_after, listeners, owned_str, release, trace};
 
 pub(super) const NS: &str = "eos.session";
 const HIDDEN: &str = "peerparty:";
@@ -225,11 +223,13 @@ struct Handles {
 impl Handles {
     fn record_invite(&mut self, lobby: Lobby, from: peerparty_core::PeerId) -> (String, u64) {
         self.ids.insert(lobby.id.clone());
-        self.invites.record("peerparty-session-invite-", lobby, from)
+        self.invites
+            .record("peerparty-session-invite-", lobby, from)
     }
 }
 
-static H: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new("eos.sessions.h", Default::default()));
+static H: LazyLock<Mutex<Handles>> =
+    LazyLock::new(|| Mutex::new("eos.sessions.h", Default::default()));
 
 /// Whether a core lobby id is a session's.
 pub(super) fn is_session(id: &str) -> bool {
@@ -240,7 +240,11 @@ pub(super) fn is_session(id: &str) -> bool {
 pub(super) fn current() -> Option<Lobby> {
     let id = {
         let h = crate::sys::lock(&H);
-        let s = h.sessions.values().find(|s| s.presence).or_else(|| h.sessions.values().next())?;
+        let s = h
+            .sessions
+            .values()
+            .find(|s| s.presence)
+            .or_else(|| h.sessions.values().next())?;
         s.id.clone()
     };
     lan()?.lobby(&id)
@@ -269,8 +273,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "EOS_Sessions_CopySessionHandleForPresence" => copy_for_presence as *const () as usize,
         "EOS_Sessions_IsUserInSession" => is_user_in_session as *const () as usize,
         "EOS_Sessions_DumpSessionState" => dump_state as *const () as usize,
-        "EOS_Sessions_AddNotifySessionInviteReceived" => notify_invite_received as *const () as usize,
-        "EOS_Sessions_AddNotifySessionInviteAccepted" => notify_invite_accepted as *const () as usize,
+        "EOS_Sessions_AddNotifySessionInviteReceived" => {
+            notify_invite_received as *const () as usize
+        }
+        "EOS_Sessions_AddNotifySessionInviteAccepted" => {
+            notify_invite_accepted as *const () as usize
+        }
         "EOS_Sessions_AddNotifyJoinSessionAccepted" => notify_join_accepted as *const () as usize,
         n if n.starts_with("EOS_Sessions_AddNotify") => notify_never as *const () as usize,
         n if n.starts_with("EOS_Sessions_RemoveNotify") => remove_notify as *const () as usize,
@@ -298,7 +306,9 @@ pub fn resolve(name: &str) -> Option<usize> {
 
         "EOS_SessionDetails_CopyInfo" => details_copy_info as *const () as usize,
         "EOS_SessionDetails_GetSessionAttributeCount" => details_attr_count as *const () as usize,
-        "EOS_SessionDetails_CopySessionAttributeByIndex" => details_attr_by_index as *const () as usize,
+        "EOS_SessionDetails_CopySessionAttributeByIndex" => {
+            details_attr_by_index as *const () as usize
+        }
         "EOS_SessionDetails_CopySessionAttributeByKey" => details_attr_by_key as *const () as usize,
         "EOS_SessionDetails_Release" => details_release as *const () as usize,
         "EOS_SessionDetails_Info_Release"
@@ -307,7 +317,9 @@ pub fn resolve(name: &str) -> Option<usize> {
 
         "EOS_ActiveSession_CopyInfo" => active_copy_info as *const () as usize,
         "EOS_ActiveSession_GetRegisteredPlayerCount" => active_player_count as *const () as usize,
-        "EOS_ActiveSession_GetRegisteredPlayerByIndex" => active_player_by_index as *const () as usize,
+        "EOS_ActiveSession_GetRegisteredPlayerByIndex" => {
+            active_player_by_index as *const () as usize
+        }
         "EOS_ActiveSession_Release" => active_release as *const () as usize,
         _ => return None,
     })
@@ -327,21 +339,35 @@ unsafe fn ptr_text(o: *const abi::PtrOptions) -> Option<String> {
 }
 
 fn session_id(name: &str) -> Option<String> {
-    crate::sys::lock(&H).sessions.get(name).map(|s| s.id.clone())
+    crate::sys::lock(&H)
+        .sessions
+        .get(name)
+        .map(|s| s.id.clone())
 }
 
 /// PeerParty's own attributes, in any case (EOS attribute keys ignore case, so a game's
 /// "PEERPARTY:..." would otherwise pass as one of ours, or ours as the game's).
 fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len() && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.len() >= HIDDEN.len()
+        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
 }
 
 fn hidden(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs.iter().find(|a| a.key == key).map(|a| a.value.text())
+    l.attrs
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| a.value.text())
 }
 
 fn set_hidden(l: &mut Lobby, key: &str, value: String) {
-    peerparty_core::set_attr(&mut l.attrs, Attr { key: key.into(), value: Value::Str(value), public: true });
+    peerparty_core::set_attr(
+        &mut l.attrs,
+        Attr {
+            key: key.into(),
+            value: Value::Str(value),
+            public: true,
+        },
+    );
 }
 
 fn registered(l: &Lobby) -> Vec<peerparty_core::PeerId> {
@@ -353,12 +379,18 @@ fn registered(l: &Lobby) -> Vec<peerparty_core::PeerId> {
 }
 
 fn set_registered(l: &mut Lobby, players: &[peerparty_core::PeerId]) {
-    let v = players.iter().map(|p| p.hex()).collect::<Vec<_>>().join(",");
+    let v = players
+        .iter()
+        .map(|p| p.hex())
+        .collect::<Vec<_>>()
+        .join(",");
     set_hidden(l, KEY_REGISTERED, v);
 }
 
 fn state(l: &Lobby) -> i32 {
-    hidden(l, KEY_STATE).and_then(|v| v.parse().ok()).unwrap_or(STATE_PENDING)
+    hidden(l, KEY_STATE)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(STATE_PENDING)
 }
 
 fn lobby_error(e: LobbyError) -> i32 {
@@ -603,9 +635,15 @@ eos_fn! {
 }
 
 fn set_state(o: *const abi::PtrOptions, cd: usize, cb: usize, new: i32, allowed: &[i32]) {
-    let Some(name) = (unsafe { ptr_text(o) }) else { return done(cb, cd, INVALID_PARAMETERS); };
-    let Some(id) = session_id(&name) else { return done(cb, cd, NOT_FOUND); };
-    let Some(lan) = lan() else { return done(cb, cd, NO_CONNECTION); };
+    let Some(name) = (unsafe { ptr_text(o) }) else {
+        return done(cb, cd, INVALID_PARAMETERS);
+    };
+    let Some(id) = session_id(&name) else {
+        return done(cb, cd, NOT_FOUND);
+    };
+    let Some(lan) = lan() else {
+        return done(cb, cd, NO_CONNECTION);
+    };
     // Members follow the host's state; only the host moves it.
     if !lan.is_owner(&id) {
         return done(cb, cd, SUCCESS);
@@ -667,7 +705,11 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
     let mut list = if hosting {
         registered(&l)
     } else {
-        crate::sys::lock(&H).registered.get(&id).cloned().unwrap_or_else(|| registered(&l))
+        crate::sys::lock(&H)
+            .registered
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| registered(&l))
     };
     // Epic answers Success and echoes every player asked about, also those already
     // (un)registered: the host is registered here at creation, and Unreal's EOS
@@ -710,11 +752,18 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
 /// the player accepts it (as lobby invites are).
 fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
     let (invite_id, ui_event) = crate::sys::lock(&H).record_invite(lobby.clone(), from);
-    let Some(me) = lan().map(|l| l.me()) else { return };
+    let Some(me) = lan().map(|l| l.me()) else {
+        return;
+    };
     let (local, sender) = (ids::puid(me), ids::puid(from));
-    trace("SessionInvite", || format!("{invite_id} session={} from={from}", lobby.id));
+    trace("SessionInvite", || {
+        format!("{invite_id} session={} from={from}", lobby.id)
+    });
     let decision = crate::invite::decision(from, connect, Some(&lobby));
-    for (f, cd) in listeners(Kind::SessionInviteReceived, None).into_iter().filter(|_| decision.received()) {
+    for (f, cd) in listeners(Kind::SessionInviteReceived, None)
+        .into_iter()
+        .filter(|_| decision.received())
+    {
         let info = InviteReceivedInfo {
             ClientData: cd,
             LocalUserId: local,
@@ -921,14 +970,19 @@ fn host_address(l: &Lobby) -> String {
     // A host across the internet: the address its game set is no use here and may be
     // its own (even public) IP, which games show; it gets the stand-in instead.
     let remote = lan().is_some_and(|lan| l.owner != lan.me() && lan.peer_is_internet(l.owner));
-    if let Some(a) = hidden(l, KEY_HOST).filter(|a| !(remote && peerparty_core::inet::redact::has_address(a))) {
+    if let Some(a) =
+        hidden(l, KEY_HOST).filter(|a| !(remote && peerparty_core::inet::redact::has_address(a)))
+    {
         return a;
     }
-    let Some(lan) = lan() else { return "127.0.0.1".into(); };
+    let Some(lan) = lan() else {
+        return "127.0.0.1".into();
+    };
     if l.owner == lan.me() {
         return "127.0.0.1".into();
     }
-    lan.game_address(l.owner).map_or("127.0.0.1".into(), |ip| ip.to_string())
+    lan.game_address(l.owner)
+        .map_or("127.0.0.1".into(), |ip| ip.to_string())
 }
 
 fn hand_out_info(l: &Lobby) -> (DetailsInfo, Settings, Vec<CString>) {
@@ -972,7 +1026,11 @@ fn hand_out_details_info(l: &Lobby) -> usize {
 }
 
 fn visible(l: &Lobby) -> Vec<Attr> {
-    l.attrs.iter().filter(|a| !is_hidden(&a.key)).cloned().collect()
+    l.attrs
+        .iter()
+        .filter(|a| !is_hidden(&a.key))
+        .cloned()
+        .collect()
 }
 
 fn hand_out_attr(a: &Attr) -> usize {
@@ -981,13 +1039,20 @@ fn hand_out_attr(a: &Attr) -> usize {
 }
 
 fn active(h: usize) -> Option<(String, Lobby)> {
-    let name = crate::sys::lock(&H).actives.get(&h).map(|n| (**n).clone())?;
+    let name = crate::sys::lock(&H)
+        .actives
+        .get(&h)
+        .map(|n| (**n).clone())?;
     let l = session_id(&name).and_then(|id| lan()?.lobby(&id))?;
     Some((name, l))
 }
 
 fn players_of(l: &Lobby) -> Vec<peerparty_core::PeerId> {
-    crate::sys::lock(&H).registered.get(&l.id).cloned().unwrap_or_else(|| registered(l))
+    crate::sys::lock(&H)
+        .registered
+        .get(&l.id)
+        .cloned()
+        .unwrap_or_else(|| registered(l))
 }
 
 eos_count_fn! {
@@ -1091,7 +1156,9 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
     match ev {
         Event::SearchDone { search, results } => {
             let found = crate::sys::lock(&H).search.finds.remove(search);
-            let Some((handle, cb, cd, specific)) = found else { return };
+            let Some((handle, cb, cd, specific)) = found else {
+                return;
+            };
             {
                 let mut h = crate::sys::lock(&H);
                 for l in results {
@@ -1101,19 +1168,36 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
                     s.results = results.clone();
                 }
             }
-            trace("EOS_SessionSearch_Find(done)", || format!("{} results", results.len()));
-            let r = if specific && results.is_empty() { NOT_FOUND } else { SUCCESS };
-            let info = abi::Completion { ResultCode: r, ClientData: cd };
+            trace("EOS_SessionSearch_Find(done)", || {
+                format!("{} results", results.len())
+            });
+            let r = if specific && results.is_empty() {
+                NOT_FOUND
+            } else {
+                SUCCESS
+            };
+            let info = abi::Completion {
+                ResultCode: r,
+                ClientData: cd,
+            };
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
             let Some((name, presence, cb, cd)) = crate::sys::lock(&H).joins.remove(lobby) else {
                 return;
             };
-            trace("EOS_Sessions_JoinSession(done)", || format!("{name} {lobby} {result:?}"));
+            trace("EOS_Sessions_JoinSession(done)", || {
+                format!("{name} {lobby} {result:?}")
+            });
             let code = match result {
                 JoinResult::Ok => {
-                    crate::sys::lock(&H).sessions.insert(name, Session { id: lobby.clone(), presence });
+                    crate::sys::lock(&H).sessions.insert(
+                        name,
+                        Session {
+                            id: lobby.clone(),
+                            presence,
+                        },
+                    );
                     SUCCESS
                 }
                 JoinResult::Full => SESSION_TOO_MANY_PLAYERS,
@@ -1122,7 +1206,10 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
             };
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
             later_after(super::lobby::JOIN_LATENCY, move || {
-                let info = abi::Completion { ResultCode: code, ClientData: cd };
+                let info = abi::Completion {
+                    ResultCode: code,
+                    ClientData: cd,
+                };
                 unsafe { call(cb, &info) };
             });
         }
@@ -1147,8 +1234,8 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::shared_handles::{MAX_INVITES, SearchEntry};
+    use super::*;
     use peerparty_core::Query;
 
     #[test]
@@ -1157,7 +1244,10 @@ mod tests {
         // ApiVersion, then pointer-sized fields.
         assert_eq!(std::mem::offset_of!(DetailsInfo, SessionId), p);
         assert_eq!(std::mem::offset_of!(ActiveInfo, SessionDetails), 4 * p);
-        assert_eq!(std::mem::offset_of!(JoinAcceptedInfo, UiEventId), (2 * p).max(8));
+        assert_eq!(
+            std::mem::offset_of!(JoinAcceptedInfo, UiEventId),
+            (2 * p).max(8)
+        );
         assert_eq!(std::mem::offset_of!(UpdateInfo, SessionId), 3 * p);
     }
 
@@ -1188,7 +1278,10 @@ mod tests {
             ApiVersion: 1,
             Key: c"PEERPARTY:state".as_ptr(),
         };
-        assert_eq!(unsafe { mod_remove_attribute(mh, &opts) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { mod_remove_attribute(mh, &opts) },
+            INVALID_PARAMETERS
+        );
         assert_eq!(
             hidden(&crate::sys::lock(&H).mods[&mh].edited, KEY_STATE).as_deref(),
             Some("4")
@@ -1251,8 +1344,14 @@ mod tests {
     fn create_modification_respects_api_versions_and_clamps_max_players() {
         // Null guards and empty session name.
         let mut mh = 0usize;
-        assert_eq!(unsafe { create_modification(0, std::ptr::null(), &mut mh) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { create_modification(0, std::ptr::null(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { create_modification(0, std::ptr::null(), &mut mh) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { create_modification(0, std::ptr::null(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
 
         // Version 1 struct: smaller layout without bPresenceEnabled or SessionId.
         #[allow(non_snake_case)]
@@ -1271,7 +1370,10 @@ mod tests {
             MaxPlayers: 0,
             LocalUserId: 0,
         };
-        assert_eq!(unsafe { create_modification(0, (&v1 as *const CreateOptionsV1).cast(), &mut mh) }, SUCCESS);
+        assert_eq!(
+            unsafe { create_modification(0, (&v1 as *const CreateOptionsV1).cast(), &mut mh) },
+            SUCCESS
+        );
         {
             let h = crate::sys::lock(&H);
             let m = &h.mods[&mh];
@@ -1318,37 +1420,154 @@ mod tests {
         let mut mh = 0usize;
         assert_eq!(unsafe { create_modification(0, &v1, &mut mh) }, SUCCESS);
 
-        assert_eq!(unsafe { mod_set_bucket(mh, &abi::PtrOptions { ApiVersion: 1, Value: c"new-bkt".as_ptr() as usize }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_host(mh, &abi::PtrOptions { ApiVersion: 1, Value: c"10.0.0.5:7777".as_ptr() as usize }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 99 }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 2 }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_jip(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_max(mh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_invites(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_set_bucket(
+                    mh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"new-bkt".as_ptr() as usize,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_host(
+                    mh,
+                    &abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"10.0.0.5:7777".as_ptr() as usize,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_permission(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 99,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_permission(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 2,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_jip(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_max(
+                    mh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_invites(
+                    mh,
+                    &abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
 
         // Sessions visibility: 1 = advertise (public), 0 = private.
         let pub_attr = abi::AttributeData {
             ApiVersion: 1,
             Key: c"gamemode".as_ptr(),
-            Value: abi::AttrValue { AsUtf8: c"dm".as_ptr() },
+            Value: abi::AttrValue {
+                AsUtf8: c"dm".as_ptr(),
+            },
             ValueType: abi::ATTR_STRING,
         };
-        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &pub_attr, Visibility: 1 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_add_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &pub_attr,
+                        Visibility: 1,
+                    },
+                )
+            },
+            SUCCESS
+        );
         let priv_attr = abi::AttributeData {
             ApiVersion: 1,
             Key: c"secret".as_ptr(),
             Value: abi::AttrValue { AsInt64: 7 },
             ValueType: abi::ATTR_INT64,
         };
-        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &priv_attr, Visibility: 0 }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_add_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &priv_attr,
+                        Visibility: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
         // Hidden key rejected on add.
         let hidden_attr = abi::AttributeData {
             ApiVersion: 1,
             Key: c"PeerParty:host".as_ptr(),
-            Value: abi::AttrValue { AsUtf8: c"evil".as_ptr() },
+            Value: abi::AttrValue {
+                AsUtf8: c"evil".as_ptr(),
+            },
             ValueType: abi::ATTR_STRING,
         };
-        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &hidden_attr, Visibility: 1 }) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe {
+                mod_add_attribute(
+                    mh,
+                    &abi::AddAttributeOptions {
+                        ApiVersion: 1,
+                        Attribute: &hidden_attr,
+                        Visibility: 1,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
 
         {
             let h = crate::sys::lock(&H);
@@ -1367,11 +1586,51 @@ mod tests {
     #[test]
     fn session_search_details_and_players_bounds() {
         let mut sh = 0usize;
-        assert_eq!(unsafe { create_search(0, &abi::U32Options { ApiVersion: 1, Value: 10 }, &mut sh) }, SUCCESS);
-        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.max_results, 1);
-        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 999 }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.max_results, 200);
+        assert_eq!(
+            unsafe {
+                create_search(
+                    0,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 10,
+                    },
+                    &mut sh,
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_max(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&H).search.searches[&sh].query.max_results,
+            1
+        );
+        assert_eq!(
+            unsafe {
+                search_set_max(
+                    sh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 999,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&H).search.searches[&sh].query.max_results,
+            200
+        );
 
         let nonempty = abi::AttributeData {
             ApiVersion: 1,
@@ -1385,11 +1644,58 @@ mod tests {
             Value: abi::AttrValue { AsBool: 1 },
             ValueType: abi::ATTR_BOOL,
         };
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &nonempty, ComparisonOp: 0 }) }, SUCCESS);
-        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &emptyonly, ComparisonOp: 0 }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.filters.len(), 1);
-        assert_eq!(unsafe { search_remove_parameter(sh, &RemoveParameterOptions { ApiVersion: 1, Key: c"NONEMPTYONLY".as_ptr(), ComparisonOp: 0 }) }, SUCCESS);
-        assert!(crate::sys::lock(&H).search.searches[&sh].query.filters.is_empty());
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &nonempty,
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                search_set_parameter(
+                    sh,
+                    &abi::SetParameterOptions {
+                        ApiVersion: 1,
+                        Parameter: &emptyonly,
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&H).search.searches[&sh]
+                .query
+                .filters
+                .len(),
+            1
+        );
+        assert_eq!(
+            unsafe {
+                search_remove_parameter(
+                    sh,
+                    &RemoveParameterOptions {
+                        ApiVersion: 1,
+                        Key: c"NONEMPTYONLY".as_ptr(),
+                        ComparisonOp: 0,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert!(
+            crate::sys::lock(&H).search.searches[&sh]
+                .query
+                .filters
+                .is_empty()
+        );
         unsafe { search_release(sh) };
 
         // Details copy info and visible attributes.
@@ -1401,7 +1707,14 @@ mod tests {
         set_registered(&mut l, &[p1, p2]);
         set_hidden(&mut l, KEY_HOST, "192.168.1.10".into());
         set_hidden(&mut l, KEY_JIP, "0".into());
-        peerparty_core::set_attr(&mut l.attrs, Attr { key: "Map".into(), value: Value::Str("forest".into()), public: true });
+        peerparty_core::set_attr(
+            &mut l.attrs,
+            Attr {
+                key: "Map".into(),
+                value: Value::Str("forest".into()),
+                public: true,
+            },
+        );
 
         let mut dh = 0usize;
         assert_eq!(hand_out_details(l, &mut dh), SUCCESS);
@@ -1416,20 +1729,64 @@ mod tests {
         unsafe { free(info_ptr) };
 
         let mut attr_ptr = 0usize;
-        assert_eq!(unsafe { details_attr_by_key(dh, &abi::KeyOptions { ApiVersion: 1, Key: c"map".as_ptr() }, &mut attr_ptr) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                details_attr_by_key(
+                    dh,
+                    &abi::KeyOptions {
+                        ApiVersion: 1,
+                        Key: c"map".as_ptr(),
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            SUCCESS
+        );
         unsafe { free(attr_ptr) };
-        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut attr_ptr) }, NOT_FOUND);
+        assert_eq!(
+            unsafe {
+                details_attr_by_index(
+                    dh,
+                    &abi::U32Options {
+                        ApiVersion: 1,
+                        Value: 1,
+                    },
+                    &mut attr_ptr,
+                )
+            },
+            NOT_FOUND
+        );
         unsafe { details_release(dh) };
 
         // Players helper bounds & filtering.
-        let zero = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: std::ptr::null(), Count: 0 };
+        let zero = PlayersOptions {
+            ApiVersion: 1,
+            SessionName: c"s".as_ptr(),
+            Players: std::ptr::null(),
+            Count: 0,
+        };
         assert_eq!(players(&zero), Ok(Vec::new()));
-        let null_nonzero = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: std::ptr::null(), Count: 1 };
+        let null_nonzero = PlayersOptions {
+            ApiVersion: 1,
+            SessionName: c"s".as_ptr(),
+            Players: std::ptr::null(),
+            Count: 1,
+        };
         assert_eq!(players(&null_nonzero), Err(INVALID_PARAMETERS));
-        let overflow = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: &0usize, Count: u32::MAX };
+        let overflow = PlayersOptions {
+            ApiVersion: 1,
+            SessionName: c"s".as_ptr(),
+            Players: &0usize,
+            Count: u32::MAX,
+        };
         assert_eq!(players(&overflow), Err(INVALID_PARAMETERS));
         let mix = [ids::puid(p1), 0, 0xBAD, ids::puid(p2)];
-        let valid = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: mix.as_ptr(), Count: mix.len() as u32 };
+        let valid = PlayersOptions {
+            ApiVersion: 1,
+            SessionName: c"s".as_ptr(),
+            Players: mix.as_ptr(),
+            Count: mix.len() as u32,
+        };
         assert_eq!(players(&valid), Ok(vec![p1, p2]));
     }
 }

@@ -11,8 +11,8 @@
 //! - **Nearest-survivor focus recovery** when the currently focused control disappears
 //!   (e.g. dismissing an alert, closing a confirmation, or a device/peer disconnecting).
 
-use std::sync::Arc;
 use peerparty_core::sync::Mutex;
+use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Rect, Response, Ui};
 
@@ -124,23 +124,39 @@ fn rotate_if_new_pass(st: &mut NavState, pass_nr: u64) {
 
 /// Runs `add` inside a named navigation scope so D-pad moves stay within this logical
 /// panel/column unless bridged explicitly.
-pub fn scope<R>(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scope<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     run_scope(ui, egui::Id::unique(id_salt), false, add)
 }
 
 /// Runs `add` inside a trapped navigation scope (modals, side panels, detail drawers)
 /// that D-pad navigation cannot escape.
-pub fn scope_trapped<R>(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scope_trapped<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     run_scope(ui, egui::Id::unique(id_salt), true, add)
 }
 
-fn run_scope<R>(ui: &mut Ui, scope_id: egui::Id, trapped: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+fn run_scope<R>(
+    ui: &mut Ui,
+    scope_id: egui::Id,
+    trapped: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let st_arc = state_for(ui.ctx());
     let pass_nr = ui.ctx().cumulative_pass_nr();
     {
         let mut st = st_arc.lock();
         rotate_if_new_pass(&mut st, pass_nr);
-        st.scope_stack.push(ScopeEntry { id: scope_id, trapped });
+        st.scope_stack.push(ScopeEntry {
+            id: scope_id,
+            trapped,
+        });
     }
     let out = add(ui);
     {
@@ -154,32 +170,47 @@ fn run_scope<R>(ui: &mut Ui, scope_id: egui::Id, trapped: bool, add: impl FnOnce
 
 /// Registers a bidirectional Left/Right bridge between two named scopes for this frame
 /// (e.g. embedded Library grid <-> Game Details drawer), while Up/Down remains isolated.
-pub fn bridge_horizontal(ctx: &egui::Context, a: impl std::hash::Hash + std::fmt::Debug, b: impl std::hash::Hash + std::fmt::Debug) {
+pub fn bridge_horizontal(
+    ctx: &egui::Context,
+    a: impl std::hash::Hash + std::fmt::Debug,
+    b: impl std::hash::Hash + std::fmt::Debug,
+) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
     let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
-    st.cur_h_bridges.push((egui::Id::unique(a), egui::Id::unique(b)));
+    st.cur_h_bridges
+        .push((egui::Id::unique(a), egui::Id::unique(b)));
 }
 
 /// Registers a one-way Down bridge from `from` scope into `to` scope for this frame
 /// (e.g. stepping Down out of a top bar into the active content panel).
-pub fn bridge_down(ctx: &egui::Context, from: impl std::hash::Hash + std::fmt::Debug, to: impl std::hash::Hash + std::fmt::Debug) {
+pub fn bridge_down(
+    ctx: &egui::Context,
+    from: impl std::hash::Hash + std::fmt::Debug,
+    to: impl std::hash::Hash + std::fmt::Debug,
+) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
     let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
-    st.cur_down_bridges.push((egui::Id::unique(from), egui::Id::unique(to)));
+    st.cur_down_bridges
+        .push((egui::Id::unique(from), egui::Id::unique(to)));
 }
 
 /// Registers a bidirectional Up/Down bridge between two named scopes for this frame
 /// (e.g. header/footer above/below a 2-column card layout).
-pub fn bridge_vertical(ctx: &egui::Context, a: impl std::hash::Hash + std::fmt::Debug, b: impl std::hash::Hash + std::fmt::Debug) {
+pub fn bridge_vertical(
+    ctx: &egui::Context,
+    a: impl std::hash::Hash + std::fmt::Debug,
+    b: impl std::hash::Hash + std::fmt::Debug,
+) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
     let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
-    st.cur_v_bridges.push((egui::Id::unique(a), egui::Id::unique(b)));
+    st.cur_v_bridges
+        .push((egui::Id::unique(a), egui::Id::unique(b)));
 }
 
 /// Registers a focusable widget in this frame's spatial navigation graph.
@@ -209,7 +240,8 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
     rotate_if_new_pass(&mut st, pass_nr);
     // Modals and top bars push an explicit scope; open popups render in their own
     // Foreground layer with an empty scope stack.
-    let is_popup = st.scope_stack.is_empty() && layer.order == egui::Order::Foreground && popup_open;
+    let is_popup =
+        st.scope_stack.is_empty() && layer.order == egui::Order::Foreground && popup_open;
     let (scope, trapped) = if is_popup {
         (layer.id, true)
     } else if let Some(&top) = st.scope_stack.last() {
@@ -260,7 +292,11 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
     // Use `cur_nodes` if we're called mid-frame after UI built them, otherwise `prev_nodes`
     // (the standard case when `step` runs in `raw_input_hook` / pre-frame `tick`).
     let use_cur = !st.cur_nodes.is_empty();
-    let nodes = if use_cur { &st.cur_nodes } else { &st.prev_nodes };
+    let nodes = if use_cur {
+        &st.cur_nodes
+    } else {
+        &st.prev_nodes
+    };
     if nodes.is_empty() {
         return StepOutcome::Unhandled;
     }
@@ -272,7 +308,8 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
         if popup_nodes.is_empty() {
             return StepOutcome::PassThrough;
         }
-        let cur_in_popup = focused.and_then(|fid| popup_nodes.iter().find(|n| n.id == fid).copied());
+        let cur_in_popup =
+            focused.and_then(|fid| popup_nodes.iter().find(|n| n.id == fid).copied());
         if let Some(cur) = cur_in_popup {
             let anchor = resolve_anchor(&mut st, cur);
             let next = pick_in_list(&popup_nodes, cur, dir, anchor);
@@ -311,13 +348,33 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
     }
 
     let anchor = resolve_anchor(&mut st, cur);
-    let nodes = if use_cur { &st.cur_nodes } else { &st.prev_nodes };
-    let h_bridges = if use_cur { &st.cur_h_bridges } else { &st.prev_h_bridges };
-    let down_bridges = if use_cur { &st.cur_down_bridges } else { &st.prev_down_bridges };
-    let v_bridges = if use_cur { &st.cur_v_bridges } else { &st.prev_v_bridges };
+    let nodes = if use_cur {
+        &st.cur_nodes
+    } else {
+        &st.prev_nodes
+    };
+    let h_bridges = if use_cur {
+        &st.cur_h_bridges
+    } else {
+        &st.prev_h_bridges
+    };
+    let down_bridges = if use_cur {
+        &st.cur_down_bridges
+    } else {
+        &st.prev_down_bridges
+    };
+    let v_bridges = if use_cur {
+        &st.cur_v_bridges
+    } else {
+        &st.prev_v_bridges
+    };
 
     // 1. Search strictly within the current scope first.
-    let same_scope: Vec<NavNode> = nodes.iter().copied().filter(|n| n.scope == cur.scope && !n.is_popup).collect();
+    let same_scope: Vec<NavNode> = nodes
+        .iter()
+        .copied()
+        .filter(|n| n.scope == cur.scope && !n.is_popup)
+        .collect();
     if let Some(next) = pick_in_list(&same_scope, cur, dir, anchor) {
         return commit_move(ctx, &mut st, cur, dir, Some(next));
     }
@@ -363,7 +420,11 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
                 })
                 .collect();
             if dir == NavDir::Down && !cur.trapped {
-                target_scopes.extend(down_bridges.iter().filter_map(|&(from, to)| (from == cur.scope).then_some(to)));
+                target_scopes.extend(
+                    down_bridges
+                        .iter()
+                        .filter_map(|&(from, to)| (from == cur.scope).then_some(to)),
+                );
             }
             if !target_scopes.is_empty() {
                 let cands: Vec<NavNode> = nodes
@@ -402,8 +463,13 @@ pub fn end_frame(ctx: &egui::Context) {
     if !popup_open {
         if let Some(ret_id) = st.popup_return_focus.take() {
             let cur_missing = focused.is_none_or(|fid| !st.cur_nodes.iter().any(|n| n.id == fid));
-            if cur_missing && let Some(node) = st.cur_nodes.iter().find(|n| n.id == ret_id).copied() {
-                st.last_focus = Some(FocusSnapshot { id: node.id, rect: node.rect, scope: node.scope });
+            if cur_missing && let Some(node) = st.cur_nodes.iter().find(|n| n.id == ret_id).copied()
+            {
+                st.last_focus = Some(FocusSnapshot {
+                    id: node.id,
+                    rect: node.rect,
+                    scope: node.scope,
+                });
                 st.anchor = Some(node.rect.center());
                 st.anchor_for_id = Some(node.id);
                 ctx.memory_mut(|m| m.request_focus(node.id));
@@ -425,7 +491,11 @@ pub fn end_frame(ctx: &egui::Context) {
             st.anchor = Some(node.rect.center());
             st.anchor_for_id = Some(fid);
         }
-        st.last_focus = Some(FocusSnapshot { id: node.id, rect: node.rect, scope: node.scope });
+        st.last_focus = Some(FocusSnapshot {
+            id: node.id,
+            rect: node.rect,
+            scope: node.scope,
+        });
         return;
     }
 
@@ -446,7 +516,11 @@ pub fn end_frame(ctx: &egui::Context) {
                 da.total_cmp(&db).then_with(|| a.order.cmp(&b.order))
             });
         if let Some(next) = best {
-            st.last_focus = Some(FocusSnapshot { id: next.id, rect: next.rect, scope: next.scope });
+            st.last_focus = Some(FocusSnapshot {
+                id: next.id,
+                rect: next.rect,
+                scope: next.scope,
+            });
             st.anchor = Some(next.rect.center());
             st.anchor_for_id = Some(next.id);
             ctx.memory_mut(|m| m.request_focus(next.id));
@@ -468,7 +542,13 @@ fn resolve_anchor(st: &mut NavState, cur: NavNode) -> Pos2 {
     }
 }
 
-fn commit_move(ctx: &egui::Context, st: &mut NavState, cur: NavNode, dir: NavDir, next: Option<NavNode>) -> StepOutcome {
+fn commit_move(
+    ctx: &egui::Context,
+    st: &mut NavState,
+    cur: NavNode,
+    dir: NavDir,
+    next: Option<NavNode>,
+) -> StepOutcome {
     let Some(target) = next else {
         return StepOutcome::Blocked;
     };
@@ -482,7 +562,11 @@ fn commit_move(ctx: &egui::Context, st: &mut NavState, cur: NavNode, dir: NavDir
     };
     st.anchor = Some(new_anchor);
     st.anchor_for_id = Some(target.id);
-    st.last_focus = Some(FocusSnapshot { id: target.id, rect: target.rect, scope: target.scope });
+    st.last_focus = Some(FocusSnapshot {
+        id: target.id,
+        rect: target.rect,
+        scope: target.scope,
+    });
     ctx.memory_mut(|m| m.request_focus(target.id));
     StepOutcome::Moved(target.id)
 }
@@ -543,7 +627,8 @@ fn pick_in_list(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor: Pos2) -> O
                 // Same horizontal band: prevent pressing Right at the end of a row from
                 // teleporting diagonally up or down to a completely different row.
                 let y_overlap = cr.bottom().min(r.bottom()) - cr.top().max(r.top());
-                let y_near = (r.center().y - cr.center().y).abs() <= (cr.height() + r.height()) * 0.55;
+                let y_near =
+                    (r.center().y - cr.center().y).abs() <= (cr.height() + r.height()) * 0.55;
                 if y_overlap <= 0.0 && !y_near {
                     continue;
                 }
@@ -559,7 +644,8 @@ fn pick_in_list(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor: Pos2) -> O
                     continue;
                 }
                 let y_overlap = cr.bottom().min(r.bottom()) - cr.top().max(r.top());
-                let y_near = (r.center().y - cr.center().y).abs() <= (cr.height() + r.height()) * 0.55;
+                let y_near =
+                    (r.center().y - cr.center().y).abs() <= (cr.height() + r.height()) * 0.55;
                 if y_overlap <= 0.0 && !y_near {
                     continue;
                 }
@@ -572,7 +658,9 @@ fn pick_in_list(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor: Pos2) -> O
 
         let better = match best {
             None => true,
-            Some((bs, bo, _)) => score < bs - 0.001 || ((score - bs).abs() <= 0.001 && cand.order < bo),
+            Some((bs, bo, _)) => {
+                score < bs - 0.001 || ((score - bs).abs() <= 0.001 && cand.order < bo)
+            }
         };
         if better {
             best = Some((score, cand.order, cand));
@@ -585,7 +673,12 @@ fn pick_in_list(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor: Pos2) -> O
 /// Cross-scope horizontal bridge picker (e.g. Library grid <-> Game Details drawer):
 /// prefers candidates vertically closest to `anchor.y` in the target direction, without
 /// requiring strict single-row overlap so crossing into an adjacent panel always works.
-fn pick_bridged_horizontal(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor: Pos2) -> Option<NavNode> {
+fn pick_bridged_horizontal(
+    nodes: &[NavNode],
+    cur: NavNode,
+    dir: NavDir,
+    anchor: Pos2,
+) -> Option<NavNode> {
     let mut best: Option<(f32, u32, NavNode)> = None;
     let cr = cur.rect;
 
@@ -609,7 +702,9 @@ fn pick_bridged_horizontal(nodes: &[NavNode], cur: NavNode, dir: NavDir, anchor:
         let score = cross_edge * 4.0 + primary_gap * 1.5 + cross_center * 0.2;
         let better = match best {
             None => true,
-            Some((bs, bo, _)) => score < bs - 0.001 || ((score - bs).abs() <= 0.001 && cand.order < bo),
+            Some((bs, bo, _)) => {
+                score < bs - 0.001 || ((score - bs).abs() <= 0.001 && cand.order < bo)
+            }
         };
         if better {
             best = Some((score, cand.order, cand));
@@ -646,10 +741,20 @@ mod tests {
         let n3 = make_node("sw2", 698.0, 210.0, 42.0, 24.0, "s", 2);
         let nodes = [n1, n2, n3];
 
-        let next = pick_in_list(&nodes, n1, NavDir::Down, n1.rect.center()).expect("should step to row 2");
-        assert_eq!(next.id, n2.id, "must not skip left-aligned row 2 to reach aligned row 3");
+        let next =
+            pick_in_list(&nodes, n1, NavDir::Down, n1.rect.center()).expect("should step to row 2");
+        assert_eq!(
+            next.id, n2.id,
+            "must not skip left-aligned row 2 to reach aligned row 3"
+        );
 
-        let next2 = pick_in_list(&nodes, n2, NavDir::Down, pos2(n1.rect.center().x, n2.rect.center().y)).expect("should step to row 3");
+        let next2 = pick_in_list(
+            &nodes,
+            n2,
+            NavDir::Down,
+            pos2(n1.rect.center().x, n2.rect.center().y),
+        )
+        .expect("should step to row 3");
         assert_eq!(next2.id, n3.id);
     }
 
@@ -685,7 +790,10 @@ mod tests {
         let row2_far = make_node("r2", 340.0, 160.0, 80.0, 30.0, "s", 2);
         let nodes = [row1_a, row1_b, row2_far];
 
-        assert_eq!(pick_in_list(&nodes, row1_a, NavDir::Right, row1_a.rect.center()).map(|n| n.id), Some(row1_b.id));
+        assert_eq!(
+            pick_in_list(&nodes, row1_a, NavDir::Right, row1_a.rect.center()).map(|n| n.id),
+            Some(row1_b.id)
+        );
         assert!(
             pick_in_list(&nodes, row1_b, NavDir::Right, row1_b.rect.center()).is_none(),
             "pressing Right at the end of row 1 must not jump diagonally down to row 2"
@@ -707,7 +815,11 @@ mod tests {
         }
         ctx.memory_mut(|m| m.request_focus(panel_btn.id));
 
-        assert_eq!(step(&ctx, NavDir::Up), StepOutcome::Blocked, "Up from top of trapped panel must not jump to top bar");
+        assert_eq!(
+            step(&ctx, NavDir::Up),
+            StepOutcome::Blocked,
+            "Up from top of trapped panel must not jump to top bar"
+        );
     }
 
     #[test]

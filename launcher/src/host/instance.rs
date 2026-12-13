@@ -42,7 +42,10 @@ impl Unseen {
 
     /// Open and undrawn for too long: to the player the game has frozen.
     pub fn too_long(&self, ingame: bool, now: Instant) -> bool {
-        !ingame && self.0.is_some_and(|t| now.saturating_duration_since(t) >= UNSEEN_FOR)
+        !ingame
+            && self
+                .0
+                .is_some_and(|t| now.saturating_duration_since(t) >= UNSEEN_FOR)
     }
 }
 
@@ -237,7 +240,9 @@ impl InstanceConn {
     /// Tells the hook where its virtual input block is, if it has one.
     pub fn send_input_shm(&self) {
         if let Some(b) = &self.input {
-            self.send(&HostMsg::InputShm { name: b.name.clone() });
+            self.send(&HostMsg::InputShm {
+                name: b.name.clone(),
+            });
         }
     }
 
@@ -246,14 +251,22 @@ impl InstanceConn {
     /// when the copy's spec says so and the block is there: as pixels when the block is
     /// a file (`ring::pixel_frames`).
     pub fn send_capture(&mut self, event: Option<&str>) {
-        let Some(ring) = self.ring.as_ref().filter(|_| self.spec.compositor_capture) else { return };
+        let Some(ring) = self.ring.as_ref().filter(|_| self.spec.compositor_capture) else {
+            return;
+        };
         let pixels = ring.is_file();
         if event.is_none() && !pixels {
             return;
         }
         let pace = ring.pace_event_name().map(str::to_string);
         self.capture_event = event.map(str::to_string);
-        self.send(&HostMsg::Capture { enabled: true, ring: Some(ring.name.clone()), event: event.map(str::to_string), pace, pixels });
+        self.send(&HostMsg::Capture {
+            enabled: true,
+            ring: Some(ring.name.clone()),
+            event: event.map(str::to_string),
+            pace,
+            pixels,
+        });
     }
 
     /// Re-sends `HostMsg::Capture` when this copy moved to a monitor with a different GPU wake event.
@@ -267,7 +280,9 @@ impl InstanceConn {
     /// when turned off.
     pub fn set_sync(&self, on: bool) {
         if let Some(ring) = &self.ring {
-            let was = ring.header().set_flag(peerparty_protocol::frame_ring::FLAG_SYNC_WANTED, on);
+            let was = ring
+                .header()
+                .set_flag(peerparty_protocol::frame_ring::FLAG_SYNC_WANTED, on);
             if was && !on {
                 ring.signal_pace();
             }
@@ -383,7 +398,11 @@ impl InstanceConn {
     /// The copy's window handle: the one its hook reported with its frames, else the
     /// process's main window found on Windows (0 if unknown).
     pub fn best_hwnd(&self) -> u64 {
-        self.viewport.as_ref().map(|v| v.hwnd).filter(|&h| h != 0).unwrap_or_else(|| self.game_window.hwnd())
+        self.viewport
+            .as_ref()
+            .map(|v| v.hwnd)
+            .filter(|&h| h != 0)
+            .unwrap_or_else(|| self.game_window.hwnd())
     }
 
     /// Finds the copy's window handle on Windows when its hook hasn't reported one yet
@@ -392,13 +411,21 @@ impl InstanceConn {
     pub fn refresh_window(&mut self) -> bool {
         // The window its frames came from is gone (the game made a new one, as for a
         // display mode change): looked for again.
-        if let Some(v) = self.viewport.as_mut().filter(|v| v.hwnd != 0 && !super::desktop::window_alive(v.hwnd)) {
+        if let Some(v) = self
+            .viewport
+            .as_mut()
+            .filter(|v| v.hwnd != 0 && !super::desktop::window_alive(v.hwnd))
+        {
             v.hwnd = 0;
         }
         if self.gone || self.pid == 0 || self.viewport.as_ref().is_some_and(|v| v.hwnd != 0) {
             return false;
         }
-        let interval = if self.game_window.alive() { Duration::from_secs(1) } else { Duration::from_millis(100) };
+        let interval = if self.game_window.alive() {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(100)
+        };
         let stale = self.hwnd_checked.is_none_or(|t| t.elapsed() > interval);
         if !stale && self.game_window.alive() {
             return false;
@@ -414,7 +441,11 @@ impl InstanceConn {
     pub fn screen_size(&self) -> Option<(u32, u32)> {
         match (self.spec.virtual_width, self.spec.virtual_height) {
             (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-            _ => self.viewport.as_ref().filter(|v| v.width > 0 && v.height > 0).map(|v| (v.width, v.height)),
+            _ => self
+                .viewport
+                .as_ref()
+                .filter(|v| v.width > 0 && v.height > 0)
+                .map(|v| (v.width, v.height)),
         }
     }
 
@@ -423,11 +454,25 @@ impl InstanceConn {
     /// better than guessing the display's.
     pub fn game_rect(&mut self) -> Option<Rect> {
         #[cfg(unix)]
-        if let Some(v) = self.viewport.as_ref().filter(|v| v.width > 100 && v.height > 100) {
-            let (w, h) = (i32::try_from(v.width).unwrap_or(i32::MAX), i32::try_from(v.height).unwrap_or(i32::MAX));
-            return Some(Rect { left: 0, top: 0, right: w, bottom: h });
+        if let Some(v) = self
+            .viewport
+            .as_ref()
+            .filter(|v| v.width > 100 && v.height > 100)
+        {
+            let (w, h) = (
+                i32::try_from(v.width).unwrap_or(i32::MAX),
+                i32::try_from(v.height).unwrap_or(i32::MAX),
+            );
+            return Some(Rect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
         }
-        let stale = self.hwnd_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        let stale = self
+            .hwnd_checked
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if stale || !self.game_window.alive() {
             self.game_window = GameWindow::find(self.pid);
             self.hwnd_checked = Some(Instant::now());
@@ -441,11 +486,15 @@ impl InstanceConn {
         if self.frame.as_ref().is_some_and(|f| f.fits(pixels)) {
             return;
         }
-        let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else { return };
+        let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else {
+            return;
+        };
         let made = match endpoint {
             // A game reached over TCP may be one a named mapping can't reach either (under
             // Wine, from a Linux launcher): a file both sides map.
-            IpcEndpoint::TcpToken { .. } => frame::Shared::create_file(&desktop::frame_dir(), self.pid, pixels),
+            IpcEndpoint::TcpToken { .. } => {
+                frame::Shared::create_file(&desktop::frame_dir(), self.pid, pixels)
+            }
             #[cfg(windows)]
             IpcEndpoint::WinPipe { .. } => frame::Shared::create(self.pid, pixels),
             // Named pipes are Windows' alone: a game is never reached through one here.
@@ -453,7 +502,9 @@ impl InstanceConn {
             IpcEndpoint::WinPipe { .. } => None,
         };
         if let Some(f) = made {
-            self.send(&HostMsg::Frame { name: f.name.clone() });
+            self.send(&HostMsg::Frame {
+                name: f.name.clone(),
+            });
             self.frame = Some(f);
         }
     }
@@ -464,9 +515,13 @@ impl InstanceConn {
         if self.input.is_some() {
             return true;
         }
-        let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else { return false };
+        let Some(endpoint) = self.pipe.as_ref().map(|p| &p.endpoint) else {
+            return false;
+        };
         self.input = match endpoint {
-            IpcEndpoint::TcpToken { .. } => InputBlock::create_file(&desktop::frame_dir(), self.pid),
+            IpcEndpoint::TcpToken { .. } => {
+                InputBlock::create_file(&desktop::frame_dir(), self.pid)
+            }
             #[cfg(windows)]
             IpcEndpoint::WinPipe { .. } => InputBlock::create(self.pid),
             #[cfg(not(windows))]
@@ -476,7 +531,6 @@ impl InstanceConn {
         self.input.is_some()
     }
 }
-
 
 impl peerparty_launcher_input::input_hub::InputInstance for InstanceConn {
     fn is_gone(&self) -> bool {
@@ -559,12 +613,26 @@ mod tests {
         spec.input_assignment = InputAssignment::Controller { index: 1 };
         let mut i = InstanceConn::detached(spec);
         assert_eq!(i.screen_size(), None);
-        i.set_viewport(Viewport { width: 1280, height: 800, hwnd: 0x10a2e, api: "vulkan".into() });
+        i.set_viewport(Viewport {
+            width: 1280,
+            height: 800,
+            hwnd: 0x10a2e,
+            api: "vulkan".into(),
+        });
         assert_eq!(i.screen_size(), Some((1280, 800)));
-        i.spec.pane = Some(PaneRect { x: 0, y: 0, width: 960, height: 1080 });
+        i.spec.pane = Some(PaneRect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 1080,
+        });
         i.spec.virtual_width = Some(960);
         i.spec.virtual_height = Some(1080);
-        assert_eq!(i.screen_size(), Some((960, 1080)), "the virtual screen wins");
+        assert_eq!(
+            i.screen_size(),
+            Some((960, 1080)),
+            "the virtual screen wins"
+        );
         assert_eq!(i.best_hwnd(), 0x10a2e);
         assert!(i.follow_pid(42));
         assert_eq!(i.best_hwnd(), 0, "pid handoff clears stale viewport hwnd");
@@ -572,7 +640,13 @@ mod tests {
         assert_eq!(i.pid, 42);
         assert!(!i.make_input_block(), "no connection, no block");
         assert!(!i.check_ended(), "nothing to wait for");
-        i.surface = Some(Surface { generation: 5, width: 2, height: 3, format: 87, api: "d3d11".into() });
+        i.surface = Some(Surface {
+            generation: 5,
+            width: 2,
+            height: 3,
+            format: 87,
+            api: "d3d11".into(),
+        });
         i.end();
         assert!(i.gone && i.surface.is_none() && i.pipe().is_none());
         assert!(!i.in_front());
@@ -605,10 +679,18 @@ mod tests {
             assert_eq!(ring.header().pace_us(), 1_000_000 * 3 / 40);
 
             inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 0);
-            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 30, "low Hz clamps to 30");
+            assert_eq!(
+                ring.header().pace_us(),
+                1_000_000 * 2 / 30,
+                "low Hz clamps to 30"
+            );
 
             inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 1000);
-            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 360, "high Hz clamps to 360");
+            assert_eq!(
+                ring.header().pace_us(),
+                1_000_000 * 2 / 360,
+                "high Hz clamps to 360"
+            );
 
             inst.set_fps_cap(crate::launch::FpsCap::Display, true, 90);
             assert_eq!(ring.header().pace_us(), 1_000_000 / 90);

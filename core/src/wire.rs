@@ -312,7 +312,11 @@ pub struct R<'a> {
 
 impl<'a> R<'a> {
     pub fn new(b: &'a [u8]) -> Self {
-        R { b, p: 0, budget: b.len().saturating_mul(DECODE_FACTOR) + 4096 }
+        R {
+            b,
+            p: 0,
+            budget: b.len().saturating_mul(DECODE_FACTOR) + 4096,
+        }
     }
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.p.checked_add(n)?;
@@ -407,7 +411,11 @@ impl<'a> R<'a> {
         })
     }
     fn claim(&mut self) -> Option<Claim> {
-        Some(Claim { key: self.take(32)?.try_into().ok()?, term: self.u64()?, sig: self.take(64)?.try_into().ok()? })
+        Some(Claim {
+            key: self.take(32)?.try_into().ok()?,
+            term: self.u64()?,
+            sig: self.take(64)?.try_into().ok()?,
+        })
     }
     fn op(&mut self) -> Option<Op> {
         Some(match self.u8()? {
@@ -476,52 +484,100 @@ trait WireField: Sized {
 }
 
 impl WireField for u8 {
-    fn enc(&self, w: &mut W) { w.u8(*self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.u8() }
+    fn enc(&self, w: &mut W) {
+        w.u8(*self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.u8()
+    }
 }
 impl WireField for u16 {
-    fn enc(&self, w: &mut W) { w.u16(*self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.u16() }
+    fn enc(&self, w: &mut W) {
+        w.u16(*self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.u16()
+    }
 }
 impl WireField for u64 {
-    fn enc(&self, w: &mut W) { w.u64(*self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.u64() }
+    fn enc(&self, w: &mut W) {
+        w.u64(*self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.u64()
+    }
 }
 impl WireField for bool {
-    fn enc(&self, w: &mut W) { w.u8(*self as u8); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { Some(r.u8()? != 0) }
+    fn enc(&self, w: &mut W) {
+        w.u8(*self as u8);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        Some(r.u8()? != 0)
+    }
 }
 impl WireField for String {
-    fn enc(&self, w: &mut W) { w.str(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.str() }
+    fn enc(&self, w: &mut W) {
+        w.str(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.str()
+    }
 }
 impl WireField for PeerId {
-    fn enc(&self, w: &mut W) { w.id(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.id() }
+    fn enc(&self, w: &mut W) {
+        w.id(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.id()
+    }
 }
 impl WireField for Query {
-    fn enc(&self, w: &mut W) { w.query(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.query() }
+    fn enc(&self, w: &mut W) {
+        w.query(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.query()
+    }
 }
 impl WireField for Lobby {
-    fn enc(&self, w: &mut W) { w.lobby(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.lobby() }
+    fn enc(&self, w: &mut W) {
+        w.lobby(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.lobby()
+    }
 }
 impl WireField for Claim {
-    fn enc(&self, w: &mut W) { w.claim(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.claim() }
+    fn enc(&self, w: &mut W) {
+        w.claim(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.claim()
+    }
 }
 impl WireField for JoinResult {
-    fn enc(&self, w: &mut W) { w.u8(*self as u8); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { join_result(r.u8()?) }
+    fn enc(&self, w: &mut W) {
+        w.u8(*self as u8);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        join_result(r.u8()?)
+    }
 }
 impl<const N: usize> WireField for [u8; N] {
-    fn enc(&self, w: &mut W) { w.0.extend_from_slice(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.take(N)?.try_into().ok() }
+    fn enc(&self, w: &mut W) {
+        w.0.extend_from_slice(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.take(N)?.try_into().ok()
+    }
 }
 impl WireField for Vec<u8> {
-    fn enc(&self, w: &mut W) { w.bytes(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.bytes() }
+    fn enc(&self, w: &mut W) {
+        w.bytes(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.bytes()
+    }
 }
 impl WireField for Vec<Lobby> {
     fn enc(&self, w: &mut W) {
@@ -540,8 +596,12 @@ impl WireField for Vec<Lobby> {
     }
 }
 impl WireField for Vec<Attr> {
-    fn enc(&self, w: &mut W) { w.attrs(self); }
-    fn dec(r: &mut R<'_>) -> Option<Self> { r.attrs() }
+    fn enc(&self, w: &mut W) {
+        w.attrs(self);
+    }
+    fn dec(r: &mut R<'_>) -> Option<Self> {
+        r.attrs()
+    }
 }
 impl WireField for Vec<(String, String)> {
     fn enc(&self, w: &mut W) {
@@ -568,7 +628,11 @@ impl WireField for Option<Lobby> {
         }
     }
     fn dec(r: &mut R<'_>) -> Option<Self> {
-        if r.u8()? != 0 { Some(Some(r.lobby()?)) } else { Some(None) }
+        if r.u8()? != 0 {
+            Some(Some(r.lobby()?))
+        } else {
+            Some(None)
+        }
     }
 }
 
@@ -641,7 +705,10 @@ impl Msg {
                 | Msg::Bye
                 | Msg::Numbered { .. }
                 | Msg::Resend { .. }
-                | Msg::ChanData { reliable: false, .. }
+                | Msg::ChanData {
+                    reliable: false,
+                    ..
+                }
         )
     }
 
@@ -682,7 +749,9 @@ impl Msg {
     /// Approximate encoded byte length so callers can size the output buffer once.
     pub fn encode_hint(&self) -> usize {
         match self {
-            Msg::ChanData { socket, data, .. } => 11usize.saturating_add(socket.len()).saturating_add(data.len()),
+            Msg::ChanData { socket, data, .. } => 11usize
+                .saturating_add(socket.len())
+                .saturating_add(data.len()),
             Msg::Relay { data, .. } => 45usize.saturating_add(data.len()),
             _ => 64,
         }
@@ -839,16 +908,40 @@ mod tests {
                 lobby: None,
             },
             Msg::Moved,
-            Msg::Session { mine: 1, yours: 2, sent: 3, recv: 4, first: 5 },
+            Msg::Session {
+                mine: 1,
+                yours: 2,
+                sent: 3,
+                recv: 4,
+                first: 5,
+            },
             Msg::Ack { recv: u64::MAX },
             Msg::Bye,
-            Msg::JoinElsewhere { lobby: "x".into(), owner: PeerId([9; 16]) },
-            Msg::OwnerCheck { lobby: "x".into(), owner: PeerId([8; 16]) },
+            Msg::JoinElsewhere {
+                lobby: "x".into(),
+                owner: PeerId([9; 16]),
+            },
+            Msg::OwnerCheck {
+                lobby: "x".into(),
+                owner: PeerId([8; 16]),
+            },
             Msg::OwnerHere { lobby: "x".into() },
-            Msg::Numbered { n: 7, msg: Box::new(Msg::Leave { lobby: "x".into() }) },
+            Msg::Numbered {
+                n: 7,
+                msg: Box::new(Msg::Leave { lobby: "x".into() }),
+            },
             Msg::Resend { from: 9 },
-            Msg::Relay { stream: 3, from: PeerId([1; 16]), to: PeerId([2; 16]), data: vec![4, 5] },
-            Msg::RelayEnd { stream: 3, from: PeerId([1; 16]), to: PeerId([2; 16]) },
+            Msg::Relay {
+                stream: 3,
+                from: PeerId([1; 16]),
+                to: PeerId([2; 16]),
+                data: vec![4, 5],
+            },
+            Msg::RelayEnd {
+                stream: 3,
+                from: PeerId([1; 16]),
+                to: PeerId([2; 16]),
+            },
         ];
         for m in all {
             assert_eq!(Msg::decode(&m.encode()), Some(m));
@@ -865,9 +958,29 @@ mod tests {
             b
         };
         let leave = Msg::Leave { lobby: "x".into() };
-        assert_eq!(Msg::decode(&wrap(&leave)), Some(Msg::Numbered { n: 4, msg: Box::new(leave.clone()) }));
-        assert_eq!(wrap(&leave), Msg::Numbered { n: 4, msg: Box::new(leave.clone()) }.encode());
-        for not in [Msg::Ack { recv: 1 }, Msg::Bye, Msg::Numbered { n: 1, msg: Box::new(leave) }] {
+        assert_eq!(
+            Msg::decode(&wrap(&leave)),
+            Some(Msg::Numbered {
+                n: 4,
+                msg: Box::new(leave.clone())
+            })
+        );
+        assert_eq!(
+            wrap(&leave),
+            Msg::Numbered {
+                n: 4,
+                msg: Box::new(leave.clone())
+            }
+            .encode()
+        );
+        for not in [
+            Msg::Ack { recv: 1 },
+            Msg::Bye,
+            Msg::Numbered {
+                n: 1,
+                msg: Box::new(leave),
+            },
+        ] {
             assert!(Msg::decode(&wrap(&not)).is_none(), "{not:?}");
         }
         // Numbers nested as deep as a stranger's largest frame allows are refused, not
@@ -895,10 +1008,16 @@ mod tests {
             let mut lobby = Lobby::new("eos.lobby");
             lobby.id = "x".into();
             lobby.permission = permission;
-            Msg::State { lobby, secret: [0; 32] }.encode()
+            Msg::State {
+                lobby,
+                secret: [0; 32],
+            }
+            .encode()
         };
         let (public, unlisted) = (state(Permission::Public), state(Permission::Unlisted));
-        let at: Vec<usize> = (0..public.len()).filter(|&i| public[i] != unlisted[i]).collect();
+        let at: Vec<usize> = (0..public.len())
+            .filter(|&i| public[i] != unlisted[i])
+            .collect();
         assert_eq!(at.len(), 1, "one byte holds the permission");
         assert!(Msg::decode(&unlisted).is_some());
         for bad in [5, 0x80, u8::MAX] {
@@ -930,9 +1049,23 @@ mod tests {
         let m = Msg::Presence { kv };
         assert_eq!(Msg::decode(&m.encode()), Some(m));
         let mut lobby = Lobby::new("eos.lobby");
-        lobby.attrs = (0..n).map(|i| Attr { key: format!("a{i}"), value: Value::Int(i as i64), public: true }).collect();
-        lobby.members = (0..n).map(|i| Member { id: PeerId([i as u8; 16]), attrs: Vec::new() }).collect();
-        let m = Msg::SearchReply { search: 1, lobbies: vec![lobby; 3] };
+        lobby.attrs = (0..n)
+            .map(|i| Attr {
+                key: format!("a{i}"),
+                value: Value::Int(i as i64),
+                public: true,
+            })
+            .collect();
+        lobby.members = (0..n)
+            .map(|i| Member {
+                id: PeerId([i as u8; 16]),
+                attrs: Vec::new(),
+            })
+            .collect();
+        let m = Msg::SearchReply {
+            search: 1,
+            lobbies: vec![lobby; 3],
+        };
         assert_eq!(Msg::decode(&m.encode()), Some(m));
     }
 
@@ -941,7 +1074,16 @@ mod tests {
     /// decode budget; a few of them are fine.
     #[test]
     fn tiny_elements_cant_blow_up_in_memory() {
-        let tiny = |n: usize| Msg::MemberAttrs { lobby: "x".into(), attrs: (0..n).map(|_| Attr { key: String::new(), value: Value::Bool(true), public: true }).collect() };
+        let tiny = |n: usize| Msg::MemberAttrs {
+            lobby: "x".into(),
+            attrs: (0..n)
+                .map(|_| Attr {
+                    key: String::new(),
+                    value: Value::Bool(true),
+                    public: true,
+                })
+                .collect(),
+        };
         assert!(Msg::decode(&tiny(100).encode()).is_some());
         assert!(Msg::decode(&tiny(200_000).encode()).is_none());
     }
@@ -971,7 +1113,10 @@ mod tests {
             id: PeerId([4; 16]),
             port: 5000,
         };
-        assert_eq!(Beacon::peek(&b.encode()), Some((VERSION, b.game.clone(), b.id)));
+        assert_eq!(
+            Beacon::peek(&b.encode()),
+            Some((VERSION, b.game.clone(), b.id))
+        );
         assert_eq!(Beacon::decode(&b.encode()), Some(b.clone()));
         assert!(Beacon::decode(b"nope").is_none());
         // Another version's: not a beacon to answer, but seen for what it is.
@@ -984,13 +1129,36 @@ mod tests {
     #[test]
     fn decode_chan_data_ref_matches_msg_decode() {
         let valid = [
-            Msg::ChanData { socket: String::new(), channel: 0, reliable: false, data: Vec::new() },
-            Msg::ChanData { socket: "steam:p2p".into(), channel: 7, reliable: false, data: b"hello".to_vec() },
-            Msg::ChanData { socket: "rtc:room-1".into(), channel: 255, reliable: true, data: vec![0, 1, 2, 255] },
+            Msg::ChanData {
+                socket: String::new(),
+                channel: 0,
+                reliable: false,
+                data: Vec::new(),
+            },
+            Msg::ChanData {
+                socket: "steam:p2p".into(),
+                channel: 7,
+                reliable: false,
+                data: b"hello".to_vec(),
+            },
+            Msg::ChanData {
+                socket: "rtc:room-1".into(),
+                channel: 255,
+                reliable: true,
+                data: vec![0, 1, 2, 255],
+            },
         ];
         for msg in valid {
             let encoded = msg.encode();
-            let Msg::ChanData { socket, channel, reliable, data } = &msg else { unreachable!() };
+            let Msg::ChanData {
+                socket,
+                channel,
+                reliable,
+                data,
+            } = &msg
+            else {
+                unreachable!()
+            };
             assert_eq!(
                 decode_chan_data_ref(&encoded),
                 Some((socket.as_str(), *channel, *reliable, data.as_slice()))
@@ -1017,10 +1185,18 @@ mod tests {
         .encode();
         // tag(1) + socket_len(4) + socket(1) + channel(1) = index 7 is reliable.
         nonzero_reliable[7] = 0x42;
-        assert_eq!(decode_chan_data_ref(&nonzero_reliable), Some(("s", 2, true, &[9, 8][..])));
+        assert_eq!(
+            decode_chan_data_ref(&nonzero_reliable),
+            Some(("s", 2, true, &[9, 8][..]))
+        );
         assert_eq!(
             Msg::decode(&nonzero_reliable),
-            Some(Msg::ChanData { socket: "s".into(), channel: 2, reliable: true, data: vec![9, 8] })
+            Some(Msg::ChanData {
+                socket: "s".into(),
+                channel: 2,
+                reliable: true,
+                data: vec![9, 8]
+            })
         );
 
         // Invalid UTF-8 in socket name is rejected by both decoders.
@@ -1038,7 +1214,10 @@ mod tests {
 
         // Lying lengths (huge u32) are rejected without panicking.
         assert_eq!(decode_chan_data_ref(&[13, 0xff, 0xff, 0xff, 0xff]), None);
-        assert_eq!(decode_chan_data_ref(&[13, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]), None);
+        assert_eq!(
+            decode_chan_data_ref(&[13, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]),
+            None
+        );
 
         // Non-ChanData messages return None.
         for other in [
@@ -1047,7 +1226,12 @@ mod tests {
             Msg::ChanRequest { socket: "s".into() },
             Msg::Numbered {
                 n: 1,
-                msg: Box::new(Msg::ChanData { socket: "s".into(), channel: 0, reliable: true, data: vec![1] }),
+                msg: Box::new(Msg::ChanData {
+                    socket: "s".into(),
+                    channel: 0,
+                    reliable: true,
+                    data: vec![1],
+                }),
             },
         ] {
             assert_eq!(decode_chan_data_ref(&other.encode()), None);

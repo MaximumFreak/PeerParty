@@ -18,10 +18,10 @@
 //! is (`read_through`). A subkey of HKCU some other way (`HKEY_USERS\<sid>`,
 //! `RegOpenCurrentUser`) isn't followed.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use peerparty_protocol::saves::{self as layout, Discovered};
 use retour::GenericDetour;
@@ -37,7 +37,8 @@ const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4
 
 /// Handles the game holds to `HKCU\Software` itself: a key opened under one is a path
 /// under `Software`.
-static SOFTWARE: LazyLock<Mutex<HashSet<isize>>> = LazyLock::new(|| Mutex::new("saves.registry.software", Default::default()));
+static SOFTWARE: LazyLock<Mutex<HashSet<isize>>> =
+    LazyLock::new(|| Mutex::new("saves.registry.software", Default::default()));
 /// How many: none nearly always, and then every RegCloseKey and every open under some
 /// other key passes without the lock.
 static SOFTWARE_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -83,13 +84,19 @@ pub fn route(key: isize, sub: &str, write: bool) -> Option<(isize, String)> {
     if st.slot == 0 {
         if write {
             let comps: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
-            vfs::note(&st, Discovered::Registry(format!("Software\\{}", comps.join("\\"))));
+            vfs::note(
+                &st,
+                Discovered::Registry(format!("Software\\{}", comps.join("\\"))),
+            );
         }
         return None;
     }
     let to = format!("{}\\{}", layout::registry_key(&st.game, st.slot), rest);
     if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("saves: player {}'s registry keys are its own: HKCU\\Software\\{rest} is HKCU\\{to}", st.slot + 1);
+        log!(
+            "saves: player {}'s registry keys are its own: HKCU\\Software\\{rest} is HKCU\\{to}",
+            st.slot + 1
+        );
     }
     Some((HKCU, to))
 }
@@ -105,7 +112,11 @@ trait RegChar: Copy + std::panic::RefUnwindSafe {
 
 impl RegChar for u16 {
     fn read(p: *const Self) -> Option<String> {
-        if p.is_null() { None } else { crate::sys::read::wstr(p as usize) }
+        if p.is_null() {
+            None
+        } else {
+            crate::sys::read::wstr(p as usize)
+        }
     }
     fn encode(s: &str) -> Option<Vec<Self>> {
         Some(s.encode_utf16().chain(Some(0)).collect())
@@ -119,12 +130,34 @@ impl RegChar for u8 {
     fn encode(s: &str) -> Option<Vec<Self>> {
         use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
         let w: Vec<u16> = s.encode_utf16().collect();
-        let n = unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut()) };
+        let n = unsafe {
+            WideCharToMultiByte(
+                CP_ACP,
+                0,
+                w.as_ptr(),
+                w.len() as i32,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
         if n <= 0 {
             return None;
         }
         let mut out = vec![0u8; n as usize + 1];
-        unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut()) };
+        unsafe {
+            WideCharToMultiByte(
+                CP_ACP,
+                0,
+                w.as_ptr(),
+                w.len() as i32,
+                out.as_mut_ptr(),
+                n,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
         Some(out)
     }
 }
@@ -139,7 +172,9 @@ fn own_reg<C: RegChar>(key: isize, sub: *const C, write: bool) -> Option<(isize,
         return None;
     }
     BUSY.with(|b| b.set(true));
-    let r = std::panic::catch_unwind(|| route(key, &C::read(sub).unwrap_or_default(), write)).ok().flatten();
+    let r = std::panic::catch_unwind(|| route(key, &C::read(sub).unwrap_or_default(), write))
+        .ok()
+        .flatten();
     BUSY.with(|b| b.set(false));
     let (k, s) = r?;
     Some((k, C::encode(&s)?))
@@ -158,7 +193,11 @@ macro_rules! own {
 
 /// After a successful open: a handle to `HKCU\Software` itself is followed.
 fn opened_reg<C: RegChar>(key: isize, sub: *const C, out: *mut isize, rc: i32) {
-    if rc == 0 && key == HKCU && !out.is_null() && C::read(sub).is_some_and(|s| is_software(key, &s)) {
+    if rc == 0
+        && key == HKCU
+        && !out.is_null()
+        && C::read(sub).is_some_and(|s| is_software(key, &s))
+    {
         follow(unsafe { *out });
     }
 }
@@ -171,18 +210,49 @@ macro_rules! detours {
 
 type OpenExW = unsafe extern "system" fn(isize, *const u16, u32, u32, *mut isize) -> i32;
 type OpenExA = unsafe extern "system" fn(isize, *const u8, u32, u32, *mut isize) -> i32;
-type CreateExW = unsafe extern "system" fn(isize, *const u16, u32, *mut u16, u32, u32, usize, *mut isize, *mut u32) -> i32;
-type CreateExA = unsafe extern "system" fn(isize, *const u8, u32, *mut u8, u32, u32, usize, *mut isize, *mut u32) -> i32;
+type CreateExW = unsafe extern "system" fn(
+    isize,
+    *const u16,
+    u32,
+    *mut u16,
+    u32,
+    u32,
+    usize,
+    *mut isize,
+    *mut u32,
+) -> i32;
+type CreateExA = unsafe extern "system" fn(
+    isize,
+    *const u8,
+    u32,
+    *mut u8,
+    u32,
+    u32,
+    usize,
+    *mut isize,
+    *mut u32,
+) -> i32;
 type OpenW = unsafe extern "system" fn(isize, *const u16, *mut isize) -> i32;
 type OpenA = unsafe extern "system" fn(isize, *const u8, *mut isize) -> i32;
 type DeleteExW = unsafe extern "system" fn(isize, *const u16, u32, u32) -> i32;
 type DeleteExA = unsafe extern "system" fn(isize, *const u8, u32, u32) -> i32;
 type DeleteW = unsafe extern "system" fn(isize, *const u16) -> i32;
 type DeleteA = unsafe extern "system" fn(isize, *const u8) -> i32;
-type GetValueW = unsafe extern "system" fn(isize, *const u16, *const u16, u32, *mut u32, *mut u8, *mut u32) -> i32;
-type GetValueA = unsafe extern "system" fn(isize, *const u8, *const u8, u32, *mut u32, *mut u8, *mut u32) -> i32;
-type SetKeyValueW = unsafe extern "system" fn(isize, *const u16, *const u16, u32, *const u8, u32) -> i32;
-type SetKeyValueA = unsafe extern "system" fn(isize, *const u8, *const u8, u32, *const u8, u32) -> i32;
+type GetValueW = unsafe extern "system" fn(
+    isize,
+    *const u16,
+    *const u16,
+    u32,
+    *mut u32,
+    *mut u8,
+    *mut u32,
+) -> i32;
+type GetValueA =
+    unsafe extern "system" fn(isize, *const u8, *const u8, u32, *mut u32, *mut u8, *mut u32) -> i32;
+type SetKeyValueW =
+    unsafe extern "system" fn(isize, *const u16, *const u16, u32, *const u8, u32) -> i32;
+type SetKeyValueA =
+    unsafe extern "system" fn(isize, *const u8, *const u8, u32, *const u8, u32) -> i32;
 type DeleteKeyValueW = unsafe extern "system" fn(isize, *const u16, *const u16) -> i32;
 type DeleteKeyValueA = unsafe extern "system" fn(isize, *const u8, *const u8) -> i32;
 type Close = unsafe extern "system" fn(isize) -> i32;
@@ -220,9 +290,14 @@ where
     if slot.get().is_some() {
         return 0;
     }
-    let Some(e) = lists.iter().flat_map(|l| l.iter()).find(|e| e.name == name) else { return 0 };
+    let Some(e) = lists.iter().flat_map(|l| l.iter()).find(|e| e.name == name) else {
+        return 0;
+    };
     let target: T = unsafe { T::from_ptr(e.addr) };
-    usize::from(crate::sys::detour::try_arm(slot, target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked)
+    usize::from(
+        crate::sys::detour::try_arm(slot, target, detour, "saves", name, true)
+            == crate::sys::detour::Armed::Hooked,
+    )
 }
 
 fn exports_of(dll: &str) -> Vec<Export> {
@@ -232,7 +307,9 @@ fn exports_of(dll: &str) -> Vec<Export> {
     if base.is_null() {
         return Vec::new();
     }
-    unsafe { crate::sys::pe::exports(base.cast()) }.map(|t| t.code).unwrap_or_default()
+    unsafe { crate::sys::pe::exports(base.cast()) }
+        .map(|t| t.code)
+        .unwrap_or_default()
 }
 
 /// Hooks the registry's key calls (once), in a later player's copy or player 1's when
@@ -255,12 +332,42 @@ pub fn attach_kernelbase(kb: &[Export]) -> usize {
         + arm(l, "RegDeleteKeyExA", &DELETE_EX_A, delete_ex_a as DeleteExA)
         + arm(l, "RegDeleteKeyW", &DELETE_W, delete_w as DeleteW)
         + arm(l, "RegDeleteKeyA", &DELETE_A, delete_a as DeleteA)
-        + arm(l, "RegDeleteTreeW", &DELETE_TREE_W, delete_tree_w as DeleteW)
-        + arm(l, "RegDeleteTreeA", &DELETE_TREE_A, delete_tree_a as DeleteA)
-        + arm(l, "RegSetKeyValueW", &SET_KEY_VALUE_W, set_key_value_w as SetKeyValueW)
-        + arm(l, "RegSetKeyValueA", &SET_KEY_VALUE_A, set_key_value_a as SetKeyValueA)
-        + arm(l, "RegDeleteKeyValueW", &DELETE_KEY_VALUE_W, delete_key_value_w as DeleteKeyValueW)
-        + arm(l, "RegDeleteKeyValueA", &DELETE_KEY_VALUE_A, delete_key_value_a as DeleteKeyValueA)
+        + arm(
+            l,
+            "RegDeleteTreeW",
+            &DELETE_TREE_W,
+            delete_tree_w as DeleteW,
+        )
+        + arm(
+            l,
+            "RegDeleteTreeA",
+            &DELETE_TREE_A,
+            delete_tree_a as DeleteA,
+        )
+        + arm(
+            l,
+            "RegSetKeyValueW",
+            &SET_KEY_VALUE_W,
+            set_key_value_w as SetKeyValueW,
+        )
+        + arm(
+            l,
+            "RegSetKeyValueA",
+            &SET_KEY_VALUE_A,
+            set_key_value_a as SetKeyValueA,
+        )
+        + arm(
+            l,
+            "RegDeleteKeyValueW",
+            &DELETE_KEY_VALUE_W,
+            delete_key_value_w as DeleteKeyValueW,
+        )
+        + arm(
+            l,
+            "RegDeleteKeyValueA",
+            &DELETE_KEY_VALUE_A,
+            delete_key_value_a as DeleteKeyValueA,
+        )
         + arm(l, "RegCloseKey", &CLOSE, close as Close)
         + arm(l, "RegGetValueA", &GET_VALUE_A, get_value_a as GetValueA);
     // A pane's copy has RegGetValueW hooked already for its screen settings, which then
@@ -283,7 +390,11 @@ pub fn arm_now() {
 
 /// For RegGetValueW's other detour (screen_prefs.rs): the routed key and subkey.
 pub fn subkey_w(key: isize, sub: *const u16) -> Option<(isize, Vec<u16>)> {
-    if sub.is_null() { None } else { own_reg(key, sub, false) }
+    if sub.is_null() {
+        None
+    } else {
+        own_reg(key, sub, false)
+    }
 }
 
 /// A later player's game keys start with the engine's record of the build's screen
@@ -293,25 +404,36 @@ pub fn subkey_w(key: isize, sub: *const u16) -> Option<(isize, Vec<u16>)> {
 /// with its pane's (screen_prefs.rs). The values are the build's, the same for every
 /// player: none of player 1's settings or progress come with them.
 pub fn seed_build_defaults() {
-    let Some(st) = vfs::state().filter(|s| s.slot != 0) else { return };
+    let Some(st) = vfs::state().filter(|s| s.slot != 0) else {
+        return;
+    };
     BUSY.with(|b| b.set(true));
     let r = std::panic::catch_unwind(|| {
         for k in vfs::noted_registry().iter().take(16) {
-            let Some(rest) = layout::game_registry_key(k) else { continue };
+            let Some(rest) = layout::game_registry_key(k) else {
+                continue;
+            };
             let mine = format!("{}\\{}", layout::registry_key(&st.game, st.slot), rest);
             seed_key(k, &mine, st.slot);
         }
     });
     BUSY.with(|b| b.set(false));
     if r.is_err() {
-        log!("saves: copying the engine's screen defaults to player {}'s keys failed", st.slot + 1);
+        log!(
+            "saves: copying the engine's screen defaults to player {}'s keys failed",
+            st.slot + 1
+        );
     }
 }
 
 /// `seed_build_defaults` for one key: player 1's `real`, the player's own `mine`.
 fn seed_key(real: &str, mine: &str, slot: u32) {
     use crate::screen_prefs::{Screen, screen_value};
-    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+        RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW,
+    };
     let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let mut h: HKEY = std::ptr::null_mut();
     if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w(real).as_ptr(), 0, KEY_READ, &mut h) } != 0 {
@@ -321,7 +443,18 @@ fn seed_key(real: &str, mine: &str, slot: u32) {
     for i in 0..4096 {
         let mut name = [0u16; 256];
         let (mut name_len, mut kind, mut v, mut len) = (name.len() as u32, 0u32, 0u32, 4u32);
-        let rc = unsafe { RegEnumValueW(h, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(), &mut kind, (&mut v as *mut u32).cast(), &mut len) };
+        let rc = unsafe {
+            RegEnumValueW(
+                h,
+                i,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                &mut kind,
+                (&mut v as *mut u32).cast(),
+                &mut len,
+            )
+        };
         const ERROR_MORE_DATA: u32 = 234;
         if rc == ERROR_MORE_DATA {
             continue;
@@ -339,31 +472,76 @@ fn seed_key(real: &str, mine: &str, slot: u32) {
     unsafe { RegCloseKey(h) };
     if defaults.is_empty() {
         if screen {
-            log!("saves: player 1's HKCU\\{real} has the engine's saved screen size but not its record of the build's defaults: player {} starts at the build's size until its copy has run once", slot + 1);
+            log!(
+                "saves: player 1's HKCU\\{real} has the engine's saved screen size but not its record of the build's defaults: player {} starts at the build's size until its copy has run once",
+                slot + 1
+            );
         }
         return;
     }
     let mut mh: HKEY = std::ptr::null_mut();
-    if unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, w(mine).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, std::ptr::null(), &mut mh, std::ptr::null_mut()) } != 0 {
-        log!("saves: player {}'s HKCU\\{mine} couldn't be made for the engine's screen defaults", slot + 1);
+    if unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            w(mine).as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_READ | KEY_WRITE,
+            std::ptr::null(),
+            &mut mh,
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        log!(
+            "saves: player {}'s HKCU\\{mine} couldn't be made for the engine's screen defaults",
+            slot + 1
+        );
         return;
     }
     let mut copied = Vec::new();
     for (n, v) in &defaults {
         let name = w(n);
         let mut len = 0u32;
-        if unsafe { RegQueryValueExW(mh, name.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) } == 0 {
+        if unsafe {
+            RegQueryValueExW(
+                mh,
+                name.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        } == 0
+        {
             continue;
         }
-        if unsafe { RegSetValueExW(mh, name.as_ptr(), 0, REG_DWORD, (v as *const u32).cast(), 4) } == 0 {
-            copied.push(format!("{}={v}", n.split("_h").next().unwrap_or(n).trim_start_matches("Screenmanager ")));
+        if unsafe { RegSetValueExW(mh, name.as_ptr(), 0, REG_DWORD, (v as *const u32).cast(), 4) }
+            == 0
+        {
+            copied.push(format!(
+                "{}={v}",
+                n.split("_h")
+                    .next()
+                    .unwrap_or(n)
+                    .trim_start_matches("Screenmanager ")
+            ));
         }
     }
     unsafe { RegCloseKey(mh) };
     if copied.is_empty() {
-        log!("saves: player {} has the engine's record of the build's screen defaults already ({} values)", slot + 1, defaults.len());
+        log!(
+            "saves: player {} has the engine's record of the build's screen defaults already ({} values)",
+            slot + 1,
+            defaults.len()
+        );
     } else {
-        log!("saves: player {}'s keys get the engine's record of the build's screen defaults from player 1's ({}): the engine then reads the saved screen size, which a pane answers with its own", slot + 1, copied.join(", "));
+        log!(
+            "saves: player {}'s keys get the engine's record of the build's screen defaults from player 1's ({}): the engine then reads the saved screen size, which a pane answers with its own",
+            slot + 1,
+            copied.join(", ")
+        );
     }
 }
 
@@ -376,17 +554,26 @@ fn read_through(key: isize, sub: &str, rc: i32) -> bool {
     if rc != ERROR_FILE_NOT_FOUND {
         return false;
     }
-    let path = if key == HKCU { sub.to_string() } else { format!("Software\\{}", sub.trim_start_matches('\\')) };
-    let Some(rest) = layout::game_registry_key(&path) else { return false };
+    let path = if key == HKCU {
+        sub.to_string()
+    } else {
+        format!("Software\\{}", sub.trim_start_matches('\\'))
+    };
+    let Some(rest) = layout::game_registry_key(&path) else {
+        return false;
+    };
     if vfs::written_by_first(&path) {
         return false;
     }
     let root: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).take(2).collect();
-    static TOLD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new("saves.registry.told", Default::default()));
+    static TOLD: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(|| Mutex::new("saves.registry.told", Default::default()));
     let root = root.join("\\");
     let mut told = crate::sys::lock(&TOLD);
     if told.len() < 32 && told.insert(root.to_lowercase()) {
-        log!("saves: HKCU\\Software\\{root} is read as it is (only read, none of the player's own, and player 1's game was never seen writing it)");
+        log!(
+            "saves: HKCU\\Software\\{root} is read as it is (only read, none of the player's own, and player 1's game was never seen writing it)"
+        );
     }
     true
 }
@@ -402,7 +589,11 @@ fn open_ex_impl<C: RegChar>(
     let write = sam & WRITE_ACCESS != 0;
     own!(key, sub, write, keep);
     let mut rc = call(key, sub);
-    if keep.is_some() && !write && !s0.is_null() && read_through(k0, &C::read(s0).unwrap_or_default(), rc) {
+    if keep.is_some()
+        && !write
+        && !s0.is_null()
+        && read_through(k0, &C::read(s0).unwrap_or_default(), rc)
+    {
         rc = call(k0, s0);
     }
     opened_reg(k0, s0, out, rc);
@@ -595,18 +786,42 @@ mod tests {
         let base = std::env::temp_dir().join(format!("peerparty-reg-route-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         vfs::tests::install(vfs::tests::test_state(&base, 1, false));
-        assert_eq!(route(HKCU, r"Software\PeerPartyTest\Game", false), Some((HKCU, r"Software\PeerParty\Saves\test-game-00000000\p2\PeerPartyTest\Game".into())));
+        assert_eq!(
+            route(HKCU, r"Software\PeerPartyTest\Game", false),
+            Some((
+                HKCU,
+                r"Software\PeerParty\Saves\test-game-00000000\p2\PeerPartyTest\Game".into()
+            ))
+        );
         assert_eq!(route(HKCU, r"Software\Microsoft\Windows", true), None);
         assert_eq!(route(HKCU, r"Software", true), None);
-        assert_eq!(route(0x1234, r"PeerPartyTest\Game", true), None, "a key not followed");
+        assert_eq!(
+            route(0x1234, r"PeerPartyTest\Game", true),
+            None,
+            "a key not followed"
+        );
         follow(0x1234);
-        assert_eq!(route(0x1234, r"PeerPartyTest\Game", true), Some((HKCU, r"Software\PeerParty\Saves\test-game-00000000\p2\PeerPartyTest\Game".into())), "under a handle to Software");
+        assert_eq!(
+            route(0x1234, r"PeerPartyTest\Game", true),
+            Some((
+                HKCU,
+                r"Software\PeerParty\Saves\test-game-00000000\p2\PeerPartyTest\Game".into()
+            )),
+            "under a handle to Software"
+        );
         unfollow(0x1234);
         assert_eq!(SOFTWARE_LEN.load(Ordering::Relaxed), 0);
         vfs::tests::install(vfs::tests::test_state(&base, 0, false));
         assert_eq!(route(HKCU, r"Software\PeerPartyTest\Game\Sub", true), None);
-        let noted = std::fs::read_to_string(base.join(r"data\saves\test-game-00000000\player-1\discovered.txt")).unwrap();
-        assert!(Discovered::parse_all(&noted).contains(&Discovered::Registry(r"Software\PeerPartyTest\Game".into())), "{noted}");
+        let noted = std::fs::read_to_string(
+            base.join(r"data\saves\test-game-00000000\player-1\discovered.txt"),
+        )
+        .unwrap();
+        assert!(
+            Discovered::parse_all(&noted)
+                .contains(&Discovered::Registry(r"Software\PeerPartyTest\Game".into())),
+            "{noted}"
+        );
         vfs::tests::uninstall();
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -615,18 +830,38 @@ mod tests {
     #[test]
     fn only_keys_the_game_never_writes_read_through() {
         let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
-        let base = std::env::temp_dir().join(format!("peerparty-reg-through-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("peerparty-reg-through-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let st = vfs::tests::test_state(&base, 1, false);
         std::fs::create_dir_all(&st.first).unwrap();
-        std::fs::write(st.first.join(layout::DISCOVERED), "registry\tSoftware\\PeerPartyTest\\Game\r\n").unwrap();
+        std::fs::write(
+            st.first.join(layout::DISCOVERED),
+            "registry\tSoftware\\PeerPartyTest\\Game\r\n",
+        )
+        .unwrap();
         vfs::tests::install(st);
         vfs::load_noted();
-        assert!(read_through(HKCU, r"Software\Python\PythonCore\3.12\PythonPath", 2), "an installer's key");
-        assert!(!read_through(HKCU, r"Software\PeerPartyTest\Game", 2), "the game writes it");
-        assert!(!read_through(HKCU, r"Software\PeerPartyTest\Game\Sub", 2), "below a key the game writes");
-        assert!(!read_through(HKCU, r"Software\Python\PythonCore", 0), "the player has it");
-        assert!(!read_through(HKCU, r"Software\Microsoft\Windows", 2), "not a game's");
+        assert!(
+            read_through(HKCU, r"Software\Python\PythonCore\3.12\PythonPath", 2),
+            "an installer's key"
+        );
+        assert!(
+            !read_through(HKCU, r"Software\PeerPartyTest\Game", 2),
+            "the game writes it"
+        );
+        assert!(
+            !read_through(HKCU, r"Software\PeerPartyTest\Game\Sub", 2),
+            "below a key the game writes"
+        );
+        assert!(
+            !read_through(HKCU, r"Software\Python\PythonCore", 0),
+            "the player has it"
+        );
+        assert!(
+            !read_through(HKCU, r"Software\Microsoft\Windows", 2),
+            "not a game's"
+        );
         vfs::tests::uninstall();
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -635,37 +870,92 @@ mod tests {
     /// those: not its saved size or anything else, and not over the player's own.
     #[test]
     fn a_later_player_starts_with_the_builds_screen_defaults() {
-        use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, RRF_RT_REG_DWORD};
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE,
+            RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
+            RegSetValueExW,
+        };
         let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
         let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let tag = format!("{}{}", std::process::id(), std::mem::size_of::<usize>());
         let real = format!(r"Software\PeerPartySeedTest{tag}\Game");
         let game = format!("test-seed-{tag}");
-        let mine = format!(r"{}\PeerPartySeedTest{tag}\Game", layout::registry_key(&game, 1));
+        let mine = format!(
+            r"{}\PeerPartySeedTest{tag}\Game",
+            layout::registry_key(&game, 1)
+        );
         let set = |key: &str, vals: &[(&str, u32)]| {
             let mut h: HKEY = std::ptr::null_mut();
-            assert_eq!(unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, w(key).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, std::ptr::null(), &mut h, std::ptr::null_mut()) }, 0);
+            assert_eq!(
+                unsafe {
+                    RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        w(key).as_ptr(),
+                        0,
+                        std::ptr::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_ALL_ACCESS,
+                        std::ptr::null(),
+                        &mut h,
+                        std::ptr::null_mut(),
+                    )
+                },
+                0
+            );
             for (n, v) in vals {
-                unsafe { RegSetValueExW(h, w(n).as_ptr(), 0, REG_DWORD, (v as *const u32).cast(), 4) };
+                unsafe {
+                    RegSetValueExW(h, w(n).as_ptr(), 0, REG_DWORD, (v as *const u32).cast(), 4)
+                };
             }
             unsafe { RegCloseKey(h) };
         };
         let get = |key: &str, n: &str| {
             let (mut v, mut len) = (0u32, 4u32);
-            let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(key).as_ptr(), w(n).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut len) };
+            let rc = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    w(key).as_ptr(),
+                    w(n).as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut v as *mut u32).cast(),
+                    &mut len,
+                )
+            };
             (rc == 0).then_some(v)
         };
-        let (width_default, mode_default) = ("Screenmanager Resolution Width Default_h680557497", "Screenmanager Fullscreen mode Default_h401710285");
-        set(&real, &[(width_default, 1280), (mode_default, 3), ("Screenmanager Resolution Width_h182942802", 3440), ("Progress", 7)]);
+        let (width_default, mode_default) = (
+            "Screenmanager Resolution Width Default_h680557497",
+            "Screenmanager Fullscreen mode Default_h401710285",
+        );
+        set(
+            &real,
+            &[
+                (width_default, 1280),
+                (mode_default, 3),
+                ("Screenmanager Resolution Width_h182942802", 3440),
+                ("Progress", 7),
+            ],
+        );
         set(&mine, &[(mode_default, 1)]);
         seed_key(&real, &mine, 1);
         assert_eq!(get(&mine, width_default), Some(1280), "the build's default");
         assert_eq!(get(&mine, mode_default), Some(1), "the player's own stays");
-        assert_eq!(get(&mine, "Screenmanager Resolution Width_h182942802"), None, "player 1's saved size isn't copied");
+        assert_eq!(
+            get(&mine, "Screenmanager Resolution Width_h182942802"),
+            None,
+            "player 1's saved size isn't copied"
+        );
         assert_eq!(get(&mine, "Progress"), None, "nor the game's own values");
         unsafe {
-            RegDeleteTreeW(HKEY_CURRENT_USER, w(&format!(r"Software\PeerPartySeedTest{tag}")).as_ptr());
-            RegDeleteTreeW(HKEY_CURRENT_USER, w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr());
+            RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                w(&format!(r"Software\PeerPartySeedTest{tag}")).as_ptr(),
+            );
+            RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr(),
+            );
         }
     }
 
@@ -673,33 +963,91 @@ mod tests {
     /// real key is untouched and the value is in player 2's key.
     #[test]
     fn the_registry_calls_go_to_the_players_key() {
-        use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, RRF_RT_REG_DWORD, KEY_READ};
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_READ, REG_DWORD, REG_OPTION_NON_VOLATILE,
+            RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
+            RegOpenKeyExW, RegSetValueExW,
+        };
         let _g = crate::sys::lock(&vfs::tests::TEST_LOCK);
-        let base = std::env::temp_dir().join(format!("peerparty-reg-{}-{}", std::process::id(), std::mem::size_of::<usize>()));
+        let base = std::env::temp_dir().join(format!(
+            "peerparty-reg-{}-{}",
+            std::process::id(),
+            std::mem::size_of::<usize>()
+        ));
         let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let mut st = vfs::tests::test_state(&base, 1, false);
         // A game id of this run's own: x64 and x86 tests may run at once.
-        st.game = format!("test-game-{:08x}", std::process::id() ^ (std::mem::size_of::<usize>() as u32));
+        st.game = format!(
+            "test-game-{:08x}",
+            std::process::id() ^ (std::mem::size_of::<usize>() as u32)
+        );
         let game = st.game.clone();
         let sub = format!(r"Software\PeerPartyTest{}\Game", std::process::id());
-        let mine = format!(r"{}\PeerPartyTest{}\Game", layout::registry_key(&game, 1), std::process::id());
+        let mine = format!(
+            r"{}\PeerPartyTest{}\Game",
+            layout::registry_key(&game, 1),
+            std::process::id()
+        );
         vfs::tests::install(st);
         let kb = exports_of("kernelbase.dll");
         attach_kernelbase(&kb);
         let mut h: HKEY = std::ptr::null_mut();
-        let rc = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, w(&sub).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, std::ptr::null(), &mut h, std::ptr::null_mut()) };
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                w(&sub).as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_ALL_ACCESS,
+                std::ptr::null(),
+                &mut h,
+                std::ptr::null_mut(),
+            )
+        };
         assert_eq!(rc, 0);
         let v: u32 = 2;
-        assert_eq!(unsafe { RegSetValueExW(h, w("Progress").as_ptr(), 0, REG_DWORD, (&v as *const u32).cast(), 4) }, 0);
+        assert_eq!(
+            unsafe {
+                RegSetValueExW(
+                    h,
+                    w("Progress").as_ptr(),
+                    0,
+                    REG_DWORD,
+                    (&v as *const u32).cast(),
+                    4,
+                )
+            },
+            0
+        );
         unsafe { RegCloseKey(h) };
         vfs::tests::uninstall();
         // Seen as player 1 (nothing routed): the real key isn't there, player 2's holds it.
         let mut real: HKEY = std::ptr::null_mut();
-        assert_ne!(unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w(&sub).as_ptr(), 0, KEY_READ, &mut real) }, 0, "the real key untouched");
+        assert_ne!(
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w(&sub).as_ptr(), 0, KEY_READ, &mut real) },
+            0,
+            "the real key untouched"
+        );
         let (mut got, mut len) = (0u32, 4u32);
-        let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(&mine).as_ptr(), w("Progress").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut got as *mut u32).cast(), &mut len) };
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w(&mine).as_ptr(),
+                w("Progress").as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut got as *mut u32).cast(),
+                &mut len,
+            )
+        };
         assert_eq!((rc, got), (0, 2));
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr()) };
+        unsafe {
+            RegDeleteTreeW(
+                HKEY_CURRENT_USER,
+                w(layout::registry_key(&game, 1).rsplit_once('\\').unwrap().0).as_ptr(),
+            )
+        };
         let _ = std::fs::remove_dir_all(&base);
     }
 }

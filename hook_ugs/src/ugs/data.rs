@@ -16,11 +16,11 @@
 //! runtime's request (`/api/v1/settings`, `configs.settings` in the answer).
 //! `PEERPARTY_UGS_DIR` replaces the folder, for tests.
 
-use std::path::{Path, PathBuf};
 use peerparty_core::sync::traced;
+use std::path::{Path, PathBuf};
 
-use crate::util::json::Json;
 use crate::log;
+use crate::util::json::Json;
 use crate::util::local_store;
 
 use super::error_body;
@@ -37,7 +37,9 @@ const LOCK_ALPHABET: &[u8] = b"0123456789abcdef";
 static FILES: traced::Mutex<()> = traced::Mutex::new("ugs.data.files", ());
 
 fn root() -> Option<PathBuf> {
-    crate::config::HookConfig::global().ugs_dir().or_else(|| local_store::game_dir("ugs"))
+    crate::config::HookConfig::global()
+        .ugs_dir()
+        .or_else(|| local_store::game_dir("ugs"))
 }
 
 /// A name from the path, kept to one path component.
@@ -46,7 +48,12 @@ fn safe(name: &str) -> String {
 }
 
 fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf> {
-    Some(root?.join("cloud-save").join(safe(owner)).join(format!("{}.json", safe(access))))
+    Some(
+        root?
+            .join("cloud-save")
+            .join(safe(owner))
+            .join(format!("{}.json", safe(access))),
+    )
 }
 
 /// key -> {value, writeLock, created, modified}, in key order.
@@ -54,7 +61,9 @@ fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf>
 /// rather than overwritten by the next write.
 fn load(path: &Option<PathBuf>) -> Vec<(String, Json)> {
     let Some(p) = path else { return Vec::new() };
-    let Ok(text) = std::fs::read(p) else { return Vec::new() };
+    let Ok(text) = std::fs::read(p) else {
+        return Vec::new();
+    };
     match std::str::from_utf8(&text).ok().and_then(Json::parse) {
         Some(Json::Obj(items)) => items,
         _ => {
@@ -86,7 +95,9 @@ fn query_param(path: &str, name: &str) -> Option<String> {
 }
 
 fn query_params(path: &str, name: &str) -> Vec<String> {
-    let Some((_, q)) = path.split_once('?') else { return Vec::new() };
+    let Some((_, q)) = path.split_once('?') else {
+        return Vec::new();
+    };
     q.split('&')
         .filter_map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -128,18 +139,40 @@ fn item_json(key: &str, item: &Json, with_value: bool) -> Json {
         v.push(("value", item.get("value").clone()));
     }
     v.push(("writeLock", item.get("writeLock").clone()));
-    v.push(("modified", Json::obj(vec![("date", item.get("modified").clone())])));
-    v.push(("created", Json::obj(vec![("date", item.get("created").clone())])));
+    v.push((
+        "modified",
+        Json::obj(vec![("date", item.get("modified").clone())]),
+    ));
+    v.push((
+        "created",
+        Json::obj(vec![("date", item.get("created").clone())]),
+    ));
     Json::obj(v)
 }
 
 fn listing(items: &[(String, Json)], keys: &[String], with_value: bool) -> Reply {
-    let results: Vec<Json> = items.iter().filter(|(k, _)| keys.is_empty() || keys.contains(k)).map(|(k, i)| item_json(k, i, with_value)).collect();
-    (200, Json::obj(vec![("results", Json::Arr(results)), ("links", Json::obj(vec![("next", Json::Null)]))]).to_string())
+    let results: Vec<Json> = items
+        .iter()
+        .filter(|(k, _)| keys.is_empty() || keys.contains(k))
+        .map(|(k, i)| item_json(k, i, with_value))
+        .collect();
+    (
+        200,
+        Json::obj(vec![
+            ("results", Json::Arr(results)),
+            ("links", Json::obj(vec![("next", Json::Null)])),
+        ])
+        .to_string(),
+    )
 }
 
 /// Sets one item; Err(key) on a write-lock conflict.
-fn set(items: &mut Vec<(String, Json)>, key: &str, value: Json, lock: Option<&str>) -> Result<String, String> {
+fn set(
+    items: &mut Vec<(String, Json)>,
+    key: &str,
+    value: Json,
+    lock: Option<&str>,
+) -> Result<String, String> {
     let now = now_iso();
     let fresh = random_text(32, LOCK_ALPHABET);
     match items.iter_mut().find(|(k, _)| k == key) {
@@ -148,7 +181,12 @@ fn set(items: &mut Vec<(String, Json)>, key: &str, value: Json, lock: Option<&st
                 return Err(key.to_string());
             }
             let created = item.get("created").clone();
-            *item = Json::obj(vec![("value", value), ("writeLock", Json::str(fresh.clone())), ("created", created), ("modified", Json::str(now))]);
+            *item = Json::obj(vec![
+                ("value", value),
+                ("writeLock", Json::str(fresh.clone())),
+                ("created", created),
+                ("modified", Json::str(now)),
+            ]);
         }
         None => {
             if lock.is_some_and(|l| !l.is_empty()) {
@@ -156,7 +194,12 @@ fn set(items: &mut Vec<(String, Json)>, key: &str, value: Json, lock: Option<&st
             }
             items.push((
                 key.to_string(),
-                Json::obj(vec![("value", value), ("writeLock", Json::str(fresh.clone())), ("created", Json::str(now.clone())), ("modified", Json::str(now))]),
+                Json::obj(vec![
+                    ("value", value),
+                    ("writeLock", Json::str(fresh.clone())),
+                    ("created", Json::str(now.clone())),
+                    ("modified", Json::str(now)),
+                ]),
             ));
             items.sort_by(|a, b| a.0.cmp(&b.0));
         }
@@ -166,11 +209,27 @@ fn set(items: &mut Vec<(String, Json)>, key: &str, value: Json, lock: Option<&st
 
 /// The store couldn't be written: the game hears its save didn't happen.
 fn not_saved() -> Reply {
-    (500, error_body(500, 0, "Internal Server Error", "peerparty couldn't write this save to disk"))
+    (
+        500,
+        error_body(
+            500,
+            0,
+            "Internal Server Error",
+            "peerparty couldn't write this save to disk",
+        ),
+    )
 }
 
 fn conflict(key: &str) -> Reply {
-    (409, error_body(409, CONFLICT, "Conflict", &format!("the write lock for {key} doesn't match")))
+    (
+        409,
+        error_body(
+            409,
+            CONFLICT,
+            "Conflict",
+            &format!("the write lock for {key} doesn't match"),
+        ),
+    )
 }
 
 /// Cloud Save: `path` with its query.
@@ -183,21 +242,51 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
     let parts: Vec<&str> = route.trim_matches('/').split('/').collect();
     // v1 / data / projects / <project> / ...
     if parts.len() < 5 || parts[0] != "v1" || parts[1] != "data" || parts[2] != "projects" {
-        crate::log::gap("ugs", &format!("{method} cloud-save{route} (not carried, 404)"));
-        return (404, error_body(404, NOT_FOUND, "Not Found", "not a peerparty Cloud Save route"));
+        crate::log::gap(
+            "ugs",
+            &format!("{method} cloud-save{route} (not carried, 404)"),
+        );
+        return (
+            404,
+            error_body(
+                404,
+                NOT_FOUND,
+                "Not Found",
+                "not a peerparty Cloud Save route",
+            ),
+        );
     }
     let rest = &parts[4..];
     // players/<id>[/public|/protected|/default]/<op...> or custom/<id>/<op...>
     let (owner, access, op): (String, &str, &[&str]) = match rest {
         ["players", "public", "query"] | ["custom", "query"] => {
-            return (200, Json::obj(vec![("results", Json::Arr(vec![]))]).to_string());
+            return (
+                200,
+                Json::obj(vec![("results", Json::Arr(vec![]))]).to_string(),
+            );
         }
-        ["players", id, kind @ ("public" | "protected" | "default"), op @ ..] => (id.to_string(), kind, op),
+        [
+            "players",
+            id,
+            kind @ ("public" | "protected" | "default"),
+            op @ ..,
+        ] => (id.to_string(), kind, op),
         ["players", id, op @ ..] => (id.to_string(), "default", op),
         ["custom", id, op @ ..] => (format!("custom-{id}"), "custom", op),
         _ => {
-            crate::log::gap("ugs", &format!("{method} cloud-save{route} (not carried, 404)"));
-            return (404, error_body(404, NOT_FOUND, "Not Found", "not a peerparty Cloud Save route"));
+            crate::log::gap(
+                "ugs",
+                &format!("{method} cloud-save{route} (not carried, 404)"),
+            );
+            return (
+                404,
+                error_body(
+                    404,
+                    NOT_FOUND,
+                    "Not Found",
+                    "not a peerparty Cloud Save route",
+                ),
+            );
         }
     };
     let path_buf = store_path(base, &owner, access);
@@ -205,7 +294,12 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
     let mut items = load(&path_buf);
     let keys: Vec<String> = query_params(path, "keys")
         .into_iter()
-        .flat_map(|k| k.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .flat_map(|k| {
+            k.split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .collect();
     let writable = access != "protected" && access != "custom";
     let reply = match (method, op) {
@@ -213,12 +307,20 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         ("GET", ["keys"]) => listing(&items, &keys, false),
         ("POST", ["items"]) if writable => {
             let key = body.get("key").as_str().unwrap_or_default().to_string();
-            match set(&mut items, &key, body.get("value").clone(), body.get("writeLock").as_str()) {
+            match set(
+                &mut items,
+                &key,
+                body.get("value").clone(),
+                body.get("writeLock").as_str(),
+            ) {
                 Ok(lock) => {
                     if !save(&path_buf, &items) {
                         return not_saved();
                     }
-                    (200, Json::obj(vec![("writeLock", Json::str(lock))]).to_string())
+                    (
+                        200,
+                        Json::obj(vec![("writeLock", Json::str(lock))]).to_string(),
+                    )
                 }
                 Err(k) => conflict(&k),
             }
@@ -228,8 +330,16 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             let mut next = items.clone();
             for d in body.get("data").as_arr() {
                 let key = d.get("key").as_str().unwrap_or_default().to_string();
-                match set(&mut next, &key, d.get("value").clone(), d.get("writeLock").as_str()) {
-                    Ok(lock) => results.push(Json::obj(vec![("key", Json::str(key)), ("writeLock", Json::str(lock))])),
+                match set(
+                    &mut next,
+                    &key,
+                    d.get("value").clone(),
+                    d.get("writeLock").as_str(),
+                ) {
+                    Ok(lock) => results.push(Json::obj(vec![
+                        ("key", Json::str(key)),
+                        ("writeLock", Json::str(lock)),
+                    ])),
                     Err(k) => return conflict(&k),
                 }
             }
@@ -237,13 +347,22 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             if !save(&path_buf, &items) {
                 return not_saved();
             }
-            (200, Json::obj(vec![("results", Json::Arr(results))]).to_string())
+            (
+                200,
+                Json::obj(vec![("results", Json::Arr(results))]).to_string(),
+            )
         }
         ("DELETE", ["items", key]) if writable => {
             let key = percent_decode(key);
             let lock = query_param(path, "writeLock");
             match items.iter().position(|(k, _)| *k == key) {
-                Some(i) if lock.as_deref().is_some_and(|l| !l.is_empty() && Some(l) != items[i].1.get("writeLock").as_str()) => conflict(&key),
+                Some(i)
+                    if lock.as_deref().is_some_and(|l| {
+                        !l.is_empty() && Some(l) != items[i].1.get("writeLock").as_str()
+                    }) =>
+                {
+                    conflict(&key)
+                }
                 Some(i) => {
                     items.remove(i);
                     if !save(&path_buf, &items) {
@@ -251,7 +370,10 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                     }
                     (204, String::new())
                 }
-                None => (404, error_body(404, NOT_FOUND, "Not Found", &format!("no item {key}"))),
+                None => (
+                    404,
+                    error_body(404, NOT_FOUND, "Not Found", &format!("no item {key}")),
+                ),
             }
         }
         ("DELETE", ["items"]) if writable => {
@@ -262,11 +384,28 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             (204, String::new())
         }
         _ => {
-            crate::log::gap("ugs", &format!("{method} cloud-save{route} (not carried, 404)"));
-            (404, error_body(404, NOT_FOUND, "Not Found", "not a peerparty Cloud Save route"))
+            crate::log::gap(
+                "ugs",
+                &format!("{method} cloud-save{route} (not carried, 404)"),
+            );
+            (
+                404,
+                error_body(
+                    404,
+                    NOT_FOUND,
+                    "Not Found",
+                    "not a peerparty Cloud Save route",
+                ),
+            )
         }
     };
-    crate::log::throttled_key(("ugs cloud-save", &method, &access), 3, |n| log!("ugs cloud-save {method} {access} {} n={n} -> {}", op.join("/"), reply.0));
+    crate::log::throttled_key(("ugs cloud-save", &method, &access), 3, |n| {
+        log!(
+            "ugs cloud-save {method} {access} {} n={n} -> {}",
+            op.join("/"),
+            reply.0
+        )
+    });
     reply
 }
 
@@ -278,16 +417,32 @@ pub fn remote_config(method: &str, path: &str) -> Reply {
 fn remote_config_in(base: Option<&Path>, method: &str, path: &str) -> Reply {
     let route = path.split('?').next().unwrap_or_default();
     if !route.contains("settings") {
-        crate::log::gap("ugs", &format!("{method} config.unity3d.com{route} (not carried, 404)"));
-        return (404, error_body(404, 0, "Not Found", "not a peerparty Remote Config route"));
+        crate::log::gap(
+            "ugs",
+            &format!("{method} config.unity3d.com{route} (not carried, 404)"),
+        );
+        return (
+            404,
+            error_body(404, 0, "Not Found", "not a peerparty Remote Config route"),
+        );
     }
     let file = base.map(|r| r.join("remote-config.json"));
-    let settings = match file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| Json::parse(&t)) {
+    let settings = match file
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| Json::parse(&t))
+    {
         Some(j @ Json::Obj(_)) => j,
         _ => Json::Obj(vec![]),
     };
-    let n = if let Json::Obj(v) = &settings { v.len() } else { 0 };
-    crate::log_throttled!(2, |c| log!("ugs remote config n={c}: {n} settings from disk"));
+    let n = if let Json::Obj(v) = &settings {
+        v.len()
+    } else {
+        0
+    };
+    crate::log_throttled!(2, |c| log!(
+        "ugs remote config n={c}: {n} settings from disk"
+    ));
     let metadata = Json::obj(vec![
         ("assignmentId", Json::str("peerparty")),
         ("environmentId", Json::str("peerparty")),
@@ -309,12 +464,19 @@ mod tests {
     #[test]
     fn a_percent_before_part_of_a_character_is_kept() {
         let e = char::from_u32(0xe9).unwrap();
-        assert_eq!(percent_decode(&format!("a%41+%e{e}%{e}{e}%4")), format!("aA %e{e}%{e}{e}%4"));
-        assert_eq!(query_param(&format!("/x?keys=%{e}&k=1"), "keys"), Some(format!("%{e}")));
+        assert_eq!(
+            percent_decode(&format!("a%41+%e{e}%{e}{e}%4")),
+            format!("aA %e{e}%{e}{e}%4")
+        );
+        assert_eq!(
+            query_param(&format!("/x?keys=%{e}&k=1"), "keys"),
+            Some(format!("%{e}"))
+        );
     }
 
     fn with_dir<T>(tag: &str, f: impl FnOnce(&Path) -> T) -> T {
-        let dir = std::env::temp_dir().join(format!("peerparty-ugs-data-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-ugs-data-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let r = f(&dir);
         let _ = std::fs::remove_dir_all(&dir);
@@ -329,26 +491,96 @@ mod tests {
     fn cloud_save_keeps_items_with_write_locks() {
         with_dir("cloud", |dir| {
             let base = "/v1/data/projects/p1/players/abc";
-            let r = cloud_save_in(Some(dir), "POST", &format!("{base}/items"), &Json::parse(r#"{"key":"level","value":{"n":3}}"#).unwrap());
+            let r = cloud_save_in(
+                Some(dir),
+                "POST",
+                &format!("{base}/items"),
+                &Json::parse(r#"{"key":"level","value":{"n":3}}"#).unwrap(),
+            );
             assert_eq!(r.0, 200);
             let lock = json(&r).get("writeLock").as_str().unwrap().to_string();
-            let got = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/items?keys=level"), &Json::Null));
-            assert_eq!(got.get("results").as_arr()[0].get("value").get("n").as_f64(), Some(3.0));
+            let got = json(&cloud_save_in(
+                Some(dir),
+                "GET",
+                &format!("{base}/items?keys=level"),
+                &Json::Null,
+            ));
+            assert_eq!(
+                got.get("results").as_arr()[0]
+                    .get("value")
+                    .get("n")
+                    .as_f64(),
+                Some(3.0)
+            );
             // A stale lock is a conflict; the current one works.
             let stale = Json::parse(r#"{"key":"level","value":4,"writeLock":"old"}"#).unwrap();
-            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/items"), &stale).0, 409);
+            assert_eq!(
+                cloud_save_in(Some(dir), "POST", &format!("{base}/items"), &stale).0,
+                409
+            );
             let good = Json::parse(&format!(r#"{{"data":[{{"key":"level","value":4,"writeLock":"{lock}"}},{{"key":"gold","value":"9"}}]}}"#)).unwrap();
-            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/item-batch"), &good).0, 200);
-            let keys = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/keys"), &Json::Null));
+            assert_eq!(
+                cloud_save_in(Some(dir), "POST", &format!("{base}/item-batch"), &good).0,
+                200
+            );
+            let keys = json(&cloud_save_in(
+                Some(dir),
+                "GET",
+                &format!("{base}/keys"),
+                &Json::Null,
+            ));
             assert_eq!(keys.get("results").as_arr().len(), 2);
             // Repeated ?keys=a&keys=b query parameters (collectionFormat: multi) return all requested keys.
-            let multi = json(&cloud_save_in(Some(dir), "GET", &format!("{base}/items?keys=level&keys=gold"), &Json::Null));
+            let multi = json(&cloud_save_in(
+                Some(dir),
+                "GET",
+                &format!("{base}/items?keys=level&keys=gold"),
+                &Json::Null,
+            ));
             assert_eq!(multi.get("results").as_arr().len(), 2);
-            assert_eq!(cloud_save_in(Some(dir), "DELETE", &format!("{base}/items/gold"), &Json::Null).0, 204);
-            assert_eq!(cloud_save_in(Some(dir), "DELETE", &format!("{base}/items/gold"), &Json::Null).0, 404);
+            assert_eq!(
+                cloud_save_in(
+                    Some(dir),
+                    "DELETE",
+                    &format!("{base}/items/gold"),
+                    &Json::Null
+                )
+                .0,
+                204
+            );
+            assert_eq!(
+                cloud_save_in(
+                    Some(dir),
+                    "DELETE",
+                    &format!("{base}/items/gold"),
+                    &Json::Null
+                )
+                .0,
+                404
+            );
             // Public data is kept apart; protected data can't be written by the game.
-            assert_eq!(json(&cloud_save_in(Some(dir), "GET", &format!("{base}/public/items"), &Json::Null)).get("results").as_arr().len(), 0);
-            assert_eq!(cloud_save_in(Some(dir), "POST", &format!("{base}/protected/items"), &stale).0, 404);
+            assert_eq!(
+                json(&cloud_save_in(
+                    Some(dir),
+                    "GET",
+                    &format!("{base}/public/items"),
+                    &Json::Null
+                ))
+                .get("results")
+                .as_arr()
+                .len(),
+                0
+            );
+            assert_eq!(
+                cloud_save_in(
+                    Some(dir),
+                    "POST",
+                    &format!("{base}/protected/items"),
+                    &stale
+                )
+                .0,
+                404
+            );
         });
     }
 
@@ -358,16 +590,26 @@ mod tests {
             let r = json(&remote_config_in(Some(dir), "POST", "/api/v1/settings"));
             assert!(matches!(r.get("configs").get("settings"), Json::Obj(v) if v.is_empty()));
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("remote-config.json"), r#"{"difficulty":2,"motd":"hi"}"#).unwrap();
+            std::fs::write(
+                dir.join("remote-config.json"),
+                r#"{"difficulty":2,"motd":"hi"}"#,
+            )
+            .unwrap();
             let r = json(&remote_config_in(Some(dir), "POST", "/api/v1/settings"));
-            assert_eq!(r.get("configs").get("settings").get("difficulty").as_f64(), Some(2.0));
+            assert_eq!(
+                r.get("configs").get("settings").get("difficulty").as_f64(),
+                Some(2.0)
+            );
             assert_eq!(r.get("settings").get("motd").as_str(), Some("hi"));
         });
     }
 
     #[test]
     fn query_params_decode() {
-        assert_eq!(query_param("/x?keys=a%2Cb&y=1", "keys").as_deref(), Some("a,b"));
+        assert_eq!(
+            query_param("/x?keys=a%2Cb&y=1", "keys").as_deref(),
+            Some("a,b")
+        );
         assert_eq!(query_param("/x?keys=a", "y"), None);
     }
 }

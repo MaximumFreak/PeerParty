@@ -13,11 +13,23 @@ pub mod input {
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
-        Key { vk: u32, down: bool },
+        Key {
+            vk: u32,
+            down: bool,
+        },
         #[allow(dead_code)]
-        Move { dx: i32, dy: i32 },
-        Pos { x: i32, y: i32 },
-        Button { left: bool, down: bool },
+        Move {
+            dx: i32,
+            dy: i32,
+        },
+        Pos {
+            x: i32,
+            y: i32,
+        },
+        Button {
+            left: bool,
+            down: bool,
+        },
         Wheel(f32),
     }
 
@@ -110,7 +122,10 @@ pub mod input {
     }
 
     pub fn key_down(vk: i32) -> bool {
-        usize::try_from(vk).ok().and_then(|i| KEYS_DOWN.get(i)).is_some_and(|b| b.load(Ordering::Acquire))
+        usize::try_from(vk)
+            .ok()
+            .and_then(|i| KEYS_DOWN.get(i))
+            .is_some_and(|b| b.load(Ordering::Acquire))
     }
 
     pub fn alt_down() -> bool {
@@ -141,9 +156,15 @@ pub mod input {
         }
         // Mirror L/R modifiers onto generic Shift/Ctrl/Alt VKs expected by `host/mod.rs`.
         match vk {
-            0xA0 | 0xA1 => KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release),
-            0xA2 | 0xA3 => KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release),
-            0xA4 | 0xA5 => KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release),
+            0xA0 | 0xA1 => {
+                KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release)
+            }
+            0xA2 | 0xA3 => {
+                KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release)
+            }
+            0xA4 | 0xA5 => {
+                KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release)
+            }
             _ => {}
         }
         if is_captured() {
@@ -310,8 +331,14 @@ mod tests {
         assert_eq!(
             input::take(),
             vec![
-                input::Input::Key { vk: 0x0D, down: true },
-                input::Input::Key { vk: 0x0D, down: false },
+                input::Input::Key {
+                    vk: 0x0D,
+                    down: true
+                },
+                input::Input::Key {
+                    vk: 0x0D,
+                    down: false
+                },
             ]
         );
 
@@ -338,7 +365,10 @@ mod tests {
             evs,
             vec![
                 input::Input::Pos { x: 150, y: 260 },
-                input::Input::Button { left: true, down: true },
+                input::Input::Button {
+                    left: true,
+                    down: true
+                },
                 input::Input::Pos { x: 180, y: 290 },
             ]
         );

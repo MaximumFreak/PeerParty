@@ -54,10 +54,20 @@ pub(crate) fn is_steam_virtual_kbm(bustype: u16, vendor: u16, product: u16, name
 
 /// Computes the canonical `(keyboard_key, mouse_key)` pair for a Linux evdev device from
 /// its `uniq`/`phys`/`path` seed, identical to `backend::linux::pads::list_kbm_devices()`.
-pub(crate) fn kbm_device_keys(seed: &str, is_kb: bool, is_mouse: bool) -> (Option<u64>, Option<u64>) {
+pub(crate) fn kbm_device_keys(
+    seed: &str,
+    is_kb: bool,
+    is_mouse: bool,
+) -> (Option<u64>, Option<u64>) {
     let key = fnv1a64(seed.as_bytes()).max(1);
     let kb = is_kb.then_some(key);
-    let ms = is_mouse.then(|| if is_kb { key.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1) } else { key });
+    let ms = is_mouse.then(|| {
+        if is_kb {
+            key.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1)
+        } else {
+            key
+        }
+    });
     (kb, ms)
 }
 
@@ -107,51 +117,51 @@ pub fn evdev_key_to_vk(code: u16) -> Option<u8> {
         48 => b'B',
         49 => b'N',
         50 => b'M',
-        51 => 0xBC, // KEY_COMMA -> VK_OEM_COMMA
-        52 => 0xBE, // KEY_DOT -> VK_OEM_PERIOD
-        53 => 0xBF, // KEY_SLASH -> VK_OEM_2
-        54 => 0xA1, // KEY_RIGHTSHIFT -> VK_RSHIFT
-        55 => 0x6A, // KEY_KPASTERISK -> VK_MULTIPLY
-        56 => 0xA4, // KEY_LEFTALT -> VK_LMENU
-        57 => 0x20, // KEY_SPACE -> VK_SPACE
-        58 => 0x14, // KEY_CAPSLOCK -> VK_CAPITAL
+        51 => 0xBC,                          // KEY_COMMA -> VK_OEM_COMMA
+        52 => 0xBE,                          // KEY_DOT -> VK_OEM_PERIOD
+        53 => 0xBF,                          // KEY_SLASH -> VK_OEM_2
+        54 => 0xA1,                          // KEY_RIGHTSHIFT -> VK_RSHIFT
+        55 => 0x6A,                          // KEY_KPASTERISK -> VK_MULTIPLY
+        56 => 0xA4,                          // KEY_LEFTALT -> VK_LMENU
+        57 => 0x20,                          // KEY_SPACE -> VK_SPACE
+        58 => 0x14,                          // KEY_CAPSLOCK -> VK_CAPITAL
         59..=68 => 0x70 + (code - 59) as u8, // KEY_F1..KEY_F10
-        69 => 0x90, // KEY_NUMLOCK -> VK_NUMLOCK
-        70 => 0x91, // KEY_SCROLLLOCK -> VK_SCROLL
-        71 => 0x67, // KEY_KP7 -> VK_NUMPAD7
-        72 => 0x68, // KEY_KP8 -> VK_NUMPAD8
-        73 => 0x69, // KEY_KP9 -> VK_NUMPAD9
-        74 => 0x6D, // KEY_KPMINUS -> VK_SUBTRACT
-        75 => 0x64, // KEY_KP4 -> VK_NUMPAD4
-        76 => 0x65, // KEY_KP5 -> VK_NUMPAD5
-        77 => 0x66, // KEY_KP6 -> VK_NUMPAD6
-        78 => 0x6B, // KEY_KPPLUS -> VK_ADD
-        79 => 0x61, // KEY_KP1 -> VK_NUMPAD1
-        80 => 0x62, // KEY_KP2 -> VK_NUMPAD2
-        81 => 0x63, // KEY_KP3 -> VK_NUMPAD3
-        82 => 0x60, // KEY_KP0 -> VK_NUMPAD0
-        83 => 0x6E, // KEY_KPDOT -> VK_DECIMAL
-        87 => 0x7A, // KEY_F11 -> VK_F11
-        88 => 0x7B, // KEY_F12 -> VK_F12
-        96 => 0x0D, // KEY_KPENTER -> VK_RETURN
-        97 => 0xA3, // KEY_RIGHTCTRL -> VK_RCONTROL
-        98 => 0x6F, // KEY_KPSLASH -> VK_DIVIDE
-        99 => 0x2C, // KEY_SYSRQ -> VK_SNAPSHOT
-        100 => 0xA5, // KEY_RIGHTALT -> VK_RMENU
-        102 => 0x24, // KEY_HOME -> VK_HOME
-        103 => 0x26, // KEY_UP -> VK_UP
-        104 => 0x21, // KEY_PAGEUP -> VK_PRIOR
-        105 => 0x25, // KEY_LEFT -> VK_LEFT
-        106 => 0x27, // KEY_RIGHT -> VK_RIGHT
-        107 => 0x23, // KEY_END -> VK_END
-        108 => 0x28, // KEY_DOWN -> VK_DOWN
-        109 => 0x22, // KEY_PAGEDOWN -> VK_NEXT
-        110 => 0x2D, // KEY_INSERT -> VK_INSERT
-        111 => 0x2E, // KEY_DELETE -> VK_DELETE
-        119 => 0x13, // KEY_PAUSE -> VK_PAUSE
-        125 => 0x5B, // KEY_LEFTMETA -> VK_LWIN
-        126 => 0x5C, // KEY_RIGHTMETA -> VK_RWIN
-        127 => 0x5D, // KEY_COMPOSE -> VK_APPS
+        69 => 0x90,                          // KEY_NUMLOCK -> VK_NUMLOCK
+        70 => 0x91,                          // KEY_SCROLLLOCK -> VK_SCROLL
+        71 => 0x67,                          // KEY_KP7 -> VK_NUMPAD7
+        72 => 0x68,                          // KEY_KP8 -> VK_NUMPAD8
+        73 => 0x69,                          // KEY_KP9 -> VK_NUMPAD9
+        74 => 0x6D,                          // KEY_KPMINUS -> VK_SUBTRACT
+        75 => 0x64,                          // KEY_KP4 -> VK_NUMPAD4
+        76 => 0x65,                          // KEY_KP5 -> VK_NUMPAD5
+        77 => 0x66,                          // KEY_KP6 -> VK_NUMPAD6
+        78 => 0x6B,                          // KEY_KPPLUS -> VK_ADD
+        79 => 0x61,                          // KEY_KP1 -> VK_NUMPAD1
+        80 => 0x62,                          // KEY_KP2 -> VK_NUMPAD2
+        81 => 0x63,                          // KEY_KP3 -> VK_NUMPAD3
+        82 => 0x60,                          // KEY_KP0 -> VK_NUMPAD0
+        83 => 0x6E,                          // KEY_KPDOT -> VK_DECIMAL
+        87 => 0x7A,                          // KEY_F11 -> VK_F11
+        88 => 0x7B,                          // KEY_F12 -> VK_F12
+        96 => 0x0D,                          // KEY_KPENTER -> VK_RETURN
+        97 => 0xA3,                          // KEY_RIGHTCTRL -> VK_RCONTROL
+        98 => 0x6F,                          // KEY_KPSLASH -> VK_DIVIDE
+        99 => 0x2C,                          // KEY_SYSRQ -> VK_SNAPSHOT
+        100 => 0xA5,                         // KEY_RIGHTALT -> VK_RMENU
+        102 => 0x24,                         // KEY_HOME -> VK_HOME
+        103 => 0x26,                         // KEY_UP -> VK_UP
+        104 => 0x21,                         // KEY_PAGEUP -> VK_PRIOR
+        105 => 0x25,                         // KEY_LEFT -> VK_LEFT
+        106 => 0x27,                         // KEY_RIGHT -> VK_RIGHT
+        107 => 0x23,                         // KEY_END -> VK_END
+        108 => 0x28,                         // KEY_DOWN -> VK_DOWN
+        109 => 0x22,                         // KEY_PAGEDOWN -> VK_NEXT
+        110 => 0x2D,                         // KEY_INSERT -> VK_INSERT
+        111 => 0x2E,                         // KEY_DELETE -> VK_DELETE
+        119 => 0x13,                         // KEY_PAUSE -> VK_PAUSE
+        125 => 0x5B,                         // KEY_LEFTMETA -> VK_LWIN
+        126 => 0x5C,                         // KEY_RIGHTMETA -> VK_RWIN
+        127 => 0x5D,                         // KEY_COMPOSE -> VK_APPS
         _ => return None,
     })
 }
@@ -193,7 +203,12 @@ pub(crate) enum PacketStep {
 }
 
 impl EvdevPacket {
-    pub(crate) fn push(&mut self, ev: Event, kb_key: Option<u64>, ms_key: Option<u64>) -> PacketStep {
+    pub(crate) fn push(
+        &mut self,
+        ev: Event,
+        kb_key: Option<u64>,
+        ms_key: Option<u64>,
+    ) -> PacketStep {
         match (ev.kind, ev.code) {
             (EV_SYN, SYN_DROPPED) => {
                 *self = Self::default();
@@ -208,17 +223,29 @@ impl EvdevPacket {
                 let mut out = Vec::new();
                 if let Some(dev) = kb_key {
                     for (vk, down) in self.keys.drain(..) {
-                        out.push(RawEvent::Key { device: dev, vk, down });
+                        out.push(RawEvent::Key {
+                            device: dev,
+                            vk,
+                            down,
+                        });
                     }
                 } else {
                     self.keys.clear();
                 }
                 if let Some(dev) = ms_key {
                     if self.dx != 0 || self.dy != 0 {
-                        out.push(RawEvent::Motion { device: dev, dx: self.dx, dy: self.dy });
+                        out.push(RawEvent::Motion {
+                            device: dev,
+                            dx: self.dx,
+                            dy: self.dy,
+                        });
                     }
                     if self.btn_down != 0 || self.btn_up != 0 {
-                        out.push(RawEvent::Buttons { device: dev, down: self.btn_down, up: self.btn_up });
+                        out.push(RawEvent::Buttons {
+                            device: dev,
+                            down: self.btn_down,
+                            up: self.btn_up,
+                        });
                     }
                     let wheel = if self.wheel_hires != 0 {
                         self.wheel_hires
@@ -226,7 +253,10 @@ impl EvdevPacket {
                         self.wheel_lo.saturating_mul(120)
                     };
                     if wheel != 0 {
-                        out.push(RawEvent::Wheel { device: dev, delta: wheel });
+                        out.push(RawEvent::Wheel {
+                            device: dev,
+                            delta: wheel,
+                        });
                     }
                 }
                 self.dx = 0;
@@ -280,22 +310,24 @@ impl EvdevPacket {
 
 #[cfg(unix)]
 mod runtime {
+    use peerparty_core::sync::Mutex;
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use peerparty_core::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    use peerparty_protocol::input_shm::{
+        MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2,
+    };
 
     use super::{EvdevPacket, PacketStep, kbm_device_keys};
-    use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
     use crate::input_hub::direct::{
         self, DirectEngine, KbStep, mono_ms, mouse_button_label, note_activity, vk_short_label,
     };
     use crate::input_hub::{DirectKbTarget, DirectRouting, RawEvent, raw_kbm};
+    use crate::linux_pads::{BTN_SOUTH, EVENT_SIZE, event_node_num, events};
 
     /// Synthetic device keys used for X11 fallback events when `/dev/input/event*` is
     /// unreadable (e.g. user not in the `input` group). Never collide with FNV-1a evdev keys.
@@ -391,19 +423,28 @@ mod runtime {
                         if record_activity {
                             PHYSICAL_KB_DOWN[vk as usize].store(down, Ordering::Release);
                             if down {
-                                PHYSICAL_KB_LAST_MS[vk as usize].store(mono_ms(), Ordering::Release);
+                                PHYSICAL_KB_LAST_MS[vk as usize]
+                                    .store(mono_ms(), Ordering::Release);
                                 note_activity(device, &vk_short_label(vk));
                             }
                         }
                         if matches!(
-                            st.engine.apply_keyboard(device, vk, down, |v| v == 0x09, release_held_keys_state),
+                            st.engine.apply_keyboard(
+                                device,
+                                vk,
+                                down,
+                                |v| v == 0x09,
+                                release_held_keys_state
+                            ),
                             KbStep::HotkeyTriggered
                         ) && !cleared_kbs.contains(&device)
                         {
                             cleared_kbs.push(device);
                         }
                     }
-                    RawEvent::Motion { device, .. } | RawEvent::Buttons { device, .. } | RawEvent::Wheel { device, .. } => {
+                    RawEvent::Motion { device, .. }
+                    | RawEvent::Buttons { device, .. }
+                    | RawEvent::Wheel { device, .. } => {
                         if record_activity {
                             match ev {
                                 RawEvent::Buttons { down, .. } if down != 0 => {
@@ -468,7 +509,11 @@ mod runtime {
         if let Some(ms) = ms_key {
             let mut st = direct_state().lock();
             refresh_routing(&mut st);
-            let clear = [RawEvent::Buttons { device: ms, down: 0, up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2 }];
+            let clear = [RawEvent::Buttons {
+                device: ms,
+                down: 0,
+                up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2,
+            }];
             st.engine.apply_mouse(ms, &clear);
             let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.mice.get_mut(&ms) {
@@ -483,7 +528,14 @@ mod runtime {
             let mut st = direct_state().lock();
             st.x11_held_keys[vk as usize] = down;
         }
-        dispatch_events(&[RawEvent::Key { device: X11_FALLBACK_KB_KEY, vk, down }], false);
+        dispatch_events(
+            &[RawEvent::Key {
+                device: X11_FALLBACK_KB_KEY,
+                vk,
+                down,
+            }],
+            false,
+        );
     }
 
     /// Feeds a shared-focus X11 mouse motion delta when evdev mice are unavailable.
@@ -491,7 +543,14 @@ mod runtime {
         if dx == 0 && dy == 0 {
             return;
         }
-        dispatch_events(&[RawEvent::Motion { device: X11_FALLBACK_MS_KEY, dx, dy }], false);
+        dispatch_events(
+            &[RawEvent::Motion {
+                device: X11_FALLBACK_MS_KEY,
+                dx,
+                dy,
+            }],
+            false,
+        );
     }
 
     /// Feeds a shared-focus X11 mouse button transition when evdev mice are unavailable.
@@ -508,9 +567,17 @@ mod runtime {
             }
         }
         let ev = if down {
-            RawEvent::Buttons { device: X11_FALLBACK_MS_KEY, down: bit, up: 0 }
+            RawEvent::Buttons {
+                device: X11_FALLBACK_MS_KEY,
+                down: bit,
+                up: 0,
+            }
         } else {
-            RawEvent::Buttons { device: X11_FALLBACK_MS_KEY, down: 0, up: bit }
+            RawEvent::Buttons {
+                device: X11_FALLBACK_MS_KEY,
+                down: 0,
+                up: bit,
+            }
         };
         dispatch_events(&[ev], false);
     }
@@ -520,7 +587,13 @@ mod runtime {
         if delta == 0 {
             return;
         }
-        dispatch_events(&[RawEvent::Wheel { device: X11_FALLBACK_MS_KEY, delta }], false);
+        dispatch_events(
+            &[RawEvent::Wheel {
+                device: X11_FALLBACK_MS_KEY,
+                delta,
+            }],
+            false,
+        );
     }
 
     /// Releases every key and mouse button currently held via the X11 fallback path
@@ -532,12 +605,20 @@ mod runtime {
             for (vk, held) in st.x11_held_keys.iter_mut().enumerate() {
                 if *held {
                     *held = false;
-                    to_release.push(RawEvent::Key { device: X11_FALLBACK_KB_KEY, vk: vk as u8, down: false });
+                    to_release.push(RawEvent::Key {
+                        device: X11_FALLBACK_KB_KEY,
+                        vk: vk as u8,
+                        down: false,
+                    });
                 }
             }
             if st.x11_held_buttons != 0 {
                 let up = std::mem::replace(&mut st.x11_held_buttons, 0);
-                to_release.push(RawEvent::Buttons { device: X11_FALLBACK_MS_KEY, down: 0, up });
+                to_release.push(RawEvent::Buttons {
+                    device: X11_FALLBACK_MS_KEY,
+                    down: 0,
+                    up,
+                });
             }
         }
         dispatch_events(&to_release, false);
@@ -623,18 +704,28 @@ mod runtime {
     }
 
     fn scan_kbm_devices(devs: &mut Vec<OpenDev>) {
-        let Ok(dir) = std::fs::read_dir("/dev/input") else { return };
+        let Ok(dir) = std::fs::read_dir("/dev/input") else {
+            return;
+        };
         let mut paths: Vec<String> = dir
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
-        paths.sort_by(|a, b| event_node_num(a).cmp(&event_node_num(b)).then_with(|| a.cmp(b)));
+        paths.sort_by(|a, b| {
+            event_node_num(a)
+                .cmp(&event_node_num(b))
+                .then_with(|| a.cmp(b))
+        });
         for path in paths {
             if devs.iter().any(|d| d.path == path) {
                 continue;
             }
-            let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path) else {
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+            else {
                 continue;
             };
             EVDEV_READABLE.store(true, Ordering::Release);
@@ -657,11 +748,12 @@ mod runtime {
                 continue;
             }
             let mut id = [0u16; 4];
-            let (bustype, vendor, product) = if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
-                (id[0], id[1], id[2])
-            } else {
-                (0, 0, 0)
-            };
+            let (bustype, vendor, product) =
+                if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
+                    (id[0], id[1], id[2])
+                } else {
+                    (0, 0, 0)
+                };
             let name = read_ioctl_str(fd, EVIOCGNAME);
             if super::is_steam_virtual_kbm(bustype, vendor, product, &name) {
                 if is_kb {
@@ -682,7 +774,13 @@ mod runtime {
                 path.as_str()
             };
             let (kb_key, ms_key) = kbm_device_keys(key_seed, is_kb, is_mouse);
-            devs.push(OpenDev { path, file, kb_key, ms_key, packet: EvdevPacket::default() });
+            devs.push(OpenDev {
+                path,
+                file,
+                kb_key,
+                ms_key,
+                packet: EvdevPacket::default(),
+            });
         }
         let has_kb = devs.iter().any(|d| d.kb_key.is_some());
         let has_ms = devs.iter().any(|d| d.ms_key.is_some());
@@ -737,12 +835,21 @@ mod runtime {
                 last_scan = Instant::now();
             }
 
-            let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(devs.len() + usize::from(inotify_fd >= 0));
+            let mut pfds: Vec<libc::pollfd> =
+                Vec::with_capacity(devs.len() + usize::from(inotify_fd >= 0));
             if inotify_fd >= 0 {
-                pfds.push(libc::pollfd { fd: inotify_fd, events: libc::POLLIN, revents: 0 });
+                pfds.push(libc::pollfd {
+                    fd: inotify_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
             }
             for d in &devs {
-                pfds.push(libc::pollfd { fd: d.file.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+                pfds.push(libc::pollfd {
+                    fd: d.file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
             }
 
             let timeout_ms = if let Some(at) = acl_retry_at {
@@ -758,14 +865,22 @@ mod runtime {
                 std::thread::sleep(Duration::from_millis(timeout_ms as u64));
                 continue;
             }
-            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
+            let rc =
+                unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
             if rc <= 0 {
                 continue;
             }
 
             let dev_offset = usize::from(inotify_fd >= 0);
             if inotify_fd >= 0 && pfds[0].revents & libc::POLLIN != 0 {
-                while unsafe { libc::read(inotify_fd, inotify_buf.as_mut_ptr().cast(), inotify_buf.len()) } > 0 {}
+                while unsafe {
+                    libc::read(
+                        inotify_fd,
+                        inotify_buf.as_mut_ptr().cast(),
+                        inotify_buf.len(),
+                    )
+                } > 0
+                {}
                 std::thread::sleep(Duration::from_millis(35));
                 scan_kbm_devices(&mut devs);
                 last_scan = Instant::now();
@@ -800,7 +915,12 @@ mod runtime {
                                 }
                             }
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => break,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                || e.kind() == std::io::ErrorKind::Interrupted =>
+                        {
+                            break;
+                        }
                         Err(_) => {
                             dead.push(idx);
                             break;
@@ -826,7 +946,9 @@ mod runtime {
     pub fn ensure_global_monitor() {
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
-            let _ = std::thread::Builder::new().name("peerparty-kbm-evdev".into()).spawn(run_evdev_monitor);
+            let _ = std::thread::Builder::new()
+                .name("peerparty-kbm-evdev".into())
+                .spawn(run_evdev_monitor);
         });
     }
 
@@ -881,13 +1003,38 @@ mod tests {
 
         // Steam Input virtual Desktop-Config keyboards/mice and Steam Deck lizard-mode HID
         // devices are filtered out, while real USB/Bluetooth/laptop keyboards pass through.
-        assert!(is_steam_virtual_kbm(0x03, 0x28de, 0x1205, "Valve Software Steam Deck"));
-        assert!(is_steam_virtual_kbm(0x06, 0x28de, 0x11ff, "Steam Virtual Gamepad"));
-        assert!(is_steam_virtual_kbm(0x06, 0x0000, 0x0000, "Steam Virtual Keyboard"));
+        assert!(is_steam_virtual_kbm(
+            0x03,
+            0x28de,
+            0x1205,
+            "Valve Software Steam Deck"
+        ));
+        assert!(is_steam_virtual_kbm(
+            0x06,
+            0x28de,
+            0x11ff,
+            "Steam Virtual Gamepad"
+        ));
+        assert!(is_steam_virtual_kbm(
+            0x06,
+            0x0000,
+            0x0000,
+            "Steam Virtual Keyboard"
+        ));
         assert!(is_steam_virtual_kbm(0x06, 0x0000, 0x0000, ""));
-        assert!(!is_steam_virtual_kbm(0x03, 0x046d, 0xc31c, "Logitech USB Keyboard"));
+        assert!(!is_steam_virtual_kbm(
+            0x03,
+            0x046d,
+            0xc31c,
+            "Logitech USB Keyboard"
+        ));
         assert!(!is_steam_virtual_kbm(0x05, 0x05ac, 0x024f, "Keychron K2"));
-        assert!(!is_steam_virtual_kbm(0x11, 0x0001, 0x0001, "AT Translated Set 2 keyboard"));
+        assert!(!is_steam_virtual_kbm(
+            0x11,
+            0x0001,
+            0x0001,
+            "AT Translated Set 2 keyboard"
+        ));
     }
 
     #[test]
@@ -896,38 +1043,207 @@ mod tests {
         let kb = Some(100);
         let ms = Some(200);
         // Autorepeat (value == 2) is ignored; key down + motion + hi-res + lo-res wheel emit once.
-        assert!(matches!(pkt.push(Event { kind: EV_KEY, code: 17, value: 1 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_KEY, code: 17, value: 2 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_REL, code: REL_X, value: 12 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_REL, code: REL_Y, value: -5 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_REL, code: REL_WHEEL, value: 1 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_REL, code: REL_WHEEL_HI_RES, value: 60 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_KEY, code: 0x110, value: 1 }, kb, ms), PacketStep::Pending));
-        let PacketStep::Emit(evs) = pkt.push(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }, kb, ms) else {
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_KEY,
+                    code: 17,
+                    value: 1
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_KEY,
+                    code: 17,
+                    value: 2
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_REL,
+                    code: REL_X,
+                    value: 12
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_REL,
+                    code: REL_Y,
+                    value: -5
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_REL,
+                    code: REL_WHEEL,
+                    value: 1
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_REL,
+                    code: REL_WHEEL_HI_RES,
+                    value: 60
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_KEY,
+                    code: 0x110,
+                    value: 1
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        let PacketStep::Emit(evs) = pkt.push(
+            Event {
+                kind: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+            kb,
+            ms,
+        ) else {
             panic!("expected Emit on SYN_REPORT");
         };
         assert_eq!(
             evs,
             vec![
-                RawEvent::Key { device: 100, vk: b'W', down: true },
-                RawEvent::Motion { device: 200, dx: 12, dy: -5 },
-                RawEvent::Buttons { device: 200, down: MOUSE_LEFT, up: 0 },
-                RawEvent::Wheel { device: 200, delta: 60 },
+                RawEvent::Key {
+                    device: 100,
+                    vk: b'W',
+                    down: true
+                },
+                RawEvent::Motion {
+                    device: 200,
+                    dx: 12,
+                    dy: -5
+                },
+                RawEvent::Buttons {
+                    device: 200,
+                    down: MOUSE_LEFT,
+                    up: 0
+                },
+                RawEvent::Wheel {
+                    device: 200,
+                    delta: 60
+                },
             ]
         );
 
         // Low-res wheel alone scales by Win32 WHEEL_DELTA (120).
-        assert!(matches!(pkt.push(Event { kind: EV_REL, code: REL_WHEEL, value: -2 }, kb, ms), PacketStep::Pending));
-        let PacketStep::Emit(evs2) = pkt.push(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }, kb, ms) else {
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_REL,
+                    code: REL_WHEEL,
+                    value: -2
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        let PacketStep::Emit(evs2) = pkt.push(
+            Event {
+                kind: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+            kb,
+            ms,
+        ) else {
             panic!("expected Emit on low-res wheel");
         };
-        assert_eq!(evs2, vec![RawEvent::Wheel { device: 200, delta: -240 }]);
+        assert_eq!(
+            evs2,
+            vec![RawEvent::Wheel {
+                device: 200,
+                delta: -240
+            }]
+        );
 
         // SYN_DROPPED clears buffered state and ignores events until next SYN_REPORT.
-        assert!(matches!(pkt.push(Event { kind: EV_KEY, code: 30, value: 1 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_SYN, code: SYN_DROPPED, value: 0 }, kb, ms), PacketStep::Dropped));
-        assert!(matches!(pkt.push(Event { kind: EV_KEY, code: 31, value: 1 }, kb, ms), PacketStep::Pending));
-        assert!(matches!(pkt.push(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }, kb, ms), PacketStep::Pending));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_KEY,
+                    code: 30,
+                    value: 1
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_SYN,
+                    code: SYN_DROPPED,
+                    value: 0
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Dropped
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_KEY,
+                    code: 31,
+                    value: 1
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
+        assert!(matches!(
+            pkt.push(
+                Event {
+                    kind: EV_SYN,
+                    code: SYN_REPORT,
+                    value: 0
+                },
+                kb,
+                ms
+            ),
+            PacketStep::Pending
+        ));
     }
 
     #[test]
@@ -958,10 +1274,25 @@ mod tests {
         let kb_dev = 0x1111_2222_3333_4444u64;
         let ms_dev = 0x5555_6666_7777_8888u64;
         let mut routing = DirectRouting::default();
-        routing.keyboards.insert(kb_dev, DirectKbTarget { instance_idx: 2, mapping: mapping.clone(), hwnd: 0, active: true });
+        routing.keyboards.insert(
+            kb_dev,
+            DirectKbTarget {
+                instance_idx: 2,
+                mapping: mapping.clone(),
+                hwnd: 0,
+                active: true,
+            },
+        );
         routing.mice.insert(
             ms_dev,
-            DirectMouseTarget { mapping: mapping.clone(), hwnd: 0, client_w: 1280, client_h: 720, virtual_cursor: true, active: true },
+            DirectMouseTarget {
+                mapping: mapping.clone(),
+                hwnd: 0,
+                client_w: 1280,
+                client_h: 720,
+                virtual_cursor: true,
+                active: true,
+            },
         );
         routing.shared_mouse = Some(DirectMouseTarget {
             mapping: mapping.clone(),
@@ -975,10 +1306,25 @@ mod tests {
 
         // Pinned keyboard + mouse write straight into lock-free SHM and record Touch-to-Identify.
         runtime::test_dispatch_for_tests(&[
-            RawEvent::Key { device: kb_dev, vk: b'W', down: true },
-            RawEvent::Motion { device: ms_dev, dx: 15, dy: -10 },
-            RawEvent::Buttons { device: ms_dev, down: MOUSE_LEFT, up: 0 },
-            RawEvent::Wheel { device: ms_dev, delta: 120 },
+            RawEvent::Key {
+                device: kb_dev,
+                vk: b'W',
+                down: true,
+            },
+            RawEvent::Motion {
+                device: ms_dev,
+                dx: 15,
+                dy: -10,
+            },
+            RawEvent::Buttons {
+                device: ms_dev,
+                down: MOUSE_LEFT,
+                up: 0,
+            },
+            RawEvent::Wheel {
+                device: ms_dev,
+                delta: 120,
+            },
         ]);
         let fk = mapping.fast_keyboard().unwrap();
         let fm = mapping.fast_mouse().unwrap();
@@ -991,12 +1337,26 @@ mod tests {
 
         // Per-keyboard Shift+Tab triggers overlay hotkey for instance 2 and releases held keys.
         runtime::test_dispatch_for_tests(&[
-            RawEvent::Key { device: kb_dev, vk: 0xA0, down: true },
-            RawEvent::Key { device: kb_dev, vk: 0x09, down: true },
+            RawEvent::Key {
+                device: kb_dev,
+                vk: 0xA0,
+                down: true,
+            },
+            RawEvent::Key {
+                device: kb_dev,
+                vk: 0x09,
+                down: true,
+            },
         ]);
         assert_eq!(take_overlay_instance(), Some(2));
-        assert!(!fk.read().unwrap().is_down(b'W'), "Shift+Tab must release previously held W");
-        assert!(!fk.read().unwrap().is_down(0xA0), "Shift+Tab must release Shift");
+        assert!(
+            !fk.read().unwrap().is_down(b'W'),
+            "Shift+Tab must release previously held W"
+        );
+        assert!(
+            !fk.read().unwrap().is_down(0xA0),
+            "Shift+Tab must release Shift"
+        );
 
         // X11 fallback feeds shared mouse SHM and releases cleanly on release_x11_fallback().
         feed_x11_key(b'E', true);
@@ -1005,7 +1365,10 @@ mod tests {
         feed_x11_wheel(-120);
         assert!(fm.read().unwrap().is_down(MOUSE_RIGHT));
         release_x11_fallback();
-        assert!(!fm.read().unwrap().is_down(MOUSE_RIGHT), "release_x11_fallback clears held X11 mouse buttons");
+        assert!(
+            !fm.read().unwrap().is_down(MOUSE_RIGHT),
+            "release_x11_fallback clears held X11 mouse buttons"
+        );
 
         // Clean up global routing after test.
         set_routing(DirectRouting::default());

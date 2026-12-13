@@ -8,7 +8,9 @@ thread_local! {
 
 pub(super) fn live_compositor_hwnd() -> isize {
     let comp = crate::input::compositor_hwnd() as usize as isize;
-    if comp != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0 {
+    if comp != 0
+        && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0
+    {
         comp
     } else {
         0
@@ -32,11 +34,22 @@ pub(super) fn place_behind_compositor(h: isize, extra_flags: u32) -> bool {
     if comp == 0 || comp == h {
         return false;
     }
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG | extra_flags;
+    let flags =
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG | extra_flags;
     let ok = if let Some(swp) = SET_WINDOW_POS.get() {
         unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) }
     } else {
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, flags) }
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                h as HWND,
+                comp as HWND,
+                0,
+                0,
+                0,
+                0,
+                flags,
+            )
+        }
     };
     ok != 0
 }
@@ -64,7 +77,12 @@ pub(super) fn is_sinkable_helper_window(h: isize) -> bool {
     if pid != unsafe { GetCurrentProcessId() } {
         return false;
     }
-    let owner = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindow(hw, windows_sys::Win32::UI::WindowsAndMessaging::GW_OWNER) };
+    let owner = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindow(
+            hw,
+            windows_sys::Win32::UI::WindowsAndMessaging::GW_OWNER,
+        )
+    };
     if !owner.is_null() && is_dialog(owner) {
         return false;
     }
@@ -155,12 +173,17 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
     }
     let real = match GET_FOREGROUND.get() {
         Some(f) => unsafe { f.call() },
-        None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize },
+        None => unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
+        },
     };
     if real != h {
         return;
     }
-    if destroying && unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) } != unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() } {
+    if destroying
+        && unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) }
+            != unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+    {
         return;
     }
     let comp = crate::input::compositor_hwnd() as usize as isize;
@@ -181,7 +204,11 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
     if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
             "window: the game takes its window 0x{h:x} away while it's in front ({}): {}",
-            if destroying { "closed" } else { "hidden or minimized" },
+            if destroying {
+                "closed"
+            } else {
+                "hidden or minimized"
+            },
             if ok {
                 "the session's window was handed the foreground first, so Windows doesn't hand it to a program behind the session"
             } else {
@@ -198,7 +225,14 @@ pub(super) fn hand_foreground_on_leaving(h: isize, destroying: bool) {
 /// its own pane rather than the first one. None: it's left where it is: the pane is at
 /// the top left already, the window isn't inside that screen, or the pane overlaps that
 /// screen (where a place worked out from it can't be told from a real one).
-pub fn pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)> {
+pub fn pane_place(
+    p: PaneRect,
+    screen: (u32, u32),
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Option<(i32, i32)> {
     if p.x == 0 && p.y == 0 {
         return None;
     }
@@ -222,7 +256,14 @@ pub fn pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i3
 /// whenever its bounds fall outside `p` (for instance `DS_CENTER` centring on the whole
 /// monitor across panes, or default placement at the desktop origin). Returns `None`
 /// when it is already inside its pane or already at its clamped position.
-pub fn dialog_pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)> {
+pub fn dialog_pane_place(
+    p: PaneRect,
+    screen: (u32, u32),
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Option<(i32, i32)> {
     if let Some(to) = pane_place(p, screen, x, y, w, h) {
         return Some(to);
     }
@@ -268,13 +309,22 @@ pub(super) fn other_top_window(h: isize) -> Option<OtherWindow> {
     if is_dialog(hw) {
         return Some(OtherWindow::Dialog);
     }
-    unsafe { GetWindow(hw, GW_OWNER) }.is_null().then_some(OtherWindow::Top)
+    unsafe { GetWindow(hw, GW_OWNER) }
+        .is_null()
+        .then_some(OtherWindow::Top)
 }
 
 /// Where the game's other window `h` (`other_top_window`) goes when it's placed at
 /// `(x, y)` (`pane_place` or `dialog_pane_place`); `size_kept`: its size is its own
 /// (`SWP_NOSIZE`). Returns `(new_x, new_y, is_dialog)`.
-pub(super) fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size_kept: bool) -> Option<(i32, i32, bool)> {
+pub(super) fn other_window_place(
+    h: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    ht: i32,
+    size_kept: bool,
+) -> Option<(i32, i32, bool)> {
     let p = current_pane()?;
     let kind = other_top_window(h)?;
     if kind == OtherWindow::Top && p.x == 0 && p.y == 0 {
@@ -286,7 +336,9 @@ pub(super) fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size
     };
     let (w, ht) = if size_kept {
         let mut r: RECT = unsafe { std::mem::zeroed() };
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(h as HWND, &mut r) } == 0 {
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(h as HWND, &mut r) }
+            == 0
+        {
             return None;
         }
         (r.right - r.left, r.bottom - r.top)
@@ -321,7 +373,9 @@ pub(super) fn current_other_window_place(h: isize) -> Option<((i32, i32), (i32, 
 /// on the game's own thread, so it appears over its pane immediately even if the thread
 /// then blocks loading without pumping messages.
 pub(super) fn place_other_window_now(h: isize) {
-    let Some((from, to, is_dlg)) = current_other_window_place(h) else { return };
+    let Some((from, to, is_dlg)) = current_other_window_place(h) else {
+        return;
+    };
     let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     match SET_WINDOW_POS.get() {
         Some(f) => unsafe { f.call(h, 0, to.0, to.1, 0, 0, flags) },
@@ -351,24 +405,58 @@ macro_rules! dialog_detour {
     };
 }
 
-dialog_detour!(detour_create_dialog_param_w, CREATE_DIALOG_PARAM_W, *const u16);
-dialog_detour!(detour_create_dialog_param_a, CREATE_DIALOG_PARAM_A, *const u8);
-dialog_detour!(detour_create_dialog_indirect_param_w, CREATE_DIALOG_INDIRECT_PARAM_W, *const u8);
-dialog_detour!(detour_create_dialog_indirect_param_a, CREATE_DIALOG_INDIRECT_PARAM_A, *const u8);
+dialog_detour!(
+    detour_create_dialog_param_w,
+    CREATE_DIALOG_PARAM_W,
+    *const u16
+);
+dialog_detour!(
+    detour_create_dialog_param_a,
+    CREATE_DIALOG_PARAM_A,
+    *const u8
+);
+dialog_detour!(
+    detour_create_dialog_indirect_param_w,
+    CREATE_DIALOG_INDIRECT_PARAM_W,
+    *const u8
+);
+dialog_detour!(
+    detour_create_dialog_indirect_param_a,
+    CREATE_DIALOG_INDIRECT_PARAM_A,
+    *const u8
+);
 
 /// A top-level window the game makes that isn't put in the pane (a splash screen, which
 /// is a tool window or dialog): placed by the screen it's told of, it's put over its own
 /// pane (`pane_place` / `dialog_pane_place`).
-pub(super) fn place_other_created(style: u32, is_dlg: bool, x: &mut i32, y: &mut i32, w: i32, h: i32, parent: isize) {
+pub(super) fn place_other_created(
+    style: u32,
+    is_dlg: bool,
+    x: &mut i32,
+    y: &mut i32,
+    w: i32,
+    h: i32,
+    parent: isize,
+) {
     const CW_USEDEFAULT: i32 = i32::MIN;
-    if (!is_dlg && parent != 0) || style & WS_CHILD != 0 || *x == CW_USEDEFAULT || *y == CW_USEDEFAULT {
+    if (!is_dlg && parent != 0)
+        || style & WS_CHILD != 0
+        || *x == CW_USEDEFAULT
+        || *y == CW_USEDEFAULT
+    {
         return;
     }
     let Some(p) = current_pane() else { return };
     if !is_dlg && p.x == 0 && p.y == 0 {
         return;
     }
-    let Some(screen) = (if is_dlg { Some(screen_for_caller().unwrap_or((p.width, p.height))) } else { screen_for_caller() }) else { return };
+    let Some(screen) = (if is_dlg {
+        Some(screen_for_caller().unwrap_or((p.width, p.height)))
+    } else {
+        screen_for_caller()
+    }) else {
+        return;
+    };
     let size = |v: i32| if v == CW_USEDEFAULT { 0 } else { v };
     let to = if is_dlg {
         dialog_pane_place(p, screen, *x, *y, size(w), size(h))
@@ -388,7 +476,10 @@ pub(super) fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32), is_d
         if TOLD_DLG.fetch_add(1, Ordering::Relaxed) < 5 {
             log!(
                 "window: the game placed its dialog/splash 0x{h:x} at ({}, {}): put at ({}, {}), over its own pane",
-                from.0, from.1, to.0, to.1
+                from.0,
+                from.1,
+                to.0,
+                to.1
             );
         }
         return;
@@ -397,8 +488,10 @@ pub(super) fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32), is_d
     if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
             "window: the game placed its other window 0x{h:x} (not the one in the pane, such as a splash screen) at ({}, {}) on the screen it's told of: put at ({}, {}), over its own pane",
-            from.0, from.1, to.0, to.1
+            from.0,
+            from.1,
+            to.0,
+            to.1
         );
     }
 }
-

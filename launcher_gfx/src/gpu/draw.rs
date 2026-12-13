@@ -5,7 +5,12 @@ use super::*;
 
 impl Renderer {
     #[cfg(test)]
-    pub(super) fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
+    pub(super) fn draw(
+        &mut self,
+        rtv: usize,
+        panes: &mut [Pane],
+        take: &[Option<(usize, u64)>],
+    ) -> Vec<(usize, usize)> {
         let empty = crate::gpu_egui::EguiTextureCache::default();
         self.draw_layered(rtv, panes, take, None, &empty, None, &empty, 0, None)
     }
@@ -31,7 +36,11 @@ impl Renderer {
         // DWM thumbnails: clear transparent outside drawn GPU panes during fullscreen play
         // so thumbnails and GDI labels show through, and clear opaque black when `stage` is
         // active so Win32 GDI `paint_labels` can never bleed through `stage_rect`.
-        let clear = if self.dcomp_dev != 0 && underlay.is_none() && stage.is_none() { [0.0f32, 0.0, 0.0, 0.0] } else { [0.0f32, 0.0, 0.0, 1.0] };
+        let clear = if self.dcomp_dev != 0 && underlay.is_none() && stage.is_none() {
+            [0.0f32, 0.0, 0.0, 0.0]
+        } else {
+            [0.0f32, 0.0, 0.0, 1.0]
+        };
         vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
         vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
         // Layer 0: GPU `egui` underlay / launcher shell.
@@ -55,7 +64,14 @@ impl Renderer {
         // Layer 1: Bind our own blend, depth-stencil, rasterizer, scissor and empty GS/HS/DS on
         // every draw so injected OSD hooks (such as RTSS) that leave D3D11 state dirty
         // after Present cannot cull, scissor, or mask out the panes.
-        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(
+            ctx,
+            35,
+            fn(usize, *const f32, u32) -> (),
+            self.blend,
+            [0f32; 4].as_ptr(),
+            0xffff_ffff
+        );
         vcall!(ctx, 36, fn(usize, u32) -> (), self.depth, 0);
         vcall!(ctx, 43, fn(usize) -> (), self.raster);
         vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0); // RSSetScissorRects
@@ -67,7 +83,14 @@ impl Renderer {
         vcall!(ctx, 60, fn(usize, usize, u32) -> (), 0, 0, 0); // HSSetShader
         vcall!(ctx, 64, fn(usize, usize, u32) -> (), 0, 0, 0); // DSSetShader
         vcall!(ctx, 16, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb); // PSSetConstantBuffers
-        vcall!(ctx, 10, fn(u32, u32, *const usize) -> (), 0, 1, &self.sampler);
+        vcall!(
+            ctx,
+            10,
+            fn(u32, u32, *const usize) -> (),
+            0,
+            1,
+            &self.sampler
+        );
         let mut order: Vec<usize> = (0..panes.len()).collect();
         order.sort_by_key(|&i| (panes[i].draw.z, i));
         let mut drawn = Vec::new();
@@ -83,15 +106,46 @@ impl Renderer {
                         // ID3D11DeviceContext4::Wait (148): the GPU waits for the copy's frame.
                         vcall!(self.ctx4, 148, fn(usize, u64) -> i32, o.content, ready);
                     }
-                    let vp: [f32; 6] = [d.x as f32, d.y as f32, d.width as f32, d.height as f32, 0.0, 1.0];
+                    let vp: [f32; 6] = [
+                        d.x as f32,
+                        d.y as f32,
+                        d.width as f32,
+                        d.height as f32,
+                        0.0,
+                        1.0,
+                    ];
                     vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
-                    let params = self.display.params(o.input, p.draw.uv, o.surface.size, d, p.draw.sharpen, p.draw.rotation);
+                    let params = self.display.params(
+                        o.input,
+                        p.draw.uv,
+                        o.surface.size,
+                        d,
+                        p.draw.sharpen,
+                        p.draw.rotation,
+                    );
                     if self.params != Some(params) {
                         // ID3D11DeviceContext::UpdateSubresource is slot 48.
-                        vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
+                        vcall!(
+                            ctx,
+                            48,
+                            fn(usize, u32, usize, *const PaneParams, u32, u32) -> (),
+                            self.cb,
+                            0,
+                            0,
+                            &params,
+                            0,
+                            0
+                        );
                         self.params = Some(params);
                     }
-                    vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &o.srv[if o.pixels { 0 } else { slot }]);
+                    vcall!(
+                        ctx,
+                        8,
+                        fn(u32, u32, *const usize) -> (),
+                        0,
+                        1,
+                        &o.srv[if o.pixels { 0 } else { slot }]
+                    );
                     vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
                     drawn.push((i, slot));
                 }
@@ -155,7 +209,13 @@ impl Renderer {
             }
         }
         let (tex, srv) = self.create_dynamic_bgra_tex(toast.width, toast.height, &toast.bgra)?;
-        pane.toast_tex = Some(ToastTex { tex, srv, width: toast.width, height: toast.height, src: Arc::clone(toast) });
+        pane.toast_tex = Some(ToastTex {
+            tex,
+            srv,
+            width: toast.width,
+            height: toast.height,
+            src: Arc::clone(toast),
+        });
         Some(srv)
     }
 
@@ -179,30 +239,56 @@ impl Renderer {
             }
         }
         let (tex, srv) = self.create_dynamic_bgra_tex(hud.width, hud.height, &hud.bgra)?;
-        pane.hud_tex = Some(ToastTex { tex, srv, width: hud.width, height: hud.height, src: Arc::clone(hud) });
+        pane.hud_tex = Some(ToastTex {
+            tex,
+            srv,
+            width: hud.width,
+            height: hud.height,
+            src: Arc::clone(hud),
+        });
         Some(srv)
     }
 
     /// Draws a pane's top-left performance HUD bitmap inside its pane rect in Layer 1.
     pub(super) fn draw_pane_hud(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        let Some((tx, ty, tw, th)) = pane.draw.hud.as_ref().map(|t| (t.x, t.y, t.width, t.height)) else {
+        let Some((tx, ty, tw, th)) = pane
+            .draw
+            .hud
+            .as_ref()
+            .map(|t| (t.x, t.y, t.width, t.height))
+        else {
             return;
         };
-        let Some(srv) = self.sync_hud_tex(pane) else { return };
+        let Some(srv) = self.sync_hud_tex(pane) else {
+            return;
+        };
         self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), srv, stage);
     }
 
     /// Draws a pane's corner toast inside its pane rect in Layer 1 (zoomed with `stage`
     /// and clipped to the pane so it never overlaps Shell UI or neighbouring panes).
     pub(super) fn draw_pane_toast(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        let Some((tx, ty, tw, th)) = pane.draw.toast.as_ref().map(|t| (t.x, t.y, t.width, t.height)) else {
+        let Some((tx, ty, tw, th)) = pane
+            .draw
+            .toast
+            .as_ref()
+            .map(|t| (t.x, t.y, t.width, t.height))
+        else {
             return;
         };
-        let Some(srv) = self.sync_toast_tex(pane) else { return };
+        let Some(srv) = self.sync_toast_tex(pane) else {
+            return;
+        };
         self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), srv, stage);
     }
 
-    fn draw_pane_bitmap(&mut self, pr: PaneRect, (tx, ty, tw, th): (i32, i32, u32, u32), srv: usize, stage: Option<StageTransform>) {
+    fn draw_pane_bitmap(
+        &mut self,
+        pr: PaneRect,
+        (tx, ty, tw, th): (i32, i32, u32, u32),
+        srv: usize,
+        stage: Option<StageTransform>,
+    ) {
         if pr.width == 0 || pr.height == 0 {
             return;
         }
@@ -213,7 +299,12 @@ impl Renderer {
         if pane_clip.width == 0 || pane_clip.height == 0 {
             return;
         }
-        let raw = PaneRect { x: pr.x.saturating_add(tx), y: pr.y.saturating_add(ty), width: tw, height: th };
+        let raw = PaneRect {
+            x: pr.x.saturating_add(tx),
+            y: pr.y.saturating_add(ty),
+            width: tw,
+            height: th,
+        };
         let td = match stage {
             Some(st) => st.map_rect(raw),
             None => raw,
@@ -232,23 +323,60 @@ impl Renderer {
             sharpen: 0.0,
             rotation: 0,
         };
-        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.cursor_blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(
+            ctx,
+            35,
+            fn(usize, *const f32, u32) -> (),
+            self.cursor_blend,
+            [0f32; 4].as_ptr(),
+            0xffff_ffff
+        );
         vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.cursor_ps, 0, 0);
         vcall!(ctx, 43, fn(usize) -> (), self.raster_scissor);
         let scissor = [
             pane_clip.x.max(0),
             pane_clip.y.max(0),
-            pane_clip.x.saturating_add(i32::try_from(pane_clip.width).unwrap_or(i32::MAX)).max(0),
-            pane_clip.y.saturating_add(i32::try_from(pane_clip.height).unwrap_or(i32::MAX)).max(0),
+            pane_clip
+                .x
+                .saturating_add(i32::try_from(pane_clip.width).unwrap_or(i32::MAX))
+                .max(0),
+            pane_clip
+                .y
+                .saturating_add(i32::try_from(pane_clip.height).unwrap_or(i32::MAX))
+                .max(0),
         ];
         vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &scissor);
-        vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &toast_params, 0, 0);
-        let vp: [f32; 6] = [td.x as f32, td.y as f32, td.width as f32, td.height as f32, 0.0, 1.0];
+        vcall!(
+            ctx,
+            48,
+            fn(usize, u32, usize, *const PaneParams, u32, u32) -> (),
+            self.cb,
+            0,
+            0,
+            &toast_params,
+            0,
+            0
+        );
+        let vp: [f32; 6] = [
+            td.x as f32,
+            td.y as f32,
+            td.width as f32,
+            td.height as f32,
+            0.0,
+            1.0,
+        ];
         vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv);
         vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
         // Restore Layer 1 game-pane state for any subsequent panes in `order`.
-        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(
+            ctx,
+            35,
+            fn(usize, *const f32, u32) -> (),
+            self.blend,
+            [0f32; 4].as_ptr(),
+            0xffff_ffff
+        );
         vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.ps, 0, 0);
         vcall!(ctx, 43, fn(usize) -> (), self.raster);
         vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
@@ -258,7 +386,12 @@ impl Renderer {
     /// Creates a `D3D11_USAGE_DYNAMIC` BGRA8 texture + SRV seeded with `bgra` so HUD and
     /// toast updates of the same dimensions upload via `Map(WRITE_DISCARD)` without
     /// recreating D3D11 textures or SRVs.
-    pub(super) fn create_dynamic_bgra_tex(&self, w: u32, h: u32, bgra: &[u8]) -> Option<(usize, usize)> {
+    pub(super) fn create_dynamic_bgra_tex(
+        &self,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+    ) -> Option<(usize, usize)> {
         let pitch = w.checked_mul(4)?;
         let need = (pitch as usize).checked_mul(h as usize)?;
         if w == 0 || h == 0 || bgra.len() < need {
@@ -272,10 +405,28 @@ impl Renderer {
             pitch: u32,
             slice_pitch: u32,
         }
-        let init = SubData { mem: bgra.as_ptr(), pitch, slice_pitch: 0 };
+        let init = SubData {
+            mem: bgra.as_ptr(),
+            pitch,
+            slice_pitch: 0,
+        };
         let (mut tex, mut srv) = (0usize, 0usize);
-        if vcall!(self.dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) < 0
-            || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) < 0
+        if vcall!(
+            self.dev,
+            5,
+            fn(*const u32, *const SubData, *mut usize) -> i32,
+            desc.as_ptr(),
+            &init,
+            &mut tex
+        ) < 0
+            || vcall!(
+                self.dev,
+                7,
+                fn(usize, usize, *mut usize) -> i32,
+                tex,
+                0,
+                &mut srv
+            ) < 0
         {
             release(srv);
             release(tex);
@@ -287,14 +438,28 @@ impl Renderer {
     /// Uploads a new `w x h` BGRA8 bitmap into an existing `D3D11_USAGE_DYNAMIC` texture
     /// using `D3D11_MAP_WRITE_DISCARD` (zero resource creation/destruction).
     pub(super) fn update_dynamic_bgra_tex(&self, tex: usize, w: u32, h: u32, bgra: &[u8]) -> bool {
-        let Some(row_bytes) = (w as usize).checked_mul(4) else { return false };
-        let Some(need) = row_bytes.checked_mul(h as usize) else { return false };
+        let Some(row_bytes) = (w as usize).checked_mul(4) else {
+            return false;
+        };
+        let Some(need) = row_bytes.checked_mul(h as usize) else {
+            return false;
+        };
         if tex == 0 || w == 0 || h == 0 || bgra.len() < need {
             return false;
         }
         let mut mapped = [0usize; 2];
         // ID3D11DeviceContext::Map (14), D3D11_MAP_WRITE_DISCARD (4); Unmap (15).
-        if vcall!(self.ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, tex, 0, 4, 0, &mut mapped) < 0 {
+        if vcall!(
+            self.ctx,
+            14,
+            fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32,
+            tex,
+            0,
+            4,
+            0,
+            &mut mapped
+        ) < 0
+        {
             return false;
         }
         let pitch = mapped[1] & 0xffff_ffff;
@@ -334,10 +499,28 @@ impl Renderer {
             pitch: u32,
             slice_pitch: u32,
         }
-        let init = SubData { mem: bgra.as_ptr(), pitch, slice_pitch: 0 };
+        let init = SubData {
+            mem: bgra.as_ptr(),
+            pitch,
+            slice_pitch: 0,
+        };
         let (mut tex, mut srv) = (0usize, 0usize);
-        if vcall!(self.dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) < 0
-            || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) < 0
+        if vcall!(
+            self.dev,
+            5,
+            fn(*const u32, *const SubData, *mut usize) -> i32,
+            desc.as_ptr(),
+            &init,
+            &mut tex
+        ) < 0
+            || vcall!(
+                self.dev,
+                7,
+                fn(usize, usize, *mut usize) -> i32,
+                tex,
+                0,
+                &mut srv
+            ) < 0
         {
             release(srv);
             release(tex);
@@ -353,14 +536,19 @@ impl Renderer {
         if let Some(slot) = bmp {
             let sgen = slot.current_shape_gen();
             if sgen != 0 {
-                if let Some(cur) = pane.cursor_tex.as_ref().filter(|c| !c.is_fallback && c.shape_gen == sgen) {
+                if let Some(cur) = pane
+                    .cursor_tex
+                    .as_ref()
+                    .filter(|c| !c.is_fallback && c.shape_gen == sgen)
+                {
                     return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
                 }
                 let mut pixels = Vec::new();
                 if let Some(meta) = slot.read_into(&mut pixels)
                     && meta.width > 0
                     && meta.height > 0
-                    && let Some((tex, srv)) = self.upload_cursor_tex(meta.width, meta.height, &pixels)
+                    && let Some((tex, srv)) =
+                        self.upload_cursor_tex(meta.width, meta.height, &pixels)
                 {
                     pane.cursor_tex = Some(CursorTex {
                         tex,
@@ -378,7 +566,11 @@ impl Renderer {
                 }
             }
         }
-        if let Some(cur) = pane.cursor_tex.as_ref().filter(|c| c.is_fallback && c.accent == pane.draw.accent) {
+        if let Some(cur) = pane
+            .cursor_tex
+            .as_ref()
+            .filter(|c| c.is_fallback && c.accent == pane.draw.accent)
+        {
             return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
         }
         let pixels = fallback_arrow_bgra(pane.draw.accent);
@@ -406,7 +598,12 @@ impl Renderer {
             if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
                 continue;
             }
-            if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor()) {
+            if p.draw
+                .input
+                .as_ref()
+                .and_then(|m| m.fast_mouse())
+                .is_some_and(|fm| fm.is_virtual_cursor())
+            {
                 any_cursor = true;
                 break;
             }
@@ -415,7 +612,14 @@ impl Renderer {
             return;
         }
         let ctx = self.ctx;
-        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.cursor_blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(
+            ctx,
+            35,
+            fn(usize, *const f32, u32) -> (),
+            self.cursor_blend,
+            [0f32; 4].as_ptr(),
+            0xffff_ffff
+        );
         vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.cursor_ps, 0, 0);
         // Ensure `cbuffer Pane` carries current display `output` and `sdr_white` for HDR cursors.
         let cursor_params = PaneParams {
@@ -429,7 +633,17 @@ impl Renderer {
             rotation: 0,
         };
         if self.params != Some(cursor_params) {
-            vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &cursor_params, 0, 0);
+            vcall!(
+                ctx,
+                48,
+                fn(usize, u32, usize, *const PaneParams, u32, u32) -> (),
+                self.cb,
+                0,
+                0,
+                &cursor_params,
+                0,
+                0
+            );
             self.params = Some(cursor_params);
         }
         vcall!(ctx, 43, fn(usize) -> (), self.raster_scissor);
@@ -439,8 +653,12 @@ impl Renderer {
             if d.width == 0 || d.height == 0 {
                 continue;
             }
-            let Some(mapping) = p.draw.input.as_ref() else { continue };
-            let Some(fm) = mapping.fast_mouse() else { continue };
+            let Some(mapping) = p.draw.input.as_ref() else {
+                continue;
+            };
+            let Some(fm) = mapping.fast_mouse() else {
+                continue;
+            };
             if !fm.is_virtual_cursor() {
                 continue;
             }
@@ -458,15 +676,26 @@ impl Renderer {
                 .filter(|&(w, h)| w > 0 && h > 0)
                 .unwrap_or((d.width, d.height));
             let (sx, sy) = project_cursor_pos(gx, gy, src_size, d, p.draw.uv, p.draw.rotation);
-            let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else { continue };
+            let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else {
+                continue;
+            };
             let scissor: [i32; 4] = [
                 d.x.max(0),
                 d.y.max(0),
-                d.x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX)).max(0),
-                d.y.saturating_add(i32::try_from(d.height).unwrap_or(i32::MAX)).max(0),
+                d.x.saturating_add(i32::try_from(d.width).unwrap_or(i32::MAX))
+                    .max(0),
+                d.y.saturating_add(i32::try_from(d.height).unwrap_or(i32::MAX))
+                    .max(0),
             ];
             vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &scissor);
-            let vp: [f32; 6] = [sx - hx as f32, sy - hy as f32, cw as f32, ch as f32, 0.0, 1.0];
+            let vp: [f32; 6] = [
+                sx - hx as f32,
+                sy - hy as f32,
+                cw as f32,
+                ch as f32,
+                0.0,
+                1.0,
+            ];
             vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
             vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv);
             vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
@@ -474,7 +703,6 @@ impl Renderer {
         vcall!(ctx, 43, fn(usize) -> (), self.raster);
         vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
     }
-
 }
 
 /// Projects a game-space virtual cursor `(gx, gy)` inside `src_size` into compositor
@@ -501,7 +729,10 @@ pub(super) fn project_cursor_pos(
         3 => (rv, 1.0 - ru),
         _ => (ru, rv),
     };
-    (dest.x as f32 + px * dest.width as f32, dest.y as f32 + py * dest.height as f32)
+    (
+        dest.x as f32 + px * dest.width as f32,
+        dest.y as f32 + py * dest.height as f32,
+    )
 }
 
 pub(super) struct CursorTex {

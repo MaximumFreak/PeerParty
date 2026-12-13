@@ -14,29 +14,33 @@
 //! (lobby.rs `channel`). The socket rides the same HTTPS server as the REST calls
 //! (https/server.rs hands an Upgrade request here).
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::Duration;
 
-use crate::util::json::Json;
-use crate::log;
 use crate::https::server::Request;
+use crate::log;
+use crate::util::json::Json;
 
 pub const POLL: Duration = Duration::from_millis(50);
-use crate::util::ws::{OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame};
+use crate::util::ws::{
+    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+};
 
 enum Out {
     Text(String),
 }
 
 /// Who listens on each channel: (connection id, its outbox).
-static SUBS: LazyLock<Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>> = LazyLock::new(|| Mutex::new("ugs.wire.subs", Default::default()));
+static SUBS: LazyLock<Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>> =
+    LazyLock::new(|| Mutex::new("ugs.wire.subs", Default::default()));
 /// Each channel's publication offset.
-static OFFSETS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(|| Mutex::new("ugs.wire.offsets", Default::default()));
+static OFFSETS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new("ugs.wire.offsets", Default::default()));
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 /// Sends a lobby event (a LobbyPatches JSON text) to the channel's subscribers.
@@ -54,7 +58,13 @@ pub fn publish(channel: &str, payload: &str) {
             (
                 "pub",
                 Json::obj(vec![
-                    ("data", Json::obj(vec![("payload", Json::str(payload)), ("version", Json::str("1"))])),
+                    (
+                        "data",
+                        Json::obj(vec![
+                            ("payload", Json::str(payload)),
+                            ("version", Json::str("1")),
+                        ]),
+                    ),
                     ("offset", Json::Num(offset as f64)),
                 ]),
             ),
@@ -77,7 +87,13 @@ pub fn kick(channel: &str) {
         "push",
         Json::obj(vec![
             ("channel", Json::str(channel)),
-            ("unsubscribe", Json::obj(vec![("code", Json::Num(2000.0)), ("reason", Json::str("removed from the lobby"))])),
+            (
+                "unsubscribe",
+                Json::obj(vec![
+                    ("code", Json::Num(2000.0)),
+                    ("reason", Json::str("removed from the lobby")),
+                ]),
+            ),
         ]),
     )])
     .to_string();
@@ -108,9 +124,11 @@ fn unsubscribe(channel: Option<&str>, conn: u64) {
 }
 
 fn offset_of(channel: &str) -> u64 {
-    crate::sys::lock(&OFFSETS).get(channel).copied().unwrap_or(0)
+    crate::sys::lock(&OFFSETS)
+        .get(channel)
+        .copied()
+        .unwrap_or(0)
 }
-
 
 // ---- Centrifuge ----
 
@@ -164,17 +182,36 @@ fn commands(text: &str, conn: u64, tx: &Sender<Out>) -> Vec<String> {
                 ),
             ])
         } else if !cmd.get("subscribe").is_null() {
-            let ch = cmd.get("subscribe").get("channel").as_str().unwrap_or_default().to_string();
+            let ch = cmd
+                .get("subscribe")
+                .get("channel")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             subscribe(&ch, conn, tx);
             Json::obj(vec![("id", id), ("subscribe", subscribe_result(&ch))])
         } else if !cmd.get("unsubscribe").is_null() {
-            let ch = cmd.get("unsubscribe").get("channel").as_str().unwrap_or_default().to_string();
+            let ch = cmd
+                .get("unsubscribe")
+                .get("channel")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             unsubscribe(Some(&ch), conn);
             Json::obj(vec![("id", id), ("unsubscribe", Json::obj(vec![]))])
         } else if !cmd.get("ping").is_null() {
             Json::obj(vec![("id", id), ("ping", Json::obj(vec![]))])
         } else {
-            Json::obj(vec![("id", id), ("error", Json::obj(vec![("code", Json::Num(102.0)), ("message", Json::str("unknown command"))]))])
+            Json::obj(vec![
+                ("id", id),
+                (
+                    "error",
+                    Json::obj(vec![
+                        ("code", Json::Num(102.0)),
+                        ("message", Json::str("unknown command")),
+                    ]),
+                ),
+            ])
         };
         replies.push(reply.to_string());
     }
@@ -205,7 +242,9 @@ fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
 pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
     let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
-        let _ = tls.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = tls.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
     let head = format!(
@@ -235,7 +274,10 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
                 0 | OP_TEXT | OP_BINARY => {
                     if !append_frame(&mut message, &payload) {
                         let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message over {MESSAGE_MAX} bytes")));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("a message over {MESSAGE_MAX} bytes"),
+                        ));
                     }
                     if fin {
                         let text = String::from_utf8_lossy(&message).to_string();
@@ -255,12 +297,19 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
         }
         if too_big(message.len(), pending.len()) {
             let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message over {MESSAGE_MAX} bytes")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a message over {MESSAGE_MAX} bytes"),
+            ));
         }
         match tls.read(&mut chunk) {
             Ok(0) => return Ok(()),
             Ok(n) => pending.extend_from_slice(&chunk[..n]),
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
             Err(e) => return Err(e),
         }
     })();
@@ -278,12 +327,12 @@ mod tests {
     #[test]
     fn a_socket_takes_no_message_past_the_limit() {
         assert!(!too_big(MESSAGE_MAX, MESSAGE_MAX + 14));
-        assert!(too_big(MESSAGE_MAX + 1, 0), "frames of one message together");
+        assert!(
+            too_big(MESSAGE_MAX + 1, 0),
+            "frames of one message together"
+        );
         assert!(too_big(0, MESSAGE_MAX + 15), "one frame still arriving");
     }
-
-
-
 
     #[test]
     fn centrifuge_commands_get_replies_and_subscriptions() {
@@ -295,12 +344,24 @@ mod tests {
             "\n{}\n",
             r#"{"id":3,"ping":{}}"#
         );
-        let replies: Vec<Json> = commands(batch, 77, &tx).iter().map(|r| Json::parse(r).unwrap()).collect();
+        let replies: Vec<Json> = commands(batch, 77, &tx)
+            .iter()
+            .map(|r| Json::parse(r).unwrap())
+            .collect();
         assert_eq!(replies.len(), 3);
         assert_eq!(replies[0].get("id").as_f64(), Some(1.0));
         assert_eq!(replies[0].get("connect").get("ping").as_f64(), Some(0.0));
-        assert!(!replies[0].get("connect").get("subs").get("lobby:pre").is_null());
-        assert_eq!(replies[1].get("subscribe").get("epoch").as_str(), Some("peerparty"));
+        assert!(
+            !replies[0]
+                .get("connect")
+                .get("subs")
+                .get("lobby:pre")
+                .is_null()
+        );
+        assert_eq!(
+            replies[1].get("subscribe").get("epoch").as_str(),
+            Some("peerparty")
+        );
         assert!(!replies[2].get("ping").is_null());
         publish("lobby:L", r#"{"version":2,"patches":[]}"#);
         let Out::Text(push) = rx.try_recv().unwrap();
@@ -308,10 +369,19 @@ mod tests {
         assert!(push.get("id").is_null(), "pushes carry no id");
         let p = push.get("push");
         assert_eq!(p.get("channel").as_str(), Some("lobby:L"));
-        assert_eq!(p.get("pub").get("data").get("payload").as_str(), Some(r#"{"version":2,"patches":[]}"#));
+        assert_eq!(
+            p.get("pub").get("data").get("payload").as_str(),
+            Some(r#"{"version":2,"patches":[]}"#)
+        );
         kick("lobby:L");
         let Out::Text(k) = rx.try_recv().unwrap();
-        assert!(!Json::parse(&k).unwrap().get("push").get("unsubscribe").is_null());
+        assert!(
+            !Json::parse(&k)
+                .unwrap()
+                .get("push")
+                .get("unsubscribe")
+                .is_null()
+        );
         unsubscribe(None, 77);
         publish("lobby:pre", "{}");
         assert!(rx.try_recv().is_err());

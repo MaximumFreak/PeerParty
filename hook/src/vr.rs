@@ -33,8 +33,8 @@
 //! A copy that is alone on the screen (no split screen, or the other players left) gets
 //! the runtime's real answers.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use retour::GenericDetour;
 
@@ -75,7 +75,11 @@ static TOLD_OPENXR: AtomicBool = AtomicBool::new(false);
 static TOLD_LOOKUP: AtomicBool = AtomicBool::new(false);
 
 /// The entry points by which a VR library reaches a runtime it has loaded.
-const RUNTIME_ENTRIES: [&str; 3] = ["xrNegotiateLoaderRuntimeInterface", "VRClientCoreFactory", "ovr_Initialize"];
+const RUNTIME_ENTRIES: [&str; 3] = [
+    "xrNegotiateLoaderRuntimeInterface",
+    "VRClientCoreFactory",
+    "ovr_Initialize",
+];
 
 /// Whether a `GetProcAddress` lookup of `name` is answered "not found": a VR runtime's
 /// entry point, in a split-screen copy (the caller sets `ERROR_PROC_NOT_FOUND`).
@@ -83,12 +87,16 @@ pub fn refused(name: *const u8) -> bool {
     if (name as usize) <= 0xffff || !blocked() {
         return false;
     }
-    let Some(name) = crate::sys::read::cstr(name as usize) else { return false };
+    let Some(name) = crate::sys::read::cstr(name as usize) else {
+        return false;
+    };
     if !is_runtime_entry(&name) {
         return false;
     }
     if !TOLD_LOOKUP.swap(true, Ordering::Relaxed) {
-        log!("vr: the game looks for a VR runtime ({name}): not found, as this copy shares the screen (it starts on the flat screen)");
+        log!(
+            "vr: the game looks for a VR runtime ({name}): not found, as this copy shares the screen (it starts on the flat screen)"
+        );
     }
     true
 }
@@ -115,7 +123,15 @@ pub fn identify<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Runtime> {
             _ => {}
         }
     }
-    [(openvr, Runtime::OpenVr), (openxr, Runtime::OpenXr), (ovr, Runtime::LibOvr)].into_iter().filter(|(has, _)| *has).map(|(_, r)| r).collect()
+    [
+        (openvr, Runtime::OpenVr),
+        (openxr, Runtime::OpenXr),
+        (ovr, Runtime::LibOvr),
+    ]
+    .into_iter()
+    .filter(|(has, _)| *has)
+    .map(|(_, r)| r)
+    .collect()
 }
 
 /// Whether this copy is told there's no headset: it shares the screen with others.
@@ -135,23 +151,77 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
     if !blocked() {
         return;
     }
-    let find = |name: &str| exports.iter().find(|e| e.name == name).map(|e| e.addr as usize).unwrap_or(0);
+    let find = |name: &str| {
+        exports
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.addr as usize)
+            .unwrap_or(0)
+    };
     let arm = |hooked: bool| usize::from(hooked);
     use crate::sys::detour::arm_at;
     let n = match kind {
         Runtime::OpenVr => {
-            arm(arm_at(&HMD_PRESENT, find("VR_IsHmdPresent"), hmd_present as VrBool, "vr", "VR_IsHmdPresent"))
-                + arm(arm_at(&RUNTIME_INSTALLED, find("VR_IsRuntimeInstalled"), runtime_installed as VrBool, "vr", "VR_IsRuntimeInstalled"))
-                + arm(arm_at(&INIT, find("VR_InitInternal"), init as VrInit, "vr", "VR_InitInternal"))
-                + arm(arm_at(&INIT2, find("VR_InitInternal2"), init2 as VrInit2, "vr", "VR_InitInternal2"))
-                + arm(arm_at(&GET_INTERFACE, find("VR_GetGenericInterface"), get_interface as VrGetInterface, "vr", "VR_GetGenericInterface"))
+            arm(arm_at(
+                &HMD_PRESENT,
+                find("VR_IsHmdPresent"),
+                hmd_present as VrBool,
+                "vr",
+                "VR_IsHmdPresent",
+            )) + arm(arm_at(
+                &RUNTIME_INSTALLED,
+                find("VR_IsRuntimeInstalled"),
+                runtime_installed as VrBool,
+                "vr",
+                "VR_IsRuntimeInstalled",
+            )) + arm(arm_at(
+                &INIT,
+                find("VR_InitInternal"),
+                init as VrInit,
+                "vr",
+                "VR_InitInternal",
+            )) + arm(arm_at(
+                &INIT2,
+                find("VR_InitInternal2"),
+                init2 as VrInit2,
+                "vr",
+                "VR_InitInternal2",
+            )) + arm(arm_at(
+                &GET_INTERFACE,
+                find("VR_GetGenericInterface"),
+                get_interface as VrGetInterface,
+                "vr",
+                "VR_GetGenericInterface",
+            ))
         }
         Runtime::OpenXr => {
-            arm(arm_at(&XR_CREATE, find("xrCreateInstance"), xr_create as XrCreateInstance, "vr", "xrCreateInstance"))
-                + arm(arm_at(&XR_EXTENSIONS, find("xrEnumerateInstanceExtensionProperties"), xr_extensions as XrEnumExtensions, "vr", "xrEnumerateInstanceExtensionProperties"))
-                + arm(arm_at(&XR_GET_PROC, find("xrGetInstanceProcAddr"), xr_get_proc as XrGetProc, "vr", "xrGetInstanceProcAddr"))
+            arm(arm_at(
+                &XR_CREATE,
+                find("xrCreateInstance"),
+                xr_create as XrCreateInstance,
+                "vr",
+                "xrCreateInstance",
+            )) + arm(arm_at(
+                &XR_EXTENSIONS,
+                find("xrEnumerateInstanceExtensionProperties"),
+                xr_extensions as XrEnumExtensions,
+                "vr",
+                "xrEnumerateInstanceExtensionProperties",
+            )) + arm(arm_at(
+                &XR_GET_PROC,
+                find("xrGetInstanceProcAddr"),
+                xr_get_proc as XrGetProc,
+                "vr",
+                "xrGetInstanceProcAddr",
+            ))
         }
-        Runtime::LibOvr => arm(arm_at(&OVR_DETECT, find("ovr_Detect"), ovr_detect as OvrDetect, "vr", "ovr_Detect")),
+        Runtime::LibOvr => arm(arm_at(
+            &OVR_DETECT,
+            find("ovr_Detect"),
+            ovr_detect as OvrDetect,
+            "vr",
+            "ovr_Detect",
+        )),
     };
     let what = match kind {
         Runtime::OpenVr => "OpenVR",
@@ -163,7 +233,9 @@ pub fn attach(full: &str, kind: Runtime, exports: &[Export]) {
 
 fn told(flag: &AtomicBool, call: &str) {
     if !flag.swap(true, Ordering::Relaxed) {
-        log!("vr: the game asks for VR ({call}): no headset, as this copy shares the screen (it starts on the flat screen)");
+        log!(
+            "vr: the game asks for VR ({call}): no headset, as this copy shares the screen (it starts on the flat screen)"
+        );
     }
 }
 
@@ -285,10 +357,31 @@ mod tests {
 
     #[test]
     fn vr_runtimes_are_known_by_their_exports() {
-        assert_eq!(identify(["VR_GetGenericInterface", "VR_InitInternal2", "VR_IsHmdPresent"]), [Runtime::OpenVr]);
-        assert_eq!(identify(["xrCreateInstance", "xrGetInstanceProcAddr", "xrEnumerateApiLayerProperties"]), [Runtime::OpenXr]);
-        assert_eq!(identify(["ovr_Detect", "ovr_Initialize"]), [Runtime::LibOvr]);
-        assert_eq!(identify(["VR_IsHmdPresent", "xrCreateInstance"]), [Runtime::OpenVr, Runtime::OpenXr], "a library with both paths has both hooked");
+        assert_eq!(
+            identify([
+                "VR_GetGenericInterface",
+                "VR_InitInternal2",
+                "VR_IsHmdPresent"
+            ]),
+            [Runtime::OpenVr]
+        );
+        assert_eq!(
+            identify([
+                "xrCreateInstance",
+                "xrGetInstanceProcAddr",
+                "xrEnumerateApiLayerProperties"
+            ]),
+            [Runtime::OpenXr]
+        );
+        assert_eq!(
+            identify(["ovr_Detect", "ovr_Initialize"]),
+            [Runtime::LibOvr]
+        );
+        assert_eq!(
+            identify(["VR_IsHmdPresent", "xrCreateInstance"]),
+            [Runtime::OpenVr, Runtime::OpenXr],
+            "a library with both paths has both hooked"
+        );
         assert!(identify(["SteamAPI_Init", "XInputGetState"]).is_empty());
     }
 
@@ -298,7 +391,13 @@ mod tests {
             assert!(is_runtime_entry(name));
         }
         // An OpenXR API layer's entry, and LibOVR functions other than the first, still resolve.
-        for name in ["xrNegotiateLoaderApiLayerInterface", "ovr_InitializeRenderingShim", "ovr_Shutdown", "GetProcAddress", ""] {
+        for name in [
+            "xrNegotiateLoaderApiLayerInterface",
+            "ovr_InitializeRenderingShim",
+            "ovr_Shutdown",
+            "GetProcAddress",
+            "",
+        ] {
             assert!(!is_runtime_entry(name), "{name}");
         }
     }

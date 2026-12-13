@@ -8,9 +8,7 @@ use super::Rgba;
 use crate::backend::linux::{self, xdg_dir};
 
 pub use crate::backend::linux::control::close_game;
-pub use peerparty_launcher_rt::os::linux::{
-    local_time, logs_dir, process_exe, quiet, user_name,
-};
+pub use peerparty_launcher_rt::os::linux::{local_time, logs_dir, process_exe, quiet, user_name};
 
 /// Windows' background mode has no match here (a lowered priority can't be raised
 /// again without privileges): nothing changes.
@@ -34,7 +32,11 @@ fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds], scale:
     if mons.is_empty() {
         return true;
     }
-    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let px = (x * s).round() as i32;
     let py = (y * s).round() as i32;
     mons.iter().any(|m| {
@@ -52,19 +54,25 @@ pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {
 }
 
 fn spawn_xdg_open(target: std::ffi::OsString) {
-    let _ = std::thread::Builder::new().name("peerparty-xdg".into()).spawn(move || {
-        let _ = std::process::Command::new("xdg-open")
-            .arg(target)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    });
+    let _ = std::thread::Builder::new()
+        .name("peerparty-xdg".into())
+        .spawn(move || {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
 }
 
 /// Opens a folder (a file's folder) in the desktop's file manager.
 pub fn reveal(path: &Path) {
-    let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+    let dir = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
     spawn_xdg_open(dir.as_os_str().to_os_string());
 }
 
@@ -98,7 +106,9 @@ pub fn first_launcher(after_update: bool) -> bool {
             // A lock that can't be made at all counts as free: a launcher never refuses
             // to open over it.
             None => return true,
-            Some(false) if i + 1 < tries => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Some(false) if i + 1 < tries => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
             Some(false) => {}
         }
     }
@@ -110,7 +120,12 @@ pub fn first_launcher(after_update: bool) -> bool {
 /// process holds it, None when it can't be tried.
 fn lock(path: &Path) -> Option<bool> {
     use std::os::fd::IntoRawFd;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
     let fd = f.into_raw_fd();
     if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         // Kept open (and locked) until the process ends.
@@ -139,12 +154,21 @@ fn process_appimage(pid: u32) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-fn is_same_copy(other_exe: Option<&Path>, my_exe: &Path, my_appimage: Option<&Path>, other_appimage: impl FnOnce() -> Option<PathBuf>) -> bool {
-    let Some(other_exe) = other_exe else { return false };
+fn is_same_copy(
+    other_exe: Option<&Path>,
+    my_exe: &Path,
+    my_appimage: Option<&Path>,
+    other_appimage: impl FnOnce() -> Option<PathBuf>,
+) -> bool {
+    let Some(other_exe) = other_exe else {
+        return false;
+    };
     if other_exe == my_exe {
         return true;
     }
-    let Some(my_appimage) = my_appimage else { return false };
+    let Some(my_appimage) = my_appimage else {
+        return false;
+    };
     other_exe.file_name() == my_exe.file_name() && other_appimage().as_deref() == Some(my_appimage)
 }
 
@@ -158,7 +182,12 @@ pub fn copies_running(exe: &Path) -> usize {
         .filter(|p| p.is_absolute());
     linux::processes()
         .into_iter()
-        .filter(|&p| p != me && is_same_copy(process_exe(p).as_deref(), exe, appimage.as_deref(), || process_appimage(p)))
+        .filter(|&p| {
+            p != me
+                && is_same_copy(process_exe(p).as_deref(), exe, appimage.as_deref(), || {
+                    process_appimage(p)
+                })
+        })
         .count()
 }
 
@@ -176,26 +205,32 @@ const DESKTOP_MARKER: &str = "# Managed by PeerParty";
 /// Wayland compositors resolve the PeerParty icon instead of a generic fallback.
 /// Non-fatal and requires no elevated privileges.
 pub fn ensure_desktop_entry() {
-    let Some(data_home) = xdg_dir("XDG_DATA_HOME", ".local/share") else { return };
-    let Some(exe) = desktop_exec_path() else { return };
+    let Some(data_home) = xdg_dir("XDG_DATA_HOME", ".local/share") else {
+        return;
+    };
+    let Some(exe) = desktop_exec_path() else {
+        return;
+    };
     if install_desktop_entry_in(&data_home, &exe) {
         let apps_dir = data_home.join("applications");
         let hicolor_dir = data_home.join("icons/hicolor");
-        let _ = std::thread::Builder::new().name("peerparty-xdg-icon".into()).spawn(move || {
-            let _ = std::process::Command::new("update-desktop-database")
-                .arg(&apps_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            let _ = std::process::Command::new("gtk-update-icon-cache")
-                .args(["-q", "-f", "-t"])
-                .arg(&hicolor_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        });
+        let _ = std::thread::Builder::new()
+            .name("peerparty-xdg-icon".into())
+            .spawn(move || {
+                let _ = std::process::Command::new("update-desktop-database")
+                    .arg(&apps_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                let _ = std::process::Command::new("gtk-update-icon-cache")
+                    .args(["-q", "-f", "-t"])
+                    .arg(&hicolor_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
     }
 }
 
@@ -217,7 +252,25 @@ fn escape_desktop_exec(path: &Path) -> String {
     let escaped_pct = raw.replace('%', "%%");
     let needs_quote = escaped_pct.is_empty()
         || escaped_pct.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '>' | '<' | '~' | '|' | '&' | ';' | '$' | '*' | '?' | '#' | '(' | ')' | '`')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '\\'
+                        | '>'
+                        | '<'
+                        | '~'
+                        | '|'
+                        | '&'
+                        | ';'
+                        | '$'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '('
+                        | ')'
+                        | '`'
+                )
         });
     if !needs_quote {
         return escaped_pct;
@@ -297,22 +350,50 @@ mod tests {
 
     #[test]
     fn this_process_and_the_clock() {
-        assert_eq!(process_exe(std::process::id()), std::env::current_exe().ok());
+        assert_eq!(
+            process_exe(std::process::id()),
+            std::env::current_exe().ok()
+        );
         let [y, mo, d, h, mi, s] = local_time();
-        assert!(y >= 2024 && (1..=12).contains(&mo) && (1..=31).contains(&d) && h < 24 && mi < 60 && s < 61);
+        assert!(
+            y >= 2024
+                && (1..=12).contains(&mo)
+                && (1..=31).contains(&d)
+                && h < 24
+                && mi < 60
+                && s < 61
+        );
     }
 
     #[test]
     fn on_screen_checks_connected_monitor_rects() {
         let mons = [
-            crate::host::MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 },
-            crate::host::MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 },
+            crate::host::MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 800,
+                dpi: 96,
+            },
+            crate::host::MonitorBounds {
+                x: 1280,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi: 96,
+            },
         ];
         assert!(point_on_monitors(640.0, 400.0, &mons, 1.0));
         assert!(point_on_monitors(1920.0, 200.0, &mons, 1.0));
-        assert!(!point_on_monitors(3500.0, 200.0, &mons, 1.0), "undocked monitor position is off-screen");
+        assert!(
+            !point_on_monitors(3500.0, 200.0, &mons, 1.0),
+            "undocked monitor position is off-screen"
+        );
         assert!(!point_on_monitors(-100.0, 100.0, &mons, 1.0));
-        assert!(point_on_monitors(9999.0, 9999.0, &[], 1.0), "empty monitor list does not block");
+        assert!(
+            point_on_monitors(9999.0, 9999.0, &[], 1.0),
+            "empty monitor list does not block"
+        );
     }
 
     #[test]
@@ -320,8 +401,20 @@ mod tests {
         // Docked Steam Deck (1280x800, per-output clamped to 120 DPI) beside a 4K TV at
         // 200% global KDE Xft.dpi (192 DPI): winit saves logical x = 3840 / 2.0 = 1920.
         let mons = [
-            crate::host::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 },
-            crate::host::MonitorBounds { x: 3840, y: 0, width: 1280, height: 800, dpi: 120 },
+            crate::host::MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                dpi: 192,
+            },
+            crate::host::MonitorBounds {
+                x: 3840,
+                y: 0,
+                width: 1280,
+                height: 800,
+                dpi: 120,
+            },
         ];
         // Window centered on the Deck screen in 2.0x logical coordinates -> physical x = 4480.
         assert!(
@@ -340,7 +433,11 @@ mod tests {
     fn one_launcher_at_a_time() {
         let path = std::env::temp_dir().join(format!("peerparty-lock-test-{}", std::process::id()));
         assert_eq!(lock(&path), Some(true));
-        assert_eq!(lock(&path), Some(false), "flock is per open file: a second open is a second holder");
+        assert_eq!(
+            lock(&path),
+            Some(false),
+            "flock is per open file: a second open is a second holder"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -356,22 +453,31 @@ mod tests {
         assert!(plain.contains("Categories=Game;\n"));
         assert!(plain.contains("StartupWMClass=peerparty\n"));
 
-        let spaced = desktop_entry_text(Path::new("/home/player/My Apps/PeerParty 100% $v1.AppImage"));
+        let spaced = desktop_entry_text(Path::new(
+            "/home/player/My Apps/PeerParty 100% $v1.AppImage",
+        ));
         assert!(spaced.contains(r#"Exec="/home/player/My Apps/PeerParty 100%% \$v1.AppImage""#));
     }
 
     #[test]
     fn install_desktop_entry_writes_icon_updates_managed_and_preserves_custom() {
-        let data_home = std::env::temp_dir().join(format!("peerparty-desktop-test-{}", std::process::id()));
+        let data_home =
+            std::env::temp_dir().join(format!("peerparty-desktop-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data_home);
 
         let exe1 = Path::new("/opt/peerparty/peerparty");
-        assert!(install_desktop_entry_in(&data_home, exe1), "first install writes icon and .desktop");
+        assert!(
+            install_desktop_entry_in(&data_home, exe1),
+            "first install writes icon and .desktop"
+        );
 
         let icon_path = data_home.join("icons/hicolor/256x256/apps/peerparty.png");
         let icon_bytes = std::fs::read(&icon_path).expect("icon PNG written");
         assert_eq!(icon_bytes.as_slice(), ICON_PNG);
-        assert!(icon_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "valid PNG signature");
+        assert!(
+            icon_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "valid PNG signature"
+        );
 
         let desktop_path = data_home.join("applications/peerparty.desktop");
         let desktop = std::fs::read_to_string(&desktop_path).expect(".desktop written");
@@ -379,16 +485,26 @@ mod tests {
         assert!(desktop.contains("Icon=peerparty\n"));
         assert!(desktop.contains("StartupWMClass=peerparty\n"));
 
-        assert!(!install_desktop_entry_in(&data_home, exe1), "second run with same path is a no-op");
+        assert!(
+            !install_desktop_entry_in(&data_home, exe1),
+            "second run with same path is a no-op"
+        );
 
         let exe2 = Path::new("/home/player/Downloads/PeerParty.AppImage");
-        assert!(install_desktop_entry_in(&data_home, exe2), "moved binary updates managed .desktop");
+        assert!(
+            install_desktop_entry_in(&data_home, exe2),
+            "moved binary updates managed .desktop"
+        );
         let updated = std::fs::read_to_string(&desktop_path).unwrap();
         assert!(updated.contains("Exec=/home/player/Downloads/PeerParty.AppImage\n"));
 
-        let custom = "[Desktop Entry]\nType=Application\nName=My Custom PeerParty\nExec=/custom/bin\n";
+        let custom =
+            "[Desktop Entry]\nType=Application\nName=My Custom PeerParty\nExec=/custom/bin\n";
         std::fs::write(&desktop_path, custom).unwrap();
-        assert!(!install_desktop_entry_in(&data_home, Path::new("/tmp/other/peerparty")), "user-customized .desktop is not overwritten");
+        assert!(
+            !install_desktop_entry_in(&data_home, Path::new("/tmp/other/peerparty")),
+            "user-customized .desktop is not overwritten"
+        );
         assert_eq!(std::fs::read_to_string(&desktop_path).unwrap(), custom);
 
         let _ = std::fs::remove_dir_all(&data_home);
@@ -397,7 +513,10 @@ mod tests {
     #[test]
     fn appimage_copy_matching_tracks_distinct_mounts_without_false_positives() {
         let raw = b"HOME=/home/player\0APPIMAGE=/home/player/PeerParty.AppImage\0USER=player\0";
-        assert_eq!(environ_value(raw, "APPIMAGE"), Some(b"/home/player/PeerParty.AppImage".as_slice()));
+        assert_eq!(
+            environ_value(raw, "APPIMAGE"),
+            Some(b"/home/player/PeerParty.AppImage".as_slice())
+        );
         assert_eq!(environ_value(raw, "APPIMAGE_OTHER"), None);
         assert_eq!(environ_value(b"APPIMAGE=\0", "APPIMAGE"), None);
 

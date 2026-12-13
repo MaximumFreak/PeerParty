@@ -125,33 +125,43 @@ pub fn summary(p: &Prefs) -> String {
 /// The public-sessions switch and what it means. Off to on waits for a yes underneath,
 /// since it shows this PC's address to strangers; on to off is at once.
 fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Response {
-    let switch_resp = widgets::setting(ui, t!("together.public_switch"), t!("together.public_switch_sub"), |ui| {
-        let mut on = p.public;
-        let r = widgets::switch(ui, &mut on);
-        if st.take_focus(CardFocus::PublicSwitch) || (!p.public && st.take_focus(CardFocus::PublicBlocked)) {
-            r.request_focus();
-        }
-        if r.clicked() {
-            if on {
-                st.prompt = InlinePrompt::ConfirmPublic { focus: true };
-            } else {
-                if matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }) {
-                    st.prompt = InlinePrompt::None;
-                }
-                p.public = false;
+    let switch_resp = widgets::setting(
+        ui,
+        t!("together.public_switch"),
+        t!("together.public_switch_sub"),
+        |ui| {
+            let mut on = p.public;
+            let r = widgets::switch(ui, &mut on);
+            if st.take_focus(CardFocus::PublicSwitch)
+                || (!p.public && st.take_focus(CardFocus::PublicBlocked))
+            {
+                r.request_focus();
             }
-        }
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-switch"), r.rect));
-        r
-    });
+            if r.clicked() {
+                if on {
+                    st.prompt = InlinePrompt::ConfirmPublic { focus: true };
+                } else {
+                    if matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }) {
+                        st.prompt = InlinePrompt::None;
+                    }
+                    p.public = false;
+                }
+            }
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("public-switch"), r.rect));
+            r
+        },
+    );
     // What strangers learn: said while it's on, and before the yes that turns it on.
     // Off, the switch's own line says what it is.
     let confirming_public = matches!(st.prompt, InlinePrompt::ConfirmPublic { .. });
     if p.public || confirming_public {
         widgets::note(ui, Icon::Warning, theme::WARN, t!("together.public_text"));
     }
-    if !p.public && let InlinePrompt::ConfirmPublic { focus } = &mut st.prompt {
+    if !p.public
+        && let InlinePrompt::ConfirmPublic { focus } = &mut st.prompt
+    {
         let take_focus = std::mem::take(focus);
         ui.add_space(4.0);
         let conf_out = egui::Frame::new()
@@ -163,7 +173,12 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Resp
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(t!("together.public_confirm")).color(TEXT));
-                    let yes = widgets::button(ui, Some(Icon::Globe), t!("together.public_confirm_go"), Kind::Primary);
+                    let yes = widgets::button(
+                        ui,
+                        Some(Icon::Globe),
+                        t!("together.public_confirm_go"),
+                        Kind::Primary,
+                    );
                     if take_focus {
                         yes.request_focus();
                     }
@@ -180,12 +195,17 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Resp
                         }
                     }
                     #[cfg(test)]
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-yes"), yes.rect));
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::unique("public-yes"), yes.rect));
                 });
             });
         let cr = conf_out.response.rect;
-        let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
-        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        let top_hi = egui::Rect::from_min_size(
+            cr.min + egui::vec2(10.0, 1.0),
+            egui::vec2((cr.width() - 20.0).max(0.0), 1.0),
+        );
+        ui.painter()
+            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
     }
     switch_resp
 }
@@ -197,36 +217,91 @@ pub(super) fn masked(code: &str) -> String {
         return "•".repeat(code.chars().count().min(12));
     }
     let last = parts.len() - 1;
-    parts.iter().enumerate().map(|(i, p)| if i <= 1 || i == last { p.to_string() } else { "•".repeat(p.chars().count()) }).collect::<Vec<_>>().join("-")
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i <= 1 || i == last {
+                p.to_string()
+            } else {
+                "•".repeat(p.chars().count())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Interactive click-to-copy monospace room code pill shared by Play Together and Welcome.
-pub(super) fn room_code_box(ui: &mut egui::Ui, id_salt: &str, shown: &str, font_size: f32) -> egui::Response {
+pub(super) fn room_code_box(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    shown: &str,
+    font_size: f32,
+) -> egui::Response {
     let code_bg = ui.painter().add(egui::Shape::Noop);
     let code_out = egui::Frame::new()
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(shown).monospace().size(font_size).color(TEXT2)).wrap().selectable(false));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(shown)
+                        .monospace()
+                        .size(font_size)
+                        .color(TEXT2),
+                )
+                .wrap()
+                .selectable(false),
+            );
         });
     let cr = code_out.response.rect;
     let resp = ui
         .interact(cr, ui.make_persistent_id(id_salt), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(t!("together.copy_code"));
-    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
-    let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
+    let hot = theme::anim(
+        ui.ctx(),
+        resp.id.with("hot"),
+        resp.hovered() || widgets::is_focused(&resp),
+    );
+    let press = theme::anim(
+        ui.ctx(),
+        resp.id.with("down"),
+        resp.is_pointer_button_down_on(),
+    );
+    let top_hi = egui::Rect::from_min_size(
+        cr.min + egui::vec2(10.0, 1.0),
+        egui::vec2((cr.width() - 20.0).max(0.0), 1.0),
+    );
     ui.painter().set(
         code_bg,
         egui::Shape::Vec(vec![
-            egui::Shape::rect_filled(cr, 10.0, theme::mix(theme::FIELD, theme::CARD_HI, (0.35 * hot + 0.15 * press).min(1.0))),
-            egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 12.0 * hot) as u8)),
+            egui::Shape::rect_filled(
+                cr,
+                10.0,
+                theme::mix(
+                    theme::FIELD,
+                    theme::CARD_HI,
+                    (0.35 * hot + 0.15 * press).min(1.0),
+                ),
+            ),
+            egui::Shape::rect_filled(
+                top_hi,
+                0.5,
+                Color32::from_white_alpha((16.0 + 12.0 * hot) as u8),
+            ),
             egui::Shape::rect_stroke(
                 cr,
                 10.0,
-                egui::Stroke::new(1.0, theme::mix(theme::line(), ACCENT_HI.gamma_multiply(0.55), hot.max(press))),
+                egui::Stroke::new(
+                    1.0,
+                    theme::mix(
+                        theme::line(),
+                        ACCENT_HI.gamma_multiply(0.55),
+                        hot.max(press),
+                    ),
+                ),
                 egui::StrokeKind::Inside,
             ),
         ]),
@@ -244,75 +319,120 @@ impl App {
         let incoming_focus = self.together.focus_target;
         // Room at the sides for the cards' shadows.
         widgets::bleed(ui, CARD_ROOM, |ui| {
-        widgets::vscroll().id_salt("together").auto_shrink([false, false]).show(ui, |ui| {
-        if self.nav.pad_scroll_y.abs() > 1.0 {
-            let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
-            ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
-        }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(CARD_ROOM as i8, 0)).show(ui, |ui| {
-            ui.add_space(24.0);
-            // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
-            ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
-            widgets::page_title(ui, t!("together.title"), t!("together.sub"));
-            let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
-            ui.push_id("together-inet-warn", |ui| {
-            if has_online && !self.settings.prefs.internet {
-                let warn_out = egui::Frame::new()
-                    .fill(theme::WARN.gamma_multiply(0.14))
-                    .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        widgets::action_row(
-                            ui,
-                            |ui| {
-                                if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
-                                    self.settings.prefs.internet = true;
-                                }
-                            },
-                            |ui| {
-                                widgets::note(ui, Icon::Warning, theme::WARN, t!("together.internet_sub"));
-                            },
+            widgets::vscroll()
+                .id_salt("together")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if self.nav.pad_scroll_y.abs() > 1.0 {
+                        let dy =
+                            self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                        ui.scroll_with_delta_animation(
+                            egui::vec2(0.0, dy),
+                            egui::style::ScrollAnimation::none(),
                         );
-                    });
-                let wr = warn_out.response.rect;
-                let top_hi = egui::Rect::from_min_size(wr.min + egui::vec2(12.0, 1.0), egui::vec2((wr.width() - 24.0).max(0.0), 1.0));
-                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
-                ui.add_space(12.0);
-            }
-            });
-            ui.push_id("together-name", |ui| self.name_card(ui));
-            ui.add_space(14.0);
-            let two = ui.available_width() > 880.0;
-            if two {
-                ui.columns(2, |cols| {
-                    super::nav::scope(&mut cols[0], "together-col-0", |ui| {
-                        ui.push_id("together-home", |ui| self.home_card(ui));
-                        ui.add_space(14.0);
-                        ui.push_id("together-public", |ui| self.public_card(ui));
-                    });
-                    super::nav::scope(&mut cols[1], "together-col-1", |ui| {
-                        ui.push_id("together-room", |ui| self.room_card(ui));
-                        ui.add_space(14.0);
-                        ui.push_id("together-invites", |ui| self.invites_card(ui));
-                    });
+                    }
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(CARD_ROOM as i8, 0))
+                        .show(ui, |ui| {
+                            ui.add_space(24.0);
+                            // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
+                            ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
+                            widgets::page_title(ui, t!("together.title"), t!("together.sub"));
+                            let has_online = RoomCode::parse(self.settings.prefs.room.trim())
+                                .is_some()
+                                || self.settings.prefs.public;
+                            ui.push_id("together-inet-warn", |ui| {
+                                if has_online && !self.settings.prefs.internet {
+                                    let warn_out = egui::Frame::new()
+                                        .fill(theme::WARN.gamma_multiply(0.14))
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            theme::WARN.gamma_multiply(0.55),
+                                        ))
+                                        .corner_radius(egui::CornerRadius::same(12))
+                                        .inner_margin(egui::Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            widgets::action_row(
+                                                ui,
+                                                |ui| {
+                                                    if widgets::button(
+                                                        ui,
+                                                        Some(Icon::Wifi),
+                                                        t!("common.on"),
+                                                        Kind::Primary,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.settings.prefs.internet = true;
+                                                    }
+                                                },
+                                                |ui| {
+                                                    widgets::note(
+                                                        ui,
+                                                        Icon::Warning,
+                                                        theme::WARN,
+                                                        t!("together.internet_sub"),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    let wr = warn_out.response.rect;
+                                    let top_hi = egui::Rect::from_min_size(
+                                        wr.min + egui::vec2(12.0, 1.0),
+                                        egui::vec2((wr.width() - 24.0).max(0.0), 1.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        top_hi,
+                                        0.5,
+                                        Color32::from_white_alpha(20),
+                                    );
+                                    ui.add_space(12.0);
+                                }
+                            });
+                            ui.push_id("together-name", |ui| self.name_card(ui));
+                            ui.add_space(14.0);
+                            let two = ui.available_width() > 880.0;
+                            if two {
+                                ui.columns(2, |cols| {
+                                    super::nav::scope(&mut cols[0], "together-col-0", |ui| {
+                                        ui.push_id("together-home", |ui| self.home_card(ui));
+                                        ui.add_space(14.0);
+                                        ui.push_id("together-public", |ui| self.public_card(ui));
+                                    });
+                                    super::nav::scope(&mut cols[1], "together-col-1", |ui| {
+                                        ui.push_id("together-room", |ui| self.room_card(ui));
+                                        ui.add_space(14.0);
+                                        ui.push_id("together-invites", |ui| self.invites_card(ui));
+                                    });
+                                });
+                                super::nav::bridge_horizontal(
+                                    ui.ctx(),
+                                    "together-col-0",
+                                    "together-col-1",
+                                );
+                                super::nav::bridge_vertical(
+                                    ui.ctx(),
+                                    "app-together",
+                                    "together-col-0",
+                                );
+                                super::nav::bridge_vertical(
+                                    ui.ctx(),
+                                    "app-together",
+                                    "together-col-1",
+                                );
+                            } else {
+                                ui.push_id("together-home", |ui| self.home_card(ui));
+                                ui.add_space(14.0);
+                                ui.push_id("together-room", |ui| self.room_card(ui));
+                                ui.add_space(14.0);
+                                ui.push_id("together-public", |ui| self.public_card(ui));
+                                ui.add_space(14.0);
+                                ui.push_id("together-invites", |ui| self.invites_card(ui));
+                            }
+                            ui.push_id("together-internet", |ui| self.internet_card(ui));
+                            ui.add_space(30.0);
+                        });
                 });
-                super::nav::bridge_horizontal(ui.ctx(), "together-col-0", "together-col-1");
-                super::nav::bridge_vertical(ui.ctx(), "app-together", "together-col-0");
-                super::nav::bridge_vertical(ui.ctx(), "app-together", "together-col-1");
-            } else {
-                ui.push_id("together-home", |ui| self.home_card(ui));
-                ui.add_space(14.0);
-                ui.push_id("together-room", |ui| self.room_card(ui));
-                ui.add_space(14.0);
-                ui.push_id("together-public", |ui| self.public_card(ui));
-                ui.add_space(14.0);
-                ui.push_id("together-invites", |ui| self.invites_card(ui));
-            }
-            ui.push_id("together-internet", |ui| self.internet_card(ui));
-            ui.add_space(30.0);
-        });
-        });
         });
         if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
             self.together.focus_target = None;
@@ -331,32 +451,49 @@ impl App {
         }
         let before = self.settings.prefs.clone();
         let incoming_focus = self.together.focus_target;
-        let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
+        let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some()
+            || self.settings.prefs.public;
         ui.push_id("together-inet-warn", |ui| {
-        if has_online && !self.settings.prefs.internet {
-            let warn_out = egui::Frame::new()
-                .fill(theme::WARN.gamma_multiply(0.14))
-                .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
-                .corner_radius(egui::CornerRadius::same(12))
-                .inner_margin(egui::Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
-                                self.settings.prefs.internet = true;
-                            }
-                        },
-                        |ui| {
-                            widgets::note(ui, Icon::Warning, theme::WARN, t!("together.internet_sub"));
-                        },
-                    );
-                });
-            let wr = warn_out.response.rect;
-            let top_hi = egui::Rect::from_min_size(wr.min + egui::vec2(12.0, 1.0), egui::vec2((wr.width() - 24.0).max(0.0), 1.0));
-            ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
-            ui.add_space(10.0);
-        }
+            if has_online && !self.settings.prefs.internet {
+                let warn_out = egui::Frame::new()
+                    .fill(theme::WARN.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        widgets::action_row(
+                            ui,
+                            |ui| {
+                                if widgets::button(
+                                    ui,
+                                    Some(Icon::Wifi),
+                                    t!("common.on"),
+                                    Kind::Primary,
+                                )
+                                .clicked()
+                                {
+                                    self.settings.prefs.internet = true;
+                                }
+                            },
+                            |ui| {
+                                widgets::note(
+                                    ui,
+                                    Icon::Warning,
+                                    theme::WARN,
+                                    t!("together.internet_sub"),
+                                );
+                            },
+                        );
+                    });
+                let wr = warn_out.response.rect;
+                let top_hi = egui::Rect::from_min_size(
+                    wr.min + egui::vec2(12.0, 1.0),
+                    egui::vec2((wr.width() - 24.0).max(0.0), 1.0),
+                );
+                ui.painter()
+                    .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                ui.add_space(10.0);
+            }
         });
         ui.push_id("together-room", |ui| self.room_card(ui));
         ui.add_space(10.0);
@@ -391,9 +528,20 @@ impl App {
                 "" => user,
                 n => n.to_string(),
             };
-            ui.label(RichText::new(t!("together.local_players")).size(14.0).color(TEXT));
+            ui.label(
+                RichText::new(t!("together.local_players"))
+                    .size(14.0)
+                    .color(TEXT),
+            );
             ui.add_space(-2.0);
-            ui.add(egui::Label::new(RichText::new(t!("together.local_players_sub")).size(12.0).color(TEXT3)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t!("together.local_players_sub"))
+                        .size(12.0)
+                        .color(TEXT3),
+                )
+                .wrap(),
+            );
             ui.add_space(6.0);
             let max_p = peerparty_protocol::saves::MAX_PLAYERS as usize;
             let configured = 4usize.max(4 + p.extra_names.len()).min(max_p);
@@ -415,23 +563,48 @@ impl App {
                             let slot = (n - 1) as u32;
                             let saved = p.local_name(slot).to_string();
                             let mut val = saved.clone();
-                            ui.allocate_ui_with_layout(egui::vec2(cell_w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.set_width(cell_w);
-                                ui.label(RichText::new(t!("game.input_player", n = n)).size(12.0).color(TEXT2));
-                                ui.push_id(("local-player", n), |ui| {
-                                    widgets::text_field(ui, &mut val, &format!("{main} ({n})"), field_w, 32);
-                                });
-                            });
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(cell_w, 52.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(cell_w);
+                                    ui.label(
+                                        RichText::new(t!("game.input_player", n = n))
+                                            .size(12.0)
+                                            .color(TEXT2),
+                                    );
+                                    ui.push_id(("local-player", n), |ui| {
+                                        widgets::text_field(
+                                            ui,
+                                            &mut val,
+                                            &format!("{main} ({n})"),
+                                            field_w,
+                                            32,
+                                        );
+                                    });
+                                },
+                            );
                             if val != saved {
                                 p.set_local_name(slot, val);
                             }
                         } else {
-                            ui.allocate_ui_with_layout(egui::vec2(cell_w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.add_space(18.0);
-                                if widgets::button(ui, None, &format!("+ P{}", configured + 1), Kind::Ghost).clicked() {
-                                    add_player = true;
-                                }
-                            });
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(cell_w, 52.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.add_space(18.0);
+                                    if widgets::button(
+                                        ui,
+                                        None,
+                                        &format!("+ P{}", configured + 1),
+                                        Kind::Ghost,
+                                    )
+                                    .clicked()
+                                    {
+                                        add_player = true;
+                                    }
+                                },
+                            );
                         }
                     }
                 });
@@ -445,7 +618,13 @@ impl App {
     fn home_card(&mut self, ui: &mut egui::Ui) {
         widgets::card_with(ui, Some(GOOD), |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Home, GOOD, t!("together.home"), t!("together.home_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Home,
+                GOOD,
+                t!("together.home"),
+                t!("together.home_sub"),
+            );
             ui.add(egui::Label::new(RichText::new(t!("together.home_text")).color(TEXT2)).wrap());
             ui.add_space(6.0);
             widgets::note(ui, Icon::Shield, TEXT3, t!("together.home_firewall"));
@@ -501,12 +680,22 @@ impl App {
         self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = None;
         widgets::card_with(ui, Some(ACCENT), |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::People, ACCENT, t!("together.room"), t!("together.room_sub"));
+            widgets::card_title(
+                ui,
+                Icon::People,
+                ACCENT,
+                t!("together.room"),
+                t!("together.room_sub"),
+            );
             let p = &mut self.settings.prefs;
             let st = &mut self.together;
             let focus = &mut self.nav.focus_first;
             let room = p.room.trim().to_string();
-            if let InlinePrompt::Join { code, focus: join_focus } = &mut st.prompt {
+            if let InlinePrompt::Join {
+                code,
+                focus: join_focus,
+            } = &mut st.prompt
+            {
                 ui.label(RichText::new(t!("together.join_prompt")).color(TEXT2));
                 let r = widgets::text_field(ui, code, "PP1-XXXX-XXXX-…", ui.available_width(), 64);
                 if std::mem::take(join_focus) {
@@ -519,7 +708,12 @@ impl App {
                 let mut done = None;
                 // Enter in the field joins, Esc cancels.
                 if r.lost_focus() {
-                    let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                    let (enter, esc) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Enter),
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
                     if enter && valid {
                         done = Some(Some(code.trim().to_string()));
                     } else if esc {
@@ -527,11 +721,25 @@ impl App {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled_ui(valid, |ui| widgets::button(ui, Some(Icon::Check), t!("together.join_go"), Kind::Primary)).inner.clicked() {
+                    if ui
+                        .add_enabled_ui(valid, |ui| {
+                            widgets::button(
+                                ui,
+                                Some(Icon::Check),
+                                t!("together.join_go"),
+                                Kind::Primary,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
                         done = Some(Some(code.trim().to_string()));
                     }
-                    if widgets::button(ui, Some(Icon::Paste), t!("together.paste"), Kind::Secondary).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    if widgets::button(ui, Some(Icon::Paste), t!("together.paste"), Kind::Secondary)
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                         r.request_focus();
                     }
                     if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
@@ -558,16 +766,29 @@ impl App {
                     Some(code) => {
                         // The room's name, big, and the code itself hidden until asked.
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(t!("together.room_name", room = code.fingerprint())).font(theme::strong(22.0)).color(TEXT));
+                            ui.label(
+                                RichText::new(t!("together.room_name", room = code.fingerprint()))
+                                    .font(theme::strong(22.0))
+                                    .color(TEXT),
+                            );
                         });
-                        let shown = if st.show_code { room.clone() } else { masked(&room) };
+                        let shown = if st.show_code {
+                            room.clone()
+                        } else {
+                            masked(&room)
+                        };
                         if room_code_box(ui, "together-room-code", &shown, 13.5).clicked() {
                             ui.ctx().copy_text(room.clone());
                             say = Some(t!("together.copied").to_string());
                         }
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
-                            let r = widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Primary);
+                            let r = widgets::button(
+                                ui,
+                                Some(Icon::Copy),
+                                t!("together.copy_code"),
+                                Kind::Primary,
+                            );
                             first_focus(&r, focus);
                             if st.take_focus(CardFocus::Room) {
                                 r.request_focus();
@@ -576,15 +797,38 @@ impl App {
                                 ui.ctx().copy_text(room.clone());
                                 say = Some(t!("together.copied").to_string());
                             }
-                            let label = if st.show_code { t!("together.hide_code") } else { t!("together.show_code") };
-                            if widgets::button(ui, Some(Icon::Hidden), label, Kind::Secondary).clicked() {
+                            let label = if st.show_code {
+                                t!("together.hide_code")
+                            } else {
+                                t!("together.show_code")
+                            };
+                            if widgets::button(ui, Some(Icon::Hidden), label, Kind::Secondary)
+                                .clicked()
+                            {
                                 st.show_code = !st.show_code;
                             }
-                            if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                                st.prompt = InlinePrompt::Join { code: String::new(), focus: true };
+                            if widgets::button(
+                                ui,
+                                Some(Icon::Link),
+                                t!("together.join"),
+                                Kind::Secondary,
+                            )
+                            .clicked()
+                            {
+                                st.prompt = InlinePrompt::Join {
+                                    code: String::new(),
+                                    focus: true,
+                                };
                             }
                             if !matches!(st.prompt, InlinePrompt::ConfirmLeave { .. })
-                                && widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked()
+                                && widgets::button(
+                                    ui,
+                                    Some(Icon::Leave),
+                                    t!("together.leave"),
+                                    Kind::Danger,
+                                )
+                                .on_hover_text(t!("together.leave_tip"))
+                                .clicked()
                             {
                                 st.prompt = InlinePrompt::ConfirmLeave { focus: true };
                             }
@@ -600,11 +844,24 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(RichText::new(t!("together.leave_tip")).color(TEXT));
-                                        let lr_btn = widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger);
+                                        ui.label(
+                                            RichText::new(t!("together.leave_tip")).color(TEXT),
+                                        );
+                                        let lr_btn = widgets::button(
+                                            ui,
+                                            Some(Icon::Leave),
+                                            t!("together.leave"),
+                                            Kind::Danger,
+                                        );
                                         leave_btn_id = Some(lr_btn.id);
                                         if pad_mode && widgets::is_focused(&lr_btn) {
-                                            widgets::paint_hold_confirm_overlay(ui, lr_btn.rect, 8.0, hold_prog, g_style);
+                                            widgets::paint_hold_confirm_overlay(
+                                                ui,
+                                                lr_btn.rect,
+                                                8.0,
+                                                hold_prog,
+                                                g_style,
+                                            );
                                         }
                                         if lr_btn.clicked() {
                                             st.left = Some(room.clone());
@@ -615,7 +872,12 @@ impl App {
                                                 st.focus_target = Some(CardFocus::Room);
                                             }
                                         }
-                                        let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
+                                        let cancel = widgets::button(
+                                            ui,
+                                            None,
+                                            t!("common.cancel"),
+                                            Kind::Ghost,
+                                        );
                                         if take_focus {
                                             cancel.request_focus();
                                         }
@@ -628,8 +890,12 @@ impl App {
                                     });
                                 });
                             let lr = conf_out.response.rect;
-                            let lhi = egui::Rect::from_min_size(lr.min + egui::vec2(10.0, 1.0), egui::vec2((lr.width() - 20.0).max(0.0), 1.0));
-                            ui.painter().rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
+                            let lhi = egui::Rect::from_min_size(
+                                lr.min + egui::vec2(10.0, 1.0),
+                                egui::vec2((lr.width() - 20.0).max(0.0), 1.0),
+                            );
+                            ui.painter()
+                                .rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
                         }
                         ui.add_space(4.0);
                         widgets::note(ui, Icon::Lock, TEXT3, t!("together.room_private"));
@@ -646,10 +912,18 @@ impl App {
                         }
                     }
                     None => {
-                        ui.add(egui::Label::new(RichText::new(t!("together.room_text")).color(TEXT2)).wrap());
+                        ui.add(
+                            egui::Label::new(RichText::new(t!("together.room_text")).color(TEXT2))
+                                .wrap(),
+                        );
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
-                            let r = widgets::button(ui, Some(Icon::Add), t!("together.create"), Kind::Primary);
+                            let r = widgets::button(
+                                ui,
+                                Some(Icon::Add),
+                                t!("together.create"),
+                                Kind::Primary,
+                            );
                             first_focus(&r, focus);
                             if st.take_focus(CardFocus::Room) {
                                 r.request_focus();
@@ -661,12 +935,28 @@ impl App {
                                 p.internet = true;
                                 st.show_code = true;
                             }
-                            if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
-                                st.prompt = InlinePrompt::Join { code: String::new(), focus: true };
+                            if widgets::button(
+                                ui,
+                                Some(Icon::Link),
+                                t!("together.join"),
+                                Kind::Secondary,
+                            )
+                            .clicked()
+                            {
+                                st.prompt = InlinePrompt::Join {
+                                    code: String::new(),
+                                    focus: true,
+                                };
                             }
                             // The room just left: one press takes it back.
                             if let Some(code) = st.left.as_deref().and_then(RoomCode::parse)
-                                && widgets::button(ui, Some(Icon::Leave), &t!("together.rejoin", room = code.fingerprint()), Kind::Ghost).clicked()
+                                && widgets::button(
+                                    ui,
+                                    Some(Icon::Leave),
+                                    &t!("together.rejoin", room = code.fingerprint()),
+                                    Kind::Ghost,
+                                )
+                                .clicked()
                             {
                                 p.room = st.left.take().unwrap_or_default();
                                 p.internet = true;
@@ -692,47 +982,84 @@ impl App {
         self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = None;
         widgets::card_with(ui, Some(VIOLET), |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, Icon::Globe, VIOLET, t!("together.public"), t!("together.public_sub"));
+            widgets::card_title(
+                ui,
+                Icon::Globe,
+                VIOLET,
+                t!("together.public"),
+                t!("together.public_sub"),
+            );
             let p = &mut self.settings.prefs;
             let switch_resp = public_switch(ui, p, &mut self.together);
             if p.public {
                 widgets::divider(ui);
-                let fallback = if p.name.trim().is_empty() { t!("together.public_name_hint").to_string() } else { p.name.clone() };
-                widgets::setting(ui, t!("together.public_name"), t!("together.public_name_sub"), |ui| {
-                    widgets::text_field(ui, &mut p.public_name, &fallback, 200.0, 32);
-                });
+                let fallback = if p.name.trim().is_empty() {
+                    t!("together.public_name_hint").to_string()
+                } else {
+                    p.name.clone()
+                };
+                widgets::setting(
+                    ui,
+                    t!("together.public_name"),
+                    t!("together.public_name_sub"),
+                    |ui| {
+                        widgets::text_field(ui, &mut p.public_name, &fallback, 200.0, 32);
+                    },
+                );
                 widgets::divider(ui);
-                widgets::setting(ui, t!("together.public_voice"), t!("together.public_voice_sub"), |ui| {
-                    widgets::switch(ui, &mut p.public_voice);
-                });
+                widgets::setting(
+                    ui,
+                    t!("together.public_voice"),
+                    t!("together.public_voice_sub"),
+                    |ui| {
+                        widgets::switch(ui, &mut p.public_voice);
+                    },
+                );
                 widgets::divider(ui);
                 let n = self.together.blocked.unwrap_or(0);
-                widgets::setting(ui, &t!("together.blocked", n = n), t!("together.blocked_sub"), |ui| {
-                    if n > 0 && !matches!(self.together.prompt, InlinePrompt::ConfirmUnblock { .. }) {
-                        let r = widgets::button(ui, None, t!("together.unblock_all"), Kind::Secondary);
-                        if self.together.take_focus(CardFocus::PublicBlocked) {
-                            r.request_focus();
+                widgets::setting(
+                    ui,
+                    &t!("together.blocked", n = n),
+                    t!("together.blocked_sub"),
+                    |ui| {
+                        if n > 0
+                            && !matches!(self.together.prompt, InlinePrompt::ConfirmUnblock { .. })
+                        {
+                            let r = widgets::button(
+                                ui,
+                                None,
+                                t!("together.unblock_all"),
+                                Kind::Secondary,
+                            );
+                            if self.together.take_focus(CardFocus::PublicBlocked) {
+                                r.request_focus();
+                            }
+                            if r.clicked() {
+                                self.together.prompt = InlinePrompt::ConfirmUnblock { focus: true };
+                            }
                         }
-                        if r.clicked() {
-                            self.together.prompt = InlinePrompt::ConfirmUnblock { focus: true };
+                        if n == 0 && !self.together.unblocked.is_empty() {
+                            let r =
+                                widgets::button(ui, None, t!("together.block_again"), Kind::Ghost);
+                            if self.together.take_focus(CardFocus::PublicBlocked) {
+                                r.request_focus();
+                            }
+                            if r.clicked() {
+                                reblock = true;
+                            }
                         }
-                    }
-                    if n == 0 && !self.together.unblocked.is_empty() {
-                        let r = widgets::button(ui, None, t!("together.block_again"), Kind::Ghost);
-                        if self.together.take_focus(CardFocus::PublicBlocked) {
-                            r.request_focus();
-                        }
-                        if r.clicked() {
-                            reblock = true;
-                        }
-                    }
-                });
+                    },
+                );
                 // Fall back to the Public switch if neither blocked-players button rendered.
                 if self.together.take_focus(CardFocus::PublicBlocked) {
                     switch_resp.request_focus();
                 }
                 // Each was blocked one at a time, for a reason: a yes first.
-                if n > 0 && let InlinePrompt::ConfirmUnblock { focus: unblock_focus } = &mut self.together.prompt {
+                if n > 0
+                    && let InlinePrompt::ConfirmUnblock {
+                        focus: unblock_focus,
+                    } = &mut self.together.prompt
+                {
                     let take_focus = std::mem::take(unblock_focus);
                     ui.add_space(4.0);
                     let conf_out = egui::Frame::new()
@@ -744,16 +1071,28 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(t!("together.unblock_confirm")).color(TEXT));
-                                let ub_btn = widgets::button(ui, None, t!("together.unblock_all"), Kind::Danger);
+                                let ub_btn = widgets::button(
+                                    ui,
+                                    None,
+                                    t!("together.unblock_all"),
+                                    Kind::Danger,
+                                );
                                 unblock_btn_id = Some(ub_btn.id);
                                 if pad_mode && widgets::is_focused(&ub_btn) {
-                                    widgets::paint_hold_confirm_overlay(ui, ub_btn.rect, 8.0, hold_prog, g_style);
+                                    widgets::paint_hold_confirm_overlay(
+                                        ui,
+                                        ub_btn.rect,
+                                        8.0,
+                                        hold_prog,
+                                        g_style,
+                                    );
                                 }
                                 if ub_btn.clicked() {
                                     unblock = true;
                                     self.together.prompt = InlinePrompt::None;
                                 }
-                                let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
+                                let cancel =
+                                    widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
                                 if take_focus {
                                     cancel.request_focus();
                                 }
@@ -766,8 +1105,12 @@ impl App {
                             });
                         });
                     let cr = conf_out.response.rect;
-                    let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
-                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                    let top_hi = egui::Rect::from_min_size(
+                        cr.min + egui::vec2(10.0, 1.0),
+                        egui::vec2((cr.width() - 20.0).max(0.0), 1.0),
+                    );
+                    ui.painter()
+                        .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
                 }
             }
         });
@@ -793,7 +1136,14 @@ impl App {
             if self.nav.pad_mode || widgets::nav_mode() {
                 self.together.focus_target = Some(CardFocus::PublicBlocked);
             }
-            self.say(if ok { t!("together.blocked_again") } else { t!("together.unblock_failed") }, ok);
+            self.say(
+                if ok {
+                    t!("together.blocked_again")
+                } else {
+                    t!("together.unblock_failed")
+                },
+                ok,
+            );
         }
     }
 
@@ -802,9 +1152,14 @@ impl App {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Bell, theme::WARN, t!("together.invites"), "");
             let p = &mut self.settings.prefs;
-            widgets::setting(ui, t!("together.auto_accept"), t!("together.auto_accept_sub"), |ui| {
-                widgets::switch(ui, &mut p.auto_accept);
-            });
+            widgets::setting(
+                ui,
+                t!("together.auto_accept"),
+                t!("together.auto_accept_sub"),
+                |ui| {
+                    widgets::switch(ui, &mut p.auto_accept);
+                },
+            );
             widgets::divider(ui);
             widgets::setting(ui, t!("together.voice"), t!("together.voice_sub"), |ui| {
                 widgets::switch(ui, &mut p.voice);
@@ -822,9 +1177,14 @@ impl App {
         ui.add_space(14.0);
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::setting(ui, t!("together.internet"), t!("together.internet_sub"), |ui| {
-                widgets::switch(ui, &mut p.internet);
-            });
+            widgets::setting(
+                ui,
+                t!("together.internet"),
+                t!("together.internet_sub"),
+                |ui| {
+                    widgets::switch(ui, &mut p.internet);
+                },
+            );
             ui.add_space(2.0);
             widgets::note(ui, Icon::Info, TEXT3, t!("together.internet_how"));
         });
@@ -847,26 +1207,49 @@ mod tests {
         let mut run = |p: &mut Prefs, st: &mut State, click: Option<&str>| {
             let mut events = Vec::new();
             if let Some(name) = click {
-                let r: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(name))).expect(name);
+                let r: Rect = ctx
+                    .data(|d| d.get_temp(egui::Id::unique(name)))
+                    .expect(name);
                 let at = r.center();
                 events.push(egui::Event::PointerMoved(at));
                 for pressed in [true, false] {
-                    events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                    events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
                 }
             }
             t += 0.5;
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))), time: Some(t), events, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| { public_switch(ui, p, st); });
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                public_switch(ui, p, st);
+            });
             out.textures_delta.clear();
         };
         run(&mut p, &mut st, None);
         run(&mut p, &mut st, Some("public-switch"));
         run(&mut p, &mut st, None);
-        assert!(!p.public && matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }), "switching on asks first");
+        assert!(
+            !p.public && matches!(st.prompt, InlinePrompt::ConfirmPublic { .. }),
+            "switching on asks first"
+        );
         run(&mut p, &mut st, Some("public-yes"));
-        assert!(p.public && st.prompt == InlinePrompt::None, "yes turns them on");
+        assert!(
+            p.public && st.prompt == InlinePrompt::None,
+            "yes turns them on"
+        );
         run(&mut p, &mut st, Some("public-switch"));
-        assert!(!p.public && st.prompt == InlinePrompt::None, "off is at once");
+        assert!(
+            !p.public && st.prompt == InlinePrompt::None,
+            "off is at once"
+        );
     }
 
     /// Joining a friend's room works directly when you already have a room, and remembers
@@ -875,12 +1258,16 @@ mod tests {
     fn joining_replaces_an_existing_room_without_leaving_first() {
         crate::i18n::set("en");
         let ctx = egui::Context::default();
-        let mut app = super::super::App::with(ctx.clone(), super::super::store::Settings::default(), false);
+        let mut app =
+            super::super::App::with(ctx.clone(), super::super::store::Settings::default(), false);
         let first = RoomCode::generate().to_string();
         let friend = RoomCode::generate().to_string();
         app.settings.prefs.room = first.clone();
         app.settings.prefs.internet = false;
-        app.together.prompt = InlinePrompt::Join { code: friend.clone(), focus: false };
+        app.together.prompt = InlinePrompt::Join {
+            code: friend.clone(),
+            focus: false,
+        };
         let run = |app: &mut super::super::App, events: Vec<egui::Event>, t: f64| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
@@ -888,14 +1275,28 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| app.room_card(ui)).textures_delta.clear();
+            ctx.run_ui(input, |ui| app.room_card(ui))
+                .textures_delta
+                .clear();
         };
         run(&mut app, Vec::new(), 0.5);
         // Verify the Join form shows even when already in a room, and Enter switches rooms.
-        assert_eq!(app.together.prompt, InlinePrompt::Join { code: friend.clone(), focus: false });
+        assert_eq!(
+            app.together.prompt,
+            InlinePrompt::Join {
+                code: friend.clone(),
+                focus: false
+            }
+        );
         let mut events = Vec::new();
         for pressed in [true, false] {
-            events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
         if let InlinePrompt::Join { focus, .. } = &mut app.together.prompt {
             *focus = true;
@@ -913,7 +1314,10 @@ mod tests {
         let mut st = State::default();
         assert!(!st.dismiss_transient());
 
-        st.prompt = InlinePrompt::Join { code: "PP1-TEST".into(), focus: true };
+        st.prompt = InlinePrompt::Join {
+            code: "PP1-TEST".into(),
+            focus: true,
+        };
         assert!(st.dismiss_transient());
         assert_eq!(st.prompt, InlinePrompt::None);
         assert_eq!(st.focus_target, Some(CardFocus::Room));

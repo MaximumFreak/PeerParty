@@ -37,7 +37,11 @@ mod wire;
 
 pub use hex::{hex, unhex};
 pub use id::{Identity, PeerId, take_slot_from, want_name, want_slot};
-pub use lan::{ChanInfo, ChanState, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError, MemberStatus, Options, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Packet, SendResult, Trust, allow_longer_public_values, choose_internet, internet_wanted};
+pub use lan::{
+    ChanInfo, ChanState, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError, MemberStatus,
+    Options, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Packet, SendResult, Trust,
+    allow_longer_public_values, choose_internet, internet_wanted,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub use lan::{TestIntervals, TestTiming};
 pub use lobby::{
@@ -70,7 +74,10 @@ pub fn loopback_only() -> bool {
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the
 /// system lists them. Opens no socket.
 pub fn local_ipv4() -> Vec<std::net::Ipv4Addr> {
-    sys::ipv4_networks().into_iter().map(|(a, _)| std::net::Ipv4Addr::from(a)).collect()
+    sys::ipv4_networks()
+        .into_iter()
+        .map(|(a, _)| std::net::Ipv4Addr::from(a))
+        .collect()
 }
 
 /// A discovery beacon as a copy of `game` with `id` listening on TCP `port` sends it
@@ -78,12 +85,21 @@ pub fn local_ipv4() -> Vec<std::net::Ipv4Addr> {
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub fn test_beacon(game: &str, id: PeerId, port: u16) -> Vec<u8> {
-    wire::Beacon { game: game.into(), id, port }.encode()
+    wire::Beacon {
+        game: game.into(),
+        id,
+        port,
+    }
+    .encode()
 }
 
 /// The address PeerParty's sockets bind to: every interface, or loopback only.
 pub fn bind_ip() -> std::net::Ipv4Addr {
-    if loopback_only() { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED }
+    if loopback_only() {
+        std::net::Ipv4Addr::LOCALHOST
+    } else {
+        std::net::Ipv4Addr::UNSPECIFIED
+    }
 }
 
 /// Encodes `s` as a NUL-terminated UTF-16 string for Win32 wide APIs.
@@ -93,7 +109,10 @@ pub fn wide_str(s: &str) -> Vec<u16> {
 
 /// A setting from the environment: trimmed, `None` when unset or empty.
 pub(crate) fn env_var(k: &str) -> Option<String> {
-    std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    std::env::var(k)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// Splits a comma/semicolon/whitespace-separated env list; `"0"` means an empty list.
@@ -101,7 +120,11 @@ pub(crate) fn env_list(v: &str) -> Vec<String> {
     if v == "0" {
         return Vec::new();
     }
-    v.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    v.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Whether an env switch is explicitly enabled (`1`/`on`/`yes`/`true`).
@@ -111,7 +134,10 @@ pub(crate) fn env_on(v: &str) -> bool {
 
 /// Whether an env switch is explicitly disabled (`0`/`off`/`false`/`no`).
 pub(crate) fn env_off(v: &str) -> bool {
-    matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    matches!(
+        v.to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    )
 }
 
 /// Waits on a loopback `listener` for one incoming TCP stream until `wait` elapses

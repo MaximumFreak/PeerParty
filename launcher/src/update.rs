@@ -33,13 +33,12 @@
 //! A copy that came with another app's add-on (an `extension.yaml` beside it) is the
 //! add-on's to update: the window only says that a newer PeerParty is out.
 
+use peerparty_core::sync::Mutex;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
-use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
 
 use crate::{release, t};
 
@@ -101,11 +100,25 @@ const ASSET: &str = "peerparty.exe";
 /// Plain checksum files a release may carry beside the asset, for when GitHub has no
 /// digest for it; the first one present is used.
 #[cfg(windows)]
-const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
+const CHECKSUM_FILES: &[&str] = &[
+    "peerparty.exe.sha256",
+    "peerparty-release.txt",
+    "SHA256SUMS",
+    "SHA256SUMS.txt",
+];
 #[cfg(target_os = "linux")]
-const CHECKSUM_FILES: &[&str] = &["PeerParty-Linux-SteamOS.AppImage.sha256", "SHA256SUMS", "SHA256SUMS.txt"];
+const CHECKSUM_FILES: &[&str] = &[
+    "PeerParty-Linux-SteamOS.AppImage.sha256",
+    "SHA256SUMS",
+    "SHA256SUMS.txt",
+];
 #[cfg(not(any(windows, target_os = "linux")))]
-const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
+const CHECKSUM_FILES: &[&str] = &[
+    "peerparty.exe.sha256",
+    "peerparty-release.txt",
+    "SHA256SUMS",
+    "SHA256SUMS.txt",
+];
 
 /// How often the window re-checks GitHub while staying open.
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -205,7 +218,9 @@ fn set(s: Status) {
 
 fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> bool {
     let mut guard = state().lock();
-    if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id || cancel_flag.load(AtomicOrdering::Relaxed) {
+    if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id
+        || cancel_flag.load(AtomicOrdering::Relaxed)
+    {
         return false;
     }
     *guard = Some(s);
@@ -225,7 +240,10 @@ pub fn reset() {
 
 /// Whether an update is under way (a check, download, ready install, or restart).
 pub fn busy() -> bool {
-    matches!(status(), Some(Status::Checking | Status::Downloading(..) | Status::Ready(..) | Status::Restarting))
+    matches!(
+        status(),
+        Some(Status::Checking | Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+    )
 }
 
 /// A newer release found by the last check.
@@ -238,17 +256,26 @@ pub fn available() -> Option<Release> {
 
 /// This copy came with another app's add-on, which updates it.
 pub fn in_addon() -> bool {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("extension.yaml").is_file())).unwrap_or(false)
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("extension.yaml").is_file()))
+        .unwrap_or(false)
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// A newer release, for the window's preview pictures.
 #[cfg(test)]
 pub fn preview() {
-    let expected = Some(Expected { sha256: [0; 32], size: Some(1) });
+    let expected = Some(Expected {
+        sha256: [0; 32],
+        size: Some(1),
+    });
     set(Status::Available(Release {
         version: "0.2.0".into(),
         page: releases_page(),
@@ -280,8 +307,14 @@ pub fn check_in_background(channel: Channel, wake: impl Fn() + Send + 'static) {
 }
 
 fn latest(channel: Channel) -> Result<Option<Release>, String> {
-    let body = crate::backend::http::get(&channel_url(channel), "application/vnd.github+json", 1 << 20).map_err(|e| t!("update.err_reach", error = e))?;
-    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| t!("update.err_answer"))?;
+    let body = crate::backend::http::get(
+        &channel_url(channel),
+        "application/vnd.github+json",
+        1 << 20,
+    )
+    .map_err(|e| t!("update.err_reach", error = e))?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| t!("update.err_answer"))?;
     let (mut r, sums) = match channel {
         Channel::Stable => parse(&json, false),
         Channel::Beta => pick_beta(&json),
@@ -308,7 +341,12 @@ fn latest(channel: Channel) -> Result<Option<Release>, String> {
         match crate::backend::http::get(&url, "application/octet-stream", 64 * 1024) {
             Err(e) => r.why = Some(t!("update.err_sum_fetch", error = e)),
             Ok(text) => match release::read_checksum(&String::from_utf8_lossy(&text), ASSET) {
-                Some((sha256, listed)) if listed.is_none_or(|l| size.is_none_or(|s| s == l)) => r.expected = Some(Expected { sha256, size: size.or(listed) }),
+                Some((sha256, listed)) if listed.is_none_or(|l| size.is_none_or(|s| s == l)) => {
+                    r.expected = Some(Expected {
+                        sha256,
+                        size: size.or(listed),
+                    })
+                }
                 _ => r.why = Some(t!("update.err_sum_bad").to_string()),
             },
         }
@@ -329,7 +367,9 @@ fn pick_beta(v: &serde_json::Value) -> Option<(Release, Option<(String, Option<u
         if tag.eq_ignore_ascii_case("nightly") || !looks_semver(tag) {
             continue;
         }
-        let Some(candidate) = parse(item, false) else { continue };
+        let Some(candidate) = parse(item, false) else {
+            continue;
+        };
         let replace = match &best {
             None => true,
             Some((cur, _)) => newer(&candidate.0.version, &cur.version),
@@ -345,12 +385,17 @@ fn looks_semver(tag: &str) -> bool {
     let s = tag.trim_start_matches('v');
     let core = s.split(['-', '+']).next().unwrap_or("");
     let mut parts = core.split('.');
-    parts.next().is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        && parts.next().is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && parts
+            .next()
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn extract_commit(v: &serde_json::Value) -> Option<String> {
-    let is_sha = |s: &str| s.len() >= 7 && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_sha =
+        |s: &str| s.len() >= 7 && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
     if let Some(t) = v["target_commitish"].as_str().map(str::trim)
         && is_sha(t)
     {
@@ -359,7 +404,12 @@ fn extract_commit(v: &serde_json::Value) -> Option<String> {
     if let Some(body) = v["body"].as_str() {
         for line in body.lines() {
             if let Some(rest) = line.trim().strip_prefix("Commit:") {
-                let tok = rest.trim().trim_matches('`').split_whitespace().next().unwrap_or("");
+                let tok = rest
+                    .trim()
+                    .trim_matches('`')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
                 if is_sha(tok) {
                     return Some(tok.to_ascii_lowercase());
                 }
@@ -384,10 +434,15 @@ fn shas_match(a: &str, b: &str) -> bool {
         return false;
     }
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    long.get(..short.len()).is_some_and(|p| p.eq_ignore_ascii_case(short))
+    long.get(..short.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(short))
 }
 
-fn nightly_is_newer(release_sha: Option<&str>, build_sha: &str, expected: Option<&Expected>) -> bool {
+fn nightly_is_newer(
+    release_sha: Option<&str>,
+    build_sha: &str,
+    expected: Option<&Expected>,
+) -> bool {
     if let Some(rel) = release_sha
         && !build_sha.is_empty()
     {
@@ -410,7 +465,10 @@ fn nightly_is_newer(release_sha: Option<&str>, build_sha: &str, expected: Option
 
 /// The release in GitHub's answer, and when GitHub has no digest for the asset, the
 /// address of a checksum file published beside it and the asset's size.
-fn parse(v: &serde_json::Value, is_nightly: bool) -> Option<(Release, Option<(String, Option<u64>)>)> {
+fn parse(
+    v: &serde_json::Value,
+    is_nightly: bool,
+) -> Option<(Release, Option<(String, Option<u64>)>)> {
     let raw_tag = v["tag_name"].as_str()?;
     let commit = if is_nightly { extract_commit(v) } else { None };
     let version = if is_nightly {
@@ -423,21 +481,55 @@ fn parse(v: &serde_json::Value, is_nightly: bool) -> Option<(Release, Option<(St
     };
     // Downloads and release pages come from this project's GitHub repository only.
     let repo_prefix = format!("https://github.com/{REPO}/");
-    let ok = |u: &str| u.get(..repo_prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(&repo_prefix));
-    let page = v["html_url"].as_str().filter(|u| ok(u)).map(str::to_string).unwrap_or_else(releases_page);
+    let ok = |u: &str| {
+        u.get(..repo_prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&repo_prefix))
+    };
+    let page = v["html_url"]
+        .as_str()
+        .filter(|u| ok(u))
+        .map(str::to_string)
+        .unwrap_or_else(releases_page);
     let assets = v["assets"].as_array()?;
-    let named = |name: &str| assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    let named = |name: &str| {
+        assets.iter().find(|a| {
+            a["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
     let asset = named(ASSET)?;
     let url = asset["browser_download_url"].as_str()?.to_string();
     let size = asset["size"].as_u64().filter(|&s| s > 0);
-    let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(peerparty_core::unhex::<32>);
-    let sums = CHECKSUM_FILES.iter().find_map(|n| named(n)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string);
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .and_then(peerparty_core::unhex::<32>);
+    let sums = CHECKSUM_FILES
+        .iter()
+        .find_map(|n| named(n))
+        .and_then(|a| a["browser_download_url"].as_str())
+        .map(str::to_string);
     if !ok(&url) || sums.as_deref().is_some_and(|m| !ok(m)) {
         return None;
     }
     let expected = digest.map(|sha256| Expected { sha256, size });
-    let sums = if expected.is_none() { sums.map(|u| (u, size)) } else { None };
-    Some((Release { version, page, url, expected, why: None, commit }, sums))
+    let sums = if expected.is_none() {
+        sums.map(|u| (u, size))
+    } else {
+        None
+    };
+    Some((
+        Release {
+            version,
+            page,
+            url,
+            expected,
+            why: None,
+            commit,
+        },
+        sums,
+    ))
 }
 
 /// The release as this platform can take it: on unsupported OSes (`installs_here` false)
@@ -497,17 +589,31 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// Whether `file` is `r`'s release asset: valid magic header, the release's SHA-256,
 /// and its size when GitHub gave one.
 fn verify(r: &Release, file: &Path) -> Result<(), String> {
-    let want = r.expected.as_ref().ok_or_else(|| r.why.clone().unwrap_or_else(|| t!("update.cant_check").to_string()))?;
+    let want = r.expected.as_ref().ok_or_else(|| {
+        r.why
+            .clone()
+            .unwrap_or_else(|| t!("update.cant_check").to_string())
+    })?;
     let is_valid = if cfg!(target_os = "linux") {
         let mut head = [0u8; 4];
-        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"\x7fELF"
+        std::fs::File::open(file)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .is_ok()
+            && head == *b"\x7fELF"
     } else {
         let mut head = [0u8; 2];
-        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"MZ"
+        std::fs::File::open(file)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .is_ok()
+            && head == *b"MZ"
     };
     let (sha, size) = release::sha256_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if !is_valid || want.size.is_some_and(|s| s != size) || sha != want.sha256 {
-        return Err(t!("update.err_mismatch", file = file.display(), version = r.version));
+        return Err(t!(
+            "update.err_mismatch",
+            file = file.display(),
+            version = r.version
+        ));
     }
     Ok(())
 }
@@ -515,7 +621,12 @@ fn verify(r: &Release, file: &Path) -> Result<(), String> {
 /// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
 /// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
 pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
-    if !r.installable() || matches!(status(), Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)) {
+    if !r.installable()
+        || matches!(
+            status(),
+            Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)
+        )
+    {
         return;
     }
     let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
@@ -531,29 +642,52 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let staging_dir = crate::platform::data_dir();
         let _ = std::fs::create_dir_all(&staging_dir);
-        let staging = staging_dir.join(format!("peerparty-update-{}-{gen_id}.tmp", std::process::id()));
+        let staging = staging_dir.join(format!(
+            "peerparty-update-{}-{gen_id}.tmp",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&staging);
-        let max_bytes = expected_size.map(|s| s.saturating_add(1024 * 1024)).unwrap_or(MAX_DOWNLOAD_BYTES);
+        let max_bytes = expected_size
+            .map(|s| s.saturating_add(1024 * 1024))
+            .unwrap_or(MAX_DOWNLOAD_BYTES);
         let mut last_update = Instant::now();
         let mut on_progress = |downloaded: u64, http_total: Option<u64>| {
             if last_update.elapsed() >= Duration::from_millis(80) {
                 last_update = Instant::now();
-                if set_if_download_active(gen_id, &cancel_flag, Status::Downloading(r.clone(), downloaded, http_total.or(expected_size))) {
+                if set_if_download_active(
+                    gen_id,
+                    &cancel_flag,
+                    Status::Downloading(r.clone(), downloaded, http_total.or(expected_size)),
+                ) {
                     wake();
                 }
             }
         };
-        let dl = crate::backend::http::download_to_file(&r.url, &staging, max_bytes, &mut on_progress, &cancel_flag);
+        let dl = crate::backend::http::download_to_file(
+            &r.url,
+            &staging,
+            max_bytes,
+            &mut on_progress,
+            &cancel_flag,
+        );
         match dl {
             Err(e) => {
                 let _ = std::fs::remove_file(&staging);
-                if set_if_download_active(gen_id, &cancel_flag, Status::Failed(t!("update.download_failed", why = e))) {
+                if set_if_download_active(
+                    gen_id,
+                    &cancel_flag,
+                    Status::Failed(t!("update.download_failed", why = e)),
+                ) {
                     wake();
                 }
             }
             Ok(_) => match verify(&r, &staging) {
                 Ok(()) => {
-                    if set_if_download_active(gen_id, &cancel_flag, Status::Ready(r, staging.clone())) {
+                    if set_if_download_active(
+                        gen_id,
+                        &cancel_flag,
+                        Status::Ready(r, staging.clone()),
+                    ) {
                         wake();
                     } else {
                         let _ = std::fs::remove_file(&staging);
@@ -561,7 +695,11 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&staging);
-                    if set_if_download_active(gen_id, &cancel_flag, Status::Failed(t!("update.download_failed", why = e))) {
+                    if set_if_download_active(
+                        gen_id,
+                        &cancel_flag,
+                        Status::Failed(t!("update.download_failed", why = e)),
+                    ) {
                         wake();
                     }
                 }
@@ -589,7 +727,10 @@ pub fn cancel() {
 /// window closes; on failure everything is as it was and [`status`] says why.
 pub fn install(r: Release, file: PathBuf) -> bool {
     if other_copies().is_some() {
-        set(Status::Failed(t!("update.install_failed", why = t!("update.err_games"))));
+        set(Status::Failed(t!(
+            "update.install_failed",
+            why = t!("update.err_games")
+        )));
         return false;
     }
     set(Status::Restarting);
@@ -609,7 +750,14 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
-    let cant = |e: std::io::Error| t!("update.err_replace", folder = exe.parent().unwrap_or(Path::new("")).display(), error = e, file = file.display());
+    let cant = |e: std::io::Error| {
+        t!(
+            "update.err_replace",
+            folder = exe.parent().unwrap_or(Path::new("")).display(),
+            error = e,
+            file = file.display()
+        )
+    };
     std::fs::rename(&exe, &old).map_err(cant)?;
     let back = || {
         let _ = std::fs::remove_file(&exe);
@@ -648,8 +796,17 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
 
     verify(r, file)?;
     let target = linux_install_target()?;
-    let dir = target.parent().ok_or_else(|| "cannot resolve install directory".to_string())?;
-    let cant = |e: std::io::Error| t!("update.err_replace", folder = dir.display(), error = e, file = file.display());
+    let dir = target
+        .parent()
+        .ok_or_else(|| "cannot resolve install directory".to_string())?;
+    let cant = |e: std::io::Error| {
+        t!(
+            "update.err_replace",
+            folder = dir.display(),
+            error = e,
+            file = file.display()
+        )
+    };
 
     let staged = dir.join(format!(".peerparty-update-{}", std::process::id()));
     let _ = std::fs::remove_file(&staged);
@@ -711,9 +868,13 @@ pub fn clean_up() {
         }
     }
     #[cfg(target_os = "linux")]
-    let Ok(exe) = linux_install_target() else { return };
+    let Ok(exe) = linux_install_target() else {
+        return;
+    };
     #[cfg(not(target_os = "linux"))]
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let old = old_path(&exe);
     if !old.exists() {
         return;
@@ -741,11 +902,19 @@ mod tests {
     use super::*;
 
     fn sample_bytes() -> &'static [u8] {
-        if cfg!(target_os = "linux") { b"\x7fELF\x02" } else { b"MZexe" }
+        if cfg!(target_os = "linux") {
+            b"\x7fELF\x02"
+        } else {
+            b"MZexe"
+        }
     }
 
     fn sample_ext() -> &'static str {
-        if cfg!(target_os = "linux") { ".AppImage" } else { ".exe" }
+        if cfg!(target_os = "linux") {
+            ".AppImage"
+        } else {
+            ".exe"
+        }
     }
 
     #[test]
@@ -787,7 +956,13 @@ mod tests {
     fn github_s_digest_makes_a_release_installable() {
         let (r, sums) = parse(&answer(), false).unwrap();
         assert_eq!(r.version, "0.2.0");
-        assert_eq!(r.expected, Some(Expected { sha256: release::sha256(sample_bytes()), size: Some(5) }));
+        assert_eq!(
+            r.expected,
+            Some(Expected {
+                sha256: release::sha256(sample_bytes()),
+                size: Some(5)
+            })
+        );
         assert!(r.installable());
         // With GitHub's digest the checksum file isn't needed.
         assert!(sums.is_none());
@@ -797,7 +972,8 @@ mod tests {
         assert!(parse(&v, false).is_none());
         // Downloads from another GitHub repository are refused too.
         let mut other_repo = answer();
-        other_repo["assets"][1]["browser_download_url"] = format!("https://github.com/{REPO}-fork/releases/download/v0.2.0/{ASSET}").into();
+        other_repo["assets"][1]["browser_download_url"] =
+            format!("https://github.com/{REPO}-fork/releases/download/v0.2.0/{ASSET}").into();
         assert!(parse(&other_repo, false).is_none());
         // An untrusted html_url falls back to this repository's releases page.
         let mut bad_page = answer();
@@ -826,8 +1002,15 @@ mod tests {
         let rel = answer_for("nightly", true, "7f30131abcdef0123456789abcdef01234567890");
         let (r, _) = parse(&rel, true).unwrap();
         assert_eq!(r.version, "nightly (7f30131)");
-        assert_eq!(r.commit.as_deref(), Some("7f30131abcdef0123456789abcdef01234567890"));
-        assert!(!nightly_is_newer(r.commit.as_deref(), "7f30131abcdef0123456789abcdef01234567890", None));
+        assert_eq!(
+            r.commit.as_deref(),
+            Some("7f30131abcdef0123456789abcdef01234567890")
+        );
+        assert!(!nightly_is_newer(
+            r.commit.as_deref(),
+            "7f30131abcdef0123456789abcdef01234567890",
+            None
+        ));
         assert!(!nightly_is_newer(r.commit.as_deref(), "7f30131", None));
         assert!(nightly_is_newer(r.commit.as_deref(), "8a783ca", None));
     }
@@ -838,12 +1021,22 @@ mod tests {
         v["assets"][1].as_object_mut().unwrap().remove("digest");
         let (r, sums) = parse(&v, false).unwrap();
         assert!(!r.installable());
-        assert_eq!(sums, Some((format!("https://github.com/{REPO}/releases/download/v0.2.0/{}", CHECKSUM_FILES[0]), Some(5))));
+        assert_eq!(
+            sums,
+            Some((
+                format!(
+                    "https://github.com/{REPO}/releases/download/v0.2.0/{}",
+                    CHECKSUM_FILES[0]
+                ),
+                Some(5)
+            ))
+        );
         // Neither: announced, not installable, and the reason is the window's own text.
         v["assets"].as_array_mut().unwrap().remove(2);
         let (r, sums) = parse(&v, false).unwrap();
         assert!(sums.is_none() && !r.installable() && r.why.is_none());
-        let dir = std::env::temp_dir().join(format!("peerparty-update-none-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-update-none-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join(format!("peerparty{}", sample_ext()));
         std::fs::write(&f, sample_bytes()).unwrap();
@@ -867,10 +1060,16 @@ mod tests {
         // Wrong magic bytes, even with the right checksum.
         let text = dir.join(format!("peerparty (2){}", sample_ext()));
         std::fs::write(&text, b"hello").unwrap();
-        r.expected = Some(Expected { sha256: release::sha256(b"hello"), size: Some(5) });
+        r.expected = Some(Expected {
+            sha256: release::sha256(b"hello"),
+            size: Some(5),
+        });
         assert!(verify(&r, &text).is_err());
         // The right checksum but another size.
-        r.expected = Some(Expected { sha256: release::sha256(sample_bytes()), size: Some(6) });
+        r.expected = Some(Expected {
+            sha256: release::sha256(sample_bytes()),
+            size: Some(6),
+        });
         assert!(verify(&r, &good).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -882,29 +1081,54 @@ mod tests {
         assert_eq!(for_platform(r.clone(), true), r);
         let other = for_platform(r.clone(), false);
         assert!(!other.installable());
-        assert_eq!((other.version.as_str(), other.page.as_str()), ("0.2.0", r.page.as_str()));
+        assert_eq!(
+            (other.version.as_str(), other.page.as_str()),
+            ("0.2.0", r.page.as_str())
+        );
         assert_eq!(other.why.as_deref(), Some(t!("update.err_platform")));
-        let dir = std::env::temp_dir().join(format!("peerparty-update-platform-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-update-platform-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join(format!("peerparty{}", sample_ext()));
         std::fs::write(&f, sample_bytes()).unwrap();
-        assert_eq!(verify(&other, &f), Err(t!("update.err_platform").to_string()));
+        assert_eq!(
+            verify(&other, &f),
+            Err(t!("update.err_platform").to_string())
+        );
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(INSTALLS_HERE, cfg!(any(windows, target_os = "linux")));
     }
 
     #[test]
     fn the_old_exe_sits_beside_the_new_one() {
-        assert_eq!(old_path(Path::new(r"C:\x\peerparty.exe")), Path::new(r"C:\x\peerparty.exe.old"));
+        assert_eq!(
+            old_path(Path::new(r"C:\x\peerparty.exe")),
+            Path::new(r"C:\x\peerparty.exe.old")
+        );
     }
 
     #[test]
     fn formats_stable_and_nightly_current_versions() {
-        assert_eq!(format_current_version("", "5986f04abcdef", "1.5.4"), "1.5.4");
-        assert_eq!(format_current_version_tag("", "5986f04abcdef", "1.5.4"), "v1.5.4");
-        assert_eq!(format_current_version("nightly", "5986f04abcdef", "1.5.4"), "nightly (5986f04)");
-        assert_eq!(format_current_version_tag("nightly", "5986f04abcdef", "1.5.4"), "nightly (5986f04)");
+        assert_eq!(
+            format_current_version("", "5986f04abcdef", "1.5.4"),
+            "1.5.4"
+        );
+        assert_eq!(
+            format_current_version_tag("", "5986f04abcdef", "1.5.4"),
+            "v1.5.4"
+        );
+        assert_eq!(
+            format_current_version("nightly", "5986f04abcdef", "1.5.4"),
+            "nightly (5986f04)"
+        );
+        assert_eq!(
+            format_current_version_tag("nightly", "5986f04abcdef", "1.5.4"),
+            "nightly (5986f04)"
+        );
         assert_eq!(format_current_version("nightly", "", "1.5.4"), "nightly");
-        assert_eq!(format_current_version_tag("nightly", "", "1.5.4"), "nightly");
+        assert_eq!(
+            format_current_version_tag("nightly", "", "1.5.4"),
+            "nightly"
+        );
     }
 }

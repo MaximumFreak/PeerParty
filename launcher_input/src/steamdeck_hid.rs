@@ -22,7 +22,8 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use crate::pad::{
-    BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST,
+    BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START,
+    State, UP, WEST,
 };
 
 /// Valve Corporation USB Vendor ID.
@@ -50,7 +51,11 @@ pub const SETTING_STEAM_WATCHDOG_ENABLE: u8 = 0x47;
 /// Parses a 64-byte Steam Deck `0x09` (`ID_CONTROLLER_DECK_STATE`) raw HID input report
 /// into `host::pad::State`. Returns `None` for non-state packets or truncated slices.
 pub fn parse_deck_report(data: &[u8]) -> Option<State> {
-    if data.len() < REPORT_LEN || data[0] != 0x01 || data[1] != 0x00 || data[2] != ID_CONTROLLER_DECK_STATE {
+    if data.len() < REPORT_LEN
+        || data[0] != 0x01
+        || data[1] != 0x00
+        || data[2] != ID_CONTROLLER_DECK_STATE
+    {
         return None;
     }
     let b8 = data[8];
@@ -59,25 +64,57 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
     let b11 = data[11];
 
     let mut buttons = 0u32;
-    if b8 & (1 << 7) != 0 { buttons |= SOUTH; }
-    if b8 & (1 << 5) != 0 { buttons |= EAST; }
-    if b8 & (1 << 6) != 0 { buttons |= WEST; }
-    if b8 & (1 << 4) != 0 { buttons |= NORTH; }
-    if b8 & (1 << 3) != 0 { buttons |= LB; }
-    if b8 & (1 << 2) != 0 { buttons |= RB; }
+    if b8 & (1 << 7) != 0 {
+        buttons |= SOUTH;
+    }
+    if b8 & (1 << 5) != 0 {
+        buttons |= EAST;
+    }
+    if b8 & (1 << 6) != 0 {
+        buttons |= WEST;
+    }
+    if b8 & (1 << 4) != 0 {
+        buttons |= NORTH;
+    }
+    if b8 & (1 << 3) != 0 {
+        buttons |= LB;
+    }
+    if b8 & (1 << 2) != 0 {
+        buttons |= RB;
+    }
 
-    if b9 & (1 << 0) != 0 { buttons |= UP; }
-    if b9 & (1 << 1) != 0 { buttons |= RIGHT; }
-    if b9 & (1 << 2) != 0 { buttons |= LEFT; }
-    if b9 & (1 << 3) != 0 { buttons |= DOWN; }
-    if b9 & (1 << 4) != 0 { buttons |= BACK; }
-    if b9 & (1 << 5) != 0 { buttons |= HOME; }
-    if b9 & (1 << 6) != 0 { buttons |= START; }
+    if b9 & (1 << 0) != 0 {
+        buttons |= UP;
+    }
+    if b9 & (1 << 1) != 0 {
+        buttons |= RIGHT;
+    }
+    if b9 & (1 << 2) != 0 {
+        buttons |= LEFT;
+    }
+    if b9 & (1 << 3) != 0 {
+        buttons |= DOWN;
+    }
+    if b9 & (1 << 4) != 0 {
+        buttons |= BACK;
+    }
+    if b9 & (1 << 5) != 0 {
+        buttons |= HOME;
+    }
+    if b9 & (1 << 6) != 0 {
+        buttons |= START;
+    }
 
-    if b10 & (1 << 6) != 0 { buttons |= LSTICK; }
-    if b11 & (1 << 2) != 0 { buttons |= RSTICK; }
+    if b10 & (1 << 6) != 0 {
+        buttons |= LSTICK;
+    }
+    if b11 & (1 << 2) != 0 {
+        buttons |= RSTICK;
+    }
     // Byte 14 bit 2: Steam Deck Quick Access ("...") button (BTN_BASE in hid-steam.c).
-    if data[14] & (1 << 2) != 0 { buttons |= QUICK_ACCESS; }
+    if data[14] & (1 << 2) != 0 {
+        buttons |= QUICK_ACCESS;
+    }
 
     let lt_raw = u16::from_le_bytes([data[44], data[45]]);
     let rt_raw = u16::from_le_bytes([data[46], data[47]]);
@@ -96,14 +133,24 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
         0.0
     };
 
-    let axis = |off: usize| (f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32767.0).clamp(-1.0, 1.0);
+    let axis = |off: usize| {
+        (f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32767.0).clamp(-1.0, 1.0)
+    };
     // Hardware sticks report positive-up for Y, matching `host::pad::State` directly.
     let lx = axis(48);
     let ly = axis(50);
     let rx = axis(52);
     let ry = axis(54);
 
-    Some(State { buttons, lx, ly, rx, ry, lt, rt })
+    Some(State {
+        buttons,
+        lx,
+        ly,
+        rx,
+        ry,
+        lt,
+        rt,
+    })
 }
 
 /// How long `hidraw` must show active input while Steam Input (`28de:11ff`) stays
@@ -133,7 +180,12 @@ impl DeckInputBlender {
         self.on_hidraw_with_overlay(s, now, false)
     }
 
-    pub fn on_hidraw_with_overlay(&mut self, s: State, now: std::time::Instant, steam_overlay_active: bool) -> State {
+    pub fn on_hidraw_with_overlay(
+        &mut self,
+        s: State,
+        now: std::time::Instant,
+        steam_overlay_active: bool,
+    ) -> State {
         if steam_overlay_active {
             // While Steam's own Gamescope menu (Steam / `...` / OSK) is open, Steam
             // intentionally mutes its virtual pad (`28de:11ff`). Suppress raw `hidraw`
@@ -147,7 +199,11 @@ impl DeckInputBlender {
         if self.steam_live {
             // Ignore Quick Access (`...`) alone when checking for Steam Input silence,
             // since Steam's virtual Xbox 360 pad does not expose the `...` button.
-            let hidraw_gamepad_active = State { buttons: s.buttons & !QUICK_ACCESS, ..s }.in_use();
+            let hidraw_gamepad_active = State {
+                buttons: s.buttons & !QUICK_ACCESS,
+                ..s
+            }
+            .in_use();
             if hidraw_gamepad_active && !self.steam.in_use() {
                 let since = *self.hidraw_only_since.get_or_insert(now);
                 if now.duration_since(since) >= STEAM_INPUT_SILENCE_FALLBACK {
@@ -227,7 +283,9 @@ pub fn build_lizard_restore_reports() -> [[u8; 65]; 2] {
 /// Parses a sysfs HID `uevent` file (`HID_ID=BBBB:VVVVVVVV:PPPPPPPP`) into `(vid, pid)`.
 pub fn parse_hidraw_uevent(uevent: &str) -> Option<(u16, u16)> {
     for line in uevent.lines() {
-        let Some(rest) = line.trim().strip_prefix("HID_ID=") else { continue };
+        let Some(rest) = line.trim().strip_prefix("HID_ID=") else {
+            continue;
+        };
         let mut parts = rest.split(':');
         let _bus = parts.next()?;
         let vid = u32::from_str_radix(parts.next()?, 16).ok()?;
@@ -247,18 +305,18 @@ pub const HIDRAW_PATH_PREFIX: &str = "hidraw:";
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use peerparty_core::sync::Mutex;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use peerparty_core::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, VALVE_VID,
-        build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report, parse_hidraw_uevent,
-        parse_usb_interface_num,
+        DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID,
+        VALVE_VID, build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report,
+        parse_hidraw_uevent, parse_usb_interface_num,
     };
     use crate::pad::{DeviceKind, Hid, State, Style, Threads};
 
@@ -294,16 +352,20 @@ mod imp {
     /// open it as a second standalone controller).
     pub fn is_steam_companion_path(path: &str) -> bool {
         let guard = DECK_BRIDGE.lock();
-        guard
-            .as_ref()
-            .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.as_deref() == Some(path))
+        guard.as_ref().is_some_and(|b| {
+            b.alive.load(Ordering::Acquire) && b.steam_vpad_path.as_deref() == Some(path)
+        })
     }
 
     /// Claims the Steam Input companion slot for `vpad_path` (`28de:11ff`, pad 0), returning
     /// the shared blender, Deck `Hid` state, and Deck `alive` flag.
     pub fn claim_steam_companion(
         vpad_path: &str,
-    ) -> Option<(Arc<Mutex<DeckInputBlender>>, Arc<Mutex<State>>, Arc<AtomicBool>)> {
+    ) -> Option<(
+        Arc<Mutex<DeckInputBlender>>,
+        Arc<Mutex<State>>,
+        Arc<AtomicBool>,
+    )> {
         let mut guard = DECK_BRIDGE.lock();
         let b = guard.as_mut()?;
         if !b.alive.load(Ordering::Acquire) || b.steam_vpad_path.is_some() {
@@ -334,7 +396,8 @@ mod imp {
     }
 
     /// Linux `HIDIOCSFEATURE(65)` ioctl request (`_IOWR('H', 0x06, [u8; 65])`).
-    const HIDIOCSFEATURE_65: libc::c_ulong = (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
+    const HIDIOCSFEATURE_65: libc::c_ulong =
+        (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
     const POLL_MS: libc::c_int = 120;
 
     fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -353,8 +416,12 @@ mod imp {
         let Ok(raw) = fs::read_to_string(format!("/proc/{pid_str}/stat")) else {
             return false;
         };
-        let Some(rparen) = raw.rfind(')') else { return false };
-        let Some(state) = raw[rparen + 1..].split_whitespace().next() else { return false };
+        let Some(rparen) = raw.rfind(')') else {
+            return false;
+        };
+        let Some(state) = raw[rparen + 1..].split_whitespace().next() else {
+            return false;
+        };
         !matches!(state, "Z" | "X" | "x")
     }
 
@@ -387,7 +454,9 @@ mod imp {
                 return true;
             }
         }
-        let Ok(rd) = fs::read_dir("/proc") else { return false };
+        let Ok(rd) = fs::read_dir("/proc") else {
+            return false;
+        };
         for entry in rd.flatten() {
             let name = entry.file_name();
             let s = name.to_string_lossy();
@@ -413,7 +482,9 @@ mod imp {
         names.sort();
         for name in names {
             let sys = Path::new("/sys/class/hidraw").join(&name);
-            let Ok(uevent) = fs::read_to_string(sys.join("device/uevent")) else { continue };
+            let Ok(uevent) = fs::read_to_string(sys.join("device/uevent")) else {
+                continue;
+            };
             if parse_hidraw_uevent(&uevent) != Some((VALVE_VID, STEAM_DECK_PID)) {
                 continue;
             }
@@ -544,7 +615,10 @@ mod imp {
             ));
         }
         // Construct LizardGuard immediately so even a failed thread spawn restores Lizard Mode.
-        let mut lizard_guard = LizardGuard { file, active: lizard_disabled };
+        let mut lizard_guard = LizardGuard {
+            file,
+            active: lizard_disabled,
+        };
         PROBE_LOGGED.store(true, Ordering::Release);
 
         let state = Arc::new(Mutex::new(State::default()));
@@ -565,7 +639,11 @@ mod imp {
             // Evict any silent kernel hid-steam evdev 28de:1205 entry so the Deck's built-in
             // controls never appear twice in the device list.
             guard.retain(|h| {
-                if h.bus != 0x06 && h.vid == VALVE_VID && h.pid == STEAM_DECK_PID && !h.path.starts_with(HIDRAW_PATH_PREFIX) {
+                if h.bus != 0x06
+                    && h.vid == VALVE_VID
+                    && h.pid == STEAM_DECK_PID
+                    && !h.path.starts_with(HIDRAW_PATH_PREFIX)
+                {
                     h.alive.store(false, Ordering::Release);
                     false
                 } else {
@@ -595,25 +673,39 @@ mod imp {
         let started = threads.spawn("peerparty-steamdeck-hid", move || {
             let mut buf = [0u8; 128];
             while !stop.stopping() && reader_alive.load(Ordering::Acquire) {
-                let mut pfd = libc::pollfd { fd: lizard_guard.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let mut pfd = libc::pollfd {
+                    fd: lizard_guard.file.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
                 match unsafe { libc::poll(&mut pfd, 1, POLL_MS) } {
                     0 => continue,
-                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0
+                        && std::io::Error::last_os_error().kind()
+                            == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
                     n if n < 0 => break,
                     _ => {}
                 }
                 if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     break;
                 }
-                let Ok(n) = lizard_guard.file.read(&mut buf) else { break };
+                let Ok(n) = lizard_guard.file.read(&mut buf) else {
+                    break;
+                };
                 if n < REPORT_LEN {
                     continue;
                 }
                 if let Some(s) = parse_deck_report(&buf[..n]) {
-                    let steam_overlay = peerparty_launcher_rt::shell_state::gamescope_steam_overlay_active();
-                    let out = blender
-                        .lock()
-                        .on_hidraw_with_overlay(s, std::time::Instant::now(), steam_overlay);
+                    let steam_overlay =
+                        peerparty_launcher_rt::shell_state::gamescope_steam_overlay_active();
+                    let out = blender.lock().on_hidraw_with_overlay(
+                        s,
+                        std::time::Instant::now(),
+                        steam_overlay,
+                    );
                     crate::linux_pads::publish_state(&state, out);
                 }
             }
@@ -626,12 +718,12 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{
-    claim_steam_companion, has_deck_hardware, has_steam_companion, is_steam_companion_path, needs_steam_companion,
-    release_steam_companion,
-};
-#[cfg(target_os = "linux")]
 pub(crate) use imp::scan;
+#[cfg(target_os = "linux")]
+pub use imp::{
+    claim_steam_companion, has_deck_hardware, has_steam_companion, is_steam_companion_path,
+    needs_steam_companion, release_steam_companion,
+};
 
 #[cfg(test)]
 mod tests {
@@ -667,7 +759,10 @@ mod tests {
         pkt[54..56].copy_from_slice(&(-16384i16).to_le_bytes());
 
         let s = parse_deck_report(&pkt).expect("valid 0x09 state");
-        assert_eq!(s.buttons, SOUTH | WEST | LB | RB | UP | BACK | HOME | START | LSTICK | RSTICK | QUICK_ACCESS);
+        assert_eq!(
+            s.buttons,
+            SOUTH | WEST | LB | RB | UP | BACK | HOME | START | LSTICK | RSTICK | QUICK_ACCESS
+        );
         assert!((s.lt - 1.0).abs() < 1e-4);
         assert!((s.rt - 0.5).abs() < 0.01);
         assert!((s.lx - 1.0).abs() < 1e-4);
@@ -684,7 +779,17 @@ mod tests {
         assert_eq!(set[0], 0x00);
         assert_eq!(set[1], ID_SET_SETTINGS_VALUES);
         assert_eq!(set[2], 6);
-        assert_eq!(set[3..9], [SETTING_LIZARD_MODE, 0, 0, SETTING_STEAM_WATCHDOG_ENABLE, 0, 0]);
+        assert_eq!(
+            set[3..9],
+            [
+                SETTING_LIZARD_MODE,
+                0,
+                0,
+                SETTING_STEAM_WATCHDOG_ENABLE,
+                0,
+                0
+            ]
+        );
 
         let [def_dig, load_def] = build_lizard_restore_reports();
         assert_eq!(def_dig[0], 0x00);
@@ -696,7 +801,10 @@ mod tests {
     #[test]
     fn parses_hidraw_uevent_and_usb_interface_number() {
         let uevent = "DRIVER=steam\nHID_ID=0003:000028DE:00001205\nHID_NAME=Valve Software Steam Deck Controller\n";
-        assert_eq!(parse_hidraw_uevent(uevent), Some((VALVE_VID, STEAM_DECK_PID)));
+        assert_eq!(
+            parse_hidraw_uevent(uevent),
+            Some((VALVE_VID, STEAM_DECK_PID))
+        );
         assert_eq!(parse_hidraw_uevent("HID_NAME=Keyboard\n"), None);
         assert_eq!(parse_usb_interface_num("02\n"), Some(2));
         assert_eq!(parse_usb_interface_num("00"), Some(0));
@@ -709,34 +817,67 @@ mod tests {
         let mut b = DeckInputBlender::default();
 
         // Starts on hidraw (works immediately even in Desktop Config).
-        let out = b.on_hidraw(State { buttons: SOUTH, ..State::default() }, t0);
+        let out = b.on_hidraw(
+            State {
+                buttons: SOUTH,
+                ..State::default()
+            },
+            t0,
+        );
         assert!(!b.is_steam_live());
         assert_eq!(out.buttons, SOUTH);
 
         // First live Steam Input event switches to Steam Input mappings (e.g. remapped NORTH)
         // while preserving Quick Access (`...`) from hidraw.
-        let out = b.on_steam(State { buttons: NORTH, ..State::default() });
+        let out = b.on_steam(State {
+            buttons: NORTH,
+            ..State::default()
+        });
         assert!(b.is_steam_live());
         assert_eq!(out.buttons, NORTH);
 
-        let out = b.on_hidraw(State { buttons: QUICK_ACCESS, ..State::default() }, t0 + std::time::Duration::from_millis(400));
-        assert!(b.is_steam_live(), "Quick Access alone must not trigger silence fallback");
+        let out = b.on_hidraw(
+            State {
+                buttons: QUICK_ACCESS,
+                ..State::default()
+            },
+            t0 + std::time::Duration::from_millis(400),
+        );
+        assert!(
+            b.is_steam_live(),
+            "Quick Access alone must not trigger silence fallback"
+        );
         assert_eq!(out.buttons, NORTH | QUICK_ACCESS);
 
         // Release Steam Input, then press hidraw buttons while Steam stays silent >= 250ms
         // (e.g. switched back to Desktop Config) -> falls back to hidraw automatically.
         let _ = b.on_steam(State::default());
         let t1 = t0 + std::time::Duration::from_millis(500);
-        let out = b.on_hidraw(State { buttons: EAST, ..State::default() }, t1);
+        let out = b.on_hidraw(
+            State {
+                buttons: EAST,
+                ..State::default()
+            },
+            t1,
+        );
         assert!(b.is_steam_live());
         assert_eq!(out.buttons, 0);
 
-        let out = b.on_hidraw(State { buttons: EAST, ..State::default() }, t1 + STEAM_INPUT_SILENCE_FALLBACK);
+        let out = b.on_hidraw(
+            State {
+                buttons: EAST,
+                ..State::default()
+            },
+            t1 + STEAM_INPUT_SILENCE_FALLBACK,
+        );
         assert!(!b.is_steam_live());
         assert_eq!(out.buttons, EAST);
 
         // Disconnect clears Steam state and reverts cleanly.
-        let _ = b.on_steam(State { buttons: WEST, ..State::default() });
+        let _ = b.on_steam(State {
+            buttons: WEST,
+            ..State::default()
+        });
         assert!(b.is_steam_live());
         let out = b.on_steam_disconnected();
         assert!(!b.is_steam_live());
@@ -747,30 +888,49 @@ mod tests {
     fn deck_input_blender_does_not_fall_back_to_hidraw_while_steam_overlay_active() {
         let t0 = std::time::Instant::now();
         let mut b = DeckInputBlender::default();
-        let _ = b.on_steam(State { buttons: SOUTH, ..State::default() });
+        let _ = b.on_steam(State {
+            buttons: SOUTH,
+            ..State::default()
+        });
         let _ = b.on_steam(State::default());
         assert!(b.is_steam_live());
 
         // While Steam's own menu (Steam / `...`) is open, Steam mutes `28de:11ff` while
         // hardware `hidraw` continues emitting menu navigation buttons. Never trip the
         // 250ms silence fallback back to raw `hidraw`.
-        let out = b.on_hidraw_with_overlay(State { buttons: DOWN, ..State::default() }, t0, true);
+        let out = b.on_hidraw_with_overlay(
+            State {
+                buttons: DOWN,
+                ..State::default()
+            },
+            t0,
+            true,
+        );
         assert!(b.is_steam_live());
         assert_eq!(out.buttons, 0);
 
         let out = b.on_hidraw_with_overlay(
-            State { buttons: SOUTH, ..State::default() },
+            State {
+                buttons: SOUTH,
+                ..State::default()
+            },
             t0 + STEAM_INPUT_SILENCE_FALLBACK + std::time::Duration::from_secs(2),
             true,
         );
-        assert!(b.is_steam_live(), "Steam overlay silence must not revert DeckInputBlender to raw hidraw");
+        assert!(
+            b.is_steam_live(),
+            "Steam overlay silence must not revert DeckInputBlender to raw hidraw"
+        );
         assert_eq!(out.buttons, 0);
 
         // Even when Steam Input is not live (e.g. Desktop Config / raw hidraw mode),
         // an active SteamOS overlay must suppress raw hidraw and Quick Access reports.
         let mut raw = DeckInputBlender::default();
         let out = raw.on_hidraw_with_overlay(
-            State { buttons: SOUTH | QUICK_ACCESS, ..State::default() },
+            State {
+                buttons: SOUTH | QUICK_ACCESS,
+                ..State::default()
+            },
             t0,
             true,
         );

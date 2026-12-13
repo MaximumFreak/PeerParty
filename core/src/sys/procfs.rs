@@ -30,9 +30,13 @@ pub(super) fn default_gateway(route: &str) -> Option<Ipv4Addr> {
         if f.len() < 8 {
             continue;
         }
-        let (Some(dest), Some(gw), Ok(flags), Ok(metric), Some(mask)) =
-            (word(f[1]), word(f[2]), u32::from_str_radix(f[3], 16), f[6].parse::<u32>(), word(f[7]))
-        else {
+        let (Some(dest), Some(gw), Ok(flags), Ok(metric), Some(mask)) = (
+            word(f[1]),
+            word(f[2]),
+            u32::from_str_radix(f[3], 16),
+            f[6].parse::<u32>(),
+            word(f[7]),
+        ) else {
             continue;
         };
         if dest != [0; 4] || mask != [0; 4] || flags & ROUTE_UP_GATEWAY != ROUTE_UP_GATEWAY {
@@ -56,8 +60,12 @@ pub(super) fn sockets(table: &str, listening: bool) -> Vec<(SocketAddr, u64)> {
         if f.len() < 10 || (listening && f[3] != TCP_LISTEN) {
             continue;
         }
-        let Some((ip, port)) = f[1].split_once(':') else { continue };
-        let (Ok(port), Ok(inode)) = (u16::from_str_radix(port, 16), f[9].parse::<u64>()) else { continue };
+        let Some((ip, port)) = f[1].split_once(':') else {
+            continue;
+        };
+        let (Ok(port), Ok(inode)) = (u16::from_str_radix(port, 16), f[9].parse::<u64>()) else {
+            continue;
+        };
         if inode == 0 {
             continue;
         }
@@ -87,7 +95,10 @@ pub(super) fn sockets(table: &str, listening: bool) -> Vec<(SocketAddr, u64)> {
 /// The inode of a socket, from where one of a process's `/proc/<pid>/fd` entries
 /// links: "socket:[12345]".
 pub(super) fn socket_inode(link: &str) -> Option<u64> {
-    link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+    link.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
 }
 
 /// Whether a `/proc/<pid>/status` says its process has ended: a zombie (`Z`) waiting
@@ -109,41 +120,99 @@ mod tests {
     }
 
     fn hex6(ip: Ipv6Addr) -> String {
-        ip.octets().chunks(4).map(|c| hex4(c.try_into().unwrap())).collect()
+        ip.octets()
+            .chunks(4)
+            .map(|c| hex4(c.try_into().unwrap()))
+            .collect()
     }
 
-    const ROUTE_HEAD: &str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT";
+    const ROUTE_HEAD: &str =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT";
 
-    fn route(iface: &str, dest: [u8; 4], gw: [u8; 4], flags: u32, metric: u32, mask: [u8; 4]) -> String {
-        format!("{iface}\t{}\t{}\t{flags:04X}\t0\t0\t{metric}\t{}\t0\t0\t0", hex4(dest), hex4(gw), hex4(mask))
+    fn route(
+        iface: &str,
+        dest: [u8; 4],
+        gw: [u8; 4],
+        flags: u32,
+        metric: u32,
+        mask: [u8; 4],
+    ) -> String {
+        format!(
+            "{iface}\t{}\t{}\t{flags:04X}\t0\t0\t{metric}\t{}\t0\t0\t0",
+            hex4(dest),
+            hex4(gw),
+            hex4(mask)
+        )
     }
 
     #[test]
     fn the_default_route_names_the_gateway() {
         let table = [
             ROUTE_HEAD.to_string(),
-            route("eth0", [192, 168, 1, 0], [0; 4], 0x1, 100, [255, 255, 255, 0]),
+            route(
+                "eth0",
+                [192, 168, 1, 0],
+                [0; 4],
+                0x1,
+                100,
+                [255, 255, 255, 0],
+            ),
             route("eth0", [0; 4], [192, 168, 1, 1], 0x3, 100, [0; 4]),
         ]
         .join("\n");
         assert_eq!(default_gateway(&table), Some(Ipv4Addr::new(192, 168, 1, 1)));
         // The bytes as an x86 kernel prints them.
         if cfg!(target_endian = "little") {
-            let text = format!("{ROUTE_HEAD}\nwlan0\t00000000\t0102A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n");
+            let text = format!(
+                "{ROUTE_HEAD}\nwlan0\t00000000\t0102A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+            );
             assert_eq!(default_gateway(&text), Some(Ipv4Addr::new(192, 168, 2, 1)));
         }
     }
 
     #[test]
     fn only_an_up_default_route_through_a_gateway_counts() {
-        let rows = |r: &[String]| [ROUTE_HEAD.to_string()].iter().chain(r).cloned().collect::<Vec<_>>().join("\n");
+        let rows = |r: &[String]| {
+            [ROUTE_HEAD.to_string()]
+                .iter()
+                .chain(r)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         assert_eq!(default_gateway(""), None);
         assert_eq!(default_gateway(ROUTE_HEAD), None);
         // Down, on-link (no gateway flag), and not the default route.
-        assert_eq!(default_gateway(&rows(&[route("a", [0; 4], [10, 0, 0, 1], 0x2, 0, [0; 4])])), None);
-        assert_eq!(default_gateway(&rows(&[route("a", [0; 4], [10, 0, 0, 1], 0x1, 0, [0; 4])])), None);
-        assert_eq!(default_gateway(&rows(&[route("a", [10, 0, 0, 0], [10, 0, 0, 1], 0x3, 0, [255, 0, 0, 0])])), None);
-        assert_eq!(default_gateway(&rows(&[route("a", [0; 4], [10, 0, 0, 1], 0x3, 0, [255, 0, 0, 0])])), None);
+        assert_eq!(
+            default_gateway(&rows(&[route("a", [0; 4], [10, 0, 0, 1], 0x2, 0, [0; 4])])),
+            None
+        );
+        assert_eq!(
+            default_gateway(&rows(&[route("a", [0; 4], [10, 0, 0, 1], 0x1, 0, [0; 4])])),
+            None
+        );
+        assert_eq!(
+            default_gateway(&rows(&[route(
+                "a",
+                [10, 0, 0, 0],
+                [10, 0, 0, 1],
+                0x3,
+                0,
+                [255, 0, 0, 0]
+            )])),
+            None
+        );
+        assert_eq!(
+            default_gateway(&rows(&[route(
+                "a",
+                [0; 4],
+                [10, 0, 0, 1],
+                0x3,
+                0,
+                [255, 0, 0, 0]
+            )])),
+            None
+        );
         // Two default routes: the lower metric wins, whichever comes first.
         let two = rows(&[
             route("wlan0", [0; 4], [10, 0, 0, 1], 0x3, 600, [0; 4]),
@@ -154,8 +223,7 @@ mod tests {
         assert_eq!(default_gateway(&two), Some(Ipv4Addr::new(192, 168, 1, 1)));
     }
 
-    const NET_HEAD: &str =
-        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+    const NET_HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 
     fn row(n: usize, local: &str, port: u16, state: &str, inode: u64) -> String {
         format!(
@@ -177,7 +245,10 @@ mod tests {
         let lo = Ipv4Addr::LOCALHOST;
         assert_eq!(
             sockets(&tcp, true),
-            vec![(SocketAddr::from((lo, 8080)), 111), (SocketAddr::from((Ipv4Addr::UNSPECIFIED, 27015)), 112)]
+            vec![
+                (SocketAddr::from((lo, 8080)), 111),
+                (SocketAddr::from((Ipv4Addr::UNSPECIFIED, 27015)), 112)
+            ]
         );
         assert_eq!(sockets(&tcp, false).len(), 3, "every row with an owner");
         let mapped = lo.to_ipv6_mapped();
@@ -198,7 +269,10 @@ mod tests {
         );
         if cfg!(target_endian = "little") {
             let text = format!("{NET_HEAD}\n{}", row(0, "0100007F", 0x1F90, "07", 5));
-            assert_eq!(sockets(&text, false), vec![(SocketAddr::from((lo, 8080)), 5)]);
+            assert_eq!(
+                sockets(&text, false),
+                vec![(SocketAddr::from((lo, 8080)), 5)]
+            );
         }
     }
 
@@ -217,7 +291,10 @@ mod tests {
             row(6, "0100007F", 80, "0A", 6),
         ]
         .join("\n");
-        assert_eq!(sockets(&bad, false).iter().map(|s| s.1).collect::<Vec<_>>(), vec![6]);
+        assert_eq!(
+            sockets(&bad, false).iter().map(|s| s.1).collect::<Vec<_>>(),
+            vec![6]
+        );
     }
 
     #[test]
@@ -231,7 +308,9 @@ mod tests {
 
     #[test]
     fn zombies_and_dead_processes_have_ended() {
-        assert!(!ended("Name:\tgame\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t42\n"));
+        assert!(!ended(
+            "Name:\tgame\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t42\n"
+        ));
         assert!(!ended("State:\tR (running)"));
         assert!(ended("Name:\tgame\nState:\tZ (zombie)\n"));
         assert!(ended("State:\tX (dead)\n"));

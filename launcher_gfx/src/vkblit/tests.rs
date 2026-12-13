@@ -10,7 +10,14 @@ fn swizzle_bgra_to_rgba_swaps_red_and_blue_channels() {
 }
 
 /// A pixel file of `w x h` frames whose slot 2 is `color`, mapped.
-fn frames(dir: &std::path::Path, w: u32, h: u32, color: [u8; 4], format: u32, color_space: u32) -> Arc<PixelFrames> {
+fn frames(
+    dir: &std::path::Path,
+    w: u32,
+    h: u32,
+    color: [u8; 4],
+    format: u32,
+    color_space: u32,
+) -> Arc<PixelFrames> {
     let stride = w * 4;
     let mut bytes = vec![0u8; pixels_size(stride, h).unwrap()];
     let s = slot_bytes(stride, h).unwrap() * 2;
@@ -45,7 +52,10 @@ fn panes_are_blitted_into_their_places() {
         eprintln!("no Vulkan device: skipped");
         return;
     };
-    assert!(b.has_gpu_compositor(), "GPU shader compositor should initialize on Vulkan 1.0+");
+    assert!(
+        b.has_gpu_compositor(),
+        "GPU shader compositor should initialize on Vulkan 1.0+"
+    );
     let dir = std::env::temp_dir().join(format!("peerparty-vkblit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let red = frames(&dir, 8, 8, [0, 0, 255, 0], 87, 0); // alpha 0 forced opaque by shader
@@ -55,21 +65,80 @@ fn panes_are_blitted_into_their_places() {
     let (w, h) = (64u32, 32u32);
     let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("a target");
     let panes = [
-        BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(red.clone()), take: Some((2, 7)), #[cfg(unix)] dmabuf: None },
-        BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, sharpen: true, frames: Some(hdr.clone()), take: Some((2, 1)), #[cfg(unix)] dmabuf: None },
-        BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: false, frames: None, take: None, #[cfg(unix)] dmabuf: None },
+        BlitPane {
+            dest: PaneRect {
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+            },
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            rotation: 0,
+            sharpen: true,
+            frames: Some(red.clone()),
+            take: Some((2, 7)),
+            #[cfg(unix)]
+            dmabuf: None,
+        },
+        BlitPane {
+            dest: PaneRect {
+                x: 40,
+                y: 8,
+                width: 16,
+                height: 16,
+            },
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 1,
+            rotation: 0,
+            sharpen: true,
+            frames: Some(hdr.clone()),
+            take: Some((2, 1)),
+            #[cfg(unix)]
+            dmabuf: None,
+        },
+        BlitPane {
+            dest: PaneRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            },
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            rotation: 0,
+            sharpen: false,
+            frames: None,
+            take: None,
+            #[cfg(unix)]
+            dmabuf: None,
+        },
     ];
     b.wait_slot();
-    assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);
+    assert_eq!(
+        b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes),
+        vec![0, 1]
+    );
     assert!(b.submit(0, 0));
     b.wait();
-    let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("a readback buffer");
+    let (buf, buf_mem, ptr) = b
+        .buffer((w * h * 4) as usize, 0x2)
+        .expect("a readback buffer");
     b.read_back(target, w, h, buf);
-    let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
-    assert_eq!(px(16, 16), vec![0, 0, 255, 255], "red, scaled to its pane and forced opaque");
+    let px = |x: u32, y: u32| {
+        unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec()
+    };
+    assert_eq!(
+        px(16, 16),
+        vec![0, 0, 255, 255],
+        "red, scaled to its pane and forced opaque"
+    );
     assert_eq!(px(36, 16), vec![0, 0, 0, 255], "black between");
     let g = px(48, 16);
-    assert!((183..=189).contains(&g[1]) && g[0] == g[1], "100-nit grey tone-mapped on GPU: {g:?}");
+    assert!(
+        (183..=189).contains(&g[1]) && g[0] == g[1],
+        "100-nit grey tone-mapped on GPU: {g:?}"
+    );
     assert_eq!(px(48, 2), vec![0, 0, 0, 255], "black above the second pane");
     assert_eq!(b.panes[0].as_ref().unwrap().staged, Some((2, 7)));
     b.clear_targets();
@@ -102,8 +171,7 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
     let mut bytes = vec![0u8; pixels_size(stride, 2).unwrap()];
     let s = slot_bytes(stride, 2).unwrap();
     bytes[s..s + 16].copy_from_slice(&[
-        255, 0, 0, 255, 0, 255, 0, 255,
-        0, 0, 255, 255, 255, 255, 255, 255,
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
     ]);
     let path = dir.join("quad-rgba");
     std::fs::write(&path, &bytes).unwrap();
@@ -134,9 +202,18 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
             ov_rgba[off..off + 4].copy_from_slice(&[128, 128, 128, 128]);
         }
     }
-    let ov = OverlayPixels { width: w, height: h, rgba: ov_rgba };
+    let ov = OverlayPixels {
+        width: w,
+        height: h,
+        rgba: ov_rgba,
+    };
     let panes = [BlitPane {
-        dest: PaneRect { x: 0, y: 0, width: w, height: h },
+        dest: PaneRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        },
         uv: [0.0, 0.0, 1.0, 1.0],
         z: 0,
         rotation: 1, // 90° CW: top-left (0,0) samples bottom-left (0,1)=blue; bottom-right (1,1) samples top-right (1,0)=green
@@ -147,25 +224,62 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
         dmabuf: None,
     }];
     b.wait_slot();
-    assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
-    assert!(b.overlay_stage.iter().all(Option::is_none), "GPU path must not allocate CPU overlay staging buffer");
+    assert_eq!(
+        b.record_with_overlay_fmt(
+            target,
+            (w, h),
+            B8G8R8A8_UNORM,
+            true,
+            UNDEFINED,
+            TRANSFER_SRC,
+            &panes,
+            Some(&ov),
+            1
+        ),
+        vec![0]
+    );
+    assert!(
+        b.overlay_stage.iter().all(Option::is_none),
+        "GPU path must not allocate CPU overlay staging buffer"
+    );
     assert!(b.submit(0, 0));
     // Second frame in flight uses slot 1 without touching CPU overlay fallback.
     b.wait_slot();
     assert_eq!(b.frame_slot(), 1);
-    assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
+    assert_eq!(
+        b.record_with_overlay_fmt(
+            target,
+            (w, h),
+            B8G8R8A8_UNORM,
+            true,
+            TRANSFER_SRC,
+            TRANSFER_SRC,
+            &panes,
+            Some(&ov),
+            1
+        ),
+        vec![0]
+    );
     assert!(b.submit(0, 0));
     b.wait();
 
     let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("readback");
     b.read_back(target, w, h, buf);
-    let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
+    let px = |x: u32, y: u32| {
+        unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec()
+    };
     // Top-left (2, 2): blue [255, 0, 0] blended with 50% white [128, 128, 128, 128] -> ~[255, 128, 128]
     let tl = px(2, 2);
-    assert!(tl[0] > 240 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]), "rotated+blended top-left: {tl:?}");
+    assert!(
+        tl[0] > 240 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]),
+        "rotated+blended top-left: {tl:?}"
+    );
     // Bottom-right (29, 29): green [0, 255, 0] with transparent overlay -> [0, 255, 0, 255]
     let br = px(29, 29);
-    assert!(br[0] < 10 && br[1] > 245 && br[2] < 10, "rotated bottom-right: {br:?}");
+    assert!(
+        br[0] < 10 && br[1] > 245 && br[2] < 10,
+        "rotated bottom-right: {br:?}"
+    );
 
     b.clear_targets();
     unsafe {
@@ -196,19 +310,63 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
     let p1 = frames(&dir, pw, ph, [40, 120, 220, 255], 87, 0);
     let p2 = frames(&dir, pw, ph, [220, 120, 40, 255], 28, 0);
     let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("target");
-    let ov = OverlayPixels { width: w, height: h, rgba: vec![64u8; (w * h * 4) as usize] };
+    let ov = OverlayPixels {
+        width: w,
+        height: h,
+        rgba: vec![64u8; (w * h * 4) as usize],
+    };
 
     let make_panes = |seq: u32| {
         [
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p1.clone()), take: Some((2, seq)), #[cfg(unix)] dmabuf: None },
-            BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p2.clone()), take: Some((2, seq)), #[cfg(unix)] dmabuf: None },
+            BlitPane {
+                dest: PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 800,
+                },
+                uv: [0.0, 0.0, 1.0, 1.0],
+                z: 0,
+                rotation: 0,
+                sharpen: true,
+                frames: Some(p1.clone()),
+                take: Some((2, seq)),
+                #[cfg(unix)]
+                dmabuf: None,
+            },
+            BlitPane {
+                dest: PaneRect {
+                    x: 640,
+                    y: 0,
+                    width: 640,
+                    height: 800,
+                },
+                uv: [0.0, 0.0, 1.0, 1.0],
+                z: 0,
+                rotation: 0,
+                sharpen: true,
+                frames: Some(p2.clone()),
+                take: Some((2, seq)),
+                #[cfg(unix)]
+                dmabuf: None,
+            },
         ]
     };
 
     // Warm up GPU pipeline & overlay texture upload.
     let warm = make_panes(1);
     b.wait_slot();
-    b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &warm, Some(&ov), 1);
+    b.record_with_overlay_fmt(
+        target,
+        (w, h),
+        B8G8R8A8_UNORM,
+        true,
+        UNDEFINED,
+        TRANSFER_SRC,
+        &warm,
+        Some(&ov),
+        1,
+    );
     b.submit(0, 0);
     b.wait();
 
@@ -217,7 +375,17 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
     for i in 0..ITERS {
         let panes = make_panes(10 + i);
         b.wait_slot();
-        b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1);
+        b.record_with_overlay_fmt(
+            target,
+            (w, h),
+            B8G8R8A8_UNORM,
+            true,
+            TRANSFER_SRC,
+            TRANSFER_SRC,
+            &panes,
+            Some(&ov),
+            1,
+        );
         assert!(b.submit(0, 0));
     }
     b.wait();
@@ -228,12 +396,25 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
     for i in 0..4u32 {
         let panes = make_panes(100 + i);
         b.wait_slot();
-        b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, false, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1);
+        b.record_with_overlay_fmt(
+            target,
+            (w, h),
+            B8G8R8A8_UNORM,
+            false,
+            TRANSFER_SRC,
+            TRANSFER_SRC,
+            &panes,
+            Some(&ov),
+            1,
+        );
         assert!(b.submit(0, 0));
     }
     b.wait();
     let cpu_us = t_cpu.elapsed().as_micros() / 4;
-    eprintln!("1280x800 2-pane + overlay: GPU={gpu_us} us/frame vs legacy CPU={cpu_us} us/frame ({:.1}x speedup)", cpu_us as f64 / gpu_us.max(1) as f64);
+    eprintln!(
+        "1280x800 2-pane + overlay: GPU={gpu_us} us/frame vs legacy CPU={cpu_us} us/frame ({:.1}x speedup)",
+        cpu_us as f64 / gpu_us.max(1) as f64
+    );
 
     b.clear_targets();
     unsafe {
@@ -248,15 +429,43 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
 #[test]
 fn cas_strength_activates_only_when_enabled_and_upscaling() {
     let full = [0.0, 0.0, 1.0, 1.0];
-    let tv_4k = PaneRect { x: 0, y: 0, width: 3840, height: 2160 };
-    let deck = PaneRect { x: 0, y: 0, width: 1280, height: 800 };
-    assert_eq!(cas_strength_for_pane(full, (1280, 720), tv_4k, true, 0), CAS_STRENGTH);
-    assert_eq!(cas_strength_for_pane(full, (1280, 720), tv_4k, false, 0), 0.0);
-    assert_eq!(cas_strength_for_pane(full, (1280, 800), deck, true, 0), 0.0, "native 1:1 skips CAS");
+    let tv_4k = PaneRect {
+        x: 0,
+        y: 0,
+        width: 3840,
+        height: 2160,
+    };
+    let deck = PaneRect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    assert_eq!(
+        cas_strength_for_pane(full, (1280, 720), tv_4k, true, 0),
+        CAS_STRENGTH
+    );
+    assert_eq!(
+        cas_strength_for_pane(full, (1280, 720), tv_4k, false, 0),
+        0.0
+    );
+    assert_eq!(
+        cas_strength_for_pane(full, (1280, 800), deck, true, 0),
+        0.0,
+        "native 1:1 skips CAS"
+    );
     // Quarter-turn rotated 1080x960 into 960x1080 is 1:1; half-res triggers CAS.
-    let tall = PaneRect { x: 0, y: 0, width: 960, height: 1080 };
+    let tall = PaneRect {
+        x: 0,
+        y: 0,
+        width: 960,
+        height: 1080,
+    };
     assert_eq!(cas_strength_for_pane(full, (1080, 960), tall, true, 1), 0.0);
-    assert_eq!(cas_strength_for_pane(full, (540, 480), tall, true, 1), CAS_STRENGTH);
+    assert_eq!(
+        cas_strength_for_pane(full, (540, 480), tall, true, 1),
+        CAS_STRENGTH
+    );
 }
 
 #[test]
@@ -264,7 +473,10 @@ fn dmabuf_acquire_barrier_matches_external_general_export() {
     let b = dmabuf_acquire_barrier(0x1234, 3);
     assert_eq!(b.s_type, 45);
     assert_eq!(b.image, 0x1234);
-    assert_eq!(b.old_layout, GENERAL, "must preserve exported GENERAL contents instead of UNDEFINED");
+    assert_eq!(
+        b.old_layout, GENERAL,
+        "must preserve exported GENERAL contents instead of UNDEFINED"
+    );
     assert_eq!(b.new_layout, SHADER_READ);
     assert_eq!(b.src_family, VK_QUEUE_FAMILY_EXTERNAL);
     assert_eq!(b.dst_family, 3);
@@ -280,10 +492,26 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
     let make_quad = |x0: f32, y0: f32, x1: f32, y1: f32, tex: TextureId, c: Color32| {
         let mut m = Mesh::with_texture(tex);
         m.vertices = vec![
-            Vertex { pos: Pos2::new(x0, y0), uv: Pos2::new(0.0, 0.0), color: c },
-            Vertex { pos: Pos2::new(x1, y0), uv: Pos2::new(1.0, 0.0), color: c },
-            Vertex { pos: Pos2::new(x1, y1), uv: Pos2::new(1.0, 1.0), color: c },
-            Vertex { pos: Pos2::new(x0, y1), uv: Pos2::new(0.0, 1.0), color: c },
+            Vertex {
+                pos: Pos2::new(x0, y0),
+                uv: Pos2::new(0.0, 0.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x1, y0),
+                uv: Pos2::new(1.0, 0.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x1, y1),
+                uv: Pos2::new(1.0, 1.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x0, y1),
+                uv: Pos2::new(0.0, 1.0),
+                color: c,
+            },
         ];
         m.indices = vec![0, 1, 2, 0, 2, 3];
         m
@@ -296,12 +524,24 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
     let layer = super::super::gpu_egui::EguiLayer {
         shapes: vec![
             // Two adjacent meshes with identical scissor + texture -> coalesced into 1 batch (12 indices).
-            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::WHITE)) },
-            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(10.0, 0.0, 20.0, 10.0, tex0, Color32::RED)) },
+            ClippedPrimitive {
+                clip_rect: full,
+                primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::WHITE)),
+            },
+            ClippedPrimitive {
+                clip_rect: full,
+                primitive: Primitive::Mesh(make_quad(10.0, 0.0, 20.0, 10.0, tex0, Color32::RED)),
+            },
             // Offscreen clip rect -> dropped completely.
-            ClippedPrimitive { clip_rect: offscreen, primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::BLUE)) },
+            ClippedPrimitive {
+                clip_rect: offscreen,
+                primitive: Primitive::Mesh(make_quad(0.0, 0.0, 10.0, 10.0, tex0, Color32::BLUE)),
+            },
             // Different texture -> new batch (6 indices).
-            ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(make_quad(0.0, 10.0, 10.0, 20.0, tex1, Color32::GREEN)) },
+            ClippedPrimitive {
+                clip_rect: full,
+                primitive: Primitive::Mesh(make_quad(0.0, 10.0, 10.0, 20.0, tex1, Color32::GREEN)),
+            },
         ],
         pixels_per_point: 2.0,
     };
@@ -313,7 +553,11 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
 
     assert_eq!(verts.len(), 12, "3 visible quads * 4 vertices");
     assert_eq!(indices.len(), 18, "3 visible quads * 6 indices");
-    assert_eq!(batches.len(), 2, "first two quads coalesced, third split by texture");
+    assert_eq!(
+        batches.len(),
+        2,
+        "first two quads coalesced, third split by texture"
+    );
     assert_eq!(batches[0].tex_id, tex0);
     assert_eq!(batches[0].index_start, 0);
     assert_eq!(batches[0].index_count, 12);
@@ -332,13 +576,18 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
 #[test]
 fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
-    use eframe::egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta};
+    use eframe::egui::{
+        Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta,
+    };
 
     let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {
         eprintln!("no Vulkan device: skipped");
         return;
     };
-    assert!(b.has_gpu_egui(), "VulkanEgui should initialize on Vulkan 1.0+");
+    assert!(
+        b.has_gpu_egui(),
+        "VulkanEgui should initialize on Vulkan 1.0+"
+    );
 
     let (w, h) = (32u32, 32u32);
     let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("target");
@@ -349,17 +598,39 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     let mut delta = TexturesDelta::default();
     delta.push(
         tex_id,
-        ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &white_2x2))), TextureOptions::NEAREST),
+        ImageDelta::full(
+            ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied(
+                [2, 2],
+                &white_2x2,
+            ))),
+            TextureOptions::NEAREST,
+        ),
     );
     cache.apply_delta(delta);
 
     let quad = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| {
         let mut m = Mesh::with_texture(tex_id);
         m.vertices = vec![
-            Vertex { pos: Pos2::new(x0, y0), uv: Pos2::new(0.0, 0.0), color: c },
-            Vertex { pos: Pos2::new(x1, y0), uv: Pos2::new(1.0, 0.0), color: c },
-            Vertex { pos: Pos2::new(x1, y1), uv: Pos2::new(1.0, 1.0), color: c },
-            Vertex { pos: Pos2::new(x0, y1), uv: Pos2::new(0.0, 1.0), color: c },
+            Vertex {
+                pos: Pos2::new(x0, y0),
+                uv: Pos2::new(0.0, 0.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x1, y0),
+                uv: Pos2::new(1.0, 0.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x1, y1),
+                uv: Pos2::new(1.0, 1.0),
+                color: c,
+            },
+            Vertex {
+                pos: Pos2::new(x0, y1),
+                uv: Pos2::new(0.0, 1.0),
+                color: c,
+            },
         ];
         m.indices = vec![0, 1, 2, 0, 2, 3];
         m
@@ -370,45 +641,90 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
         shapes: vec![
             ClippedPrimitive {
                 clip_rect: Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(16.0, 32.0)),
-                primitive: Primitive::Mesh(quad(0.0, 0.0, 32.0, 32.0, Color32::from_rgba_premultiplied(255, 0, 0, 255))),
+                primitive: Primitive::Mesh(quad(
+                    0.0,
+                    0.0,
+                    32.0,
+                    32.0,
+                    Color32::from_rgba_premultiplied(255, 0, 0, 255),
+                )),
             },
             ClippedPrimitive {
                 clip_rect: Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(32.0, 16.0)),
-                primitive: Primitive::Mesh(quad(0.0, 0.0, 32.0, 16.0, Color32::from_rgba_premultiplied(0, 128, 0, 128))),
+                primitive: Primitive::Mesh(quad(
+                    0.0,
+                    0.0,
+                    32.0,
+                    16.0,
+                    Color32::from_rgba_premultiplied(0, 128, 0, 128),
+                )),
             },
         ],
         pixels_per_point: 1.0,
     };
 
     b.wait_slot();
-    b.record_with_egui_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &[], None, 0, Some((&layer1, 1, &cache)));
+    b.record_with_egui_fmt(
+        target,
+        (w, h),
+        B8G8R8A8_UNORM,
+        true,
+        UNDEFINED,
+        TRANSFER_SRC,
+        &[],
+        None,
+        0,
+        Some((&layer1, 1, &cache)),
+    );
     assert!(b.submit(0, 0));
     b.wait();
 
     let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("readback");
     b.read_back(target, w, h, buf);
-    let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
+    let px = |x: u32, y: u32| {
+        unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec()
+    };
 
     // Target format is B8G8R8A8_UNORM -> bytes are [B, G, R, A].
     // Bottom-left (4, 24): pure red -> [0, 0, 255, 255].
     let bl = px(4, 24);
-    assert!(bl[0] < 5 && bl[1] < 5 && bl[2] > 250, "bottom-left red: {bl:?}");
+    assert!(
+        bl[0] < 5 && bl[1] < 5 && bl[2] > 250,
+        "bottom-left red: {bl:?}"
+    );
     // Bottom-right (24, 24): scissor-clipped red + outside green -> black [0, 0, 0, 255].
     let br = px(24, 24);
-    assert!(br[0] < 5 && br[1] < 5 && br[2] < 5, "bottom-right clipped black: {br:?}");
+    assert!(
+        br[0] < 5 && br[1] < 5 && br[2] < 5,
+        "bottom-right clipped black: {br:?}"
+    );
     // Top-left (4, 4): 50% premultiplied green over red -> B=0, G~128, R~127.
     let tl = px(4, 4);
-    assert!(tl[0] < 5 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]), "top-left blended: {tl:?}");
+    assert!(
+        tl[0] < 5 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]),
+        "top-left blended: {tl:?}"
+    );
     // Top-right (24, 4): 50% premultiplied green over black -> B=0, G~128, R=0.
     let tr = px(24, 4);
-    assert!(tr[0] < 5 && (120..=136).contains(&tr[1]) && tr[2] < 5, "top-right green over black: {tr:?}");
+    assert!(
+        tr[0] < 5 && (120..=136).contains(&tr[1]) && tr[2] < 5,
+        "top-right green over black: {tr:?}"
+    );
 
     // Frame 2 (slot 1): replace texture contents with solid blue via TexturesDelta and redraw white quad.
-    let blue_2x2 = [0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+    let blue_2x2 = [
+        0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+    ];
     let mut delta2 = TexturesDelta::default();
     delta2.push(
         tex_id,
-        ImageDelta::full(ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied([2, 2], &blue_2x2))), TextureOptions::LINEAR),
+        ImageDelta::full(
+            ImageData::Color(Arc::new(ColorImage::from_rgba_premultiplied(
+                [2, 2],
+                &blue_2x2,
+            ))),
+            TextureOptions::LINEAR,
+        ),
     );
     cache.apply_delta(delta2);
     let layer2 = super::super::gpu_egui::EguiLayer {
@@ -420,14 +736,28 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     };
     b.wait_slot();
     assert_eq!(b.frame_slot(), 1);
-    b.record_with_egui_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &[], None, 0, Some((&layer2, 2, &cache)));
+    b.record_with_egui_fmt(
+        target,
+        (w, h),
+        B8G8R8A8_UNORM,
+        true,
+        TRANSFER_SRC,
+        TRANSFER_SRC,
+        &[],
+        None,
+        0,
+        Some((&layer2, 2, &cache)),
+    );
     assert!(b.submit(0, 0));
     b.wait();
 
     b.read_back(target, w, h, buf);
     // Solid blue in B8G8R8A8_UNORM -> [255, 0, 0, 255].
     let center = px(16, 16);
-    assert!(center[0] > 250 && center[1] < 5 && center[2] < 5, "updated blue texture: {center:?}");
+    assert!(
+        center[0] > 250 && center[1] < 5 && center[2] < 5,
+        "updated blue texture: {center:?}"
+    );
 
     b.clear_targets();
     unsafe {

@@ -6,7 +6,12 @@ pub use peerparty_hook_xboxlive::{
 /// xboxlive.com never comes here).
 pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
     name: "xboxlive",
-    cert_names: || peerparty_hook_xboxlive::HOSTS.iter().map(|(h, _)| *h).collect(),
+    cert_names: || {
+        peerparty_hook_xboxlive::HOSTS
+            .iter()
+            .map(|(h, _)| *h)
+            .collect()
+    },
     is_host: peerparty_hook_xboxlive::is_host,
     handle,
     upgrade: None,

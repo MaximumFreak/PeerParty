@@ -35,7 +35,12 @@ pub const KEEP_BACKUPS: usize = 5;
 /// A player's saves bigger than this aren't copied.
 pub const MAX_COPY: u64 = 1 << 30;
 /// PeerParty's stand-ins' stores that keep a player's data by its ids.
-const STORES: &[(&str, SourceKind)] = &[("eos-storage", SourceKind::Eos), ("galaxy", SourceKind::Galaxy), ("playfab", SourceKind::PlayFab), ("ugs", SourceKind::Ugs)];
+const STORES: &[(&str, SourceKind)] = &[
+    ("eos-storage", SourceKind::Eos),
+    ("galaxy", SourceKind::Galaxy),
+    ("playfab", SourceKind::PlayFab),
+    ("ugs", SourceKind::Ugs),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveError {
@@ -43,7 +48,10 @@ pub enum SaveError {
     Running(u32),
     Same,
     BadPlayer(u32),
-    TooBig { what: String, mb: u64 },
+    TooBig {
+        what: String,
+        mb: u64,
+    },
     NoBackup(String),
     Io(String),
 }
@@ -51,9 +59,16 @@ pub enum SaveError {
 impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SaveError::Running(p) => write!(f, "the game is running as player {p}: close it to manage saves"),
+            SaveError::Running(p) => write!(
+                f,
+                "the game is running as player {p}: close it to manage saves"
+            ),
             SaveError::Same => write!(f, "that's the same player"),
-            SaveError::BadPlayer(p) => write!(f, "no player {p} (players are 1 to {})", layout::MAX_PLAYERS),
+            SaveError::BadPlayer(p) => write!(
+                f,
+                "no player {p} (players are 1 to {})",
+                layout::MAX_PLAYERS
+            ),
             SaveError::TooBig { what, mb } => write!(f, "{what} is over {mb} MB; not copied"),
             SaveError::NoBackup(id) => write!(f, "no backup {id:?}"),
             SaveError::Io(e) => write!(f, "{e}"),
@@ -150,8 +165,16 @@ impl GameSaves {
         let id = layout::game_id(key);
         let data = peerparty_launcher_rt::os::data_dir();
         let mut roots = known_roots();
-        roots.game_dir = game_dir.map(|d| d.to_string_lossy().into_owned()).or_else(|| exe.and_then(|e| e.parent()).map(|d| d.to_string_lossy().into_owned()));
-        roots.shared = vec![data.to_string_lossy().into_owned(), std::env::temp_dir().to_string_lossy().into_owned()];
+        roots.game_dir = game_dir
+            .map(|d| d.to_string_lossy().into_owned())
+            .or_else(|| {
+                exe.and_then(|e| e.parent())
+                    .map(|d| d.to_string_lossy().into_owned())
+            });
+        roots.shared = vec![
+            data.to_string_lossy().into_owned(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        ];
         // The launcher's own record of where the game was last started from wins.
         if let Some(m) = Manifest::read(&layout::game_dir(&data, &id)) {
             if roots.game_dir.is_none() || m.game_root.is_some() {
@@ -159,7 +182,13 @@ impl GameSaves {
             }
             roots.extra = m.save_paths;
         }
-        GameSaves { id, data, roots, identity: peerparty_core::Identity::default_dir(), exe: exe.map(Path::to_path_buf) }
+        GameSaves {
+            id,
+            data,
+            roots,
+            identity: peerparty_core::Identity::default_dir(),
+            exe: exe.map(Path::to_path_buf),
+        }
     }
 
     fn game_dir(&self) -> PathBuf {
@@ -173,14 +202,22 @@ impl GameSaves {
     /// Where player 1's saves were seen (logs and caches in the game's folder left
     /// out), and where a Unity game keeps them before it was ever seen there.
     pub fn discovered(&self) -> Vec<Discovered> {
-        let text = std::fs::read_to_string(self.player_dir(0).join(layout::DISCOVERED)).unwrap_or_default();
+        let text = std::fs::read_to_string(self.player_dir(0).join(layout::DISCOVERED))
+            .unwrap_or_default();
         let mut all: Vec<Discovered> = Discovered::parse_all(&text)
             .into_iter()
             .filter(|d| !matches!(d, Discovered::Files { zone: Zone::GameDir, rel, .. } if layout::noise_in_game_dir(rel)))
             .collect();
         for guess in self.unity_saves() {
             let same = |d: &Discovered| match (d, &guess) {
-                (Discovered::Files { zone: a, rel: r, .. }, Discovered::Files { zone: b, rel: s, .. }) => a == b && r.eq_ignore_ascii_case(s),
+                (
+                    Discovered::Files {
+                        zone: a, rel: r, ..
+                    },
+                    Discovered::Files {
+                        zone: b, rel: s, ..
+                    },
+                ) => a == b && r.eq_ignore_ascii_case(s),
                 (Discovered::Registry(a), Discovered::Registry(b)) => a.eq_ignore_ascii_case(b),
                 _ => false,
             };
@@ -196,8 +233,12 @@ impl GameSaves {
     /// (`HKCU\Software\<company>\<product>`), named by `<exe>_Data\app.info`, when they're
     /// there. Without it the card said player 1 had no saves until the first run.
     fn unity_saves(&self) -> Vec<Discovered> {
-        let Some(exe) = self.exe.as_deref() else { return Vec::new() };
-        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return Vec::new() };
+        let Some(exe) = self.exe.as_deref() else {
+            return Vec::new();
+        };
+        let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else {
+            return Vec::new();
+        };
         let mut data = stem.to_os_string();
         data.push("_Data");
         let info = dir.join(data).join("app.info");
@@ -207,12 +248,27 @@ impl GameSaves {
         }
         let text = std::fs::read_to_string(&info).unwrap_or_default();
         let mut lines = text.lines().map(str::trim);
-        let ok = |s: &&str| !s.is_empty() && s.len() <= 128 && *s != "." && *s != ".." && !s.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
-        let (Some(company), Some(product)) = (lines.next().filter(ok), lines.next().filter(ok)) else { return Vec::new() };
+        let ok = |s: &&str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && *s != "."
+                && *s != ".."
+                && !s.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        };
+        let (Some(company), Some(product)) = (lines.next().filter(ok), lines.next().filter(ok))
+        else {
+            return Vec::new();
+        };
         let rel = format!("{company}\\{product}");
         let mut out = Vec::new();
-        if let Some(real) = layout::real_path(&self.roots, Zone::LocalLow, &rel).filter(|r| Path::new(r).is_dir()) {
-            out.push(Discovered::Files { zone: Zone::LocalLow, rel: rel.clone(), real });
+        if let Some(real) =
+            layout::real_path(&self.roots, Zone::LocalLow, &rel).filter(|r| Path::new(r).is_dir())
+        {
+            out.push(Discovered::Files {
+                zone: Zone::LocalLow,
+                rel: rel.clone(),
+                real,
+            });
         }
         let key = format!("Software\\{rel}");
         if layout::game_registry_key(&key).is_some() && reg::exists(&key) {
@@ -232,7 +288,9 @@ impl GameSaves {
         self.discovered()
             .into_iter()
             .filter_map(|d| match d {
-                Discovered::Files { zone, rel, real } if Path::new(&real).exists() => Some((zone, rel, real)),
+                Discovered::Files { zone, rel, real } if Path::new(&real).exists() => {
+                    Some((zone, rel, real))
+                }
                 _ => None,
             })
             .min_by_key(|(zone, rel, _)| rank(*zone, rel))
@@ -242,10 +300,16 @@ impl GameSaves {
     pub fn add_discovered_folder(&self, folder: &Path) -> Result<(), SaveError> {
         let full = folder.to_string_lossy().into_owned();
         let Some((zone, rel)) = layout::classify(&self.roots, &full) else {
-            return Err(SaveError::Io(format!("{full} isn't a folder of the game's saves (Windows' data folders, Saved Games, Documents or the game's folder)")));
+            return Err(SaveError::Io(format!(
+                "{full} isn't a folder of the game's saves (Windows' data folders, Saved Games, Documents or the game's folder)"
+            )));
         };
         let mut all = self.discovered();
-        let line = Discovered::Files { zone, rel, real: full };
+        let line = Discovered::Files {
+            zone,
+            rel,
+            real: full,
+        };
         if !all.contains(&line) {
             all.push(line);
         }
@@ -298,7 +362,12 @@ impl GameSaves {
         let best = self.best_place();
         (0..layout::MAX_PLAYERS)
             .map(|slot| {
-                let mut p = PlayerSaves { slot, running: running.contains(&slot), backups: self.backups(slot), ..PlayerSaves::default() };
+                let mut p = PlayerSaves {
+                    slot,
+                    running: running.contains(&slot),
+                    backups: self.backups(slot),
+                    ..PlayerSaves::default()
+                };
                 let add = |path: &Path, kind: SourceKind, p: &mut PlayerSaves| {
                     let (n, bytes, newest) = tree_stats(path);
                     if n > 0 {
@@ -331,7 +400,11 @@ impl GameSaves {
                     }
                     // The same game folder as player 1's, when this player has it.
                     let fs = dir.join("fs");
-                    p.folder = best.as_ref().map(|(zone, rel, _)| layout::sandbox_path(&fs, *zone, rel)).filter(|f| f.exists()).or_else(|| Some(fs).filter(|f| f.exists()));
+                    p.folder = best
+                        .as_ref()
+                        .map(|(zone, rel, _)| layout::sandbox_path(&fs, *zone, rel))
+                        .filter(|f| f.exists())
+                        .or_else(|| Some(fs).filter(|f| f.exists()));
                 }
                 for (path, kind) in self.store_entries(slot) {
                     add(&path, kind, &mut p);
@@ -349,13 +422,25 @@ impl GameSaves {
             .flatten()
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| Backup { id: e.file_name().to_string_lossy().into_owned(), path: e.path(), when: e.metadata().ok().and_then(|m| m.created().or_else(|_| m.modified()).ok()) })
+            .map(|e| Backup {
+                id: e.file_name().to_string_lossy().into_owned(),
+                path: e.path(),
+                when: e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.created().or_else(|_| m.modified()).ok()),
+            })
             .collect();
         // Newest first: by the id's second, then by when the folder was made. By id alone,
         // two made in one second went by their reasons' names ("before-restore" ahead of
         // a later "before-reset"), and pruning to the newest five could drop the newest.
         let second = |b: &Backup| b.id.get(..15).map(str::to_string).unwrap_or_default();
-        v.sort_by(|a, b| second(b).cmp(&second(a)).then(b.when.cmp(&a.when)).then(b.id.cmp(&a.id)));
+        v.sort_by(|a, b| {
+            second(b)
+                .cmp(&second(a))
+                .then(b.when.cmp(&a.when))
+                .then(b.id.cmp(&a.id))
+        });
         v
     }
 
@@ -364,7 +449,9 @@ impl GameSaves {
     /// The tokens player `slot`'s ids are in save names as; player 1's include the
     /// game's own Steam account's, which its saves may be keyed by.
     fn tokens(&self, slot: u32) -> Vec<Vec<String>> {
-        let Some(peer) = peerparty_core::Identity::ensure_slot(&self.identity, slot) else { return Vec::new() };
+        let Some(peer) = peerparty_core::Identity::ensure_slot(&self.identity, slot) else {
+            return Vec::new();
+        };
         let mut v = Vec::new();
         if slot == 0 {
             for d in self.discovered() {
@@ -393,17 +480,37 @@ impl GameSaves {
     /// PeerParty's stores' entries for player `slot` (named by one of its ids).
     fn store_entries(&self, slot: u32) -> Vec<(PathBuf, SourceKind)> {
         let tokens: Vec<String> = self.tokens(slot).into_iter().flatten().collect();
-        let Some(game) = self.exe.as_deref().and_then(|e| e.file_stem()).map(|s| s.to_string_lossy().to_ascii_lowercase()) else { return Vec::new() };
+        let Some(game) = self
+            .exe
+            .as_deref()
+            .and_then(|e| e.file_stem())
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (sdk, kind) in STORES {
             let base = self.data.join(sdk).join(&game);
             // Entries keyed by id are at most two folders down (`<game>\<id>`,
             // `<game>\<scope>\<id>.json`).
-            for e in std::fs::read_dir(&base).into_iter().flatten().flatten().chain(
-                std::fs::read_dir(&base).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten()),
-            ) {
+            for e in std::fs::read_dir(&base)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .chain(
+                    std::fs::read_dir(&base)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten()),
+                )
+            {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if tokens.iter().any(|t| layout::remap_name(&name, std::slice::from_ref(t), &["\u{1}".to_string()]).is_some()) {
+                if tokens.iter().any(|t| {
+                    layout::remap_name(&name, std::slice::from_ref(t), &["\u{1}".to_string()])
+                        .is_some()
+                }) {
                     out.push((e.path(), *kind));
                 }
             }
@@ -438,33 +545,67 @@ impl GameSaves {
                     Discovered::SteamId(_) | Discovered::SteamRemote => {}
                 }
             }
-            let keys: Vec<String> = lines.iter().filter_map(|l| match Discovered::from_line(l) {
-                Some(Discovered::Registry(k)) => Some(k),
-                _ => None,
-            }).collect();
+            let keys: Vec<String> = lines
+                .iter()
+                .filter_map(|l| match Discovered::from_line(l) {
+                    Some(Discovered::Registry(k)) => Some(k),
+                    _ => None,
+                })
+                .collect();
             report.keys += reg::export(&keys, "Software\\", &into.join("registry.json"))?;
             if let Some(remote) = self.steam_cloud_folder() {
-                report.files += copy_tree(&remote, &into.join(layout::STEAM_REMOTE), &mut budget, "player 1's Steam Cloud files")?;
+                report.files += copy_tree(
+                    &remote,
+                    &into.join(layout::STEAM_REMOTE),
+                    &mut budget,
+                    "player 1's Steam Cloud files",
+                )?;
             }
         } else {
             let dir = self.player_dir(slot);
             for part in ["fs", layout::STEAM_REMOTE] {
                 if dir.join(part).exists() {
-                    report.files += copy_tree(&dir.join(part), &into.join(part), &mut budget, &format!("player {}'s saves", slot + 1))?;
+                    report.files += copy_tree(
+                        &dir.join(part),
+                        &into.join(part),
+                        &mut budget,
+                        &format!("player {}'s saves", slot + 1),
+                    )?;
                 }
             }
             if dir.join(layout::WHITEOUTS).exists() {
-                std::fs::copy(dir.join(layout::WHITEOUTS), into.join(layout::WHITEOUTS)).map_err(|e| io("copying", &dir, e))?;
+                std::fs::copy(dir.join(layout::WHITEOUTS), into.join(layout::WHITEOUTS))
+                    .map_err(|e| io("copying", &dir, e))?;
             }
-            report.keys += reg::export(&[layout::registry_key(&self.id, slot)], &format!("{}\\", layout::registry_key(&self.id, slot)), &into.join("registry.json"))?;
+            report.keys += reg::export(
+                &[layout::registry_key(&self.id, slot)],
+                &format!("{}\\", layout::registry_key(&self.id, slot)),
+                &into.join("registry.json"),
+            )?;
         }
         for (path, _) in self.store_entries(slot) {
-            let Some(sdk) = path.strip_prefix(&self.data).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_owned()) else { continue };
-            let rel = path.strip_prefix(self.data.join(&sdk)).unwrap_or(&path).to_path_buf();
-            report.files += copy_tree(&path, &into.join("stores").join(&sdk).join(rel), &mut budget, "PeerParty's stores")?;
+            let Some(sdk) = path
+                .strip_prefix(&self.data)
+                .ok()
+                .and_then(|r| r.components().next())
+                .map(|c| c.as_os_str().to_owned())
+            else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(self.data.join(&sdk))
+                .unwrap_or(&path)
+                .to_path_buf();
+            report.files += copy_tree(
+                &path,
+                &into.join("stores").join(&sdk).join(rel),
+                &mut budget,
+                "PeerParty's stores",
+            )?;
         }
         lines.insert(0, format!("player\t{}", slot + 1));
-        std::fs::write(into.join("snapshot.txt"), lines.join("\r\n") + "\r\n").map_err(|e| io("writing", into, e))
+        std::fs::write(into.join("snapshot.txt"), lines.join("\r\n") + "\r\n")
+            .map_err(|e| io("writing", into, e))
     }
 
     /// Renames `from`'s ids to `to`'s in a snapshot's file and folder names.
@@ -490,7 +631,8 @@ impl GameSaves {
             let mut known_changed = false;
             for d in &known {
                 match d {
-                    Discovered::Files { real, .. } => remove_any(Path::new(real)).map_err(|e| io("replacing", Path::new(real), e))?,
+                    Discovered::Files { real, .. } => remove_any(Path::new(real))
+                        .map_err(|e| io("replacing", Path::new(real), e))?,
                     Discovered::Registry(k) => reg::delete(k),
                     _ => {}
                 }
@@ -498,19 +640,28 @@ impl GameSaves {
             // Each game folder of the snapshot goes where player 1's game keeps it.
             for (zone, rel) in seed_entries(&snap.join("fs")) {
                 let existing = known.iter().find_map(|d| match d {
-                    Discovered::Files { zone: z, rel: r, real } if *z == zone && r.eq_ignore_ascii_case(&rel) => Some(real.clone()),
+                    Discovered::Files {
+                        zone: z,
+                        rel: r,
+                        real,
+                    } if *z == zone && r.eq_ignore_ascii_case(&rel) => Some(real.clone()),
                     _ => None,
                 });
                 let is_new = existing.is_none();
                 let real = match (zone, existing) {
                     (_, Some(r)) => r,
                     // The game's own folder: only its folders of saves.
-                    (Zone::GameDir, None) if layout::strict_in_game_dir(&rel) => match layout::real_path(&self.roots, zone, &rel) {
-                        Some(r) => r,
-                        None => continue,
-                    },
+                    (Zone::GameDir, None) if layout::strict_in_game_dir(&rel) => {
+                        match layout::real_path(&self.roots, zone, &rel) {
+                            Some(r) => r,
+                            None => continue,
+                        }
+                    }
                     (Zone::GameDir | Zone::SteamUserdata, None) => {
-                        report.notes.push(format!("{}\\{rel} left out: player 1's game was never seen using it", zone.dir_name()));
+                        report.notes.push(format!(
+                            "{}\\{rel} left out: player 1's game was never seen using it",
+                            zone.dir_name()
+                        ));
                         continue;
                     }
                     (_, None) => match layout::real_path(&self.roots, zone, &rel) {
@@ -530,7 +681,10 @@ impl GameSaves {
             // Keys: each of the snapshot's under Software.
             report.keys += reg::import(&reg_file, "Software\\", true)?;
             for key in reg::imported_keys(&reg_file, "Software\\") {
-                if !known.iter().any(|d| matches!(d, Discovered::Registry(k) if k.eq_ignore_ascii_case(&key))) {
+                if !known
+                    .iter()
+                    .any(|d| matches!(d, Discovered::Registry(k) if k.eq_ignore_ascii_case(&key)))
+                {
                     known.push(Discovered::Registry(key));
                     known_changed = true;
                 }
@@ -539,10 +693,13 @@ impl GameSaves {
                 let dir = self.player_dir(0);
                 std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
                 let text: String = known.iter().map(|d| d.to_line() + "\r\n").collect();
-                std::fs::write(dir.join(layout::DISCOVERED), text).map_err(|e| io("writing", &dir, e))?;
+                std::fs::write(dir.join(layout::DISCOVERED), text)
+                    .map_err(|e| io("writing", &dir, e))?;
             }
             if snap.join(layout::STEAM_REMOTE).exists() {
-                report.notes.push("Steam Cloud files are left as Steam has them for player 1".into());
+                report
+                    .notes
+                    .push("Steam Cloud files are left as Steam has them for player 1".into());
             }
         } else {
             let dir = self.player_dir(slot);
@@ -550,12 +707,18 @@ impl GameSaves {
             for part in ["fs", layout::STEAM_REMOTE] {
                 remove_any(&dir.join(part)).map_err(|e| io("replacing", &dir.join(part), e))?;
                 if snap.join(part).exists() {
-                    report.files += copy_tree(&snap.join(part), &dir.join(part), &mut u64::MAX.clone(), &format!("player {}'s saves", slot + 1))?;
+                    report.files += copy_tree(
+                        &snap.join(part),
+                        &dir.join(part),
+                        &mut u64::MAX.clone(),
+                        &format!("player {}'s saves", slot + 1),
+                    )?;
                 }
             }
             let _ = std::fs::remove_file(dir.join(layout::WHITEOUTS));
             if snap.join(layout::WHITEOUTS).exists() {
-                std::fs::copy(snap.join(layout::WHITEOUTS), dir.join(layout::WHITEOUTS)).map_err(|e| io("copying", &dir, e))?;
+                std::fs::copy(snap.join(layout::WHITEOUTS), dir.join(layout::WHITEOUTS))
+                    .map_err(|e| io("copying", &dir, e))?;
             }
             let key = layout::registry_key(&self.id, slot);
             reg::delete(&key);
@@ -567,7 +730,12 @@ impl GameSaves {
         }
         let stores = snap.join("stores");
         if stores.exists() {
-            report.files += copy_tree(&stores, &self.data, &mut u64::MAX.clone(), "PeerParty's stores")?;
+            report.files += copy_tree(
+                &stores,
+                &self.data,
+                &mut u64::MAX.clone(),
+                "PeerParty's stores",
+            )?;
         }
         Ok(())
     }
@@ -577,7 +745,8 @@ impl GameSaves {
         if slot == 0 {
             for d in self.discovered() {
                 match d {
-                    Discovered::Files { real, .. } => remove_any(Path::new(&real)).map_err(|e| io("removing", Path::new(&real), e))?,
+                    Discovered::Files { real, .. } => remove_any(Path::new(&real))
+                        .map_err(|e| io("removing", Path::new(&real), e))?,
                     Discovered::Registry(k) => reg::delete(&k),
                     _ => {}
                 }
@@ -618,7 +787,9 @@ impl GameSaves {
     }
 
     fn staging(&self, what: &str) -> PathBuf {
-        let p = self.game_dir().join(format!(".staging-{what}-{}", std::process::id()));
+        let p = self
+            .game_dir()
+            .join(format!(".staging-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -643,7 +814,9 @@ impl GameSaves {
         self.check(&[from, to])?;
         let stage = self.staging("copy");
         let mut report = Report::default();
-        let staged = self.capture(from, &stage, &mut report).and_then(|()| self.remap(&stage, from, to));
+        let staged = self
+            .capture(from, &stage, &mut report)
+            .and_then(|()| self.remap(&stage, from, to));
         if let Err(e) = staged {
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
@@ -693,10 +866,14 @@ impl GameSaves {
         let bb = self.backup(b, &format!("before-swap-with-p{}", a + 1));
         let (Ok(ba), Ok(bb)) = (ba, bb) else {
             cleanup();
-            return Err(SaveError::Io("the players' saves couldn't be backed up; nothing was swapped".into()));
+            return Err(SaveError::Io(
+                "the players' saves couldn't be backed up; nothing was swapped".into(),
+            ));
         };
         let mut put = Report::default();
-        let done = self.install(&sa, b, &mut put).and_then(|()| self.install(&sb, a, &mut put));
+        let done = self
+            .install(&sa, b, &mut put)
+            .and_then(|()| self.install(&sb, a, &mut put));
         cleanup();
         report.notes.extend(put.notes);
         report.backup = Some(format!("{ba}, {bb}"));
@@ -713,7 +890,10 @@ impl GameSaves {
         self.check(&[slot])?;
         let backup = self.backup(slot, "before-reset")?;
         self.clear(slot)?;
-        Ok(Report { backup: Some(backup), ..Report::default() })
+        Ok(Report {
+            backup: Some(backup),
+            ..Report::default()
+        })
     }
 
     /// Player `slot`'s saves become backup `id` again; what it has now is a backup.
@@ -745,7 +925,10 @@ impl GameSaves {
         report.backup = Some(backup.clone());
         if let Err(e) = done {
             // What was there comes back.
-            let _ = self.restore_from(slot, &self.player_dir(slot).join(layout::BACKUPS).join(&backup));
+            let _ = self.restore_from(
+                slot,
+                &self.player_dir(slot).join(layout::BACKUPS).join(&backup),
+            );
             return Err(e);
         }
         Ok(report)
@@ -774,23 +957,42 @@ impl GameSaves {
         if !found.contains(&Discovered::SteamRemote) {
             return None;
         }
-        let account = found.iter().find_map(|d| if let Discovered::SteamId(id) = d { Some(*id as u32) } else { None })?;
+        let account = found.iter().find_map(|d| {
+            if let Discovered::SteamId(id) = d {
+                Some(*id as u32)
+            } else {
+                None
+            }
+        })?;
         let exe = self.exe.as_deref()?;
-        let app = crate::steamid::quick_app_id(exe)
-            .or_else(|| crate::steamid::Game::look(exe, self.roots.game_dir.as_deref().map(Path::new)).app_id(exe))?;
-        let dir = reg::steam_path()?.join("userdata").join(account.to_string()).join(app).join("remote");
+        let app = crate::steamid::quick_app_id(exe).or_else(|| {
+            crate::steamid::Game::look(exe, self.roots.game_dir.as_deref().map(Path::new))
+                .app_id(exe)
+        })?;
+        let dir = reg::steam_path()?
+            .join("userdata")
+            .join(account.to_string())
+            .join(app)
+            .join("remote");
         dir.is_dir().then_some(dir)
     }
 
     /// Notes the game for the save manager (`manifest.json`), at each start.
     pub fn note_start(&self, exe: &Path, game_root: Option<&Path>, save_paths: &[String]) {
-        let m = Manifest { exe: exe.to_string_lossy().into_owned(), game_root: game_root.map(|r| r.to_string_lossy().into_owned()), save_paths: save_paths.to_vec() };
+        let m = Manifest {
+            exe: exe.to_string_lossy().into_owned(),
+            game_root: game_root.map(|r| r.to_string_lossy().into_owned()),
+            save_paths: save_paths.to_vec(),
+        };
         m.write(&self.game_dir());
     }
 
     /// Whether any later player has saves of its own here.
     pub fn later_players_have_saves(&self) -> bool {
-        (1..layout::MAX_PLAYERS).any(|s| self.player_dir(s).join("fs").exists() || self.player_dir(s).join(layout::STEAM_REMOTE).exists())
+        (1..layout::MAX_PLAYERS).any(|s| {
+            self.player_dir(s).join("fs").exists()
+                || self.player_dir(s).join(layout::STEAM_REMOTE).exists()
+        })
     }
 
     /// Fast check (no game-folder scan or shell-folder lookup) for whether any later
@@ -858,10 +1060,14 @@ impl PlayerLock {
 pub fn known_roots() -> Roots {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_RoamingAppData, FOLDERID_SavedGames, SHGetKnownFolderPath};
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+            FOLDERID_RoamingAppData, FOLDERID_SavedGames, SHGetKnownFolderPath,
+        };
         let get = |id: &windows_sys::core::GUID| -> Option<String> {
             let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-            let ok = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } >= 0 && !p.is_null();
+            let ok = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } >= 0
+                && !p.is_null();
             let s = ok.then(|| {
                 let mut n = 0;
                 while unsafe { *p.add(n) } != 0 {
@@ -886,7 +1092,9 @@ pub fn known_roots() -> Roots {
     #[cfg(not(windows))]
     {
         wine_prefix_roots(
-            std::env::var_os("STEAM_COMPAT_DATA_PATH").map(PathBuf::from).as_deref(),
+            std::env::var_os("STEAM_COMPAT_DATA_PATH")
+                .map(PathBuf::from)
+                .as_deref(),
             std::env::var_os("WINEPREFIX").map(PathBuf::from).as_deref(),
             std::env::var("USER").ok().as_deref(),
         )
@@ -897,18 +1105,26 @@ pub fn known_roots() -> Roots {
 /// (`drive_c/users/steamuser` or `drive_c/users/<USER>`) so save isolation & backup work
 /// natively on Linux and SteamOS.
 #[cfg_attr(windows, allow(dead_code))]
-fn wine_prefix_roots(compat_data: Option<&Path>, wineprefix: Option<&Path>, user: Option<&str>) -> Roots {
+fn wine_prefix_roots(
+    compat_data: Option<&Path>,
+    wineprefix: Option<&Path>,
+    user: Option<&str>,
+) -> Roots {
     let pfx = wineprefix
         .map(PathBuf::from)
         .or_else(|| compat_data.map(|d| d.join("pfx")));
-    let Some(pfx) = pfx else { return Roots::default() };
+    let Some(pfx) = pfx else {
+        return Roots::default();
+    };
     let users = pfx.join("drive_c").join("users");
     let mut cands = vec![users.join("steamuser")];
     if let Some(u) = user.filter(|u| !u.is_empty()) {
         cands.push(users.join(u));
     }
     cands.push(users.join("Public"));
-    let Some(home) = cands.into_iter().find(|p| p.is_dir()) else { return Roots::default() };
+    let Some(home) = cands.into_iter().find(|p| p.is_dir()) else {
+        return Roots::default();
+    };
     let dir = |p: PathBuf| p.is_dir().then(|| p.to_string_lossy().into_owned());
     Roots {
         local_low: dir(home.join("AppData/LocalLow")),
@@ -930,9 +1146,16 @@ fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
         fn walk(base: &Path, p: &Path, zone: Zone, out: &mut Vec<(Zone, String)>) {
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
                 let path = e.path();
-                let rel = path.strip_prefix(base).map(|r| r.to_string_lossy().replace('/', "\\")).unwrap_or_default();
+                let rel = path
+                    .strip_prefix(base)
+                    .map(|r| r.to_string_lossy().replace('/', "\\"))
+                    .unwrap_or_default();
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                let deep_enough = if zone == Zone::GameDir { !is_dir } else { rel.split('\\').count() >= zone.seed_depth(&rel) };
+                let deep_enough = if zone == Zone::GameDir {
+                    !is_dir
+                } else {
+                    rel.split('\\').count() >= zone.seed_depth(&rel)
+                };
                 if deep_enough || !is_dir {
                     out.push((zone, rel));
                 } else {
@@ -948,7 +1171,9 @@ fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
 /// Files, bytes and the newest file's time under `p` (looking at no more than 50,000).
 fn tree_stats(p: &Path) -> (usize, u64, Option<SystemTime>) {
     fn walk(p: &Path, acc: &mut (usize, u64, Option<SystemTime>), seen: &mut usize) {
-        let Ok(meta) = std::fs::symlink_metadata(p) else { return };
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            return;
+        };
         *seen += 1;
         if *seen > 50_000 || meta.file_type().is_symlink() {
             return;
@@ -978,13 +1203,19 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut u64, what: &str) -> Result<usi
     if meta.is_dir() {
         std::fs::create_dir_all(to).map_err(|e| io("making", to, e))?;
         let mut n = 0;
-        for e in std::fs::read_dir(from).map_err(|e| io("reading", from, e))?.flatten() {
+        for e in std::fs::read_dir(from)
+            .map_err(|e| io("reading", from, e))?
+            .flatten()
+        {
             n += copy_tree(&e.path(), &to.join(e.file_name()), budget, what)?;
         }
         return Ok(n);
     }
     if meta.len() > *budget {
-        return Err(SaveError::TooBig { what: what.to_string(), mb: MAX_COPY >> 20 });
+        return Err(SaveError::TooBig {
+            what: what.to_string(),
+            mb: MAX_COPY >> 20,
+        });
     }
     *budget -= meta.len();
     if let Some(parent) = to.parent() {
@@ -1008,7 +1239,9 @@ fn is_junction(_: &Path) -> bool {
 
 fn remove_any(p: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction(p) => std::fs::remove_dir_all(p),
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() && !is_junction(p) => {
+            std::fs::remove_dir_all(p)
+        }
         Ok(m) if m.is_dir() || is_junction(p) => std::fs::remove_dir(p),
         Ok(_) => std::fs::remove_file(p),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1020,7 +1253,9 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
 /// (deepest first). The entries renamed.
 fn rename_tokens(dir: &Path, from: &[String], to: &[String]) -> Result<usize, SaveError> {
     let mut n = 0;
-    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(0) };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
     for e in entries.flatten() {
         let path = e.path();
         if e.file_type().is_ok_and(|t| t.is_dir()) {
@@ -1063,7 +1298,19 @@ mod reg {
     fn open(path: &str, write: bool) -> Option<HKEY> {
         let mut h: HKEY = std::ptr::null_mut();
         let rc = if write {
-            unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, w(path).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, std::ptr::null(), &mut h, std::ptr::null_mut()) }
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    w(path).as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_ALL_ACCESS,
+                    std::ptr::null(),
+                    &mut h,
+                    std::ptr::null_mut(),
+                )
+            }
         } else {
             unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w(path).as_ptr(), 0, KEY_READ, &mut h) }
         };
@@ -1073,7 +1320,9 @@ mod reg {
     pub fn exists(path: &str) -> bool {
         #[cfg(windows)]
         {
-            open(path, false).map(|h| unsafe { RegCloseKey(h) }).is_some()
+            open(path, false)
+                .map(|h| unsafe { RegCloseKey(h) })
+                .is_some()
         }
         #[cfg(not(windows))]
         {
@@ -1103,13 +1352,35 @@ mod reg {
             let mut name_len = name.len() as u32;
             let mut kind = 0u32;
             let mut len = 0u32;
-            let rc = unsafe { RegEnumValueW(h, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(), &mut kind, std::ptr::null_mut(), &mut len) };
+            let rc = unsafe {
+                RegEnumValueW(
+                    h,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null(),
+                    &mut kind,
+                    std::ptr::null_mut(),
+                    &mut len,
+                )
+            };
             if rc != 0 {
                 break;
             }
             let mut data = vec![0u8; len as usize];
             name_len = name.len() as u32;
-            let rc = unsafe { RegEnumValueW(h, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(), &mut kind, data.as_mut_ptr(), &mut len) };
+            let rc = unsafe {
+                RegEnumValueW(
+                    h,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null(),
+                    &mut kind,
+                    data.as_mut_ptr(),
+                    &mut len,
+                )
+            };
             if rc == 0 {
                 data.truncate(len as usize);
                 let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
@@ -1122,7 +1393,18 @@ mod reg {
             loop {
                 let mut name = vec![0u16; 256];
                 let mut name_len = name.len() as u32;
-                let rc = unsafe { RegEnumKeyExW(h, j, name.as_mut_ptr(), &mut name_len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+                let rc = unsafe {
+                    RegEnumKeyExW(
+                        h,
+                        j,
+                        name.as_mut_ptr(),
+                        &mut name_len,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                };
                 if rc != 0 || *count >= MAX_KEYS {
                     break;
                 }
@@ -1150,7 +1432,14 @@ mod reg {
             let Some(h) = open(p, false) else { continue };
             let tree = dump(h, 0, &mut count);
             unsafe { RegCloseKey(h) };
-            let rel = p.get(strip.len()..).filter(|_| p.to_ascii_lowercase().starts_with(&strip.to_ascii_lowercase())).unwrap_or("").to_string();
+            let rel = p
+                .get(strip.len()..)
+                .filter(|_| {
+                    p.to_ascii_lowercase()
+                        .starts_with(&strip.to_ascii_lowercase())
+                })
+                .unwrap_or("")
+                .to_string();
             out.insert(rel, tree);
         }
         #[cfg(not(windows))]
@@ -1158,7 +1447,8 @@ mod reg {
         if out.is_empty() {
             return Ok(0);
         }
-        let text = serde_json::to_string_pretty(&serde_json::Value::Object(out)).map_err(|e| SaveError::Io(e.to_string()))?;
+        let text = serde_json::to_string_pretty(&serde_json::Value::Object(out))
+            .map_err(|e| SaveError::Io(e.to_string()))?;
         std::fs::write(file, text).map_err(|e| io("writing", file, e))?;
         Ok(count)
     }
@@ -1167,14 +1457,42 @@ mod reg {
     fn load(h: HKEY, tree: &serde_json::Value, depth: usize) -> usize {
         let mut n = 1;
         for v in tree["values"].as_array().into_iter().flatten() {
-            let (Some(name), Some(kind), Some(hex)) = (v["name"].as_str(), v["type"].as_u64(), v["data"].as_str()) else { continue };
-            let data: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
-            unsafe { RegSetValueExW(h, w(name).as_ptr(), 0, kind as u32, data.as_ptr(), data.len() as u32) };
+            let (Some(name), Some(kind), Some(hex)) =
+                (v["name"].as_str(), v["type"].as_u64(), v["data"].as_str())
+            else {
+                continue;
+            };
+            let data: Vec<u8> = (0..hex.len() / 2)
+                .filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok())
+                .collect();
+            unsafe {
+                RegSetValueExW(
+                    h,
+                    w(name).as_ptr(),
+                    0,
+                    kind as u32,
+                    data.as_ptr(),
+                    data.len() as u32,
+                )
+            };
         }
         if depth < MAX_DEPTH {
             for (name, sub) in tree["keys"].as_object().into_iter().flatten() {
                 let mut sh: HKEY = std::ptr::null_mut();
-                if unsafe { RegCreateKeyExW(h, w(name).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, std::ptr::null(), &mut sh, std::ptr::null_mut()) } == 0 {
+                if unsafe {
+                    RegCreateKeyExW(
+                        h,
+                        w(name).as_ptr(),
+                        0,
+                        std::ptr::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_ALL_ACCESS,
+                        std::ptr::null(),
+                        &mut sh,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                {
                     n += load(sh, sub, depth + 1);
                     unsafe { RegCloseKey(sh) };
                 }
@@ -1186,15 +1504,26 @@ mod reg {
     /// Puts `file`'s keys under `under` (each replaced first when `replace`). The keys
     /// written.
     pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveError> {
-        let Ok(text) = std::fs::read_to_string(file) else { return Ok(0) };
-        let all: serde_json::Value = serde_json::from_str(&text).map_err(|e| SaveError::Io(format!("{}: {e}", file.display())))?;
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return Ok(0);
+        };
+        let all: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| SaveError::Io(format!("{}: {e}", file.display())))?;
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut n = 0;
         #[cfg(windows)]
         for (rel, tree) in all.as_object().into_iter().flatten() {
-            let path = if rel.is_empty() { under.trim_end_matches('\\').to_string() } else { format!("{under}{rel}") };
+            let path = if rel.is_empty() {
+                under.trim_end_matches('\\').to_string()
+            } else {
+                format!("{under}{rel}")
+            };
             // Only a game's own keys, never Windows' (a backup that names one is wrong).
-            if layout::game_registry_key(&path).is_none() && !path.to_ascii_lowercase().starts_with("software\\peerparty\\saves\\") {
+            if layout::game_registry_key(&path).is_none()
+                && !path
+                    .to_ascii_lowercase()
+                    .starts_with("software\\peerparty\\saves\\")
+            {
                 continue;
             }
             if replace {
@@ -1212,11 +1541,19 @@ mod reg {
 
     /// Lists the valid game registry key paths in `file` under `under`.
     pub fn imported_keys(file: &Path, under: &str) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
-        let Ok(all) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return Vec::new();
+        };
+        let Ok(all) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (rel, _) in all.as_object().into_iter().flatten() {
-            let path = if rel.is_empty() { under.trim_end_matches('\\').to_string() } else { format!("{under}{rel}") };
+            let path = if rel.is_empty() {
+                under.trim_end_matches('\\').to_string()
+            } else {
+                format!("{under}{rel}")
+            };
             if layout::game_registry_key(&path).is_some() {
                 out.push(path);
             }
@@ -1230,8 +1567,23 @@ mod reg {
         {
             let mut buf = vec![0u16; 1024];
             let mut len = (buf.len() * 2) as u32;
-            let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, w(r"Software\Valve\Steam").as_ptr(), w("SteamPath").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len) };
-            (rc == 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]).replace('/', "\\")))
+            let rc = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    w(r"Software\Valve\Steam").as_ptr(),
+                    w("SteamPath").as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            (rc == 0).then(|| {
+                PathBuf::from(
+                    String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)])
+                        .replace('/', "\\"),
+                )
+            })
         }
         #[cfg(not(windows))]
         None
@@ -1263,7 +1615,8 @@ mod tests {
     }
 
     fn base(name: &str) -> PathBuf {
-        let b = std::env::temp_dir().join(format!("peerparty-savemgr-{name}-{}", std::process::id()));
+        let b =
+            std::env::temp_dir().join(format!("peerparty-savemgr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&b);
         b
     }
@@ -1290,24 +1643,43 @@ mod tests {
         std::fs::write(real.join(steam.to_string()).join("slot.sav"), "p1 keyed").unwrap();
         g.add_discovered_folder(&real).unwrap();
         let dir = g.player_dir(0);
-        std::fs::write(dir.join(layout::DISCOVERED), format!("{}\r\nsteamid\t{steam}\r\n", read(&dir.join(layout::DISCOVERED)).trim_end())).unwrap();
+        std::fs::write(
+            dir.join(layout::DISCOVERED),
+            format!(
+                "{}\r\nsteamid\t{steam}\r\n",
+                read(&dir.join(layout::DISCOVERED)).trim_end()
+            ),
+        )
+        .unwrap();
         // 1 -> 2.
         let r = g.copy(0, 1).unwrap();
         assert_eq!(r.files, 2);
         let mine = layout::sandbox_path(&g.player_dir(1).join("fs"), Zone::LocalLow, r"Co\Game");
         assert_eq!(read(&mine.join("save.dat")), "p1");
         let p2_steam = layout::lan_steam_id(&p2.0);
-        assert_eq!(read(&mine.join(p2_steam.to_string()).join("slot.sav")), "p1 keyed", "renamed to player 2's id");
+        assert_eq!(
+            read(&mine.join(p2_steam.to_string()).join("slot.sav")),
+            "p1 keyed",
+            "renamed to player 2's id"
+        );
         assert!(!mine.join(steam.to_string()).exists());
         // Player 2 plays; 2 -> 1 puts it in player 1's real folder, keyed back.
         std::fs::write(mine.join("save.dat"), "p2").unwrap();
         let r = g.copy(1, 0).unwrap();
         assert!(r.backup.as_deref().unwrap().contains("before-copy-from-p2"));
         assert_eq!(read(&real.join("save.dat")), "p2");
-        assert_eq!(read(&real.join(steam.to_string()).join("slot.sav")), "p1 keyed", "back under the game's account");
+        assert_eq!(
+            read(&real.join(steam.to_string()).join("slot.sav")),
+            "p1 keyed",
+            "back under the game's account"
+        );
         assert!(!real.join(p2_steam.to_string()).exists());
         let backup = &g.backups(0)[0];
-        assert_eq!(read(&backup.path.join(r"fs\LocalLow\Co\Game\save.dat")), "p1", "player 1's own was kept");
+        assert_eq!(
+            read(&backup.path.join(r"fs\LocalLow\Co\Game\save.dat")),
+            "p1",
+            "player 1's own was kept"
+        );
         // 2 -> 3, then a swap of 2 and 3, then a restore.
         g.copy(1, 2).unwrap();
         let p3 = layout::sandbox_path(&g.player_dir(2).join("fs"), Zone::LocalLow, r"Co\Game");
@@ -1355,9 +1727,15 @@ mod tests {
         let mine = layout::sandbox_path(&g.player_dir(1).join("fs"), Zone::Roaming, "Foo");
         std::fs::write(mine.join("a.sav"), "p2").unwrap();
         let mut budget = 1;
-        assert!(matches!(copy_tree(&real, &b.join("x"), &mut budget, "x"), Err(SaveError::TooBig { .. })));
+        assert!(matches!(
+            copy_tree(&real, &b.join("x"), &mut budget, "x"),
+            Err(SaveError::TooBig { .. })
+        ));
         assert_eq!(g.copy(1, 1), Err(SaveError::Same));
-        assert_eq!(g.copy(0, layout::MAX_PLAYERS), Err(SaveError::BadPlayer(layout::MAX_PLAYERS + 1)));
+        assert_eq!(
+            g.copy(0, layout::MAX_PLAYERS),
+            Err(SaveError::BadPlayer(layout::MAX_PLAYERS + 1))
+        );
         assert_eq!(read(&mine.join("a.sav")), "p2");
         assert!(g.restore(1, r"..\x").is_err());
         let _ = std::fs::remove_dir_all(&b);
@@ -1380,7 +1758,14 @@ mod tests {
         std::fs::create_dir_all(info.parent().unwrap()).unwrap();
         std::fs::write(&info, "Made Up Co\nMade Up Game").unwrap();
         let found = g.discovered();
-        assert!(found.contains(&Discovered::Files { zone: Zone::LocalLow, rel: r"Made Up Co\Made Up Game".into(), real: low.to_string_lossy().into_owned() }), "{found:?}");
+        assert!(
+            found.contains(&Discovered::Files {
+                zone: Zone::LocalLow,
+                rel: r"Made Up Co\Made Up Game".into(),
+                real: low.to_string_lossy().into_owned()
+            }),
+            "{found:?}"
+        );
         let p1 = &g.inspect()[0];
         assert!(p1.has_saves());
         assert_eq!(p1.folder.as_deref(), Some(low.as_path()));
@@ -1390,20 +1775,48 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let game_dir = exe.parent().unwrap();
         let mut notes = String::new();
-        for rel in [r"Loader\config\Loader.cfg", r"Loader\LogOutput.log", r"Loader\cache\types.dat"] {
+        for rel in [
+            r"Loader\config\Loader.cfg",
+            r"Loader\LogOutput.log",
+            r"Loader\cache\types.dat",
+        ] {
             let f = game_dir.join(rel);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(&f, "x").unwrap();
-            notes += &(Discovered::Files { zone: Zone::GameDir, rel: rel.into(), real: f.to_string_lossy().into_owned() }.to_line() + "\r\n");
+            notes += &(Discovered::Files {
+                zone: Zone::GameDir,
+                rel: rel.into(),
+                real: f.to_string_lossy().into_owned(),
+            }
+            .to_line()
+                + "\r\n");
         }
-        notes += &(Discovered::Files { zone: Zone::LocalLow, rel: r"Made Up Co\Made Up Game".into(), real: low.to_string_lossy().into_owned() }.to_line() + "\r\n");
+        notes += &(Discovered::Files {
+            zone: Zone::LocalLow,
+            rel: r"Made Up Co\Made Up Game".into(),
+            real: low.to_string_lossy().into_owned(),
+        }
+        .to_line()
+            + "\r\n");
         std::fs::write(dir.join(layout::DISCOVERED), notes).unwrap();
         let found = g.discovered();
-        assert_eq!(found.len(), 2, "the log and cache left out, the guess not doubled: {found:?}");
-        assert_eq!(g.inspect()[0].folder.as_deref(), Some(low.as_path()), "LocalLow before the game's folder");
+        assert_eq!(
+            found.len(),
+            2,
+            "the log and cache left out, the guess not doubled: {found:?}"
+        );
+        assert_eq!(
+            g.inspect()[0].folder.as_deref(),
+            Some(low.as_path()),
+            "LocalLow before the game's folder"
+        );
 
         // Player 2's own copy of that folder is what its "Open folder" shows.
-        let mine = layout::sandbox_path(&g.player_dir(1).join("fs"), Zone::LocalLow, r"Made Up Co\Made Up Game");
+        let mine = layout::sandbox_path(
+            &g.player_dir(1).join("fs"),
+            Zone::LocalLow,
+            r"Made Up Co\Made Up Game",
+        );
         std::fs::create_dir_all(&mine).unwrap();
         std::fs::write(mine.join("slot0.data"), "y").unwrap();
         assert_eq!(g.inspect()[1].folder.as_deref(), Some(mine.as_path()));
@@ -1415,7 +1828,13 @@ mod tests {
     fn snapshots_list_their_game_folders() {
         let b = base("seeds");
         let fs = b.join("fs");
-        for p in [r"LocalLow\Co\Game\a.dat", r"Roaming\Foo\b.dat", r"Documents\My Games\Bar\c.sav", r"GameDir\Saves\d.sav", r"GameDir\config.ini"] {
+        for p in [
+            r"LocalLow\Co\Game\a.dat",
+            r"Roaming\Foo\b.dat",
+            r"Documents\My Games\Bar\c.sav",
+            r"GameDir\Saves\d.sav",
+            r"GameDir\config.ini",
+        ] {
             let f = fs.join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, "x").unwrap();
@@ -1448,9 +1867,18 @@ mod tests {
         let save = b.join("save");
         std::fs::create_dir_all(&save).unwrap();
         std::fs::write(save.join("a.sav"), "x").unwrap();
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(save.join("loop")).arg(&save).creation_flags(0x0800_0000).output().unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(save.join("loop"))
+            .arg(&save)
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
         assert!(made.status.success());
-        assert_eq!(copy_tree(&save, &b.join("copy"), &mut MAX_COPY.clone(), "x").unwrap(), 1);
+        assert_eq!(
+            copy_tree(&save, &b.join("copy"), &mut MAX_COPY.clone(), "x").unwrap(),
+            1
+        );
         assert!(!b.join(r"copy\loop").exists());
         remove_any(&save.join("loop")).unwrap();
         assert!(save.join("a.sav").exists());
@@ -1470,13 +1898,33 @@ mod tests {
             use windows_sys::Win32::System::Registry::*;
             let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
             let mut h: HKEY = std::ptr::null_mut();
-            RegCreateKeyExW(HKEY_CURRENT_USER, w(&format!(r"{key}\Sub")).as_ptr(), 0, std::ptr::null(), 0, KEY_ALL_ACCESS, std::ptr::null(), &mut h, std::ptr::null_mut());
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                w(&format!(r"{key}\Sub")).as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_ALL_ACCESS,
+                std::ptr::null(),
+                &mut h,
+                std::ptr::null_mut(),
+            );
             let v = 7u32;
-            RegSetValueExW(h, w("Progress").as_ptr(), 0, REG_DWORD, (&v as *const u32).cast(), 4);
+            RegSetValueExW(
+                h,
+                w("Progress").as_ptr(),
+                0,
+                REG_DWORD,
+                (&v as *const u32).cast(),
+                4,
+            );
             RegCloseKey(h);
         }
         let file = b.join("registry.json");
-        assert_eq!(reg::export(std::slice::from_ref(&key), "Software\\", &file).unwrap(), 2);
+        assert_eq!(
+            reg::export(std::slice::from_ref(&key), "Software\\", &file).unwrap(),
+            2
+        );
         reg::delete(&key);
         assert!(!reg::exists(&key));
         assert_eq!(reg::import(&file, "Software\\", true).unwrap(), 2);
@@ -1497,11 +1945,23 @@ mod tests {
         std::fs::create_dir_all(user.join("Documents")).unwrap();
         std::fs::create_dir_all(user.join("Saved Games")).unwrap();
         let r = wine_prefix_roots(Some(&cd), None, Some("deck"));
-        assert!(r.local_low.as_deref().is_some_and(|p| p.ends_with("LocalLow")));
+        assert!(
+            r.local_low
+                .as_deref()
+                .is_some_and(|p| p.ends_with("LocalLow"))
+        );
         assert!(r.local.as_deref().is_some_and(|p| p.ends_with("Local")));
         assert!(r.roaming.as_deref().is_some_and(|p| p.ends_with("Roaming")));
-        assert!(r.documents.as_deref().is_some_and(|p| p.ends_with("Documents")));
-        assert!(r.saved_games.as_deref().is_some_and(|p| p.ends_with("Saved Games")));
+        assert!(
+            r.documents
+                .as_deref()
+                .is_some_and(|p| p.ends_with("Documents"))
+        );
+        assert!(
+            r.saved_games
+                .as_deref()
+                .is_some_and(|p| p.ends_with("Saved Games"))
+        );
         let _ = std::fs::remove_dir_all(&b);
     }
 
@@ -1514,7 +1974,10 @@ mod tests {
         std::fs::create_dir_all(&mine).unwrap();
         std::fs::write(mine.join("live.sav"), "current").unwrap();
         // A backup whose files install fine but whose registry.json is corrupt, failing install() mid-way.
-        let bad = g.player_dir(1).join(layout::BACKUPS).join("20260101-000000-corrupt");
+        let bad = g
+            .player_dir(1)
+            .join(layout::BACKUPS)
+            .join("20260101-000000-corrupt");
         let bad_fs = layout::sandbox_path(&bad.join("fs"), Zone::Roaming, "Foo");
         std::fs::create_dir_all(&bad_fs).unwrap();
         std::fs::write(bad_fs.join("live.sav"), "stale").unwrap();
@@ -1522,8 +1985,15 @@ mod tests {
         std::fs::write(bad.join("registry.json"), "{not json").unwrap();
 
         let err = g.restore(1, "20260101-000000-corrupt");
-        assert!(matches!(err, Err(SaveError::Io(_))), "expected Io error from corrupt registry.json, got {err:?}");
-        assert_eq!(read(&mine.join("live.sav")), "current", "failed restore must roll back to pre-restore saves");
+        assert!(
+            matches!(err, Err(SaveError::Io(_))),
+            "expected Io error from corrupt registry.json, got {err:?}"
+        );
+        assert_eq!(
+            read(&mine.join("live.sav")),
+            "current",
+            "failed restore must roll back to pre-restore saves"
+        );
         let _ = std::fs::remove_dir_all(&b);
     }
 }

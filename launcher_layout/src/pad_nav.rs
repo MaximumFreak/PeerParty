@@ -26,7 +26,15 @@ impl LayoutStudio {
         for (_, preset, _) in preset_list(count, mon_count) {
             items.push(ToolbarItem::Preset(preset));
         }
-        if fit_pictures_on(&self.slots, &info.pictures, info.screen, active_mon, mon_count).is_some_and(|f| f != self.slots) {
+        if fit_pictures_on(
+            &self.slots,
+            &info.pictures,
+            info.screen,
+            active_mon,
+            mon_count,
+        )
+        .is_some_and(|f| f != self.slots)
+        {
             items.push(ToolbarItem::FitPictures);
         }
         items.push(ToolbarItem::Snap);
@@ -94,9 +102,15 @@ impl LayoutStudio {
     pub fn sync_selected_to_monitor(&mut self, mon_count: usize) {
         let mc = mon_count.max(1);
         self.active_monitor = self.active_monitor.min(mc - 1);
-        let on_active = self.slots.get(self.selected).is_some_and(|s| slot_monitor(s, mc) == self.active_monitor);
+        let on_active = self
+            .slots
+            .get(self.selected)
+            .is_some_and(|s| slot_monitor(s, mc) == self.active_monitor);
         if !on_active
-            && let Some(first_on) = self.slots.iter().position(|s| slot_monitor(s, mc) == self.active_monitor)
+            && let Some(first_on) = self
+                .slots
+                .iter()
+                .position(|s| slot_monitor(s, mc) == self.active_monitor)
         {
             self.selected = first_on;
             self.dirty = true;
@@ -114,9 +128,17 @@ impl LayoutStudio {
 
     /// Processes controller buttons, sticks and triggers for Layout Studio.
     /// Returns `true` if the controller asked to save and close Studio.
-    pub fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
+    pub fn handle_pad(
+        &mut self,
+        pad: StudioPad,
+        info: &StudioInfo,
+        actions: &mut Vec<StudioAction>,
+    ) -> bool {
         let now = Instant::now();
-        let dt = now.saturating_duration_since(self.pad.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
+        let dt = now
+            .saturating_duration_since(self.pad.last_move_tick)
+            .as_secs_f32()
+            .clamp(0.0, 0.05);
         self.pad.last_move_tick = now;
 
         if pad.style != self.pad.style || pad.connected != self.pad.connected {
@@ -135,7 +157,9 @@ impl LayoutStudio {
         let dirs = pad.buttons & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed_pad | self.repeat.step(dirs, now);
         let stick_active = pad.rx != 0.0 || pad.ry != 0.0;
-        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active) && !self.pad.using_pad {
+        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active)
+            && !self.pad.using_pad
+        {
             self.pad.using_pad = true;
             self.drag = None;
             self.dirty = true;
@@ -191,7 +215,11 @@ impl LayoutStudio {
                         self.pad.mode = PadMode::Adjust;
                         self.pad.moving = false;
                         // Edited by its picture, as a mouse grab is (`picture_rect`).
-                        if let Some(pic) = picture_rect(&self.slots[i], info.pictures.get(i).copied().flatten(), info.screen) {
+                        if let Some(pic) = picture_rect(
+                            &self.slots[i],
+                            info.pictures.get(i).copied().flatten(),
+                            info.screen,
+                        ) {
                             self.slots[i].rect = pic;
                             self.slots[i].keep_picture = true;
                             actions.push(StudioAction::Commit(self.slots.clone()));
@@ -199,7 +227,14 @@ impl LayoutStudio {
                         self.dirty = true;
                     }
                     if pressed_pad & pad::LSTICK != 0
-                        && let Some(f) = fit_pictures_on(&self.slots, &info.pictures, info.screen, self.active_monitor, mon_count).filter(|f| *f != self.slots)
+                        && let Some(f) = fit_pictures_on(
+                            &self.slots,
+                            &info.pictures,
+                            info.screen,
+                            self.active_monitor,
+                            mon_count,
+                        )
+                        .filter(|f| *f != self.slots)
                     {
                         self.slots = f;
                         actions.push(StudioAction::Commit(self.slots.clone()));
@@ -219,26 +254,33 @@ impl LayoutStudio {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
-                    if lt_pressed
-                        && let Some(i) = selected
-                    {
+                    if lt_pressed && let Some(i) = selected {
                         actions.push(StudioAction::ToggleMute(i));
                         self.dirty = true;
                     }
-                    if rt_pressed
-                        && let Some(i) = selected
-                    {
+                    if rt_pressed && let Some(i) = selected {
                         actions.push(StudioAction::ToggleZoom(i));
                         self.dirty = true;
                     }
                     if pressed_pad & (pad::LB | pad::RB) != 0 {
                         let presets = preset_list(self.slots.len(), mon_count);
                         let cur_slots = self.slots.clone();
-                        let cur_idx = presets.iter().position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots).unwrap_or(0) as i32;
+                        let cur_idx = presets
+                            .iter()
+                            .position(|(_, p, _)| {
+                                p.to_slots_for(self.slots.len(), mon_count) == cur_slots
+                            })
+                            .unwrap_or(0) as i32;
                         let step = if pressed_pad & pad::RB != 0 { 1 } else { -1 };
-                        let next = presets[(cur_idx + step).rem_euclid(presets.len() as i32) as usize].1.clone();
+                        let next = presets
+                            [(cur_idx + step).rem_euclid(presets.len() as i32) as usize]
+                            .1
+                            .clone();
                         self.slots = next.to_slots_for(self.slots.len(), mon_count);
-                        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
+                        self.active_monitor = self
+                            .slots
+                            .get(self.selected)
+                            .map_or(0, |s| slot_monitor(s, mon_count));
                         actions.push(StudioAction::Preset(next));
                         self.dirty = true;
                     }
@@ -279,13 +321,24 @@ impl LayoutStudio {
                         }
                         ToolbarItem::Preset(preset) => {
                             self.slots = preset.to_slots_for(self.slots.len(), mon_count);
-                            self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
+                            self.active_monitor = self
+                                .slots
+                                .get(self.selected)
+                                .map_or(0, |s| slot_monitor(s, mon_count));
                             self.drag = None;
                             actions.push(StudioAction::Preset(preset));
                             self.dirty = true;
                         }
                         ToolbarItem::FitPictures => {
-                            if let Some(f) = fit_pictures_on(&self.slots, &info.pictures, info.screen, self.active_monitor, mon_count).filter(|f| *f != self.slots) {
+                            if let Some(f) = fit_pictures_on(
+                                &self.slots,
+                                &info.pictures,
+                                info.screen,
+                                self.active_monitor,
+                                mon_count,
+                            )
+                            .filter(|f| *f != self.slots)
+                            {
                                 self.slots = f;
                                 self.drag = None;
                                 actions.push(StudioAction::Commit(self.slots.clone()));
@@ -310,7 +363,9 @@ impl LayoutStudio {
                     if new_len == 0 {
                         self.pad.mode = PadMode::Browse;
                     } else {
-                        self.pad.mode = PadMode::Toolbar { index: idx.min(new_len - 1) };
+                        self.pad.mode = PadMode::Toolbar {
+                            index: idx.min(new_len - 1),
+                        };
                     }
                 }
             }
@@ -336,9 +391,33 @@ impl LayoutStudio {
                         return false;
                     };
                     let fine = pad.lt;
-                    let dx = if fire & pad::RIGHT != 0 { 1 } else if fire & pad::LEFT != 0 { -1 } else { 0 };
-                    let dy = if fire & pad::DOWN != 0 { 1 } else if fire & pad::UP != 0 { -1 } else { 0 };
-                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, i, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen, mon_count) {
+                    let dx = if fire & pad::RIGHT != 0 {
+                        1
+                    } else if fire & pad::LEFT != 0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    let dy = if fire & pad::DOWN != 0 {
+                        1
+                    } else if fire & pad::UP != 0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    if (dx != 0 || dy != 0)
+                        && resize_pane_step(
+                            &mut self.slots,
+                            i,
+                            dx,
+                            dy,
+                            self.snap && !fine,
+                            fine,
+                            &info.pictures,
+                            info.screen,
+                            mon_count,
+                        )
+                    {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
@@ -349,7 +428,15 @@ impl LayoutStudio {
                         if mx != 0 || my != 0 {
                             bring_to_front(&mut self.slots, i, mon_count);
                             let cur = self.slots[i].rect;
-                            let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
+                            let next = move_rect_by(
+                                &self.slots,
+                                i,
+                                cur,
+                                mx,
+                                my,
+                                self.snap && !fine,
+                                mon_count,
+                            );
                             if next != cur {
                                 self.slots[i].rect = next;
                                 self.pad.moving = true;

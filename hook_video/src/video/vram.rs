@@ -7,10 +7,10 @@
 //! their own streaming pools gracefully without WDDM PCIe paging stutter, and never
 //! double-divides when WDDM has already lowered the per-process budget.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 
 use retour::GenericDetour;
 
@@ -18,7 +18,12 @@ use super::com::{self, Guid, IID_IDXGIFACTORY1, release, vcall};
 use crate::log;
 
 /// `IID_IDXGIAdapter3` (`{645967A4-1392-4310-A798-8053CE3E93FD}`).
-const IID_IDXGIADAPTER3: Guid = Guid(0x645967a4, 0x1392, 0x4310, [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd]);
+const IID_IDXGIADAPTER3: Guid = Guid(
+    0x645967a4,
+    0x1392,
+    0x4310,
+    [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd],
+);
 
 /// Headroom left for DWM, the PeerParty compositor, and shared frame textures (85% to copies).
 const USABLE_PCT: u64 = 85;
@@ -103,16 +108,20 @@ pub struct VkMemoryBudgetProperties {
 const VK_STRUCTURE_TYPE_MEMORY_BUDGET: u32 = 1000237000;
 const VK_MEMORY_HEAP_DEVICE_LOCAL_BIT: u32 = 1;
 
-type QueryVideoMemoryInfoFn = unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32;
+type QueryVideoMemoryInfoFn =
+    unsafe extern "system" fn(usize, u32, u32, *mut VideoMemoryInfo) -> i32;
 
 static QUERY_VIDEO_MEM: OnceLock<GenericDetour<QueryVideoMemoryInfoFn>> = OnceLock::new();
-static ADAPTER_VRAM: LazyLock<Mutex<HashMap<usize, u64>>> = LazyLock::new(|| Mutex::new("video.vram.adapter_vram", Default::default()));
+static ADAPTER_VRAM: LazyLock<Mutex<HashMap<usize, u64>>> =
+    LazyLock::new(|| Mutex::new("video.vram.adapter_vram", Default::default()));
 static LOGGED_DXGI: AtomicBool = AtomicBool::new(false);
 static LOGGED_VK: AtomicBool = AtomicBool::new(false);
 
 /// Fair-share divisor (`2..=16`) when `PEERPARTY_VRAM_SHARE` is enabled, else None.
 pub fn share() -> Option<u32> {
-    crate::config::HookConfig::global().vram_share.filter(|&n| n >= 2)
+    crate::config::HookConfig::global()
+        .vram_share
+        .filter(|&n| n >= 2)
 }
 
 /// Computes the fair-share VRAM budget cap for one copy out of `share`, never exceeding
@@ -138,7 +147,9 @@ pub fn install_dxgi() -> bool {
     if dxgi.is_null() {
         return false;
     }
-    let Some(create_ptr) = com::proc(dxgi, c"CreateDXGIFactory1") else { return false };
+    let Some(create_ptr) = com::proc(dxgi, c"CreateDXGIFactory1") else {
+        return false;
+    };
     type CreateFactory1 = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
     let create: CreateFactory1 = unsafe { std::mem::transmute(create_ptr) };
     let mut factory = 0usize;
@@ -328,12 +339,22 @@ mod tests {
                 memory_heaps: [VkMemoryHeap::default(); 16],
             },
         };
-        props.memory_properties.memory_heaps[0] = VkMemoryHeap { size: 8 * GIB, flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT };
-        props.memory_properties.memory_heaps[1] = VkMemoryHeap { size: 16 * GIB, flags: 0 };
+        props.memory_properties.memory_heaps[0] = VkMemoryHeap {
+            size: 8 * GIB,
+            flags: VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+        };
+        props.memory_properties.memory_heaps[1] = VkMemoryHeap {
+            size: 16 * GIB,
+            flags: 0,
+        };
 
         clamp_vulkan_budget_with(&mut props, 2);
 
-        assert_eq!(budget.heap_budget[0], (8 * GIB * 85 / 100) / 2, "device-local heap capped");
+        assert_eq!(
+            budget.heap_budget[0],
+            (8 * GIB * 85 / 100) / 2,
+            "device-local heap capped"
+        );
         assert_eq!(budget.heap_budget[1], 12 * GIB, "system RAM heap untouched");
     }
 }

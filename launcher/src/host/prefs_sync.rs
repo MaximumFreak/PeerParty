@@ -38,7 +38,10 @@ impl PrefsSync {
                 }
             })
             .ok();
-        PrefsSync { tx: Some(tx), thread }
+        PrefsSync {
+            tx: Some(tx),
+            thread,
+        }
     }
 
     /// Saves the overlay's `prefs` for the game `key` (soon, on the saving thread).

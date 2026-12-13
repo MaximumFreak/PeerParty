@@ -28,18 +28,23 @@ const TO_CLIENT: &str = "steam:p2p:gc";
 
 /// Game server hosts this client has sent to: their replies need no accepting, as on
 /// Steam, where the session the client opened carries both ways.
-static CONTACTED: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashSet<peerparty_core::PeerId>>> =
-    std::sync::LazyLock::new(Default::default);
+static CONTACTED: std::sync::LazyLock<
+    peerparty_core::sync::Mutex<std::collections::HashSet<peerparty_core::PeerId>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// The channels each side has used with each remote SteamID (client side false, game
 /// server side true): Steam ends a session when the last of them is closed.
-static USED: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>>> =
-    std::sync::LazyLock::new(Default::default);
+static USED: std::sync::LazyLock<
+    peerparty_core::sync::Mutex<
+        std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
 
 /// `(server_ip, server_port)` connections handled locally by `InitiateGameConnection` so
 /// `TerminateGameConnection` can finish as a clean no-op without hitting `steam_api`.
-static GAME_CONNS: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashSet<(u32, u16)>>> =
-    std::sync::LazyLock::new(Default::default);
+static GAME_CONNS: std::sync::LazyLock<
+    peerparty_core::sync::Mutex<std::collections::HashSet<(u32, u16)>>,
+> = std::sync::LazyLock::new(Default::default);
 const MAX_GAME_CONNS: usize = 64;
 
 const GAME_CONN_MAGIC: &[u8; 4] = b"PPGC";
@@ -114,7 +119,10 @@ fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
         return crate::steam::gs::my_server_id() != 0 || crate::net::vlan::active();
     }
     let v4 = std::net::Ipv4Addr::from(server_ip);
-    if v4.is_loopback() || peerparty_core::fwd::is_vlan_ip(v4) || peerparty_core::fwd::is_stand_in(v4) {
+    if v4.is_loopback()
+        || peerparty_core::fwd::is_vlan_ip(v4)
+        || peerparty_core::fwd::is_stand_in(v4)
+    {
         return true;
     }
     if let Some(lan) = lan() {
@@ -127,7 +135,10 @@ fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
 }
 
 fn used(server: bool, remote: u64, chan: i32) {
-    crate::sys::lock(&USED).entry((server, remote)).or_default().insert(chan);
+    crate::sys::lock(&USED)
+        .entry((server, remote))
+        .or_default()
+        .insert(chan);
 }
 
 /// Closes one channel; true when it was the last one with that remote.
@@ -145,21 +156,39 @@ fn close_used(server: bool, remote: u64, chan: i32) -> bool {
 }
 
 /// The sockets a session with `remote` rides, as this side sees it.
-fn session_sockets(server: bool, remote: u64) -> Option<(peerparty_core::PeerId, &'static [&'static str])> {
+fn session_sockets(
+    server: bool,
+    remote: u64,
+) -> Option<(peerparty_core::PeerId, &'static [&'static str])> {
     if server {
         return Some((peer_of(remote)?, &[TO_SERVER, TO_CLIENT]));
     }
     let (peer, socket) = route(remote)?;
-    Some((peer, if socket == TO_SERVER { &[TO_SERVER, TO_CLIENT] } else { &[SOCKET] }))
+    Some((
+        peer,
+        if socket == TO_SERVER {
+            &[TO_SERVER, TO_CLIENT]
+        } else {
+            &[SOCKET]
+        },
+    ))
 }
 
 /// Steam's P2PSessionState_t for a session, or None when there is none (not asked
 /// for, or only asked for by the peer and not yet accepted).
 fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
     let (peer, sockets) = session_sockets(server, remote)?;
-    let infos: Vec<peerparty_core::ChanInfo> = sockets.iter().filter_map(|s| lan.channel_info(peer, s)).collect();
-    let open = infos.iter().any(|i| i.state == peerparty_core::ChanState::Open);
-    let connecting = !open && infos.iter().any(|i| i.state == peerparty_core::ChanState::Pending);
+    let infos: Vec<peerparty_core::ChanInfo> = sockets
+        .iter()
+        .filter_map(|s| lan.channel_info(peer, s))
+        .collect();
+    let open = infos
+        .iter()
+        .any(|i| i.state == peerparty_core::ChanState::Open);
+    let connecting = !open
+        && infos
+            .iter()
+            .any(|i| i.state == peerparty_core::ChanState::Pending);
     if !open && !connecting {
         return None;
     }
@@ -172,8 +201,16 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
         connecting: connecting as u8,
         error: 0,
         relay: 0,
-        bytes_queued: infos.iter().map(|i| i.held_bytes).sum::<usize>().min(i32::MAX as usize) as i32,
-        packets_queued: infos.iter().map(|i| i.held_packets).sum::<usize>().min(i32::MAX as usize) as i32,
+        bytes_queued: infos
+            .iter()
+            .map(|i| i.held_bytes)
+            .sum::<usize>()
+            .min(i32::MAX as usize) as i32,
+        packets_queued: infos
+            .iter()
+            .map(|i| i.held_packets)
+            .sum::<usize>()
+            .min(i32::MAX as usize) as i32,
         ip,
         port: 0,
     })
@@ -182,8 +219,9 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
 /// Whether a lost session is news: not reported for the same side and SteamID in the
 /// last two seconds.
 fn first_failure(server: bool, remote: u64) -> bool {
-    static LAST: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>>> =
-        std::sync::LazyLock::new(Default::default);
+    static LAST: std::sync::LazyLock<
+        peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
     let mut m = crate::sys::lock(&LAST);
     let now = std::time::Instant::now();
     m.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(2));
@@ -228,7 +266,8 @@ struct AuthResponse {
     owner: u64,
 }
 
-const _: () = assert!(std::mem::offset_of!(AuthResponse, owner) == 12 && size_of::<AuthResponse>() == 20);
+const _: () =
+    assert!(std::mem::offset_of!(AuthResponse, owner) == 12 && size_of::<AuthResponse>() == 20);
 
 fn lan() -> Option<&'static Lan> {
     net::lan()
@@ -281,7 +320,8 @@ struct PeerExtUsage {
 
 #[derive(Default)]
 struct ExtInbox {
-    queues: std::collections::HashMap<(bool, i32), std::collections::VecDeque<peerparty_core::Packet>>,
+    queues:
+        std::collections::HashMap<(bool, i32), std::collections::VecDeque<peerparty_core::Packet>>,
     peers: std::collections::HashMap<peerparty_core::PeerId, PeerExtUsage>,
     total_packets: usize,
     total_bytes: usize,
@@ -345,7 +385,10 @@ impl ExtInbox {
     }
 
     fn peek_len(&self, server: bool, chan: i32) -> Option<usize> {
-        self.queues.get(&(server, chan))?.front().map(|p| p.data.len())
+        self.queues
+            .get(&(server, chan))?
+            .front()
+            .map(|p| p.data.len())
     }
 
     fn take(&mut self, server: bool, chan: i32) -> Option<peerparty_core::Packet> {
@@ -379,7 +422,13 @@ impl ExtInbox {
         }
     }
 
-    fn drop_channel(&mut self, server: bool, peer: peerparty_core::PeerId, socket: Option<&str>, chan: i32) {
+    fn drop_channel(
+        &mut self,
+        server: bool,
+        peer: peerparty_core::PeerId,
+        socket: Option<&str>,
+        chan: i32,
+    ) {
         let key = (server, chan);
         let mut removed = Vec::new();
         if let Some(q) = self.queues.get_mut(&key) {
@@ -453,7 +502,13 @@ fn sender(p: &peerparty_core::Packet) -> u64 {
 
 // ---- ISteamNetworking (client and game server) ----
 
-fn p2p_send<const SERVER: bool>(remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
+fn p2p_send<const SERVER: bool>(
+    remote: u64,
+    data: *const u8,
+    len: u32,
+    kind: i32,
+    chan: i32,
+) -> bool {
     if !SERVER {
         crate::steam::gs::note_join_activity();
     }
@@ -473,7 +528,11 @@ fn p2p_send<const SERVER: bool>(remote: u64, data: *const u8, len: u32, kind: i3
     if (data.is_null() && len > 0) || len as usize > isize::MAX as usize {
         return false;
     }
-    let body = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+    let body = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len as usize) }
+    };
     // EP2PSend: 0 unreliable, 1 unreliable no delay, 2 reliable, 3 reliable buffered.
     let reliable = kind >= 2;
     if !SERVER && socket == TO_SERVER {
@@ -485,7 +544,9 @@ fn p2p_send<const SERVER: bool>(remote: u64, data: *const u8, len: u32, kind: i3
     let r = lan.send(peer, socket, wire_chan, &wire_body, reliable, true, true);
     crate::log_throttled!(4, |n| {
         if SERVER {
-            log!("steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
+            log!(
+                "steam-lan game server SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}"
+            )
         } else {
             log!("steam-lan SendP2PPacket n={n} to {remote} {len} bytes ch={chan} -> {r:?}")
         }
@@ -503,7 +564,13 @@ fn p2p_available<const SERVER: bool>(size: *mut u32, chan: i32) -> bool {
     true
 }
 
-fn p2p_read<const SERVER: bool>(dest: *mut u8, cap: u32, size: *mut u32, remote: *mut u64, chan: i32) -> bool {
+fn p2p_read<const SERVER: bool>(
+    dest: *mut u8,
+    cap: u32,
+    size: *mut u32,
+    remote: *mut u64,
+    chan: i32,
+) -> bool {
     let Some(mut p) = lan().and_then(|l| take_packet(l, SERVER, chan)) else {
         return false;
     };
@@ -530,7 +597,11 @@ fn p2p_accept<const SERVER: bool>(remote: u64) -> bool {
     let (peer, socket) = if SERVER {
         (peer_of(remote), TO_SERVER)
     } else {
-        let sock = if crate::steam::gs::is_server(remote) { TO_CLIENT } else { SOCKET };
+        let sock = if crate::steam::gs::is_server(remote) {
+            TO_CLIENT
+        } else {
+            SOCKET
+        };
         (route(remote).map(|(p, _)| p), sock)
     };
     match (lan(), peer) {
@@ -562,7 +633,11 @@ fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
     } else {
         match (lan(), route(remote)) {
             (Some(lan), Some((p, socket))) => {
-                let recv_socket = if socket == TO_SERVER { TO_CLIENT } else { SOCKET };
+                let recv_socket = if socket == TO_SERVER {
+                    TO_CLIENT
+                } else {
+                    SOCKET
+                };
                 crate::sys::lock(&EXT_INBOX).drop_peer(false, p, Some(recv_socket));
                 lan.close(p, Some(socket));
                 if socket == TO_SERVER {
@@ -579,11 +654,22 @@ fn p2p_close_session<const SERVER: bool>(remote: u64) -> bool {
 /// Closing the last channel used with a player ends the session, as on Steam.
 fn p2p_close_channel<const SERVER: bool>(remote: u64, chan: i32) -> bool {
     let (peer, recv_socket) = if SERVER {
-        let Some(p) = peer_of(remote) else { return false };
+        let Some(p) = peer_of(remote) else {
+            return false;
+        };
         (p, TO_SERVER)
     } else {
-        let Some((p, socket)) = route(remote) else { return false };
-        (p, if socket == TO_SERVER { TO_CLIENT } else { SOCKET })
+        let Some((p, socket)) = route(remote) else {
+            return false;
+        };
+        (
+            p,
+            if socket == TO_SERVER {
+                TO_CLIENT
+            } else {
+                SOCKET
+            },
+        )
     };
     if !is_direct_channel(chan) {
         let mut ext = crate::sys::lock(&EXT_INBOX);
@@ -641,8 +727,28 @@ macro_rules! p2p_vtable {
     };
 }
 
-p2p_vtable!(networking, false, send_p2p_packet, is_p2p_packet_available, read_p2p_packet, accept_session, close_session, close_channel, get_session_state);
-p2p_vtable!(server_networking, true, gs_send, gs_available, gs_read, gs_accept, gs_close, gs_close_channel, gs_session_state);
+p2p_vtable!(
+    networking,
+    false,
+    send_p2p_packet,
+    is_p2p_packet_available,
+    read_p2p_packet,
+    accept_session,
+    close_session,
+    close_channel,
+    get_session_state
+);
+p2p_vtable!(
+    server_networking,
+    true,
+    gs_send,
+    gs_available,
+    gs_read,
+    gs_accept,
+    gs_close,
+    gs_close_channel,
+    gs_session_state
+);
 
 // ---- ISteamUser ----
 
@@ -813,7 +919,9 @@ vtable_group! {
 
 pub fn on_event(ev: &Event) {
     match ev {
-        Event::ChanRequest { peer, socket } if socket == TO_CLIENT && crate::sys::lock(&CONTACTED).contains(peer) => {
+        Event::ChanRequest { peer, socket }
+            if socket == TO_CLIENT && crate::sys::lock(&CONTACTED).contains(peer) =>
+        {
             if let Some(lan) = lan() {
                 lan.accept(*peer, TO_CLIENT);
             }
@@ -860,7 +968,10 @@ pub fn on_event(ev: &Event) {
                 SOCKET
             };
             crate::sys::lock(&EXT_INBOX).drop_peer(!client_side, *peer, Some(recv_socket));
-            let fail = bytes(&ConnectFail { remote, error: P2P_TIMEOUT });
+            let fail = bytes(&ConnectFail {
+                remote,
+                error: P2P_TIMEOUT,
+            });
             if client_side {
                 crate::steam::inject(P2P_SESSION_CONNECT_FAIL, fail);
             } else {
@@ -922,31 +1033,52 @@ mod tests {
         let mut buf = [0u8; 256];
         let n = write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, id, &proof);
         assert_eq!(n as usize, GAME_CONN_LEN);
-        assert_eq!(verify_game_conn_blob(&buf[..n as usize]), GameConnBlob::Valid(peer));
+        assert_eq!(
+            verify_game_conn_blob(&buf[..n as usize]),
+            GameConnBlob::Valid(peer)
+        );
         // Trailing padding (fixed-size buffer) still verifies cleanly.
         assert_eq!(verify_game_conn_blob(&buf), GameConnBlob::Valid(peer));
 
         // Tampered signature is rejected as Invalid (never NotOurs).
         let mut bad_sig = buf;
         bad_sig[GAME_CONN_LEN - 1] ^= 0xFF;
-        assert_eq!(verify_game_conn_blob(&bad_sig[..n as usize]), GameConnBlob::Invalid);
+        assert_eq!(
+            verify_game_conn_blob(&bad_sig[..n as usize]),
+            GameConnBlob::Invalid
+        );
 
         // Truncated PPGC blob is rejected as Invalid.
         assert_eq!(verify_game_conn_blob(&buf[..20]), GameConnBlob::Invalid);
 
         // Zero SteamID is rejected.
-        assert_eq!(write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, 0, &proof), 0);
+        assert_eq!(
+            write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, 0, &proof),
+            0
+        );
         // Buffer smaller than GAME_CONN_LEN writes nothing.
-        assert_eq!(write_game_conn_blob(buf.as_mut_ptr(), (GAME_CONN_LEN - 1) as i32, id, &proof), 0);
+        assert_eq!(
+            write_game_conn_blob(buf.as_mut_ptr(), (GAME_CONN_LEN - 1) as i32, id, &proof),
+            0
+        );
         // Non-PeerParty blob falls through cleanly as NotOurs.
-        assert_eq!(verify_game_conn_blob(b"real-steam-blob"), GameConnBlob::NotOurs);
+        assert_eq!(
+            verify_game_conn_blob(b"real-steam-blob"),
+            GameConnBlob::NotOurs
+        );
         assert_eq!(verify_game_conn_blob(&[]), GameConnBlob::NotOurs);
     }
 
     #[test]
     fn p2p_channel_encoding_preserves_32bit_channels_without_colliding() {
-        assert_eq!(encode_channel_packet(0, b"hi"), (0, std::borrow::Cow::Borrowed(&b"hi"[..])));
-        assert_eq!(encode_channel_packet(254, b"ok"), (254, std::borrow::Cow::Borrowed(&b"ok"[..])));
+        assert_eq!(
+            encode_channel_packet(0, b"hi"),
+            (0, std::borrow::Cow::Borrowed(&b"hi"[..]))
+        );
+        assert_eq!(
+            encode_channel_packet(254, b"ok"),
+            (254, std::borrow::Cow::Borrowed(&b"ok"[..]))
+        );
 
         for &ch in &[255, 256, -1, 11_525_103, 11_525_359] {
             let (wire_chan, wire_body) = encode_channel_packet(ch, b"payload");
@@ -1040,7 +1172,10 @@ mod tests {
         for ch in 1000..(1000 + MAX_EXT_PEER_CHANNELS as i32 + 10) {
             inbox.push(false, mk(p1, ch, b"x"));
         }
-        assert_eq!(inbox.peers.get(&p1).unwrap().channels.len(), MAX_EXT_PEER_CHANNELS);
+        assert_eq!(
+            inbox.peers.get(&p1).unwrap().channels.len(),
+            MAX_EXT_PEER_CHANNELS
+        );
         assert_eq!(inbox.total_packets, MAX_EXT_PEER_CHANNELS);
         inbox.push(false, mk(p2, 9999, b"friend"));
         assert_eq!(inbox.peek_len(false, 9999), Some(6));

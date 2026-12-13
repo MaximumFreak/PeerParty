@@ -12,13 +12,15 @@
 //! Search filters run here on every lobby the LAN returns, with Steam's comparisons
 //! (lobby value against the filter's value).
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::Instant;
 
-use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value};
+use peerparty_core::{
+    Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value,
+};
 
 use crate::log;
 use crate::net;
@@ -160,13 +162,20 @@ struct State {
 impl State {
     fn note_lobby_entered(&mut self, lobby: u64, roster: impl IntoIterator<Item = PeerId>) {
         self.pending_enter.remove(&lobby);
-        self.entered_members.insert(lobby, roster.into_iter().collect());
+        self.entered_members
+            .insert(lobby, roster.into_iter().collect());
     }
 
     /// Called on `Event::JoinDone(Ok)`. Returns `true` if `roster` already includes `me`
     /// (so `LobbyEnter_t` can fire immediately), or `false` if `LobbyEnter_t` is deferred
     /// until the initial `Msg::State` arrives with our membership.
-    fn begin_join_enter(&mut self, lobby: u64, call: u64, me: PeerId, roster: impl IntoIterator<Item = PeerId>) -> bool {
+    fn begin_join_enter(
+        &mut self,
+        lobby: u64,
+        call: u64,
+        me: PeerId,
+        roster: impl IntoIterator<Item = PeerId>,
+    ) -> bool {
         let members: HashSet<PeerId> = roster.into_iter().collect();
         let ready = members.contains(&me);
         self.entered_members.insert(lobby, members);
@@ -180,7 +189,12 @@ impl State {
 
     /// Completes a deferred `LobbyEnter_t` once `roster` contains `me`, seeding
     /// `entered_members` with the full initial roster and returning the original call handle.
-    fn finish_pending_enter(&mut self, lobby: u64, me: PeerId, roster: impl IntoIterator<Item = PeerId>) -> Option<u64> {
+    fn finish_pending_enter(
+        &mut self,
+        lobby: u64,
+        me: PeerId,
+        roster: impl IntoIterator<Item = PeerId>,
+    ) -> Option<u64> {
         if !self.pending_enter.contains_key(&lobby) {
             return None;
         }
@@ -239,7 +253,8 @@ fn steam_lobby(core: &str) -> Option<u64> {
 }
 
 fn new_lobby_id() -> u64 {
-    let account = u32::from_le_bytes(peerparty_core::PeerId::random().0[..4].try_into().unwrap()) | 1;
+    let account =
+        u32::from_le_bytes(peerparty_core::PeerId::random().0[..4].try_into().unwrap()) | 1;
     // Public universe, chat account, k_EChatInstanceFlagLobby | k_EChatInstanceFlagMMSLobby.
     (1u64 << 56) | (8u64 << 52) | (0x60000u64 << 32) | account as u64
 }
@@ -298,7 +313,10 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
                 .map(|(p, _)| p)
                 .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
         })?;
-    crate::sys::lock(&S).known.entry(lobby).or_insert_with(|| found.clone());
+    crate::sys::lock(&S)
+        .known
+        .entry(lobby)
+        .or_insert_with(|| found.clone());
     Some(found)
 }
 
@@ -343,20 +361,30 @@ fn leave_other_regular(kept: u64) {
         .collect();
     let kinds: Vec<(u64, i64)> = mine.iter().map(|(id, kind, _)| (*id, *kind)).collect();
     for id in regular_to_leave(&kinds, kept) {
-        let Some((_, _, core)) = mine.iter().find(|(i, ..)| *i == id) else { continue };
+        let Some((_, _, core)) = mine.iter().find(|(i, ..)| *i == id) else {
+            continue;
+        };
         let r = lan.leave(core);
         forget_lobby(id);
-        log!("steam-lan entering lobby {kept} leaves lobby {id} (one regular lobby at a time, as on Steam): {r:?}");
+        log!(
+            "steam-lan entering lobby {kept} leaves lobby {id} (one regular lobby at a time, as on Steam): {r:?}"
+        );
     }
 }
 
 /// The lobbies (id, type) to leave on entering `kept`: every other regular one, none
 /// when `kept` is invisible.
 fn regular_to_leave(mine: &[(u64, i64)], kept: u64) -> Vec<u64> {
-    if mine.iter().any(|(id, kind)| *id == kept && *kind == TYPE_INVISIBLE) {
+    if mine
+        .iter()
+        .any(|(id, kind)| *id == kept && *kind == TYPE_INVISIBLE)
+    {
         return Vec::new();
     }
-    mine.iter().filter(|(id, kind)| *id != kept && *kind != TYPE_INVISIBLE).map(|(id, _)| *id).collect()
+    mine.iter()
+        .filter(|(id, kind)| *id != kept && *kind != TYPE_INVISIBLE)
+        .map(|(id, _)| *id)
+        .collect()
 }
 
 pub fn current_lobby() -> Option<Lobby> {
@@ -388,7 +416,8 @@ pub fn own_lobby_id() -> Option<u64> {
 }
 
 fn is_hidden(key: &str) -> bool {
-    key.len() >= HIDDEN.len() && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+    key.len() >= HIDDEN.len()
+        && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
 }
 
 fn attr<'a>(l: &'a Lobby, key: &str) -> Option<&'a Attr> {
@@ -400,7 +429,14 @@ fn text(l: &Lobby, key: &str) -> Option<String> {
 }
 
 fn visible_text(l: &Lobby, key: &str) -> Option<String> {
-    (!is_hidden(key)).then(|| l.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())).flatten()
+    (!is_hidden(key))
+        .then(|| {
+            l.attrs
+                .iter()
+                .find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key))
+                .map(|a| a.value.text())
+        })
+        .flatten()
 }
 
 fn visible(attrs: &[Attr]) -> Vec<&Attr> {
@@ -520,7 +556,10 @@ fn filtered(results: &[Lobby], w: &Wanted) -> Vec<Lobby> {
     // key last), so the first filter added decides first.
     if !w.near.is_empty() {
         hits.sort_by_cached_key(|l| {
-            w.near.iter().map(|(k, target)| lobby_int(l, k).map_or(u64::MAX, |v| v.abs_diff(*target))).collect::<Vec<u64>>()
+            w.near
+                .iter()
+                .map(|(k, target)| lobby_int(l, k).map_or(u64::MAX, |v| v.abs_diff(*target)))
+                .collect::<Vec<u64>>()
         });
     }
     hits.truncate(w.max_results.unwrap_or(50));
@@ -599,7 +638,11 @@ fn server_text(ip: u32, port: u16, server: u64) -> String {
 
 fn parse_server(v: &str) -> Option<(u32, u16, u64)> {
     let mut it = v.split(':');
-    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ))
 }
 
 vtable_group! {
@@ -974,9 +1017,15 @@ vtable_group! {
 // ---- LAN events -> Steam callbacks ----
 
 fn chat_update(lobby: u64, changed: u64, making_change: u64, state: u32) {
-    crate::log::throttled_key(("steam-lan chat update", &lobby, &changed, &state), 2, |n| {
-        log!("steam-lan LobbyChatUpdate lobby {lobby}: {changed} (by {making_change}) state {state:#x} n={n}")
-    });
+    crate::log::throttled_key(
+        ("steam-lan chat update", &lobby, &changed, &state),
+        2,
+        |n| {
+            log!(
+                "steam-lan LobbyChatUpdate lobby {lobby}: {changed} (by {making_change}) state {state:#x} n={n}"
+            )
+        },
+    );
     crate::steam::inject(
         LOBBY_CHAT_UPDATE,
         bytes(&LobbyChatUpdateT {
@@ -1002,7 +1051,8 @@ pub fn tick() {
     let mut inbox = std::mem::take(&mut crate::sys::lock(&S).chat_inbox);
     let me = lan.me();
     let heard = inbox.sort(fresh, Instant::now(), CHAT_MAX, |lobby, who| {
-        lan.lobby(&core_id(lobby)).is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
+        lan.lobby(&core_id(lobby))
+            .is_some_and(|l| l.member(me).is_some() && l.member(who).is_some())
     });
     crate::sys::lock(&S).chat_inbox = inbox;
     for (lobby, who, data) in heard {
@@ -1017,7 +1067,10 @@ pub fn on_event(ev: &Event) {
             lan.accept(*peer, socket);
         }
         Event::SearchDone { search, results } => {
-            let mine = crate::sys::lock(&S).search.as_ref().is_some_and(|(s, _, _)| s == search);
+            let mine = crate::sys::lock(&S)
+                .search
+                .as_ref()
+                .is_some_and(|(s, _, _)| s == search);
             if mine {
                 let (call, count) = finish_search(results);
                 log!("steam-lan RequestLobbyList found {count}");
@@ -1035,8 +1088,13 @@ pub fn on_event(ev: &Event) {
                 data_update(lobby, lobby, found.is_some());
             }
         }
-        Event::JoinDone { lobby: core, result } => {
-            let Some(lobby) = steam_lobby(core) else { return };
+        Event::JoinDone {
+            lobby: core,
+            result,
+        } => {
+            let Some(lobby) = steam_lobby(core) else {
+                return;
+            };
             let call = crate::sys::lock(&S).joins.remove(core).unwrap_or(0);
             let response = match result {
                 JoinResult::Ok => ENTER_SUCCESS,
@@ -1053,7 +1111,9 @@ pub fn on_event(ev: &Event) {
                     .map(|l| l.members.iter().map(|m| m.id).collect())
                     .unwrap_or_default();
                 if !crate::sys::lock(&S).begin_join_enter(lobby, call, lan.me(), roster) {
-                    log!("steam-lan JoinLobby {lobby}: waiting for initial roster before LobbyEnter");
+                    log!(
+                        "steam-lan JoinLobby {lobby}: waiting for initial roster before LobbyEnter"
+                    );
                     return;
                 }
                 note_latest(lobby);
@@ -1062,14 +1122,23 @@ pub fn on_event(ev: &Event) {
             enter_result(lobby, call, response);
         }
         Event::LobbyUpdated { lobby: core } => {
-            let Some(lobby) = steam_lobby(core) else { return };
+            let Some(lobby) = steam_lobby(core) else {
+                return;
+            };
             if crate::sys::lock(&S).is_pending_enter(lobby) {
                 let roster: Vec<PeerId> = lan
                     .lobby(core)
                     .map(|l| l.members.iter().map(|m| m.id).collect())
                     .unwrap_or_default();
-                if let Some(call) = crate::sys::lock(&S).finish_pending_enter(lobby, lan.me(), roster.iter().copied()) {
-                    log!("steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter", roster.len());
+                if let Some(call) = crate::sys::lock(&S).finish_pending_enter(
+                    lobby,
+                    lan.me(),
+                    roster.iter().copied(),
+                ) {
+                    log!(
+                        "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
+                        roster.len()
+                    );
                     note_latest(lobby);
                     leave_other_regular(lobby);
                     enter_result(lobby, call, ENTER_SUCCESS);
@@ -1081,24 +1150,44 @@ pub fn on_event(ev: &Event) {
             // A game server the owner announced since we last looked.
             let Some(l) = lan.lobby(core) else { return };
             if let Some(v) = text(&l, KEY_SERVER) {
-                let new = crate::sys::lock(&S).servers.insert(lobby, v.clone()).as_ref() != Some(&v);
+                let new = crate::sys::lock(&S)
+                    .servers
+                    .insert(lobby, v.clone())
+                    .as_ref()
+                    != Some(&v);
                 if let (true, Some((ip, port, server))) = (new, parse_server(&v)) {
                     crate::steam::inject(
                         LOBBY_GAME_CREATED,
-                        bytes(&LobbyGameCreatedT { lobby, server, ip, port }),
+                        bytes(&LobbyGameCreatedT {
+                            lobby,
+                            server,
+                            ip,
+                            port,
+                        }),
                     );
                 }
             }
         }
-        Event::MemberUpdated { lobby: core, member } => {
-            let Some(lobby) = steam_lobby(core) else { return };
+        Event::MemberUpdated {
+            lobby: core,
+            member,
+        } => {
+            let Some(lobby) = steam_lobby(core) else {
+                return;
+            };
             if crate::sys::lock(&S).is_pending_enter(lobby) {
                 return;
             }
             data_update(lobby, steam_id(*member), true);
         }
-        Event::MemberStatus { lobby: core, member, status } => {
-            let Some(lobby) = steam_lobby(core) else { return };
+        Event::MemberStatus {
+            lobby: core,
+            member,
+            status,
+        } => {
+            let Some(lobby) = steam_lobby(core) else {
+                return;
+            };
             let who = steam_id(*member);
             let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
             match status {
@@ -1108,8 +1197,15 @@ pub fn on_event(ev: &Event) {
                             .lobby(core)
                             .map(|l| l.members.iter().map(|m| m.id).collect())
                             .unwrap_or_default();
-                        if let Some(call) = crate::sys::lock(&S).finish_pending_enter(lobby, lan.me(), roster.iter().copied()) {
-                            log!("steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter", roster.len());
+                        if let Some(call) = crate::sys::lock(&S).finish_pending_enter(
+                            lobby,
+                            lan.me(),
+                            roster.iter().copied(),
+                        ) {
+                            log!(
+                                "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
+                                roster.len()
+                            );
                             note_latest(lobby);
                             leave_other_regular(lobby);
                             enter_result(lobby, call, ENTER_SUCCESS);
@@ -1151,7 +1247,11 @@ pub fn on_event(ev: &Event) {
                     }
                     crate::steam::inject(
                         LOBBY_KICKED,
-                        bytes(&LobbyKickedT { lobby, admin: owner, disconnected: 0 }),
+                        bytes(&LobbyKickedT {
+                            lobby,
+                            admin: owner,
+                            disconnected: 0,
+                        }),
                     );
                     publish_presence();
                 }
@@ -1168,7 +1268,11 @@ pub fn on_event(ev: &Event) {
                     }
                     crate::steam::inject(
                         LOBBY_KICKED,
-                        bytes(&LobbyKickedT { lobby, admin: 0, disconnected: 1 }),
+                        bytes(&LobbyKickedT {
+                            lobby,
+                            admin: 0,
+                            disconnected: 1,
+                        }),
                     );
                     publish_presence();
                 }
@@ -1201,14 +1305,26 @@ mod tests {
         assert_eq!((id >> 52) & 0xf, 8, "chat account");
         assert_eq!((id >> 32) & 0xfffff, 0x60000, "lobby instance flags");
         assert_eq!(steam_lobby(&core_id(id)), Some(id));
-        assert_eq!(steam_lobby("0123abcd"), None, "EOS lobby ids aren't Steam's");
+        assert_eq!(
+            steam_lobby("0123abcd"),
+            None,
+            "EOS lobby ids aren't Steam's"
+        );
     }
 
     #[test]
     fn filters_compare_the_lobby_value_with_the_filters() {
         let mut l = Lobby::new(NS);
-        l.attrs.push(Attr { key: "level".into(), value: Value::Str("5".into()), public: true });
-        l.attrs.push(Attr { key: "mode".into(), value: Value::Str("coop".into()), public: true });
+        l.attrs.push(Attr {
+            key: "level".into(),
+            value: Value::Str("5".into()),
+            public: true,
+        });
+        l.attrs.push(Attr {
+            key: "mode".into(),
+            value: Value::Str("coop".into()),
+            public: true,
+        });
         let num = |v, c| passes(&l, &Filter::Num("level".into(), v, c));
         assert!(num(5, 0) && num(6, -1) && num(5, -2) && num(4, 1) && num(5, 2) && num(4, 3));
         assert!(!num(5, -1) && !num(5, 1) && !num(5, 3));
@@ -1223,15 +1339,35 @@ mod tests {
         let lobby = |id: &str, level: &str, region: &str| {
             let mut l = Lobby::new(NS);
             l.id = id.into();
-            l.attrs.push(Attr { key: "level".into(), value: Value::Str(level.into()), public: true });
-            l.attrs.push(Attr { key: "region".into(), value: Value::Str(region.into()), public: true });
+            l.attrs.push(Attr {
+                key: "level".into(),
+                value: Value::Str(level.into()),
+                public: true,
+            });
+            l.attrs.push(Attr {
+                key: "region".into(),
+                value: Value::Str(region.into()),
+                public: true,
+            });
             l
         };
-        let all = [lobby("a", "10", "1"), lobby("b", "5", "9"), lobby("c", "5", "2"), lobby("d", "-9223372036854775808", "2")];
-        let w = Wanted { near: vec![("level".into(), 5), ("region".into(), 1)], ..Default::default() };
+        let all = [
+            lobby("a", "10", "1"),
+            lobby("b", "5", "9"),
+            lobby("c", "5", "2"),
+            lobby("d", "-9223372036854775808", "2"),
+        ];
+        let w = Wanted {
+            near: vec![("level".into(), 5), ("region".into(), 1)],
+            ..Default::default()
+        };
         let ids: Vec<String> = filtered(&all, &w).into_iter().map(|l| l.id).collect();
         assert_eq!(ids, ["c", "b", "a", "d"]);
-        let w = Wanted { max_results: Some(1), filters: vec![Filter::Num("region".into(), 2, 0)], ..Default::default() };
+        let w = Wanted {
+            max_results: Some(1),
+            filters: vec![Filter::Num("region".into(), 2, 0)],
+            ..Default::default()
+        };
         let ids: Vec<String> = filtered(&all, &w).into_iter().map(|l| l.id).collect();
         assert_eq!(ids, ["c"]);
     }
@@ -1254,7 +1390,10 @@ mod tests {
 
     #[test]
     fn game_server_round_trips() {
-        assert_eq!(parse_server(&server_text(0x0a000001, 27015, 42)), Some((0x0a000001, 27015, 42)));
+        assert_eq!(
+            parse_server(&server_text(0x0a000001, 27015, 42)),
+            Some((0x0a000001, 27015, 42))
+        );
     }
 
     #[test]
@@ -1267,27 +1406,64 @@ mod tests {
         // Case 1: initial Msg::State already landed before JoinDone is processed.
         let mut st = State::default();
         assert!(st.begin_join_enter(lobby, 10, me, [host, me]));
-        assert!(!st.on_member_joined(lobby, me, host), "existing host must not fire ENTERED");
-        assert!(!st.on_member_joined(lobby, me, me), "self must not fire ENTERED");
-        assert!(st.on_member_joined(lobby, me, third), "new peer after join fires ENTERED");
+        assert!(
+            !st.on_member_joined(lobby, me, host),
+            "existing host must not fire ENTERED"
+        );
+        assert!(
+            !st.on_member_joined(lobby, me, me),
+            "self must not fire ENTERED"
+        );
+        assert!(
+            st.on_member_joined(lobby, me, third),
+            "new peer after join fires ENTERED"
+        );
         // Leaving and rejoining fires ENTERED again.
         st.on_member_left(lobby, third);
-        assert!(st.on_member_joined(lobby, me, third), "rejoining peer fires ENTERED");
+        assert!(
+            st.on_member_joined(lobby, me, third),
+            "rejoining peer fires ENTERED"
+        );
 
         // Case 2: JoinDone arrived before Msg::State (only host or empty roster so far).
         let mut st = State::default();
-        assert!(!st.begin_join_enter(lobby, 11, me, [host]), "LobbyEnter must wait for self in roster");
+        assert!(
+            !st.begin_join_enter(lobby, 11, me, [host]),
+            "LobbyEnter must wait for self in roster"
+        );
         assert!(st.is_pending_enter(lobby));
-        assert_eq!(st.finish_pending_enter(lobby, me, [host]), None, "still missing self");
-        assert!(!st.on_member_joined(lobby, me, host), "suppressed while pending enter");
-        assert!(!st.on_member_left(lobby, third), "leave suppressed while pending enter");
+        assert_eq!(
+            st.finish_pending_enter(lobby, me, [host]),
+            None,
+            "still missing self"
+        );
+        assert!(
+            !st.on_member_joined(lobby, me, host),
+            "suppressed while pending enter"
+        );
+        assert!(
+            !st.on_member_left(lobby, third),
+            "leave suppressed while pending enter"
+        );
         // Initial Msg::State arrives with [host, me]: releases LobbyEnter with call 11 and seeds roster.
         assert_eq!(st.finish_pending_enter(lobby, me, [host, me]), Some(11));
         assert!(!st.is_pending_enter(lobby));
-        assert!(!st.on_member_joined(lobby, me, host), "host from initial snapshot suppressed");
-        assert!(!st.on_member_joined(lobby, me, me), "self from initial snapshot suppressed");
-        assert!(st.on_member_joined(lobby, me, third), "subsequent join fires ENTERED");
-        assert!(st.on_member_left(lobby, third), "leave after enter fires LEFT");
+        assert!(
+            !st.on_member_joined(lobby, me, host),
+            "host from initial snapshot suppressed"
+        );
+        assert!(
+            !st.on_member_joined(lobby, me, me),
+            "self from initial snapshot suppressed"
+        );
+        assert!(
+            st.on_member_joined(lobby, me, third),
+            "subsequent join fires ENTERED"
+        );
+        assert!(
+            st.on_member_left(lobby, third),
+            "leave after enter fires LEFT"
+        );
 
         // Case 3: Host creates lobby, then a joiner arrives.
         let mut st = State::default();
@@ -1301,8 +1477,15 @@ mod tests {
         let lobby = 777_001u64;
         let mut l = Lobby::new(NS);
         l.id = core_id(lobby);
-        l.attrs.push(Attr { key: "mode".into(), value: Value::Str("coop".into()), public: true });
-        l.members.push(peerparty_core::Member { id: PeerId::random(), attrs: Vec::new() });
+        l.attrs.push(Attr {
+            key: "mode".into(),
+            value: Value::Str("coop".into()),
+            public: true,
+        });
+        l.members.push(peerparty_core::Member {
+            id: PeerId::random(),
+            attrs: Vec::new(),
+        });
         {
             let mut st = crate::sys::lock(&S);
             st.results.push(lobby);
@@ -1320,8 +1503,18 @@ mod tests {
 
         let mut kbuf = [0 as c_char; 16];
         let mut vbuf = [0 as c_char; 16];
-        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, -1, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 0);
-        assert_eq!(unsafe { get_lobby_data_by_index(0, lobby, 0, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16) }, 1);
+        assert_eq!(
+            unsafe {
+                get_lobby_data_by_index(0, lobby, -1, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16)
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                get_lobby_data_by_index(0, lobby, 0, kbuf.as_mut_ptr(), 16, vbuf.as_mut_ptr(), 16)
+            },
+            1
+        );
 
         forget_lobby(lobby);
         {

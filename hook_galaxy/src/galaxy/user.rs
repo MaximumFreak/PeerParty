@@ -69,22 +69,46 @@ pub(super) fn user() -> Vec<(&'static str, usize)> {
         ("SignInServerKey", sign_in_1 as *const () as usize),
         ("SignInAuthorizationCode", sign_in_2 as *const () as usize),
         ("RequestUserData", request_user_data as *const () as usize),
-        ("IsUserDataAvailable", is_user_data_available as *const () as usize),
+        (
+            "IsUserDataAvailable",
+            is_user_data_available as *const () as usize,
+        ),
         ("GetUserData", get_user_data as *const () as usize),
         ("GetUserDataCopy", get_user_data_copy as *const () as usize),
         ("SetUserData", set_user_data as *const () as usize),
-        ("GetUserDataCount", get_user_data_count as *const () as usize),
-        ("GetUserDataByIndex", get_user_data_by_index as *const () as usize),
+        (
+            "GetUserDataCount",
+            get_user_data_count as *const () as usize,
+        ),
+        (
+            "GetUserDataByIndex",
+            get_user_data_by_index as *const () as usize,
+        ),
         ("DeleteUserData", delete_user_data as *const () as usize),
         // Older SDKs: no listener, and before 1.73 no user (this player's own data).
-        ("RequestUserData~0", request_user_data_0 as *const () as usize),
-        ("RequestUserData~1", request_user_data_1 as *const () as usize),
+        (
+            "RequestUserData~0",
+            request_user_data_0 as *const () as usize,
+        ),
+        (
+            "RequestUserData~1",
+            request_user_data_1 as *const () as usize,
+        ),
         ("SetUserData~2", set_user_data_2 as *const () as usize),
         ("DeleteUserData~1", delete_user_data_1 as *const () as usize),
         ("GetUserData~1", get_user_data_1 as *const () as usize),
-        ("GetUserDataCopy~3", get_user_data_copy_3 as *const () as usize),
-        ("GetUserDataCount~0", get_user_data_count_0 as *const () as usize),
-        ("GetUserDataByIndex~5", get_user_data_by_index_5 as *const () as usize),
+        (
+            "GetUserDataCopy~3",
+            get_user_data_copy_3 as *const () as usize,
+        ),
+        (
+            "GetUserDataCount~0",
+            get_user_data_count_0 as *const () as usize,
+        ),
+        (
+            "GetUserDataByIndex~5",
+            get_user_data_by_index_5 as *const () as usize,
+        ),
     ];
     v.dedup();
     v
@@ -123,7 +147,12 @@ pub(super) fn signed_in_now(listener: usize) {
             virt!(l, 1, fn());
         }
         for l in states {
-            virt!(l, 1, fn(u32), OPERATIONAL_STATE_SIGNED_IN | OPERATIONAL_STATE_LOGGED_ON);
+            virt!(
+                l,
+                1,
+                fn(u32),
+                OPERATIONAL_STATE_SIGNED_IN | OPERATIONAL_STATE_LOGGED_ON
+            );
         }
     });
 }
@@ -166,7 +195,11 @@ pub(super) fn user_data_of(user: Gid) -> Vec<(String, String)> {
     if id != 0 && id != my_id() {
         return Vec::new();
     }
-    crate::sys::lock(&S).user_data.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    crate::sys::lock(&S)
+        .user_data
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// User data changed or arrived: the call's listener and the global specific ones, and
@@ -174,7 +207,11 @@ pub(super) fn user_data_of(user: Gid) -> Vec<(String, String)> {
 pub(super) fn user_data_updated(id: u64, listener: usize) {
     let id = if id == 0 { my_id() } else { id };
     let specific = targets(SPECIFIC_USER_DATA, listener);
-    let own = if id == my_id() { targets(USER_DATA, 0) } else { Vec::new() };
+    let own = if id == my_id() {
+        targets(USER_DATA, 0)
+    } else {
+        Vec::new()
+    };
     later(move || {
         for l in specific {
             virt!(l, 1, fn(Gid), by_value(&id));
@@ -262,8 +299,12 @@ pub(super) fn old_shape(iface: Iface, name: &str) -> Option<usize> {
             (4, None) => sign_in_bare_4 as *const () as usize,
             _ => return None,
         },
-        (Iface::Matchmaking, _) if listener.is_none() => return super::matchmaking::matchmaking_old_shape(base, args),
-        (Iface::Friends, _) if listener.is_none() => return super::friends::friends_old_shape(base, args),
+        (Iface::Matchmaking, _) if listener.is_none() => {
+            return super::matchmaking::matchmaking_old_shape(base, args);
+        }
+        (Iface::Friends, _) if listener.is_none() => {
+            return super::friends::friends_old_shape(base, args);
+        }
         _ => return None,
     };
     Some(f)
@@ -272,4 +313,3 @@ pub(super) fn old_shape(iface: Iface, name: &str) -> Option<usize> {
 vmethod! { fn sign_in_steam(_this: usize, _ticket: usize, _size: u32, _name: usize, listener: usize) { signed_in_now(listener) } }
 vmethod! { fn sign_in_galaxy(_this: usize, _online: bool, _timeout: u32, listener: usize) { signed_in_now(listener) } }
 vmethod! { fn sign_in_xbox(_this: usize, _id: u64, listener: usize) { signed_in_now(listener) } }
-

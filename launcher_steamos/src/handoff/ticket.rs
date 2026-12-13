@@ -61,7 +61,11 @@ pub struct ConnectorTarget {
 
 impl From<&DrmDisplayInfo> for ConnectorTarget {
     fn from(d: &DrmDisplayInfo) -> Self {
-        Self { name: d.connector.clone(), width: d.width, height: d.height }
+        Self {
+            name: d.connector.clone(),
+            width: d.width,
+            height: d.height,
+        }
     }
 }
 
@@ -85,7 +89,12 @@ pub struct HandoffTicket {
 
 impl HandoffTicket {
     #[cfg(test)]
-    pub fn new(game_name: String, args: Vec<String>, connectors: Vec<ConnectorTarget>, now_unix: u64) -> Self {
+    pub fn new(
+        game_name: String,
+        args: Vec<String>,
+        connectors: Vec<ConnectorTarget>,
+        now_unix: u64,
+    ) -> Self {
         Self::new_with_steam(game_name, args, connectors, now_unix, true)
     }
 
@@ -160,7 +169,8 @@ pub fn game_requires_steam_client(
     }
     args.windows(2).any(|w| {
         w[0] == "--set"
-            && (w[1].eq_ignore_ascii_case("steam=official") || w[1].eq_ignore_ascii_case("network=official"))
+            && (w[1].eq_ignore_ascii_case("steam=official")
+                || w[1].eq_ignore_ascii_case("network=official"))
     })
 }
 
@@ -174,7 +184,8 @@ pub fn extra_suppressed_units(_requires_steam_client: bool) -> &'static [&'stati
 
 /// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.
 pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(exec).map_err(|e| format!("serialize handoff exec: {e}"))?;
+    let json =
+        serde_json::to_string_pretty(exec).map_err(|e| format!("serialize handoff exec: {e}"))?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -227,7 +238,13 @@ pub fn needs_gamescope_handoff(
 }
 
 /// Returns true if the configured split-screen layout or anchor monitor targets 2+ displays.
-pub fn layout_targets_multiple_monitors(layout: &str, custom_layout: &str, split_monitor: u8, players: u8, mon_count: usize) -> bool {
+pub fn layout_targets_multiple_monitors(
+    layout: &str,
+    custom_layout: &str,
+    split_monitor: u8,
+    players: u8,
+    mon_count: usize,
+) -> bool {
     if mon_count < 2 {
         return false;
     }
@@ -237,7 +254,10 @@ pub fn layout_targets_multiple_monitors(layout: &str, custom_layout: &str, split
     if layout.eq_ignore_ascii_case("custom")
         && let Some(slots) = peerparty_protocol::session::LayoutPreset::parse_slots(custom_layout)
     {
-        return slots.iter().take(usize::from(players.max(2))).any(|s| s.monitor > 0);
+        return slots
+            .iter()
+            .take(usize::from(players.max(2)))
+            .any(|s| s.monitor > 0);
     }
     false
 }
@@ -250,7 +270,8 @@ pub fn write_handoff_files(
     autostart_path: &Path,
     exe: &Path,
 ) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(ticket).map_err(|e| format!("serialize handoff ticket: {e}"))?;
+    let json = serde_json::to_string_pretty(ticket)
+        .map_err(|e| format!("serialize handoff ticket: {e}"))?;
     if let Some(parent) = ticket_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -277,7 +298,11 @@ pub fn write_handoff_files(
 /// Atomically consumes a pending handoff ticket via PID-scoped rename so concurrent
 /// `peerparty-handoff.service` and XDG autostart invocations can never double-launch.
 /// ALWAYS removes `autostart_path` and any claimed ticket so a failed launch can never loop.
-pub fn consume_handoff_files(ticket_path: &Path, autostart_path: &Path, now_unix: u64) -> Option<HandoffTicket> {
+pub fn consume_handoff_files(
+    ticket_path: &Path,
+    autostart_path: &Path,
+    now_unix: u64,
+) -> Option<HandoffTicket> {
     let _ = fs::remove_file(autostart_path);
     let claimed = ticket_path.with_extension(format!("json.{}.claimed", std::process::id()));
     fs::rename(ticket_path, &claimed).ok()?;
@@ -301,7 +326,8 @@ pub fn ticket_path() -> PathBuf {
 
 /// Resolves the user's XDG autostart file (`~/.config/autostart/peerparty-handoff.desktop`).
 pub fn autostart_path() -> Option<PathBuf> {
-    peerparty_launcher_rt::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config").map(|c| c.join("autostart").join(AUTOSTART_FILENAME))
+    peerparty_launcher_rt::os::linux::xdg_dir("XDG_CONFIG_HOME", ".config")
+        .map(|c| c.join("autostart").join(AUTOSTART_FILENAME))
 }
 
 /// Resolves the user's tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or `/run/user/<euid>`).
@@ -325,7 +351,10 @@ pub fn signal_curtain_dismiss() {
     {
         let dismiss = rt.join(CURTAIN_DISMISS_FILENAME);
         if fs::write(&dismiss, b"ready\n").is_ok() {
-            peerparty_launcher_rt::logging::shell_note(&format!("curtain: signaled session-ready ({})", dismiss.display()));
+            peerparty_launcher_rt::logging::shell_note(&format!(
+                "curtain: signaled session-ready ({})",
+                dismiss.display()
+            ));
         }
     }
 }
@@ -348,4 +377,3 @@ pub fn parse_running_sentinel_pid(content: &str) -> Option<u32> {
     }
     running.then_some(pid).flatten()
 }
-

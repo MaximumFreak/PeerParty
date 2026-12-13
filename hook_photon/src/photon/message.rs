@@ -9,9 +9,9 @@
 //! open with `POST /?init&app=..&protocol=GpBinaryV18 HTTP/1.1` whose body is the
 //! serialized token.
 
-use crate::util::crypto::Aes256;
 use super::value::*;
 use super::{gp16, gp18};
+use crate::util::crypto::Aes256;
 
 pub const MAGIC: u8 = 0xF3;
 
@@ -129,7 +129,8 @@ impl Proto {
                 *k & 0x7F
             }
         };
-        let encrypt = key.filter(|_| !matches!(k, kind::INIT | kind::INIT_RESPONSE | kind::DISCONNECT));
+        let encrypt =
+            key.filter(|_| !matches!(k, kind::INIT | kind::INIT_RESPONSE | kind::DISCONNECT));
         let mut out = vec![MAGIC, k | if encrypt.is_some() { 0x80 } else { 0 }];
         match encrypt {
             Some(aes) => out.extend_from_slice(&aes.encrypt_cbc(&p)),
@@ -151,7 +152,9 @@ impl Proto {
         let plain;
         let body: &[u8] = if encrypted && k != kind::INIT && k != kind::INIT_RESPONSE {
             let aes = key.ok_or("encrypted message before the key exchange")?;
-            plain = aes.decrypt_cbc(&data[2..]).ok_or("message didn't decrypt")?;
+            plain = aes
+                .decrypt_cbc(&data[2..])
+                .ok_or("message didn't decrypt")?;
             &plain
         } else if encrypted {
             return Err("init marked encrypted");
@@ -164,16 +167,25 @@ impl Proto {
             kind::INIT_RESPONSE => Msg::InitResponse,
             kind::OPERATION => {
                 let code = r.u8()?;
-                Msg::Request(Request { code, params: self.read_params(&mut r)? })
+                Msg::Request(Request {
+                    code,
+                    params: self.read_params(&mut r)?,
+                })
             }
             kind::OPERATION_RESPONSE => Msg::Response(self.read_response(&mut r)?),
             kind::EVENT => {
                 let code = r.u8()?;
-                Msg::Event(EventMsg { code, params: self.read_params(&mut r)? })
+                Msg::Event(EventMsg {
+                    code,
+                    params: self.read_params(&mut r)?,
+                })
             }
             kind::INTERNAL_REQUEST => {
                 let code = r.u8()?;
-                Msg::InternalRequest(Request { code, params: self.read_params(&mut r)? })
+                Msg::InternalRequest(Request {
+                    code,
+                    params: self.read_params(&mut r)?,
+                })
             }
             kind::INTERNAL_RESPONSE => Msg::InternalResponse(self.read_response(&mut r)?),
             kind::DISCONNECT => Msg::Disconnect(match self {
@@ -235,19 +247,29 @@ pub fn parse_hello(data: &[u8]) -> R<Hello> {
     if data.len() < 2 || (data[0] != MAGIC && data[0] != 0xFD) || data[1] != kind::INIT {
         return Err("first message isn't an Init");
     }
-    Ok(Hello { init: parse_init(&data[2..])?, token: None })
+    Ok(Hello {
+        init: parse_init(&data[2..])?,
+        token: None,
+    })
 }
 
 /// `POST /?init&app=<id>&clientversion=<a.b.c.d>&protocol=GpBinaryV18&sid=..[&IPv6]
 /// HTTP/1.1` + headers + a body holding the token as a serialized string.
 fn parse_http_init(data: &[u8]) -> R<Hello> {
-    let split = data.windows(4).position(|w| w == b"\r\n\r\n").ok_or("HTTP init without a body")?;
+    let split = data
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("HTTP init without a body")?;
     let head = std::str::from_utf8(&data[..split]).map_err(|_| "HTTP init head isn't text")?;
     let body = &data[split + 4..];
     let line = head.lines().next().unwrap_or("");
     let target = line.split(' ').nth(1).ok_or("HTTP init without a target")?;
     let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let mut init = Init { proto_major: 1, proto_minor: 8, ..Init::default() };
+    let mut init = Init {
+        proto_major: 1,
+        proto_minor: 8,
+        ..Init::default()
+    };
     let mut proto = None;
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));

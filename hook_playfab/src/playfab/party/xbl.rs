@@ -20,9 +20,9 @@
 //! changes are boxed and handed out by `PartyXblStartProcessingStateChanges`, freed at
 //! Finish, as in party.rs.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CString, c_char, c_void};
-use peerparty_core::sync::traced::Mutex;
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -86,12 +86,19 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance
     // it. Until those have exact signatures, a 32-bit game keeps its own SDK.
     if cfg!(target_arch = "x86") {
-        log!("party-xbl: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
+        log!(
+            "party-xbl: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is"
+        );
         return HashSet::new();
     }
     crate::host::swap::register(base, module_name, resolve);
-    let n = exports.iter().filter(|e| e.name.starts_with("PartyXbl")).count();
-    log!("party-xbl on for {module_name}: {n} PartyXbl functions are PeerParty's (Xbox users sign in to the LAN)");
+    let n = exports
+        .iter()
+        .filter(|e| e.name.starts_with("PartyXbl"))
+        .count();
+    log!(
+        "party-xbl on for {module_name}: {n} PartyXbl functions are PeerParty's (Xbox users sign in to the LAN)"
+    );
     HashSet::new()
 }
 
@@ -113,11 +120,17 @@ fn resolve(name: &str) -> Option<usize> {
         "PartyXblChatUserGetCustomContext" => get_context as *const () as usize,
         "PartyXblLocalChatUserGetAccessibilitySettings" => accessibility as *const () as usize,
         "PartyXblLocalChatUserGetRequiredChatPermissionInfo" => permission as *const () as usize,
-        "PartyXblLocalChatUserGetCrossNetworkCommunicationPrivacySetting" => privacy as *const () as usize,
+        "PartyXblLocalChatUserGetCrossNetworkCommunicationPrivacySetting" => {
+            privacy as *const () as usize
+        }
         "PartyXblGetErrorMessage" => error_message as *const () as usize,
         "PartyXblCompleteGetTokenAndSignatureRequest" => ok5 as *const () as usize,
-        "PartyXblSetMemoryCallbacks" | "PartyXblSetProfilingCallbacksForMethodEntryExit" => ok2 as *const () as usize,
-        "PartyXblGetMemoryCallbacks" | "PartyXblGetProfilingCallbacksForMethodEntryExit" => get_two as *const () as usize,
+        "PartyXblSetMemoryCallbacks" | "PartyXblSetProfilingCallbacksForMethodEntryExit" => {
+            ok2 as *const () as usize
+        }
+        "PartyXblGetMemoryCallbacks" | "PartyXblGetProfilingCallbacksForMethodEntryExit" => {
+            get_two as *const () as usize
+        }
         "PartyXblSetThreadAffinityMask" => ok_affinity as *const () as usize,
         "PartyXblGetThreadAffinityMask" => get_affinity as *const () as usize,
         _ => return None,
@@ -231,12 +244,29 @@ fn permissions_changed() {
     }
     let pairs: Vec<(usize, usize)> = with(|s| {
         let live = |u: &ChatUser| s.handles.contains(&user_ptr(u));
-        let locals: Vec<usize> = s.users.iter().filter(|u| u.local && live(u)).map(|u| user_ptr(u)).collect();
-        let remotes: Vec<usize> = s.users.iter().filter(|u| !u.local && live(u)).map(|u| user_ptr(u)).collect();
-        locals.iter().flat_map(|l| remotes.iter().map(move |r| (*l, *r))).collect()
+        let locals: Vec<usize> = s
+            .users
+            .iter()
+            .filter(|u| u.local && live(u))
+            .map(|u| user_ptr(u))
+            .collect();
+        let remotes: Vec<usize> = s
+            .users
+            .iter()
+            .filter(|u| !u.local && live(u))
+            .map(|u| user_ptr(u))
+            .collect();
+        locals
+            .iter()
+            .flat_map(|l| remotes.iter().map(move |r| (*l, *r)))
+            .collect()
     });
     for (local, target) in pairs {
-        push(PermissionChanged { kind: 2, local, target });
+        push(PermissionChanged {
+            kind: 2,
+            local,
+            target,
+        });
     }
 }
 
@@ -465,7 +495,11 @@ fn peer_of_xuid(xuid: u64) -> Option<peerparty_core::PeerId> {
     lan.peers()
         .into_iter()
         .map(|(p, _)| p)
-        .find(|p| lan.presence(*p).iter().any(|(k, v)| k == XUID_KEY && *v == want))
+        .find(|p| {
+            lan.presence(*p)
+                .iter()
+                .any(|(k, v)| k == XUID_KEY && *v == want)
+        })
         .or_else(|| crate::xboxlive::peer_of(xuid).filter(|p| *p != lan.me()))
 }
 
@@ -655,7 +689,10 @@ mod tests {
             assert_eq!(start(h, &mut n, &mut list), OK);
             assert_eq!(n, 1);
             let first = &*(*list as *const CreateLocalCompleted);
-            assert_eq!((first.kind, first.result, first.async_id, first.user), (0, 0, 7, u));
+            assert_eq!(
+                (first.kind, first.result, first.async_id, first.user),
+                (0, 0, 7, u)
+            );
             assert_eq!(finish(h, n, list), OK);
             assert_eq!(start(h, &mut n, &mut list), OK);
             assert_eq!(n, 0);
@@ -699,7 +736,16 @@ mod tests {
             // entity_ids rejects null-with-nonzero-count and implausible counts, and
             // emits a null mappings pointer when empty.
             assert_eq!(entity_ids(h, 1, std::ptr::null(), u3, 12), BAD);
-            assert_eq!(entity_ids(h, MAX_XUID_QUERY + 1, std::ptr::NonNull::<u64>::dangling().as_ptr(), u3, 13), BAD);
+            assert_eq!(
+                entity_ids(
+                    h,
+                    MAX_XUID_QUERY + 1,
+                    std::ptr::NonNull::<u64>::dangling().as_ptr(),
+                    u3,
+                    13
+                ),
+                BAD
+            );
             assert_eq!(entity_ids(h, 0, std::ptr::null(), u3, 14), OK);
             assert_eq!(start(h, &mut n, &mut list), OK);
             assert!(n >= 1);
@@ -710,7 +756,10 @@ mod tests {
 
             // PartyXblCleanup resets users, handles, and pending state changes.
             assert_eq!(cleanup(h), OK);
-            let (mut uc, mut ul) = (1u32, std::ptr::NonNull::<usize>::dangling().as_ptr().cast_const());
+            let (mut uc, mut ul) = (
+                1u32,
+                std::ptr::NonNull::<usize>::dangling().as_ptr().cast_const(),
+            );
             assert_eq!(get_users(h, &mut uc, &mut ul), OK);
             assert_eq!(uc, 0);
             assert!(ul.is_null());

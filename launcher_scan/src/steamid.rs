@@ -35,19 +35,29 @@ const MAX_ENTRIES: usize = 20_000;
 impl Game {
     /// Nothing looked through: for a game whose id is known already.
     pub fn none() -> Game {
-        Game { uses_steam: false, programs: Vec::new() }
+        Game {
+            uses_steam: false,
+            programs: Vec::new(),
+        }
     }
 
     /// Looks through `root` (the game's folder, else the exe's) and a few folders down,
     /// the shallow ones first, where the programs are: Unreal keeps `steam_api64.dll` in `Engine\Binaries\ThirdParty\Steamworks\<ver>\Win64`
     /// and the game's program in `<Game>\Binaries\Win64`.
     pub fn look(exe: &Path, root: Option<&Path>) -> Game {
-        let mut g = Game { uses_steam: false, programs: exe.parent().map(Path::to_path_buf).into_iter().collect() };
-        let Some(root) = root.or(exe.parent()) else { return g };
+        let mut g = Game {
+            uses_steam: false,
+            programs: exe.parent().map(Path::to_path_buf).into_iter().collect(),
+        };
+        let Some(root) = root.or(exe.parent()) else {
+            return g;
+        };
         let mut left = MAX_ENTRIES;
         let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0u8)]);
         'walk: while let Some((dir, depth)) = queue.pop_front() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
             let mut program = false;
             for e in entries.flatten() {
                 left = match left.checked_sub(1) {
@@ -65,7 +75,13 @@ impl Game {
                 g.uses_steam |= n == "steam_api.dll" || n == "steam_api64.dll";
                 program |= n.ends_with(".exe");
             }
-            if program && g.programs.len() < MAX_PROGRAM_DIRS && !g.programs.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(dir.as_os_str())) {
+            if program
+                && g.programs.len() < MAX_PROGRAM_DIRS
+                && !g
+                    .programs
+                    .iter()
+                    .any(|p| p.as_os_str().eq_ignore_ascii_case(dir.as_os_str()))
+            {
                 g.programs.push(dir);
             }
         }
@@ -98,8 +114,12 @@ fn library(exe: &Path) -> Option<String> {
     let install = exe.ancestors().find(|a| {
         let common = a.parent();
         let steamapps = common.and_then(Path::parent);
-        common.and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("common"))
-            && steamapps.and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+        common
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case("common"))
+            && steamapps
+                .and_then(Path::file_name)
+                .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
     })?;
     let dir = install.file_name()?.to_string_lossy().to_string();
     manifests(install.parent()?.parent()?)
@@ -122,7 +142,10 @@ fn any_library(exe: &Path) -> Option<String> {
     let all: Vec<String> = libs.iter().flat_map(|l| manifests(l)).collect();
     for folder in exe.ancestors().skip(1).filter_map(Path::file_name) {
         let folder = folder.to_string_lossy();
-        if let Some(text) = all.iter().find(|t| acf_value(t, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&folder))) {
+        if let Some(text) = all
+            .iter()
+            .find(|t| acf_value(t, "installdir").is_some_and(|d| d.eq_ignore_ascii_case(&folder)))
+        {
             return acf_value(text, "appid");
         }
     }
@@ -131,7 +154,9 @@ fn any_library(exe: &Path) -> Option<String> {
 
 /// The text of every `appmanifest_<id>.acf` in a library's `steamapps` folder.
 fn manifests(steamapps: &Path) -> Vec<String> {
-    let Ok(dir) = fs::read_dir(steamapps) else { return Vec::new() };
+    let Ok(dir) = fs::read_dir(steamapps) else {
+        return Vec::new();
+    };
     dir.flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
@@ -148,7 +173,11 @@ mod tests {
     #[test]
     fn finds_the_app_id_of_a_game_in_a_steam_library() {
         let lib = std::env::temp_dir().join(format!("peerparty-acf-{}", std::process::id()));
-        let game = lib.join("steamapps").join("common").join("Some Game").join("bin");
+        let game = lib
+            .join("steamapps")
+            .join("common")
+            .join("Some Game")
+            .join("bin");
         fs::create_dir_all(&game).unwrap();
         fs::write(
             lib.join("steamapps").join("appmanifest_42.acf"),
@@ -173,9 +202,18 @@ mod tests {
         fs::write(shipping.join("Game-Win64-Shipping.exe"), b"").unwrap();
         let starter = root.join("Game.exe");
         fs::write(&starter, b"").unwrap();
-        assert!(!Game::look(&starter, Some(&root)).missing(&starter), "no steam_api: not a Steam game");
+        assert!(
+            !Game::look(&starter, Some(&root)).missing(&starter),
+            "no steam_api: not a Steam game"
+        );
 
-        let api = root.join("Engine").join("Binaries").join("ThirdParty").join("Steamworks").join("Steamv157").join("Win64");
+        let api = root
+            .join("Engine")
+            .join("Binaries")
+            .join("ThirdParty")
+            .join("Steamworks")
+            .join("Steamv157")
+            .join("Win64");
         fs::create_dir_all(&api).unwrap();
         fs::write(api.join("steam_api64.dll"), b"").unwrap();
         let g = Game::look(&starter, Some(&root));
@@ -185,12 +223,25 @@ mod tests {
         // Next to the program the starter starts.
         fs::write(shipping.join("steam_appid.txt"), "480\n").unwrap();
         assert_eq!(quick_app_id(&starter), None);
-        assert_eq!(quick_app_id(&shipping.join("Game-Win64-Shipping.exe")).as_deref(), Some("480"));
-        assert_eq!(Game::look(&starter, Some(&root)).app_id(&starter).as_deref(), Some("480"));
+        assert_eq!(
+            quick_app_id(&shipping.join("Game-Win64-Shipping.exe")).as_deref(),
+            Some("480")
+        );
+        assert_eq!(
+            Game::look(&starter, Some(&root))
+                .app_id(&starter)
+                .as_deref(),
+            Some("480")
+        );
         // Next to the starter, which comes first.
         fs::write(root.join("steam_appid.txt"), "481").unwrap();
         assert_eq!(quick_app_id(&starter).as_deref(), Some("481"));
-        assert_eq!(Game::look(&starter, Some(&root)).app_id(&starter).as_deref(), Some("481"));
+        assert_eq!(
+            Game::look(&starter, Some(&root))
+                .app_id(&starter)
+                .as_deref(),
+            Some("481")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

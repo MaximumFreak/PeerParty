@@ -27,18 +27,30 @@ fn hash(prefix: &str, what: &str) -> String {
 
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
-    if debug() { a.to_string() } else { hash("peer", &a.to_string()) }
+    if debug() {
+        a.to_string()
+    } else {
+        hash("peer", &a.to_string())
+    }
 }
 
 /// Our own public address as logs show it: hidden but for the port (which tells NAT
 /// types apart), or all of it with `debug()`.
 pub fn own(a: SocketAddr) -> String {
-    if debug() { a.to_string() } else { format!("<hidden>:{}", a.port()) }
+    if debug() {
+        a.to_string()
+    } else {
+        format!("<hidden>:{}", a.port())
+    }
 }
 
 /// For LAN logs: addresses on the LAN or this PC as they are, anything else tagged.
 pub fn lan(a: SocketAddr) -> String {
-    if is_local(a.ip()) { a.to_string() } else { addr(a) }
+    if is_local(a.ip()) {
+        a.to_string()
+    } else {
+        addr(a)
+    }
 }
 
 /// Loopback, private, link-local or unspecified: not an internet address.
@@ -83,7 +95,8 @@ pub fn has_address(s: &str) -> bool {
                     break;
                 }
                 groups += 1;
-                if groups == 4 || j >= b.len() || !matches!(b[j], b'.' | b',' | b'_' | b'-' | b' ') {
+                if groups == 4 || j >= b.len() || !matches!(b[j], b'.' | b',' | b'_' | b'-' | b' ')
+                {
                     break;
                 }
                 j += 1;
@@ -98,12 +111,13 @@ pub fn has_address(s: &str) -> bool {
         let p = trim_v6_tail(p);
         p.matches(':').count() >= 2 && p.parse::<std::net::Ipv6Addr>().is_ok()
     };
-    s.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')).any(|p| {
-        is_v6(p)
-            || p.strip_prefix(':')
-                .filter(|r| !r.starts_with(':'))
-                .is_some_and(is_v6)
-    })
+    s.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.'))
+        .any(|p| {
+            is_v6(p)
+                || p.strip_prefix(':')
+                    .filter(|r| !r.starts_with(':'))
+                    .is_some_and(is_v6)
+        })
 }
 
 /// Strips trailing sentence punctuation (`.` or a single `:`, keeping `::`) from an IPv6
@@ -139,7 +153,9 @@ fn quad(b: &[u8], i: usize) -> Option<(Ipv4Addr, usize)> {
         *slot = std::str::from_utf8(&b[start..j]).ok()?.parse().ok()?;
     }
     // "1.2.3.4.5" or "1.2.3.45678" is something else (a version, a number).
-    if b.get(j).is_some_and(u8::is_ascii_digit) || (b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit)) {
+    if b.get(j).is_some_and(u8::is_ascii_digit)
+        || (b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit))
+    {
         return None;
     }
     Some((Ipv4Addr::from(o), j))
@@ -149,22 +165,30 @@ fn quad(b: &[u8], i: usize) -> Option<(Ipv4Addr, usize)> {
 /// about where anyone is.
 fn says_nothing(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    (o[0] == 198 && o[1] & 0xFE == 18) || is_vlan_ip(ip) || ip.is_loopback() || o[0] == 0 || o[0] >= 224
+    (o[0] == 198 && o[1] & 0xFE == 18)
+        || is_vlan_ip(ip)
+        || ip.is_loopback()
+        || o[0] == 0
+        || o[0] >= 224
 }
 
 /// The first digit (zero) of each run of ten decimal digits Unicode has besides ASCII's
 /// (category Nd): full-width, Arabic-Indic, Devanagari, Thai, the mathematical bold and
 /// monospace sets and the rest. Each run is 0 to 9 in order.
 const DIGIT_ZEROS: [u32; 43] = [
-    0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20,
-    0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0,
-    0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x11066, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6,
+    0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
+    0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+    0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
+    0x104A0, 0x11066, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6,
 ];
 
 /// The value of a decimal digit from any script but ASCII's.
 fn other_digit(c: char) -> Option<u8> {
     let c = c as u32;
-    DIGIT_ZEROS.iter().find(|z| (**z..**z + 10).contains(&c)).map(|z| (c - z) as u8)
+    DIGIT_ZEROS
+        .iter()
+        .find(|z| (**z..**z + 10).contains(&c))
+        .map(|z| (c - z) as u8)
 }
 
 /// Digits from other scripts ("١٩٢", full-width "１９２") and the full-width or ideographic
@@ -189,7 +213,10 @@ fn narrow(s: &str) -> String {
 /// 192.168/16, 172.16/12, link-local and carrier-grade NAT.
 fn plainly_lan(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    (o[0] == 192 && o[1] == 168) || (o[0] == 172 && o[1] & 0xF0 == 16) || ip.is_link_local() || (o[0] == 100 && o[1] & 0xC0 == 64)
+    (o[0] == 192 && o[1] == 168)
+        || (o[0] == 172 && o[1] & 0xF0 == 16)
+        || ip.is_link_local()
+        || (o[0] == 100 && o[1] & 0xC0 == 64)
 }
 
 /// Whether `ip` in game data is an address to hide. `port`: it had one (":7777");
@@ -206,7 +233,12 @@ fn hides(ip: Ipv4Addr, port: bool, apart: bool) -> bool {
 /// Words, not letters anywhere: "server" and "driver" have "ver" in them, and a server's
 /// address under such a key was kept as if it were a version.
 fn names_a_version(key: &str) -> bool {
-    key_words(key).iter().any(|w| matches!(w.as_str(), "ver" | "rev" | "v") || ["version", "build", "revision"].iter().any(|s| w.ends_with(s)))
+    key_words(key).iter().any(|w| {
+        matches!(w.as_str(), "ver" | "rev" | "v")
+            || ["version", "build", "revision"]
+                .iter()
+                .any(|s| w.ends_with(s))
+    })
 }
 
 /// An attribute name's words, lower case: split at anything not a letter or digit, and
@@ -232,9 +264,37 @@ fn key_words(key: &str) -> Vec<String> {
 fn names_an_address(key: &str) -> bool {
     let words = key_words(key);
     let addressy = |w: &str| {
-        matches!(w, "ip" | "ipv4" | "addr" | "address" | "host" | "server" | "endpoint" | "hostip" | "serverip" | "ipaddr" | "ipaddress" | "hostaddr" | "serveraddr")
+        matches!(
+            w,
+            "ip" | "ipv4"
+                | "addr"
+                | "address"
+                | "host"
+                | "server"
+                | "endpoint"
+                | "hostip"
+                | "serverip"
+                | "ipaddr"
+                | "ipaddress"
+                | "hostaddr"
+                | "serveraddr"
+        )
     };
-    let other = |w: &str| matches!(w, "port" | "id" | "count" | "num" | "number" | "time" | "score" | "version" | "ver" | "build");
+    let other = |w: &str| {
+        matches!(
+            w,
+            "port"
+                | "id"
+                | "count"
+                | "num"
+                | "number"
+                | "time"
+                | "score"
+                | "version"
+                | "ver"
+                | "build"
+        )
+    };
     words.iter().any(|w| addressy(w)) && !words.iter().any(|w| other(w))
 }
 
@@ -261,7 +321,9 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
     let (be, le) = (Ipv4Addr::from(raw), Ipv4Addr::from(raw.swap_bytes()));
     // A stand-in, virtual LAN address or this PC in either order is that (the other order
     // reads as some public address, which it isn't).
-    let ours = |ip: Ipv4Addr| ip.is_loopback() || (ip.octets()[0] == 198 && ip.octets()[1] & 0xFE == 18) || is_vlan_ip(ip);
+    let ours = |ip: Ipv4Addr| {
+        ip.is_loopback() || (ip.octets()[0] == 198 && ip.octets()[1] & 0xFE == 18) || is_vlan_ip(ip)
+    };
     if ours(be) || ours(le) {
         return None;
     }
@@ -274,7 +336,11 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
         // most), else `ntohl`'s.
         (true, true) => !(is_local(le.into()) && !is_local(be.into())),
     };
-    let w = if as_be { u32::from(with) } else { u32::from(with).swap_bytes() };
+    let w = if as_be {
+        u32::from(with)
+    } else {
+        u32::from(with).swap_bytes()
+    };
     Some(if signed { w as i32 as i64 } else { w as i64 })
 }
 
@@ -306,8 +372,20 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
     let mut i = 0;
     // What sets an item apart inside a value: quotes, and the punctuation of lists,
     // "key=value" pairs and JSON.
-    let opens = |i: usize| i == 0 || matches!(b[i - 1], b'"' | b'\'' | b'=' | b':' | b'[' | b'{' | b'(' | b',' | b';' | b'|');
-    let closes = |end: usize| end == b.len() || matches!(b[end], b'"' | b'\'' | b']' | b'}' | b')' | b',' | b';' | b'|');
+    let opens = |i: usize| {
+        i == 0
+            || matches!(
+                b[i - 1],
+                b'"' | b'\'' | b'=' | b':' | b'[' | b'{' | b'(' | b',' | b';' | b'|'
+            )
+    };
+    let closes = |end: usize| {
+        end == b.len()
+            || matches!(
+                b[end],
+                b'"' | b'\'' | b']' | b'}' | b')' | b',' | b';' | b'|'
+            )
+    };
     while i < b.len() {
         let starts = |i: usize| i == 0 || !(b[i - 1].is_ascii_hexdigit() || b[i - 1] == b'.');
         // IPv4: after anything but a digit or a dot ("ip:1.2.3.4:7777", `"1.2.3.4"`). A
@@ -317,15 +395,27 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
             && (i == 0 || !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.'))
             && let Some((ip, end)) = quad(b, i)
         {
-            let digits = |from: usize| b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let digits = |from: usize| {
+                b[from.min(b.len())..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_digit())
+                    .count()
+            };
             // ":7777", and "1.2.3.4 7777" when that is the whole value.
             let port = (b.get(end) == Some(&b':') && digits(end + 1) > 0)
-                || (b.get(end) == Some(&b' ') && s[..i].trim().is_empty() && (2..=5).contains(&digits(end + 1)) && end + 1 + digits(end + 1) == s.trim_end().len());
+                || (b.get(end) == Some(&b' ')
+                    && s[..i].trim().is_empty()
+                    && (2..=5).contains(&digits(end + 1))
+                    && end + 1 + digits(end + 1) == s.trim_end().len());
             // Stuck to a word ("v1.0.7.2", "build10.0.0.1"): an address only with a port,
             // or in a LAN range no version looks like ("x192.168.1.20").
             let glued = i > 0 && b[i - 1].is_ascii_alphabetic();
             let apart = &s[i..end] == whole || (opens(i) && closes(end));
-            let hide = if glued { (port || plainly_lan(ip)) && !says_nothing(ip) } else { hides(ip, port, apart && !versiony) };
+            let hide = if glued {
+                (port || plainly_lan(ip)) && !says_nothing(ip)
+            } else {
+                hides(ip, port, apart && !versiony)
+            };
             if hide {
                 out.push_str(&s[last..i]);
                 out.push_str(&repl);
@@ -345,7 +435,9 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
             let mut stop = v6_end;
             if v6_end == end && b.get(end) == Some(&b'%') {
                 stop = end + 1;
-                while stop < b.len() && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_')) {
+                while stop < b.len()
+                    && (b[stop].is_ascii_alphanumeric() || matches!(b[stop], b'-' | b'_'))
+                {
                     stop += 1;
                 }
             }
@@ -439,16 +531,35 @@ fn log_pii() -> &'static LogPii {
 
 impl LogPii {
     fn from_env() -> Self {
-        let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let var = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
         let userprofile = var("USERPROFILE");
         let home = var("HOME");
-        let path_envs: Vec<String> = ["LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+        let path_envs: Vec<String> = [
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "OneDrive",
+            "OneDriveConsumer",
+            "OneDriveCommercial",
+        ]
+        .into_iter()
+        .filter_map(var)
+        .collect();
+        let users: Vec<String> = ["USERNAME", "USER", "LOGNAME"]
             .into_iter()
             .filter_map(var)
             .collect();
-        let users: Vec<String> = ["USERNAME", "USER", "LOGNAME"].into_iter().filter_map(var).collect();
         #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut hosts: Vec<String> = ["COMPUTERNAME", "HOSTNAME"].into_iter().filter_map(var).collect();
+        let mut hosts: Vec<String> = ["COMPUTERNAME", "HOSTNAME"]
+            .into_iter()
+            .filter_map(var)
+            .collect();
         #[cfg(unix)]
         if hosts.is_empty()
             && let Ok(h) = std::fs::read_to_string("/etc/hostname")
@@ -458,7 +569,13 @@ impl LogPii {
                 hosts.push(h.to_string());
             }
         }
-        Self::build(userprofile.as_deref(), home.as_deref(), &path_envs, &users, &hosts)
+        Self::build(
+            userprofile.as_deref(),
+            home.as_deref(),
+            &path_envs,
+            &users,
+            &hosts,
+        )
     }
 
     fn build(
@@ -518,13 +635,20 @@ impl LogPii {
         usernames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         usernames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 
-        Self { home_prefixes, hostnames, usernames }
+        Self {
+            home_prefixes,
+            hostnames,
+            usernames,
+        }
     }
 }
 
 fn is_bare_root(p: &str) -> bool {
     let b = p.as_bytes();
-    b.is_empty() || p == "/" || p == "\\" || (b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    b.is_empty()
+        || p == "/"
+        || p == "\\"
+        || (b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
 fn add_path_variants(out: &mut Vec<(String, String)>, path: &str, repl: &str) {
@@ -540,9 +664,21 @@ fn add_path_variants(out: &mut Vec<(String, String)>, path: &str, repl: &str) {
     }
     // Unix paths also appear through Wine/Proton as `Z:\...`, `Z:/...`, and JSON-escaped `Z:\\...`.
     if path.starts_with('/') {
-        let repl_bs = if repl.starts_with('/') { format!("Z:{}", repl.replace('/', "\\")) } else { repl.to_string() };
-        let repl_fs = if repl.starts_with('/') { format!("Z:{repl}") } else { repl.to_string() };
-        let repl_esc = if repl.starts_with('/') { format!("Z:{}", repl.replace('/', "\\\\")) } else { repl.to_string() };
+        let repl_bs = if repl.starts_with('/') {
+            format!("Z:{}", repl.replace('/', "\\"))
+        } else {
+            repl.to_string()
+        };
+        let repl_fs = if repl.starts_with('/') {
+            format!("Z:{repl}")
+        } else {
+            repl.to_string()
+        };
+        let repl_esc = if repl.starts_with('/') {
+            format!("Z:{}", repl.replace('/', "\\\\"))
+        } else {
+            repl.to_string()
+        };
         out.push((format!("Z:{}", path.replace('/', "\\")), repl_bs));
         out.push((format!("Z:{path}"), repl_fs));
         out.push((format!("Z:{}", path.replace('/', "\\\\")), repl_esc));
@@ -587,25 +723,143 @@ fn is_non_personal_user_dir(seg: &str) -> bool {
 fn is_generic_username(u: &str) -> bool {
     matches!(
         u.to_ascii_lowercase().as_str(),
-        "user" | "users" | "admin" | "administrator" | "root" | "guest" | "public" | "default" | "system" | "local"
-            | "home" | "temp" | "tmp" | "test" | "runner" | "runneradmin" | "steamuser" | "deck" | "player"
-            | "host" | "client" | "game" | "server" | "steam" | "peer" | "lan" | "log" | "logs" | "window"
-            | "screen" | "save" | "saves" | "input" | "video" | "audio" | "voice" | "main" | "init" | "none"
-            | "null" | "true" | "false" | "auto" | "open" | "close" | "start" | "stop" | "error" | "warn"
-            | "info" | "debug" | "hook" | "shell" | "pipe" | "port" | "addr" | "name" | "file" | "path"
-            | "dir" | "data" | "app" | "bin" | "lib" | "dll" | "exe" | "win" | "linux" | "wine" | "proton"
-            | "vulkan" | "dxgi" | "d3d" | "gpu" | "cpu" | "fps" | "pad" | "mouse" | "key" | "keys" | "mode"
-            | "slot" | "copy" | "pane" | "session" | "lobby" | "room" | "chat" | "mesh" | "inet" | "stun"
-            | "dht" | "udp" | "tcp" | "http" | "https" | "dns" | "tls" | "ssl" | "ipc" | "shm" | "vfs"
-            | "ini" | "reg" | "xuid" | "eos" | "ugs" | "gfwl" | "xbox" | "playfab" | "photon" | "galaxy"
-            | "vivox" | "fusion" | "unity" | "unreal" | "email" | "sid"
+        "user"
+            | "users"
+            | "admin"
+            | "administrator"
+            | "root"
+            | "guest"
+            | "public"
+            | "default"
+            | "system"
+            | "local"
+            | "home"
+            | "temp"
+            | "tmp"
+            | "test"
+            | "runner"
+            | "runneradmin"
+            | "steamuser"
+            | "deck"
+            | "player"
+            | "host"
+            | "client"
+            | "game"
+            | "server"
+            | "steam"
+            | "peer"
+            | "lan"
+            | "log"
+            | "logs"
+            | "window"
+            | "screen"
+            | "save"
+            | "saves"
+            | "input"
+            | "video"
+            | "audio"
+            | "voice"
+            | "main"
+            | "init"
+            | "none"
+            | "null"
+            | "true"
+            | "false"
+            | "auto"
+            | "open"
+            | "close"
+            | "start"
+            | "stop"
+            | "error"
+            | "warn"
+            | "info"
+            | "debug"
+            | "hook"
+            | "shell"
+            | "pipe"
+            | "port"
+            | "addr"
+            | "name"
+            | "file"
+            | "path"
+            | "dir"
+            | "data"
+            | "app"
+            | "bin"
+            | "lib"
+            | "dll"
+            | "exe"
+            | "win"
+            | "linux"
+            | "wine"
+            | "proton"
+            | "vulkan"
+            | "dxgi"
+            | "d3d"
+            | "gpu"
+            | "cpu"
+            | "fps"
+            | "pad"
+            | "mouse"
+            | "key"
+            | "keys"
+            | "mode"
+            | "slot"
+            | "copy"
+            | "pane"
+            | "session"
+            | "lobby"
+            | "room"
+            | "chat"
+            | "mesh"
+            | "inet"
+            | "stun"
+            | "dht"
+            | "udp"
+            | "tcp"
+            | "http"
+            | "https"
+            | "dns"
+            | "tls"
+            | "ssl"
+            | "ipc"
+            | "shm"
+            | "vfs"
+            | "ini"
+            | "reg"
+            | "xuid"
+            | "eos"
+            | "ugs"
+            | "gfwl"
+            | "xbox"
+            | "playfab"
+            | "photon"
+            | "galaxy"
+            | "vivox"
+            | "fusion"
+            | "unity"
+            | "unreal"
+            | "email"
+            | "sid"
     )
 }
 
 fn is_generic_hostname(h: &str) -> bool {
     matches!(
         h.to_ascii_lowercase().as_str(),
-        "localhost" | "local" | "host" | "pc" | "linux" | "ubuntu" | "windows" | "steamdeck" | "archlinux" | "fedora" | "debian" | "runner" | "github"
+        "localhost"
+            | "local"
+            | "host"
+            | "pc"
+            | "linux"
+            | "ubuntu"
+            | "windows"
+            | "steamdeck"
+            | "archlinux"
+            | "fedora"
+            | "debian"
+            | "runner"
+            | "github"
     )
 }
 
@@ -644,7 +898,10 @@ fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
 fn match_ci_at(s: &str, i: usize, needle: &str) -> Option<usize> {
     if needle.is_ascii() {
         let end = i.checked_add(needle.len())?;
-        if end <= s.len() && s.is_char_boundary(end) && s.as_bytes()[i..end].eq_ignore_ascii_case(needle.as_bytes()) {
+        if end <= s.len()
+            && s.is_char_boundary(end)
+            && s.as_bytes()[i..end].eq_ignore_ascii_case(needle.as_bytes())
+        {
             return Some(needle.len());
         }
         return None;
@@ -666,8 +923,22 @@ fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> bool {
         return true;
     }
     let prev = s.as_bytes()[i - 1];
-    matches!(prev, b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'=' | b'(' | b'[' | b'{' | b',' | b';' | b'<' | b'>')
-        || (allow_backslash && prev == b'\\')
+    matches!(
+        prev,
+        b' ' | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'"'
+            | b'\''
+            | b'='
+            | b'('
+            | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b'<'
+            | b'>'
+    ) || (allow_backslash && prev == b'\\')
 }
 
 fn is_path_token_end(s: &str, end: usize) -> bool {
@@ -676,7 +947,21 @@ fn is_path_token_end(s: &str, end: usize) -> bool {
     }
     matches!(
         s.as_bytes()[end],
-        b'\\' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b':' | b'>'
+        b'\\'
+            | b'/'
+            | b' '
+            | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'"'
+            | b'\''
+            | b')'
+            | b']'
+            | b'}'
+            | b','
+            | b';'
+            | b':'
+            | b'>'
     )
 }
 
@@ -688,7 +973,9 @@ fn rewrite_matches(
     let mut out: Option<String> = None;
     let mut last = 0;
     while last < s.len() {
-        let Some((start, end)) = find_next(s, last) else { break };
+        let Some((start, end)) = find_next(s, last) else {
+            break;
+        };
         let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
         buf.push_str(&s[last..start]);
         buf.push_str(repl);
@@ -705,12 +992,17 @@ fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
         return None;
     }
     // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
-    let drive_prefix = needle.len() >= 2 && needle.as_bytes()[0].is_ascii_alphabetic() && needle.as_bytes()[1] == b':';
+    let drive_prefix = needle.len() >= 2
+        && needle.as_bytes()[0].is_ascii_alphabetic()
+        && needle.as_bytes()[1] == b':';
     rewrite_matches(s, repl, |s, from| {
         for (off, _) in s[from..].char_indices() {
             let i = from + off;
-            let file_uri_start = i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://") && (needle.starts_with('/') || drive_prefix);
-            let file_uri_drive = drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
+            let file_uri_start = i >= 7
+                && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://")
+                && (needle.starts_with('/') || drive_prefix);
+            let file_uri_drive =
+                drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
             if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
                 && let Some(len) = match_ci_at(s, i, needle)
                 && is_path_token_end(s, i + len)
@@ -762,7 +1054,11 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
     let b = s.as_bytes();
     let sep = b[i];
     // Handle JSON-escaped `\\Users\\` as well as single `\` or `/`.
-    let lead_len = if sep == b'\\' && b.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
+    let lead_len = if sep == b'\\' && b.get(i + 1) == Some(&b'\\') {
+        2
+    } else {
+        1
+    };
     let after_lead = i + lead_len;
     let preceded_by_drive = i >= 2 && b[i - 1] == b':' && b[i - 2].is_ascii_alphabetic();
     let preceded_by_file_uri = i >= 7 && b[i - 7..i].eq_ignore_ascii_case(b"file://");
@@ -781,8 +1077,9 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
             && b[i - 1].is_ascii_alphabetic()
             && &b[i - 6..i - 1] == b"/mnt/"
             && is_path_token_start(s, i - 6, false);
-        let preceded_by_var_or_host = (i >= 4 && &b[i - 4..i] == b"/var" && is_path_token_start(s, i - 4, false))
-            || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_token_start(s, i - 9, false));
+        let preceded_by_var_or_host =
+            (i >= 4 && &b[i - 4..i] == b"/var" && is_path_token_start(s, i - 4, false))
+                || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_token_start(s, i - 9, false));
         if preceded_by_drive || preceded_by_wsl_mnt {
             (match_user_marker_ci(b, after_lead)?, false)
         } else if preceded_by_var_or_host {
@@ -832,7 +1129,23 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
     let mut seg_end = seg_start;
     while seg_end < b.len() {
         let c = b[seg_end];
-        if matches!(c, b'\\' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'>') {
+        if matches!(
+            c,
+            b'\\'
+                | b'/'
+                | b' '
+                | b'\t'
+                | b'\r'
+                | b'\n'
+                | b'"'
+                | b'\''
+                | b')'
+                | b']'
+                | b'}'
+                | b','
+                | b';'
+                | b'>'
+        ) {
             break;
         }
         seg_end += 1;
@@ -855,7 +1168,22 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
                 if spaces > 2 {
                     break;
                 }
-            } else if matches!(c, b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'>' | b':' | b'=') {
+            } else if matches!(
+                c,
+                b'\t'
+                    | b'\r'
+                    | b'\n'
+                    | b'"'
+                    | b'\''
+                    | b')'
+                    | b']'
+                    | b'}'
+                    | b','
+                    | b';'
+                    | b'>'
+                    | b':'
+                    | b'='
+            ) {
                 break;
             }
             look += 1;
@@ -865,14 +1193,19 @@ fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
 }
 
 fn starts_ci(b: &[u8], at: usize, lit: &[u8]) -> bool {
-    b.get(at..at + lit.len()).is_some_and(|s| s.eq_ignore_ascii_case(lit))
+    b.get(at..at + lit.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(lit))
 }
 
 fn preceded_by_http_verb(s: &str, i: usize) -> bool {
     let prefix = s[..i].trim_end_matches(' ');
-    ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"].iter().any(|v| {
-        prefix.ends_with(v) && (prefix.len() == v.len() || !prefix.as_bytes()[prefix.len() - v.len() - 1].is_ascii_alphanumeric())
-    })
+    ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"]
+        .iter()
+        .any(|v| {
+            prefix.ends_with(v)
+                && (prefix.len() == v.len()
+                    || !prefix.as_bytes()[prefix.len() - v.len() - 1].is_ascii_alphanumeric())
+        })
 }
 
 fn scrub_emails(s: &str) -> Option<String> {
@@ -985,7 +1318,11 @@ fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
     rewrite_matches(s, repl, |s, from| {
         for (off, _) in s[from..].char_indices() {
             let i = from + off;
-            if s[..i].chars().next_back().is_some_and(char::is_alphanumeric) {
+            if s[..i]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+            {
                 continue;
             }
             if let Some(len) = match_ci_at(s, i, needle) {
@@ -1008,7 +1345,10 @@ mod tests {
         let a: SocketAddr = "203.0.113.7:4000".parse().unwrap();
         let t = addr(a);
         if !debug() {
-            assert!(t.starts_with("peer-") && !t.contains("203") && !t.contains("4000"), "{t}");
+            assert!(
+                t.starts_with("peer-") && !t.contains("203") && !t.contains("4000"),
+                "{t}"
+            );
             assert_eq!(addr(a), t);
             assert_ne!(addr("203.0.113.8:4000".parse().unwrap()), t);
             assert!(!own(a).contains("203"));
@@ -1018,10 +1358,23 @@ mod tests {
 
     #[test]
     fn finds_addresses_in_names() {
-        for s in ["1.2.3.4", "me@10.0.0.1:5", "x 192.168.001.002 y", "1-2-3-4", "::1 here", "[2001:db8::1]:80", "1_2_3_4", "fe80::1%12", "[fe80::1%eth0]:80", "me%fe80::1%12"] {
+        for s in [
+            "1.2.3.4",
+            "me@10.0.0.1:5",
+            "x 192.168.001.002 y",
+            "1-2-3-4",
+            "::1 here",
+            "[2001:db8::1]:80",
+            "1_2_3_4",
+            "fe80::1%12",
+            "[fe80::1%eth0]:80",
+            "me%fe80::1%12",
+        ] {
             assert!(has_address(s), "{s}");
         }
-        for s in ["Robin", "Player 2", "v1.2.3", "Team 10", "12:30", "a:b:c", "1.2.3"] {
+        for s in [
+            "Robin", "Player 2", "v1.2.3", "Team 10", "12:30", "a:b:c", "1.2.3",
+        ] {
             assert!(!has_address(s), "{s}");
         }
     }
@@ -1033,8 +1386,16 @@ mod tests {
             ("addr", "203.0.113.5:7777", Some("198.18.4.9:7777")),
             ("host", "203.0.113.5", Some("198.18.4.9")),
             ("host", " 203.0.113.5 ", Some(" 198.18.4.9 ")),
-            ("desc", "lan at 192.168.1.20 now", Some("lan at 198.18.4.9 now")),
-            ("connect", "+connect 203.0.113.5:27015 +pw x", Some("+connect 198.18.4.9:27015 +pw x")),
+            (
+                "desc",
+                "lan at 192.168.1.20 now",
+                Some("lan at 198.18.4.9 now"),
+            ),
+            (
+                "connect",
+                "+connect 203.0.113.5:27015 +pw x",
+                Some("+connect 198.18.4.9:27015 +pw x"),
+            ),
             ("v6", "[2001:db8::1]:80", Some("198.18.4.9:80")),
             ("v6", "2001:db8::1", Some("198.18.4.9")),
             ("v6", "fe80::1%12", Some("198.18.4.9")),
@@ -1061,7 +1422,10 @@ mod tests {
             assert_eq!(scrub(k, v, w).as_deref(), want, "{k}={v}");
         }
         // A version-named key still loses an address with a port.
-        assert_eq!(scrub("server_version", "10.0.0.1:1", w).as_deref(), Some("198.18.4.9:1"));
+        assert_eq!(
+            scrub("server_version", "10.0.0.1:1", w).as_deref(),
+            Some("198.18.4.9:1")
+        );
     }
 
     /// Ways a game writes an address that used to reach strangers as written.
@@ -1072,11 +1436,19 @@ mod tests {
             // After a colon, in a pair, in JSON, in a list.
             ("x", "ip:203.0.113.5:7777", Some("ip:198.18.4.9:7777")),
             ("x", "ip=203.0.113.5", Some("ip=198.18.4.9")),
-            ("info", "{\"ip\":\"203.0.113.5\",\"port\":7777}", Some("{\"ip\":\"198.18.4.9\",\"port\":7777}")),
+            (
+                "info",
+                "{\"ip\":\"203.0.113.5\",\"port\":7777}",
+                Some("{\"ip\":\"198.18.4.9\",\"port\":7777}"),
+            ),
             ("x", "203.0.113.5;7777", Some("198.18.4.9;7777")),
             ("x", "203.0.113.5,7777", Some("198.18.4.9,7777")),
             ("x", "203.0.113.5 7777", Some("198.18.4.9 7777")),
-            ("hosts", "[203.0.113.5|203.0.113.6]", Some("[198.18.4.9|198.18.4.9]")),
+            (
+                "hosts",
+                "[203.0.113.5|203.0.113.6]",
+                Some("[198.18.4.9|198.18.4.9]"),
+            ),
             // Under keys with "ver" in them that aren't about versions.
             ("server", "203.0.113.5", Some("198.18.4.9")),
             ("ServerAddress", "203.0.113.5", Some("198.18.4.9")),
@@ -1095,7 +1467,20 @@ mod tests {
         for (k, v, want) in cases {
             assert_eq!(scrub(k, v, w).as_deref(), want, "{k}={v}");
         }
-        for (k, want) in [("ver", true), ("game_ver", true), ("GameVersion", true), ("build", true), ("clientBuild", true), ("v", true), ("rev", true), ("server", false), ("ServerAddress", false), ("driver", false), ("river", false), ("host", false)] {
+        for (k, want) in [
+            ("ver", true),
+            ("game_ver", true),
+            ("GameVersion", true),
+            ("build", true),
+            ("clientBuild", true),
+            ("v", true),
+            ("rev", true),
+            ("server", false),
+            ("ServerAddress", false),
+            ("driver", false),
+            ("river", false),
+            ("host", false),
+        ] {
             assert_eq!(names_a_version(k), want, "{k}");
         }
     }
@@ -1112,13 +1497,33 @@ mod tests {
             ("x", "ad:203.0.113.5:7777", Some("ad:198.18.4.9:7777")),
             ("x", "lan172.16.0.5 here", Some("lan198.18.4.9 here")),
             ("x", "id169.254.10.1", Some("id198.18.4.9")),
-            ("x", "\u{FF12}\u{FF10}\u{FF13}\u{FF0E}\u{FF10}\u{FF0E}\u{FF11}\u{FF11}\u{FF13}\u{FF0E}\u{FF15}", Some("198.18.4.9")),
-            ("x", "at \u{FF11}\u{FF19}\u{FF12}.\u{FF11}\u{FF16}\u{FF18}.1.20\u{FF1A}\u{FF17}\u{FF17}\u{FF17}\u{FF17}", Some("at 198.18.4.9:7777")),
+            (
+                "x",
+                "\u{FF12}\u{FF10}\u{FF13}\u{FF0E}\u{FF10}\u{FF0E}\u{FF11}\u{FF11}\u{FF13}\u{FF0E}\u{FF15}",
+                Some("198.18.4.9"),
+            ),
+            (
+                "x",
+                "at \u{FF11}\u{FF19}\u{FF12}.\u{FF11}\u{FF16}\u{FF18}.1.20\u{FF1A}\u{FF17}\u{FF17}\u{FF17}\u{FF17}",
+                Some("at 198.18.4.9:7777"),
+            ),
             // Other scripts' digits: Arabic-Indic, Devanagari with the ideographic dot,
             // mathematical bold.
-            ("x", "\u{661}\u{669}\u{662}.\u{661}\u{666}\u{668}.\u{661}.\u{662}\u{660}", Some("198.18.4.9")),
-            ("x", "\u{967}\u{96F}\u{968}\u{3002}\u{967}\u{96C}\u{96E}\u{3002}\u{967}\u{3002}\u{968}\u{966}", Some("198.18.4.9")),
-            ("x", "\u{1D7CF}\u{1D7CE}.\u{1D7CE}.\u{1D7CE}.\u{1D7D5}:\u{1D7D5}\u{1D7D5}", Some("198.18.4.9:77")),
+            (
+                "x",
+                "\u{661}\u{669}\u{662}.\u{661}\u{666}\u{668}.\u{661}.\u{662}\u{660}",
+                Some("198.18.4.9"),
+            ),
+            (
+                "x",
+                "\u{967}\u{96F}\u{968}\u{3002}\u{967}\u{96C}\u{96E}\u{3002}\u{967}\u{3002}\u{968}\u{966}",
+                Some("198.18.4.9"),
+            ),
+            (
+                "x",
+                "\u{1D7CF}\u{1D7CE}.\u{1D7CE}.\u{1D7CE}.\u{1D7D5}:\u{1D7D5}\u{1D7D5}",
+                Some("198.18.4.9:77"),
+            ),
             // Still kept: a version stuck to a word, full-width digits that aren't an address.
             ("desc", "v10.0.0.1", None),
             ("desc", "v1.0.7.2", None),
@@ -1127,8 +1532,16 @@ mod tests {
         for (k, v, want) in cases {
             assert_eq!(scrub(k, v, w).as_deref(), want, "{k}={v}");
         }
-        assert!(has_address("\u{FF11}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF11}"));
-        for v in ["me@2001:db8::1", "ip:2001:db8::1", "<2001:db8::1>", "2001:db8::1,hi", "host=fe80::1%eth0"] {
+        assert!(has_address(
+            "\u{FF11}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF11}"
+        ));
+        for v in [
+            "me@2001:db8::1",
+            "ip:2001:db8::1",
+            "<2001:db8::1>",
+            "2001:db8::1,hi",
+            "host=fe80::1%eth0",
+        ] {
             assert!(has_address(v), "{v}");
         }
         for v in ["Robin", "12:30", "a:b:c", "time:12:30:45"] {
@@ -1152,9 +1565,18 @@ mod tests {
         // ntohl's order, an in_addr read little-endian, and either one stored signed.
         assert_eq!(scrub_int("ip", ip("203.0.113.5") as i64, w), Some(wb));
         assert_eq!(scrub_int("HostIp", ip("192.168.1.20") as i64, w), Some(wb));
-        assert_eq!(scrub_int("server_addr", ip("192.168.1.20").swap_bytes() as i64, w), Some(wl));
-        assert_eq!(scrub_int("ip", ip("203.0.113.5") as i32 as i64, w), Some(u32::from(w) as i32 as i64));
-        assert_eq!(scrub_int("addr", ip("10.0.0.7").swap_bytes() as i32 as i64, w), Some(u32::from(w).swap_bytes() as i32 as i64));
+        assert_eq!(
+            scrub_int("server_addr", ip("192.168.1.20").swap_bytes() as i64, w),
+            Some(wl)
+        );
+        assert_eq!(
+            scrub_int("ip", ip("203.0.113.5") as i32 as i64, w),
+            Some(u32::from(w) as i32 as i64)
+        );
+        assert_eq!(
+            scrub_int("addr", ip("10.0.0.7").swap_bytes() as i32 as i64, w),
+            Some(u32::from(w).swap_bytes() as i32 as i64)
+        );
         // Not addresses: other keys (a seed of the same size), ports, stand-ins, this
         // PC, out of range.
         assert_eq!(scrub_int("seed", ip("203.0.113.5") as i64, w), None);
@@ -1164,7 +1586,17 @@ mod tests {
         assert_eq!(scrub_int("ip", ip("198.19.3.4") as i64, w), None);
         assert_eq!(scrub_int("ip", ip("127.0.0.1") as i64, w), None);
         assert_eq!(scrub_int("ip", 1 << 40, w), None);
-        for (k, want) in [("ip", true), ("HostIp", true), ("server_address", true), ("ServerAddr", true), ("host", true), ("hostPort", false), ("membership", false), ("tip", false), ("ip_count", false)] {
+        for (k, want) in [
+            ("ip", true),
+            ("HostIp", true),
+            ("server_address", true),
+            ("ServerAddr", true),
+            ("host", true),
+            ("hostPort", false),
+            ("membership", false),
+            ("tip", false),
+            ("ip_count", false),
+        ] {
             assert_eq!(names_an_address(k), want, "{k}");
         }
     }
@@ -1265,10 +1697,7 @@ mod tests {
                 "ipfwd: Robin is at 198.18.1.2; dns host=ROBINS-PC; robinhood stays",
                 "ipfwd: <user> is at 198.18.1.2; dns host=<host>; robinhood stays",
             ),
-            (
-                "dns host=robins-pc.lan",
-                "dns host=<host>",
-            ),
+            ("dns host=robins-pc.lan", "dns host=<host>"),
             // Email addresses and Windows user SIDs (including Entra ID SIDs and hyphenated suffixes).
             (
                 r"OneDrive - robin.smith@example.com; HKU\S-1-5-21-3623811015-3361044348-30300820-1001\Software",
@@ -1313,10 +1742,17 @@ mod tests {
             let got = redact_log_line_with(input, &win);
             assert_eq!(got.as_ref(), want, "input: {input}");
             // Idempotent: redacting an already-redacted line changes nothing.
-            assert_eq!(redact_log_line_with(&got, &win).as_ref(), want, "idempotent: {got}");
+            assert_eq!(
+                redact_log_line_with(&got, &win).as_ref(),
+                want,
+                "idempotent: {got}"
+            );
         }
         // Clean lines take the zero-allocation fast path.
-        assert!(matches!(redact_log_line_with("dxgi present 1920x1080", &win), Cow::Borrowed(_)));
+        assert!(matches!(
+            redact_log_line_with("dxgi present 1920x1080", &win),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -1330,7 +1766,8 @@ mod tests {
             &["localhost".into()],
         );
         assert_eq!(
-            redact_log_line_with(r"file: D:\Profiles\José\saves\a.sav (user JOSÉ)", &custom).as_ref(),
+            redact_log_line_with(r"file: D:\Profiles\José\saves\a.sav (user JOSÉ)", &custom)
+                .as_ref(),
             r"file: <home>\saves\a.sav (user <user>)"
         );
         assert_eq!(
@@ -1348,7 +1785,13 @@ mod tests {
     #[test]
     fn ipv6_trailing_punctuation_and_hyphenated_zones() {
         let w = Ipv4Addr::new(198, 18, 4, 9);
-        for v in ["2001:db8::1.", "2001:db8::1:", "2001:db8::.", "ip:2001:db8::1.", "fe80::1%eth-0"] {
+        for v in [
+            "2001:db8::1.",
+            "2001:db8::1:",
+            "2001:db8::.",
+            "ip:2001:db8::1.",
+            "fe80::1%eth-0",
+        ] {
             assert!(has_address(v), "{v}");
         }
         for (v, want) in [

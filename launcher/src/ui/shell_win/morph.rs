@@ -39,7 +39,14 @@ pub(super) fn compute_initial_window_on(
     let mon_scale = (mon.dpi.max(96) as f32) / 96.0;
     let fallback_scale = sys_scale.max(mon_scale).max(1.0);
     if couch {
-        return (WS_POPUP | WS_CLIPCHILDREN, mon.x, mon.y, mon.width as i32, mon.height as i32, false);
+        return (
+            WS_POPUP | WS_CLIPCHILDREN,
+            mon.x,
+            mon.y,
+            mon.width as i32,
+            mon.height as i32,
+            false,
+        );
     }
     let default_w = ((1280.0 * mon_scale).round() as i32).min((mon.width as i32 - 40).max(MIN_W));
     let default_h = ((800.0 * mon_scale).round() as i32).min((mon.height as i32 - 60).max(MIN_H));
@@ -67,7 +74,14 @@ pub(super) fn compute_initial_window_on(
             let cx = phys_x.saturating_add(phys_w / 2);
             let cy = phys_y.saturating_add((12.0 * s).round() as i32);
             if point_on_any(cx, cy) || platform::physical_on_screen(cx, cy) {
-                return (WS_OVERLAPPEDWINDOW, phys_x, phys_y, phys_w, phys_h, wp.maximized);
+                return (
+                    WS_OVERLAPPEDWINDOW,
+                    phys_x,
+                    phys_y,
+                    phys_w,
+                    phys_h,
+                    wp.maximized,
+                );
             }
         }
         // Legacy fallback (no saved DPI): match against each connected monitor using its own DPI.
@@ -84,18 +98,35 @@ pub(super) fn compute_initial_window_on(
                 && cy >= m.y
                 && cy < m.y.saturating_add(m.height as i32)
             {
-                return (WS_OVERLAPPEDWINDOW, phys_x, phys_y, phys_w, phys_h, wp.maximized);
+                return (
+                    WS_OVERLAPPEDWINDOW,
+                    phys_x,
+                    phys_y,
+                    phys_w,
+                    phys_h,
+                    wp.maximized,
+                );
             }
         }
-        let phys_w = (logical_w * fallback_scale).round().max(MIN_W as f32 * fallback_scale) as i32;
-        let phys_h = (logical_h * fallback_scale).round().max(MIN_H as f32 * fallback_scale) as i32;
+        let phys_w = (logical_w * fallback_scale)
+            .round()
+            .max(MIN_W as f32 * fallback_scale) as i32;
+        let phys_h = (logical_h * fallback_scale)
+            .round()
+            .max(MIN_H as f32 * fallback_scale) as i32;
         let phys_x = (wp.x * fallback_scale).round() as i32;
         let phys_y = (wp.y * fallback_scale).round() as i32;
-        let on = platform::physical_on_screen(phys_x + phys_w / 2, phys_y + (12.0 * fallback_scale).round() as i32);
+        let on = platform::physical_on_screen(
+            phys_x + phys_w / 2,
+            phys_y + (12.0 * fallback_scale).round() as i32,
+        );
         let (x, y) = if on {
             (phys_x, phys_y)
         } else {
-            (mon.x + (mon.width as i32 - phys_w) / 2, mon.y + (mon.height as i32 - phys_h) / 2)
+            (
+                mon.x + (mon.width as i32 - phys_w) / 2,
+                mon.y + (mon.height as i32 - phys_h) / 2,
+            )
         };
         (WS_OVERLAPPEDWINDOW, x, y, phys_w, phys_h, wp.maximized)
     } else {
@@ -108,7 +139,12 @@ pub(super) fn compute_initial_window_on(
 }
 
 #[cfg(test)]
-pub(super) fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::host::MonitorBounds, sys_scale: f32) -> (u32, i32, i32, i32, i32, bool) {
+pub(super) fn compute_initial_window(
+    couch: bool,
+    saved: Option<WindowPlace>,
+    mon: crate::host::MonitorBounds,
+    sys_scale: f32,
+) -> (u32, i32, i32, i32, i32, bool) {
     compute_initial_window_on(couch, saved, &[mon], mon, sys_scale)
 }
 
@@ -121,9 +157,7 @@ pub(super) fn mark_launch_start() {
 
 /// Milliseconds elapsed since the active split-screen launch started (0 if none).
 pub(crate) fn launch_elapsed_ms() -> u128 {
-    LAUNCH_T0
-        .lock()
-        .map_or(0, |t| t.elapsed().as_millis())
+    LAUNCH_T0.lock().map_or(0, |t| t.elapsed().as_millis())
 }
 
 /// Flushes DWM and re-enables DWM transition animations once the first fullscreen
@@ -145,7 +179,12 @@ pub(super) fn target_monitor_from_args(args: &[String]) -> crate::host::MonitorB
         .windows(2)
         .find(|w| w[0] == "--monitor")
         .and_then(|w| w[1].parse::<u32>().ok())
-        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--monitor=").and_then(|v| v.parse::<u32>().ok())));
+        .or_else(|| {
+            args.iter().find_map(|a| {
+                a.strip_prefix("--monitor=")
+                    .and_then(|v| v.parse::<u32>().ok())
+            })
+        });
     crate::host::initial_session_bounds(mon_num)
 }
 
@@ -173,7 +212,11 @@ pub(super) fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
     }
 }
 
-pub(super) fn already_at_fullscreen_bounds(hwnd: HWND, st: &ShellState, b: crate::host::MonitorBounds) -> bool {
+pub(super) fn already_at_fullscreen_bounds(
+    hwnd: HWND,
+    st: &ShellState,
+    b: crate::host::MonitorBounds,
+) -> bool {
     if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) {
         return false;
     }
@@ -188,7 +231,10 @@ pub(super) fn already_at_fullscreen_bounds(hwnd: HWND, st: &ShellState, b: crate
     if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
         return false;
     }
-    let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+    let (w, h) = (
+        i32::try_from(b.width).unwrap_or(i32::MAX),
+        i32::try_from(b.height).unwrap_or(i32::MAX),
+    );
     wr.left == b.x && wr.top == b.y && (wr.right - wr.left) == w && (wr.bottom - wr.top) == h
 }
 
@@ -223,7 +269,11 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
         }
         set_dwm_transitions_disabled(hwnd, true);
         set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
-        let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
+        let style = if params.hidden {
+            COMPOSITOR_STYLE & !WS_VISIBLE
+        } else {
+            COMPOSITOR_STYLE
+        };
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         }
@@ -236,8 +286,16 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
 
     // Apply game icons (falling back to PeerParty's own icons) and destroy any prior game icons.
     let (pp_big, pp_small) = *st.peerparty_icons.lock();
-    let new_big = if !params.icon_big.is_null() { params.icon_big } else { pp_big as HICON };
-    let new_small = if !params.icon_small.is_null() { params.icon_small } else { pp_small as HICON };
+    let new_big = if !params.icon_big.is_null() {
+        params.icon_big
+    } else {
+        pp_big as HICON
+    };
+    let new_small = if !params.icon_small.is_null() {
+        params.icon_small
+    } else {
+        pp_small as HICON
+    };
     unsafe {
         if !new_big.is_null() {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, new_big as LPARAM);
@@ -272,13 +330,32 @@ pub(super) unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut 
     params.accepted = true;
 
     if !already_fullscreen {
-        let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+        let (w, h) = (
+            i32::try_from(b.width).unwrap_or(i32::MAX),
+            i32::try_from(b.height).unwrap_or(i32::MAX),
+        );
         unsafe {
             if params.hidden {
-                SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_HIDEWINDOW | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    b.x,
+                    b.y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_HIDEWINDOW | SWP_NOACTIVATE,
+                );
                 set_dwm_transitions_disabled(hwnd, false);
             } else {
-                SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    b.x,
+                    b.y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW,
+                );
                 SetForegroundWindow(hwnd);
                 // Keep DWM transitions disabled until `open_shell_launching()` presents
                 // the first fullscreen `ShellUi` frame and flushes DWM.
@@ -318,7 +395,11 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
         let want_max = wp.showCmd == SW_SHOWMAXIMIZED as u32
             || (wp.showCmd == SW_SHOWMINIMIZED as u32 && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
         if wp.showCmd == SW_SHOWMINIMIZED as u32 {
-            wp.showCmd = if want_max { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 };
+            wp.showCmd = if want_max {
+                SW_SHOWMAXIMIZED as u32
+            } else {
+                SW_SHOWNORMAL as u32
+            };
         }
         if want_max {
             // When restoring onto the same monitor the session ran on, set WS_MAXIMIZE
@@ -329,12 +410,27 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             // and skip the same-monitor SetWindowPos so `SetWindowPlacement` transitions
             // straight to SW_SHOWMAXIMIZED on the destination monitor (DWM transitions are
             // already disabled by callers).
-            let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
-            mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
-            let hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+            let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO =
+                unsafe { std::mem::zeroed() };
+            mi.cbSize =
+                std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+            let hmon = unsafe {
+                windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                    hwnd,
+                    windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
             let target_rect = workspace_rect_to_screen(wp.rcNormalPosition);
-            let target_hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&target_rect, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
-            let got_mi = !hmon.is_null() && hmon == target_hmon && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } != 0;
+            let target_hmon = unsafe {
+                windows_sys::Win32::Graphics::Gdi::MonitorFromRect(
+                    &target_rect,
+                    windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            let got_mi = !hmon.is_null()
+                && hmon == target_hmon
+                && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) }
+                    != 0;
             let style = if got_mi {
                 WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE
             } else {
@@ -348,9 +444,15 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             }
             if got_mi {
                 let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                let pad = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
-                let fx = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
-                let fy = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+                let pad = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                let fx = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                } + pad;
+                let fy = unsafe {
+                    windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                } + pad;
                 let wr = mi.rcWork;
                 unsafe {
                     SetWindowPos(
@@ -368,7 +470,15 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             wp.showCmd = SW_SHOWMAXIMIZED as u32;
             unsafe {
                 SetWindowPlacement(hwnd, &wp);
-                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW,
+                );
                 SetForegroundWindow(hwnd);
             }
         } else {
@@ -380,7 +490,15 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             }
             unsafe {
                 SetWindowPlacement(hwnd, &wp);
-                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW,
+                );
                 SetForegroundWindow(hwnd);
             }
         }
@@ -392,7 +510,20 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             extend_frame_for_shadow(hwnd, 1);
         }
         unsafe {
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_FRAMECHANGED
+                    | SWP_NOREDRAW
+                    | SWP_SHOWWINDOW,
+            );
             SetForegroundWindow(hwnd);
         }
     }
@@ -406,8 +537,15 @@ pub(super) unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
 /// Restores the single persistent `hwnd` from borderless Session mode back to idle
 /// Launcher mode, reclaiming the live `Gpu` and restoring title and icons. When
 /// `defer_geometry` is false, also restores desktop style and `WINDOWPLACEMENT` immediately.
-pub(super) unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool, defer_geometry: bool, returned_gpu: Option<Gpu>) {
-    st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
+pub(super) unsafe fn restore_to_launcher(
+    hwnd: HWND,
+    st: &ShellState,
+    keep_fullscreen: bool,
+    defer_geometry: bool,
+    returned_gpu: Option<Gpu>,
+) {
+    st.session_wdata
+        .store(std::ptr::null_mut(), Ordering::Release);
     st.set_mode(ShellMode::Launcher);
     st.session_restored.set(!keep_fullscreen);
     *st.drag_rect_px.lock() = None;
@@ -504,8 +642,16 @@ pub(super) fn clamp_restore_glide_rect(dst: RECT, monitor: RECT, work: RECT) -> 
     }
     let w = dst.right.saturating_sub(dst.left).max(1);
     let h = dst.bottom.saturating_sub(dst.top).max(1);
-    let inter_w = dst.right.min(monitor.right).saturating_sub(dst.left.max(monitor.left)).max(0);
-    let inter_h = dst.bottom.min(monitor.bottom).saturating_sub(dst.top.max(monitor.top)).max(0);
+    let inter_w = dst
+        .right
+        .min(monitor.right)
+        .saturating_sub(dst.left.max(monitor.left))
+        .max(0);
+    let inter_h = dst
+        .bottom
+        .min(monitor.bottom)
+        .saturating_sub(dst.top.max(monitor.top))
+        .max(0);
     let min_w = (w / 4).clamp(1, 120);
     let min_h = (h / 4).clamp(1, 80);
     if inter_w >= min_w && inter_h >= min_h {
@@ -515,13 +661,27 @@ pub(super) fn clamp_restore_glide_rect(dst: RECT, monitor: RECT, work: RECT) -> 
     let work_h = work.bottom.saturating_sub(work.top).max(1);
     let cw = w.min(work_w);
     let ch = h.min(work_h);
-    let left = dst.left.clamp(work.left, work.right.saturating_sub(cw).max(work.left));
-    let top = dst.top.clamp(work.top, work.bottom.saturating_sub(ch).max(work.top));
-    RECT { left, top, right: left.saturating_add(cw), bottom: top.saturating_add(ch) }
+    let left = dst
+        .left
+        .clamp(work.left, work.right.saturating_sub(cw).max(work.left));
+    let top = dst
+        .top
+        .clamp(work.top, work.bottom.saturating_sub(ch).max(work.top));
+    RECT {
+        left,
+        top,
+        right: left.saturating_add(cw),
+        bottom: top.saturating_add(ch),
+    }
 }
 
 pub(super) fn clamp_glide_target_to_surviving_monitor(dst: RECT) -> RECT {
-    let hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&dst, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+    let hmon = unsafe {
+        windows_sys::Win32::Graphics::Gdi::MonitorFromRect(
+            &dst,
+            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+        )
+    };
     if hmon.is_null() {
         return dst;
     }
@@ -537,14 +697,21 @@ pub(super) fn clamp_glide_target_to_surviving_monitor(dst: RECT) -> RECT {
 /// when the window is already visible, only adding `SWP_SHOWWINDOW` if not yet visible.
 pub(super) fn early_morph_swp_flags(already_visible: bool) -> SET_WINDOW_POS_FLAGS {
     let base = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_NOACTIVATE;
-    if already_visible { base } else { base | SWP_SHOWWINDOW }
+    if already_visible {
+        base
+    } else {
+        base | SWP_SHOWWINDOW
+    }
 }
 
 /// `SetWindowPos` `(hWndInsertAfter, flags)` for the early fullscreen morph. When the
 /// window is already visible and in the foreground, placing at `HWND_TOP` (clearing
 /// `SWP_NOZORDER`) prompts Windows Shell to demote the taskbar synchronously on the same
 /// composition pass instead of a frame later.
-pub(super) fn early_morph_swp_target(already_visible: bool, is_foreground: bool) -> (HWND, SET_WINDOW_POS_FLAGS) {
+pub(super) fn early_morph_swp_target(
+    already_visible: bool,
+    is_foreground: bool,
+) -> (HWND, SET_WINDOW_POS_FLAGS) {
     let flags = early_morph_swp_flags(already_visible);
     if already_visible && is_foreground {
         (HWND_TOP, flags & !SWP_NOZORDER)

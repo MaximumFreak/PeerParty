@@ -1,7 +1,7 @@
-#[allow(unused_imports)]
-use super::*;
 use super::seat::*;
 use super::xinput::*;
+#[allow(unused_imports)]
+use super::*;
 
 /// A raw-input keyboard or mouse report kept for the game while the overlay showed: a
 /// press or a motion, not a key or button let go.
@@ -10,7 +10,11 @@ pub(super) fn note_raw_reached(kind: u32, report: &[u8], header: usize) {
         return;
     }
     match kind {
-        RIM_TYPEKEYBOARD if report.len() >= header + 4 && u16::from_le_bytes([report[header + 2], report[header + 3]]) & RI_KEY_BREAK == 0 => {
+        RIM_TYPEKEYBOARD
+            if report.len() >= header + 4
+                && u16::from_le_bytes([report[header + 2], report[header + 3]]) & RI_KEY_BREAK
+                    == 0 =>
+        {
             REACHED_RAW_KEYS.fetch_add(1, Ordering::Relaxed);
         }
         RIM_TYPEMOUSE if raw_mouse_input(report, header) => {
@@ -34,22 +38,49 @@ pub(super) fn raw_mouse_input(report: &[u8], header: usize) -> bool {
 }
 
 pub(super) fn hook_raw_input() -> usize {
-    let Some(m) = module("user32.dll") else { return 0 };
+    let Some(m) = module("user32.dll") else {
+        return 0;
+    };
     let mut n = 0;
     if let Some(a) = proc_addr(m, c"GetRawInputData".as_ptr().cast()) {
-        n += arm_once(&RAW, a, raw_input_data as GetRawInputData, "GetRawInputData");
+        n += arm_once(
+            &RAW,
+            a,
+            raw_input_data as GetRawInputData,
+            "GetRawInputData",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast()) {
-        n += arm_once(&RAW_BUFFER, a, raw_input_buffer as GetRawInputBuffer, "GetRawInputBuffer");
+        n += arm_once(
+            &RAW_BUFFER,
+            a,
+            raw_input_buffer as GetRawInputBuffer,
+            "GetRawInputBuffer",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast()) {
-        n += arm_once(&RAW_LIST, a, raw_device_list as GetRawInputDeviceList, "GetRawInputDeviceList");
+        n += arm_once(
+            &RAW_LIST,
+            a,
+            raw_device_list as GetRawInputDeviceList,
+            "GetRawInputDeviceList",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast()) {
-        n += arm_once(&RAW_INFO_W, a, raw_device_info_w as GetRawInputDeviceInfo, "GetRawInputDeviceInfoW");
+        n += arm_once(
+            &RAW_INFO_W,
+            a,
+            raw_device_info_w as GetRawInputDeviceInfo,
+            "GetRawInputDeviceInfoW",
+        );
     }
     if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast()) {
-        n += arm_once(&RAW_INFO_A, a, raw_device_info_a as GetRawInputDeviceInfo, "GetRawInputDeviceInfoA");
+        n += arm_once(
+            &RAW_INFO_A,
+            a,
+            raw_device_info_a as GetRawInputDeviceInfo,
+            "GetRawInputDeviceInfoA",
+        );
     }
     n
 }
@@ -72,7 +103,13 @@ pub(super) fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Opti
 /// Raw Input's device information: another player's game controller isn't there for a
 /// split-screen copy (a handle kept from before the list left it out: not found), except
 /// for the cloaked `&IG_` standby anchor while unseated with `INPUT_FLAG_PAD_STANDBY`.
-pub(super) fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+pub(super) fn raw_device_info(
+    real: &GenericDetour<GetRawInputDeviceInfo>,
+    dev: isize,
+    cmd: u32,
+    data: *mut u8,
+    size: *mut u32,
+) -> u32 {
     if let Policy::Virtual(snap) = topology() {
         let is_standby_anchor = device::needs_carrier_anchor(&snap)
             && dev != 0
@@ -81,7 +118,11 @@ pub(super) fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: 
             && let Some(d) = device::of_raw(dev)
             && device::is_others(&d, &snap)
         {
-            unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE) };
+            unsafe {
+                windows_sys::Win32::Foundation::SetLastError(
+                    windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
+                )
+            };
             return u32::MAX;
         }
     }
@@ -262,7 +303,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-
 pub(super) const RID_INPUT: u32 = 0x1000_0003;
 pub(super) const RIM_TYPEMOUSE: u32 = 0;
 pub(super) const RIM_TYPEKEYBOARD: u32 = 1;
@@ -346,7 +386,10 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
         },
         Policy::Virtual(snap) => match kind {
             RIM_TYPEHID => {
-                first_use(&USED_RAW_HID, "Raw Input reports from HID controllers (only its own reach it)");
+                first_use(
+                    &USED_RAW_HID,
+                    "Raw Input reports from HID controllers (only its own reach it)",
+                );
                 match device::of_raw(dev()) {
                     Some(d) if device::is_own(&d, snap) => {
                         note_own_hid_read(device::own_hid_key(&d, snap));
@@ -359,11 +402,19 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
                             match other {
                                 Some(d) => log!(
                                     "input: Raw Input HID dropped report from {:04x}:{:04x} (inst={:#x}, key={:#x}; seat connected={}, xinput_slot={:?}, hid_key={:#x})",
-                                    d.vid, d.pid, d.inst, d.key, snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                    d.vid,
+                                    d.pid,
+                                    d.inst,
+                                    d.key,
+                                    snap.pad.connected,
+                                    snap.pad.xinput_slot,
+                                    snap.pad.hid_key
                                 ),
                                 None => log!(
                                     "input: Raw Input HID dropped report from unknown device (seat connected={}, xinput_slot={:?}, hid_key={:#x})",
-                                    snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                    snap.pad.connected,
+                                    snap.pad.xinput_slot,
+                                    snap.pad.hid_key
                                 ),
                             }
                         }
@@ -452,7 +503,12 @@ pub(super) fn wow64() -> bool {
             return false;
         }
         let mut wow = 0i32;
-        let ok = unsafe { windows_sys::Win32::System::Threading::IsWow64Process(windows_sys::Win32::System::Threading::GetCurrentProcess(), &mut wow) };
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::IsWow64Process(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                &mut wow,
+            )
+        };
         ok != 0 && wow != 0
     })
 }
@@ -461,7 +517,11 @@ pub(super) fn wow64() -> bool {
 /// game on 64-bit Windows gets 64-bit headers (24 bytes, the handle and WPARAM 8 bytes
 /// each) on 8-byte boundaries, which the 32-bit headers' own sizes don't say.
 pub(super) fn batch_layout() -> (usize, usize) {
-    if size_of::<usize>() == 8 || wow64() { (24, 8) } else { (16, 4) }
+    if size_of::<usize>() == 8 || wow64() {
+        (24, 8)
+    } else {
+        (16, 4)
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -490,7 +550,13 @@ crate::sys::ffi::ffi_fn! {
 ///
 /// # Safety
 /// `data` holds `room` bytes.
-pub(super) unsafe fn filter_batch(data: *mut u8, room: usize, n: u32, (header, align): (usize, usize), keep: impl Fn(&mut [u8], usize) -> bool) -> u32 {
+pub(super) unsafe fn filter_batch(
+    data: *mut u8,
+    room: usize,
+    n: u32,
+    (header, align): (usize, usize),
+    keep: impl Fn(&mut [u8], usize) -> bool,
+) -> u32 {
     let base = data as usize;
     // The next block's offset: the end of this one, aligned as an address.
     let next = |o: usize| ((base + o + align - 1) & !(align - 1)) - base;
@@ -499,8 +565,14 @@ pub(super) unsafe fn filter_batch(data: *mut u8, room: usize, n: u32, (header, a
         if read.checked_add(header).is_none_or(|end| end > room) {
             break;
         }
-        let len = u32::from_le_bytes(unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) }.try_into().unwrap()) as usize;
-        let Some(read_end) = read.checked_add(len) else { break };
+        let len = u32::from_le_bytes(
+            unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) }
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let Some(read_end) = read.checked_add(len) else {
+            break;
+        };
         if len < header || read_end > room {
             break;
         }
@@ -540,7 +612,9 @@ pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> b
     let u16_at = |r: &[u8], at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
     match kind {
         // RAWKEYBOARD: MakeCode, Flags, Reserved, VKey, Message, ExtraInformation.
-        RIM_TYPEKEYBOARD => report.len() >= header + 4 && u16_at(report, header + 2) & RI_KEY_BREAK != 0,
+        RIM_TYPEKEYBOARD => {
+            report.len() >= header + 4 && u16_at(report, header + 2) & RI_KEY_BREAK != 0
+        }
         // RAWMOUSE: usFlags, 2 bytes, usButtonFlags, usButtonData, ulRawButtons,
         // lLastX, lLastY, ulExtraInformation.
         RIM_TYPEMOUSE => {
@@ -563,4 +637,3 @@ pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> b
         _ => false,
     }
 }
-

@@ -26,34 +26,34 @@
 
 mod bridge;
 pub mod code;
-mod disc;
-mod probe;
-mod session;
 pub mod dht;
+mod disc;
 pub mod portmap;
+mod probe;
 pub mod public;
 pub mod relay;
+mod session;
 pub mod stream;
 pub mod stun;
 
+use crate::sync::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
-use crate::sync::{Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
-pub use code::RoomCode;
 /// Crate-level since they serve more than the internet layer; kept here too under their
 /// old paths (`inet::crypto`, `inet::redact`).
 pub use crate::{crypto, redact};
-pub use stun::Nat;
+pub use bridge::{DirectControl, DirectTunnel, DirectWriter, PipeReader};
+pub use code::RoomCode;
 pub use probe::{Probe, probe};
 pub use relay::RelayServer;
+pub use stun::Nat;
 
 use bridge::*;
 use disc::*;
@@ -191,12 +191,16 @@ impl Config {
         }
         let mut p = public::PublicCfg::standard();
         // `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`: only keys on the friends list connect.
-        p.friends_only = crate::env_var(crate::env::PUBLIC_FRIENDS_ONLY).is_some_and(|v| crate::env_on(&v));
+        p.friends_only =
+            crate::env_var(crate::env::PUBLIC_FRIENDS_ONLY).is_some_and(|v| crate::env_on(&v));
         // The name public players see: chosen for them, else the one chosen in Settings.
-        p.name = crate::env_var(crate::env::PUBLIC_NAME).or_else(|| crate::env_var(crate::env::NAME));
+        p.name =
+            crate::env_var(crate::env::PUBLIC_NAME).or_else(|| crate::env_var(crate::env::NAME));
         let mut c = Config::public(p);
         if let Some(p) = crate::env_var(crate::env::PUBLIC_PORT) {
-            c.port = p.parse().map_err(|_| format!("{}={p} isn't a port", crate::env::PUBLIC_PORT))?;
+            c.port = p
+                .parse()
+                .map_err(|_| format!("{}={p} isn't a port", crate::env::PUBLIC_PORT))?;
         }
         c.apply_shared_env();
         Ok(Some(c))
@@ -213,7 +217,11 @@ impl Config {
             self.stun = crate::env_list(&s);
         }
         if let Some(r) = crate::env_var(crate::env::INET_RELAY) {
-            self.relay = if r == "0" || r.eq_ignore_ascii_case("off") { None } else { Some(r) };
+            self.relay = if r == "0" || r.eq_ignore_ascii_case("off") {
+                None
+            } else {
+                Some(r)
+            };
         }
         if crate::env_var(crate::env::INET_PORTMAP).as_deref() == Some("0") {
             self.portmap = false;
@@ -231,14 +239,19 @@ impl Config {
     /// - `PEERPARTY_INET_DHT=0`: no DHT (only `PEERPARTY_INET_PEERS`)
     /// - `PEERPARTY_INET_BOOTSTRAP`, `PEERPARTY_INET_STUN`: other servers (`0`: none)
     pub fn from_env() -> Result<Option<Config>, String> {
-        let Some(code) = crate::env_var(crate::env::ROOM) else { return Ok(None) };
+        let Some(code) = crate::env_var(crate::env::ROOM) else {
+            return Ok(None);
+        };
         if code == "0" || code.eq_ignore_ascii_case("off") {
             return Ok(None);
         }
-        let room = RoomCode::parse(&code).ok_or("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")?;
+        let room = RoomCode::parse(&code)
+            .ok_or("PEERPARTY_ROOM isn't a valid room code (peerparty --new-room makes one)")?;
         let mut c = Config::new(room);
         if let Some(p) = crate::env_var(crate::env::INET_PORT) {
-            c.port = p.parse().map_err(|_| format!("{}={p} isn't a port", crate::env::INET_PORT))?;
+            c.port = p
+                .parse()
+                .map_err(|_| format!("{}={p} isn't a port", crate::env::INET_PORT))?;
         }
         if let Some(p) = crate::env_var(crate::env::INET_PEERS) {
             c.peers = crate::env_list(&p);
@@ -464,7 +477,11 @@ impl Naps {
 }
 
 /// Runs `f` on a thread of its own, counted in `sh.workers` (see `Workers`).
-fn spawn(sh: &Arc<Shared>, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'static) -> io::Result<()> {
+fn spawn(
+    sh: &Arc<Shared>,
+    name: &str,
+    f: impl FnOnce(Arc<Shared>) + Send + 'static,
+) -> io::Result<()> {
     let w = sh.workers.clone();
     *w.running.lock() += 1;
     let done = Done(w.clone());
@@ -486,12 +503,18 @@ fn spawn(sh: &Arc<Shared>, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'sta
 
 impl Shared {
     fn mode(&self) -> Mode {
-        if self.pubs.is_some() { Mode::Public } else { Mode::Room }
+        if self.pubs.is_some() {
+            Mode::Public
+        } else {
+            Mode::Room
+        }
     }
 
     /// Wakes the threads blocked receiving on our sockets (they see `stop`).
     fn wake_receivers(&self) {
-        let _ = self.sock.send_to(&[0], (Ipv4Addr::LOCALHOST, self.local_port));
+        let _ = self
+            .sock
+            .send_to(&[0], (Ipv4Addr::LOCALHOST, self.local_port));
         if let Some(s) = &self.sock6
             && let Ok(a) = s.local_addr()
         {
@@ -547,7 +570,10 @@ impl Shared {
                 (None, Some(r)) => &*r.key,
                 (None, None) => unreachable!("a room always has a key"),
             }),
-            relay: self.relay_addr.lock().map(|a| (a, self.relay_room_tag, self.relay_token)),
+            relay: self
+                .relay_addr
+                .lock()
+                .map(|a| (a, self.relay_room_tag, self.relay_token)),
             tx: None,
         }
     }
@@ -570,7 +596,12 @@ impl Shared {
     /// Our IPv6 addresses for peers: the one the OS would use toward the internet (when
     /// global), and loopback in tests. Looked up once a minute.
     fn own_v6(&self, now: Instant) -> Vec<SocketAddr> {
-        let Some(port) = self.sock6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()) else {
+        let Some(port) = self
+            .sock6
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+        else {
             return Vec::new();
         };
         let mut c = self.own6.lock();
@@ -580,7 +611,11 @@ impl Shared {
         let mut v = Vec::new();
         if !crate::loopback_only()
             && let Ok(u) = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
-            && u.connect((Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888), 53)).is_ok()
+            && u.connect((
+                Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+                53,
+            ))
+            .is_ok()
             && let Ok(a) = u.local_addr()
         {
             let a = SocketAddr::new(a.ip(), port);
@@ -612,7 +647,11 @@ pub(super) struct CookieJar {
 
 impl CookieJar {
     pub(super) fn new(now: Instant, ttl: Duration) -> Self {
-        Self { secret: crypto::random_array(), t0: now, ttl }
+        Self {
+            secret: crypto::random_array(),
+            t0: now,
+            ttl,
+        }
     }
 
     fn slot(&self, now: Instant) -> u64 {
@@ -636,10 +675,13 @@ impl CookieJar {
     pub(super) fn verify(&self, from: SocketAddr, tag: &[u8], cookie: &[u8], now: Instant) -> bool {
         let (ip, port) = Self::mac_parts(from);
         let slot = self.slot(now);
-        [Some(slot), slot.checked_sub(1)].into_iter().flatten().any(|s| {
-            let s = s.to_le_bytes();
-            crypto::mac16_ok(&self.secret, &[&ip, &port, tag, &s], cookie)
-        })
+        [Some(slot), slot.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .any(|s| {
+                let s = s.to_le_bytes();
+                crypto::mac16_ok(&self.secret, &[&ip, &port, tag, &s], cookie)
+            })
     }
 }
 
@@ -669,14 +711,22 @@ const UDP_BUFFERS: i32 = 1 << 20;
 
 impl Inet {
     pub fn start(cfg: Config, host: Arc<dyn Host>) -> io::Result<Inet> {
-        let bind = if crate::loopback_only() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+        let bind = if crate::loopback_only() {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
         let sock = UdpSocket::bind((bind, cfg.port))?;
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
         // Every session's packets, the DHT's and STUN's share this socket.
         crate::sys::udp_buffers(&sock, UDP_BUFFERS);
         let local_port = sock.local_addr()?.port();
         let sock6 = if cfg.ipv6 {
-            let b6 = if crate::loopback_only() { Ipv6Addr::LOCALHOST } else { Ipv6Addr::UNSPECIFIED };
+            let b6 = if crate::loopback_only() {
+                Ipv6Addr::LOCALHOST
+            } else {
+                Ipv6Addr::UNSPECIFIED
+            };
             UdpSocket::bind((b6, local_port))
                 .or_else(|_| UdpSocket::bind((b6, 0)))
                 .ok()
@@ -687,7 +737,10 @@ impl Inet {
         };
         let now = Instant::now();
         let pubs = cfg.public.as_ref().map(|p| {
-            let key = p.key.clone().unwrap_or_else(|| Arc::new(public::IdentityKey::generate()));
+            let key = p
+                .key
+                .clone()
+                .unwrap_or_else(|| Arc::new(public::IdentityKey::generate()));
             let fp = key.fingerprint();
             PubState {
                 key,
@@ -699,14 +752,25 @@ impl Inet {
             }
         });
         let room_sig = pubs.is_none().then(|| RoomSig {
-            key: cfg.room_key.clone().unwrap_or_else(|| Arc::new(public::IdentityKey::generate())),
+            key: cfg
+                .room_key
+                .clone()
+                .unwrap_or_else(|| Arc::new(public::IdentityKey::generate())),
         });
         let name = match (&pubs, &cfg.public) {
             (Some(ps), Some(p)) => public::our_name(p.name.as_deref(), &ps.fp),
             _ => host.name(),
         };
-        let me = PeerInfo { id: host.me(), game: host.game(), name };
-        let max_sessions = if pubs.is_some() { PUBLIC_MAX_SESSIONS } else { MAX_SESSIONS };
+        let me = PeerInfo {
+            id: host.me(),
+            game: host.game(),
+            name,
+        };
+        let max_sessions = if pubs.is_some() {
+            PUBLIC_MAX_SESSIONS
+        } else {
+            MAX_SESSIONS
+        };
         let cached_nodes = load_nodes(&cfg.node_cache);
         let cached_count = cached_nodes.len();
         let mut dht = cfg.dht.then(|| Dht::new(Vec::new(), cached_nodes));
@@ -714,7 +778,11 @@ impl Inet {
             d.allow_private = cfg.allow_private;
         }
         let mut own = vec![crate::own::udp(local_port)];
-        if let Some(p) = sock6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()) {
+        if let Some(p) = sock6
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+        {
             own.push(crate::own::udp(p));
         }
         let room_id = cfg.room.room_id();
@@ -778,17 +846,31 @@ impl Inet {
             nat_stride: AtomicI32::new(0),
         });
         if let Some(p) = &sh.pubs {
-            sh.log(&format!("public sessions: we are {} ({})", sh.me.name, p.fp));
+            sh.log(&format!(
+                "public sessions: we are {} ({})",
+                sh.me.name, p.fp
+            ));
         }
         sh.log(&format!(
             "started: room {} udp {local_port}, ipv6 {}, dht {}, {} static peer(s)",
             sh.cfg.room.fingerprint(),
-            sh.sock6.as_ref().and_then(|s| s.local_addr().ok()).map_or("off".to_string(), |a| format!("udp {}", a.port())),
-            if sh.cfg.dht { format!("on ({cached_count} cached node(s))") } else { "off".into() },
+            sh.sock6
+                .as_ref()
+                .and_then(|s| s.local_addr().ok())
+                .map_or("off".to_string(), |a| format!("udp {}", a.port())),
+            if sh.cfg.dht {
+                format!("on ({cached_count} cached node(s))")
+            } else {
+                "off".into()
+            },
             sh.cfg.peers.len()
         ));
         if sh.cfg.dht && sh.cfg.early_lookup_every != disc::EARLY_LOOKUP_EVERY {
-            sh.log(&format!("dht: lookups every {:?} at first (a test's; {:?} normally)", sh.cfg.early_lookup_every, disc::EARLY_LOOKUP_EVERY));
+            sh.log(&format!(
+                "dht: lookups every {:?} at first (a test's; {:?} normally)",
+                sh.cfg.early_lookup_every,
+                disc::EARLY_LOOKUP_EVERY
+            ));
         }
         let inet = Inet { sh };
         // A thread that doesn't start stops the ones that did (and frees the ports).
@@ -802,7 +884,9 @@ impl Inet {
             spawn(sh, "peerparty-inet-disc", |sh| disc_loop(&sh))?;
             if sh.cfg.portmap {
                 let weak = Arc::downgrade(sh);
-                thread::Builder::new().name("peerparty-inet-portmap".into()).spawn(move || portmap_loop(weak))?;
+                thread::Builder::new()
+                    .name("peerparty-inet-portmap".into())
+                    .spawn(move || portmap_loop(weak))?;
             }
             io::Result::Ok(())
         })();
@@ -832,7 +916,11 @@ impl Inet {
             st.nat = Nat::classify(None, &mapped);
             st.nat_stride = Nat::stride(&mapped);
             st.relay_connected = d.relay.is_registered();
-            st.public = mapped.first().copied().or(d.dht.as_ref().and_then(|x| x.external)).map(redact::own);
+            st.public = mapped
+                .first()
+                .copied()
+                .or(d.dht.as_ref().and_then(|x| x.external))
+                .map(redact::own);
             if let Some(x) = &d.dht {
                 st.dht_replies = x.replies;
                 st.dht_nodes = x.good_nodes().len();
@@ -877,7 +965,11 @@ impl Inet {
         let norm = public::normalize_fingerprint(fp).unwrap_or_default();
         let addrs: Vec<SocketAddr> = {
             let mut r = self.sh.recent_blocks.lock();
-            let addrs = r.iter().filter(|(f, _)| *f == norm).map(|(_, a)| *a).collect();
+            let addrs = r
+                .iter()
+                .filter(|(f, _)| *f == norm)
+                .map(|(_, a)| *a)
+                .collect();
             r.retain(|(f, _)| *f != norm);
             addrs
         };
@@ -903,7 +995,10 @@ impl Inet {
             }
         }
         if !addrs.is_empty() {
-            self.sh.log(&format!("unblocked {norm}: punching its {} address(es) again now", addrs.len()));
+            self.sh.log(&format!(
+                "unblocked {norm}: punching its {} address(es) again now",
+                addrs.len()
+            ));
         }
         Ok(removed)
     }
@@ -962,7 +1057,8 @@ impl Inet {
                 let _ = h.join();
             }
         } else {
-            self.sh.log("stopping: a thread is still busy; not waiting for it");
+            self.sh
+                .log("stopping: a thread is still busy; not waiting for it");
         }
     }
 }
@@ -998,7 +1094,9 @@ fn recv_loop(sh: &Arc<Shared>) {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else { continue };
+        let Ok((n, from)) = sh.sock.recv_from(&mut bufs[0]) else {
+            continue;
+        };
         batch.clear();
         batch.push((0, n, from));
         crate::sys::recv_batch_nonblocking(&sh.sock, &mut bufs[1..], 1, &mut batch);
@@ -1014,7 +1112,11 @@ fn recv_loop(sh: &Arc<Shared>) {
                 has_relay = true;
             }
         }
-        let relay_addr = if has_relay { *sh.relay_addr.lock() } else { None };
+        let relay_addr = if has_relay {
+            *sh.relay_addr.lock()
+        } else {
+            None
+        };
         if !has_session_pkt && relay_addr.is_some() {
             for &(idx, len, from) in &batch {
                 let d = &bufs[idx][..len];
@@ -1033,11 +1135,15 @@ fn recv_loop(sh: &Arc<Shared>) {
                         on_packet_into(sh, s, from, d, now, acts, tx);
                     } else if relay_addr == Some(from) {
                         let fwd = relay::decode(d).and_then(|frame| match frame {
-                            relay::Frame::Forward { room_tag, src, dst, payload }
-                                if room_tag == sh.relay_room_tag
-                                    && dst == sh.relay_token
-                                    && src != sh.relay_token
-                                    && is_tunnel_pkt(payload) =>
+                            relay::Frame::Forward {
+                                room_tag,
+                                src,
+                                dst,
+                                payload,
+                            } if room_tag == sh.relay_room_tag
+                                && dst == sh.relay_token
+                                && src != sh.relay_token
+                                && is_tunnel_pkt(payload) =>
                             {
                                 let off = payload.as_ptr() as usize - d.as_ptr() as usize;
                                 Some((src, off, payload.len()))
@@ -1046,7 +1152,16 @@ fn recv_loop(sh: &Arc<Shared>) {
                         });
                         if let Some((src, off, plen)) = fwd {
                             let synth = relay::synthetic_addr(&src);
-                            on_packet_relayed_into(sh, s, synth, &mut d[off..off + plen], now, Some(src), acts, tx);
+                            on_packet_relayed_into(
+                                sh,
+                                s,
+                                synth,
+                                &mut d[off..off + plen],
+                                now,
+                                Some(src),
+                                acts,
+                                tx,
+                            );
                         }
                     }
                 }
@@ -1065,12 +1180,18 @@ fn recv_loop(sh: &Arc<Shared>) {
                         relay::Frame::ChallengeAck { nonce, cookie } => {
                             let ok = sh.disc.lock().relay.matches_nonce(nonce);
                             if ok {
-                                let pkt = relay::encode_register(&sh.relay_room_tag, &sh.relay_token, &nonce, &cookie);
+                                let pkt = relay::encode_register(
+                                    &sh.relay_room_tag,
+                                    &sh.relay_token,
+                                    &nonce,
+                                    &cookie,
+                                );
                                 let _ = sh.sock.send_to(&pkt, from);
                             }
                         }
                         relay::Frame::Registered { nonce } => {
-                            let (send_list, first_log) = sh.disc.lock().relay.on_registered(nonce, now);
+                            let (send_list, first_log) =
+                                sh.disc.lock().relay.on_registered(nonce, now);
                             if first_log {
                                 sh.log("relay: registered");
                             }
@@ -1080,7 +1201,9 @@ fn recv_loop(sh: &Arc<Shared>) {
                             }
                         }
                         relay::Frame::Peers { tokens } => {
-                            sh.disc.lock().update_relay_peers(sh.relay_token, &tokens, now);
+                            sh.disc
+                                .lock()
+                                .update_relay_peers(sh.relay_token, &tokens, now);
                         }
                         relay::Frame::Forward { .. }
                         | relay::Frame::ChallengeReq { .. }
@@ -1093,9 +1216,14 @@ fn recv_loop(sh: &Arc<Shared>) {
                     let mut disc = sh.disc.lock();
                     if let Some(server) = disc.stun_tx.remove(&txid) {
                         if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
-                            sh.log(&format!("stun: {} sees us as {}", redact::addr(server), redact::own(mapped)));
+                            sh.log(&format!(
+                                "stun: {} sees us as {}",
+                                redact::addr(server),
+                                redact::own(mapped)
+                            ));
                             let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
-                            sh.nat_stride.store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
+                            sh.nat_stride
+                                .store(Nat::stride(&all).unwrap_or(0), Ordering::Relaxed);
                         }
                         disc.selves.insert(mapped);
                     }
@@ -1126,13 +1254,19 @@ fn recv6_loop(sh: &Arc<Shared>) {
     let mut acts = ActBuf::default();
     let mut tx = TxBatch::default();
     while !sh.stop.load(Ordering::Relaxed) {
-        let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else { continue };
+        let Ok((n, from)) = sock.recv_from(&mut bufs[0]) else {
+            continue;
+        };
         batch.clear();
         batch.push((0, n, from));
         crate::sys::recv_batch_nonblocking(sock, &mut bufs[1..], 1, &mut batch);
         let now = Instant::now();
-        let is_v6_pkt = |d: &[u8]| is_tunnel_pkt(d) && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE);
-        if !batch.iter().any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len])) {
+        let is_v6_pkt =
+            |d: &[u8]| is_tunnel_pkt(d) && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE);
+        if !batch
+            .iter()
+            .any(|&(idx, len, _)| is_v6_pkt(&bufs[idx][..len]))
+        {
             continue;
         }
         dispatch_session_batch(sh, &mut acts, &mut tx, |s, acts, tx| {
@@ -1197,7 +1331,10 @@ fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
                 }
             }
             Act::Ban(addr) => {
-                sh.disc.lock().banned.insert(addr, Instant::now() + Duration::from_secs(600));
+                sh.disc
+                    .lock()
+                    .banned
+                    .insert(addr, Instant::now() + Duration::from_secs(600));
             }
             Act::RememberPin(id, key) => {
                 if let Some(p) = &sh.pubs {
@@ -1233,12 +1370,22 @@ pub mod testing {
     }
 
     pub fn peer_info(id: PeerId, game: &str, name: &str) -> Vec<u8> {
-        PeerInfo { id, game: game.into(), name: name.into() }.encode()
+        PeerInfo {
+            id,
+            game: game.into(),
+            name: name.into(),
+        }
+        .encode()
     }
 
     /// The frame for `data`: a mesh datagram that says `as_peer` sent `bytes` on `socket`.
     pub fn forged_datagram(as_peer: PeerId, socket: &str, bytes: &[u8]) -> Vec<u8> {
-        let msg = crate::wire::Msg::ChanData { socket: socket.into(), channel: 0, reliable: false, data: bytes.to_vec() };
+        let msg = crate::wire::Msg::ChanData {
+            socket: socket.into(),
+            channel: 0,
+            reliable: false,
+            data: bytes.to_vec(),
+        };
         let d = crate::mesh::unreliable_datagram(as_peer, None, &msg);
         let mut f = vec![F_DGRAM];
         f.extend_from_slice(&(d.len() as u16).to_le_bytes());
@@ -1248,7 +1395,11 @@ pub mod testing {
 
     /// The INIT to send again, with its cookie, when `d` is a cookie for `eph`.
     pub fn init_answering(room: &RoomCode, eph: &crypto::Ephemeral, d: &[u8]) -> Option<Vec<u8>> {
-        Some(init_with_cookie(room, &eph.blob, &cookie_in(room, &eph.blob, d)?))
+        Some(init_with_cookie(
+            room,
+            &eph.blob,
+            &cookie_in(room, &eph.blob, d)?,
+        ))
     }
 
     /// `init_answering`'s INIT, but for `blob` and with any 16 bytes as the cookie.
@@ -1264,7 +1415,11 @@ pub mod testing {
 
     /// The cookie in `d`, if it's one answering an INIT with `blob`.
     pub fn cookie_in(room: &RoomCode, blob: &[u8; 48], d: &[u8]) -> Option<[u8; 16]> {
-        if d.len() != COOKIE_LEN || d[..HEAD] != head(T_COOKIE) || d[HEAD..HEAD + 8] != room.room_id() || d[HEAD + 8..HEAD + 56] != blob[..] {
+        if d.len() != COOKIE_LEN
+            || d[..HEAD] != head(T_COOKIE)
+            || d[HEAD..HEAD + 8] != room.room_id()
+            || d[HEAD + 8..HEAD + 56] != blob[..]
+        {
             return None;
         }
         d[HEAD + 56..].try_into().ok()
@@ -1272,7 +1427,10 @@ pub mod testing {
 
     /// From a CONFIRM we got: the sender's blob, if it's one for `eph`.
     pub fn confirm_sender(room: &RoomCode, eph: &crypto::Ephemeral, d: &[u8]) -> Option<[u8; 48]> {
-        if d.len() < CONFIRM_AD + 16 || d[..HEAD] != head(T_CONFIRM) || d[HEAD..HEAD + 8] != room.room_id() {
+        if d.len() < CONFIRM_AD + 16
+            || d[..HEAD] != head(T_CONFIRM)
+            || d[HEAD..HEAD + 8] != room.room_id()
+        {
             return None;
         }
         if d[HEAD + 56..CONFIRM_AD] != eph.blob[..] {
@@ -1282,7 +1440,13 @@ pub mod testing {
     }
 
     /// A data packet in the session `eph` / `theirs`, sealed with counter `c`.
-    pub fn data(room: &RoomCode, eph: &crypto::Ephemeral, theirs: &[u8; 48], c: u64, plain: &[u8]) -> Option<Vec<u8>> {
+    pub fn data(
+        room: &RoomCode,
+        eph: &crypto::Ephemeral,
+        theirs: &[u8; 48],
+        c: u64,
+        plain: &[u8],
+    ) -> Option<Vec<u8>> {
         let keys = crypto::Keys::derive(&room.psk(), eph, theirs)?;
         let mut p = head(T_DATA).to_vec();
         p.extend_from_slice(&c.to_le_bytes());
@@ -1293,7 +1457,12 @@ pub mod testing {
 
     /// The nonce in the hello the other side's mesh sent first, out of the data packets
     /// it came in (what a test player's own hello must be proved against).
-    pub fn hello_nonce(room: &RoomCode, eph: &crypto::Ephemeral, theirs: &[u8; 48], packets: &[Vec<u8>]) -> Option<[u8; 16]> {
+    pub fn hello_nonce(
+        room: &RoomCode,
+        eph: &crypto::Ephemeral,
+        theirs: &[u8; 48],
+        packets: &[Vec<u8>],
+    ) -> Option<[u8; 16]> {
         let keys = crypto::Keys::derive(&room.psk(), eph, theirs)?;
         let mut segs = std::collections::BTreeMap::new();
         for d in packets {
@@ -1301,7 +1470,9 @@ pub mod testing {
                 continue;
             }
             let c = u64::from_le_bytes(d[HEAD..HEAD + 8].try_into().ok()?);
-            let Some(plain) = keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]) else { continue };
+            let Some(plain) = keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]) else {
+                continue;
+            };
             let mut p = &plain[..];
             while let Some(&f) = p.first() {
                 p = &p[1..];
@@ -1344,7 +1515,15 @@ pub mod testing {
 
     /// A framed mesh hello that says whatever it is told to: any id, with any key.
     pub fn mesh_hello_as(id: PeerId, key: &[u8; 32], game: &str, nonce: &[u8; 16]) -> Vec<u8> {
-        framed(&Msg::Hello { version: crate::wire::VERSION, game: game.into(), id, name: "Fuzz".into(), udp: 0, key: *key, nonce: *nonce })
+        framed(&Msg::Hello {
+            version: crate::wire::VERSION,
+            game: game.into(),
+            id,
+            name: "Fuzz".into(),
+            udp: 0,
+            key: *key,
+            nonce: *nonce,
+        })
     }
 
     /// A framed mesh proof carrying `sig` (`IdentityKey::sign_hello` makes real ones).
@@ -1374,7 +1553,16 @@ pub mod testing {
     /// traffic for sockets nobody opened, a second hello), most mutated while still
     /// decoding, and last a frame that doesn't decode.
     #[allow(clippy::too_many_arguments)]
-    pub fn hostile_mesh_stream(key: &public::IdentityKey, game: &str, nonce: &[u8; 16], owner: PeerId, owner_nonce: &[u8; 16], victim: &str, seed: u64, n: usize) -> Vec<u8> {
+    pub fn hostile_mesh_stream(
+        key: &public::IdentityKey,
+        game: &str,
+        nonce: &[u8; 16],
+        owner: PeerId,
+        owner_nonce: &[u8; 16],
+        victim: &str,
+        seed: u64,
+        n: usize,
+    ) -> Vec<u8> {
         use crate::lobby::{Attr, Lobby, Member, Query, Value};
         use crate::wire::{JoinResult, VERSION};
         let me = PeerId::of_key(&key.public());
@@ -1392,35 +1580,109 @@ pub mod testing {
         let mut lobby = Lobby::new("eos.lobby");
         lobby.id = victim.into();
         lobby.owner = owner;
-        lobby.attrs = vec![Attr { key: "host".into(), value: Value::Str("hijacked".into()), public: true }];
-        lobby.members = vec![Member { id: me, attrs: Vec::new() }];
+        lobby.attrs = vec![Attr {
+            key: "host".into(),
+            value: Value::Str("hijacked".into()),
+            public: true,
+        }];
+        lobby.members = vec![Member {
+            id: me,
+            attrs: Vec::new(),
+        }];
         let big = "A".repeat(20_000);
-        let many: Vec<(String, String)> = (0..2000).map(|i| (format!("k{i}"), big[..i % 300].to_string())).collect();
+        let many: Vec<(String, String)> = (0..2000)
+            .map(|i| (format!("k{i}"), big[..i % 300].to_string()))
+            .collect();
         let seeds = [
-            Msg::Hello { version: VERSION, game: game.into(), id: PeerId::random(), name: "again".into(), udp: 1, key: [3; 32], nonce: [4; 16] },
+            Msg::Hello {
+                version: VERSION,
+                game: game.into(),
+                id: PeerId::random(),
+                name: "again".into(),
+                udp: 1,
+                key: [3; 32],
+                nonce: [4; 16],
+            },
             Msg::Proof { sig: [5; 64] },
-            Msg::Search { search: 1, query: Query::new("eos.lobby") },
-            Msg::SearchReply { search: 1, lobbies: vec![lobby.clone(); 100] },
-            Msg::Join { lobby: victim.into(), secret: String::new() },
-            Msg::Join { lobby: victim.into(), secret: big.clone() },
-            Msg::OwnerCheck { lobby: victim.into(), owner: me },
-            Msg::OwnerHere { lobby: victim.into() },
-            Msg::JoinReply { lobby: victim.into(), result: JoinResult::Ok, claim: Default::default() },
-            Msg::State { lobby: lobby.clone(), secret: [0; 32] },
-            Msg::Leave { lobby: victim.into() },
-            Msg::MemberAttrs { lobby: victim.into(), attrs: vec![Attr { key: big.clone(), value: Value::Str(big.clone()), public: true }] },
-            Msg::Closed { lobby: victim.into() },
-            Msg::Kicked { lobby: victim.into() },
-            Msg::ChanRequest { socket: "peerparty-ip:t:1".into() },
-            Msg::ChanAccept { socket: "nobody".into() },
-            Msg::ChanData { socket: "peerparty-ip:u".into(), channel: 255, reliable: true, data: vec![0; 4000] },
-            Msg::ChanClose { socket: "nobody".into() },
+            Msg::Search {
+                search: 1,
+                query: Query::new("eos.lobby"),
+            },
+            Msg::SearchReply {
+                search: 1,
+                lobbies: vec![lobby.clone(); 100],
+            },
+            Msg::Join {
+                lobby: victim.into(),
+                secret: String::new(),
+            },
+            Msg::Join {
+                lobby: victim.into(),
+                secret: big.clone(),
+            },
+            Msg::OwnerCheck {
+                lobby: victim.into(),
+                owner: me,
+            },
+            Msg::OwnerHere {
+                lobby: victim.into(),
+            },
+            Msg::JoinReply {
+                lobby: victim.into(),
+                result: JoinResult::Ok,
+                claim: Default::default(),
+            },
+            Msg::State {
+                lobby: lobby.clone(),
+                secret: [0; 32],
+            },
+            Msg::Leave {
+                lobby: victim.into(),
+            },
+            Msg::MemberAttrs {
+                lobby: victim.into(),
+                attrs: vec![Attr {
+                    key: big.clone(),
+                    value: Value::Str(big.clone()),
+                    public: true,
+                }],
+            },
+            Msg::Closed {
+                lobby: victim.into(),
+            },
+            Msg::Kicked {
+                lobby: victim.into(),
+            },
+            Msg::ChanRequest {
+                socket: "peerparty-ip:t:1".into(),
+            },
+            Msg::ChanAccept {
+                socket: "nobody".into(),
+            },
+            Msg::ChanData {
+                socket: "peerparty-ip:u".into(),
+                channel: 255,
+                reliable: true,
+                data: vec![0; 4000],
+            },
+            Msg::ChanClose {
+                socket: "nobody".into(),
+            },
             Msg::Presence { kv: many },
-            Msg::Invite { connect: big.clone(), lobby: Some(lobby.clone()) },
+            Msg::Invite {
+                connect: big.clone(),
+                lobby: Some(lobby.clone()),
+            },
         ]
         .map(|m| m.encode());
         let mut out = Vec::new();
-        frame(&mut out, &Msg::Proof { sig: key.sign_hello(game, (me, nonce), (owner, owner_nonce)) }.encode());
+        frame(
+            &mut out,
+            &Msg::Proof {
+                sig: key.sign_hello(game, (me, nonce), (owner, owner_nonce)),
+            }
+            .encode(),
+        );
         for _ in 0..n {
             let base = &seeds[(next() % seeds.len() as u64) as usize];
             let mut pick = base.clone();
@@ -1444,7 +1706,14 @@ pub mod testing {
     }
 
     /// A data packet carrying stream segment `seq`.
-    pub fn segment(room: &RoomCode, eph: &crypto::Ephemeral, theirs: &[u8; 48], c: u64, seq: u32, data: &[u8]) -> Option<Vec<u8>> {
+    pub fn segment(
+        room: &RoomCode,
+        eph: &crypto::Ephemeral,
+        theirs: &[u8; 48],
+        c: u64,
+        seq: u32,
+        data: &[u8],
+    ) -> Option<Vec<u8>> {
         let mut f = vec![F_SEG];
         f.extend_from_slice(&seq.to_le_bytes());
         f.extend_from_slice(&(data.len() as u16).to_le_bytes());
@@ -1452,7 +1721,12 @@ pub mod testing {
         self::data(room, eph, theirs, c, &f)
     }
 
-    pub fn confirm(room: &RoomCode, eph: &crypto::Ephemeral, theirs: &[u8; 48], body: &[u8]) -> Option<Vec<u8>> {
+    pub fn confirm(
+        room: &RoomCode,
+        eph: &crypto::Ephemeral,
+        theirs: &[u8; 48],
+        body: &[u8],
+    ) -> Option<Vec<u8>> {
         let keys = crypto::Keys::derive(&room.psk(), eph, theirs)?;
         let mut p = head(T_CONFIRM).to_vec();
         p.extend_from_slice(&room.room_id());
@@ -1490,10 +1764,18 @@ mod tests {
     fn a_peers_ipv6_addresses_are_checked_and_capped() {
         let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let sock6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).ok();
-        let me = PeerInfo { id: PeerId::random(), game: "g".into(), name: "n".into() };
+        let me = PeerInfo {
+            id: PeerId::random(),
+            game: "g".into(),
+            name: "n".into(),
+        };
         let cx = |allow_private, with6: bool| Ctx {
             sock: &sock,
-            sock6: if with6 { sock6.as_ref().or(Some(&sock)) } else { None },
+            sock6: if with6 {
+                sock6.as_ref().or(Some(&sock))
+            } else {
+                None
+            },
             allow_private,
             room_id: [0; 8],
             init_key: &[0; 32],
@@ -1506,10 +1788,18 @@ mod tests {
         };
         let now = Instant::now();
         let v4: SocketAddr = "203.0.113.5:4000".parse().unwrap();
-        let addrs: Vec<SocketAddr> = ["[fe80::1]:1", "[2406:3400::1]:2", "[::1]:3", "[2406:3400::2]:4", "[2406:3400::3]:5", "[2406:3400::4]:6", "[2406:3400::5]:7"]
-            .iter()
-            .map(|s| s.parse().unwrap())
-            .collect();
+        let addrs: Vec<SocketAddr> = [
+            "[fe80::1]:1",
+            "[2406:3400::1]:2",
+            "[::1]:3",
+            "[2406:3400::2]:4",
+            "[2406:3400::3]:5",
+            "[2406:3400::4]:6",
+            "[2406:3400::5]:7",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
         // addrs6_frame caps what we send at MAX_ALT; build a longer one by hand.
         let mut f = vec![F_ADDRS6, addrs.len() as u8];
         for a in &addrs {
@@ -1520,8 +1810,25 @@ mod tests {
         assert_eq!(addrs6_frame(&addrs).len(), 2 + MAX_ALT * 18);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &mut cx(false, true), &f, now, &mut ActBuf::default()).is_ok());
-        assert_eq!(s.alt, addrs[1..].iter().filter(|a| a.port() != 3).take(MAX_ALT).copied().collect::<Vec<_>>());
+        assert!(
+            frames(
+                &mut s,
+                &mut cx(false, true),
+                &f,
+                now,
+                &mut ActBuf::default()
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            s.alt,
+            addrs[1..]
+                .iter()
+                .filter(|a| a.port() != 3)
+                .take(MAX_ALT)
+                .copied()
+                .collect::<Vec<_>>()
+        );
         assert!(s.probe_until.is_some() && s.path == v4);
 
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
@@ -1530,18 +1837,54 @@ mod tests {
 
         // No IPv6 socket here: ignored.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &mut cx(true, false), &f, now, &mut ActBuf::default()).is_ok());
+        assert!(
+            frames(
+                &mut s,
+                &mut cx(true, false),
+                &f,
+                now,
+                &mut ActBuf::default()
+            )
+            .is_ok()
+        );
         assert!(s.alt.is_empty() && s.probe_until.is_none());
 
         // Cut short: a bad frame ends the session.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
-        assert!(frames(&mut s, &mut cx(true, true), &f[..f.len() - 1], now, &mut ActBuf::default()).is_err());
-        assert!(frames(&mut s, &mut cx(true, true), &[F_ADDRS6], now, &mut ActBuf::default()).is_err());
+        assert!(
+            frames(
+                &mut s,
+                &mut cx(true, true),
+                &f[..f.len() - 1],
+                now,
+                &mut ActBuf::default()
+            )
+            .is_err()
+        );
+        assert!(
+            frames(
+                &mut s,
+                &mut cx(true, true),
+                &[F_ADDRS6],
+                now,
+                &mut ActBuf::default()
+            )
+            .is_err()
+        );
 
         // The peer stopped listing the address we use: back to its IPv4 one.
         let mut s = Session::new(v4, 0, now, false, Mode::Room);
         s.path = addrs[1];
-        assert!(frames(&mut s, &mut cx(false, true), &addrs6_frame(&addrs[3..4]), now, &mut ActBuf::default()).is_ok());
+        assert!(
+            frames(
+                &mut s,
+                &mut cx(false, true),
+                &addrs6_frame(&addrs[3..4]),
+                now,
+                &mut ActBuf::default()
+            )
+            .is_ok()
+        );
         assert_eq!((s.path, s.alt.clone()), (v4, vec![addrs[3]]));
     }
 
@@ -1561,11 +1904,27 @@ mod tests {
         let mut answered = Cand::new(true, now);
         answered.answered = true;
         answered.fails = 1;
-        let mut v = [&stale, &old_hour, &this_hour_old, &this_hour_new, &statik, &answered];
+        let mut v = [
+            &stale,
+            &old_hour,
+            &this_hour_old,
+            &this_hour_new,
+            &statik,
+            &answered,
+        ];
         v.sort_by_key(|c| c.rank());
         let order: Vec<*const Cand> = v.iter().map(|c| *c as *const Cand).collect();
-        let want: Vec<*const Cand> =
-            [&answered, &statik, &this_hour_new, &this_hour_old, &old_hour, &stale].iter().map(|c| *c as *const Cand).collect();
+        let want: Vec<*const Cand> = [
+            &answered,
+            &statik,
+            &this_hour_new,
+            &this_hour_old,
+            &old_hour,
+            &stale,
+        ]
+        .iter()
+        .map(|c| *c as *const Cand)
+        .collect();
         assert_eq!(order, want);
         // DHT finds that never answered hold a punching slot briefly, less once failed.
         assert_eq!(Cand::new(true, now).punch_for(), PUNCH_DHT_FOR);
@@ -1576,7 +1935,11 @@ mod tests {
 
     #[test]
     fn peer_info_round_trips() {
-        let i = PeerInfo { id: PeerId::random(), game: "steam:1".into(), name: "Robin".into() };
+        let i = PeerInfo {
+            id: PeerId::random(),
+            game: "steam:1".into(),
+            name: "Robin".into(),
+        };
         assert_eq!(PeerInfo::decode(&i.encode()), Some(i.clone()));
         let e = i.encode();
         assert_eq!(PeerInfo::decode(&e[..e.len() - 1]), None);
@@ -1585,7 +1948,16 @@ mod tests {
     #[test]
     fn hello_filter_rewrites_only_the_first_hello() {
         let id = PeerId::random();
-        let hello = Msg::Hello { version: 2, game: "g".into(), id, name: "n".into(), udp: 5000, key: [6; 32], nonce: [7; 16] }.encode();
+        let hello = Msg::Hello {
+            version: 2,
+            game: "g".into(),
+            id,
+            name: "n".into(),
+            udp: 5000,
+            key: [6; 32],
+            nonce: [7; 16],
+        }
+        .encode();
         let mut bytes = (hello.len() as u32).to_le_bytes().to_vec();
         bytes.extend_from_slice(&hello);
         bytes.extend_from_slice(b"rest");
@@ -1593,7 +1965,11 @@ mod tests {
         // Fed a byte at a time, it holds back until the whole hello is in.
         let mut out = Vec::new();
         for b in &bytes {
-            out.extend(peer_hello(&mut f, &[*b], id, 7777, None).unwrap().unwrap_or_else(|| vec![*b]));
+            out.extend(
+                peer_hello(&mut f, &[*b], id, 7777, None)
+                    .unwrap()
+                    .unwrap_or_else(|| vec![*b]),
+            );
         }
         let len = u32::from_le_bytes(out[..4].try_into().unwrap()) as usize;
         match Msg::decode(&out[4..4 + len]) {
@@ -1604,7 +1980,11 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(&out[4 + len..], b"rest");
-        assert_eq!(peer_hello(&mut f, b"more", id, 7777, None).unwrap(), None, "passes as it is");
+        assert_eq!(
+            peer_hello(&mut f, b"more", id, 7777, None).unwrap(),
+            None,
+            "passes as it is"
+        );
         // Someone else's hello is refused.
         let mut f = HelloRewriter::default();
         assert!(peer_hello(&mut f, &bytes, PeerId::random(), 7777, None).is_err());
@@ -1622,18 +2002,51 @@ mod tests {
     fn hello_names_are_cleaned_or_replaced() {
         let id = PeerId::random();
         let frame = |name: &str| {
-            let hello = Msg::Hello { version: 2, game: "g".into(), id, name: name.into(), udp: 5000, key: [6; 32], nonce: [7; 16] }.encode();
+            let hello = Msg::Hello {
+                version: 2,
+                game: "g".into(),
+                id,
+                name: name.into(),
+                udp: 5000,
+                key: [6; 32],
+                nonce: [7; 16],
+            }
+            .encode();
             let mut b = (hello.len() as u32).to_le_bytes().to_vec();
             b.extend_from_slice(&hello);
             b
         };
         // A room peer's name is cleaned up: no address, no control characters.
-        let out = peer_hello(&mut HelloRewriter::default(), &frame("203.0.113.9"), id, 1, None).unwrap().unwrap();
+        let out = peer_hello(
+            &mut HelloRewriter::default(),
+            &frame("203.0.113.9"),
+            id,
+            1,
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(hello_name(&out), "Player");
-        let out = peer_hello(&mut HelloRewriter::default(), &frame("Ro\u{202e}bin\n"), id, 1, None).unwrap().unwrap();
+        let out = peer_hello(
+            &mut HelloRewriter::default(),
+            &frame("Ro\u{202e}bin\n"),
+            id,
+            1,
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(hello_name(&out), "Robin");
         // A public player's is the one from its signed handshake.
-        let out = peer_hello(&mut HelloRewriter::default(), &frame("whatever"), id, 1, Some("Signed")).unwrap().unwrap();
+        let out = peer_hello(
+            &mut HelloRewriter::default(),
+            &frame("whatever"),
+            id,
+            1,
+            Some("Signed"),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(hello_name(&out), "Signed");
         // Ours, on the way out to a public player.
         let mut udp_seen = 0;
@@ -1713,7 +2126,8 @@ mod tests {
     #[test]
     fn recv_batch_nonblocking_drains_burst_up_to_cap_without_blocking() {
         let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        rx.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
         let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let dst = rx.local_addr().unwrap();
         let src = tx.local_addr().unwrap();
@@ -1733,10 +2147,13 @@ mod tests {
         crate::sys::recv_batch_nonblocking(&rx, &mut bufs[1..], 1, &mut batch);
         assert!(batch.len() <= RECV_BATCH);
 
-        let mut seen: Vec<u8> = batch.iter().map(|&(idx, len, _)| {
-            assert_eq!(len, 8);
-            bufs[idx][0]
-        }).collect();
+        let mut seen: Vec<u8> = batch
+            .iter()
+            .map(|&(idx, len, _)| {
+                assert_eq!(len, 8);
+                bufs[idx][0]
+            })
+            .collect();
 
         // Drain the remaining queued datagrams.
         while seen.len() < total {

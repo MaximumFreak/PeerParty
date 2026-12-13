@@ -14,9 +14,9 @@
 //! Decisions made from the game's own threads (host lookups) wait for the check, up to
 //! two seconds.
 
+use peerparty_core::sync::traced::Mutex;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::OnceLock;
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_entry, sdk_label};
@@ -48,41 +48,69 @@ pub fn start() {
     }
     // The services with a check (catalog.rs); one without (the Steam player ID's
     // setting) decides its auto where it's read.
-    let auto: Vec<&'static SdkEntry> = SDKS.iter().filter(|s| s.auto_probe != AutoProbe::None && mode(s.id) == Mode::Auto).collect();
+    let auto: Vec<&'static SdkEntry> = SDKS
+        .iter()
+        .filter(|s| s.auto_probe != AutoProbe::None && mode(s.id) == Mode::Auto)
+        .collect();
     if auto.is_empty() {
         return;
     }
-    let _ = std::thread::Builder::new().name("peerparty-modes".into()).spawn(move || {
-        // This thread's own lookups must reach the real hosts.
-        crate::net::dns::bypass_this_thread();
-        for s in auto {
-            let up = match s.auto_probe {
-                AutoProbe::Tcp { host, port } => reachable(host, port),
-                AutoProbe::SteamClient => steam_running(),
-                AutoProbe::Process(exe) => process_running(exe),
-                AutoProbe::None => false,
-            };
-            log!("modes: {} is auto: {}", s.id, if up { "official servers answer, using them" } else { "no answer, using LAN" });
-            crate::sys::lock(&PROBED).push((s.id, up));
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("peerparty-modes".into())
+        .spawn(move || {
+            // This thread's own lookups must reach the real hosts.
+            crate::net::dns::bypass_this_thread();
+            for s in auto {
+                let up = match s.auto_probe {
+                    AutoProbe::Tcp { host, port } => reachable(host, port),
+                    AutoProbe::SteamClient => steam_running(),
+                    AutoProbe::Process(exe) => process_running(exe),
+                    AutoProbe::None => false,
+                };
+                log!(
+                    "modes: {} is auto: {}",
+                    s.id,
+                    if up {
+                        "official servers answer, using them"
+                    } else {
+                        "no answer, using LAN"
+                    }
+                );
+                crate::sys::lock(&PROBED).push((s.id, up));
+            }
+        });
 }
 
 fn reachable(host: &str, port: u16) -> bool {
-    let Ok(addrs) = (host, port).to_socket_addrs() else { return false };
-    addrs.take(2).any(|a| TcpStream::connect_timeout(&a, PROBE_TIMEOUT).is_ok())
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addrs
+        .take(2)
+        .any(|a| TcpStream::connect_timeout(&a, PROBE_TIMEOUT).is_ok())
 }
 
 /// Whether the Steam client is running for this user (its registry key names a
 /// live process).
 fn steam_running() -> bool {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let key: Vec<u16> = "Software\\Valve\\Steam\\ActiveProcess".encode_utf16().chain(Some(0)).collect();
+    let key: Vec<u16> = "Software\\Valve\\Steam\\ActiveProcess"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let val: Vec<u16> = "pid".encode_utf16().chain(Some(0)).collect();
     let mut pid = 0u32;
     let mut len = 4u32;
     let rc = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut pid as *mut u32).cast(), &mut len)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut pid as *mut u32).cast(),
+            &mut len,
+        )
     };
     rc == 0 && pid != 0 && process_alive(pid)
 }
@@ -94,7 +122,8 @@ fn process_alive(pid: u32) -> bool {
         return false;
     }
     let mut code = 0u32;
-    let ok = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) } != 0;
+    let ok =
+        unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(h, &mut code) } != 0;
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
     ok && code == 259 // STILL_ACTIVE
 }
@@ -110,7 +139,11 @@ fn process_running(exe: &str) -> bool {
     let mut found = false;
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok {
-        let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+        let n = e
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(e.szExeFile.len());
         if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
             found = true;
             break;
@@ -139,7 +172,8 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
                 let wait = wait && !crate::watch::in_loader();
                 let deadline = Instant::now() + if wait { WAIT } else { Duration::ZERO };
                 loop {
-                    if let Some((_, v)) = crate::sys::lock(&PROBED).iter().find(|(s, _)| *s == sdk) {
+                    if let Some((_, v)) = crate::sys::lock(&PROBED).iter().find(|(s, _)| *s == sdk)
+                    {
                         break *v;
                     }
                     if Instant::now() >= deadline || STARTED.get().is_none() {
@@ -167,7 +201,11 @@ pub fn official_now(sdk: &'static str) -> bool {
 /// The services this run decided to leave on their official servers (decided only once
 /// the game used them), by name for the overlay: PeerParty can't invite through these.
 pub fn official_in_use() -> Vec<&'static str> {
-    crate::sys::lock(&DECIDED).iter().filter(|(_, official)| *official).map(|(sdk, _)| sdk_label(sdk)).collect()
+    crate::sys::lock(&DECIDED)
+        .iter()
+        .filter(|(_, official)| *official)
+        .map(|(sdk, _)| sdk_label(sdk))
+        .collect()
 }
 
 /// Whether `sdk` goes to its official servers, waiting for an auto check if needed.
@@ -181,9 +219,15 @@ mod tests {
 
     #[test]
     fn modes_read_from_the_environment() {
-        let official = super::super::HookConfig::from_vars([("PEERPARTY_MODE_TESTSDK".to_string(), "Official".to_string())]);
+        let official = super::super::HookConfig::from_vars([(
+            "PEERPARTY_MODE_TESTSDK".to_string(),
+            "Official".to_string(),
+        )]);
         assert_eq!(mode_in(&official, "testsdk"), Mode::Official);
-        let auto = super::super::HookConfig::from_vars([("PEERPARTY_MODE_TESTSDK".to_string(), "auto".to_string())]);
+        let auto = super::super::HookConfig::from_vars([(
+            "PEERPARTY_MODE_TESTSDK".to_string(),
+            "auto".to_string(),
+        )]);
         assert_eq!(mode_in(&auto, "testsdk"), Mode::Auto);
         let default = super::super::HookConfig::from_vars(std::iter::empty());
         assert_eq!(mode_in(&default, "testsdk"), Mode::Lan);

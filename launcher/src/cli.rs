@@ -22,16 +22,29 @@ pub enum Command {
     NetTest,
     RelayServer(String),
     UploadLogs,
-    BlockList { what: String, arg: Option<String> },
+    BlockList {
+        what: String,
+        arg: Option<String>,
+    },
     Invite,
     Firewall(PathBuf),
-    FixFirewall { exe: PathBuf, public: bool, report: Option<String> },
+    FixFirewall {
+        exe: PathBuf,
+        public: bool,
+        report: Option<String>,
+    },
     RemoveFirewall,
     Pads,
     Attach(Vec<String>),
     ResumeHandoff,
-    Saves { op: SaveOp, game: PathBuf },
-    Launch { launch: Launch, why_lines: bool },
+    Saves {
+        op: SaveOp,
+        game: PathBuf,
+    },
+    Launch {
+        launch: Launch,
+        why_lines: bool,
+    },
 }
 
 /// A save manager command (saves.rs); players from 0.
@@ -47,7 +60,17 @@ pub enum SaveOp {
 /// A player number on the command line (1 to 4), from 0.
 fn player_arg(a: Option<OsString>) -> Result<u32, String> {
     let raw = a.ok_or(USAGE)?.to_string_lossy().into_owned();
-    raw.trim().parse::<u32>().ok().filter(|n| (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(n)).map(|n| n - 1).ok_or_else(|| format!("invalid player {raw:?} (expected 1 to {})", peerparty_protocol::saves::MAX_PLAYERS))
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(n))
+        .map(|n| n - 1)
+        .ok_or_else(|| {
+            format!(
+                "invalid player {raw:?} (expected 1 to {})",
+                peerparty_protocol::saves::MAX_PLAYERS
+            )
+        })
 }
 
 /// Parses command-line arguments (without `argv[0]`).
@@ -62,7 +85,9 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 args.next();
                 let kv = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
                 let (k, v) = kv.split_once('=').ok_or(USAGE)?;
-                launch.sets.push((k.trim().to_string(), v.trim().to_string()));
+                launch
+                    .sets
+                    .push((k.trim().to_string(), v.trim().to_string()));
             }
             Some("--log-dir") => {
                 args.next();
@@ -80,15 +105,25 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 args.next();
                 launch.player = Some(player_arg(args.next())?);
             }
-            Some(w @ ("--saves" | "--copy-save" | "--swap-saves" | "--reset-save" | "--restore-save")) => {
+            Some(
+                w
+                @ ("--saves" | "--copy-save" | "--swap-saves" | "--reset-save" | "--restore-save"),
+            ) => {
                 let w = w.to_string();
                 args.next();
                 let op = match w.as_str() {
                     "--saves" => SaveOp::List,
-                    "--copy-save" => SaveOp::Copy(player_arg(args.next())?, player_arg(args.next())?),
-                    "--swap-saves" => SaveOp::Swap(player_arg(args.next())?, player_arg(args.next())?),
+                    "--copy-save" => {
+                        SaveOp::Copy(player_arg(args.next())?, player_arg(args.next())?)
+                    }
+                    "--swap-saves" => {
+                        SaveOp::Swap(player_arg(args.next())?, player_arg(args.next())?)
+                    }
                     "--reset-save" => SaveOp::Reset(player_arg(args.next())?),
-                    _ => SaveOp::Restore(player_arg(args.next())?, args.next().ok_or(USAGE)?.to_string_lossy().into_owned()),
+                    _ => SaveOp::Restore(
+                        player_arg(args.next())?,
+                        args.next().ok_or(USAGE)?.to_string_lossy().into_owned(),
+                    ),
                 };
                 let game = PathBuf::from(args.next().ok_or(USAGE)?);
                 return Ok(Command::Saves { op, game });
@@ -104,11 +139,22 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
             Some("--instances") => {
                 args.next();
                 let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let n: u32 = raw_n.parse().map_err(|_| format!("invalid --instances count {raw_n:?} (expected 1..={})", SplitScreen::MAX_INSTANCES))?;
+                let n: u32 = raw_n.parse().map_err(|_| {
+                    format!(
+                        "invalid --instances count {raw_n:?} (expected 1..={})",
+                        SplitScreen::MAX_INSTANCES
+                    )
+                })?;
                 if n == 0 || n > SplitScreen::MAX_INSTANCES {
-                    return Err(format!("--instances must be between 1 and {}", SplitScreen::MAX_INSTANCES));
+                    return Err(format!(
+                        "--instances must be between 1 and {}",
+                        SplitScreen::MAX_INSTANCES
+                    ));
                 }
-                launch.split.get_or_insert_with(SplitScreen::default).instances = n;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .instances = n;
             }
             Some("--layout") => {
                 args.next();
@@ -121,7 +167,10 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 args.next();
                 let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
                 let n: u32 = raw_n.parse().ok().filter(|n| (1..=16).contains(n)).ok_or_else(|| format!("invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"))?;
-                launch.split.get_or_insert_with(SplitScreen::default).monitor = Some(n);
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .monitor = Some(n);
             }
             Some("--inputs") => {
                 args.next();
@@ -136,12 +185,20 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
             Some("--stagger") => {
                 args.next();
                 let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| format!("bad --stagger {raw:?} (expected smart, or 0..=60 seconds)"))?;
-                launch.split.get_or_insert_with(SplitScreen::default).stagger = mode;
+                let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
+                    format!("bad --stagger {raw:?} (expected smart, or 0..=60 seconds)")
+                })?;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .stagger = mode;
             }
             Some("--no-sync") => {
                 args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).no_sync = true;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .no_sync = true;
             }
             Some("--render-scale") => {
                 args.next();
@@ -154,32 +211,53 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                         .trim_end_matches('%')
                         .parse()
                         .ok()
-                        .filter(|n| (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n))
-                        .ok_or_else(|| format!("bad --render-scale {raw:?} (expected auto or 33..=100)"))?
+                        .filter(|n| {
+                            (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n)
+                        })
+                        .ok_or_else(|| {
+                            format!("bad --render-scale {raw:?} (expected auto or 33..=100)")
+                        })?
                 };
-                launch.split.get_or_insert_with(SplitScreen::default).render_scale = pct;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .render_scale = pct;
             }
             Some("--no-upscale") => {
                 args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).no_upscale = true;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .no_upscale = true;
             }
             Some("--fps") => {
                 args.next();
                 let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let fps = launch::FpsCap::parse(&raw).ok_or_else(|| format!("bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)"))?;
+                let fps = launch::FpsCap::parse(&raw).ok_or_else(|| {
+                    format!("bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)")
+                })?;
                 launch.split.get_or_insert_with(SplitScreen::default).fps = fps;
             }
             Some("--no-vram-budget") => {
                 args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).no_vram_budget = true;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .no_vram_budget = true;
             }
             Some("--no-cpu-balance") => {
                 args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).no_cpu_balance = true;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .no_cpu_balance = true;
             }
             Some("--audio-per-display") => {
                 args.next();
-                launch.split.get_or_insert_with(SplitScreen::default).audio_per_display = true;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .audio_per_display = true;
             }
             Some("--audio-outputs") => {
                 args.next();
@@ -189,12 +267,20 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                     .take(SplitScreen::MAX_INSTANCES as usize)
                     .map(|s| s.trim().to_string())
                     .collect();
-                launch.split.get_or_insert_with(SplitScreen::default).audio_outputs = outputs;
+                launch
+                    .split
+                    .get_or_insert_with(SplitScreen::default)
+                    .audio_outputs = outputs;
             }
             Some("--names") => {
                 args.next();
                 let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let names = SplitScreen::names_listed(&list).ok_or_else(|| format!("bad --names {list:?} (expected up to {} names, comma-separated)", SplitScreen::MAX_INSTANCES))?;
+                let names = SplitScreen::names_listed(&list).ok_or_else(|| {
+                    format!(
+                        "bad --names {list:?} (expected up to {} names, comma-separated)",
+                        SplitScreen::MAX_INSTANCES
+                    )
+                })?;
                 launch.split.get_or_insert_with(SplitScreen::default).names = names;
             }
             Some("--why") => {
@@ -218,14 +304,19 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 let bind = args
                     .next()
                     .map(|a| a.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT));
+                    .unwrap_or_else(|| {
+                        format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
+                    });
                 return Ok(Command::RelayServer(bind));
             }
             Some("--public") => {
                 args.next();
                 launch.sets.push(("public".into(), "on".into()));
             }
-            Some(w @ ("--blocked" | "--block" | "--unblock" | "--friends" | "--friend" | "--unfriend")) => {
+            Some(
+                w @ ("--blocked" | "--block" | "--unblock" | "--friends" | "--friend"
+                | "--unfriend"),
+            ) => {
                 let what = w.to_string();
                 args.next();
                 let arg = if what == "--blocked" || what == "--friends" {
@@ -246,14 +337,25 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 let exe = PathBuf::from(args.next().ok_or(USAGE)?);
                 let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
                 let public = rest.iter().any(|a| a == "--public");
-                let report = rest.iter().position(|a| a == "--report").and_then(|i| rest.get(i + 1)).cloned();
-                return Ok(Command::FixFirewall { exe, public, report });
+                let report = rest
+                    .iter()
+                    .position(|a| a == "--report")
+                    .and_then(|i| rest.get(i + 1))
+                    .cloned();
+                return Ok(Command::FixFirewall {
+                    exe,
+                    public,
+                    report,
+                });
             }
             Some("--remove-firewall") => return Ok(Command::RemoveFirewall),
             Some("--upload-logs") => return Ok(Command::UploadLogs),
             Some("--pads") => return Ok(Command::Pads),
             Some("--attach") => {
-                let rest: Vec<String> = args.skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+                let rest: Vec<String> = args
+                    .skip(1)
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
                 return Ok(Command::Attach(rest));
             }
             Some("--resume-handoff") => return Ok(Command::ResumeHandoff),
@@ -263,11 +365,21 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
     }
     // Three players get 2 + 1 (two on top, one wide below) and four get a 2x2 grid unless
     // a layout was asked for, matching the launcher's game page.
-    if let Some(split) = launch.split.as_mut().filter(|s| !layout_given && s.instances >= 3) {
-        split.layout = if split.instances == 3 { LayoutPreset::TopTwo } else { LayoutPreset::Grid2x2 };
+    if let Some(split) = launch
+        .split
+        .as_mut()
+        .filter(|s| !layout_given && s.instances >= 3)
+    {
+        split.layout = if split.instances == 3 {
+            LayoutPreset::TopTwo
+        } else {
+            LayoutPreset::Grid2x2
+        };
     }
     if launch.player.is_some() && launch.split.is_some() {
-        return Err("--player is for one copy; a split-screen session gives each copy its player".into());
+        return Err(
+            "--player is for one copy; a split-screen session gives each copy its player".into(),
+        );
     }
     launch.first = PathBuf::from(args.next().ok_or(USAGE)?);
     launch.args = args.collect();
@@ -343,7 +455,9 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
         Command::NewRoom => {
             let code = peerparty_core::inet::RoomCode::generate();
             println!("{code}");
-            eprintln!("peerparty: a new room code. Give it to the friends you play with (privately: anyone with it can join), and start the game with --room {code}, or put it in the launcher's Settings.");
+            eprintln!(
+                "peerparty: a new room code. Give it to the friends you play with (privately: anyone with it can join), and start the game with --room {code}, or put it in the launcher's Settings."
+            );
             Ok(0)
         }
         Command::NetTest => net_test().map_err(LaunchError::Other),
@@ -362,13 +476,23 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             let exe = std::path::absolute(&exe).unwrap_or(exe);
             let v = firewall::Checker::default().verdict(&exe);
             match (v.warning(), v.note()) {
-                (Some(w), _) => eprintln!("peerparty: {w} ({} rule(s): peerparty --fix-firewall to fix)", v.blocks.len()),
+                (Some(w), _) => eprintln!(
+                    "peerparty: {w} ({} rule(s): peerparty --fix-firewall to fix)",
+                    v.blocks.len()
+                ),
                 (None, Some(n)) => eprintln!("peerparty: {n}"),
-                (None, None) => eprintln!("peerparty: Windows Firewall lets other players connect to {}", v.exe),
+                (None, None) => eprintln!(
+                    "peerparty: Windows Firewall lets other players connect to {}",
+                    v.exe
+                ),
             }
             Ok(if v.blocked() { 1 } else { 0 })
         }
-        Command::FixFirewall { exe, public, report } => {
+        Command::FixFirewall {
+            exe,
+            public,
+            report,
+        } => {
             let exe = std::path::absolute(&exe).unwrap_or(exe);
             match firewall::fix(&exe, public) {
                 Ok(msg) => {
@@ -379,7 +503,9 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                     if let Some(pipe) = report {
                         firewall::report(&pipe, &e);
                     }
-                    Err(LaunchError::Other(format!("the firewall change failed: {e}")))
+                    Err(LaunchError::Other(format!(
+                        "the firewall change failed: {e}"
+                    )))
                 }
             }
         }
@@ -388,7 +514,9 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                 eprintln!("peerparty: {msg}");
                 Ok(0)
             }
-            Err(e) => Err(LaunchError::Other(format!("removing the firewall rules failed (run it as administrator): {e}"))),
+            Err(e) => Err(LaunchError::Other(format!(
+                "removing the firewall rules failed (run it as administrator): {e}"
+            ))),
         },
         Command::Pads => {
             host::print_pads(30);
@@ -406,14 +534,24 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
     let exe = std::path::absolute(game).unwrap_or_else(|_| game.to_path_buf());
     let settings = crate::ui::store::Settings::load();
     let root = crate::gameroot::find(&exe, &settings.folders).map(|(r, _)| r);
-    let saves = crate::saves::GameSaves::for_game(&crate::ui::store::key_of(&exe), Some(&exe), root.as_deref());
+    let saves = crate::saves::GameSaves::for_game(
+        &crate::ui::store::key_of(&exe),
+        Some(&exe),
+        root.as_deref(),
+    );
     let say = |what: &str, r: crate::saves::Report| {
         eprintln!(
             "peerparty: {what} ({} files, {} registry keys){}{}",
             r.files,
             r.keys,
-            r.backup.map(|b| format!("; what was replaced is backup {b}")).unwrap_or_default(),
-            if r.notes.is_empty() { String::new() } else { format!("; {}", r.notes.join("; ")) }
+            r.backup
+                .map(|b| format!("; what was replaced is backup {b}"))
+                .unwrap_or_default(),
+            if r.notes.is_empty() {
+                String::new()
+            } else {
+                format!("; {}", r.notes.join("; "))
+            }
         )
     };
     match op {
@@ -423,7 +561,13 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
                 let state = if p.running { ", playing now" } else { "" };
                 let kinds: Vec<&str> = p.kinds.iter().map(|k| k.label()).collect();
                 if p.has_saves() {
-                    println!("player {}: {} files, {} KB [{}]{state}", p.slot + 1, p.files, p.bytes.div_ceil(1024), kinds.join(", "));
+                    println!(
+                        "player {}: {} files, {} KB [{}]{state}",
+                        p.slot + 1,
+                        p.files,
+                        p.bytes.div_ceil(1024),
+                        kinds.join(", ")
+                    );
                 } else {
                     println!("player {}: no saves yet{state}", p.slot + 1);
                 }
@@ -435,13 +579,27 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
                 }
             }
             if saves.discovered().is_empty() {
-                eprintln!("peerparty: where player 1's saves are isn't known yet: start the game through peerparty with 2 players (or --player 2) once");
+                eprintln!(
+                    "peerparty: where player 1's saves are isn't known yet: start the game through peerparty with 2 players (or --player 2) once"
+                );
             }
         }
-        SaveOp::Copy(from, to) => say(&format!("player {}'s saves copied to player {}", from + 1, to + 1), saves.copy(from, to).map_err(|e| e.to_string())?),
-        SaveOp::Swap(a, b) => say(&format!("players {} and {} swapped saves", a + 1, b + 1), saves.swap(a, b).map_err(|e| e.to_string())?),
-        SaveOp::Reset(n) => say(&format!("player {} starts fresh", n + 1), saves.reset(n).map_err(|e| e.to_string())?),
-        SaveOp::Restore(n, id) => say(&format!("player {}'s saves are backup {id} again", n + 1), saves.restore(n, &id).map_err(|e| e.to_string())?),
+        SaveOp::Copy(from, to) => say(
+            &format!("player {}'s saves copied to player {}", from + 1, to + 1),
+            saves.copy(from, to).map_err(|e| e.to_string())?,
+        ),
+        SaveOp::Swap(a, b) => say(
+            &format!("players {} and {} swapped saves", a + 1, b + 1),
+            saves.swap(a, b).map_err(|e| e.to_string())?,
+        ),
+        SaveOp::Reset(n) => say(
+            &format!("player {} starts fresh", n + 1),
+            saves.reset(n).map_err(|e| e.to_string())?,
+        ),
+        SaveOp::Restore(n, id) => say(
+            &format!("player {}'s saves are backup {id} again", n + 1),
+            saves.restore(n, &id).map_err(|e| e.to_string())?,
+        ),
     }
     Ok(0)
 }
@@ -451,15 +609,27 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
 fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
     use peerparty_core::inet::public::{Blocklist, normalize_fingerprint};
     let friends = what.contains("friend");
-    let list = if friends { Blocklist::friends(Blocklist::friends_path()) } else { Blocklist::open(Blocklist::default_path()) };
+    let list = if friends {
+        Blocklist::friends(Blocklist::friends_path())
+    } else {
+        Blocklist::open(Blocklist::default_path())
+    };
     let what = match what {
         "--friends" => "--blocked",
         "--friend" => "--block",
         "--unfriend" => "--unblock",
         w => w,
     };
-    let (noun, did) = if friends { ("friend(s)", "added") } else { ("blocked public player(s)", "blocked") };
-    let fp = |a: &Option<String>| a.as_deref().and_then(normalize_fingerprint).ok_or_else(|| "that isn't a key fingerprint (like abcd-ef01-2345-6789)".to_string());
+    let (noun, did) = if friends {
+        ("friend(s)", "added")
+    } else {
+        ("blocked public player(s)", "blocked")
+    };
+    let fp = |a: &Option<String>| {
+        a.as_deref()
+            .and_then(normalize_fingerprint)
+            .ok_or_else(|| "that isn't a key fingerprint (like abcd-ef01-2345-6789)".to_string())
+    };
     match what {
         "--blocked" => {
             for (fp, note) in list.list() {
@@ -469,7 +639,8 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
         }
         "--block" => {
             let f = fp(&arg)?;
-            list.add(&f, "from the command line").map_err(|e| e.to_string())?;
+            list.add(&f, "from the command line")
+                .map_err(|e| e.to_string())?;
             if friends {
                 eprintln!("peerparty: {did} {f} to your friends");
             } else {
@@ -477,15 +648,29 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
             }
         }
         _ => {
-            if arg.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("all")) {
+            if arg
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case("all"))
+            {
                 for (f, _) in list.list() {
                     list.remove(&f).map_err(|e| e.to_string())?;
                 }
-                eprintln!("peerparty: {} cleared", if friends { "friends list" } else { "block list" });
+                eprintln!(
+                    "peerparty: {} cleared",
+                    if friends {
+                        "friends list"
+                    } else {
+                        "block list"
+                    }
+                );
             } else {
                 let f = fp(&arg)?;
                 let was = list.remove(&f).map_err(|e| e.to_string())?;
-                let (yes, no) = if friends { ("removed", "wasn't a friend") } else { ("unblocked", "wasn't blocked") };
+                let (yes, no) = if friends {
+                    ("removed", "wasn't a friend")
+                } else {
+                    ("unblocked", "wasn't blocked")
+                };
                 eprintln!("peerparty: {f} {}", if was { yes } else { no });
             }
         }
@@ -504,11 +689,21 @@ fn net_test() -> Result<u32, String> {
         println!("{l}");
     }
     let verdict = match p.nat {
-        _ if p.port_mapped && p.dht_replies > 0 => "internet play should work from here: the router forwards PeerParty's port",
-        Nat::Open | Nat::Friendly if p.dht_replies > 0 => "internet play should work from here (the other side needs this too)",
-        Nat::Open | Nat::Friendly => "STUN works but the DHT didn't answer: use PEERPARTY_INET_PEERS (each other's address) instead",
-        Nat::Symmetric if p.nat_stride.is_some() => "symmetric NAT with a predictable port stride: port prediction may punch through; if not, forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT",
-        Nat::Symmetric => "this router changes ports per destination (symmetric NAT): hole punching may fail; forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT",
+        _ if p.port_mapped && p.dht_replies > 0 => {
+            "internet play should work from here: the router forwards PeerParty's port"
+        }
+        Nat::Open | Nat::Friendly if p.dht_replies > 0 => {
+            "internet play should work from here (the other side needs this too)"
+        }
+        Nat::Open | Nat::Friendly => {
+            "STUN works but the DHT didn't answer: use PEERPARTY_INET_PEERS (each other's address) instead"
+        }
+        Nat::Symmetric if p.nat_stride.is_some() => {
+            "symmetric NAT with a predictable port stride: port prediction may punch through; if not, forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT"
+        }
+        Nat::Symmetric => {
+            "this router changes ports per destination (symmetric NAT): hole punching may fail; forward a UDP port (PEERPARTY_INET_PORT) or use --relay HOST:PORT"
+        }
         Nat::Unknown => "no STUN server answered: UDP may be blocked here",
     };
     println!("verdict: {verdict}");
@@ -517,9 +712,14 @@ fn net_test() -> Result<u32, String> {
 
 /// `--relay-server [BIND_ADDR]`: runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers.
 fn relay_server(bind: &str) -> Result<u32, String> {
-    let addr: std::net::SocketAddr = bind.parse().map_err(|_| format!("invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)"))?;
-    let mut srv = peerparty_core::inet::RelayServer::bind(addr).map_err(|e| format!("relay bind {addr}: {e}"))?;
-    let bound = srv.local_addr().map_err(|e| format!("relay local_addr: {e}"))?;
+    let addr: std::net::SocketAddr = bind.parse().map_err(|_| {
+        format!("invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)")
+    })?;
+    let mut srv = peerparty_core::inet::RelayServer::bind(addr)
+        .map_err(|e| format!("relay bind {addr}: {e}"))?;
+    let bound = srv
+        .local_addr()
+        .map_err(|e| format!("relay local_addr: {e}"))?;
     eprintln!("peerparty: zero-knowledge UDP relay listening on {bound} (Ctrl+C to stop)");
     let stop = std::sync::atomic::AtomicBool::new(false);
     srv.run(&stop);
@@ -557,16 +757,44 @@ mod tests {
             "-windowed",
         ]))
         .unwrap();
-        let Command::Launch { launch, why_lines } = cmd else { panic!("expected Launch") };
+        let Command::Launch { launch, why_lines } = cmd else {
+            panic!("expected Launch")
+        };
         assert!(why_lines);
         assert_eq!(launch.first, PathBuf::from("game.exe"));
         assert_eq!(launch.args, args(&["-windowed"]));
-        assert_eq!(launch.split, Some(SplitScreen { instances: 4, layout: LayoutPreset::Grid2x2, inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto], no_kbm: false, names: vec!["".into(), "Sam".into(), "Robin".into()], monitor: None, stagger: launch::StaggerMode::Smart, no_sync: false, render_scale: 100, no_upscale: false, fps: launch::FpsCap::Display, no_vram_budget: false, no_cpu_balance: false, audio_per_display: false, audio_outputs: Vec::new() }));
+        assert_eq!(
+            launch.split,
+            Some(SplitScreen {
+                instances: 4,
+                layout: LayoutPreset::Grid2x2,
+                inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto],
+                no_kbm: false,
+                names: vec!["".into(), "Sam".into(), "Robin".into()],
+                monitor: None,
+                stagger: launch::StaggerMode::Smart,
+                no_sync: false,
+                render_scale: 100,
+                no_upscale: false,
+                fps: launch::FpsCap::Display,
+                no_vram_budget: false,
+                no_cpu_balance: false,
+                audio_per_display: false,
+                audio_outputs: Vec::new()
+            })
+        );
         let split = launch.split.as_ref().unwrap();
-        assert_eq!((split.name(0), split.name(1), split.name(3)), (None, Some("Sam".into()), None));
+        assert_eq!(
+            (split.name(0), split.name(1), split.name(3)),
+            (None, Some("Sam".into()), None)
+        );
         assert_eq!(
             launch.sets,
-            vec![("room".into(), "PP1-ABC".into()), ("public".into(), "on".into()), ("voice".into(), "off".into())]
+            vec![
+                ("room".into(), "PP1-ABC".into()),
+                ("public".into(), "on".into()),
+                ("voice".into(), "off".into())
+            ]
         );
     }
 
@@ -577,33 +805,121 @@ mod tests {
             Ok(Command::Launch { launch, .. }) => launch.split.unwrap(),
             _ => panic!("expected a split-screen launch"),
         };
-        assert_eq!(split(&["--split-screen", "game.exe"]).layout, LayoutPreset::Horizontal);
-        assert_eq!(split(&["--split-screen", "--instances", "3", "game.exe"]).layout, LayoutPreset::TopTwo);
-        assert_eq!(split(&["--instances", "4", "--split-screen", "game.exe"]).layout, LayoutPreset::Grid2x2);
-        assert_eq!(split(&["--layout", "bottom2", "--instances", "3", "game.exe"]).layout, LayoutPreset::BottomTwo, "asked for");
-        assert_eq!(split(&["--layout", "vertical", "--instances", "4", "game.exe"]).layout, LayoutPreset::Vertical, "asked for");
+        assert_eq!(
+            split(&["--split-screen", "game.exe"]).layout,
+            LayoutPreset::Horizontal
+        );
+        assert_eq!(
+            split(&["--split-screen", "--instances", "3", "game.exe"]).layout,
+            LayoutPreset::TopTwo
+        );
+        assert_eq!(
+            split(&["--instances", "4", "--split-screen", "game.exe"]).layout,
+            LayoutPreset::Grid2x2
+        );
+        assert_eq!(
+            split(&["--layout", "bottom2", "--instances", "3", "game.exe"]).layout,
+            LayoutPreset::BottomTwo,
+            "asked for"
+        );
+        assert_eq!(
+            split(&["--layout", "vertical", "--instances", "4", "game.exe"]).layout,
+            LayoutPreset::Vertical,
+            "asked for"
+        );
         assert!(split(&["--split-screen", "--no-kbm", "game.exe"]).no_kbm);
         assert!(split(&["--split-screen", "--no-sync", "game.exe"]).no_sync);
         assert!(!split(&["--split-screen", "game.exe"]).no_sync);
-        assert_eq!(split(&["--split-screen", "--stagger", "0", "game.exe"]).stagger, launch::StaggerMode::Fixed(0));
-        assert_eq!(split(&["--split-screen", "--stagger", "10", "game.exe"]).stagger, launch::StaggerMode::Fixed(10));
-        assert_eq!(split(&["--split-screen", "--stagger", "smart", "game.exe"]).stagger, launch::StaggerMode::Smart);
+        assert_eq!(
+            split(&["--split-screen", "--stagger", "0", "game.exe"]).stagger,
+            launch::StaggerMode::Fixed(0)
+        );
+        assert_eq!(
+            split(&["--split-screen", "--stagger", "10", "game.exe"]).stagger,
+            launch::StaggerMode::Fixed(10)
+        );
+        assert_eq!(
+            split(&["--split-screen", "--stagger", "smart", "game.exe"]).stagger,
+            launch::StaggerMode::Smart
+        );
         let slots_arg = LayoutPreset::format_slots(&LayoutPreset::pip_slots(2));
-        assert_eq!(split(&["--split-screen", "--layout", &slots_arg, "game.exe"]).layout, LayoutPreset::Slots(LayoutPreset::pip_slots(2)));
+        assert_eq!(
+            split(&["--split-screen", "--layout", &slots_arg, "game.exe"]).layout,
+            LayoutPreset::Slots(LayoutPreset::pip_slots(2))
+        );
         let s = split(&["--split-screen", "--monitor", "2", "game.exe"]);
         assert_eq!(s.monitor, Some(2));
-        let perf = split(&["--split-screen", "--render-scale", "75%", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "--audio-per-display", "--audio-outputs", "auto,bluez_output.AA_BB", "game.exe"]);
-        assert_eq!((perf.render_scale, perf.no_upscale, perf.fps, perf.no_vram_budget, perf.no_cpu_balance, perf.audio_per_display), (75, true, launch::FpsCap::Fixed(60), true, true, true));
-        assert_eq!(perf.audio_outputs, vec!["auto".to_string(), "bluez_output.AA_BB".to_string()]);
-        let Command::Launch { launch: auto_scale, .. } = parse(args(&["--split-screen", "--render-scale", "auto", "game.exe"])).unwrap() else { panic!() };
-        assert_eq!(auto_scale.split.unwrap().render_scale, peerparty_protocol::session::RENDER_SCALE_AUTO);
+        let perf = split(&[
+            "--split-screen",
+            "--render-scale",
+            "75%",
+            "--no-upscale",
+            "--fps",
+            "60",
+            "--no-vram-budget",
+            "--no-cpu-balance",
+            "--audio-per-display",
+            "--audio-outputs",
+            "auto,bluez_output.AA_BB",
+            "game.exe",
+        ]);
+        assert_eq!(
+            (
+                perf.render_scale,
+                perf.no_upscale,
+                perf.fps,
+                perf.no_vram_budget,
+                perf.no_cpu_balance,
+                perf.audio_per_display
+            ),
+            (75, true, launch::FpsCap::Fixed(60), true, true, true)
+        );
+        assert_eq!(
+            perf.audio_outputs,
+            vec!["auto".to_string(), "bluez_output.AA_BB".to_string()]
+        );
+        let Command::Launch {
+            launch: auto_scale, ..
+        } = parse(args(&[
+            "--split-screen",
+            "--render-scale",
+            "auto",
+            "game.exe",
+        ]))
+        .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            auto_scale.split.unwrap().render_scale,
+            peerparty_protocol::session::RENDER_SCALE_AUTO
+        );
         let third_scale = split(&["--split-screen", "--render-scale", "33%", "game.exe"]);
         assert_eq!(third_scale.render_scale, 33);
-        assert_eq!(split(&["--split-screen", "--fps", "1/2", "game.exe"]).fps, launch::FpsCap::Divisor(2));
-        assert_eq!(split(&["--split-screen", "--fps", "1/3", "game.exe"]).fps, launch::FpsCap::Divisor(3));
-        assert_eq!(split(&["--split-screen", "--fps", "half", "game.exe"]).fps, launch::FpsCap::Divisor(2));
-        assert_eq!(split(&["--split-screen", "--fps", "third", "game.exe"]).fps, launch::FpsCap::Divisor(3));
-        let pinned = split(&["--split-screen", "--instances", "4", "--inputs", "kbm,xinput:0,wgi:0000000000000005,hid:1234", "game.exe"]);
+        assert_eq!(
+            split(&["--split-screen", "--fps", "1/2", "game.exe"]).fps,
+            launch::FpsCap::Divisor(2)
+        );
+        assert_eq!(
+            split(&["--split-screen", "--fps", "1/3", "game.exe"]).fps,
+            launch::FpsCap::Divisor(3)
+        );
+        assert_eq!(
+            split(&["--split-screen", "--fps", "half", "game.exe"]).fps,
+            launch::FpsCap::Divisor(2)
+        );
+        assert_eq!(
+            split(&["--split-screen", "--fps", "third", "game.exe"]).fps,
+            launch::FpsCap::Divisor(3)
+        );
+        let pinned = split(&[
+            "--split-screen",
+            "--instances",
+            "4",
+            "--inputs",
+            "kbm,xinput:0,wgi:0000000000000005,hid:1234",
+            "game.exe",
+        ]);
         assert_eq!(
             pinned.inputs,
             vec![
@@ -629,7 +945,10 @@ mod tests {
         assert!(parse(args(&["--fps", "999", "game.exe"])).is_err());
         assert!(parse(args(&["--fps", "1/4", "game.exe"])).is_err());
         assert!(parse(args(&["--inputs", "kbm,joystick", "game.exe"])).is_err());
-        let too_many_names = (1..=17).map(|i| format!("p{i}")).collect::<Vec<_>>().join(",");
+        let too_many_names = (1..=17)
+            .map(|i| format!("p{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
         assert!(parse(args(&["--names", &too_many_names, "game.exe"])).is_err());
         assert!(parse(args(&["--monitor", "0", "game.exe"])).is_err());
         assert!(parse(args(&["--monitor", "left", "game.exe"])).is_err());
@@ -641,12 +960,21 @@ mod tests {
     fn parses_utility_commands() {
         assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
         assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
-        assert!(matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479"));
-        assert!(matches!(parse(args(&["--relay-server", "127.0.0.1:4000"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4000"));
-        assert!(matches!(parse(args(&["--upload-logs"])), Ok(Command::UploadLogs)));
+        assert!(
+            matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479")
+        );
+        assert!(
+            matches!(parse(args(&["--relay-server", "127.0.0.1:4000"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:4000")
+        );
+        assert!(matches!(
+            parse(args(&["--upload-logs"])),
+            Ok(Command::UploadLogs)
+        ));
         assert!(matches!(parse(args(&["--invite"])), Ok(Command::Invite)));
         assert!(matches!(parse(args(&["--pads"])), Ok(Command::Pads)));
-        assert!(matches!(parse(args(&["--blocked"])), Ok(Command::BlockList { ref what, arg: None }) if what == "--blocked"));
+        assert!(
+            matches!(parse(args(&["--blocked"])), Ok(Command::BlockList { ref what, arg: None }) if what == "--blocked")
+        );
         assert!(matches!(
             parse(args(&["--fix-firewall", "game.exe", "--public", "--report", "pipe1"])),
             Ok(Command::FixFirewall { public: true, report: Some(ref r), .. }) if r == "pipe1"

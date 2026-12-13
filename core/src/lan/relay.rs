@@ -27,19 +27,19 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Weak;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 use super::{Inner, Role, State, Trust, rank};
+use crate::crypto::{Ephemeral, Keys};
 use crate::hello::HelloRewriter;
 use crate::id::PeerId;
-use crate::inet;
-use crate::crypto::{Ephemeral, Keys};
 use crate::identity_key as public;
+use crate::inet;
 use crate::wire::Msg;
 
 /// How long a peer's connection has been down before we try reaching it through another
@@ -104,7 +104,14 @@ fn psk(starter: PeerId, far: PeerId, stream: u64) -> [u8; 32] {
         .into()
 }
 
-fn transcript(kind: &[u8], game: &str, from: PeerId, to: PeerId, stream: u64, parts: &[&[u8]]) -> Vec<u8> {
+fn transcript(
+    kind: &[u8],
+    game: &str,
+    from: PeerId,
+    to: PeerId,
+    stream: u64,
+    parts: &[&[u8]],
+) -> Vec<u8> {
     let mut t = kind.to_vec();
     t.extend_from_slice(&(game.len() as u32).to_le_bytes());
     t.extend_from_slice(game.as_bytes());
@@ -119,12 +126,26 @@ fn transcript(kind: &[u8], game: &str, from: PeerId, to: PeerId, stream: u64, pa
 
 /// What an offer signs: the game, who to whom, the stream, its half of the exchange,
 /// and the connection between the two it lost (its handshake numbers, sender's first).
-fn offer_transcript(game: &str, from: PeerId, to: PeerId, stream: u64, blob: &[u8; 48], lost: (&[u8; 16], &[u8; 16])) -> Vec<u8> {
+fn offer_transcript(
+    game: &str,
+    from: PeerId,
+    to: PeerId,
+    stream: u64,
+    blob: &[u8; 48],
+    lost: (&[u8; 16], &[u8; 16]),
+) -> Vec<u8> {
     transcript(b"offer", game, from, to, stream, &[blob, lost.0, lost.1])
 }
 
 /// What an answer signs: the same, with both halves of the exchange.
-fn answer_transcript(game: &str, from: PeerId, to: PeerId, stream: u64, blob: &[u8; 48], offer: &[u8; 48]) -> Vec<u8> {
+fn answer_transcript(
+    game: &str,
+    from: PeerId,
+    to: PeerId,
+    stream: u64,
+    blob: &[u8; 48],
+    offer: &[u8; 48],
+) -> Vec<u8> {
     transcript(b"answer", game, from, to, stream, &[blob, offer])
 }
 
@@ -135,7 +156,12 @@ fn parse_offer(d: &[u8]) -> Option<Offer> {
     if d.len() != OFFER_LEN || d[0] != OFFER {
         return None;
     }
-    Some((d[1..49].try_into().ok()?, d[49..65].try_into().ok()?, d[65..81].try_into().ok()?, d[81..].try_into().ok()?))
+    Some((
+        d[1..49].try_into().ok()?,
+        d[49..65].try_into().ok()?,
+        d[65..81].try_into().ok()?,
+        d[81..].try_into().ok()?,
+    ))
 }
 
 fn parse_answer(d: &[u8]) -> Option<([u8; 48], [u8; 64])> {
@@ -162,7 +188,11 @@ enum TryPhase {
     /// Ready to pick the next untried hop.
     Idle,
     /// Active relay probe through `hop` on `stream`, started at `since`.
-    Probing { hop: PeerId, stream: u64, since: Instant },
+    Probing {
+        hop: PeerId,
+        stream: u64,
+        since: Instant,
+    },
     /// All candidate hops were tried (or listener failed); waiting before retrying.
     Cooldown { since: Instant },
 }
@@ -195,13 +225,19 @@ fn hop_key(a: PeerId, b: PeerId, stream: u64) -> (PeerId, PeerId, u64) {
 
 /// The worse of two ways of reaching us: what a relayed connection is trusted as.
 fn worse(a: Trust, b: Trust) -> Trust {
-    if rank(a, false) <= rank(b, false) { a } else { b }
+    if rank(a, false) <= rank(b, false) {
+        a
+    } else {
+        b
+    }
 }
 
 /// Whether `a` and `b` are both in one lobby we're in (as we see it).
 fn share_a_lobby(s: &State, a: PeerId, b: PeerId) -> bool {
     let in_it = |l: &crate::lobby::Lobby, p: PeerId| l.owner == p || l.member(p).is_some();
-    s.lobbies.values().any(|h| h.role != Role::Joining && in_it(&h.lobby, a) && in_it(&h.lobby, b))
+    s.lobbies
+        .values()
+        .any(|h| h.role != Role::Joining && in_it(&h.lobby, a) && in_it(&h.lobby, b))
 }
 
 /// Peers to try, every frame: a lobby peer whose connection has been down RELAY_AFTER
@@ -219,7 +255,11 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         .relay
         .tries
         .keys()
-        .filter(|far| !s.peers.get(far).is_some_and(|p| !p.phase.is_live() && !p.bye))
+        .filter(|far| {
+            !s.peers
+                .get(far)
+                .is_some_and(|p| !p.phase.is_live() && !p.bye)
+        })
         .copied()
         .collect();
     for far in done {
@@ -229,15 +269,30 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         .peers
         .iter()
         .filter(|(id, p)| {
-            let after = if me < **id { RELAY_AFTER } else { RELAY_AFTER_HIGHER };
-            !p.bye && p.phase.is_grace() && p.phase.grace_until().is_some_and(|until| now + inner.grace >= until + after)
+            let after = if me < **id {
+                RELAY_AFTER
+            } else {
+                RELAY_AFTER_HIGHER
+            };
+            !p.bye
+                && p.phase.is_grace()
+                && p.phase
+                    .grace_until()
+                    .is_some_and(|until| now + inner.grace >= until + after)
         })
         .map(|(id, _)| *id)
-        .filter(|far| s.lobbies.values().any(|h| h.role != Role::Joining && (h.lobby.owner == *far || h.lobby.member(*far).is_some())))
+        .filter(|far| {
+            s.lobbies.values().any(|h| {
+                h.role != Role::Joining && (h.lobby.owner == *far || h.lobby.member(*far).is_some())
+            })
+        })
         .collect();
     let mut starts = Vec::new();
     for far in down {
-        let t = s.relay.tries.entry(far).or_insert(Try { phase: TryPhase::Idle, tried: Vec::new() });
+        let t = s.relay.tries.entry(far).or_insert(Try {
+            phase: TryPhase::Idle,
+            tried: Vec::new(),
+        });
         match t.phase {
             // Still coming up, or refused (its end is gone) or too slow: the next one.
             TryPhase::Probing { hop, stream, since } => {
@@ -247,7 +302,14 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
                 }
                 if alive {
                     s.relay.ends.remove(&(hop, far, stream));
-                    s.send_to(hop, &Msg::RelayEnd { stream, from: me, to: far });
+                    s.send_to(
+                        hop,
+                        &Msg::RelayEnd {
+                            stream,
+                            from: me,
+                            to: far,
+                        },
+                    );
                 }
             }
             // Everyone tried: again after a while (the far end may not have seen its
@@ -261,18 +323,28 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             }
             TryPhase::Idle => {}
         }
-        let Some(t) = s.relay.tries.get_mut(&far) else { continue };
+        let Some(t) = s.relay.tries.get_mut(&far) else {
+            continue;
+        };
         let tried = t.tried.clone();
         let mut hops: Vec<PeerId> = s
             .peers
             .iter()
-            .filter(|(id, p)| **id != far && p.phase.is_live() && !p.stranger && !tried.contains(id))
+            .filter(|(id, p)| {
+                **id != far && p.phase.is_live() && !p.stranger && !tried.contains(id)
+            })
             .map(|(id, _)| *id)
             .filter(|h| share_a_lobby(s, *h, far))
             .collect();
-        let order = super::by_standing(s.peers.iter().map(|(id, p)| (p.trust, p.relayed, p.joined, *id)));
+        let order = super::by_standing(
+            s.peers
+                .iter()
+                .map(|(id, p)| (p.trust, p.relayed, p.joined, *id)),
+        );
         hops.sort_by_key(|h| order.iter().position(|o| o == h));
-        let Some(t) = s.relay.tries.get_mut(&far) else { continue };
+        let Some(t) = s.relay.tries.get_mut(&far) else {
+            continue;
+        };
         let Some(&hop) = hops.first() else {
             if t.tried.is_empty() {
                 (inner.log)(&format!("lan peer {far}: no player to reach it through"));
@@ -290,22 +362,47 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             }
         };
         let stream = u64::from_le_bytes(PeerId::random().0[..8].try_into().unwrap_or_default());
-        t.phase = TryPhase::Probing { hop, stream, since: now };
+        t.phase = TryPhase::Probing {
+            hop,
+            stream,
+            since: now,
+        };
         let key = (hop, far, stream);
         let (tx, rx) = mpsc::channel();
         // Our half of the key exchange, and the connection we lost (both handshake
         // numbers, ours first): the far end's answer keys the connection.
         let mine = Ephemeral::new();
         let (ours, theirs) = s.peers[&far].conn.nonces;
-        let sig = inner.key.sign_relay(&offer_transcript(&inner.game, me, far, stream, &mine.blob, (&ours, &theirs)));
+        let sig = inner.key.sign_relay(&offer_transcript(
+            &inner.game,
+            me,
+            far,
+            stream,
+            &mine.blob,
+            (&ours, &theirs),
+        ));
         let mut offer = Vec::with_capacity(OFFER_LEN);
         offer.push(OFFER);
         offer.extend_from_slice(&mine.blob);
         offer.extend_from_slice(&ours);
         offer.extend_from_slice(&theirs);
         offer.extend_from_slice(&sig);
-        s.send_to(hop, &Msg::Relay { stream, from: me, to: far, data: offer });
-        s.relay.ends.insert(key, End { tx, crypt: Crypt::Offered(mine) });
+        s.send_to(
+            hop,
+            &Msg::Relay {
+                stream,
+                from: me,
+                to: far,
+                data: offer,
+            },
+        );
+        s.relay.ends.insert(
+            key,
+            End {
+                tx,
+                crypt: Crypt::Offered(mine),
+            },
+        );
         let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
         let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
         let name = s.peers[&far].name.clone();
@@ -313,15 +410,36 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
             register(inner, addr, far, name, trust, fp);
         }
         (inner.log)(&format!("lan peer {far}: connecting through {hop}"));
-        starts.push(Start { far, key, listener, rx });
+        starts.push(Start {
+            far,
+            key,
+            listener,
+            rx,
+        });
     }
     starts
 }
 
 /// Tells the engine what a relayed connection's loopback end is before the mesh
 /// handshakes on it.
-fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: Trust, key: Option<String>) {
-    inner.register_tunnel(mesh, inet::Tunnel { id: far, public: trust == Trust::Public, key, name }, Some(trust));
+fn register(
+    inner: &Inner,
+    mesh: SocketAddr,
+    far: PeerId,
+    name: String,
+    trust: Trust,
+    key: Option<String>,
+) {
+    inner.register_tunnel(
+        mesh,
+        inet::Tunnel {
+            id: far,
+            public: trust == Trust::Public,
+            key,
+            name,
+        },
+        Some(trust),
+    );
 }
 
 fn unregister(inner: &Inner, mesh: SocketAddr) {
@@ -333,35 +451,53 @@ fn unregister(inner: &Inner, mesh: SocketAddr) {
 /// Our side of a relayed connection we started: the mesh dials our listener, and what it
 /// says goes to the player in between.
 pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
-    let Ok(addr) = st.listener.local_addr() else { return };
+    let Ok(addr) = st.listener.local_addr() else {
+        return;
+    };
     // Only our own mesh may come to this listener (see `own`).
     let own = crate::own::tcp(addr.port());
     mesh.dial_local(addr.port(), st.far);
-    let _ = thread::Builder::new().name("peerparty-relay".into()).spawn(move || {
-        let _own = own;
-        match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
-            Some(tcp) => pump(this, st.key, addr, tcp, st.rx),
-            None => closed(&this, st.key, addr),
-        }
-    });
+    let _ = thread::Builder::new()
+        .name("peerparty-relay".into())
+        .spawn(move || {
+            let _own = own;
+            match crate::accept_with_deadline(&st.listener, RELAY_TRY) {
+                Some(tcp) => pump(this, st.key, addr, tcp, st.rx),
+                None => closed(&this, st.key, addr),
+            }
+        });
 }
 
 /// The far end of a relayed connection reached us: our mesh takes it as it takes an
 /// internet tunnel's.
-fn answer(this: Weak<Inner>, key: EndKey, trust: Trust, fp: Option<String>, name: String, rx: Receiver<Vec<u8>>) {
-    let _ = thread::Builder::new().name("peerparty-relay".into()).spawn(move || {
-        let Some(inner) = this.upgrade() else { return };
-        let Some(port) = inner.mesh_port.get().copied() else { return };
-        let tcp = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(2));
-        let Ok(tcp) = tcp else {
-            closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
-            return;
-        };
-        let Ok(addr) = tcp.local_addr() else { return };
-        register(&inner, addr, key.1, name, trust, fp);
-        drop(inner);
-        pump(this, key, addr, tcp, rx);
-    });
+fn answer(
+    this: Weak<Inner>,
+    key: EndKey,
+    trust: Trust,
+    fp: Option<String>,
+    name: String,
+    rx: Receiver<Vec<u8>>,
+) {
+    let _ = thread::Builder::new()
+        .name("peerparty-relay".into())
+        .spawn(move || {
+            let Some(inner) = this.upgrade() else { return };
+            let Some(port) = inner.mesh_port.get().copied() else {
+                return;
+            };
+            let tcp = TcpStream::connect_timeout(
+                &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                Duration::from_secs(2),
+            );
+            let Ok(tcp) = tcp else {
+                closed(&this, key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+                return;
+            };
+            let Ok(addr) = tcp.local_addr() else { return };
+            register(&inner, addr, key.1, name, trust, fp);
+            drop(inner);
+            pump(this, key, addr, tcp, rx);
+        });
 }
 
 /// Carries a relayed connection between our mesh's loopback socket and the player in
@@ -369,17 +505,19 @@ fn answer(this: Weak<Inner>, key: EndKey, trust: Trust, fp: Option<String>, name
 fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Receiver<Vec<u8>>) {
     let _ = tcp.set_nodelay(true);
     if let Ok(mut writer) = tcp.try_clone() {
-        let _ = thread::Builder::new().name("peerparty-relay-in".into()).spawn(move || {
-            let mut first = HelloRewriter::default();
-            while let Ok(data) = rx.recv() {
-                let Ok(out) = first.no_udp(&data) else { break };
-                if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
-                    break;
+        let _ = thread::Builder::new()
+            .name("peerparty-relay-in".into())
+            .spawn(move || {
+                let mut first = HelloRewriter::default();
+                while let Ok(data) = rx.recv() {
+                    let Ok(out) = first.no_udp(&data) else { break };
+                    if writer.write_all(out.as_deref().unwrap_or(&data)).is_err() {
+                        break;
+                    }
                 }
-            }
-            // Ended (or refused) from the far side: our mesh sees the connection close.
-            let _ = writer.shutdown(std::net::Shutdown::Both);
-        });
+                // Ended (or refused) from the far side: our mesh sees the connection close.
+                let _ = writer.shutdown(std::net::Shutdown::Both);
+            });
     }
     let mut reader = tcp;
     let mut buf = vec![0u8; CHUNK];
@@ -413,10 +551,16 @@ enum Out {
 
 /// Sends bytes of our mesh's side, sealed, once the far end has answered.
 fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
-    let Some(end) = s.relay.ends.get_mut(&key) else { return Out::Closed };
-    let Crypt::Keyed { keys, sent, .. } = &mut end.crypt else { return Out::Wait };
+    let Some(end) = s.relay.ends.get_mut(&key) else {
+        return Out::Closed;
+    };
+    let Crypt::Keyed { keys, sent, .. } = &mut end.crypt else {
+        return Out::Wait;
+    };
     let (hop, far, stream) = key;
-    let Some(p) = s.peers.get_mut(&hop) else { return Out::Closed };
+    let Some(p) = s.peers.get_mut(&hop) else {
+        return Out::Closed;
+    };
     if !p.phase.is_live() || p.conn.queued_bytes() > BACKLOG {
         return Out::Wait;
     }
@@ -424,7 +568,12 @@ fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
     sealed.push(DATA);
     sealed.extend_from_slice(&keys.seal(*sent, &stream.to_le_bytes(), data));
     *sent += 1;
-    p.post(&Msg::Relay { stream, from: inner.me, to: far, data: sealed });
+    p.post(&Msg::Relay {
+        stream,
+        from: inner.me,
+        to: far,
+        data: sealed,
+    });
     Out::Sent
 }
 
@@ -435,7 +584,14 @@ fn closed(this: &Weak<Inner>, key: EndKey, addr: SocketAddr) {
     let mut s = inner.state.lock();
     if s.relay.ends.remove(&key).is_some() {
         let (hop, far, stream) = key;
-        s.send_to(hop, &Msg::RelayEnd { stream, from: inner.me, to: far });
+        s.send_to(
+            hop,
+            &Msg::RelayEnd {
+                stream,
+                from: inner.me,
+                to: far,
+            },
+        );
     }
 }
 
@@ -447,8 +603,18 @@ pub(super) fn drain(inner: &Inner, s: &mut State) {
     let me = inner.me;
     for (sender, msg) in std::mem::take(&mut s.relay.inbox) {
         match msg {
-            Msg::Relay { stream, from, to, data } if to == me => arrived(inner, s, (sender, from, stream), data),
-            Msg::Relay { stream, from, to, data } if from == sender => carry(inner, s, from, to, stream, data),
+            Msg::Relay {
+                stream,
+                from,
+                to,
+                data,
+            } if to == me => arrived(inner, s, (sender, from, stream), data),
+            Msg::Relay {
+                stream,
+                from,
+                to,
+                data,
+            } if from == sender => carry(inner, s, from, to, stream, data),
             Msg::RelayEnd { stream, from, to } if to == me => {
                 // Dropping the sender ends our mesh's side.
                 s.relay.ends.remove(&(sender, from, stream));
@@ -474,16 +640,28 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
     let (hop, far, stream) = key;
     let me = inner.me;
     let far_key = s.peers.get(&far).map(|p| p.conn.key);
-    let Some(end) = s.relay.ends.get_mut(&key) else { return };
+    let Some(end) = s.relay.ends.get_mut(&key) else {
+        return;
+    };
     let ok = match &mut end.crypt {
         Crypt::Offered(mine) => {
             let keys = parse_answer(&data)
                 .zip(far_key)
-                .filter(|((blob, sig), k)| public::relay_proves(k, sig, &answer_transcript(&inner.game, far, me, stream, blob, &mine.blob)))
+                .filter(|((blob, sig), k)| {
+                    public::relay_proves(
+                        k,
+                        sig,
+                        &answer_transcript(&inner.game, far, me, stream, blob, &mine.blob),
+                    )
+                })
                 .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
             match keys {
                 Some(keys) => {
-                    end.crypt = Crypt::Keyed { keys, sent: 0, got: 0 };
+                    end.crypt = Crypt::Keyed {
+                        keys,
+                        sent: 0,
+                        got: 0,
+                    };
                     // Our side's pump waits for this.
                     inner.wake.notify_all();
                     true
@@ -492,24 +670,35 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
             }
         }
         Crypt::Keyed { keys, got, .. } => match data.split_first_mut() {
-            Some((&mut DATA, sealed)) => match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
-                Some(plain) => {
-                    let plain_len = plain.len();
-                    data.copy_within(1..1 + plain_len, 0);
-                    data.truncate(plain_len);
-                    *got += 1;
-                    let _ = end.tx.send(data);
-                    true
+            Some((&mut DATA, sealed)) => {
+                match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
+                    Some(plain) => {
+                        let plain_len = plain.len();
+                        data.copy_within(1..1 + plain_len, 0);
+                        data.truncate(plain_len);
+                        *got += 1;
+                        let _ = end.tx.send(data);
+                        true
+                    }
+                    None => false,
                 }
-                None => false,
-            },
+            }
             _ => false,
         },
     };
     if !ok {
-        (inner.log)(&format!("lan relay from {far} through {hop}: a message that isn't the far end's: ended"));
+        (inner.log)(&format!(
+            "lan relay from {far} through {hop}: a message that isn't the far end's: ended"
+        ));
         s.relay.ends.remove(&key);
-        s.send_to(hop, &Msg::RelayEnd { stream, from: me, to: far });
+        s.send_to(
+            hop,
+            &Msg::RelayEnd {
+                stream,
+                from: me,
+                to: far,
+            },
+        );
     }
 }
 
@@ -521,18 +710,53 @@ fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
 fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     let (hop, far, stream) = key;
     let me = inner.me;
-    let refuse = |s: &mut State| s.send_to(hop, &Msg::RelayEnd { stream, from: me, to: far });
-    let (Some((blob, from_nonce, to_nonce, sig)), Some(p)) = (parse_offer(&data), s.peers.get(&far)) else {
+    let refuse = |s: &mut State| {
+        s.send_to(
+            hop,
+            &Msg::RelayEnd {
+                stream,
+                from: me,
+                to: far,
+            },
+        )
+    };
+    let (Some((blob, from_nonce, to_nonce, sig)), Some(p)) =
+        (parse_offer(&data), s.peers.get(&far))
+    else {
         refuse(s);
         return;
     };
-    let signed = public::relay_proves(&p.conn.key, &sig, &offer_transcript(&inner.game, far, me, stream, &blob, (&from_nonce, &to_nonce)));
+    let signed = public::relay_proves(
+        &p.conn.key,
+        &sig,
+        &offer_transcript(
+            &inner.game,
+            far,
+            me,
+            stream,
+            &blob,
+            (&from_nonce, &to_nonce),
+        ),
+    );
     let far_down = p.phase.is_grace() && !p.bye;
     let ours_lost = p.phase.is_live() && !p.bye && (to_nonce, from_nonce) == p.conn.nonces;
     let conn = p.conn.clone();
-    let hop_ok = s.peers.get(&hop).is_some_and(|p| p.phase.is_live() && !p.stranger);
-    let ours = s.relay.tries.get(&far).and_then(|t| t.phase.active_probe()).filter(|(h, st)| s.relay.ends.contains_key(&(*h, far, *st)));
-    if !signed || !(far_down || ours_lost) || !hop_ok || (ours.is_some() && me < far) || s.relay.ends.len() >= ENDS_MAX {
+    let hop_ok = s
+        .peers
+        .get(&hop)
+        .is_some_and(|p| p.phase.is_live() && !p.stranger);
+    let ours = s
+        .relay
+        .tries
+        .get(&far)
+        .and_then(|t| t.phase.active_probe())
+        .filter(|(h, st)| s.relay.ends.contains_key(&(*h, far, *st)));
+    if !signed
+        || !(far_down || ours_lost)
+        || !hop_ok
+        || (ours.is_some() && me < far)
+        || s.relay.ends.len() >= ENDS_MAX
+    {
         refuse(s);
         return;
     }
@@ -543,10 +767,19 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     };
     if let Some((h, st)) = ours {
         s.relay.ends.remove(&(h, far, st));
-        s.send_to(h, &Msg::RelayEnd { stream: st, from: me, to: far });
+        s.send_to(
+            h,
+            &Msg::RelayEnd {
+                stream: st,
+                from: me,
+                to: far,
+            },
+        );
     }
     if ours_lost {
-        (inner.log)(&format!("lan peer {far} lost its connection to us (it says so through {hop}): ours is gone too"));
+        (inner.log)(&format!(
+            "lan peer {far} lost its connection to us (it says so through {hop}): ours is gone too"
+        ));
         conn.close();
         inner.lost(s, far);
         if !s.peers.contains_key(&far) {
@@ -554,20 +787,57 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
             return;
         }
     }
-    let sig = inner.key.sign_relay(&answer_transcript(&inner.game, me, far, stream, &mine.blob, &blob));
+    let sig = inner.key.sign_relay(&answer_transcript(
+        &inner.game,
+        me,
+        far,
+        stream,
+        &mine.blob,
+        &blob,
+    ));
     let mut answer_data = Vec::with_capacity(ANSWER_LEN);
     answer_data.push(ANSWER);
     answer_data.extend_from_slice(&mine.blob);
     answer_data.extend_from_slice(&sig);
-    s.send_to(hop, &Msg::Relay { stream, from: me, to: far, data: answer_data });
+    s.send_to(
+        hop,
+        &Msg::Relay {
+            stream,
+            from: me,
+            to: far,
+            data: answer_data,
+        },
+    );
     let (tx, rx) = mpsc::channel();
-    s.relay.ends.insert(key, End { tx, crypt: Crypt::Keyed { keys, sent: 0, got: 0 } });
+    s.relay.ends.insert(
+        key,
+        End {
+            tx,
+            crypt: Crypt::Keyed {
+                keys,
+                sent: 0,
+                got: 0,
+            },
+        },
+    );
     // This one is our try now: no offer of ours while it comes up.
-    s.relay.tries.insert(far, Try { phase: TryPhase::Probing { hop, stream, since: Instant::now() }, tried: vec![hop] });
+    s.relay.tries.insert(
+        far,
+        Try {
+            phase: TryPhase::Probing {
+                hop,
+                stream,
+                since: Instant::now(),
+            },
+            tried: vec![hop],
+        },
+    );
     let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
     let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
     (inner.log)(&format!("lan peer {far}: reached us through {hop}"));
-    let Some(this) = inner.this.get().cloned() else { return };
+    let Some(this) = inner.this.get().cloned() else {
+        return;
+    };
     answer(this, key, trust, fp, s.peers[&far].name.clone(), rx);
 }
 
@@ -575,15 +845,32 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
 /// in a lobby with us, and ended when the far one can't take more.
 fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, data: Vec<u8>) {
     let key = hop_key(from, to, stream);
-    let refuse = |s: &mut State| s.send_to(from, &Msg::RelayEnd { stream, from: to, to: from });
+    let refuse = |s: &mut State| {
+        s.send_to(
+            from,
+            &Msg::RelayEnd {
+                stream,
+                from: to,
+                to: from,
+            },
+        )
+    };
     if !s.relay.hops.contains(&key) {
         let up = |p: PeerId| s.peers.get(&p).is_some_and(|p| p.phase.is_live());
-        if !inner.relaying || to == from || !up(to) || !up(from) || !share_a_lobby(s, from, to) || s.relay.hops.len() >= HOPS_MAX {
+        if !inner.relaying
+            || to == from
+            || !up(to)
+            || !up(from)
+            || !share_a_lobby(s, from, to)
+            || s.relay.hops.len() >= HOPS_MAX
+        {
             refuse(s);
             return;
         }
         s.relay.hops.insert(key);
-        (inner.log)(&format!("lan carrying a connection between {from} and {to}"));
+        (inner.log)(&format!(
+            "lan carrying a connection between {from} and {to}"
+        ));
     }
     let Some(p) = s.peers.get_mut(&to) else {
         s.relay.hops.remove(&key);
@@ -594,32 +881,67 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
     // of that, not all of it (past KEEP_MAX the peer's session is dropped).
     let backed_up = match p.phase {
         super::PeerPhase::Live => p.conn.queued_bytes() > HOP_QUEUE_MAX,
-        super::PeerPhase::Grace { .. } | super::PeerPhase::Resuming { .. } => p.link.kept_bytes() > crate::link::KEEP_MAX / 2,
+        super::PeerPhase::Grace { .. } | super::PeerPhase::Resuming { .. } => {
+            p.link.kept_bytes() > crate::link::KEEP_MAX / 2
+        }
     };
     if backed_up {
-        (inner.log)(&format!("lan stopped carrying a connection between {from} and {to}: {to} isn't keeping up"));
+        (inner.log)(&format!(
+            "lan stopped carrying a connection between {from} and {to}: {to} isn't keeping up"
+        ));
         s.relay.hops.remove(&key);
         refuse(s);
         s.send_to(to, &Msg::RelayEnd { stream, from, to });
         return;
     }
-    p.post(&Msg::Relay { stream, from, to, data });
+    p.post(&Msg::Relay {
+        stream,
+        from,
+        to,
+        data,
+    });
 }
 
 /// A peer left for good: the connections we carry for it end at the other end, and
 /// those that ran through or to it end here.
 pub(super) fn peer_gone(s: &mut State, me: PeerId, peer: PeerId) {
-    let hops: Vec<(PeerId, PeerId, u64)> = s.relay.hops.iter().filter(|(a, b, _)| *a == peer || *b == peer).copied().collect();
+    let hops: Vec<(PeerId, PeerId, u64)> = s
+        .relay
+        .hops
+        .iter()
+        .filter(|(a, b, _)| *a == peer || *b == peer)
+        .copied()
+        .collect();
     for (a, b, stream) in hops {
         s.relay.hops.remove(&(a, b, stream));
         let other = if a == peer { b } else { a };
-        s.send_to(other, &Msg::RelayEnd { stream, from: peer, to: other });
+        s.send_to(
+            other,
+            &Msg::RelayEnd {
+                stream,
+                from: peer,
+                to: other,
+            },
+        );
     }
-    let ends: Vec<EndKey> = s.relay.ends.keys().filter(|(hop, far, _)| *hop == peer || *far == peer).copied().collect();
+    let ends: Vec<EndKey> = s
+        .relay
+        .ends
+        .keys()
+        .filter(|(hop, far, _)| *hop == peer || *far == peer)
+        .copied()
+        .collect();
     for key @ (hop, far, stream) in ends {
         s.relay.ends.remove(&key);
         if far == peer && hop != peer {
-            s.send_to(hop, &Msg::RelayEnd { stream, from: me, to: far });
+            s.send_to(
+                hop,
+                &Msg::RelayEnd {
+                    stream,
+                    from: me,
+                    to: far,
+                },
+            );
         }
     }
     s.relay.tries.remove(&peer);
@@ -634,15 +956,25 @@ mod tests {
     /// seals only the other opens, once and in order.
     #[test]
     fn only_the_two_ends_key_and_read_a_relayed_connection() {
-        let (ka, kb, kc) = (public::IdentityKey::generate(), public::IdentityKey::generate(), public::IdentityKey::generate());
+        let (ka, kb, kc) = (
+            public::IdentityKey::generate(),
+            public::IdentityKey::generate(),
+            public::IdentityKey::generate(),
+        );
         let (a, b) = (PeerId::of_key(&ka.public()), PeerId::of_key(&kb.public()));
         let (stream, lost) = (7u64, ([1u8; 16], [2u8; 16]));
         let offer_eph = Ephemeral::new();
         let t = offer_transcript("g", a, b, stream, &offer_eph.blob, (&lost.0, &lost.1));
         let sig = ka.sign_relay(&t);
         assert!(public::relay_proves(&ka.public(), &sig, &t));
-        assert!(!public::relay_proves(&kc.public(), &sig, &t), "another player's key");
-        assert!(!public::relay_proves(&ka.public(), &kc.sign_relay(&t), &t), "signed by another player");
+        assert!(
+            !public::relay_proves(&kc.public(), &sig, &t),
+            "another player's key"
+        );
+        assert!(
+            !public::relay_proves(&ka.public(), &kc.sign_relay(&t), &t),
+            "signed by another player"
+        );
         for other in [
             offer_transcript("g", a, b, stream + 1, &offer_eph.blob, (&lost.0, &lost.1)),
             offer_transcript("g", b, a, stream, &offer_eph.blob, (&lost.0, &lost.1)),
@@ -652,17 +984,32 @@ mod tests {
             assert!(!public::relay_proves(&ka.public(), &sig, &other));
         }
         // Not a mesh hello's proof either.
-        assert!(!public::hello_proves(&ka.public(), &sig, "g", (a, &lost.0), (b, &lost.1)));
+        assert!(!public::hello_proves(
+            &ka.public(),
+            &sig,
+            "g",
+            (a, &lost.0),
+            (b, &lost.1)
+        ));
         let answer_eph = Ephemeral::new();
         let at = answer_transcript("g", b, a, stream, &answer_eph.blob, &offer_eph.blob);
         assert!(public::relay_proves(&kb.public(), &kb.sign_relay(&at), &at));
-        assert!(!public::relay_proves(&kb.public(), &kb.sign_relay(&at), &t), "an answer isn't an offer");
+        assert!(
+            !public::relay_proves(&kb.public(), &kb.sign_relay(&at), &t),
+            "an answer isn't an offer"
+        );
         let ours = Keys::derive(&psk(a, b, stream), &offer_eph, &answer_eph.blob).unwrap();
         let theirs = Keys::derive(&psk(a, b, stream), &answer_eph, &offer_eph.blob).unwrap();
         let ad = stream.to_le_bytes();
         let sealed = ours.seal(0, &ad, b"mesh bytes");
-        assert_eq!(theirs.open(0, &ad, &sealed).as_deref(), Some(&b"mesh bytes"[..]));
-        assert!(theirs.open(1, &ad, &sealed).is_none(), "out of order or again");
+        assert_eq!(
+            theirs.open(0, &ad, &sealed).as_deref(),
+            Some(&b"mesh bytes"[..])
+        );
+        assert!(
+            theirs.open(1, &ad, &sealed).is_none(),
+            "out of order or again"
+        );
         assert!(ours.open(0, &ad, &sealed).is_none(), "our own, reflected");
         let mut bent = sealed.clone();
         bent[0] ^= 1;
@@ -675,7 +1022,10 @@ mod tests {
         offer.extend_from_slice(&lost.0);
         offer.extend_from_slice(&lost.1);
         offer.extend_from_slice(&sig);
-        assert_eq!(parse_offer(&offer), Some((offer_eph.blob, lost.0, lost.1, sig)));
+        assert_eq!(
+            parse_offer(&offer),
+            Some((offer_eph.blob, lost.0, lost.1, sig))
+        );
         assert!(parse_offer(&offer[..OFFER_LEN - 1]).is_none() && parse_answer(&offer).is_none());
     }
 }

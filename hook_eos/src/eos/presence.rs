@@ -7,16 +7,19 @@
 //! `JoinGameAccepted` as that callback, the way a friend's "Join game" from the Epic
 //! overlay would (see net.rs and invite.rs for which SDK takes an invite).
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::sync::LazyLock;
-use peerparty_core::sync::traced::Mutex;
 
 use peerparty_core::{Event, Lan, PeerId};
 
 use super::abi::result::*;
 use super::ids::{self, intern, text};
-use super::{Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener, trace};
+use super::{
+    Kind, add_listener, call, hand_out, lan, later, listeners, owned_str, release, remove_listener,
+    trace,
+};
 
 const PREFIX: &str = "peerparty:eos:";
 const KEY_STATUS: &str = "peerparty:eos:status";
@@ -120,7 +123,8 @@ struct Mine {
     join: Option<String>,
 }
 
-static MINE: LazyLock<Mutex<Mine>> = LazyLock::new(|| Mutex::new("eos.presence.mine", Default::default()));
+static MINE: LazyLock<Mutex<Mine>> =
+    LazyLock::new(|| Mutex::new("eos.presence.mine", Default::default()));
 static EDITS: LazyLock<Mutex<std::collections::HashMap<usize, Box<Mine>>>> =
     LazyLock::new(|| Mutex::new("eos.presence.edits", Default::default()));
 static NEXT_UI_EVENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -378,7 +382,11 @@ unsafe fn records(o: *const RecordsOptions) -> Option<Vec<(String, Option<String
         return None;
     }
     // No records may come as a null pointer, which a slice can't be made from.
-    let rs = if o.RecordsCount == 0 { &[] } else { unsafe { std::slice::from_raw_parts(o.Records, o.RecordsCount as usize) } };
+    let rs = if o.RecordsCount == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(o.Records, o.RecordsCount as usize) }
+    };
     Some(
         rs.iter()
             .filter_map(|r| {
@@ -523,7 +531,9 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn changed(peer: PeerId) {
-    let Some(me) = lan().map(|l| l.me()) else { return };
+    let Some(me) = lan().map(|l| l.me()) else {
+        return;
+    };
     for (f, cd) in listeners(Kind::PresenceChanged, None) {
         let info = ChangedInfo {
             ClientData: cd,
@@ -549,7 +559,9 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             // through (never a stranger's). It used to fire for every invite, whoever
             // sent it, and again when the player did accept.
             if !crate::invite::decision(*from, connect, None).accept() {
-                trace("JoinGameAccepted", || format!("from {from}: waits for the player"));
+                trace("JoinGameAccepted", || {
+                    format!("from {from}: waits for the player")
+                });
                 return;
             }
             let ui = NEXT_UI_EVENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -583,7 +595,10 @@ mod tests {
         };
         m.data.insert("level".into(), "3".into());
         let kv = to_keys(&m);
-        assert!(kv.iter().all(|(k, _)| k.starts_with(PREFIX)), "Steam never sees these");
+        assert!(
+            kv.iter().all(|(k, _)| k.starts_with(PREFIX)),
+            "Steam never sees these"
+        );
         let back = from_keys(&kv);
         assert_eq!(back.status, Some(2));
         assert_eq!(back.rich.as_deref(), Some("In the lobby"));
@@ -594,7 +609,9 @@ mod tests {
     /// What another player sent is held to the SDK's limits before the game sees it.
     #[test]
     fn received_presence_keeps_to_the_sdks_limits() {
-        let mut kv: Vec<(String, String)> = (0..100).map(|n| (format!("{DATA}k{n:03}"), "v".to_string())).collect();
+        let mut kv: Vec<(String, String)> = (0..100)
+            .map(|n| (format!("{DATA}k{n:03}"), "v".to_string()))
+            .collect();
         kv.push((format!("{DATA}{}", "x".repeat(65)), "long key".into()));
         kv.push((KEY_RICH.into(), "é".repeat(200)));
         kv.push((KEY_JOIN.into(), "j".repeat(5000)));
@@ -602,7 +619,10 @@ mod tests {
         assert_eq!(m.data.len(), MAX_DATA_KEYS);
         assert!(m.data.keys().all(|k| k.len() <= MAX_KEY_LEN));
         let rich = m.rich.unwrap();
-        assert!(rich.len() <= MAX_VALUE_LEN && rich.chars().all(|c| c == 'é'), "cut at a character");
+        assert!(
+            rich.len() <= MAX_VALUE_LEN && rich.chars().all(|c| c == 'é'),
+            "cut at a character"
+        );
         assert_eq!(m.join.unwrap().len(), MAX_VALUE_LEN);
     }
 
@@ -611,41 +631,225 @@ mod tests {
         let p = size_of::<usize>();
         assert_eq!(std::mem::offset_of!(Info, UserId), 8);
         assert_eq!(std::mem::offset_of!(Info, ProductId), 8 + p);
-        assert_eq!(std::mem::offset_of!(JoinGameAcceptedInfo, UiEventId), (4 * p).max(16));
+        assert_eq!(
+            std::mem::offset_of!(JoinGameAcceptedInfo, UiEventId),
+            (4 * p).max(16)
+        );
     }
 
     #[test]
     fn presence_modification_validation_and_record_bounds() {
-        assert_eq!(unsafe { create_modification(0, 0, std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { create_modification(0, 0, std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
         let mut mh = 0usize;
         assert_eq!(unsafe { create_modification(0, 0, &mut mh) }, SUCCESS);
         assert_ne!(mh, 0);
 
         // Status range 0..=4 valid, outside returns 3008 (StatusInvalid).
-        assert_eq!(unsafe { mod_set_status(mh, std::ptr::null()) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_status(mh, &super::super::abi::I32Options { ApiVersion: 1, Value: -1 }) }, 3008);
-        assert_eq!(unsafe { mod_set_status(mh, &super::super::abi::I32Options { ApiVersion: 1, Value: 5 }) }, 3008);
-        assert_eq!(unsafe { mod_set_status(mh, &super::super::abi::I32Options { ApiVersion: 1, Value: 1 }) }, SUCCESS);
+        assert_eq!(
+            unsafe { mod_set_status(mh, std::ptr::null()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_status(
+                    mh,
+                    &super::super::abi::I32Options {
+                        ApiVersion: 1,
+                        Value: -1,
+                    },
+                )
+            },
+            3008
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_status(
+                    mh,
+                    &super::super::abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 5,
+                    },
+                )
+            },
+            3008
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_status(
+                    mh,
+                    &super::super::abi::I32Options {
+                        ApiVersion: 1,
+                        Value: 1,
+                    },
+                )
+            },
+            SUCCESS
+        );
 
-        assert_eq!(unsafe { mod_set_rich_text(mh, &super::super::abi::PtrOptions { ApiVersion: 1, Value: c"Playing".as_ptr() as usize }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_join_info(mh, &super::super::abi::PtrOptions { ApiVersion: 1, Value: c"room=1".as_ptr() as usize }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&EDITS)[&mh].join.as_deref(), Some("room=1"));
+        assert_eq!(
+            unsafe {
+                mod_set_rich_text(
+                    mh,
+                    &super::super::abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"Playing".as_ptr() as usize,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_join_info(
+                    mh,
+                    &super::super::abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"room=1".as_ptr() as usize,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&EDITS)[&mh].join.as_deref(),
+            Some("room=1")
+        );
         // Empty join info clears it.
-        assert_eq!(unsafe { mod_set_join_info(mh, &super::super::abi::PtrOptions { ApiVersion: 1, Value: c"".as_ptr() as usize }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_set_join_info(
+                    mh,
+                    &super::super::abi::PtrOptions {
+                        ApiVersion: 1,
+                        Value: c"".as_ptr() as usize,
+                    },
+                )
+            },
+            SUCCESS
+        );
         assert!(crate::sys::lock(&EDITS)[&mh].join.is_none());
 
         // Set and delete data, including zero-count with null ptr, negative count, and overflow count.
-        let rec = DataRecord { ApiVersion: 1, Key: c"map".as_ptr(), Value: c"desert".as_ptr() };
-        assert_eq!(unsafe { mod_set_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: 1, Records: &rec }) }, SUCCESS);
-        assert_eq!(crate::sys::lock(&EDITS)[&mh].data.get("map").map(String::as_str), Some("desert"));
-        assert_eq!(unsafe { mod_set_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: 0, Records: std::ptr::null() }) }, SUCCESS);
-        assert_eq!(unsafe { mod_set_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: -1, Records: &rec }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: 1, Records: std::ptr::null() }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_set_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: i32::MAX, Records: &rec }) }, INVALID_PARAMETERS);
+        let rec = DataRecord {
+            ApiVersion: 1,
+            Key: c"map".as_ptr(),
+            Value: c"desert".as_ptr(),
+        };
+        assert_eq!(
+            unsafe {
+                mod_set_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: 1,
+                        Records: &rec,
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            crate::sys::lock(&EDITS)[&mh]
+                .data
+                .get("map")
+                .map(String::as_str),
+            Some("desert")
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: 0,
+                        Records: std::ptr::null(),
+                    },
+                )
+            },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: -1,
+                        Records: &rec,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: 1,
+                        Records: std::ptr::null(),
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_set_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: i32::MAX,
+                        Records: &rec,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
 
-        assert_eq!(unsafe { mod_delete_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: -1, Records: &rec }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_delete_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: i32::MAX, Records: &rec }) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { mod_delete_data(mh, &RecordsOptions { ApiVersion: 1, RecordsCount: 1, Records: &rec }) }, SUCCESS);
+        assert_eq!(
+            unsafe {
+                mod_delete_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: -1,
+                        Records: &rec,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_delete_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: i32::MAX,
+                        Records: &rec,
+                    },
+                )
+            },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                mod_delete_data(
+                    mh,
+                    &RecordsOptions {
+                        ApiVersion: 1,
+                        RecordsCount: 1,
+                        Records: &rec,
+                    },
+                )
+            },
+            SUCCESS
+        );
         assert!(!crate::sys::lock(&EDITS)[&mh].data.contains_key("map"));
 
         assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
@@ -657,14 +861,35 @@ mod tests {
     fn presence_ffi_null_guards_and_from_keys_edge_cases() {
         let mut out = 0usize;
         assert_eq!(unsafe { has_presence(0, std::ptr::null()) }, 0);
-        assert_eq!(unsafe { copy_presence(0, std::ptr::null(), &mut out) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { copy_presence(0, std::ptr::null(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { copy_presence(0, std::ptr::null(), &mut out) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { copy_presence(0, std::ptr::null(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
         let mut len = 10;
-        assert_eq!(unsafe { get_join_info(0, std::ptr::null(), std::ptr::null_mut(), &mut len) }, INVALID_PARAMETERS);
-        assert_eq!(unsafe { get_join_info(0, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
+        assert_eq!(
+            unsafe { get_join_info(0, std::ptr::null(), std::ptr::null_mut(), &mut len) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe {
+                get_join_info(
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            INVALID_PARAMETERS
+        );
 
         // Foreign keys and invalid status are ignored; updating an existing key at MAX_DATA_KEYS works.
-        let mut kv: Vec<(String, String)> = (0..MAX_DATA_KEYS).map(|n| (format!("{DATA}k{n:02}"), "v1".into())).collect();
+        let mut kv: Vec<(String, String)> = (0..MAX_DATA_KEYS)
+            .map(|n| (format!("{DATA}k{n:02}"), "v1".into()))
+            .collect();
         kv.push(("steam:status".into(), "ignored".into()));
         kv.push((KEY_STATUS.into(), "not-a-number".into()));
         kv.push((format!("{DATA}k00"), "v2".into()));

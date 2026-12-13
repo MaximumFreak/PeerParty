@@ -12,9 +12,9 @@
 //! forms), `GetPointerType` and `GetPointerCursorId` answer for that pointer as it was
 //! at the message being handled.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use retour::GenericDetour;
 
@@ -118,7 +118,13 @@ fn is_mouse(m: u32, w: usize) -> bool {
 /// becomes, as Windows sends them for a mouse in pointer mode, each with the pointer as
 /// `GetPointerInfo` reads it while that message is handled, with `p` moved on. None for
 /// a message that isn't the mouse's.
-pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<Vec<(u32, usize, isize, Pointer)>> {
+pub fn translate(
+    p: &mut Pointer,
+    m: u32,
+    w: usize,
+    x: i32,
+    y: i32,
+) -> Option<Vec<(u32, usize, isize, Pointer)>> {
     let is_wheel = matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
     if !is_mouse(m, w) {
         return None;
@@ -157,11 +163,17 @@ pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<Ve
         }
     } else if is_wheel {
         p.wheel = i32::from(((w >> 16) & 0xffff) as u16 as i16);
-        if m == WM_MOUSEWHEEL { WM_POINTERWHEEL } else { WM_POINTERHWHEEL }
+        if m == WM_MOUSEWHEEL {
+            WM_POINTERWHEEL
+        } else {
+            WM_POINTERHWHEEL
+        }
     } else {
         WM_POINTERUPDATE
     };
-    let held = (0..5).filter(|b| p.buttons & (1 << b) != 0).fold(0, |a, b| a | (FIRSTBUTTON << b));
+    let held = (0..5)
+        .filter(|b| p.buttons & (1 << b) != 0)
+        .fold(0, |a, b| a | (FIRSTBUTTON << b));
     let contact = if p.buttons != 0 { INCONTACT } else { 0 };
     let kind = match msg {
         WM_POINTERDOWN => DOWN,
@@ -173,15 +185,40 @@ pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<Ve
     p.flags = first | INRANGE | PRIMARY | contact | held | kind;
     if first != 0 {
         // Entering: in range, nothing down or changing yet (the message after says that).
-        let enter = Pointer { flags: first | INRANGE | PRIMARY, buttons: before, change: 0, wheel: 0, ..*p };
-        out.push((WM_POINTERENTER, (MOUSE_ID as usize) | (((first | INRANGE | PRIMARY) as usize) << 16), lp, enter));
+        let enter = Pointer {
+            flags: first | INRANGE | PRIMARY,
+            buttons: before,
+            change: 0,
+            wheel: 0,
+            ..*p
+        };
+        out.push((
+            WM_POINTERENTER,
+            (MOUSE_ID as usize) | (((first | INRANGE | PRIMARY) as usize) << 16),
+            lp,
+            enter,
+        ));
     }
-    let high = if is_wheel { (p.wheel as u16) as usize } else { (p.flags & 0xffff) as usize };
+    let high = if is_wheel {
+        (p.wheel as u16) as usize
+    } else {
+        (p.flags & 0xffff) as usize
+    };
     out.push((msg, (MOUSE_ID as usize) | (high << 16), lp, *p));
     Some(out)
 }
 
-const NO_POINTER: Pointer = Pointer { x: 0, y: 0, buttons: 0, flags: 0, change: 0, wheel: 0, frame: 0, entered: false, keys: 0 };
+const NO_POINTER: Pointer = Pointer {
+    x: 0,
+    y: 0,
+    buttons: 0,
+    flags: 0,
+    change: 0,
+    wheel: 0,
+    frame: 0,
+    entered: false,
+    keys: 0,
+};
 /// The pointer as the forwarded messages moved it on.
 static POINTER: Mutex<Pointer> = Mutex::new("pointer.pointer", NO_POINTER);
 /// The pointer as the message being handled has it (`show`): what `GetPointerInfo` says.
@@ -195,12 +232,20 @@ pub fn show(p: Pointer) {
 /// Mouse message `m` the game window `h` got as the pointer messages it stands for
 /// (its point is in `h`'s client area, the wheel's on screen), each with the pointer
 /// to `show` while it's handled. None: hand it on as it is.
-pub fn convert(h: windows_sys::Win32::Foundation::HWND, m: u32, w: usize, l: isize) -> Option<Vec<(u32, usize, isize, Pointer)>> {
+pub fn convert(
+    h: windows_sys::Win32::Foundation::HWND,
+    m: u32,
+    w: usize,
+    l: isize,
+) -> Option<Vec<(u32, usize, isize, Pointer)>> {
     // Every message the window gets comes here: the cheap checks first.
     if !on() || !is_mouse(m, w) {
         return None;
     }
-    let mut pt = windows_sys::Win32::Foundation::POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
+    let mut pt = windows_sys::Win32::Foundation::POINT {
+        x: i32::from(l as u16 as i16),
+        y: i32::from((l >> 16) as u16 as i16),
+    };
     if !matches!(m, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut pt) };
     }
@@ -287,7 +332,10 @@ fn info_now() -> PointerInfo {
     let mut count = 0i64;
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.
-    let himetric = [((p.x as i64) * 2540 / 96) as i32, ((p.y as i64) * 2540 / 96) as i32];
+    let himetric = [
+        ((p.x as i64) * 2540 / 96) as i32,
+        ((p.y as i64) * 2540 / 96) as i32,
+    ];
     PointerInfo {
         kind: PT_MOUSE,
         id: MOUSE_ID,
@@ -411,7 +459,12 @@ pub fn arm(src: &crate::sys::detour::Source) -> usize {
     one!(GET_TYPE, c"GetPointerType", GetType, get_type);
     one!(GET_FRAME, c"GetPointerFrameInfo", GetMany, get_frame);
     one!(GET_HISTORY, c"GetPointerInfoHistory", GetMany, get_history);
-    one!(GET_CURSOR_ID, c"GetPointerCursorId", GetCursorId, get_cursor_id);
+    one!(
+        GET_CURSOR_ID,
+        c"GetPointerCursorId",
+        GetCursorId,
+        get_cursor_id
+    );
     one!(GET_PEN, c"GetPointerPenInfo", GetOther, get_pen);
     one!(GET_TOUCH, c"GetPointerTouchInfo", GetOther, get_touch);
     n
@@ -429,33 +482,66 @@ mod tests {
         let m = translate(&mut p, WM_MOUSEMOVE, 0, 100, 50).unwrap();
         assert_eq!(m.len(), 2);
         assert_eq!(m[0].0, WM_POINTERENTER);
-        assert_eq!(m[0].3.flags & (DOWN | UPDATE | INCONTACT), 0, "entering says nothing of what comes next");
-        assert_eq!((m[1].0, m[1].1 & 0xffff, m[1].2), (WM_POINTERUPDATE, MOUSE_ID as usize, 100 | (50 << 16)));
-        assert_eq!(hi(m[1].1) & (INRANGE | PRIMARY | NEW), INRANGE | PRIMARY | NEW);
+        assert_eq!(
+            m[0].3.flags & (DOWN | UPDATE | INCONTACT),
+            0,
+            "entering says nothing of what comes next"
+        );
+        assert_eq!(
+            (m[1].0, m[1].1 & 0xffff, m[1].2),
+            (WM_POINTERUPDATE, MOUSE_ID as usize, 100 | (50 << 16))
+        );
+        assert_eq!(
+            hi(m[1].1) & (INRANGE | PRIMARY | NEW),
+            INRANGE | PRIMARY | NEW
+        );
         assert_eq!(p.flags & (INCONTACT | UPDATE), UPDATE);
         // Left down (Shift held): the pointer goes down, in contact, the first button.
         let m = translate(&mut p, WM_LBUTTONDOWN, 1 | 0x4, 100, 50).unwrap();
         assert_eq!((m[0].3.keys, m[0].3.flags & DOWN), (0x4, DOWN));
         assert_eq!((m.len(), m[0].0), (1, WM_POINTERDOWN));
-        assert_eq!(p.flags & (INCONTACT | FIRSTBUTTON | DOWN | NEW), INCONTACT | FIRSTBUTTON | DOWN);
+        assert_eq!(
+            p.flags & (INCONTACT | FIRSTBUTTON | DOWN | NEW),
+            INCONTACT | FIRSTBUTTON | DOWN
+        );
         assert_eq!(p.change, 1, "POINTER_CHANGE_FIRSTBUTTON_DOWN");
         // Right down too: an update; right up: an update; left up: the pointer goes up.
-        assert_eq!(translate(&mut p, WM_RBUTTONDOWN, 3, 101, 50).unwrap()[0].0, WM_POINTERUPDATE);
+        assert_eq!(
+            translate(&mut p, WM_RBUTTONDOWN, 3, 101, 50).unwrap()[0].0,
+            WM_POINTERUPDATE
+        );
         assert_eq!(p.change, 3);
-        assert_eq!(translate(&mut p, WM_RBUTTONUP, 1, 101, 50).unwrap()[0].0, WM_POINTERUPDATE);
+        assert_eq!(
+            translate(&mut p, WM_RBUTTONUP, 1, 101, 50).unwrap()[0].0,
+            WM_POINTERUPDATE
+        );
         assert_eq!(p.change, 4);
-        assert_eq!(translate(&mut p, WM_LBUTTONUP, 0, 101, 50).unwrap()[0].0, WM_POINTERUP);
+        assert_eq!(
+            translate(&mut p, WM_LBUTTONUP, 0, 101, 50).unwrap()[0].0,
+            WM_POINTERUP
+        );
         assert_eq!((p.buttons, p.flags & (INCONTACT | UP)), (0, UP));
         // The wheel: its delta in the high word.
         let m = translate(&mut p, WM_MOUSEWHEEL, (120usize) << 16, 101, 50).unwrap();
         assert_eq!((m[0].0, hi(m[0].1), p.wheel), (WM_POINTERWHEEL, 120, 120));
-        let m = translate(&mut p, WM_MOUSEWHEEL, ((-120i16) as u16 as usize) << 16, 101, 50).unwrap();
+        let m = translate(
+            &mut p,
+            WM_MOUSEWHEEL,
+            ((-120i16) as u16 as usize) << 16,
+            101,
+            50,
+        )
+        .unwrap();
         assert_eq!(p.wheel, -120);
         assert_eq!(hi(m[0].1) as u16 as i16, -120);
         // X2 is the fifth button.
         translate(&mut p, WM_XBUTTONDOWN, 2 << 16, 0, 0).unwrap();
         assert_eq!((p.buttons, p.change), (1 << 4, 9));
-        assert_eq!(translate(&mut p, 0x0100, 0, 0, 0), None, "a key isn't the mouse");
+        assert_eq!(
+            translate(&mut p, 0x0100, 0, 0, 0),
+            None,
+            "a key isn't the mouse"
+        );
     }
 
     #[test]

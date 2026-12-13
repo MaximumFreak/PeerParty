@@ -18,9 +18,9 @@
 //! answered at once, or a loop reading until nothing is left (HIDAPI's) never ends. One
 //! completed through a completion port isn't seen, and gets the device's own report.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use retour::GenericDetour;
 
@@ -45,9 +45,11 @@ static KNOWN_ANY: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.held", Vec::new());
 /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
 /// standby handles, so reads never leak another player's live inputs while unseated.
-static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new("input.hid.standby_rest", Vec::new());
+static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> =
+    Mutex::new("input.hid.standby_rest", Vec::new());
 /// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
-static PENDING: Mutex<Vec<(usize, usize, usize, bool)>> = Mutex::new("input.hid.pending", Vec::new());
+static PENDING: Mutex<Vec<(usize, usize, usize, bool)>> =
+    Mutex::new("input.hid.pending", Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 static OWN_READS: AtomicU32 = AtomicU32::new(0);
 /// Reads answered with the held report while the overlay showed (`serve_held`).
@@ -63,7 +65,10 @@ pub(super) fn take_held() -> u32 {
 static UNPLUGGED_READS: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn take_counts() -> (u32, u32) {
-    (OWN_READS.swap(0, Ordering::Relaxed), UNPLUGGED_READS.swap(0, Ordering::Relaxed))
+    (
+        OWN_READS.swap(0, Ordering::Relaxed),
+        UNPLUGGED_READS.swap(0, Ordering::Relaxed),
+    )
 }
 
 const ERROR_IO_PENDING: u32 = 997;
@@ -78,7 +83,9 @@ pub fn install() -> usize {
     if module("hid.dll").is_some() {
         HID_DLL_LOADED.store(true, Ordering::Release);
     }
-    let Some(kb) = module("kernelbase.dll") else { return 0 };
+    let Some(kb) = module("kernelbase.dll") else {
+        return 0;
+    };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"ReadFile".as_ptr().cast()) {
         n += arm(&READ, a, read_file as ReadFile, "ReadFile");
@@ -93,17 +100,33 @@ pub fn install() -> usize {
         n += arm(&WRITE_EX, a, write_file_ex as WriteFileEx, "WriteFileEx");
     }
     if let Some(a) = proc_addr(kb, c"DeviceIoControl".as_ptr().cast()) {
-        n += arm(&IOCTL, a, device_io_control as DeviceIoControl, "DeviceIoControl");
+        n += arm(
+            &IOCTL,
+            a,
+            device_io_control as DeviceIoControl,
+            "DeviceIoControl",
+        );
     }
     n + crate::overlapped::install()
 }
 
 type WriteFile = unsafe extern "system" fn(usize, *const u8, u32, *mut u32, *mut Overlapped) -> i32;
-type DeviceIoControl = unsafe extern "system" fn(usize, u32, *const u8, u32, *mut u8, u32, *mut u32, *mut Overlapped) -> i32;
+type DeviceIoControl = unsafe extern "system" fn(
+    usize,
+    u32,
+    *const u8,
+    u32,
+    *mut u8,
+    u32,
+    *mut u32,
+    *mut Overlapped,
+) -> i32;
 /// `LPOVERLAPPED_COMPLETION_ROUTINE`: error, bytes, the read's OVERLAPPED.
 type Completion = unsafe extern "system" fn(u32, u32, *mut Overlapped);
-type ReadFileEx = unsafe extern "system" fn(usize, *mut u8, u32, *mut Overlapped, Option<Completion>) -> i32;
-type WriteFileEx = unsafe extern "system" fn(usize, *const u8, u32, *mut Overlapped, Option<Completion>) -> i32;
+type ReadFileEx =
+    unsafe extern "system" fn(usize, *mut u8, u32, *mut Overlapped, Option<Completion>) -> i32;
+type WriteFileEx =
+    unsafe extern "system" fn(usize, *const u8, u32, *mut Overlapped, Option<Completion>) -> i32;
 
 static WRITE: OnceLock<GenericDetour<WriteFile>> = OnceLock::new();
 static IOCTL: OnceLock<GenericDetour<DeviceIoControl>> = OnceLock::new();
@@ -111,7 +134,8 @@ static READ_EX: OnceLock<GenericDetour<ReadFileEx>> = OnceLock::new();
 static WRITE_EX: OnceLock<GenericDetour<WriteFileEx>> = OnceLock::new();
 /// `ReadFileEx` reads held still in flight: (overlapped, handle, buffer, the game's
 /// completion routine).
-static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> = Mutex::new("input.hid.ex_pending", Vec::new());
+static EX_PENDING: Mutex<Vec<(usize, usize, usize, usize)>> =
+    Mutex::new("input.hid.ex_pending", Vec::new());
 /// Writes (output reports: rumble, lights, and over Bluetooth a DualSense's sound and
 /// haptics) held back from other players' controllers.
 static BLOCKED_WRITES: AtomicU32 = AtomicU32::new(0);
@@ -134,7 +158,8 @@ fn known_hid(h: usize) -> bool {
     if is_gone(h) {
         return true;
     }
-    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().iter().any(|(k, d)| *k == h && d.is_some()) {
+    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().iter().any(|(k, d)| *k == h && d.is_some())
+    {
         return true;
     }
     device::opened_seen(h).is_some()
@@ -151,7 +176,9 @@ fn write_blocked(h: usize) -> Option<Read> {
     let r = judge(h);
     if matches!(r, Read::Unplugged | Read::Standby) {
         if BLOCKED_WRITES.fetch_add(1, Ordering::Relaxed) == 0 {
-            log!("input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it");
+            log!(
+                "input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it"
+            );
         }
         Some(r)
     } else {
@@ -323,7 +350,9 @@ pub fn devices_changed() {
         n
     };
     if n > 0 {
-        log!("input: controllers changed: {n} HID handle(s) unplugged for this copy are judged again at their next read");
+        log!(
+            "input: controllers changed: {n} HID handle(s) unplugged for this copy are judged again at their next read"
+        );
     }
 }
 
@@ -371,11 +400,14 @@ fn device_of(h: usize) -> Option<device::Hid> {
     if unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } != 0 {
         return None;
     }
-    let is_hid = module("hid.dll").and_then(|m| proc_addr(m, c"HidD_GetAttributes".as_ptr().cast())).is_some_and(|f| {
-        let get: unsafe extern "system" fn(usize, *mut [u32; 3]) -> u8 = unsafe { std::mem::transmute(f) };
-        let mut attrs = [12u32, 0, 0];
-        unsafe { get(h, &mut attrs) != 0 }
-    });
+    let is_hid = module("hid.dll")
+        .and_then(|m| proc_addr(m, c"HidD_GetAttributes".as_ptr().cast()))
+        .is_some_and(|f| {
+            let get: unsafe extern "system" fn(usize, *mut [u32; 3]) -> u8 =
+                unsafe { std::mem::transmute(f) };
+            let mut attrs = [12u32, 0, 0];
+            unsafe { get(h, &mut attrs) != 0 }
+        });
     let d = if is_hid { device::of_handle(h) } else { None };
     {
         let mut known = KNOWN.lock();
@@ -390,15 +422,29 @@ fn device_of(h: usize) -> Option<device::Hid> {
     // (`reopened`), which takes `KNOWN` again (this thread waited on itself for good).
     if let Some(d) = d {
         let what = match super::topology() {
-            Policy::Virtual(snap) if device::is_standby_handle(h, &d, &snap) => "cloaked &IG_ standby anchor: reads at rest until a controller claims this seat",
-            Policy::Virtual(snap) if device::is_others(&d, &snap) && device::may_unplug_for(h, &d, &snap) => "a controller that isn't this copy's: unplugged for this copy",
-            Policy::Virtual(snap) if device::is_others(&d, &snap) => "a controller that isn't this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): as it is",
-            Policy::Virtual(_) if d.controller && crate::overlay::pads_held_back() => "this copy's own controller: held at a report while the overlay has the controllers",
+            Policy::Virtual(snap) if device::is_standby_handle(h, &d, &snap) => {
+                "cloaked &IG_ standby anchor: reads at rest until a controller claims this seat"
+            }
+            Policy::Virtual(snap)
+                if device::is_others(&d, &snap) && device::may_unplug_for(h, &d, &snap) =>
+            {
+                "a controller that isn't this copy's: unplugged for this copy"
+            }
+            Policy::Virtual(snap) if device::is_others(&d, &snap) => {
+                "a controller that isn't this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): as it is"
+            }
+            Policy::Virtual(_) if d.controller && crate::overlay::pads_held_back() => {
+                "this copy's own controller: held at a report while the overlay has the controllers"
+            }
             Policy::Virtual(_) if d.controller => "this copy's own controller: as it is",
             Policy::Virtual(_) => "not a controller: as it is",
             _ => "held at its first report while the overlay has the controllers",
         };
-        log!("input: the game reads HID {:04x}:{:04x} directly (handle {h:#x}): {what}", d.vid, d.pid);
+        log!(
+            "input: the game reads HID {:04x}:{:04x} directly (handle {h:#x}): {what}",
+            d.vid,
+            d.pid
+        );
     }
     d
 }
@@ -453,7 +499,11 @@ fn judge(h: usize) -> Read {
             g.retain(|k| *k != h);
             GONE_ANY.store(!g.is_empty(), Ordering::Release);
             drop(g);
-            log!("input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in", d.vid, d.pid);
+            log!(
+                "input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in",
+                d.vid,
+                d.pid
+            );
         }
     }
     match policy() {
@@ -462,7 +512,9 @@ fn judge(h: usize) -> Read {
             // A split-screen copy: another player's controller stays unplugged (except the
             // cloaked standby anchor which stays at rest), and only its own is held.
             (Some(d), Some(seat)) if device::is_standby_handle(h, &d, &seat) => Read::Standby,
-            (Some(d), Some(seat)) if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) => {
+            (Some(d), Some(seat))
+                if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) =>
+            {
                 let mut g = GONE.lock();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
@@ -476,7 +528,9 @@ fn judge(h: usize) -> Read {
             (None, _) => Read::Real,
         },
         Policy::Virtual(snap) => {
-            let Some(d) = device_of(h) else { return Read::Real };
+            let Some(d) = device_of(h) else {
+                return Read::Real;
+            };
             let own_key = device::own_hid_key(&d, &snap);
             let (r, why) = if own_key != 0 {
                 super::note_own_hid_read(own_key);
@@ -493,9 +547,19 @@ fn judge(h: usize) -> Read {
                 }
                 GONE_ANY.store(true, Ordering::Release);
                 UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
-                (Read::Unplugged, if snap.any_pad_connected() { "another player's controller" } else { "a controller, while this copy has none of its own yet" })
+                (
+                    Read::Unplugged,
+                    if snap.any_pad_connected() {
+                        "another player's controller"
+                    } else {
+                        "a controller, while this copy has none of its own yet"
+                    },
+                )
             } else {
-                (Read::Real, "not this copy's, but the hook can't place which physical device it is")
+                (
+                    Read::Real,
+                    "not this copy's, but the hook can't place which physical device it is",
+                )
             };
             note_read(h, &d, r, why);
             r
@@ -530,7 +594,11 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
         Some(_) => "opened where the hook saw it",
         None => "opened before the hook could see it",
     };
-    log!("input: HID {:04x}:{:04x} (handle {h:#x}, {opened}) now reads {how}: {why}", d.vid, d.pid);
+    log!(
+        "input: HID {:04x}:{:04x} (handle {h:#x}, {opened}) now reads {how}: {why}",
+        d.vid,
+        d.pid
+    );
 }
 
 fn hold(h: usize, buf: *mut u8, n: u32) {
@@ -557,7 +625,10 @@ fn hold(h: usize, buf: *mut u8, n: u32) {
             if held.len() >= 64 {
                 held.remove(0);
             }
-            held.push((h, unsafe { std::slice::from_raw_parts(buf, n as usize) }.to_vec()));
+            held.push((
+                h,
+                unsafe { std::slice::from_raw_parts(buf, n as usize) }.to_vec(),
+            ));
         }
     }
 }
@@ -747,7 +818,9 @@ fn ex_forget(ol: *mut Overlapped) {
 
 fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
     let mut p = EX_PENDING.lock();
-    p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
+    p.iter()
+        .position(|(o, _, _, _)| *o == ol as usize)
+        .map(|i| p.swap_remove(i))
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -808,7 +881,9 @@ const WAIT_IO_COMPLETION_ERR: u32 = 192;
 fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
         let mut p = PENDING.lock();
-        let i = p.iter().position(|(o, k, _, _)| *o == ol as usize && *k == h);
+        let i = p
+            .iter()
+            .position(|(o, k, _, _)| *o == ol as usize && *k == h);
         let entry = i.map(|i| p.swap_remove(i));
         if entry.is_some() {
             PENDING_ANY.store(!p.is_empty(), Ordering::Release);
@@ -832,7 +907,10 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
     }
     if !ok && !ol.is_null() {
         let err = last_error();
-        if !matches!(err, ERROR_IO_INCOMPLETE | WAIT_TIMEOUT_ERR | WAIT_IO_COMPLETION_ERR) {
+        if !matches!(
+            err,
+            ERROR_IO_INCOMPLETE | WAIT_TIMEOUT_ERR | WAIT_IO_COMPLETION_ERR
+        ) {
             forget(ol);
         }
         set_last_error(err);
@@ -861,14 +939,22 @@ mod tests {
     #[test]
     fn files_are_not_devices_and_not_kept() {
         use std::os::windows::io::AsRawHandle;
-        let path = std::env::temp_dir().join(format!("peerparty-hid-test-{}.bin", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("peerparty-hid-test-{}.bin", std::process::id()));
         std::fs::write(&path, b"not a controller").unwrap();
-        let files: Vec<std::fs::File> = (0..KNOWN_MAX + 8).map(|_| std::fs::File::open(&path).unwrap()).collect();
+        let files: Vec<std::fs::File> = (0..KNOWN_MAX + 8)
+            .map(|_| std::fs::File::open(&path).unwrap())
+            .collect();
         for f in &files {
             assert!(device_of(f.as_raw_handle() as usize).is_none());
         }
         let known = KNOWN.lock();
-        assert!(!files.iter().any(|f| known.iter().any(|(k, _)| *k == f.as_raw_handle() as usize)), "no file handle is kept");
+        assert!(
+            !files
+                .iter()
+                .any(|f| known.iter().any(|(k, _)| *k == f.as_raw_handle() as usize)),
+            "no file handle is kept"
+        );
         drop(known);
         drop(files);
         let _ = std::fs::remove_file(&path);
@@ -881,7 +967,11 @@ mod tests {
     fn a_held_device_reads_its_kept_report() {
         let h = 0x7000_1234usize;
         let mut buf = [0u8; 8];
-        assert_eq!(unsafe { serve_held(h, buf.as_mut_ptr(), 8) }, None, "nothing kept yet");
+        assert_eq!(
+            unsafe { serve_held(h, buf.as_mut_ptr(), 8) },
+            None,
+            "nothing kept yet"
+        );
         let first = [1u8, 2, 3, 4];
         let mut got = first;
         hold(h, got.as_mut_ptr(), 4);
@@ -892,13 +982,21 @@ mod tests {
         assert_eq!(unsafe { serve_held(h, buf.as_mut_ptr(), 8) }, Some(4));
         assert_eq!(&buf[..4], &first);
         let mut small = [0u8; 2];
-        assert_eq!(unsafe { serve_held(h, small.as_mut_ptr(), 2) }, None, "doesn't fit");
+        assert_eq!(
+            unsafe { serve_held(h, small.as_mut_ptr(), 2) },
+            None,
+            "doesn't fit"
+        );
         // A larger completed read buffer gets the held report and zeroes trailing bytes.
         let mut larger = [7u8; 6];
         hold(h, larger.as_mut_ptr(), 6);
         assert_eq!(larger, [1, 2, 3, 4, 0, 0]);
         reopened(h);
-        assert_eq!(unsafe { serve_held(h, buf.as_mut_ptr(), 8) }, None, "cleared on reopen");
+        assert_eq!(
+            unsafe { serve_held(h, buf.as_mut_ptr(), 8) },
+            None,
+            "cleared on reopen"
+        );
     }
 
     /// More than 64 in-flight `ReadFileEx` reads never evict earlier entries, and

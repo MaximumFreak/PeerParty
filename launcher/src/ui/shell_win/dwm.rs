@@ -16,7 +16,13 @@ pub(super) use peerparty_core::wide_str as wide;
 pub(super) fn current_modifiers() -> Modifiers {
     let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
     let ctrl = down(VK_CONTROL);
-    Modifiers { alt: down(VK_MENU), ctrl, shift: down(VK_SHIFT), mac_cmd: false, command: ctrl }
+    Modifiers {
+        alt: down(VK_MENU),
+        ctrl,
+        shift: down(VK_SHIFT),
+        mac_cmd: false,
+        command: ctrl,
+    }
 }
 
 pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
@@ -24,7 +30,10 @@ pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
     if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
         return (1280, 800);
     }
-    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+    (
+        (r.right - r.left).max(1) as u32,
+        (r.bottom - r.top).max(1) as u32,
+    )
 }
 
 pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
@@ -44,7 +53,14 @@ pub(super) fn window_place(hwnd: HWND) -> Option<WindowPlace> {
     // shrink saved dimensions below MIN_W x MIN_H logical points.
     let w = ((r.right - r.left) as f32 / scale).max(MIN_W as f32);
     let h = ((r.bottom - r.top) as f32 / scale).max(MIN_H as f32);
-    Some(WindowPlace { x: r.left as f32 / scale, y: r.top as f32 / scale, w, h, maximized, dpi: Some(dpi_u32) })
+    Some(WindowPlace {
+        x: r.left as f32 / scale,
+        y: r.top as f32 / scale,
+        w,
+        h,
+        maximized,
+        dpi: Some(dpi_u32),
+    })
 }
 
 pub(super) type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
@@ -53,11 +69,18 @@ pub(super) fn dwm_set_window_attribute() -> Option<DwmSetAttrFn> {
     static FN: std::sync::OnceLock<Option<DwmSetAttrFn>> = std::sync::OnceLock::new();
     *FN.get_or_init(|| {
         let dll = wide("dwmapi.dll");
-        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let h = unsafe {
+            LoadLibraryExW(
+                dll.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if h.is_null() {
             return None;
         }
-        unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+        unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) }
+            .map(|p| unsafe { std::mem::transmute(p) })
     })
 }
 
@@ -87,14 +110,26 @@ pub(super) fn extend_frame_for_shadow(hwnd: HWND, top: i32) {
     static FN: std::sync::OnceLock<Option<ExtendFn>> = std::sync::OnceLock::new();
     let f = *FN.get_or_init(|| {
         let dll = wide("dwmapi.dll");
-        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let h = unsafe {
+            LoadLibraryExW(
+                dll.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if h.is_null() {
             return None;
         }
-        unsafe { GetProcAddress(h, c"DwmExtendFrameIntoClientArea".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+        unsafe { GetProcAddress(h, c"DwmExtendFrameIntoClientArea".as_ptr().cast()) }
+            .map(|p| unsafe { std::mem::transmute(p) })
     });
     if let Some(f) = f {
-        let m = DwmMargins { left: 0, right: 0, top, bottom: 0 };
+        let m = DwmMargins {
+            left: 0,
+            right: 0,
+            top,
+            bottom: 0,
+        };
         unsafe {
             let _ = f(hwnd, &m);
         }
@@ -129,11 +164,18 @@ pub(super) fn dwm_flush() {
     static FN: std::sync::OnceLock<Option<FlushFn>> = std::sync::OnceLock::new();
     let f = *FN.get_or_init(|| {
         let dll = wide("dwmapi.dll");
-        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let h = unsafe {
+            LoadLibraryExW(
+                dll.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if h.is_null() {
             return None;
         }
-        unsafe { GetProcAddress(h, c"DwmFlush".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+        unsafe { GetProcAddress(h, c"DwmFlush".as_ptr().cast()) }
+            .map(|p| unsafe { std::mem::transmute(p) })
     });
     if let Some(f) = f {
         unsafe {
@@ -152,10 +194,28 @@ pub(super) fn create_icon(size: usize) -> HICON {
         dst[3] = src[3];
     }
     unsafe {
-        let color = windows_sys::Win32::Graphics::Gdi::CreateBitmap(size as i32, size as i32, 1, 32, bgra.as_ptr().cast());
+        let color = windows_sys::Win32::Graphics::Gdi::CreateBitmap(
+            size as i32,
+            size as i32,
+            1,
+            32,
+            bgra.as_ptr().cast(),
+        );
         let mask_bytes = vec![0u8; (size * size).div_ceil(8)];
-        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(size as i32, size as i32, 1, 1, mask_bytes.as_ptr().cast());
-        let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(
+            size as i32,
+            size as i32,
+            1,
+            1,
+            mask_bytes.as_ptr().cast(),
+        );
+        let ii = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
         let icon = CreateIconIndirect(&ii);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(color);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(mask);
@@ -213,16 +273,38 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
 
 pub(crate) fn open_url(url: &str) {
     let dll = wide("shell32.dll");
-    let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let h = unsafe {
+        LoadLibraryExW(
+            dll.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if h.is_null() {
         return;
     }
-    type ShellExec = unsafe extern "system" fn(HWND, *const u16, *const u16, *const u16, *const u16, i32) -> isize;
+    type ShellExec = unsafe extern "system" fn(
+        HWND,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        i32,
+    ) -> isize;
     if let Some(p) = unsafe { GetProcAddress(h, c"ShellExecuteW".as_ptr().cast()) } {
         let f: ShellExec = unsafe { std::mem::transmute(p) };
         let op = wide("open");
         let target = wide(url);
-        unsafe { f(std::ptr::null_mut(), op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        unsafe {
+            f(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
     }
 }
 
@@ -230,10 +312,18 @@ pub(super) fn win32_cursor(icon: CursorIcon) -> *const u16 {
     match icon {
         CursorIcon::PointingHand => IDC_HAND,
         CursorIcon::Text => IDC_IBEAM,
-        CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest => IDC_SIZEWE,
-        CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth => IDC_SIZENS,
-        CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast => IDC_SIZENWSE,
-        CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest => IDC_SIZENESW,
+        CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest => {
+            IDC_SIZEWE
+        }
+        CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth => {
+            IDC_SIZENS
+        }
+        CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast => {
+            IDC_SIZENWSE
+        }
+        CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest => {
+            IDC_SIZENESW
+        }
         CursorIcon::Move | CursorIcon::Grab | CursorIcon::Grabbing => IDC_SIZEALL,
         CursorIcon::NotAllowed | CursorIcon::NoDrop => IDC_NO,
         CursorIcon::Wait | CursorIcon::Progress => IDC_WAIT,
@@ -247,4 +337,3 @@ pub(super) fn lparam_pos(lp: LPARAM, ppp: f32) -> Pos2 {
     let y = ((lp >> 16) & 0xffff) as i16 as f32;
     pos2(x / ppp, y / ppp)
 }
-

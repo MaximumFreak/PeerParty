@@ -19,14 +19,24 @@ pub const INVITE_ACK_EVENT: &str = "Local\\peerparty.invite.ack";
 /// running, doesn't, and saying "sent" then sent the player looking for an invite that
 /// never went.
 pub fn signal_invite(last: bool) -> Result<bool, String> {
-    signal_named(if last { INVITE_LAST_EVENT } else { INVITE_EVENT }, INVITE_ACK_EVENT, 1500)
+    signal_named(
+        if last {
+            INVITE_LAST_EVENT
+        } else {
+            INVITE_EVENT
+        },
+        INVITE_ACK_EVENT,
+        1500,
+    )
 }
 
 /// Sets `event` until a game answers on `ack` or `wait_ms` is up, then clears both. An
 /// answer left from before doesn't count: `ack` is cleared first.
 fn signal_named(event: &str, ack: &str, wait_ms: u32) -> Result<bool, String> {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, ResetEvent, SetEvent, WaitForSingleObject,
+    };
     let open = |name: &str| unsafe { CreateEventW(ptr::null(), 1, 0, wide(name).as_ptr()) };
     unsafe {
         let (event, ack) = (open(event), open(ack));
@@ -80,9 +90,19 @@ mod tests {
     #[test]
     fn invite_event_names_match_the_hook() {
         let hook = include_str!("../../../../hook/src/invite/mod.rs");
-        for (name, value) in [("EVENT_NAME", INVITE_EVENT), ("EVENT_LAST", INVITE_LAST_EVENT), ("EVENT_ACK", INVITE_ACK_EVENT)] {
-            let line = format!("pub const {name}: &str = \"{}\";", value.replace('\\', "\\\\"));
-            assert!(hook.contains(&line), "hook/src/invite/mod.rs has no `{line}`");
+        for (name, value) in [
+            ("EVENT_NAME", INVITE_EVENT),
+            ("EVENT_LAST", INVITE_LAST_EVENT),
+            ("EVENT_ACK", INVITE_ACK_EVENT),
+        ] {
+            let line = format!(
+                "pub const {name}: &str = \"{}\";",
+                value.replace('\\', "\\\\")
+            );
+            assert!(
+                hook.contains(&line),
+                "hook/src/invite/mod.rs has no `{line}`"
+            );
         }
     }
 
@@ -95,7 +115,10 @@ mod tests {
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
         let id = std::process::id();
-        let (event, ack) = (format!("Local\\peerparty.test.invite.{id}"), format!("Local\\peerparty.test.invite.ack.{id}"));
+        let (event, ack) = (
+            format!("Local\\peerparty.test.invite.{id}"),
+            format!("Local\\peerparty.test.invite.ack.{id}"),
+        );
         let open = |name: &str| {
             let h = unsafe { CreateEventW(ptr::null(), 1, 0, wide(name).as_ptr()) };
             assert!(!h.is_null());
@@ -107,7 +130,11 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(signal_named(&event, &ack, 300), Ok(false));
         assert!(start.elapsed() >= std::time::Duration::from_millis(250));
-        assert_eq!(unsafe { WaitForSingleObject(ev as _, 0) }, WAIT_TIMEOUT, "the event was left set");
+        assert_eq!(
+            unsafe { WaitForSingleObject(ev as _, 0) },
+            WAIT_TIMEOUT,
+            "the event was left set"
+        );
         // A game that answers, the way hook/src/invite.rs does.
         let game = std::thread::spawn(move || {
             let woke = unsafe { WaitForSingleObject(ev as _, 5000) } == WAIT_OBJECT_0;
@@ -118,8 +145,16 @@ mod tests {
         });
         assert_eq!(signal_named(&event, &ack, 5000), Ok(true));
         assert!(game.join().unwrap());
-        assert_eq!(unsafe { WaitForSingleObject(ev as _, 0) }, WAIT_TIMEOUT, "the event was left set");
-        assert_eq!(unsafe { WaitForSingleObject(ak as _, 0) }, WAIT_TIMEOUT, "the answer was left set");
+        assert_eq!(
+            unsafe { WaitForSingleObject(ev as _, 0) },
+            WAIT_TIMEOUT,
+            "the event was left set"
+        );
+        assert_eq!(
+            unsafe { WaitForSingleObject(ak as _, 0) },
+            WAIT_TIMEOUT,
+            "the answer was left set"
+        );
         unsafe {
             CloseHandle(ev as _);
             CloseHandle(ak as _);

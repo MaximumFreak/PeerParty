@@ -94,7 +94,10 @@ pub struct DictTy {
 
 impl DictTy {
     pub fn any() -> Self {
-        DictTy { key: Ty::Any, val: Ty::Any }
+        DictTy {
+            key: Ty::Any,
+            val: Ty::Any,
+        }
     }
 }
 
@@ -243,7 +246,9 @@ impl Value {
             Value::Customs(_, v) => v.iter().map(|b| 24 + b.len()).sum(),
             Value::Objects(v) | Value::Jagged(v) => v.iter().map(Value::weight).sum(),
             Value::Hashtable(t) | Value::Dict(_, t) => table_weight(t),
-            Value::Hashtables(v) | Value::Dicts(_, v) => v.iter().map(|t| 24 + table_weight(t)).sum(),
+            Value::Hashtables(v) | Value::Dicts(_, v) => {
+                v.iter().map(|t| 24 + table_weight(t)).sum()
+            }
             Value::Request(q) => params(&q.params),
             Value::Event(e) => params(&e.params),
             Value::Response(r) => params(&r.params) + r.debug.as_ref().map_or(0, String::len),
@@ -319,7 +324,11 @@ impl TableIn {
     const ODD: usize = 64;
 
     pub fn with_capacity(n: usize) -> TableIn {
-        TableIn { t: Vec::with_capacity(n.min(1024)), seen: None, odd: 0 }
+        TableIn {
+            t: Vec::with_capacity(n.min(1024)),
+            seen: None,
+            odd: 0,
+        }
     }
 
     pub fn set(&mut self, key: Value, val: Value) -> R<()> {
@@ -327,7 +336,13 @@ impl TableIn {
             table_set(&mut self.t, key, val);
             return Ok(());
         }
-        let seen = self.seen.get_or_insert_with(|| self.t.iter().enumerate().filter_map(|(i, (k, _))| Some((Key::of(k)?, i))).collect());
+        let seen = self.seen.get_or_insert_with(|| {
+            self.t
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (k, _))| Some((Key::of(k)?, i)))
+                .collect()
+        });
         match Key::of(&key) {
             Some(k) => match seen.entry(k) {
                 std::collections::hash_map::Entry::Occupied(e) => self.t[*e.get()].1 = val,
@@ -441,7 +456,9 @@ mod tests {
         // Keys that can't be hashed are few in any real table; a big table of them is
         // refused rather than searched.
         let mut t = TableIn::with_capacity(0);
-        let many = (0..10_000).map(|i| t.set(Value::Double(f64::from(i)), Value::Null)).collect::<R<Vec<()>>>();
+        let many = (0..10_000)
+            .map(|i| t.set(Value::Double(f64::from(i)), Value::Null))
+            .collect::<R<Vec<()>>>();
         assert!(many.is_err());
         // A hundred thousand ordinary keys take no time worth measuring.
         let mut t = TableIn::with_capacity(0);

@@ -10,9 +10,9 @@
 //! follow AuthenticationNetworkClient / SignInResponse / User / AccessToken of the SDK
 //! and services.docs.unity.com/player-auth/v1.
 
-use crate::util::json::Json;
 use crate::log;
 use crate::net;
+use crate::util::json::Json;
 
 use super::{error_body, my_player_id, peer_of};
 use crate::util::encoding::{base64url, random_text};
@@ -26,13 +26,27 @@ pub const ENVIRONMENT_ID: &str = "00000000-0000-0000-0000-000070707479";
 /// A JWT for `player`, signed by nobody.
 pub fn access_token(player: &str, provider: &str) -> String {
     let now = unix_now();
-    let header = Json::obj(vec![("alg", Json::str("none")), ("kid", Json::str("peerparty")), ("typ", Json::str("JWT"))]);
+    let header = Json::obj(vec![
+        ("alg", Json::str("none")),
+        ("kid", Json::str("peerparty")),
+        ("typ", Json::str("JWT")),
+    ]);
     let payload = Json::obj(vec![
-        ("aud", Json::Arr(vec![Json::str("idd"), Json::str(format!("envId:{ENVIRONMENT_ID}")), Json::str("upid:peerparty")])),
+        (
+            "aud",
+            Json::Arr(vec![
+                Json::str("idd"),
+                Json::str(format!("envId:{ENVIRONMENT_ID}")),
+                Json::str("upid:peerparty"),
+            ]),
+        ),
         ("exp", Json::Num((now + TOKEN_SECONDS) as f64)),
         ("iat", Json::Num(now as f64)),
         ("nbf", Json::Num(now as f64)),
-        ("iss", Json::str("https://player-auth.services.api.unity.com")),
+        (
+            "iss",
+            Json::str("https://player-auth.services.api.unity.com"),
+        ),
         ("jti", Json::str(random_text(32, b"0123456789abcdef"))),
         ("project_id", Json::str("peerparty")),
         ("sign_in_provider", Json::str(provider)),
@@ -49,7 +63,10 @@ pub fn access_token(player: &str, provider: &str) -> String {
 
 fn user(player: &str, provider: Option<&str>) -> Json {
     let ids = match provider {
-        Some(p) => vec![Json::obj(vec![("providerId", Json::str(p)), ("externalId", Json::str(player))])],
+        Some(p) => vec![Json::obj(vec![
+            ("providerId", Json::str(p)),
+            ("externalId", Json::str(player)),
+        ])],
         None => vec![],
     };
     Json::obj(vec![
@@ -94,26 +111,43 @@ pub fn handle(method: &str, path: &str, body: &Json) -> (u16, String) {
             let provider = p.rsplit('/').next().unwrap_or("external");
             signed_in(provider, Some(provider))
         }
-        ("POST", "/v1/authentication/usernamepassword/sign-in" | "/v1/authentication/usernamepassword/sign-up") => {
-            signed_in("username", Some("username"))
-        }
+        (
+            "POST",
+            "/v1/authentication/usernamepassword/sign-in"
+            | "/v1/authentication/usernamepassword/sign-up",
+        ) => signed_in("username", Some("username")),
         ("POST", "/v1/authentication/code-link/sign-in") => signed_in("anonymous", None),
-        ("POST", p) if p.starts_with("/v1/authentication/link") || p.starts_with("/v1/authentication/unlink") => {
-            let provider = body.get("idProvider").as_str().unwrap_or("external").to_string();
+        ("POST", p)
+            if p.starts_with("/v1/authentication/link")
+                || p.starts_with("/v1/authentication/unlink") =>
+        {
+            let provider = body
+                .get("idProvider")
+                .as_str()
+                .unwrap_or("external")
+                .to_string();
             let body = Json::obj(vec![("user", user(&my_player_id(), Some(&provider)))]);
             (200, body.to_string())
         }
-        ("GET", p) if p.starts_with("/v1/users/") && p.ends_with("/notifications") => {
-            (200, Json::obj(vec![("notifications", Json::Arr(vec![]))]).to_string())
-        }
+        ("GET", p) if p.starts_with("/v1/users/") && p.ends_with("/notifications") => (
+            200,
+            Json::obj(vec![("notifications", Json::Arr(vec![]))]).to_string(),
+        ),
         ("GET", p) if p.starts_with("/v1/users/") => {
             let id = p.trim_start_matches("/v1/users/");
             (200, user(id, None).to_string())
         }
         ("DELETE", p) if p.starts_with("/v1/users/") => (204, String::new()),
         _ => {
-            crate::log::gap("ugs", &format!("{method} {path} (Authentication call not answered, 404)"));
-            auth_error(404, "Not Found", "PeerParty doesn't answer this Authentication call")
+            crate::log::gap(
+                "ugs",
+                &format!("{method} {path} (Authentication call not answered, 404)"),
+            );
+            auth_error(
+                404,
+                "Not Found",
+                "PeerParty doesn't answer this Authentication call",
+            )
         }
     }
 }
@@ -128,29 +162,53 @@ pub fn name_of(player: &str) -> String {
         (Some(p), Some(l)) => l.peer_name(p).unwrap_or_else(|| "Player".into()),
         _ => "Player".into(),
     };
-    let base: String = base.chars().filter(|c| !c.is_whitespace() && *c != '#').take(50).collect();
+    let base: String = base
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '#')
+        .take(50)
+        .collect();
     let tag = u16::from_str_radix(player.get(..4).unwrap_or("0"), 16).unwrap_or(0) % 10_000;
-    format!("{}#{tag:04}", if base.is_empty() { "Player" } else { &base })
+    format!(
+        "{}#{tag:04}",
+        if base.is_empty() { "Player" } else { &base }
+    )
 }
 
 /// social.services.api.unity.com/v1/names/{playerId} (Authentication's PlayerNamesApi).
 pub fn names(method: &str, path: &str, body: &Json) -> (u16, String) {
     let Some(player) = path.strip_prefix("/v1/names/") else {
-        return (404, error_body(404, 0, "Not Found", "PeerParty doesn't answer this call"));
+        return (
+            404,
+            error_body(404, 0, "Not Found", "PeerParty doesn't answer this call"),
+        );
     };
     let name = match method {
         // A game may set a name; it keeps its own text with our tag, for this run.
         "POST" | "PUT" => match body.get("name").as_str() {
             Some(n) if !n.trim().is_empty() => {
-                let base: String = n.split('#').next().unwrap_or(n).chars().filter(|c| !c.is_whitespace()).take(50).collect();
-                let tag = name_of(player).rsplit('#').next().unwrap_or("0000").to_string();
+                let base: String = n
+                    .split('#')
+                    .next()
+                    .unwrap_or(n)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .take(50)
+                    .collect();
+                let tag = name_of(player)
+                    .rsplit('#')
+                    .next()
+                    .unwrap_or("0000")
+                    .to_string();
                 format!("{}#{tag}", if base.is_empty() { "Player" } else { &base })
             }
             _ => name_of(player),
         },
         _ => name_of(player),
     };
-    (200, Json::obj(vec![("id", Json::str(player)), ("name", Json::str(name))]).to_string())
+    (
+        200,
+        Json::obj(vec![("id", Json::str(player)), ("name", Json::str(name))]).to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -159,7 +217,10 @@ mod tests {
 
     fn payload(token: &str) -> Json {
         let part = token.split('.').nth(1).unwrap();
-        Json::parse(&String::from_utf8(crate::util::encoding::base64_decode(part).unwrap()).unwrap()).unwrap()
+        Json::parse(
+            &String::from_utf8(crate::util::encoding::base64_decode(part).unwrap()).unwrap(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -171,7 +232,12 @@ mod tests {
         let exp = p.get("exp").as_f64().unwrap();
         let iat = p.get("iat").as_f64().unwrap();
         assert_eq!(exp - iat, TOKEN_SECONDS as f64);
-        assert!(p.get("aud").as_arr().iter().any(|a| a.as_str().is_some_and(|s| s.starts_with("envId:"))));
+        assert!(
+            p.get("aud")
+                .as_arr()
+                .iter()
+                .any(|a| a.as_str().is_some_and(|s| s.starts_with("envId:")))
+        );
         // base64url: no padding or '+' '/' that would trip Base64UrlDecode.
         assert!(!t.contains('=') && !t.contains('+') && !t.contains('/'));
     }

@@ -1,6 +1,7 @@
 //! One log file per game run: `<exe>-<yyyymmdd-hhmmss>-<pid>.log` in PEERPARTY_LOG_DIR
 //! (set by the launcher), else a `logs` folder next to the DLL.
 
+use peerparty_core::sync::Mutex;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -11,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{LazyLock, Once, OnceLock};
-use peerparty_core::sync::Mutex;
 use std::time::Instant;
 
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -64,7 +64,10 @@ thread_local! {
 }
 
 pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
-    let dir = crate::config::HookConfig::global().log_dir.clone().unwrap_or_else(|| dll_dir.join("logs"));
+    let dir = crate::config::HookConfig::global()
+        .log_dir
+        .clone()
+        .unwrap_or_else(|| dll_dir.join("logs"));
     open_in(dir, exe_name)
 }
 
@@ -89,7 +92,11 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
     // Appending: the session writes its own lines into this log while the game runs
     // (the launcher's `launch::note`), and writes at a position of the hook's own would
     // land over them.
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
     LOG.set(Log {
         file: Mutex::new(file),
         start: Instant::now(),
@@ -134,7 +141,10 @@ fn append_capped(buf: &mut Vec<u8>, written: &AtomicU64, mut text: String) {
         return;
     }
     if before + text.len() as u64 >= MAX_BYTES {
-        text.push_str(&format!("[log] this log reached {} MiB: nothing more is written to it this run\r\n", MAX_BYTES >> 20));
+        text.push_str(&format!(
+            "[log] this log reached {} MiB: nothing more is written to it this run\r\n",
+            MAX_BYTES >> 20
+        ));
     }
     buf.extend_from_slice(text.as_bytes());
 }
@@ -150,7 +160,12 @@ fn write_batch<W: Write>(out: &Mutex<W>, buf: &[u8]) {
     let _ = f.flush();
 }
 
-fn run_writer<W: Write>(out: &Mutex<W>, rx: mpsc::Receiver<RawEntry>, written: &AtomicU64, dropped: &AtomicU64) {
+fn run_writer<W: Write>(
+    out: &Mutex<W>,
+    rx: mpsc::Receiver<RawEntry>,
+    written: &AtomicU64,
+    dropped: &AtomicU64,
+) {
     let mut batch = Vec::with_capacity(8192);
     while let Ok(first) = rx.recv() {
         batch.clear();
@@ -248,7 +263,9 @@ fn panic_payload(payload: &(dyn std::any::Any + Send)) -> &str {
 
 fn format_panic_line(tname: &str, tid: u32, loc: Option<(&str, u32, u32)>, msg: &str) -> String {
     match loc {
-        Some((file, line, col)) => format!("panic on thread {tname} (tid {tid}) at {file}:{line}:{col}: {msg}"),
+        Some((file, line, col)) => {
+            format!("panic on thread {tname} (tid {tid}) at {file}:{line}:{col}: {msg}")
+        }
         None => format!("panic on thread {tname} (tid {tid}) at <unknown>: {msg}"),
     }
 }
@@ -308,7 +325,9 @@ fn hash_key<K: Hash>(key: &K) -> u64 {
 /// `throttled_key` for dynamic keys (no `format!()` allocation before checking).
 #[inline]
 pub fn throttled(key: &str, first: u64, body: impl FnOnce(u64)) {
-    let Some((n, _inside)) = due_hash(peerparty_core::hash::fnv1a64(key.as_bytes()), first) else { return };
+    let Some((n, _inside)) = due_hash(peerparty_core::hash::fnv1a64(key.as_bytes()), first) else {
+        return;
+    };
     body(n);
 }
 
@@ -316,7 +335,9 @@ pub fn throttled(key: &str, first: u64, body: impl FnOnce(u64)) {
 /// `String` on every call.
 #[inline]
 pub fn throttled_key<K: Hash>(key: K, first: u64, body: impl FnOnce(u64)) {
-    let Some((n, _inside)) = due_hash(hash_key(&key), first) else { return };
+    let Some((n, _inside)) = due_hash(hash_key(&key), first) else {
+        return;
+    };
     body(n);
 }
 
@@ -388,10 +409,20 @@ const MAX_SHARD_KEYS: usize = MAX_KEYS / SHARDS;
 /// flooding the log.
 #[cfg(test)]
 pub fn throttle(map: &Mutex<HashMap<u64, u64>>, key: &str, first: u64) -> Option<u64> {
-    throttle_hash(map, peerparty_core::hash::fnv1a64(key.as_bytes()), first, MAX_KEYS)
+    throttle_hash(
+        map,
+        peerparty_core::hash::fnv1a64(key.as_bytes()),
+        first,
+        MAX_KEYS,
+    )
 }
 
-fn throttle_hash(map: &Mutex<HashMap<u64, u64>>, hash: u64, first: u64, max_keys: usize) -> Option<u64> {
+fn throttle_hash(
+    map: &Mutex<HashMap<u64, u64>>,
+    hash: u64,
+    first: u64,
+    max_keys: usize,
+) -> Option<u64> {
     let mut m = map.lock();
     // Keys carry what varies (a host name, an id): a game that looks up thousands of
     // names mustn't grow this without end. Evict one-shot keys first so active hot
@@ -450,7 +481,12 @@ mod tests {
     #[test]
     fn format_panic_line_includes_thread_location_and_message() {
         assert_eq!(
-            format_panic_line("peerparty-ipc", 1234, Some(("hook/src/ipc.rs", 42, 9)), "boom"),
+            format_panic_line(
+                "peerparty-ipc",
+                1234,
+                Some(("hook/src/ipc.rs", 42, 9)),
+                "boom"
+            ),
             "panic on thread peerparty-ipc (tid 1234) at hook/src/ipc.rs:42:9: boom"
         );
         assert_eq!(
@@ -500,8 +536,18 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(8);
         let written = AtomicU64::new(0);
         let dropped = AtomicU64::new(5);
-        tx.send(RawEntry { ms: 1234, tid: 42, body: "first line".into() }).unwrap();
-        tx.send(RawEntry { ms: 2005, tid: 42, body: "second line".into() }).unwrap();
+        tx.send(RawEntry {
+            ms: 1234,
+            tid: 42,
+            body: "first line".into(),
+        })
+        .unwrap();
+        tx.send(RawEntry {
+            ms: 2005,
+            tid: 42,
+            body: "second line".into(),
+        })
+        .unwrap();
         drop(tx);
 
         let out = Mutex::new(Vec::new());
@@ -509,7 +555,10 @@ mod tests {
         let text = String::from_utf8(out.into_inner()).unwrap();
         assert!(text.contains("[   1.234 t42   ] first line\r\n"), "{text}");
         assert!(text.contains("[   2.005 t42   ] second line\r\n"), "{text}");
-        assert!(text.contains("[log] dropped 5 lines while the log writer was busy\r\n"), "{text}");
+        assert!(
+            text.contains("[log] dropped 5 lines while the log writer was busy\r\n"),
+            "{text}"
+        );
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         assert_eq!(written.load(Ordering::Relaxed), text.len() as u64);
     }

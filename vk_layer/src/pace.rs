@@ -27,7 +27,10 @@ fn pace_timeout_ms(divisor: u8) -> u32 {
 
 #[inline]
 fn mono_us() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     unsafe {
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
     }
@@ -101,7 +104,10 @@ impl PaceRing {
             }
             return None;
         }
-        Some(Self { ptr: ptr as *const u8, len: BLOCK_SIZE })
+        Some(Self {
+            ptr: ptr as *const u8,
+            len: BLOCK_SIZE,
+        })
     }
 
     #[inline]
@@ -183,7 +189,11 @@ impl FramePacer {
         }
         let interval = if hidden { HIDDEN_INTERVAL_US } else { cap_us };
         let now = mono_us();
-        let prev = if self.last_interval_us == interval { self.next_frame_us } else { 0 };
+        let prev = if self.last_interval_us == interval {
+            self.next_frame_us
+        } else {
+            0
+        };
         self.last_interval_us = interval;
         if prev == 0 {
             if sync && !hidden {
@@ -214,9 +224,18 @@ impl FramePacer {
                     self.last_presents = h.presents.load(Ordering::Acquire);
                     return;
                 }
-                let max_slice_ms =
-                    if hidden { 50 } else if sync { pace_timeout_ms(h.sync_divisor()) } else { 50 };
-                futex_wait_us(h.pace_seq_ptr(), seq, rem.min(u64::from(max_slice_ms) * 1_000));
+                let max_slice_ms = if hidden {
+                    50
+                } else if sync {
+                    pace_timeout_ms(h.sync_divisor())
+                } else {
+                    50
+                };
+                futex_wait_us(
+                    h.pace_seq_ptr(),
+                    seq,
+                    rem.min(u64::from(max_slice_ms) * 1_000),
+                );
                 if hidden && !h.hidden() {
                     self.next_frame_us = 0;
                     self.last_presents = h.presents.load(Ordering::Acquire);
@@ -230,7 +249,11 @@ impl FramePacer {
             }
         }
         let done = mono_us();
-        self.next_frame_us = if done.saturating_sub(target) > interval { done } else { target };
+        self.next_frame_us = if done.saturating_sub(target) > interval {
+            done
+        } else {
+            target
+        };
         self.last_presents = h.presents.load(Ordering::Acquire);
     }
 }
@@ -256,10 +279,8 @@ mod tests {
 
     impl TestHostRing {
         fn new(tag: &str) -> (Arc<Self>, PaceRing) {
-            let path = std::env::temp_dir().join(format!(
-                "peerparty-vk-pace-{}-{tag}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("peerparty-vk-pace-{}-{tag}", std::process::id()));
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -279,7 +300,10 @@ mod tests {
                 )
             };
             assert_ne!(ptr, libc::MAP_FAILED);
-            let host = Arc::new(Self { ptr: ptr as *mut u8, path });
+            let host = Arc::new(Self {
+                ptr: ptr as *mut u8,
+                path,
+            });
             host.header().init();
             let dup = unsafe { libc::dup(file.as_raw_fd()) };
             assert!(dup >= 0);
@@ -335,8 +359,14 @@ mod tests {
         pacer.pace(&pace);
         t.join().unwrap();
         let elapsed = start.elapsed();
-        assert!(elapsed >= Duration::from_millis(8), "waited for present ({elapsed:?})");
-        assert!(elapsed < Duration::from_millis(30), "woke before 35ms timeout ({elapsed:?})");
+        assert!(
+            elapsed >= Duration::from_millis(8),
+            "waited for present ({elapsed:?})"
+        );
+        assert!(
+            elapsed < Duration::from_millis(30),
+            "woke before 35ms timeout ({elapsed:?})"
+        );
     }
 
     #[test]
@@ -360,7 +390,10 @@ mod tests {
         pacer.pace(&pace);
         t.join().unwrap();
         let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_millis(40), "woke promptly on unhide ({elapsed:?})");
+        assert!(
+            elapsed < Duration::from_millis(40),
+            "woke promptly on unhide ({elapsed:?})"
+        );
     }
 
     #[test]
@@ -375,10 +408,8 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(10));
 
         // Truncated/empty file must be rejected by fstat before mmap (no SIGBUS).
-        let short_path = std::env::temp_dir().join(format!(
-            "peerparty-vk-pace-short-{}",
-            std::process::id()
-        ));
+        let short_path =
+            std::env::temp_dir().join(format!("peerparty-vk-pace-short-{}", std::process::id()));
         let f = OpenOptions::new()
             .read(true)
             .write(true)

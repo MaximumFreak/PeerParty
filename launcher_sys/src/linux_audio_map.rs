@@ -228,18 +228,40 @@ pub fn parse_pactl_sinks_json(text: &str) -> Result<Vec<AudioSink>, String> {
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if name.is_empty() {
             continue;
         }
-        let description = item.get("description").and_then(|v| v.as_str()).unwrap_or(&name).to_string();
-        let state = item.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let active_port = item.get("active_port").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&name)
+            .to_string();
+        let state = item
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let active_port = item
+            .get("active_port")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let mut active_port_available = true;
         if let Some(ports) = item.get("ports").and_then(|v| v.as_array()) {
             if !active_port.is_empty() {
-                if let Some(p) = ports.iter().find(|p| p.get("name").and_then(|n| n.as_str()) == Some(active_port.as_str())) {
-                    let avail = p.get("availability").and_then(|v| v.as_str()).unwrap_or("available");
+                if let Some(p) = ports
+                    .iter()
+                    .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(active_port.as_str()))
+                {
+                    let avail = p
+                        .get("availability")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("available");
                     active_port_available = !avail.eq_ignore_ascii_case("not available");
                 }
             } else if !ports.is_empty() {
@@ -303,7 +325,9 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
     let mut out = Vec::new();
     let mut cur: Option<AudioSink> = None;
     let mut port_avail: Vec<(String, bool)> = Vec::new();
-    let flush = |out: &mut Vec<AudioSink>, cur: &mut Option<AudioSink>, port_avail: &mut Vec<(String, bool)>| {
+    let flush = |out: &mut Vec<AudioSink>,
+                 cur: &mut Option<AudioSink>,
+                 port_avail: &mut Vec<(String, bool)>| {
         if let Some(mut s) = cur.take() {
             if !s.active_port.is_empty()
                 && let Some((_, avail)) = port_avail.iter().find(|(p, _)| p == &s.active_port)
@@ -341,7 +365,10 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
         }
         if trimmed.starts_with("Active Port:") {
             in_ports = false;
-            s.active_port = trimmed.trim_start_matches("Active Port:").trim().to_string();
+            s.active_port = trimmed
+                .trim_start_matches("Active Port:")
+                .trim()
+                .to_string();
             continue;
         }
         if trimmed == "Properties:" || trimmed == "Formats:" {
@@ -408,19 +435,31 @@ pub fn parse_pw_dump_filter_sinks(text: &str) -> Vec<FilterChainSink> {
         else {
             continue;
         };
-        let media_class = props.get("media.class").and_then(|v| v.as_str()).unwrap_or("");
+        let media_class = props
+            .get("media.class")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if media_class != "Audio/Sink" {
             continue;
         }
-        let node_name = props.get("node.name").and_then(|v| v.as_str()).unwrap_or("");
+        let node_name = props
+            .get("node.name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if node_name.is_empty() {
             continue;
         }
         let is_virtual = props
             .get("node.virtual")
-            .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
+            .and_then(|v| {
+                v.as_bool()
+                    .or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
+            })
             .unwrap_or(false);
-        let factory = props.get("factory.name").and_then(|v| v.as_str()).unwrap_or("");
+        let factory = props
+            .get("factory.name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let lower = node_name.to_ascii_lowercase();
         let is_filter = is_virtual
             || factory.contains("filter")
@@ -474,13 +513,15 @@ pub fn parse_pactl_sink_inputs_json(text: &str) -> Result<Vec<SinkInput>, String
         let sink_index = item.get("sink").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let muted = item.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         let props = item.get("properties").and_then(|v| v.as_object());
-        let prop = |k: &str| -> Option<&str> { props.and_then(|m| m.get(k)).and_then(|v| v.as_str()) };
+        let prop =
+            |k: &str| -> Option<&str> { props.and_then(|m| m.get(k)).and_then(|v| v.as_str()) };
         let app_name = prop("application.name")
             .or_else(|| prop("media.name"))
             .unwrap_or("")
             .to_string();
         let process_id = prop("application.process.id").and_then(|s| s.trim().parse::<u32>().ok());
-        let peerparty_session = prop("peerparty.session").and_then(|s| s.trim().parse::<u32>().ok());
+        let peerparty_session =
+            prop("peerparty.session").and_then(|s| s.trim().parse::<u32>().ok());
         let peerparty_slot = prop("peerparty.slot").and_then(|s| s.trim().parse::<usize>().ok());
         out.push(SinkInput {
             index,
@@ -506,7 +547,10 @@ pub fn parse_pactl_sink_inputs_text(text: &str) -> Vec<SinkInput> {
                 out.push(s);
             }
             if let Ok(index) = rest.trim().parse::<u32>() {
-                cur = Some(SinkInput { index, ..SinkInput::default() });
+                cur = Some(SinkInput {
+                    index,
+                    ..SinkInput::default()
+                });
             }
             continue;
         }
@@ -567,7 +611,10 @@ pub fn map_display_to_sink(
         }
         // 2. SteamOS internal speaker DSP filter-chain virtual sink preserves Valve's
         //    EQ/limiter and hardware volume sync instead of bypassing to raw acp5x/sof.
-        if let Some(s) = sinks.iter().find(|s| s.is_internal_speaker_filter() && s.active_port_available) {
+        if let Some(s) = sinks
+            .iter()
+            .find(|s| s.is_internal_speaker_filter() && s.active_port_available)
+        {
             return DisplayAudioRoute {
                 sink_name: Some(s.name.clone()),
                 sink_description: Some(s.description.clone()),
@@ -586,7 +633,10 @@ pub fn map_display_to_sink(
                 sink_name: Some(s.name.clone()),
                 sink_description: Some(s.description.clone()),
                 sink_index: Some(s.index),
-                reason: format!("internal-alsa(card={:?},port={})", s.alsa_card, s.active_port),
+                reason: format!(
+                    "internal-alsa(card={:?},port={})",
+                    s.alsa_card, s.active_port
+                ),
                 ..base
             };
         }
@@ -607,7 +657,9 @@ pub fn map_display_to_sink(
         .copied()
         .find(|e| {
             let ids_match = match (display.edid_ids, e.manufacture_id, e.product_id) {
-                (Some((dm, dp)), Some(em), Some(ep)) => (dm == em || dm.swap_bytes() == em) && dp == ep,
+                (Some((dm, dp)), Some(em), Some(ep)) => {
+                    (dm == em || dm.swap_bytes() == em) && dp == ep
+                }
                 _ => false,
             };
             let name_match = !e.monitor_name.is_empty()
@@ -665,7 +717,9 @@ pub fn map_display_to_sink(
     let external_count = all_displays.iter().filter(|d| !d.is_internal).count();
     let avail_hdmi: Vec<&AudioSink> = sinks
         .iter()
-        .filter(|s| s.is_hdmi_or_dp() && s.active_port_available && !claimed_sinks.contains(&s.name))
+        .filter(|s| {
+            s.is_hdmi_or_dp() && s.active_port_available && !claimed_sinks.contains(&s.name)
+        })
         .collect();
     if external_count == 1 && avail_hdmi.len() == 1 {
         let s = avail_hdmi[0];
@@ -717,7 +771,10 @@ pub fn short_sink_label(sink: &AudioSink) -> String {
     }
     if sink.is_internal_speaker_filter() || (sink.is_internal_card() && !sink.is_hdmi_or_dp()) {
         let d = sink.description.to_ascii_lowercase();
-        if d.contains("steam deck") || sink.name.to_ascii_lowercase().contains("acp5x") || sink.name.to_ascii_lowercase().contains("nau8821") {
+        if d.contains("steam deck")
+            || sink.name.to_ascii_lowercase().contains("acp5x")
+            || sink.name.to_ascii_lowercase().contains("nau8821")
+        {
             return "Deck Speakers".into();
         }
         return "Speakers".into();
@@ -841,7 +898,9 @@ mod live {
             .stderr(Stdio::null())
             .output()
             .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     fn default_sink_name() -> Option<String> {
@@ -853,7 +912,9 @@ mod live {
     fn enumerate_sinks(default_sink: Option<&str>) -> Vec<AudioSink> {
         let mut sinks = run_cmd_stdout("pactl", &["--format=json", "list", "sinks"])
             .and_then(|json| parse_pactl_sinks_json(&json).ok())
-            .or_else(|| run_cmd_stdout("pactl", &["list", "sinks"]).map(|txt| parse_pactl_sinks_text(&txt)))
+            .or_else(|| {
+                run_cmd_stdout("pactl", &["list", "sinks"]).map(|txt| parse_pactl_sinks_text(&txt))
+            })
             .unwrap_or_default();
         if let Some(dump) = run_cmd_stdout("pw-dump", &[]) {
             let filters = parse_pw_dump_filter_sinks(&dump);
@@ -870,7 +931,10 @@ mod live {
     pub fn list_sink_inputs() -> Vec<SinkInput> {
         run_cmd_stdout("pactl", &["--format=json", "list", "sink-inputs"])
             .and_then(|json| parse_pactl_sink_inputs_json(&json).ok())
-            .or_else(|| run_cmd_stdout("pactl", &["list", "sink-inputs"]).map(|txt| parse_pactl_sink_inputs_text(&txt)))
+            .or_else(|| {
+                run_cmd_stdout("pactl", &["list", "sink-inputs"])
+                    .map(|txt| parse_pactl_sink_inputs_text(&txt))
+            })
             .unwrap_or_default()
     }
 
@@ -911,7 +975,11 @@ mod live {
                 }
             }
         }
-        out.sort_by(|a, b| a.card.cmp(&b.card).then_with(|| a.eld_name.cmp(&b.eld_name)));
+        out.sort_by(|a, b| {
+            a.card
+                .cmp(&b.card)
+                .then_with(|| a.eld_name.cmp(&b.eld_name))
+        });
         out
     }
 
@@ -921,7 +989,11 @@ mod live {
             .flatten()
             .filter_map(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
-                let dev = n.strip_prefix("pcm")?.strip_suffix('p')?.parse::<u32>().ok()?;
+                let dev = n
+                    .strip_prefix("pcm")?
+                    .strip_suffix('p')?
+                    .parse::<u32>()
+                    .ok()?;
                 let info = std::fs::read_to_string(e.path().join("info")).ok()?;
                 let lower = info.to_ascii_lowercase();
                 (lower.contains("hdmi") || lower.contains("displayport")).then_some(dev)
@@ -954,7 +1026,12 @@ pub use live::{list_sink_inputs, resolve_live_snapshot};
 mod tests {
     use super::*;
 
-    fn drm_display(connector: &str, name: &str, is_internal: bool, edid_ids: Option<(u16, u16)>) -> DrmDisplayInfo {
+    fn drm_display(
+        connector: &str,
+        name: &str,
+        is_internal: bool,
+        edid_ids: Option<(u16, u16)>,
+    ) -> DrmDisplayInfo {
         DrmDisplayInfo {
             connector: connector.into(),
             friendly_name: name.into(),
@@ -1054,8 +1131,14 @@ product_id\t\t0x7705
 
         let routes = resolve_all_display_sinks(&displays, &sinks, &elds);
         assert_eq!(routes.len(), 2);
-        assert_eq!(routes[0].sink_name.as_deref(), Some("filter_chain_steam_deck_speakers"));
-        assert_eq!(routes[1].sink_name.as_deref(), Some("alsa_output.pci-0000_04_00.1.hdmi-stereo"));
+        assert_eq!(
+            routes[0].sink_name.as_deref(),
+            Some("filter_chain_steam_deck_speakers")
+        );
+        assert_eq!(
+            routes[1].sink_name.as_deref(),
+            Some("alsa_output.pci-0000_04_00.1.hdmi-stereo")
+        );
     }
 
     #[test]
@@ -1082,7 +1165,10 @@ product_id\t\t0x7705
         ];
         let displays = vec![drm_display("eDP-1", "Internal Display", true, None)];
         let routes = resolve_all_display_sinks(&displays, &sinks, &[]);
-        assert_eq!(routes[0].sink_name.as_deref(), Some("alsa_output.pci-0000_04_00.5.HiFi__Headphones__sink"));
+        assert_eq!(
+            routes[0].sink_name.as_deref(),
+            Some("alsa_output.pci-0000_04_00.5.HiFi__Headphones__sink")
+        );
     }
 
     #[test]
@@ -1099,7 +1185,10 @@ product_id\t\t0x7705
             drm_display("DP-1", "DELL U2415", false, None),
         ];
         let routes = resolve_all_display_sinks(&displays, &sinks, &[]);
-        assert_eq!(routes[0].sink_name.as_deref(), Some("alsa_output.pci-0000_04_00.5.analog-stereo"));
+        assert_eq!(
+            routes[0].sink_name.as_deref(),
+            Some("alsa_output.pci-0000_04_00.5.analog-stereo")
+        );
         assert_eq!(routes[1].sink_name, None);
     }
 
@@ -1156,8 +1245,14 @@ product_id\t\t0x7705
             },
         ];
         let routes = resolve_all_display_sinks(&displays, &sinks, &elds);
-        assert_eq!(routes[0].sink_name.as_deref(), Some("alsa_output.pci-0000_04_00.1.hdmi-1"));
-        assert_eq!(routes[1].sink_name.as_deref(), Some("alsa_output.pci-0000_04_00.1.hdmi-0"));
+        assert_eq!(
+            routes[0].sink_name.as_deref(),
+            Some("alsa_output.pci-0000_04_00.1.hdmi-1")
+        );
+        assert_eq!(
+            routes[1].sink_name.as_deref(),
+            Some("alsa_output.pci-0000_04_00.1.hdmi-0")
+        );
     }
 
     #[test]
@@ -1188,7 +1283,9 @@ product_id\t\t0x7705
     fn short_sink_label_extracts_bracketed_hdmi_monitor_name() {
         let tv = AudioSink {
             name: "alsa_output.pci-0000_04_00.1.hdmi-stereo-extra2".into(),
-            description: "Radeon High Definition Audio Controller Digital Stereo (HDMI 3) [LG TV SSCR2]".into(),
+            description:
+                "Radeon High Definition Audio Controller Digital Stereo (HDMI 3) [LG TV SSCR2]"
+                    .into(),
             active_port: "hdmi-output-2".into(),
             active_port_available: true,
             ..AudioSink::default()

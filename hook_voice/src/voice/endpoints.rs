@@ -8,9 +8,9 @@
 //! resolves against the snapshot: a chosen device that went away falls back to the
 //! communications default until it comes back.
 
+use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Once};
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};
@@ -83,12 +83,18 @@ pub enum Choice {
     Device(String),
 }
 
-static SNAP: LazyLock<Mutex<Arc<Snapshot>>> = LazyLock::new(|| Mutex::new("voice.endpoints.snap", Default::default()));
+static SNAP: LazyLock<Mutex<Arc<Snapshot>>> =
+    LazyLock::new(|| Mutex::new("voice.endpoints.snap", Default::default()));
 static STARTED: Once = Once::new();
 /// Snapshots taken so far (0: none yet).
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 /// [input, output].
-static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| Mutex::new("voice.endpoints.choice", [Choice::Communications, Choice::Communications]));
+static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| {
+    Mutex::new(
+        "voice.endpoints.choice",
+        [Choice::Communications, Choice::Communications],
+    )
+});
 
 fn side(enumerator: usize, flow: u32) -> Side {
     let mut list = Vec::new();
@@ -106,7 +112,11 @@ fn side(enumerator: usize, flow: u32) -> Side {
             id
         })
     };
-    Side { list, system: default(CONSOLE), communications: default(COMMUNICATIONS) }
+    Side {
+        list,
+        system: default(CONSOLE),
+        communications: default(COMMUNICATIONS),
+    }
 }
 
 fn refresh() {
@@ -114,7 +124,10 @@ fn refresh() {
         // No device list to be had (an audio stack without MMDevice, as under some
         // Wine setups): that's the look, so nobody waits for one that never comes.
         if TAKEN.fetch_add(1, Ordering::Relaxed) == 0 {
-            log!("voice: Windows won't list its sound devices{}; voice uses the default devices", crate::sys::wine::tag());
+            log!(
+                "voice: Windows won't list its sound devices{}; voice uses the default devices",
+                crate::sys::wine::tag()
+            );
         }
         return;
     };
@@ -130,7 +143,11 @@ fn refresh() {
                 output.list.len()
             );
         }
-        *s = Arc::new(Snapshot { input, output, version });
+        *s = Arc::new(Snapshot {
+            input,
+            output,
+            version,
+        });
     }
     TAKEN.fetch_add(1, Ordering::Relaxed);
 }
@@ -165,7 +182,10 @@ pub fn snapshot() -> Arc<Snapshot> {
 pub fn choose(output: bool, c: Choice) {
     let mut ch = crate::sys::lock(&CHOICE);
     if ch[output as usize] != c {
-        log!("voice: {} set to {c:?}", if output { "speakers" } else { "microphone" });
+        log!(
+            "voice: {} set to {c:?}",
+            if output { "speakers" } else { "microphone" }
+        );
         ch[output as usize] = c;
     }
 }
@@ -185,18 +205,29 @@ mod tests {
     use super::*;
 
     fn ep(id: &str) -> Endpoint {
-        Endpoint { id: id.into(), name: format!("{id} name") }
+        Endpoint {
+            id: id.into(),
+            name: format!("{id} name"),
+        }
     }
 
     #[test]
     fn a_choice_resolves_and_falls_back_when_its_device_is_gone() {
-        let s = Side { list: vec![ep("a"), ep("b"), ep("c")], system: Some("a".into()), communications: Some("b".into()) };
+        let s = Side {
+            list: vec![ep("a"), ep("b"), ep("c")],
+            system: Some("a".into()),
+            communications: Some("b".into()),
+        };
         assert_eq!(s.effective(&Choice::Communications), Some(&ep("b")));
         assert_eq!(s.effective(&Choice::System), Some(&ep("a")));
         assert_eq!(s.effective(&Choice::Device("c".into())), Some(&ep("c")));
         assert_eq!(s.resolve(&Choice::Device("gone".into())), None);
         assert_eq!(s.effective(&Choice::Device("gone".into())), Some(&ep("b")));
-        let none = Side { list: vec![ep("x")], system: None, communications: None };
+        let none = Side {
+            list: vec![ep("x")],
+            system: None,
+            communications: None,
+        };
         assert_eq!(none.effective(&Choice::Communications), Some(&ep("x")));
         assert_eq!(Side::default().effective(&Choice::System), None);
     }
@@ -208,10 +239,21 @@ mod tests {
         let s = snapshot();
         for side in [&s.input, &s.output] {
             for id in side.system.iter().chain(side.communications.iter()) {
-                assert!(side.get(id).is_some(), "default {id} isn't listed: {side:?}");
+                assert!(
+                    side.get(id).is_some(),
+                    "default {id} isn't listed: {side:?}"
+                );
             }
-            assert!(side.list.iter().all(|e| !e.name.is_empty() && !e.id.is_empty()));
+            assert!(
+                side.list
+                    .iter()
+                    .all(|e| !e.name.is_empty() && !e.id.is_empty())
+            );
         }
-        eprintln!("{} microphones, {} speakers", s.input.list.len(), s.output.list.len());
+        eprintln!(
+            "{} microphones, {} speakers",
+            s.input.list.len(),
+            s.output.list.len()
+        );
     }
 }

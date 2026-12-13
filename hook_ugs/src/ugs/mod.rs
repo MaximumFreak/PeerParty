@@ -40,16 +40,16 @@ pub mod lobby;
 pub mod relay;
 pub mod wire;
 
-use std::sync::{LazyLock, OnceLock};
 use peerparty_core::sync::{Condvar, Mutex};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
-use crate::util::json::Json;
+use crate::https::server::Request;
 use crate::log;
 use crate::net::{self, Front};
-use crate::https::server::Request;
+use crate::util::json::Json;
 
 /// The hosts PeerParty answers. Others (QoS, Analytics, Matchmaker, Vivox, Cloud Code,
 /// Economy) are left alone.
@@ -65,7 +65,12 @@ pub const HOSTS: &[&str] = &[
 
 /// Whether a request's `Host` header is one of Unity's (port and case aside).
 pub fn is_host(host: &str) -> bool {
-    let h = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let h = host
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     HOSTS.contains(&h.as_str())
 }
 
@@ -81,7 +86,11 @@ pub fn wanted() -> bool {
 }
 
 /// Names whose presence says the game uses Lobby or Relay.
-const MARKERS: &[&[u8]] = &[b"Unity.Services.Lobbies", b"Unity.Services.Relay", b"Unity.Services.Multiplayer"];
+const MARKERS: &[&[u8]] = &[
+    b"Unity.Services.Lobbies",
+    b"Unity.Services.Relay",
+    b"Unity.Services.Multiplayer",
+];
 
 /// Whether the game ships Unity's Lobby, Relay or Multiplayer SDK (checked once).
 fn ships_multiplayer() -> bool {
@@ -128,13 +137,28 @@ pub fn redirect(host: &str) -> Option<String> {
 
 /// Answers one request to a Unity host: (HTTP status, JSON body; empty for 204).
 pub fn handle(req: &Request) -> (u16, String) {
-    let host = req.header("Host").unwrap_or_default().split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let host = req
+        .header("Host")
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
         log!("ugs {} {host}{path} n={n}", req.method)
     });
     if net::lan().is_none() {
-        return (503, error_body(503, 0, "Service Unavailable", "PeerParty's LAN isn't running"));
+        return (
+            503,
+            error_body(
+                503,
+                0,
+                "Service Unavailable",
+                "PeerParty's LAN isn't running",
+            ),
+        );
     }
     start_pump();
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
@@ -146,8 +170,14 @@ pub fn handle(req: &Request) -> (u16, String) {
         "cloud-save.services.api.unity.com" => data::cloud_save(&req.method, &req.path, &body),
         "config.unity3d.com" => data::remote_config(&req.method, &req.path),
         _ => {
-            crate::log::gap("ugs", &format!("{} {host}{path} (not a peerparty service, 404)", req.method));
-            (404, error_body(404, 0, "Not Found", "not a peerparty service"))
+            crate::log::gap(
+                "ugs",
+                &format!("{} {host}{path} (not a peerparty service, 404)", req.method),
+            );
+            (
+                404,
+                error_body(404, 0, "Not Found", "not a peerparty service"),
+            )
         }
     }
 }
@@ -156,7 +186,10 @@ pub fn handle(req: &Request) -> (u16, String) {
 /// AuthenticationErrorResponse share these fields).
 pub fn error_body(status: u16, code: u32, title: &str, detail: &str) -> String {
     Json::obj(vec![
-        ("type", Json::str("https://services.docs.unity.com/docs/errors")),
+        (
+            "type",
+            Json::str("https://services.docs.unity.com/docs/errors"),
+        ),
         ("status", Json::Num(status as f64)),
         ("title", Json::str(title)),
         ("detail", Json::str(detail)),
@@ -202,64 +235,74 @@ pub fn start_pump() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         net::subscribe(Front::Ugs);
-        std::thread::spawn(|| loop {
-            let events = net::take(Front::Ugs);
-            let mut touched = Vec::new();
-            for ev in events {
-                match ev {
-                    Event::SearchDone { search, results } => {
-                        let (m, cv) = &*WAITS;
-                        let mut w = m.lock();
-                        if w.searches.len() >= 64 {
-                            w.searches.clear();
+        std::thread::spawn(|| {
+            loop {
+                let events = net::take(Front::Ugs);
+                let mut touched = Vec::new();
+                for ev in events {
+                    match ev {
+                        Event::SearchDone { search, results } => {
+                            let (m, cv) = &*WAITS;
+                            let mut w = m.lock();
+                            if w.searches.len() >= 64 {
+                                w.searches.clear();
+                            }
+                            w.searches.insert(search, results);
+                            cv.notify_all();
                         }
-                        w.searches.insert(search, results);
-                        cv.notify_all();
-                    }
-                    Event::JoinDone { lobby, result } => {
-                        let (m, cv) = &*WAITS;
-                        let mut w = m.lock();
-                        if w.joins.len() >= 64 {
-                            w.joins.clear();
+                        Event::JoinDone { lobby, result } => {
+                            let (m, cv) = &*WAITS;
+                            let mut w = m.lock();
+                            if w.joins.len() >= 64 {
+                                w.joins.clear();
+                            }
+                            w.joins.insert(lobby.clone(), result);
+                            cv.notify_all();
+                            touched.push(lobby);
                         }
-                        w.joins.insert(lobby.clone(), result);
-                        cv.notify_all();
-                        touched.push(lobby);
-                    }
-                    Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => touched.push(lobby),
-                    Event::MemberStatus { lobby: id, member, status } => {
-                        lobby::member_status(&id, member, status);
-                        touched.push(id);
-                    }
-                    Event::PeerLeft(_) => touched.extend(lobby::tracked()),
-                    // A player asking this copy's relay for an allocation (relay.rs).
-                    Event::ChanRequest { peer, socket } if socket == relay::SOCKET => {
-                        if let Some(lan) = net::lan() {
-                            if lan.knows(peer) {
-                                lan.accept(peer, relay::SOCKET);
+                        Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => {
+                            touched.push(lobby)
+                        }
+                        Event::MemberStatus {
+                            lobby: id,
+                            member,
+                            status,
+                        } => {
+                            lobby::member_status(&id, member, status);
+                            touched.push(id);
+                        }
+                        Event::PeerLeft(_) => touched.extend(lobby::tracked()),
+                        // A player asking this copy's relay for an allocation (relay.rs).
+                        Event::ChanRequest { peer, socket } if socket == relay::SOCKET => {
+                            if let Some(lan) = net::lan() {
+                                if lan.knows(peer) {
+                                    lan.accept(peer, relay::SOCKET);
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
+                if let Some(lan) = net::lan() {
+                    relay::serve(lan);
+                }
+                touched.sort();
+                touched.dedup();
+                for id in touched {
+                    lobby::refresh(&id);
+                }
+                relay::tick();
+                std::thread::sleep(Duration::from_millis(50));
             }
-            if let Some(lan) = net::lan() {
-                relay::serve(lan);
-            }
-            touched.sort();
-            touched.dedup();
-            for id in touched {
-                lobby::refresh(&id);
-            }
-            relay::tick();
-            std::thread::sleep(Duration::from_millis(50));
         });
     });
 }
 
 /// Runs a LAN search and waits for its results (at most `wait`).
 pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
-    let Some(lan) = net::lan() else { return Vec::new() };
+    let Some(lan) = net::lan() else {
+        return Vec::new();
+    };
     start_pump();
     let id = lan.search(query);
     let (m, cv) = &*WAITS;
@@ -304,8 +347,6 @@ pub fn clear_join(lobby: &str) {
 mod tests {
     use super::*;
 
-
-
     #[test]
     fn player_ids_are_28_characters_and_found_by_host_name() {
         let id = player_id(PeerId([0xab; 16]));
@@ -315,5 +356,4 @@ mod tests {
         assert!(!is_host("qos-discovery.services.api.unity.com"));
         assert!(!is_host("a3cac.playfabapi.com"));
     }
-
 }

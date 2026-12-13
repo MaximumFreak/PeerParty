@@ -31,7 +31,11 @@ impl App {
 
     /// Where a game came from, as the player sees it.
     pub(super) fn origin(&self, g: &Game, key: &str) -> &'static str {
-        if g.source == Source::Added && !self.is_added(key) { t!("source.recent") } else { source_name(g.source) }
+        if g.source == Source::Added && !self.is_added(key) {
+            t!("source.recent")
+        } else {
+            source_name(g.source)
+        }
     }
 
     pub(super) fn is_added(&self, key: &str) -> bool {
@@ -71,7 +75,11 @@ impl App {
     }
 
     pub(super) fn say_tone(&mut self, msg: impl Into<String>, tone: SnackTone) {
-        self.snack = Some(Snack { text: msg.into(), tone, at: Instant::now() });
+        self.snack = Some(Snack {
+            text: msg.into(),
+            tone,
+            at: Instant::now(),
+        });
     }
 
     /// peerparty.exe's arguments for a game with these options.
@@ -82,7 +90,11 @@ impl App {
         if o.uses_split_screen() && g.source != Source::Xbox {
             args.push("--split-screen".into());
             args.push("--instances".into());
-            args.push(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8).to_string());
+            args.push(
+                o.players
+                    .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8)
+                    .to_string(),
+            );
             args.push("--layout".into());
             args.push(o.split_layout_arg());
             if let Some(inputs) = o.split_inputs_arg() {
@@ -124,7 +136,9 @@ impl App {
                 args.push("--monitor".into());
                 args.push(o.split_monitor.to_string());
             }
-            if o.split_audio_per_display.unwrap_or(self.settings.prefs.audio_per_display) {
+            if o.split_audio_per_display
+                .unwrap_or(self.settings.prefs.audio_per_display)
+            {
                 args.push("--audio-per-display".into());
             }
             if o.split_audio_outputs.iter().any(|s| !s.trim().is_empty()) {
@@ -136,7 +150,11 @@ impl App {
         } else if o.play_as >= 2 && g.source != Source::Xbox {
             // Alone, as another player: that player's saves and name.
             args.push("--player".into());
-            args.push(o.play_as.min(peerparty_protocol::saves::MAX_PLAYERS as u8).to_string());
+            args.push(
+                o.play_as
+                    .min(peerparty_protocol::saves::MAX_PLAYERS as u8)
+                    .to_string(),
+            );
         }
         // The game page's network switch, said on the command line too, so a .bat or a
         // copied command keeps it even where ui.json says otherwise.
@@ -144,13 +162,21 @@ impl App {
             args.push("--set".into());
             args.push("network=official".into());
         }
-        args.push(o.exe.clone().unwrap_or_else(|| g.exe.clone()).to_string_lossy().into_owned());
+        args.push(
+            o.exe
+                .clone()
+                .unwrap_or_else(|| g.exe.clone())
+                .to_string_lossy()
+                .into_owned(),
+        );
         args.extend(store::split_args(&o.args));
         args
     }
 
     pub(super) fn play(&mut self, key: &str) {
-        let Some(g) = self.lib.game(key).cloned() else { return };
+        let Some(g) = self.lib.game(key).cloned() else {
+            return;
+        };
         let mut o = self.settings.options(key);
         // An Xbox app game runs one copy per PC.
         if g.source == Source::Xbox {
@@ -159,7 +185,12 @@ impl App {
         }
         // No bursts of copies, whatever asks (a stuck key, a held button, a script):
         // another instance only once the last one has had a few seconds to start.
-        if self.sessions.sessions.iter().any(|s| s.key == key && s.started.elapsed() < START_GUARD) {
+        if self
+            .sessions
+            .sessions
+            .iter()
+            .any(|s| s.key == key && s.started.elapsed() < START_GUARD)
+        {
             self.say(t!("snack.still_starting", game = g.name), false);
             return;
         }
@@ -176,13 +207,28 @@ impl App {
         self.diag.remove(key);
         self.diag_rx.retain(|d| d.key != key);
         let first = 1;
-        let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
-        let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
+        let split_players = if o.uses_split_screen() && g.source != Source::Xbox {
+            o.players
+                .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8)
+        } else {
+            0
+        };
+        let plan = plan(
+            self.command(&g, &o),
+            o.players,
+            o.split_screen,
+            false,
+            g.source == Source::Xbox,
+        );
         #[cfg(unix)]
         if split_players >= 2 {
             let in_gs = crate::backend::linux::display::in_gamescope();
             let can_ho = crate::backend::linux::handoff::can_handoff_to_plasma();
-            let drm_n = if in_gs && can_ho { crate::backend::linux::display::connected_drm_count() } else { 0 };
+            let drm_n = if in_gs && can_ho {
+                crate::backend::linux::display::connected_drm_count()
+            } else {
+                0
+            };
             let multi_mon = crate::backend::linux::handoff::layout_targets_multiple_monitors(
                 o.effective_split_layout(),
                 &o.split_custom_layout,
@@ -190,11 +236,19 @@ impl App {
                 split_players,
                 drm_n,
             );
-            if crate::backend::linux::handoff::needs_gamescope_handoff(in_gs, can_ho, split_players, multi_mon, drm_n) {
+            if crate::backend::linux::handoff::needs_gamescope_handoff(
+                in_gs,
+                can_ho,
+                split_players,
+                multi_mon,
+                drm_n,
+            ) {
                 let target_exe = o.exe.as_deref().unwrap_or(&g.exe);
                 let matched_steam = crate::backend::linux::scan::steam_dir()
                     .map(|root| crate::backend::linux::proton::steam_libraries(&root))
-                    .is_some_and(|libs| crate::backend::linux::proton::match_steam_app(target_exe, &libs).is_some());
+                    .is_some_and(|libs| {
+                        crate::backend::linux::proton::match_steam_app(target_exe, &libs).is_some()
+                    });
                 let requires_steam = crate::backend::linux::handoff::game_requires_steam_client(
                     g.source == Source::Steam,
                     matched_steam,
@@ -205,7 +259,11 @@ impl App {
                     "handoff: classified {:?} -> requires_steam_client={requires_steam} (source={:?}, matched_steam={matched_steam}, official={})",
                     g.name, g.source, o.official_servers
                 ));
-                match crate::backend::linux::handoff::initiate_handoff(&g.name, plan.now.clone(), requires_steam) {
+                match crate::backend::linux::handoff::initiate_handoff(
+                    &g.name,
+                    plan.now.clone(),
+                    requires_steam,
+                ) {
                     Ok(()) => {
                         self.say(t!("snack.handoff_switching", game = g.name), true);
                         return;
@@ -229,9 +287,16 @@ impl App {
         if self.inprocess_split_enabled && split_players >= 2 {
             // Defer `ctx.forget_all_images()` to `shell_win`'s launch handoff so this click
             // frame never frees cover textures while its own Library meshes are still in flight.
-            self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
-            self.say(t!("snack.started_split", game = g.name, n = split_players), true);
-            self.pending_inprocess_split = Some((key.into(), g.name.clone(), plan.now, split_players));
+            self.sessions.spark = Some((
+                Instant::now(),
+                self.sessions.next_session.wrapping_mul(7919),
+            ));
+            self.say(
+                t!("snack.started_split", game = g.name, n = split_players),
+                true,
+            );
+            self.pending_inprocess_split =
+                Some((key.into(), g.name.clone(), plan.now, split_players));
             return;
         }
         // Evict all decoded library cover art immediately before launching so game RAM/VRAM stays clean.
@@ -239,17 +304,29 @@ impl App {
         if !self.spawn(key, &g.name, plan.now, first, split_players) {
             return;
         }
-        self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
+        self.sessions.spark = Some((
+            Instant::now(),
+            self.sessions.next_session.wrapping_mul(7919),
+        ));
         match plan.later {
             Some(args) => {
                 let delay = self.settings.second_delay.max(1);
-                self.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(delay as u64), key: key.into(), name: g.name.clone(), args, player: first + 1 });
+                self.sessions.pending.push(PendingStart {
+                    at: Instant::now() + Duration::from_secs(delay as u64),
+                    key: key.into(),
+                    name: g.name.clone(),
+                    args,
+                    player: first + 1,
+                });
                 // The window minimizes once the second copy has started (`tick`): until
                 // then its countdown, Start now and Cancel stay in view.
                 self.say(t!("snack.started_two", game = g.name, n = delay), true);
             }
             None if split_players >= 2 => {
-                self.say(t!("snack.started_split", game = g.name, n = split_players), true);
+                self.say(
+                    t!("snack.started_split", game = g.name, n = split_players),
+                    true,
+                );
                 self.minimize_after_start();
                 #[cfg(unix)]
                 if crate::backend::linux::display::in_gamescope() {
@@ -269,10 +346,15 @@ impl App {
 
     /// Starts a game's waiting copy now (Play, or Start now on the Now playing card).
     pub(super) fn start_pending_now(&mut self, key: &str) {
-        let Some(i) = self.sessions.pending.iter().position(|p| p.key == key) else { return };
+        let Some(i) = self.sessions.pending.iter().position(|p| p.key == key) else {
+            return;
+        };
         let p = self.sessions.pending.remove(i);
         if self.spawn(&p.key, &p.name, p.args, p.player, 0) {
-            self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
+            self.sessions.spark = Some((
+                Instant::now(),
+                self.sessions.next_session.wrapping_mul(7919),
+            ));
             self.say(t!("snack.started", game = p.name), true);
             self.minimize_after_start();
             #[cfg(unix)]
@@ -292,7 +374,10 @@ impl App {
     pub(super) fn cancel_pending(&mut self, key: &str) {
         if let Some(i) = self.sessions.pending.iter().position(|p| p.key == key) {
             let p = self.sessions.pending.remove(i);
-            self.say(t!("snack.copy_cancelled", game = p.name, player = p.player), true);
+            self.say(
+                t!("snack.copy_cancelled", game = p.name, player = p.player),
+                true,
+            );
         }
     }
 
@@ -328,8 +413,18 @@ impl App {
     }
 
     /// Starts peerparty.exe for a game; a thread of its own waits for it to end.
-    pub(super) fn spawn(&mut self, key: &str, name: &str, args: Vec<String>, player: u8, split_players: u8) -> bool {
-        match self.sessions.spawn(&self.ctx, key, name, args, player, split_players) {
+    pub(super) fn spawn(
+        &mut self,
+        key: &str,
+        name: &str,
+        args: Vec<String>,
+        player: u8,
+        split_players: u8,
+    ) -> bool {
+        match self
+            .sessions
+            .spawn(&self.ctx, key, name, args, player, split_players)
+        {
             Ok(()) => true,
             Err(e) => {
                 self.say(t!("snack.cant_start", error = e), false);
@@ -352,7 +447,10 @@ impl App {
         if self.settings_saver.in_flight() {
             return;
         }
-        if CHECKED.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
+        if CHECKED
+            .get()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+        {
             return;
         }
         CHECKED.set(Some(std::time::Instant::now()));
@@ -372,7 +470,9 @@ impl App {
             self.settings_base = loaded.clone();
             self.settings_saver.set_base(loaded);
             if games_changed {
-                eprintln!("peerparty: settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in");
+                eprintln!(
+                    "peerparty: settings: game options changed in ui.json by another PeerParty (a session's Layout Studio, say): taken in"
+                );
             }
         }
     }
@@ -398,7 +498,9 @@ impl App {
                     self.checks.firewall.forget();
                     self.say(msg, ok);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.ctx.request_repaint_after(Duration::from_millis(300)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.ctx.request_repaint_after(Duration::from_millis(300))
+                }
                 Err(_) => self.checks.fixing = None,
             }
         }
@@ -406,16 +508,27 @@ impl App {
             match rx.try_recv() {
                 Ok(taken) => {
                     self.checks.inviting = None;
-                    self.say(if taken { t!("snack.invite_sent") } else { t!("snack.invite_none") }, taken);
+                    self.say(
+                        if taken {
+                            t!("snack.invite_sent")
+                        } else {
+                            t!("snack.invite_none")
+                        },
+                        taken,
+                    );
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.ctx.request_repaint_after(Duration::from_millis(100))
+                }
                 Err(_) => self.checks.inviting = None,
             }
         }
         // Copies that ended first: a first copy that failed at once takes its waiting
         // second copy with it, even when that one is due in this same frame.
         while let Ok((id, code)) = self.sessions.ended_rx.try_recv() {
-            let Some(i) = self.sessions.sessions.iter().position(|s| s.id == id) else { continue };
+            let Some(i) = self.sessions.sessions.iter().position(|s| s.id == id) else {
+                continue;
+            };
             let s = self.sessions.sessions.remove(i);
             // The game's last copy closed before the next one's turn: that one isn't
             // started on its own after everything has closed.
@@ -427,21 +540,39 @@ impl App {
             let stderr_text = s.stderr.lock().clone();
             // PeerParty returns the game's own exit code; only a quick failure is news.
             if code != Some(0) && run_duration < Duration::from_secs(20) {
-                let why = why_text(&stderr_text).unwrap_or_else(|| t!("snack.exited_at_once").to_string());
+                let why = why_text(&stderr_text)
+                    .unwrap_or_else(|| t!("snack.exited_at_once").to_string());
                 // A split-screen session is one start, not player 1's alone.
-                let text = if s.split_players >= 2 { t!("snack.didnt_start_split", game = s.name, why = why) } else { t!("snack.didnt_start", game = s.name, n = s.player, why = why) };
+                let text = if s.split_players >= 2 {
+                    t!("snack.didnt_start_split", game = s.name, why = why)
+                } else {
+                    t!("snack.didnt_start", game = s.name, n = s.player, why = why)
+                };
                 self.say(text, false);
             }
             if last_copy {
-                let players = s.split_players.max(self.settings.options(&s.key).players.max(1));
-                self.analyze_run_end(s.key.clone(), players, s.started_wall, run_duration, code, stderr_text, s.user_closed);
+                let players = s
+                    .split_players
+                    .max(self.settings.options(&s.key).players.max(1));
+                self.analyze_run_end(
+                    s.key.clone(),
+                    players,
+                    s.started_wall,
+                    run_duration,
+                    code,
+                    stderr_text,
+                    s.user_closed,
+                );
             }
             self.lib.reload_recent();
             self.lib.rebuild(&self.settings);
         }
         self.poll_diagnostics();
         #[cfg(unix)]
-        if self.hidden_for_session && self.sessions.sessions.is_empty() && self.sessions.pending.is_empty() {
+        if self.hidden_for_session
+            && self.sessions.sessions.is_empty()
+            && self.sessions.pending.is_empty()
+        {
             self.hidden_for_session = false;
             self.nav.last_pointer_pos = None;
             if self.couch_mode || self.steamos.on_steamos {
@@ -453,10 +584,14 @@ impl App {
             self.last_couch_native_milli = 0;
             eprintln!("peerparty: ui: session ended; restored Gamescope launcher window");
             crate::host::set_gamescope_launcher_focus(true);
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        let (due, wait): (Vec<PendingStart>, Vec<PendingStart>) = std::mem::take(&mut self.sessions.pending).into_iter().partition(|p| p.at <= now);
+        let (due, wait): (Vec<PendingStart>, Vec<PendingStart>) =
+            std::mem::take(&mut self.sessions.pending)
+                .into_iter()
+                .partition(|p| p.at <= now);
         self.sessions.pending = wait;
         let mut started = false;
         for p in due {
@@ -468,9 +603,16 @@ impl App {
         }
         if let Some(next) = self.sessions.pending.iter().map(|p| p.at).min() {
             // The countdown shows seconds.
-            self.ctx.request_repaint_after(next.saturating_duration_since(now).min(Duration::from_secs(1)));
+            self.ctx.request_repaint_after(
+                next.saturating_duration_since(now)
+                    .min(Duration::from_secs(1)),
+            );
         }
-        if let Some(lasts) = self.snack.as_ref().and_then(|s| s.lasts().map(|l| (l, s.at))) {
+        if let Some(lasts) = self
+            .snack
+            .as_ref()
+            .and_then(|s| s.lasts().map(|l| (l, s.at)))
+        {
             let left = lasts.0.saturating_sub(lasts.1.elapsed());
             if left.is_zero() {
                 self.snack = None;
@@ -498,9 +640,14 @@ impl App {
                     self.settings.hidden.retain(|h| *h != k);
                     if hide {
                         if let Some(name) = self.lib.game(&k).map(|g| g.name.clone()) {
-                            self.say(t!("snack.hidden", game = name, list = t!("filter.hidden")), true);
+                            self.say(
+                                t!("snack.hidden", game = name, list = t!("filter.hidden")),
+                                true,
+                            );
                         }
-                        if self.lib.category != Category::Hidden && self.lib.selected.as_deref() == Some(k.as_str()) {
+                        if self.lib.category != Category::Hidden
+                            && self.lib.selected.as_deref() == Some(k.as_str())
+                        {
                             self.select_game(None);
                         }
                         self.settings.hidden.push(k);
@@ -545,11 +692,23 @@ impl App {
         let log_dir = crate::platform::logs_dir();
         std::thread::spawn(move || {
             let logs = crate::diagnostics::find_run_logs(&log_dir, &exe, started_wall);
-            let diag = crate::diagnostics::analyze_logs(&logs, exit_code, &stderr, run_duration, official, user_closed);
+            let diag = crate::diagnostics::analyze_logs(
+                &logs,
+                exit_code,
+                &stderr,
+                run_duration,
+                official,
+                user_closed,
+            );
             let _ = tx.send(diag);
             ctx.request_repaint();
         });
-        self.diag_rx.push(PendingDiag { key, players, run_duration, rx });
+        self.diag_rx.push(PendingDiag {
+            key,
+            players,
+            run_duration,
+            rx,
+        });
     }
 
     fn poll_diagnostics(&mut self) {
@@ -565,7 +724,9 @@ impl App {
                         self.diag.insert(job.key, diag);
                     } else {
                         self.diag.remove(&job.key);
-                        if (!diag.sdks.is_empty() || job.players >= 2) && job.run_duration >= Duration::from_secs(15) {
+                        if (!diag.sdks.is_empty() || job.players >= 2)
+                            && job.run_duration >= Duration::from_secs(15)
+                        {
                             let when = SystemTime::now()
                                 .duration_since(SystemTime::UNIX_EPOCH)
                                 .map_or(0, |d| d.as_secs());
@@ -597,7 +758,12 @@ impl App {
             return;
         }
         let ctx = self.ctx.clone();
-        self.checks.fixing = Some(shared::spawn_firewall_fix(self.sessions.peerparty.clone(), exe, public, move || ctx.request_repaint()));
+        self.checks.fixing = Some(shared::spawn_firewall_fix(
+            self.sessions.peerparty.clone(),
+            exe,
+            public,
+            move || ctx.request_repaint(),
+        ));
         self.say(t!("snack.firewall_asking"), true);
     }
 
@@ -608,39 +774,75 @@ impl App {
         if g.source == Source::Xbox {
             return None;
         }
-        let exe = self.settings.options(key).exe.unwrap_or_else(|| g.exe.clone());
+        let exe = self
+            .settings
+            .options(key)
+            .exe
+            .unwrap_or_else(|| g.exe.clone());
         let ctx = self.ctx.clone();
-        let v = self.checks.firewall.verdict_nonblocking(&exe, move || ctx.request_repaint())?;
+        let v = self
+            .checks
+            .firewall
+            .verdict_nonblocking(&exe, move || ctx.request_repaint())?;
         Some((v, exe))
     }
 
     pub(super) fn make_bat(&mut self, key: &str) {
-        let Some(g) = self.lib.game(key).cloned() else { return };
+        let Some(g) = self.lib.game(key).cloned() else {
+            return;
+        };
         let o = self.settings.options(key);
-        let safe: String = g.name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
+        let safe: String = g
+            .name
+            .chars()
+            .filter(|c| !r#"\/:*?"<>|"#.contains(*c))
+            .collect();
         let split = o.uses_split_screen() && g.source != Source::Xbox;
         let file = if split {
-            format!("{safe} ({}p split screen).bat", o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8))
+            format!(
+                "{safe} ({}p split screen).bat",
+                o.players
+                    .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8)
+            )
         } else if o.players >= 2 && g.source != Source::Xbox {
             format!("{safe} (2 players).bat")
         } else {
             format!("{safe}.bat")
         };
-        let dir = self.sessions.peerparty.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = self
+            .sessions
+            .peerparty
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         if self.embedded_live_session {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
-        let Some(path) = rfd::FileDialog::new().set_title(t!("dialog.save_bat")).set_directory(&dir).set_file_name(&file).add_filter("Batch file", &["bat"]).save_file() else {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(t!("dialog.save_bat"))
+            .set_directory(&dir)
+            .set_file_name(&file)
+            .add_filter("Batch file", &["bat"])
+            .save_file()
+        else {
             return;
         };
-        let pp = if path.parent() == Some(dir.as_path()) { "%~dp0peerparty.exe".to_string() } else { bat_text(&self.sessions.peerparty.display().to_string()) };
+        let pp = if path.parent() == Some(dir.as_path()) {
+            "%~dp0peerparty.exe".to_string()
+        } else {
+            bat_text(&self.sessions.peerparty.display().to_string())
+        };
         let args = self.command(&g, &o);
-        let second_after = (!split && o.players >= 2 && g.source != Source::Xbox).then_some(self.settings.second_delay);
+        let second_after = (!split && o.players >= 2 && g.source != Source::Xbox)
+            .then_some(self.settings.second_delay);
         let text = bat_file(&g.name, &pp, &args, second_after);
         match std::fs::write(&path, text) {
             Ok(()) => self.say(t!("snack.saved", path = path.display()), true),
-            Err(e) => self.say(t!("snack.cant_save", path = path.display(), error = e), false),
+            Err(e) => self.say(
+                t!("snack.cant_save", path = path.display(), error = e),
+                false,
+            ),
         }
     }
 
@@ -649,7 +851,11 @@ impl App {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
-        let Some(exe) = rfd::FileDialog::new().set_title(t!("dialog.add_game")).add_filter("Programs", &["exe"]).pick_file() else {
+        let Some(exe) = rfd::FileDialog::new()
+            .set_title(t!("dialog.add_game"))
+            .add_filter("Programs", &["exe"])
+            .pick_file()
+        else {
             return;
         };
         let key = store::key_of(&exe);
@@ -671,7 +877,10 @@ impl App {
             self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
-        let Some(dir) = rfd::FileDialog::new().set_title(t!("dialog.add_folder")).pick_folder() else {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title(t!("dialog.add_folder"))
+            .pick_folder()
+        else {
             return;
         };
         if !self.settings.folders.contains(&dir) {
@@ -701,17 +910,30 @@ impl App {
             if self.icons.icons.contains_key(&key) {
                 continue;
             }
-            let Some(g) = self.lib.game(&key) else { continue };
-            let exe = self.settings.options(&key).exe.unwrap_or_else(|| g.exe.clone());
-            let png = g.art.clone().filter(|a| a.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
+            let Some(g) = self.lib.game(&key) else {
+                continue;
+            };
+            let exe = self
+                .settings
+                .options(&key)
+                .exe
+                .unwrap_or_else(|| g.exe.clone());
+            let png = g
+                .art
+                .clone()
+                .filter(|a| a.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
             let picture = g.cover.clone().or_else(|| g.art.clone());
             self.icons.icons.insert(key.clone(), IconSlot::Loading);
-            let _ = self.icons.tx.send(IconJob { key, exe, png, picture });
+            let _ = self.icons.tx.send(IconJob {
+                key,
+                exe,
+                png,
+                picture,
+            });
         }
     }
 
     // ---- controller and keyboard ----
-
 }
 
 pub(super) fn bat_text(s: &str) -> String {
@@ -732,7 +954,10 @@ pub(super) fn bat_text(s: &str) -> String {
 /// nothing and drops the carets. A line break can't be in a .bat line at all; control
 /// characters other than a tab are left out.
 pub(super) fn bat_arg(a: &str) -> String {
-    let a: String = bat_text(a).chars().filter(|c| *c == '\t' || !c.is_control()).collect();
+    let a: String = bat_text(a)
+        .chars()
+        .filter(|c| *c == '\t' || !c.is_control())
+        .collect();
     if a.contains('"') {
         let mut out = String::new();
         for c in crate::crt_quote(&a).chars() {
@@ -765,8 +990,10 @@ pub(super) fn strip_split_flags(args: &[String]) -> Vec<String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--split-screen" | "--no-kbm" | "--no-sync" | "--no-upscale" | "--no-vram-budget" | "--no-cpu-balance" => i += 1,
-            "--instances" | "--layout" | "--inputs" | "--names" | "--stagger" | "--render-scale" | "--fps" | "--monitor" => i += 2,
+            "--split-screen" | "--no-kbm" | "--no-sync" | "--no-upscale" | "--no-vram-budget"
+            | "--no-cpu-balance" => i += 1,
+            "--instances" | "--layout" | "--inputs" | "--names" | "--stagger"
+            | "--render-scale" | "--fps" | "--monitor" => i += 2,
             _ => break,
         }
     }
@@ -779,7 +1006,13 @@ pub(super) fn strip_split_flags(args: &[String]) -> Vec<String> {
 /// window; with split screen off and two players on this PC, the second copy follows
 /// later. (Which player each copy is, and its saves, the launch decides: launch.rs
 /// `players_saves`.)
-pub(super) fn plan(command: Vec<String>, players: u8, split_screen: bool, running: bool, xbox: bool) -> Plan {
+pub(super) fn plan(
+    command: Vec<String>,
+    players: u8,
+    split_screen: bool,
+    running: bool,
+    xbox: bool,
+) -> Plan {
     let split = split_screen && players >= 2 && !xbox;
     if running {
         let now = if command.first().is_some_and(|a| a == "--split-screen") {
@@ -796,10 +1029,16 @@ pub(super) fn plan(command: Vec<String>, players: u8, split_screen: bool, runnin
         return Plan { now, later: None };
     }
     if split {
-        return Plan { now: command, later: None };
+        return Plan {
+            now: command,
+            later: None,
+        };
     }
     let later = (players >= 2 && !xbox).then(|| command.clone());
-    Plan { now: command, later }
+    Plan {
+        now: command,
+        later,
+    }
 }
 
 /// The .bat that starts a game through peerparty (`pp`, as the file names it) with
@@ -809,16 +1048,26 @@ pub(super) fn plan(command: Vec<String>, players: u8, split_screen: bool, runnin
 /// are written as UTF-8, which cmd reads once told to (it reads
 /// the file in the console's own code page otherwise, and wouldn't find the game).
 pub(super) fn bat_file(name: &str, pp: &str, args: &[String], second_after: Option<u32>) -> String {
-    let line = args.iter().map(|a| bat_arg(a)).collect::<Vec<_>>().join(" ");
+    let line = args
+        .iter()
+        .map(|a| bat_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     // A comment, on one line.
     let name: String = bat_text(name).chars().filter(|c| !c.is_control()).collect();
     let body = match second_after {
         Some(delay) => format!(
             "rem Two instances of {name} on this PC through peerparty, for two players.\r\nstart \"\" /b \"{pp}\" {line}\r\ntimeout /t {delay} /nobreak >nul\r\nstart \"\" /b \"{pp}\" {line}\r\n"
         ),
-        None => format!("rem {name} through peerparty.\r\n\"{pp}\" {line} %*\r\nif errorlevel 1 pause\r\n"),
+        None => format!(
+            "rem {name} through peerparty.\r\n\"{pp}\" {line} %*\r\nif errorlevel 1 pause\r\n"
+        ),
     };
-    let utf8 = if body.is_ascii() { "" } else { "chcp 65001 >nul\r\n" };
+    let utf8 = if body.is_ascii() {
+        ""
+    } else {
+        "chcp 65001 >nul\r\n"
+    };
     format!("@echo off\r\nsetlocal\r\n{utf8}{body}")
 }
 
@@ -875,13 +1124,33 @@ pub(super) fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<Icon
             let thumb = |p: &Path, side: u32| {
                 image::open(p).ok().map(|img| {
                     let img = img.thumbnail(side, side).to_rgba8();
-                    platform::Rgba { width: img.width() as usize, height: img.height() as usize, pixels: img.into_raw() }
+                    platform::Rgba {
+                        width: img.width() as usize,
+                        height: img.height() as usize,
+                        pixels: img.into_raw(),
+                    }
                 })
             };
-            let icon = job.png.as_deref().and_then(|p| thumb(p, 128)).or_else(|| platform::exe_icon(&job.exe, 128));
-            let glow = job.picture.as_deref().and_then(|p| thumb(p, 24)).map(|t| t.pixels).or_else(|| icon.as_ref().map(|i| i.pixels.clone()));
+            let icon = job
+                .png
+                .as_deref()
+                .and_then(|p| thumb(p, 128))
+                .or_else(|| platform::exe_icon(&job.exe, 128));
+            let glow = job
+                .picture
+                .as_deref()
+                .and_then(|p| thumb(p, 24))
+                .map(|t| t.pixels)
+                .or_else(|| icon.as_ref().map(|i| i.pixels.clone()));
             let glow = glow.and_then(|px| theme::glow_of(&px));
-            if res_tx.send(IconDone { key: job.key, icon, glow }).is_err() {
+            if res_tx
+                .send(IconDone {
+                    key: job.key,
+                    icon,
+                    glow,
+                })
+                .is_err()
+            {
                 return;
             }
             ctx.request_repaint();
@@ -897,7 +1166,14 @@ pub(super) fn compat_worker(ctx: egui::Context) -> (Sender<CompatJob>, Receiver<
     std::thread::spawn(move || {
         for job in req_rx {
             let info = compat::inspect(&job.exe, &job.dir);
-            if res_tx.send(CompatDone { key: job.key, exe: job.exe, info }).is_err() {
+            if res_tx
+                .send(CompatDone {
+                    key: job.key,
+                    exe: job.exe,
+                    info,
+                })
+                .is_err()
+            {
                 return;
             }
             ctx.request_repaint();
@@ -906,14 +1182,17 @@ pub(super) fn compat_worker(ctx: egui::Context) -> (Sender<CompatJob>, Receiver<
     (req_tx, res_rx)
 }
 
-
 /// Why a game didn't start, from what peerparty.exe wrote: its `peerparty-why:` line in
 /// the player's language, else its last line as it is (English), else None.
 pub(super) fn why_text(stderr: &str) -> Option<String> {
-    let reason = stderr.lines().rev().find_map(|l| l.strip_prefix("peerparty-why: ")).map(|r| {
-        let (key, value) = r.split_once('\t').unwrap_or((r, ""));
-        (key.trim().to_string(), value.trim().to_string())
-    });
+    let reason = stderr
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("peerparty-why: "))
+        .map(|r| {
+            let (key, value) = r.split_once('\t').unwrap_or((r, ""));
+            (key.trim().to_string(), value.trim().to_string())
+        });
     let said = match reason.as_ref().map(|(k, v)| (k.as_str(), v.clone())) {
         Some(("missing", v)) => Some(t!("why.missing", path = v)),
         Some(("not_program", v)) => Some(t!("why.not_program", path = v)),
@@ -928,8 +1207,10 @@ pub(super) fn why_text(stderr: &str) -> Option<String> {
         _ => None,
     };
     said.or_else(|| {
-        let last = stderr.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("peerparty-why: "))?;
+        let last = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty() && !l.starts_with("peerparty-why: "))?;
         Some(last.trim_start_matches("peerparty: ").to_string())
     })
 }
-

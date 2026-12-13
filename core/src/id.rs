@@ -52,7 +52,10 @@ pub struct PeerId(pub [u8; 16]);
 impl PeerId {
     /// The id of the player with this public key.
     pub fn of_key(key: &[u8; 32]) -> Self {
-        let h = Sha256::new().chain_update(b"peerparty peer id").chain_update(key).finalize();
+        let h = Sha256::new()
+            .chain_update(b"peerparty peer id")
+            .chain_update(key)
+            .finalize();
         PeerId(h[..16].try_into().expect("16 of 32 bytes"))
     }
 
@@ -145,7 +148,9 @@ impl Identity {
 
     /// `want`: the slot to try first (`want_slot`).
     fn claim_as(dir: &Path, server: bool, game: Option<&str>, want: Option<u32>) -> Identity {
-        let tag = game.map(|g| format!(".{}", game_tag(g))).unwrap_or_default();
+        let tag = game
+            .map(|g| format!(".{}", game_tag(g)))
+            .unwrap_or_default();
         // The player's chosen name (the launcher's Settings), else the account's name.
         let user = std::env::var(crate::env::NAME)
             .ok()
@@ -153,13 +158,20 @@ impl Identity {
             .filter(|n| !n.is_empty())
             .or_else(crate::sys::user_name)
             .unwrap_or_else(|| "Player".into());
-        let (prefix, base) = if server { ("server", format!("{user}'s server")) } else { ("slot", user) };
+        let (prefix, base) = if server {
+            ("server", format!("{user}'s server"))
+        } else {
+            ("slot", user)
+        };
         if fs::create_dir_all(dir).is_ok() {
             // A split-screen session's copy tries the slot the session gave it first
             // (`want_slot`), so its player is the same one each run whichever copy
             // starts first; taken, it takes the first free one as any copy does.
             let first = want.filter(|&w| !server && w < SLOTS);
-            for slot in first.into_iter().chain((0..SLOTS).filter(|s| Some(*s) != first)) {
+            for slot in first
+                .into_iter()
+                .chain((0..SLOTS).filter(|s| Some(*s) != first))
+            {
                 let path = dir.join(format!("{prefix}-{slot}{tag}.lock"));
                 let owner = dir.join(format!("{prefix}-{slot}{tag}.owner"));
                 let mut lock = open_lock(&path);
@@ -167,13 +179,26 @@ impl Identity {
                 // for as long as it stays without a window (players' slots). Held by
                 // this game's starter: wait for it to let the slot go.
                 let until = Instant::now() + EXITING_WAIT;
-                while lock.is_err() && !server && Instant::now() < until && (leaving(&owner) || held_by_starter(&owner)) {
+                while lock.is_err()
+                    && !server
+                    && Instant::now() < until
+                    && (leaving(&owner) || held_by_starter(&owner))
+                {
                     std::thread::sleep(Duration::from_millis(100));
                     lock = open_lock(&path);
                 }
                 let Ok(lock) = lock else { continue };
-                let _ = fs::write(&owner, format!("{}\r\n{}\r\n", std::process::id(), own_exe().unwrap_or_default()));
-                let key = Arc::new(IdentityKey::load_or_create(&dir.join(format!("{prefix}-{slot}.ed25519"))));
+                let _ = fs::write(
+                    &owner,
+                    format!(
+                        "{}\r\n{}\r\n",
+                        std::process::id(),
+                        own_exe().unwrap_or_default()
+                    ),
+                );
+                let key = Arc::new(IdentityKey::load_or_create(
+                    &dir.join(format!("{prefix}-{slot}.ed25519")),
+                ));
                 let id = PeerId::of_key(&key.public());
                 // The id used to be random bytes in a file of its own: listed among the
                 // slot's previous ids first, then the file goes (players' slots only:
@@ -181,7 +206,11 @@ impl Identity {
                 if !server {
                     retire_old_id(dir, slot, id);
                 }
-                let name = if server { copy_name(&base, slot, None) } else { wanted_name().unwrap_or_else(|| copy_name(&base, slot, other_name())) };
+                let name = if server {
+                    copy_name(&base, slot, None)
+                } else {
+                    wanted_name().unwrap_or_else(|| copy_name(&base, slot, other_name()))
+                };
                 return Identity {
                     id,
                     name,
@@ -196,7 +225,6 @@ impl Identity {
         me.server = server;
         me
     }
-
 }
 
 /// The name the second and later player copies on this PC go by (the launcher's
@@ -267,11 +295,14 @@ impl Identity {
         let mut out = Vec::new();
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            let slot_file = (name.starts_with("slot-") || name.starts_with("server-")) && name.ends_with(".ed25519");
+            let slot_file = (name.starts_with("slot-") || name.starts_with("server-"))
+                && name.ends_with(".ed25519");
             if !slot_file {
                 continue;
             }
-            let key = fs::read_to_string(e.path()).ok().and_then(|t| IdentityKey::from_text(&t));
+            let key = fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| IdentityKey::from_text(&t));
             if let Some(key) = key {
                 out.push(PeerId::of_key(&key.public()));
             }
@@ -352,16 +383,29 @@ fn held_by_starter(owner: &Path) -> bool {
     if starter == 0 || starter == std::process::id() {
         return false;
     }
-    let Ok(text) = fs::read_to_string(owner) else { return false };
-    let Some(pid) = text.lines().next().and_then(|p| p.trim().parse::<u32>().ok()) else { return false };
-    let Some(exe) = text.lines().nth(1) else { return false };
+    let Ok(text) = fs::read_to_string(owner) else {
+        return false;
+    };
+    let Some(pid) = text
+        .lines()
+        .next()
+        .and_then(|p| p.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    let Some(exe) = text.lines().nth(1) else {
+        return false;
+    };
     // The owner file names a process id; that id may since belong to another program.
     pid == starter && process_exe(pid).is_some_and(|e| e.eq_ignore_ascii_case(exe.trim()))
 }
 
 /// A short, file-name-safe tag for a game's key (its slot locks are per game).
 pub fn game_tag(game: &str) -> String {
-    Sha256::digest(game.as_bytes())[..6].iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(game.as_bytes())[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn open_lock(path: &Path) -> std::io::Result<File> {
@@ -370,22 +414,31 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
 
 /// This process's program, as `QueryFullProcessImageNameW` gives it.
 fn own_exe() -> Option<String> {
-    std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())
+    std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Whether a held slot's owner (from its owner file) is an earlier run of this program
 /// that is quitting: still running, the same program as us, and with no visible window.
 fn leaving(owner: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(owner) else { return false };
+    let Ok(text) = fs::read_to_string(owner) else {
+        return false;
+    };
     let mut lines = text.lines();
-    let (Some(pid), Some(exe)) = (lines.next().and_then(|p| p.trim().parse::<u32>().ok()), lines.next()) else {
+    let (Some(pid), Some(exe)) = (
+        lines.next().and_then(|p| p.trim().parse::<u32>().ok()),
+        lines.next(),
+    ) else {
         return false;
     };
     let Some(ours) = own_exe() else { return false };
     if pid == std::process::id() || !exe.trim().eq_ignore_ascii_case(&ours) {
         return false;
     }
-    let Some(theirs) = process_exe(pid) else { return false };
+    let Some(theirs) = process_exe(pid) else {
+        return false;
+    };
     // The owner file names a process id; that id may since belong to another program.
     theirs.eq_ignore_ascii_case(&ours) && !has_visible_window(pid)
 }
@@ -397,7 +450,9 @@ use crate::sys::{has_visible_window, process_exe};
 /// is left alone.
 fn retire_old_id(dir: &Path, slot: u32, now: PeerId) {
     let path = dir.join(format!("slot-{slot}.id"));
-    let Ok(text) = fs::read_to_string(&path) else { return };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
     if let Some(old) = PeerId::from_hex(&text) {
         if Identity::remember_previous(dir, slot, old, now) {
             let _ = fs::remove_file(&path);
@@ -412,7 +467,8 @@ mod tests {
     /// A player's key is made once, and is the one its claim then uses.
     #[test]
     fn a_players_id_is_known_before_it_plays() {
-        let dir = std::env::temp_dir().join(format!("peerparty-ensure-slot-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-ensure-slot-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(Identity::slot_id(&dir, 2), None);
         let made = Identity::ensure_slot(&dir, 2).unwrap();
@@ -438,7 +494,8 @@ mod tests {
     /// second copy of one game is another player.
     #[test]
     fn slots_are_held_per_game() {
-        let dir = std::env::temp_dir().join(format!("peerparty-id-game-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-id-game-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let a = Identity::claim_for(&dir, "steam:480");
         let other_game = Identity::claim_for(&dir, "eos:abc");
@@ -493,7 +550,11 @@ mod tests {
             (a_slot, a_id),
             "a freed slot keeps its id"
         );
-        assert_eq!(again.id, PeerId::of_key(&again.key.public()), "which is its key's");
+        assert_eq!(
+            again.id,
+            PeerId::of_key(&again.key.public()),
+            "which is its key's"
+        );
         assert_ne!(PeerId::of_key(&[1; 32]), PeerId::of_key(&[2; 32]));
         drop((b, again));
         let _ = fs::remove_dir_all(&dir);
@@ -508,20 +569,30 @@ mod tests {
         let me = Identity::claim(&dir);
         let owner = dir.join("slot-0.owner");
         let text = fs::read_to_string(&owner).unwrap();
-        assert_eq!(text.lines().next(), Some(std::process::id().to_string().as_str()));
+        assert_eq!(
+            text.lines().next(),
+            Some(std::process::id().to_string().as_str())
+        );
         assert!(!leaving(&owner), "this process isn't an earlier run");
         // Another process of another program (this PC's System process can't be opened;
         // explorer or anything else runs under its own program).
         fs::write(&owner, format!("4\r\n{}\r\n", own_exe().unwrap())).unwrap();
         assert!(!leaving(&owner), "not the same program");
-        fs::write(&owner, format!("{}\r\nC:\\elsewhere\\game.exe\r\n", u32::MAX - 3)).unwrap();
+        fs::write(
+            &owner,
+            format!("{}\r\nC:\\elsewhere\\game.exe\r\n", u32::MAX - 3),
+        )
+        .unwrap();
         assert!(!leaving(&owner), "no such process");
         fs::write(&owner, "junk").unwrap();
         assert!(!leaving(&owner));
         let t = Instant::now();
         let second = Identity::claim(&dir);
         assert_eq!(second.slot, 1);
-        assert!(t.elapsed() < Duration::from_secs(2), "a running copy isn't waited for");
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "a running copy isn't waited for"
+        );
         drop((me, second));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -562,7 +633,9 @@ mod tests {
     #[test]
     #[ignore]
     fn slot_holder() {
-        let Some(dir) = std::env::var_os("PPTEST_HOLD_SLOT") else { return };
+        let Some(dir) = std::env::var_os("PPTEST_HOLD_SLOT") else {
+            return;
+        };
         let me = Identity::claim(Path::new(&dir));
         assert_eq!(me.slot, 0);
         std::thread::sleep(Duration::from_millis(1500));
@@ -575,11 +648,18 @@ mod tests {
     #[test]
     fn a_quitting_earlier_run_is_waited_for() {
         use std::os::windows::process::CommandExt;
-        let dir = std::env::temp_dir().join(format!("peerparty-id-quitting-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-id-quitting-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "id::tests::slot_holder", "--test-threads", "1"])
+            .args([
+                "--ignored",
+                "--exact",
+                "id::tests::slot_holder",
+                "--test-threads",
+                "1",
+            ])
             .env("PPTEST_HOLD_SLOT", &dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -595,7 +675,11 @@ mod tests {
         let t = Instant::now();
         let me = Identity::claim(&dir);
         assert_eq!(me.slot, 0, "waited for the quitting run");
-        assert!(t.elapsed() >= Duration::from_millis(500), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() >= Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
         assert!(child.wait().unwrap().success());
         drop(me);
         let _ = fs::remove_dir_all(&dir);
@@ -611,10 +695,16 @@ mod tests {
         let player = Identity::claim(&dir);
         let second_server = Identity::claim_server(&dir);
         assert_eq!((player.slot, player.server), (0, false));
-        assert!(!player.name.contains('('), "the player keeps the first slot's plain name");
+        assert!(
+            !player.name.contains('('),
+            "the player keeps the first slot's plain name"
+        );
         assert_eq!((server.slot, server.server), (0, true));
         assert_eq!(server.name, format!("{}'s server", player.name));
-        assert_eq!((second_server.slot, second_server.name.clone()), (1, format!("{}'s server (2)", player.name)));
+        assert_eq!(
+            (second_server.slot, second_server.name.clone()),
+            (1, format!("{}'s server (2)", player.name))
+        );
         assert_ne!(server.id, player.id);
         assert!(dir.join("server-0.ed25519").exists() && dir.join("slot-0.ed25519").exists());
         let mut here = Identity::ids_on_this_pc(&dir);
@@ -624,7 +714,11 @@ mod tests {
         assert_eq!(here, want, "every slot's id, players' and servers'");
         let server_id = server.id;
         drop(server);
-        assert_eq!(Identity::claim_server(&dir).id, server_id, "a server keeps its id across runs");
+        assert_eq!(
+            Identity::claim_server(&dir).id,
+            server_id,
+            "a server keeps its id across runs"
+        );
         drop((player, second_server));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -633,7 +727,8 @@ mod tests {
     /// first, and its old file only goes once it is listed.
     #[test]
     fn an_old_slot_id_is_remembered_before_its_file_goes() {
-        let dir = std::env::temp_dir().join(format!("peerparty-id-previous-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-id-previous-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let old = PeerId([0x10; 16]);
@@ -658,7 +753,10 @@ mod tests {
         assert_eq!(other.slot, 1);
         assert!(dir.join("slot-1.id").exists());
         assert!(Identity::previous_ids(&dir, 1).is_empty());
-        assert!(Identity::previous_ids(&dir, 7).is_empty(), "no list, no ids");
+        assert!(
+            Identity::previous_ids(&dir, 7).is_empty(),
+            "no list, no ids"
+        );
         drop((me, other));
         let _ = fs::remove_dir_all(&dir);
     }

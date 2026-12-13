@@ -17,12 +17,18 @@ impl Pads {
         let hotplug = scan_idle && self.hotplug_dirty.swap(false, Ordering::AcqRel);
         #[cfg(not(target_os = "linux"))]
         let hotplug = false;
-        if scan_idle && (hotplug || self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(3))) {
+        if scan_idle
+            && (hotplug
+                || self
+                    .last_scan
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(3)))
+        {
             self.last_scan = Some(Instant::now());
             if let Some(t) = self.scan.take() {
                 let _ = t.join();
             }
-            let (hid, scanned, threads) = (self.hid.clone(), self.scanned.clone(), self.threads.clone());
+            let (hid, scanned, threads) =
+                (self.hid.clone(), self.scanned.clone(), self.threads.clone());
             #[cfg(windows)]
             let x_ig = self.x_ig.clone();
             self.scan = std::thread::Builder::new()
@@ -42,7 +48,9 @@ impl Pads {
         if let Some(get) = self.xinput {
             for pad in 0..4u32 {
                 let i = pad as usize;
-                if !self.connected[i] && self.tried[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                if !self.connected[i]
+                    && self.tried[i].is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                {
                     x_skipped = true;
                     continue;
                 }
@@ -79,26 +87,41 @@ impl Pads {
             }
             let mut sig = hid.len() as u64;
             for h in hid.iter() {
-                sig = sig.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(Arc::as_ptr(&h.alive) as usize as u64);
+                sig = sig
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .wrapping_add(Arc::as_ptr(&h.alive) as usize as u64);
             }
             if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
                 self.hid_meta.clear();
                 for h in hid.iter() {
-                    self.hid_meta.push((device_seat(h, &hid), hid_pin_key(h, &hid)));
+                    self.hid_meta
+                        .push((device_seat(h, &hid), hid_pin_key(h, &hid)));
                 }
                 self.hid_meta_sig = sig;
             }
             for (h, (id, pin_key)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
                 #[cfg(target_os = "linux")]
-                if h.ff.is_some() && s.in_use() && self.hid_last_active.as_deref() != Some(h.path.as_str()) {
+                if h.ff.is_some()
+                    && s.in_use()
+                    && self.hid_last_active.as_deref() != Some(h.path.as_str())
+                {
                     self.hid_last_active = Some(h.path.clone());
                 }
                 let home = s.buttons & HOME != 0;
                 let pressed = home && !h.home;
                 h.home = home;
                 h.stick = s.stick(h.stick);
-                live.push(Live { id: id.clone(), pin: DevicePin::Hid(*pin_key), name: Arc::clone(&h.name), style: h.style, kind: h.kind, state: s, dir: h.stick, home: pressed });
+                live.push(Live {
+                    id: id.clone(),
+                    pin: DevicePin::Hid(*pin_key),
+                    name: Arc::clone(&h.name),
+                    style: h.style,
+                    kind: h.kind,
+                    state: s,
+                    dir: h.stick,
+                    home: pressed,
+                });
             }
         }
         // Extended Xbox / GIP controllers beyond XInput's 4-slot cap (`Windows.Gaming.Input`).
@@ -110,14 +133,21 @@ impl Pads {
         let wgi_overflow = self.wgi_snap.len() > x_count;
         if wgi_overflow && !self.wgi_overflow_logged {
             self.wgi_overflow_logged = true;
-            self.notes.push(format!("input: WGI overflow active ({} WGI gamepads, {x_count} XInput slots)", self.wgi_snap.len()));
+            self.notes.push(format!(
+                "input: WGI overflow active ({} WGI gamepads, {x_count} XInput slots)",
+                self.wgi_snap.len()
+            ));
         } else if !wgi_overflow {
             self.wgi_overflow_logged = false;
         }
-        self.wgi_stick.retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
+        self.wgi_stick
+            .retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
         for (idx, w) in self.wgi_snap.iter().enumerate() {
             let pinned = self.pins.contains(&Some(DevicePin::Wgi(w.id)));
-            let seated = self.seats.iter().any(|s| matches!(s, Some(Seat::Wgi(id)) if *id == w.id));
+            let seated = self
+                .seats
+                .iter()
+                .any(|s| matches!(s, Some(Seat::Wgi(id)) if *id == w.id));
             if !wgi_overflow && !pinned && !seated {
                 continue;
             }
@@ -129,13 +159,24 @@ impl Pads {
             } else {
                 format!("WGI gamepad #{}", idx + 1)
             });
-            live.push(Live { id: Seat::Wgi(w.id), pin: DevicePin::Wgi(w.id), name, style: Style::Xbox, kind: DeviceKind::Gamepad, state: w.state, dir, home: false });
+            live.push(Live {
+                id: Seat::Wgi(w.id),
+                pin: DevicePin::Wgi(w.id),
+                name,
+                style: Style::Xbox,
+                kind: DeviceKind::Gamepad,
+                state: w.state,
+                dir,
+                home: false,
+            });
         }
         self.place(&live);
         self.claim_press.resize(self.seats.len(), None);
         let now = Instant::now();
         for (k, seat) in self.seats.iter().enumerate() {
-            let Some(at) = self.claim_press[k] else { continue };
+            let Some(at) = self.claim_press[k] else {
+                continue;
+            };
             let expired = now.saturating_duration_since(at) >= CLAIM_PRESS_WINDOW;
             let released = seat
                 .as_ref()
@@ -172,7 +213,10 @@ impl Pads {
             if fresh_input {
                 self.style = l.style;
             }
-            let twin = self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some());
+            let twin = self
+                .known
+                .iter()
+                .any(|k| k.id.same(&l.id) && k.twin_of.is_some());
             let seat = self.seat_of(&l.id);
             match seat {
                 Some(k) => self.per[k] = b,
@@ -185,8 +229,16 @@ impl Pads {
             }
         }
         self.right_stick_y = ry_peak;
-        let lt_down = if self.triggers & TRIG_LT != 0 { lt_max > 0.30 } else { lt_max > 0.55 };
-        let rt_down = if self.triggers & TRIG_RT != 0 { rt_max > 0.30 } else { rt_max > 0.55 };
+        let lt_down = if self.triggers & TRIG_LT != 0 {
+            lt_max > 0.30
+        } else {
+            lt_max > 0.55
+        };
+        let rt_down = if self.triggers & TRIG_RT != 0 {
+            rt_max > 0.30
+        } else {
+            rt_max > 0.55
+        };
         self.triggers = (if lt_down { TRIG_LT } else { 0 }) | (if rt_down { TRIG_RT } else { 0 });
         self.last_buttons = all;
         live.clear();
@@ -227,7 +279,16 @@ impl Pads {
         let pressed = home && !self.x_home[i];
         self.x_home[i] = home;
         self.x_stick[i] = b.stick(self.x_stick[i]);
-        live.push(Live { id: Seat::XInput(pad), pin: DevicePin::XInput(pad), name: Arc::clone(&self.x_names[i]), style: Style::Xbox, kind: DeviceKind::Gamepad, state: b, dir: self.x_stick[i], home: pressed });
+        live.push(Live {
+            id: Seat::XInput(pad),
+            pin: DevicePin::XInput(pad),
+            name: Arc::clone(&self.x_names[i]),
+            style: Style::Xbox,
+            kind: DeviceKind::Gamepad,
+            state: b,
+            dir: self.x_stick[i],
+            home: pressed,
+        });
     }
 
     /// Pairs each connected XInput slot `0..3` with its `&IG_` HID device's instance key so
@@ -244,13 +305,16 @@ impl Pads {
                 }
                 self.x_hid_keys[i] = 0;
                 self.x_hid_locked[i] = false;
-            } else if self.x_hid_keys[i] != 0 && !ig.iter().any(|h| h.inst_key == self.x_hid_keys[i]) {
+            } else if self.x_hid_keys[i] != 0
+                && !ig.iter().any(|h| h.inst_key == self.x_hid_keys[i])
+            {
                 clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                 self.x_hid_keys[i] = 0;
                 self.x_hid_locked[i] = false;
             }
         }
-        let needs_work = (0..4).any(|i| self.connected[i] && (!self.x_hid_locked[i] || self.x_hid_keys[i] == 0));
+        let needs_work =
+            (0..4).any(|i| self.connected[i] && (!self.x_hid_locked[i] || self.x_hid_keys[i] == 0));
         if ig.is_empty() || !needs_work {
             return;
         }
@@ -313,7 +377,9 @@ impl Pads {
             let ids = *self.x_ids[i].get_or_insert_with(|| xinput_ids(i as u32).unwrap_or((0, 0)));
             let claimed = |key: u64| self.x_hid_keys.contains(&key);
             let matching: Vec<&(u16, u16, Option<u8>, u64, State)> = if ids != (0, 0) {
-                snap.iter().filter(|(v, p, _, k, _)| (*v, *p) == ids && !claimed(*k)).collect()
+                snap.iter()
+                    .filter(|(v, p, _, k, _)| (*v, *p) == ids && !claimed(*k))
+                    .collect()
             } else {
                 snap.iter().filter(|(_, _, _, k, _)| !claimed(*k)).collect()
             };
@@ -336,14 +402,17 @@ impl Pads {
                     m.0,
                     m.1,
                     m.3,
-                    if locked { "unique device" } else { "tentative until pressed" }
+                    if locked {
+                        "unique device"
+                    } else {
+                        "tentative until pressed"
+                    }
                 ));
             }
         }
         snap.clear();
         self.ig_snap = snap;
     }
-
 }
 
 impl Pads {
@@ -376,7 +445,11 @@ impl Pads {
                         })
                         .unwrap_or(0);
                     (self.xinput.is_some() && self.connected[i]).then(|| Reading {
-                        name: if with_names { format!("XInput slot {slot}") } else { String::new() },
+                        name: if with_names {
+                            format!("XInput slot {slot}")
+                        } else {
+                            String::new()
+                        },
                         style: Style::Xbox,
                         kind: DeviceKind::Gamepad,
                         state: self.x_state[i],
@@ -386,36 +459,48 @@ impl Pads {
                         claim_press,
                     })
                 }
-                Some(Seat::Wgi(id)) => self.wgi_snap.iter().enumerate().find(|(_, w)| w.id == *id).map(|(idx, w)| Reading {
-                    name: if !with_names {
-                        String::new()
-                    } else if w.vid != 0 || w.pid != 0 {
-                        format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
-                    } else {
-                        format!("WGI gamepad #{}", idx + 1)
-                    },
-                    style: Style::Xbox,
-                    kind: DeviceKind::Gamepad,
-                    state: w.state,
-                    xinput: None,
-                    hid_key: 0,
-                    wgi_id: w.id,
-                    claim_press,
-                }),
-                Some(s @ Seat::Device { .. }) => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
-                    name: if with_names { format!("HID {:04x}:{:04x}", h.vid, h.pid) } else { String::new() },
-                    style: h.style,
-                    kind: h.kind,
-                    state: *h.state.lock(),
-                    xinput: None,
-                    // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
-                    // that never matches Windows/Wine HID paths inside Proton. Sending a
-                    // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
-                    // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
-                    hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
-                    wgi_id: 0,
-                    claim_press,
-                }),
+                Some(Seat::Wgi(id)) => self
+                    .wgi_snap
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| w.id == *id)
+                    .map(|(idx, w)| Reading {
+                        name: if !with_names {
+                            String::new()
+                        } else if w.vid != 0 || w.pid != 0 {
+                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
+                        } else {
+                            format!("WGI gamepad #{}", idx + 1)
+                        },
+                        style: Style::Xbox,
+                        kind: DeviceKind::Gamepad,
+                        state: w.state,
+                        xinput: None,
+                        hid_key: 0,
+                        wgi_id: w.id,
+                        claim_press,
+                    }),
+                Some(s @ Seat::Device { .. }) => hid
+                    .iter()
+                    .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))
+                    .map(|h| Reading {
+                        name: if with_names {
+                            format!("HID {:04x}:{:04x}", h.vid, h.pid)
+                        } else {
+                            String::new()
+                        },
+                        style: h.style,
+                        kind: h.kind,
+                        state: *h.state.lock(),
+                        xinput: None,
+                        // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
+                        // that never matches Windows/Wine HID paths inside Proton. Sending a
+                        // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
+                        // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
+                        hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
+                        wgi_id: 0,
+                        claim_press,
+                    }),
             };
             out.push(reading);
         }
@@ -430,9 +515,17 @@ impl Pads {
     /// The controllers the last poll read, by name ("XInput slot 0", "HID 054c:0ce6"),
     /// for the game's log.
     pub fn found(&self) -> Vec<String> {
-        let mut out: Vec<String> = (0..4).filter(|&i| self.xinput.is_some() && self.connected[i]).map(|i| format!("XInput slot {i}")).collect();
+        let mut out: Vec<String> = (0..4)
+            .filter(|&i| self.xinput.is_some() && self.connected[i])
+            .map(|i| format!("XInput slot {i}"))
+            .collect();
         let x_count = out.len();
-        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+        for h in self
+            .hid
+            .lock()
+            .iter()
+            .filter(|h| h.alive.load(Ordering::Relaxed))
+        {
             out.push(format!("HID {:04x}:{:04x}", h.vid, h.pid));
         }
         if self.wgi_snap.len() > x_count {
@@ -490,7 +583,10 @@ impl Pads {
         if wgi_overflow {
             for (idx, w) in self.wgi_snap.iter().enumerate() {
                 let active = w.state.in_use();
-                let twin_of_x = self.known.iter().any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
+                let twin_of_x = self
+                    .known
+                    .iter()
+                    .any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
                 if twin_of_x {
                     continue;
                 }
@@ -506,7 +602,11 @@ impl Pads {
 
     /// Updates `cached` with the latest `device_list()` only when connected devices or their
     /// active state changed, avoiding per-tick `Vec`/`String` allocations when idle.
-    pub fn sync_device_list(&mut self, last_sig: &mut Option<u64>, cached: &mut Vec<DeviceInfo>) -> bool {
+    pub fn sync_device_list(
+        &mut self,
+        last_sig: &mut Option<u64>,
+        cached: &mut Vec<DeviceInfo>,
+    ) -> bool {
         if let Some(sig) = self.device_list_signature()
             && *last_sig == Some(sig)
         {
@@ -525,7 +625,13 @@ impl Pads {
     /// `ignore_nav` is `true`, D-pad and Left Stick movement do not mark `active` so
     /// controller UI navigation doesn't flash the device green.
     pub fn device_list_for_ui(&mut self, ignore_nav: bool) -> Vec<DeviceInfo> {
-        let is_active = |s: &State| if ignore_nav { s.in_use_non_nav() } else { s.in_use() };
+        let is_active = |s: &State| {
+            if ignore_nav {
+                s.in_use_non_nav()
+            } else {
+                s.in_use()
+            }
+        };
         let mut out = Vec::new();
         let mut x_count = 0usize;
         let mut any_x_active = false;
@@ -586,11 +692,15 @@ impl Pads {
         let wgi_overflow = self.wgi_snap.len() > x_count;
         for (idx, w) in self.wgi_snap.iter().enumerate() {
             let active = is_active(&w.state);
-            let twin_of_x = self.known.iter().any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
+            let twin_of_x = self
+                .known
+                .iter()
+                .any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
             if twin_of_x {
                 continue;
             }
-            let show = (wgi_overflow && idx >= x_count) || (active && !any_x_active && wgi_overflow);
+            let show =
+                (wgi_overflow && idx >= x_count) || (active && !any_x_active && wgi_overflow);
             if !show {
                 continue;
             }
@@ -631,7 +741,12 @@ impl Pads {
                 }
             }
         }
-        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+        for h in self
+            .hid
+            .lock()
+            .iter()
+            .filter(|h| h.alive.load(Ordering::Relaxed))
+        {
             merge(*h.state.lock());
         }
         for w in &self.wgi_snap {
@@ -660,7 +775,9 @@ impl Pads {
         };
         let hid = self.hid.lock();
         for &seat_idx in flat_seats {
-            let Some(seat) = self.seats.get(seat_idx).and_then(Option::as_ref) else { continue };
+            let Some(seat) = self.seats.get(seat_idx).and_then(Option::as_ref) else {
+                continue;
+            };
             match seat {
                 Seat::XInput(slot) => {
                     let i = *slot as usize;
@@ -674,7 +791,10 @@ impl Pads {
                     }
                 }
                 s @ Seat::Device { .. } => {
-                    if let Some(h) = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)) {
+                    if let Some(h) = hid
+                        .iter()
+                        .find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))
+                    {
                         merge(*h.state.lock());
                     }
                 }
@@ -699,13 +819,33 @@ impl Pads {
                 }
             }
         }
-        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+        for h in self
+            .hid
+            .lock()
+            .iter()
+            .filter(|h| h.alive.load(Ordering::Relaxed))
+        {
             let serial_hint = h.path.rsplit('#').nth(1).unwrap_or("");
-            out.push((format!("HID {:04x}:{:04x} {:?} {:?} ({serial_hint})", h.vid, h.pid, h.kind, h.style), h.state.lock().with_stick()));
+            out.push((
+                format!(
+                    "HID {:04x}:{:04x} {:?} {:?} ({serial_hint})",
+                    h.vid, h.pid, h.kind, h.style
+                ),
+                h.state.lock().with_stick(),
+            ));
         }
         if self.wgi_snap.len() > x_count {
             for (idx, w) in self.wgi_snap.iter().enumerate().skip(x_count) {
-                out.push((format!("WGI {:04x}:{:04x} #{} ({})", w.vid, w.pid, idx + 1, DevicePin::Wgi(w.id).to_token()), w.state.with_stick()));
+                out.push((
+                    format!(
+                        "WGI {:04x}:{:04x} #{} ({})",
+                        w.vid,
+                        w.pid,
+                        idx + 1,
+                        DevicePin::Wgi(w.id).to_token()
+                    ),
+                    w.state.with_stick(),
+                ));
             }
         }
         out

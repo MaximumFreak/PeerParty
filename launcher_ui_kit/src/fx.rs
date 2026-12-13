@@ -34,7 +34,10 @@ pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
     let mut out = Vec::with_capacity(4 * (per + 1) + 2 * (side[0] + side[1]));
     for (i, c) in corners.iter().enumerate() {
         // The straight edge leading into this corner (from the previous corner's end).
-        let prev = corners[(i + 3) % 4].last().copied().unwrap_or(rect.center());
+        let prev = corners[(i + 3) % 4]
+            .last()
+            .copied()
+            .unwrap_or(rect.center());
         let n = if i % 2 == 0 { side[0] } else { side[1] };
         for k in 1..=n {
             out.push(prev + (c[0] - prev) * (k as f32 / (n + 1) as f32));
@@ -46,7 +49,10 @@ pub fn outline(rect: Rect, r: f32, per: usize, side: [usize; 2]) -> Vec<Pos2> {
 
 /// Edge subdivisions for lights across `rect`: about one point per `step` points.
 fn sides(rect: Rect, step: f32) -> [usize; 2] {
-    [((rect.width() / step) as usize).min(40), ((rect.height() / step) as usize).min(40)]
+    [
+        ((rect.width() / step) as usize).min(40),
+        ((rect.height() / step) as usize).min(40),
+    ]
 }
 
 /// Joins two outlines of the same length into a closed band.
@@ -117,7 +123,10 @@ pub fn light_shape(center: Pos2, radius: Vec2, color: Color32) -> Shape {
         let c = color.gamma_multiply(f(*t));
         for s in 0..segs {
             let a = std::f32::consts::TAU * s as f32 / segs as f32;
-            mesh.colored_vertex(center + vec2(a.cos() * radius.x, a.sin() * radius.y) * *t, c);
+            mesh.colored_vertex(
+                center + vec2(a.cos() * radius.x, a.sin() * radius.y) * *t,
+                c,
+            );
         }
         let ring = 1 + (ri as u32 - 1) * segs;
         for s in 0..segs {
@@ -145,7 +154,10 @@ pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32)
         return Shape::Noop;
     }
     let inside = rect.shrink(1.0);
-    let at = pos2(at.x.clamp(inside.left(), inside.right()), at.y.clamp(inside.top(), inside.bottom()));
+    let at = pos2(
+        at.x.clamp(inside.left(), inside.right()),
+        at.y.clamp(inside.top(), inside.bottom()),
+    );
     let edge = outline(rect, r, 6, sides(rect, 22.0));
     let f = |q: Pos2| {
         let t = ((q - at).length() / reach).min(1.0);
@@ -176,7 +188,16 @@ pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32)
 
 /// A card's edge catching light from `at`: a hairline of `width`, `base` everywhere and
 /// up to `color` where it's nearest the light.
-pub fn rim(p: &Painter, rect: Rect, r: f32, at: Pos2, reach: f32, base: Color32, color: Color32, width: f32) {
+pub fn rim(
+    p: &Painter,
+    rect: Rect,
+    r: f32,
+    at: Pos2,
+    reach: f32,
+    base: Color32,
+    color: Color32,
+    width: f32,
+) {
     let s = sides(rect, 16.0);
     let outer = outline(rect, r, 8, s);
     let inner = outline(rect.shrink(width), (r - width).max(0.0), 8, s);
@@ -184,7 +205,11 @@ pub fn rim(p: &Painter, rect: Rect, r: f32, at: Pos2, reach: f32, base: Color32,
     let cols: Vec<Color32> = outer
         .iter()
         .map(|q| {
-            let t = if lit { (1.0 - ((*q - at).length() / reach).min(1.0)).powf(1.5) } else { 0.0 };
+            let t = if lit {
+                (1.0 - ((*q - at).length() / reach).min(1.0)).powf(1.5)
+            } else {
+                0.0
+            };
             theme::mix(base, color, t)
         })
         .collect();
@@ -201,7 +226,11 @@ pub fn gradient(p: &Painter, rect: Rect, r: f32, vertical: bool, stops: &[(f32, 
 
 pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32)]) -> Shape {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
-    let (len, cross0, cross1) = if vertical { (rect.height(), rect.left(), rect.right()) } else { (rect.width(), rect.top(), rect.bottom()) };
+    let (len, cross0, cross1) = if vertical {
+        (rect.height(), rect.left(), rect.right())
+    } else {
+        (rect.width(), rect.top(), rect.bottom())
+    };
     if len <= 0.0 || stops.is_empty() {
         return Shape::Noop;
     }
@@ -223,7 +252,11 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
         }
         for w in stops.windows(2) {
             if t <= w[1].0 {
-                let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 1.0 };
+                let k = if w[1].0 > w[0].0 {
+                    (t - w[0].0) / (w[1].0 - w[0].0)
+                } else {
+                    1.0
+                };
                 return theme::mix(w[0].1, w[1].1, k);
             }
         }
@@ -231,7 +264,13 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
     };
     // How far the corner pulls the edge in at a point along the axis.
     let inset = |a: f32| -> f32 {
-        let d = if a < r { r - a } else if a > len - r { a - (len - r) } else { return 0.0 };
+        let d = if a < r {
+            r - a
+        } else if a > len - r {
+            a - (len - r)
+        } else {
+            return 0.0;
+        };
         r - (r * r - d * d).max(0.0).sqrt()
     };
     let mut mesh = Mesh::default();
@@ -240,7 +279,11 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
         let k = inset(a);
         let c = color_at(*t);
         let along = start + a;
-        let (p0, p1) = if vertical { (pos2(cross0 + k, along), pos2(cross1 - k, along)) } else { (pos2(along, cross0 + k), pos2(along, cross1 - k)) };
+        let (p0, p1) = if vertical {
+            (pos2(cross0 + k, along), pos2(cross1 - k, along))
+        } else {
+            (pos2(along, cross0 + k), pos2(along, cross1 - k))
+        };
         mesh.colored_vertex(p0, c);
         mesh.colored_vertex(p1, c);
         if i > 0 {
@@ -254,22 +297,41 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
 
 /// A soft drop shadow under a rounded rectangle.
 pub fn shadow(p: &Painter, rect: Rect, r: f32, blur: u8, y: i8, alpha: u8) {
-    let s = eframe::egui::Shadow { offset: [0, y], blur, spread: 0, color: Color32::from_black_alpha(alpha) };
+    let s = eframe::egui::Shadow {
+        offset: [0, y],
+        blur,
+        spread: 0,
+        color: Color32::from_black_alpha(alpha),
+    };
     p.add(s.as_shape(rect, r));
 }
 
 /// The ring round whatever the keyboard or controller is on.
 pub fn focus_ring(p: &Painter, rect: Rect, r: f32) {
     glow(p, rect, r, theme::ACCENT.gamma_multiply(0.60), 12.0);
-    p.rect_stroke(rect.expand(1.5), r + 1.5, Stroke::new(2.0, theme::ACCENT_HI), eframe::egui::StrokeKind::Outside);
-    p.rect_stroke(rect.expand(0.5), r + 0.5, Stroke::new(1.0, Color32::from_white_alpha(64)), eframe::egui::StrokeKind::Inside);
+    p.rect_stroke(
+        rect.expand(1.5),
+        r + 1.5,
+        Stroke::new(2.0, theme::ACCENT_HI),
+        eframe::egui::StrokeKind::Outside,
+    );
+    p.rect_stroke(
+        rect.expand(0.5),
+        r + 0.5,
+        Stroke::new(1.0, Color32::from_white_alpha(64)),
+        eframe::egui::StrokeKind::Inside,
+    );
 }
 
 /// A small glowing dot (a running game, a player online).
 pub fn dot(p: &Painter, c: Pos2, r: f32, color: Color32) {
     light(p, c, Vec2::splat(r * 3.2), color.gamma_multiply(0.45));
     p.circle_filled(c, r, color);
-    p.circle_filled(c - vec2(r * 0.3, r * 0.3), r * 0.35, Color32::from_white_alpha(110));
+    p.circle_filled(
+        c - vec2(r * 0.3, r * 0.3),
+        r * 0.35,
+        Color32::from_white_alpha(110),
+    );
 }
 
 /// A tiny random generator: the same `seed` draws the same arc.
@@ -306,9 +368,21 @@ fn jag(a: Pos2, b: Pos2, rough: f32, levels: usize, next: &mut impl FnMut() -> f
 /// Draws a bolt's path: a wide faint glow, a coloured body and a white-hot core.
 fn strike(p: &Painter, pts: Vec<Pos2>, color: Color32, strength: f32, width: f32) {
     let s = strength.clamp(0.0, 1.0);
-    p.add(Shape::line(pts.clone(), Stroke::new(width * 6.0, color.gamma_multiply(0.10 * s))));
-    p.add(Shape::line(pts.clone(), Stroke::new(width * 2.6, color.gamma_multiply(0.35 * s))));
-    p.add(Shape::line(pts, Stroke::new(width, theme::mix(color, Color32::WHITE, 0.75).gamma_multiply(0.95 * s))));
+    p.add(Shape::line(
+        pts.clone(),
+        Stroke::new(width * 6.0, color.gamma_multiply(0.10 * s)),
+    ));
+    p.add(Shape::line(
+        pts.clone(),
+        Stroke::new(width * 2.6, color.gamma_multiply(0.35 * s)),
+    ));
+    p.add(Shape::line(
+        pts,
+        Stroke::new(
+            width,
+            theme::mix(color, Color32::WHITE, 0.75).gamma_multiply(0.95 * s),
+        ),
+    ));
 }
 
 /// A lightning bolt from `a` to `b` with a fork or two. A new `seed` each few frames
@@ -325,9 +399,18 @@ pub fn bolt(p: &Painter, a: Pos2, b: Pos2, seed: u64, strength: f32, color: Colo
         let dir = (b - a).normalized();
         let side = if k == 0 { 1.0 } else { -1.0 };
         let turn = 0.5 * side + next() * 0.25;
-        let d = vec2(dir.x * turn.cos() - dir.y * turn.sin(), dir.x * turn.sin() + dir.y * turn.cos());
+        let d = vec2(
+            dir.x * turn.cos() - dir.y * turn.sin(),
+            dir.x * turn.sin() + dir.y * turn.cos(),
+        );
         let len = (b - a).length() * (0.18 + 0.12 * next().abs());
-        strike(p, jag(from, from + d * len, 0.25, 3, &mut next), color, strength * 0.6, 0.8);
+        strike(
+            p,
+            jag(from, from + d * len, 0.25, 3, &mut next),
+            color,
+            strength * 0.6,
+            0.8,
+        );
     }
     strike(p, main, color, strength, 1.3);
 }

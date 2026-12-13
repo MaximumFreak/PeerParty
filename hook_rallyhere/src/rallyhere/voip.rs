@@ -24,11 +24,18 @@ const NIL_ID: &str = "00000000-0000-0000-0000-000000000000";
 /// The EOS room name of a session: the same for every member, stable, and made of letters,
 /// digits, `-` and `_` only. A session id that isn't such (or is long) is hashed.
 pub fn room_name(session_id: &str) -> String {
-    let plain = !session_id.is_empty() && session_id.len() <= MAX_PLAIN_ID && session_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let plain = !session_id.is_empty()
+        && session_id.len() <= MAX_PLAIN_ID
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     if plain {
         format!("rallyhere-{session_id}")
     } else {
-        format!("rallyhere-{}", peerparty_core::hex(&sha1::sha1(session_id.as_bytes())))
+        format!(
+            "rallyhere-{}",
+            peerparty_core::hex(&sha1::sha1(session_id.as_bytes()))
+        )
     }
 }
 
@@ -42,18 +49,34 @@ pub fn credentials(session_id: &str, me: PeerId) -> Json {
         ("room_id", Json::str(room_name(session_id))),
         ("participant_token", Json::str(PLACEHOLDER)),
         ("client_base_url", Json::str(PLACEHOLDER)),
-        ("product_user_id", Json::str(crate::eos::product_user_id(me))),
+        (
+            "product_user_id",
+            Json::str(crate::eos::product_user_id(me)),
+        ),
     ])
 }
 
 /// `GET /session/v1/session/{id or short code}/player/me/voip/epic:join?voip_session_type=`.
 /// A session this copy isn't in is answered as the other session routes do: 404
 /// `session_not_found`.
-pub fn epic_join(world: &World, id: &str, voip_type: Option<&str>, host: &str, path: &str) -> Reply {
-    let Some(lan) = &world.lan else { return session::no_lan() };
+pub fn epic_join(
+    world: &World,
+    id: &str,
+    voip_type: Option<&str>,
+    host: &str,
+    path: &str,
+) -> Reply {
+    let Some(lan) = &world.lan else {
+        return session::no_lan();
+    };
     if let Some(t) = voip_type.filter(|t| *t != "session") {
-        let (status, body) = super::not_implemented("GET", host, &format!("{path}?voip_session_type={t}"));
-        return Reply { status, body, etag: None };
+        let (status, body) =
+            super::not_implemented("GET", host, &format!("{path}?voip_session_type={t}"));
+        return Reply {
+            status,
+            body,
+            etag: None,
+        };
     }
     match session::find(lan, id) {
         Some(l) => Reply::ok(credentials(&l.id, world.me)),
@@ -66,7 +89,10 @@ mod tests {
     use super::*;
 
     fn valid_eos_room_name(n: &str) -> bool {
-        !n.is_empty() && n.len() <= 256 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        !n.is_empty()
+            && n.len() <= 256
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }
 
     #[test]
@@ -74,13 +100,25 @@ mod tests {
         let id = "0b2c5e9a-1111-4222-8333-444455556666";
         assert_eq!(room_name(id), format!("rallyhere-{id}"));
         assert_eq!(room_name(id), room_name(id));
-        let odd = ["", "a b", "caf\u{e9}", "../x", "a\0b", &"x".repeat(5000), &"y".repeat(65)];
+        let odd = [
+            "",
+            "a b",
+            "caf\u{e9}",
+            "../x",
+            "a\0b",
+            &"x".repeat(5000),
+            &"y".repeat(65),
+        ];
         for o in odd {
             let n = room_name(o);
             assert!(valid_eos_room_name(&n), "{o:?} -> {n}");
             assert_eq!(n, room_name(o));
         }
-        assert_ne!(room_name("a b"), room_name("a c"), "different odd ids are different rooms");
+        assert_ne!(
+            room_name("a b"),
+            room_name("a c"),
+            "different odd ids are different rooms"
+        );
         assert_ne!(room_name(&"x".repeat(5000)), room_name(&"x".repeat(5001)));
     }
 
@@ -89,14 +127,32 @@ mod tests {
         let (a, b) = (PeerId([1; 16]), PeerId([2; 16]));
         let ja = credentials("s1", a);
         let jb = credentials("s1", b);
-        let keys = ["org_id", "product_id", "environment_id", "sandbox_id", "room_id", "participant_token", "client_base_url", "product_user_id"];
+        let keys = [
+            "org_id",
+            "product_id",
+            "environment_id",
+            "sandbox_id",
+            "room_id",
+            "participant_token",
+            "client_base_url",
+            "product_user_id",
+        ];
         for k in keys {
             assert!(ja.get(k).as_str().is_some_and(|v| !v.is_empty()), "{k}");
         }
         assert_eq!(ja.get("room_id").as_str(), jb.get("room_id").as_str());
-        assert_eq!(ja.get("product_user_id").as_str(), Some(crate::eos::product_user_id(a).as_str()));
-        assert_ne!(ja.get("product_user_id").as_str(), jb.get("product_user_id").as_str());
-        assert_ne!(credentials("s2", a).get("room_id").as_str(), ja.get("room_id").as_str());
+        assert_eq!(
+            ja.get("product_user_id").as_str(),
+            Some(crate::eos::product_user_id(a).as_str())
+        );
+        assert_ne!(
+            ja.get("product_user_id").as_str(),
+            jb.get("product_user_id").as_str()
+        );
+        assert_ne!(
+            credentials("s2", a).get("room_id").as_str(),
+            ja.get("room_id").as_str()
+        );
     }
 
     #[test]

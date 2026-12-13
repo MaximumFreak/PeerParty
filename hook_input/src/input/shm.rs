@@ -8,10 +8,11 @@ use peerparty_core::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use peerparty_protocol::input_shm::{
-    CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_SLOT_SIZE, CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE, CursorBitmapSlot,
-    CursorChannel, FAST_KB_OFFSET, FAST_KB_SIZE, FAST_MOUSE_OFFSET, FAST_MOUSE_SIZE, FastKeyboardBlock,
-    FastMouseBlock, INPUT_BLOCK_SIZE, InputHeader, InputMode, InputSnapshot, MAX_PADS_PER_INSTANCE,
-    MULTI_PADS_OFFSET, MULTI_PADS_SIZE, MultiPadsBlock, VirtualPad,
+    CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_SLOT_SIZE, CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE,
+    CursorBitmapSlot, CursorChannel, FAST_KB_OFFSET, FAST_KB_SIZE, FAST_MOUSE_OFFSET,
+    FAST_MOUSE_SIZE, FastKeyboardBlock, FastMouseBlock, INPUT_BLOCK_SIZE, InputHeader, InputMode,
+    InputSnapshot, MAX_PADS_PER_INSTANCE, MULTI_PADS_OFFSET, MULTI_PADS_SIZE, MultiPadsBlock,
+    VirtualPad,
 };
 use peerparty_protocol::transport::ShmBacking;
 
@@ -30,7 +31,8 @@ static VIEW_NAME: traced::Mutex<String> = traced::Mutex::new("input.shm.view_nam
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// Last complete snapshot read for a block `(base, snapshot)`, returned if the writer is
 /// mid-publish when a reader polls.
-static LAST: traced::Mutex<Option<(usize, InputSnapshot)>> = traced::Mutex::new("input.shm.last", None);
+static LAST: traced::Mutex<Option<(usize, InputSnapshot)>> =
+    traced::Mutex::new("input.shm.last", None);
 /// Last observed `InputMode` (u32::MAX before the first read), so transitions are logged.
 static LAST_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -43,20 +45,34 @@ thread_local! {
 }
 
 type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
-static LAST_PADS: peerparty_core::sync::Mutex<Option<PadsCache>> = peerparty_core::sync::Mutex::new(None);
+static LAST_PADS: peerparty_core::sync::Mutex<Option<PadsCache>> =
+    peerparty_core::sync::Mutex::new(None);
 
 /// Last `(base, header_seq, pad_seq)` observed by this thread, for skipping redundant
 /// seat hashing when neither SHM block changed since the previous `policy()` call.
 pub fn snap_stamp() -> (usize, u32, u32) {
-    let h = SEEN.try_with(std::cell::Cell::get).ok().flatten().map_or((0, 0), |(b, s, _)| (b, s));
-    let p = SEEN_PADS.try_with(std::cell::Cell::get).ok().flatten().map_or(0, |(_, s, ..)| s);
+    let h = SEEN
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .map_or((0, 0), |(b, s, _)| (b, s));
+    let p = SEEN_PADS
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .map_or(0, |(_, s, ..)| s);
     (h.0, h.1, p)
 }
 
 /// Lightweight KB/M reader for `GetAsyncKeyState` / `GetKeyState`: reads only mode,
 /// `INPUT_FLAG_PAD_HELD`, `FastKeyboardBlock`, and `FastMouseBlock` (no 560-byte
 /// `VirtualPad[8]` copy, no `MultiPadsBlock` read, and no seat hashing).
-pub fn read_kbm_fast() -> Option<(InputMode, u32, peerparty_protocol::input_shm::VirtualKeyboard, peerparty_protocol::input_shm::VirtualMouse)> {
+pub fn read_kbm_fast() -> Option<(
+    InputMode,
+    u32,
+    peerparty_protocol::input_shm::VirtualKeyboard,
+    peerparty_protocol::input_shm::VirtualMouse,
+)> {
     if !attached() {
         return None;
     }
@@ -120,15 +136,28 @@ pub fn attach(name: &str) -> bool {
     match open(name) {
         Some((base, size, writable)) => {
             *crate::sys::lock(&LAST) = None;
-            VIEW.store(Box::into_raw(Box::new(View { base, size, writable })), Ordering::Release);
+            VIEW.store(
+                Box::into_raw(Box::new(View {
+                    base,
+                    size,
+                    writable,
+                })),
+                Ordering::Release,
+            );
             *known = name.to_string();
             ATTACHED.store(true, Ordering::Release);
-            log!("input: mapped virtual input block {name} ({size} bytes{})", if writable { ", rw" } else { ", ro" });
+            log!(
+                "input: mapped virtual input block {name} ({size} bytes{})",
+                if writable { ", rw" } else { ", ro" }
+            );
             super::cursor::on_shm_attached();
             true
         }
         None => {
-            log!("input: couldn't map virtual input block {name}{}", crate::sys::wine::tag());
+            log!(
+                "input: couldn't map virtual input block {name}{}",
+                crate::sys::wine::tag()
+            );
             false
         }
     }
@@ -196,8 +225,11 @@ pub fn compositor_hwnd() -> u64 {
         return 0;
     }
     let (base, size) = unsafe { ((*v).base, (*v).size) };
-    let Some(h) = (unsafe { InputHeader::from_raw(base as *const u8, size) }) else { return 0 };
-    u64::from(h.pane.compositor_hwnd_lo.load(Ordering::Acquire)) | (u64::from(h.pane.compositor_hwnd_hi.load(Ordering::Acquire)) << 32)
+    let Some(h) = (unsafe { InputHeader::from_raw(base as *const u8, size) }) else {
+        return 0;
+    };
+    u64::from(h.pane.compositor_hwnd_lo.load(Ordering::Acquire))
+        | (u64::from(h.pane.compositor_hwnd_hi.load(Ordering::Acquire)) << 32)
 }
 
 /// Reads the current snapshot from the mapped input block, if attached.
@@ -290,7 +322,10 @@ pub fn read() -> Option<InputSnapshot> {
                     None => {
                         // Never hand back a torn multi-pad read with `pad_count == 0` /
                         // `wgi_id == 0`, which input layers treat as unplugged pads.
-                        return Some(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() });
+                        return Some(InputSnapshot {
+                            mode: InputMode::BlockAll,
+                            ..Default::default()
+                        });
                     }
                 }
             }
@@ -324,7 +359,10 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
         }
     }
     match mode {
-        InputMode::PassThrough => Some(InputSnapshot { mode: InputMode::PassThrough, ..Default::default() }),
+        InputMode::PassThrough => Some(InputSnapshot {
+            mode: InputMode::PassThrough,
+            ..Default::default()
+        }),
         InputMode::BlockAll => Some(InputSnapshot {
             mode: InputMode::BlockAll,
             flags: header.flags.load(Ordering::Acquire),
@@ -357,11 +395,23 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
                     std::thread::yield_now();
                 }
             }
-            let last = (*crate::sys::lock(&LAST)).filter(|(h, _)| *h == at).map(|(_, s)| s);
+            let last = (*crate::sys::lock(&LAST))
+                .filter(|(h, _)| *h == at)
+                .map(|(_, s)| s);
             crate::log_throttled!(1, |n| {
-                log!("input: the session was writing this copy's input for {TRIES} tries ({n} time(s) so far): {}", if last.is_some() { "the last whole snapshot stands in" } else { "none read yet, its controllers held still for that read" });
+                log!(
+                    "input: the session was writing this copy's input for {TRIES} tries ({n} time(s) so far): {}",
+                    if last.is_some() {
+                        "the last whole snapshot stands in"
+                    } else {
+                        "none read yet, its controllers held still for that read"
+                    }
+                );
             });
-            Some(last.unwrap_or(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() }))
+            Some(last.unwrap_or(InputSnapshot {
+                mode: InputMode::BlockAll,
+                ..Default::default()
+            }))
         }
     }
 }
@@ -370,7 +420,8 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
 /// feedback, falling back to read-only) and verifies its size and `PPIN` magic.
 fn open(name: &str) -> Option<(usize, usize, bool)> {
     use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, VirtualQuery,
+        FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW,
+        VirtualQuery,
     };
     let (base, file_size, writable) = match ShmBacking::parse(name) {
         Some(ShmBacking::FileMmap { path }) => map_file(&path)?,
@@ -378,11 +429,16 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
         None => {
             let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
             let (map, access, writable) = {
-                let rw = unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
+                let rw =
+                    unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
                 if !rw.is_null() {
                     (rw, FILE_MAP_READ | FILE_MAP_WRITE, true)
                 } else {
-                    (unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) }, FILE_MAP_READ, false)
+                    (
+                        unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) },
+                        FILE_MAP_READ,
+                        false,
+                    )
                 }
             };
             if map.is_null() {
@@ -398,15 +454,25 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
     }
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     let got = unsafe {
-        VirtualQuery(base as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        VirtualQuery(
+            base as *const _,
+            &mut info,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
     };
-    let size = if got == 0 { 0 } else { info.RegionSize.min(file_size) };
+    let size = if got == 0 {
+        0
+    } else {
+        info.RegionSize.min(file_size)
+    };
     // SAFETY: mapped and readable for `size` bytes.
     let header = unsafe { InputHeader::from_raw(base as *const u8, size) };
     if !header.is_some_and(InputHeader::valid_magic) {
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
-                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut _ },
+                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: base as *mut _,
+                },
             );
         }
         return None;
@@ -415,14 +481,20 @@ fn open(name: &str) -> Option<(usize, usize, bool)> {
 }
 
 fn open_mapping(name: &str) -> Option<(usize, usize, bool)> {
-    use windows_sys::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW};
+    use windows_sys::Win32::System::Memory::{
+        FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW,
+    };
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let (map, access, writable) = {
         let rw = unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, wide.as_ptr()) };
         if !rw.is_null() {
             (rw, FILE_MAP_READ | FILE_MAP_WRITE, true)
         } else {
-            (unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) }, FILE_MAP_READ, false)
+            (
+                unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) },
+                FILE_MAP_READ,
+                false,
+            )
         }
     };
     if map.is_null() {
@@ -435,12 +507,17 @@ fn open_mapping(name: &str) -> Option<(usize, usize, bool)> {
 
 fn map_file(path: &str) -> Option<(usize, usize, bool)> {
     let path = crate::sys::wine::windows_path(path);
-    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         GetFileSizeEx, OPEN_EXISTING,
     };
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY, PAGE_READWRITE};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY,
+        PAGE_READWRITE,
+    };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let (file, writable) = {
         let rw = unsafe {
@@ -477,7 +554,20 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
     let mut len = 0i64;
     let sized = unsafe { GetFileSizeEx(file, &mut len) } != 0 && len >= INPUT_BLOCK_SIZE as i64;
     let map = if sized {
-        unsafe { CreateFileMappingW(file, std::ptr::null(), if writable { PAGE_READWRITE } else { PAGE_READONLY }, 0, 0, std::ptr::null()) }
+        unsafe {
+            CreateFileMappingW(
+                file,
+                std::ptr::null(),
+                if writable {
+                    PAGE_READWRITE
+                } else {
+                    PAGE_READONLY
+                },
+                0,
+                0,
+                std::ptr::null(),
+            )
+        }
     } else {
         std::ptr::null_mut()
     };
@@ -485,9 +575,25 @@ fn map_file(path: &str) -> Option<(usize, usize, bool)> {
     if map.is_null() {
         return None;
     }
-    let view = unsafe { MapViewOfFile(map, if writable { FILE_MAP_READ | FILE_MAP_WRITE } else { FILE_MAP_READ }, 0, 0, 0) };
+    let view = unsafe {
+        MapViewOfFile(
+            map,
+            if writable {
+                FILE_MAP_READ | FILE_MAP_WRITE
+            } else {
+                FILE_MAP_READ
+            },
+            0,
+            0,
+            0,
+        )
+    };
     unsafe { CloseHandle(map) };
-    Some((view.Value as usize, usize::try_from(len).unwrap_or(usize::MAX), writable))
+    Some((
+        view.Value as usize,
+        usize::try_from(len).unwrap_or(usize::MAX),
+        writable,
+    ))
 }
 
 #[cfg(test)]
@@ -498,7 +604,11 @@ mod tests {
 
     #[test]
     fn file_input_block_maps_and_reads_snapshots() {
-        let path = FileShm::path_in(&std::env::temp_dir(), std::process::id(), &[0x44, 0x22, 0x99, 0x01]);
+        let path = FileShm::path_in(
+            &std::env::temp_dir(),
+            std::process::id(),
+            &[0x44, 0x22, 0x99, 0x01],
+        );
         let _ = std::fs::remove_file(&path);
         let shm = FileShm::create(&path, INPUT_BLOCK_SIZE as u64).unwrap();
         let writer = InputHeader::new();
@@ -521,13 +631,18 @@ mod tests {
         };
         writer.publish(&want);
         let bytes: Vec<u8> = (0..INPUT_BLOCK_SIZE / 4)
-            .flat_map(|i| unsafe { (*(&writer as *const InputHeader as *const u32).add(i)).to_le_bytes() })
+            .flat_map(|i| unsafe {
+                (*(&writer as *const InputHeader as *const u32).add(i)).to_le_bytes()
+            })
             .collect();
         {
             use std::io::Write;
             (&shm.file).write_all(&bytes).unwrap();
         }
-        let backing = ShmBacking::FileMmap { path: path.display().to_string() }.to_env_string();
+        let backing = ShmBacking::FileMmap {
+            path: path.display().to_string(),
+        }
+        .to_env_string();
         let (base, size, _writable) = open(&backing).expect("file input block maps");
         assert_eq!(size, INPUT_BLOCK_SIZE);
         let reader = unsafe { InputHeader::from_raw(base as *const u8, size) }.unwrap();
@@ -536,7 +651,9 @@ mod tests {
         assert_eq!(got.pad, want.pad);
         unsafe {
             windows_sys::Win32::System::Memory::UnmapViewOfFile(
-                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut _ },
+                windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: base as *mut _,
+                },
             );
         }
         shm.remove().unwrap();
@@ -548,11 +665,20 @@ mod tests {
     #[test]
     fn contention_never_reads_a_torn_unplugged_pad() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let whole = |s: &InputSnapshot| s.mode == InputMode::BlockAll || (s.mode == InputMode::Virtual && s.pad.connected);
+        let whole = |s: &InputSnapshot| {
+            s.mode == InputMode::BlockAll || (s.mode == InputMode::Virtual && s.pad.connected)
+        };
         // Stuck mid-write: the session's writer stopped between its two sequence bumps.
         let stuck = InputHeader::new();
         stuck.init();
-        stuck.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, ..Default::default() }, ..Default::default() });
+        stuck.publish(&InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad {
+                connected: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         stuck.seq.fetch_add(1, Ordering::AcqRel);
         for _ in 0..8 {
             let got = read_from(&stuck).unwrap();
@@ -561,23 +687,54 @@ mod tests {
         // A torn read on a different block never inherits `LAST` from an earlier block.
         let other = InputHeader::new();
         other.init();
-        other.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, buttons: 0xBEEF, ..Default::default() }, ..Default::default() });
+        other.publish(&InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad {
+                connected: true,
+                buttons: 0xBEEF,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         assert_eq!(read_from(&other).unwrap().pad.buttons, 0xBEEF);
         let fresh_stuck = InputHeader::new();
         fresh_stuck.init();
-        fresh_stuck.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, ..Default::default() }, ..Default::default() });
+        fresh_stuck.publish(&InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad {
+                connected: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         fresh_stuck.seq.fetch_add(1, Ordering::AcqRel);
         assert_eq!(read_from(&fresh_stuck).unwrap().mode, InputMode::BlockAll);
         // A writer that never stops: every read is whole.
         let busy: &'static InputHeader = Box::leak(Box::new(InputHeader::new()));
         busy.init();
-        busy.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, ..Default::default() }, ..Default::default() });
+        busy.publish(&InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad {
+                connected: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let writer = std::thread::spawn(move || {
             let mut n = 0u32;
             while !stop.load(Ordering::Relaxed) {
                 n = n.wrapping_add(1);
-                busy.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, buttons: n, packet_number: n, ..Default::default() }, ..Default::default() });
+                busy.publish(&InputSnapshot {
+                    mode: InputMode::Virtual,
+                    pad: VirtualPad {
+                        connected: true,
+                        buttons: n,
+                        packet_number: n,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
             }
         });
         let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
@@ -603,6 +760,9 @@ mod tests {
         });
         let got = read_from(&header).unwrap();
         assert_eq!(got.mode, InputMode::BlockAll);
-        assert!(got.is_pad_standby(), "BlockAll must preserve INPUT_FLAG_PAD_STANDBY for startup cloaked standby");
+        assert!(
+            got.is_pad_standby(),
+            "BlockAll must preserve INPUT_FLAG_PAD_STANDBY for startup cloaked standby"
+        );
     }
 }

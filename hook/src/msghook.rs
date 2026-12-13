@@ -14,9 +14,9 @@
 //! takes it drops it, as Windows would. Outside a hook call `CallNextHookEx` answers 0,
 //! so a hook passing it on does no harm.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::OnceLock;
 use peerparty_core::sync::traced::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;
@@ -78,10 +78,21 @@ pub struct MouseHook {
 /// turn or the X button in `mouse_data`'s high word, as Windows puts them there.
 pub fn mouse_hook_struct(hwnd: isize, m: u32, w: usize, screen: (i32, i32)) -> MouseHook {
     let mouse_data = match m {
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => (w as u32) & 0xFFFF_0000,
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => {
+            (w as u32) & 0xFFFF_0000
+        }
         _ => 0,
     };
-    MouseHook { pt: POINT { x: screen.0, y: screen.1 }, hwnd, hit_test: HTCLIENT, extra: 0, mouse_data }
+    MouseHook {
+        pt: POINT {
+            x: screen.0,
+            y: screen.1,
+        },
+        hwnd,
+        hit_test: HTCLIENT,
+        extra: 0,
+        mouse_data,
+    }
 }
 
 /// Pure helper: whether message `m` is one of the client-area mouse messages a
@@ -101,7 +112,11 @@ pub fn screen_point_message(m: u32) -> bool {
 fn procs_for(noted: &[Noted], kind: i32, thread: u32) -> ([usize; MAX_CALLED], usize) {
     let mut out = [0usize; MAX_CALLED];
     let mut n = 0;
-    for x in noted.iter().rev().filter(|x| x.kind == kind && (x.thread == thread || x.thread == 0)) {
+    for x in noted
+        .iter()
+        .rev()
+        .filter(|x| x.kind == kind && (x.thread == thread || x.thread == 0))
+    {
         if n == MAX_CALLED {
             break;
         }
@@ -117,7 +132,12 @@ fn note(hook: isize, kind: i32, proc_: usize, thread: u32) {
     if v.len() >= MAX_NOTED {
         v.remove(0);
     }
-    v.push(Noted { hook, kind, proc_, thread });
+    v.push(Noted {
+        hook,
+        kind,
+        proc_,
+        thread,
+    });
     ANY.store(true, Ordering::Release);
     drop(v);
     // Once per kind.
@@ -126,14 +146,32 @@ fn note(hook: isize, kind: i32, proc_: usize, thread: u32) {
     if TOLD.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         log!(
             "input: the game reads the {} in a hook of its own (SetWindowsHookEx {}, thread {thread}): in split screen its pane's forwarded {} are handed to it",
-            if kind == WH_KEYBOARD { "keyboard" } else { "mouse" },
-            if kind == WH_KEYBOARD { "WH_KEYBOARD" } else { "WH_MOUSE" },
-            if kind == WH_KEYBOARD { "keys" } else { "mouse messages" },
+            if kind == WH_KEYBOARD {
+                "keyboard"
+            } else {
+                "mouse"
+            },
+            if kind == WH_KEYBOARD {
+                "WH_KEYBOARD"
+            } else {
+                "WH_MOUSE"
+            },
+            if kind == WH_KEYBOARD {
+                "keys"
+            } else {
+                "mouse messages"
+            },
         );
     }
 }
 
-fn set_hook(real: Option<&GenericDetour<SetHookFn>>, id: i32, proc_: usize, module: isize, thread: u32) -> isize {
+fn set_hook(
+    real: Option<&GenericDetour<SetHookFn>>,
+    id: i32,
+    proc_: usize,
+    module: isize,
+    thread: u32,
+) -> isize {
     let Some(h) = real else { return 0 };
     let hook = unsafe { h.call(id, proc_, module, thread) };
     if hook != 0 && proc_ != 0 && matches!(id, WH_KEYBOARD | WH_MOUSE) {
@@ -196,7 +234,11 @@ pub fn forwarded_key(w: usize, l: isize) -> bool {
     let took = call(WH_KEYBOARD, w, l);
     if ANY.load(Ordering::Relaxed) {
         crate::log_throttled!(1, |n| {
-            log!("input: a forwarded key went to the game's keyboard hook (n={n}, vk=0x{:02x}{})", w & 0xFF, if took { ", which took it" } else { "" });
+            log!(
+                "input: a forwarded key went to the game's keyboard hook (n={n}, vk=0x{:02x}{})",
+                w & 0xFF,
+                if took { ", which took it" } else { "" }
+            );
         });
     }
     took
@@ -217,7 +259,12 @@ pub fn forwarded_mouse(hwnd: isize, m: u32, w: usize, l: isize) -> bool {
     let mut s = mouse_hook_struct(hwnd, m, w, (pt.x, pt.y));
     let took = call(WH_MOUSE, m as usize, &mut s as *mut MouseHook as isize);
     crate::log_throttled!(1, |n| {
-        log!("input: a forwarded mouse message went to the game's mouse hook (n={n}, message 0x{m:x} at ({}, {}){})", pt.x, pt.y, if took { ", which took it" } else { "" });
+        log!(
+            "input: a forwarded mouse message went to the game's mouse hook (n={n}, message 0x{m:x} at ({}, {}){})",
+            pt.x,
+            pt.y,
+            if took { ", which took it" } else { "" }
+        );
     });
     took
 }
@@ -244,11 +291,36 @@ mod tests {
     #[test]
     fn hooks_are_called_newest_first_for_their_thread_and_kind() {
         let noted = [
-            Noted { hook: 1, kind: WH_KEYBOARD, proc_: 0x10, thread: 7 },
-            Noted { hook: 2, kind: WH_MOUSE, proc_: 0x20, thread: 7 },
-            Noted { hook: 3, kind: WH_KEYBOARD, proc_: 0x30, thread: 8 },
-            Noted { hook: 4, kind: WH_KEYBOARD, proc_: 0x40, thread: 0 },
-            Noted { hook: 5, kind: WH_KEYBOARD, proc_: 0x50, thread: 7 },
+            Noted {
+                hook: 1,
+                kind: WH_KEYBOARD,
+                proc_: 0x10,
+                thread: 7,
+            },
+            Noted {
+                hook: 2,
+                kind: WH_MOUSE,
+                proc_: 0x20,
+                thread: 7,
+            },
+            Noted {
+                hook: 3,
+                kind: WH_KEYBOARD,
+                proc_: 0x30,
+                thread: 8,
+            },
+            Noted {
+                hook: 4,
+                kind: WH_KEYBOARD,
+                proc_: 0x40,
+                thread: 0,
+            },
+            Noted {
+                hook: 5,
+                kind: WH_KEYBOARD,
+                proc_: 0x50,
+                thread: 7,
+            },
         ];
         let (p, n) = procs_for(&noted, WH_KEYBOARD, 7);
         assert_eq!(&p[..n], &[0x50, 0x40, 0x10]);
@@ -263,7 +335,10 @@ mod tests {
         let wheel = mouse_hook_struct(0x99, WM_MOUSEWHEEL, (120usize << 16) | 0x0008, (5, 6));
         assert_eq!(wheel.mouse_data >> 16, 120);
         assert_eq!(wheel.mouse_data & 0xFFFF, 0);
-        assert_eq!((wheel.pt.x, wheel.pt.y, wheel.hwnd, wheel.hit_test), (5, 6, 0x99, HTCLIENT));
+        assert_eq!(
+            (wheel.pt.x, wheel.pt.y, wheel.hwnd, wheel.hit_test),
+            (5, 6, 0x99, HTCLIENT)
+        );
         let x2 = mouse_hook_struct(0x99, WM_XBUTTONDOWN, 2usize << 16, (0, 0));
         assert_eq!(x2.mouse_data >> 16, 2);
         let left = mouse_hook_struct(0x99, 0x0201, 0x0001, (0, 0));
@@ -274,7 +349,14 @@ mod tests {
     fn mouse_hook_struct_matches_windows_layout() {
         // MOUSEHOOKSTRUCTEX: mouseData after the MOUSEHOOKSTRUCT (32 on 64-bit, 20 on 32-bit).
         let off = std::mem::offset_of!(MouseHook, mouse_data);
-        assert_eq!(off, if cfg!(target_pointer_width = "64") { 32 } else { 20 });
+        assert_eq!(
+            off,
+            if cfg!(target_pointer_width = "64") {
+                32
+            } else {
+                20
+            }
+        );
     }
 
     #[test]
@@ -300,7 +382,10 @@ mod tests {
         note(-7, WH_KEYBOARD, proc_ as HookProc as usize, thread);
         assert!(!call(WH_KEYBOARD, 0x41, 0));
         assert_eq!(SEEN.load(Ordering::SeqCst), 0x41);
-        assert!(call(WH_KEYBOARD, 0x42, 1), "a hook answering nonzero takes it");
+        assert!(
+            call(WH_KEYBOARD, 0x42, 1),
+            "a hook answering nonzero takes it"
+        );
         crate::sys::lock(&NOTED).retain(|x| x.hook != -7);
     }
 }

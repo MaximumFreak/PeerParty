@@ -25,8 +25,24 @@ pub struct Layered {
 
 static CLASS: Once = Once::new();
 const CLASS_NAME: &[u16] = &[
-    b'l' as u16, b'a' as u16, b'n' as u16, b'b' as u16, b'r' as u16, b'i' as u16, b'd' as u16, b'g' as u16, b'e' as u16,
-    b'-' as u16, b'o' as u16, b'v' as u16, b'e' as u16, b'r' as u16, b'l' as u16, b'a' as u16, b'y' as u16, 0,
+    b'l' as u16,
+    b'a' as u16,
+    b'n' as u16,
+    b'b' as u16,
+    b'r' as u16,
+    b'i' as u16,
+    b'd' as u16,
+    b'g' as u16,
+    b'e' as u16,
+    b'-' as u16,
+    b'o' as u16,
+    b'v' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'l' as u16,
+    b'a' as u16,
+    b'y' as u16,
+    0,
 ];
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -62,7 +78,11 @@ impl Layered {
         });
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
                 CLASS_NAME.as_ptr(),
                 CLASS_NAME.as_ptr(),
                 WS_POPUP,
@@ -82,7 +102,15 @@ impl Layered {
         let screen = unsafe { GetDC(std::ptr::null_mut()) };
         let dc = unsafe { CreateCompatibleDC(screen) };
         unsafe { ReleaseDC(std::ptr::null_mut(), screen) };
-        Some(Layered { hwnd, dc, bitmap: std::ptr::null_mut(), bits: std::ptr::null_mut(), size: (0, 0), shown: false, pos: (i32::MIN, 0) })
+        Some(Layered {
+            hwnd,
+            dc,
+            bitmap: std::ptr::null_mut(),
+            bits: std::ptr::null_mut(),
+            size: (0, 0),
+            shown: false,
+            pos: (i32::MIN, 0),
+        })
     }
 
     fn ensure(&mut self, w: usize, h: usize) -> bool {
@@ -97,7 +125,16 @@ impl Layered {
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
         let mut bits = std::ptr::null_mut();
-        let bmp = unsafe { CreateDIBSection(self.dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+        let bmp = unsafe {
+            CreateDIBSection(
+                self.dc,
+                &bi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         if bmp.is_null() || bits.is_null() {
             if !bmp.is_null() {
                 unsafe { DeleteObject(bmp) };
@@ -128,7 +165,11 @@ impl Layered {
         let rects: Vec<[usize; 4]> = if full {
             vec![[0, 0, canvas.w, canvas.h]]
         } else {
-            dirty.iter().map(|r| peerparty_launcher_gfx::raster::clamp_rect(*r, canvas.w, canvas.h)).filter(|r| r[0] < r[2] && r[1] < r[3]).collect()
+            dirty
+                .iter()
+                .map(|r| peerparty_launcher_gfx::raster::clamp_rect(*r, canvas.w, canvas.h))
+                .filter(|r| r[0] < r[2] && r[1] < r[3])
+                .collect()
         };
         if rects.is_empty() {
             return;
@@ -136,21 +177,45 @@ impl Layered {
         for &[x0, y0, x1, y1] in &rects {
             for row in y0..y1 {
                 let at = row * canvas.w + x0;
-                unsafe { std::ptr::copy_nonoverlapping(canvas.px.as_ptr().add(at), self.bits.add(at), x1 - x0) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        canvas.px.as_ptr().add(at),
+                        self.bits.add(at),
+                        x1 - x0,
+                    )
+                };
             }
         }
         // Windows takes one rectangle: the one around them all.
         let [x0, y0, x1, y1] = if full {
             [0, 0, canvas.w, canvas.h]
         } else {
-            let u = rects.iter().fold([0i32; 4], |acc, r| peerparty_launcher_gfx::raster::union(acc, [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32]));
+            let u = rects.iter().fold([0i32; 4], |acc, r| {
+                peerparty_launcher_gfx::raster::union(
+                    acc,
+                    [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32],
+                )
+            });
             peerparty_launcher_gfx::raster::clamp_rect(u, canvas.w, canvas.h)
         };
         let pos = POINT { x, y };
-        let size = SIZE { cx: canvas.w as i32, cy: canvas.h as i32 };
+        let size = SIZE {
+            cx: canvas.w as i32,
+            cy: canvas.h as i32,
+        };
         let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let rect = RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let rect = RECT {
+            left: x0 as i32,
+            top: y0 as i32,
+            right: x1 as i32,
+            bottom: y1 as i32,
+        };
         let info = UPDATELAYEREDWINDOWINFO {
             cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
             hdcDst: std::ptr::null_mut(),
@@ -166,7 +231,15 @@ impl Layered {
         unsafe {
             UpdateLayeredWindowIndirect(self.hwnd, &info);
             if full {
-                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
         }
         self.pos = (x, y);

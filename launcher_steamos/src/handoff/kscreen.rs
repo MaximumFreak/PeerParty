@@ -7,7 +7,9 @@ use super::*;
 pub fn is_safe_connector_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 /// Strips ANSI SGR color escape sequences from `kscreen-doctor -o` output.
@@ -47,7 +49,10 @@ pub struct KscreenModeOverride {
 /// `>1080p` connector whose active/preferred mode is capped at `<= 35 Hz` (such as a 4K TV
 /// running at `3840x2160@30Hz` over a USB-C HDMI 1.4 dock). Halves display scanout latency
 /// (`33 ms -> 16.6 ms`) while leaving internal panels and 60+ Hz external displays untouched.
-pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[ConnectorTarget]) -> Vec<KscreenModeOverride> {
+pub fn select_preferred_60hz_modes(
+    kscreen_output: &str,
+    connectors: &[ConnectorTarget],
+) -> Vec<KscreenModeOverride> {
     let clean = strip_ansi_escapes(kscreen_output);
     let wanted: Vec<&str> = connectors
         .iter()
@@ -114,7 +119,10 @@ pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[Connector
         let tokens_str = if let Some(rest) = trimmed.strip_prefix("Modes:") {
             in_modes = true;
             rest
-        } else if in_modes && !trimmed.is_empty() && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        } else if in_modes
+            && !trimmed.is_empty()
+            && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
             trimmed
         } else {
             if !trimmed.is_empty() {
@@ -123,16 +131,28 @@ pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[Connector
             continue;
         };
         for tok in tokens_str.split_whitespace() {
-            let Some((id, spec_raw)) = tok.split_once(':') else { continue };
-            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            let Some((id, spec_raw)) = tok.split_once(':') else {
+                continue;
+            };
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
                 continue;
             }
             let is_cur = spec_raw.contains('*');
             let is_pref = spec_raw.contains('!');
             let spec = spec_raw.trim_end_matches(['*', '!']);
-            let Some((wh, hz_s)) = spec.split_once('@') else { continue };
-            let Some((w_s, h_s)) = wh.split_once('x') else { continue };
-            let (Ok(w), Ok(h), Ok(hz)) = (w_s.parse::<u32>(), h_s.parse::<u32>(), hz_s.parse::<f32>()) else {
+            let Some((wh, hz_s)) = spec.split_once('@') else {
+                continue;
+            };
+            let Some((w_s, h_s)) = wh.split_once('x') else {
+                continue;
+            };
+            let (Ok(w), Ok(h), Ok(hz)) =
+                (w_s.parse::<u32>(), h_s.parse::<u32>(), hz_s.parse::<f32>())
+            else {
                 continue;
             };
             if w > 0 && h > 0 && hz > 0.0 {
@@ -182,4 +202,3 @@ pub fn build_kscreen_doctor_args_with_modes(
 pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> {
     build_kscreen_doctor_args_with_modes(connectors, &[])
 }
-

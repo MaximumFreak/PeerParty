@@ -38,7 +38,6 @@
 //! its copy; a seat whose controller is away goes to a new controller only when no
 //! other seat is free.
 
-
 mod hid;
 mod polling;
 mod seats;
@@ -47,17 +46,17 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use hid::friendly_name_for;
+#[allow(unused_imports)]
+pub(crate) use hid::style_of;
 #[cfg(not(windows))]
 use hid::xinput;
 #[cfg(windows)]
 use hid::xinput_pair;
-#[allow(unused_imports)]
-pub(crate) use hid::style_of;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
 use peerparty_core::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -92,7 +91,15 @@ pub fn home_seq() -> u64 {
 fn quantized_state(s: State) -> (u32, u8, u8, i16, i16, i16, i16) {
     let trig = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let axis = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16) / 16;
-    (s.buttons, trig(s.lt), trig(s.rt), axis(s.lx), axis(s.ly), axis(s.rx), axis(s.ry))
+    (
+        s.buttons,
+        trig(s.lt),
+        trig(s.rt),
+        axis(s.lx),
+        axis(s.ly),
+        axis(s.rx),
+        axis(s.ry),
+    )
 }
 
 /// Writes `next` into `state` and, when the quantized state actually changed, bumps
@@ -224,7 +231,12 @@ impl State {
     /// Whether a player is using the controller: a button down, or a stick or trigger
     /// pushed past half way (a resting stick's drift doesn't count).
     pub fn in_use(self) -> bool {
-        self.buttons != 0 || [self.lx, self.ly, self.rx, self.ry].iter().any(|v| v.abs() > 0.5) || self.lt > 0.5 || self.rt > 0.5
+        self.buttons != 0
+            || [self.lx, self.ly, self.rx, self.ry]
+                .iter()
+                .any(|v| v.abs() > 0.5)
+            || self.lt > 0.5
+            || self.rt > 0.5
     }
 
     /// Like `in_use`, but ignores D-pad directions and Left Stick movement so
@@ -254,7 +266,11 @@ impl State {
         if held != 0 && along(held) > 0.35 {
             return held;
         }
-        let (x, y) = if self.lx.abs() >= self.ly.abs() { (self.lx, 0.0) } else { (0.0, self.ly) };
+        let (x, y) = if self.lx.abs() >= self.ly.abs() {
+            (self.lx, 0.0)
+        } else {
+            (0.0, self.ly)
+        };
         match () {
             _ if x > 0.5 => RIGHT,
             _ if x < -0.5 => LEFT,
@@ -338,8 +354,16 @@ impl Hid {
     /// or another device in `all` has the same (two identical pads with one serial
     /// number), then where it's plugged in. 0 when neither can be had.
     pub(crate) fn key(&self, all: &[Hid]) -> u64 {
-        let shared = all.iter().any(|o| !Arc::ptr_eq(&o.alive, &self.alive) && o.alive.load(Ordering::Relaxed) && o.serial_key == self.serial_key);
-        if self.serial_key != 0 && !shared { self.serial_key } else { self.inst_key }
+        let shared = all.iter().any(|o| {
+            !Arc::ptr_eq(&o.alive, &self.alive)
+                && o.alive.load(Ordering::Relaxed)
+                && o.serial_key == self.serial_key
+        });
+        if self.serial_key != 0 && !shared {
+            self.serial_key
+        } else {
+            self.inst_key
+        }
     }
 }
 
@@ -379,7 +403,10 @@ pub(crate) struct Threads {
 
 impl Threads {
     pub(crate) fn new() -> Arc<Threads> {
-        Arc::new(Threads { stop: AtomicBool::new(false), handles: Mutex::new(Vec::new()) })
+        Arc::new(Threads {
+            stop: AtomicBool::new(false),
+            handles: Mutex::new(Vec::new()),
+        })
     }
 
     /// Whether the threads have been asked to end.
@@ -393,10 +420,14 @@ impl Threads {
         if self.stopping() {
             return false;
         }
-        let Ok(t) = std::thread::Builder::new().name(name.into()).spawn(f) else { return false };
+        let Ok(t) = std::thread::Builder::new().name(name.into()).spawn(f) else {
+            return false;
+        };
         let mut handles = self.handles.lock();
         // The ones that ended (their device went) are joined as new ones start.
-        let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *handles).into_iter().partition(|t| t.is_finished());
+        let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *handles)
+            .into_iter()
+            .partition(|t| t.is_finished());
         *handles = running;
         handles.push(t);
         drop(handles);
@@ -413,7 +444,8 @@ impl Threads {
         let until = Instant::now() + wait;
         let mut handles = std::mem::take(&mut *self.handles.lock());
         loop {
-            let (done, running): (Vec<_>, Vec<_>) = handles.into_iter().partition(|t| t.is_finished());
+            let (done, running): (Vec<_>, Vec<_>) =
+                handles.into_iter().partition(|t| t.is_finished());
             for t in done {
                 let _ = t.join();
             }
@@ -462,7 +494,9 @@ impl Seat {
         match (self, other) {
             (Seat::XInput(a), Seat::XInput(b)) => a == b,
             (Seat::Wgi(a), Seat::Wgi(b)) => a == b,
-            (Seat::Device { path: p, serial: s }, Seat::Device { path: q, serial: t }) => p == q || (*s != 0 && s == t),
+            (Seat::Device { path: p, serial: s }, Seat::Device { path: q, serial: t }) => {
+                p == q || (*s != 0 && s == t)
+            }
             _ => false,
         }
     }
@@ -764,7 +798,6 @@ impl Pads {
         }
     }
 
-
     /// Fires a subtle UI haptic pulse on the active controller when supported (Linux
     /// evdev `FF_RUMBLE` or Windows `XInputSetState`).
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_variables))]
@@ -774,16 +807,19 @@ impl Pads {
             let target = {
                 let hid = self.hid.lock();
                 let active = hid.iter().find(|h| {
-                    h.alive.load(Ordering::Acquire)
-                        && h.ff.is_some()
-                        && h.state.lock().in_use()
+                    h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.state.lock().in_use()
                 });
                 let last_active = self.hid_last_active.as_deref().and_then(|path| {
-                    hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path)
+                    hid.iter().find(|h| {
+                        h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path
+                    })
                 });
                 active
                     .or(last_active)
-                    .or_else(|| hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some()))
+                    .or_else(|| {
+                        hid.iter()
+                            .find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some())
+                    })
                     .and_then(|h| h.ff.clone())
             };
             if let Some(ff) = target {
@@ -797,7 +833,9 @@ impl Pads {
             };
             let now = Instant::now();
             if haptic == Haptic::Tick
-                && self.x_last_tick.is_some_and(|t| now.saturating_duration_since(t) < XINPUT_MIN_TICK_GAP)
+                && self
+                    .x_last_tick
+                    .is_some_and(|t| now.saturating_duration_since(t) < XINPUT_MIN_TICK_GAP)
             {
                 return;
             }
@@ -816,7 +854,10 @@ impl Pads {
                 unsafe { set(prev_slot, &zero) };
             }
             let (dur_ms, strong, weak) = haptic.params();
-            let vib = XInputVibration { left: strong, right: weak };
+            let vib = XInputVibration {
+                left: strong,
+                right: weak,
+            };
             if unsafe { set(slot, &vib) } == 0 {
                 self.x_rumble_until = Some((slot, now + Duration::from_millis(u64::from(dur_ms))));
                 if haptic == Haptic::Tick {
@@ -882,7 +923,6 @@ impl Drop for Pads {
     }
 }
 
-
 /// The buttons in `b`, by name.
 pub fn names(b: u32) -> String {
     let all = [
@@ -902,6 +942,14 @@ pub fn names(b: u32) -> String {
         (LEFT, "Left"),
         (RIGHT, "Right"),
     ];
-    let v: Vec<&str> = all.iter().filter(|(x, _)| b & x != 0).map(|(_, n)| *n).collect();
-    if v.is_empty() { "-".into() } else { v.join(" + ") }
+    let v: Vec<&str> = all
+        .iter()
+        .filter(|(x, _)| b & x != 0)
+        .map(|(_, n)| *n)
+        .collect();
+    if v.is_empty() {
+        "-".into()
+    } else {
+        v.join(" + ")
+    }
 }

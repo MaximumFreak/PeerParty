@@ -95,7 +95,14 @@ struct Channel {
 
 impl Default for Channel {
     fn default() -> Channel {
-        Channel { subscribers: BTreeSet::new(), history: VecDeque::new(), last_id: 0, max_subscribers: 0, publish_subscribers: false, active: std::time::Instant::now() }
+        Channel {
+            subscribers: BTreeSet::new(),
+            history: VecDeque::new(),
+            last_id: 0,
+            max_subscribers: 0,
+            publish_subscribers: false,
+            active: std::time::Instant::now(),
+        }
     }
 }
 
@@ -132,7 +139,13 @@ fn event(code: u8, params: Params) -> EventMsg {
 impl Chat {
     /// A chat client signed in on connection `conn`, as PeerParty player `player` when
     /// known. False when that user id is another player's.
-    pub fn signed_in(&mut self, conn: u64, app: &str, user: &str, player: Option<super::server::Player>) -> bool {
+    pub fn signed_in(
+        &mut self,
+        conn: u64,
+        app: &str,
+        user: &str,
+        player: Option<super::server::Player>,
+    ) -> bool {
         if let Some(p) = player {
             let key = (app.to_string(), user.to_string());
             match self.owners.get(&key) {
@@ -142,20 +155,33 @@ impl Chat {
                     if self.owners.len() >= 4096 {
                         // Ids no connection uses any more go first.
                         let users = &self.users;
-                        self.owners.retain(|(a, u), _| users.values().any(|x| &x.app == a && &x.id == u));
+                        self.owners
+                            .retain(|(a, u), _| users.values().any(|x| &x.app == a && &x.id == u));
                     }
                     self.owners.insert(key, p);
                 }
             }
         }
-        self.users.insert(conn, User { app: app.into(), id: user.into(), friends: BTreeSet::new(), status: ONLINE, message: None });
+        self.users.insert(
+            conn,
+            User {
+                app: app.into(),
+                id: user.into(),
+                friends: BTreeSet::new(),
+                status: ONLINE,
+                message: None,
+            },
+        );
         true
     }
 
     /// Forgets channels nobody is subscribed to that have been quiet for IDLE_KEEP.
     fn expire(&mut self) {
-        self.channels.retain(|_, c| !c.subscribers.is_empty() || (!c.history.is_empty() && c.active.elapsed() < IDLE_KEEP));
-        self.private_ids.retain(|_, (_, active)| active.elapsed() < IDLE_KEEP);
+        self.channels.retain(|_, c| {
+            !c.subscribers.is_empty() || (!c.history.is_empty() && c.active.elapsed() < IDLE_KEEP)
+        });
+        self.private_ids
+            .retain(|_, (_, active)| active.elapsed() < IDLE_KEEP);
     }
 
     /// Whether a new channel may be made.
@@ -172,12 +198,19 @@ impl Chat {
 
     /// The connections of `user` in `app`.
     fn conns_of(&self, app: &str, user: &str) -> Vec<u64> {
-        self.users.iter().filter(|(_, u)| u.app == app && u.id == user).map(|(c, _)| *c).collect()
+        self.users
+            .iter()
+            .filter(|(_, u)| u.app == app && u.id == user)
+            .map(|(c, _)| *c)
+            .collect()
     }
 
     /// The status event `of` sends to someone who has them as a friend.
     fn status_event(u: &User, status: i32, message: Option<&Value>) -> EventMsg {
-        let mut p = vec![(key::SENDER, Value::Str(u.id.clone())), (key::STATUS, Value::Int(status))];
+        let mut p = vec![
+            (key::SENDER, Value::Str(u.id.clone())),
+            (key::STATUS, Value::Int(status)),
+        ];
         if let Some(m) = message {
             p.push((key::MESSAGE, m.clone()));
         }
@@ -186,24 +219,44 @@ impl Chat {
 
     /// Everyone in the same app who listed `user` as a friend.
     fn watchers(&self, app: &str, user: &str) -> Vec<u64> {
-        self.users.iter().filter(|(_, w)| w.app == app && w.friends.contains(user)).map(|(c, _)| *c).collect()
+        self.users
+            .iter()
+            .filter(|(_, w)| w.app == app && w.friends.contains(user))
+            .map(|(c, _)| *c)
+            .collect()
     }
 
     /// The connection went away: it leaves its channels and its friends see it offline.
     pub fn gone(&mut self, conn: u64) -> Events {
-        let Some(u) = self.users.remove(&conn) else { return vec![] };
+        let Some(u) = self.users.remove(&conn) else {
+            return vec![];
+        };
         let mut out = Vec::new();
         for ((app, name), ch) in self.channels.iter_mut() {
             if *app == u.app && ch.subscribers.remove(&conn) && ch.publish_subscribers {
-                let still_in = ch.subscribers.iter().any(|s| self.users.get(s).is_some_and(|x| x.app == u.app && x.id == u.id));
+                let still_in = ch.subscribers.iter().any(|s| {
+                    self.users
+                        .get(s)
+                        .is_some_and(|x| x.app == u.app && x.id == u.id)
+                });
                 if !still_in {
                     for s in &ch.subscribers {
-                        out.push((*s, event(ev::USER_UNSUBSCRIBED, vec![(key::CHANNEL, Value::Str(name.clone())), (key::USER_ID, Value::Str(u.id.clone()))])));
+                        out.push((
+                            *s,
+                            event(
+                                ev::USER_UNSUBSCRIBED,
+                                vec![
+                                    (key::CHANNEL, Value::Str(name.clone())),
+                                    (key::USER_ID, Value::Str(u.id.clone())),
+                                ],
+                            ),
+                        ));
                     }
                 }
             }
         }
-        self.channels.retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
+        self.channels
+            .retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
         // Still online through another connection: no change for friends.
         if self.conns_of(&u.app, &u.id).is_empty() {
             for w in self.watchers(&u.app, &u.id) {
@@ -215,23 +268,39 @@ impl Chat {
 
     /// A Chat operation from a signed-in connection: the result code and the events.
     pub fn op(&mut self, conn: u64, req: &Request) -> (i16, Events) {
-        let Some(u) = self.users.get(&conn) else { return (-3, vec![]) };
+        let Some(u) = self.users.get(&conn) else {
+            return (-3, vec![]);
+        };
         let (app, me) = (u.app.clone(), u.id.clone());
         let p = &req.params;
         let mut out = Events::new();
         self.expire();
         match req.code {
             op::SUBSCRIBE => {
-                let names = param(p, key::CHANNELS).and_then(Value::as_strs).unwrap_or_default();
-                let history = param(p, key::HISTORY_LENGTH).and_then(Value::as_i32).unwrap_or(0);
+                let names = param(p, key::CHANNELS)
+                    .and_then(Value::as_strs)
+                    .unwrap_or_default();
+                let history = param(p, key::HISTORY_LENGTH)
+                    .and_then(Value::as_i32)
+                    .unwrap_or(0);
                 let after = param(p, key::MSG_IDS).and_then(Value::as_ints);
                 let props = param(p, key::PROPERTIES).and_then(props_of);
                 let mut results = Vec::new();
                 for (i, name) in names.iter().enumerate() {
                     let key = (app.clone(), name.clone());
-                    let mine = self.channels.values().filter(|c| c.subscribers.contains(&conn)).count();
+                    let mine = self
+                        .channels
+                        .values()
+                        .filter(|c| c.subscribers.contains(&conn))
+                        .count();
                     let known = self.channels.contains_key(&key);
-                    if (!known && !self.room_for_channel()) || (mine >= MAX_SUBSCRIBED && !self.channels.get(&key).is_some_and(|c| c.subscribers.contains(&conn))) {
+                    if (!known && !self.room_for_channel())
+                        || (mine >= MAX_SUBSCRIBED
+                            && !self
+                                .channels
+                                .get(&key)
+                                .is_some_and(|c| c.subscribers.contains(&conn)))
+                    {
                         results.push(false);
                         continue;
                     }
@@ -243,16 +312,31 @@ impl Chat {
                             ch.publish_subscribers = publish;
                         }
                     }
-                    let full = ch.max_subscribers > 0 && ch.subscribers.len() as i32 >= ch.max_subscribers && !ch.subscribers.contains(&conn);
+                    let full = ch.max_subscribers > 0
+                        && ch.subscribers.len() as i32 >= ch.max_subscribers
+                        && !ch.subscribers.contains(&conn);
                     results.push(!full);
                     if full {
                         continue;
                     }
-                    let was_in = ch.subscribers.iter().any(|s| self.users.get(s).is_some_and(|x| x.app == app && x.id == me));
+                    let was_in = ch.subscribers.iter().any(|s| {
+                        self.users
+                            .get(s)
+                            .is_some_and(|x| x.app == app && x.id == me)
+                    });
                     let newly = ch.subscribers.insert(conn);
                     if newly && !was_in && ch.publish_subscribers {
                         for s in ch.subscribers.iter().filter(|s| **s != conn) {
-                            out.push((*s, event(ev::USER_SUBSCRIBED, vec![(key::CHANNEL, Value::Str(name.clone())), (key::USER_ID, Value::Str(me.clone()))])));
+                            out.push((
+                                *s,
+                                event(
+                                    ev::USER_SUBSCRIBED,
+                                    vec![
+                                        (key::CHANNEL, Value::Str(name.clone())),
+                                        (key::USER_ID, Value::Str(me.clone())),
+                                    ],
+                                ),
+                            ));
                         }
                     }
                     // History: the last n (-1 all), or what came after the given id.
@@ -267,13 +351,21 @@ impl Chat {
                     }
                 }
                 let ok_single = results == [true];
-                let mut params = vec![(key::CHANNELS, Value::Strs(names.clone())), (key::SUBSCRIBE_RESULTS, Value::Bools(results))];
+                let mut params = vec![
+                    (key::CHANNELS, Value::Strs(names.clone())),
+                    (key::SUBSCRIBE_RESULTS, Value::Bools(results)),
+                ];
                 if names.len() == 1 && ok_single {
                     if let Some(ch) = self.channels.get(&(app.clone(), names[0].clone())) {
                         if ch.publish_subscribers {
                             params.push((key::PROPERTIES, props_value(ch)));
                             let mut who = Vec::new();
-                            for id in ch.subscribers.iter().filter_map(|s| self.users.get(s)).map(|u| &u.id) {
+                            for id in ch
+                                .subscribers
+                                .iter()
+                                .filter_map(|s| self.users.get(s))
+                                .map(|u| &u.id)
+                            {
                                 if !who.contains(id) {
                                     who.push(id.clone());
                                 }
@@ -286,27 +378,55 @@ impl Chat {
                 out.insert(0, (conn, event(ev::SUBSCRIBE, params)));
             }
             op::UNSUBSCRIBE => {
-                let names = param(p, key::CHANNELS).and_then(Value::as_strs).unwrap_or_default();
+                let names = param(p, key::CHANNELS)
+                    .and_then(Value::as_strs)
+                    .unwrap_or_default();
                 for name in &names {
                     if let Some(ch) = self.channels.get_mut(&(app.clone(), name.clone())) {
                         if ch.subscribers.remove(&conn) && ch.publish_subscribers {
-                            let still_in = ch.subscribers.iter().any(|s| self.users.get(s).is_some_and(|x| x.app == app && x.id == me));
+                            let still_in = ch.subscribers.iter().any(|s| {
+                                self.users
+                                    .get(s)
+                                    .is_some_and(|x| x.app == app && x.id == me)
+                            });
                             if !still_in {
                                 for s in &ch.subscribers {
-                                    out.push((*s, event(ev::USER_UNSUBSCRIBED, vec![(key::CHANNEL, Value::Str(name.clone())), (key::USER_ID, Value::Str(me.clone()))])));
+                                    out.push((
+                                        *s,
+                                        event(
+                                            ev::USER_UNSUBSCRIBED,
+                                            vec![
+                                                (key::CHANNEL, Value::Str(name.clone())),
+                                                (key::USER_ID, Value::Str(me.clone())),
+                                            ],
+                                        ),
+                                    ));
                                 }
                             }
                         }
                     }
                 }
-                self.channels.retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
-                out.push((conn, event(ev::UNSUBSCRIBE, vec![(key::CHANNELS, Value::Strs(names))])));
+                self.channels
+                    .retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
+                out.push((
+                    conn,
+                    event(ev::UNSUBSCRIBE, vec![(key::CHANNELS, Value::Strs(names))]),
+                ));
             }
             op::PUBLISH => {
-                let Some(name) = param(p, key::CHANNEL).and_then(Value::as_str).map(str::to_owned) else { return (-6, out) };
+                let Some(name) = param(p, key::CHANNEL)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return (-6, out);
+                };
                 let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
                 // Only into a channel one is subscribed to, as Photon Chat has it.
-                let Some(ch) = self.channels.get_mut(&(app.clone(), name.clone())).filter(|c| c.subscribers.contains(&conn)) else {
+                let Some(ch) = self
+                    .channels
+                    .get_mut(&(app.clone(), name.clone()))
+                    .filter(|c| c.subscribers.contains(&conn))
+                else {
                     return (-3, out);
                 };
                 ch.active = std::time::Instant::now();
@@ -324,17 +444,29 @@ impl Chat {
                 }
             }
             op::SEND_PRIVATE => {
-                let Some(to) = param(p, key::USER_ID).and_then(Value::as_str).map(str::to_owned) else { return (-6, out) };
+                let Some(to) = param(p, key::USER_ID)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return (-6, out);
+                };
                 let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
                 let key = private_key(&app, &me, &to);
                 if !self.private_ids.contains_key(&key) && self.private_ids.len() >= MAX_CHANNELS {
                     return (-3, out);
                 }
-                let (last_id, active) = self.private_ids.entry(key).or_insert_with(|| (0, std::time::Instant::now()));
+                let (last_id, active) = self
+                    .private_ids
+                    .entry(key)
+                    .or_insert_with(|| (0, std::time::Instant::now()));
                 *active = std::time::Instant::now();
                 *last_id += 1;
                 let id = *last_id;
-                let base = vec![(key::SENDER, Value::Str(me.clone())), (key::MESSAGE, message), (key::MSG_ID, Value::Int(id))];
+                let base = vec![
+                    (key::SENDER, Value::Str(me.clone())),
+                    (key::MESSAGE, message),
+                    (key::MSG_ID, Value::Int(id)),
+                ];
                 for c in self.conns_of(&app, &to) {
                     out.push((c, event(ev::PRIVATE_MESSAGE, base.clone())));
                 }
@@ -348,9 +480,17 @@ impl Chat {
                 }
             }
             op::UPDATE_STATUS => {
-                let status = param(p, key::STATUS).and_then(Value::as_i32).unwrap_or(ONLINE);
-                let skip = param(p, key::SKIP_MESSAGE).and_then(Value::as_bool).unwrap_or(false);
-                let message = if skip { None } else { Some(param(p, key::MESSAGE).cloned().unwrap_or(Value::Null)) };
+                let status = param(p, key::STATUS)
+                    .and_then(Value::as_i32)
+                    .unwrap_or(ONLINE);
+                let skip = param(p, key::SKIP_MESSAGE)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let message = if skip {
+                    None
+                } else {
+                    Some(param(p, key::MESSAGE).cloned().unwrap_or(Value::Null))
+                };
                 for c in self.conns_of(&app, &me) {
                     if let Some(u) = self.users.get_mut(&c) {
                         u.status = status;
@@ -366,7 +506,9 @@ impl Chat {
                 }
             }
             op::ADD_FRIENDS => {
-                let friends = param(p, key::FRIENDS).and_then(Value::as_strs).unwrap_or_default();
+                let friends = param(p, key::FRIENDS)
+                    .and_then(Value::as_strs)
+                    .unwrap_or_default();
                 if let Some(u) = self.users.get_mut(&conn) {
                     u.friends.extend(friends.iter().cloned());
                 }
@@ -379,7 +521,9 @@ impl Chat {
                 }
             }
             op::REMOVE_FRIENDS => {
-                let friends = param(p, key::FRIENDS).and_then(Value::as_strs).unwrap_or_default();
+                let friends = param(p, key::FRIENDS)
+                    .and_then(Value::as_strs)
+                    .unwrap_or_default();
                 if let Some(u) = self.users.get_mut(&conn) {
                     for f in &friends {
                         u.friends.remove(f);
@@ -387,11 +531,21 @@ impl Chat {
                 }
             }
             op::CHANNEL_HISTORY => {
-                let Some(name) = param(p, key::CHANNEL).and_then(Value::as_str).map(str::to_owned) else { return (-6, out) };
-                let n = param(p, key::HISTORY_LENGTH).and_then(Value::as_i32).unwrap_or(-1);
+                let Some(name) = param(p, key::CHANNEL)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return (-6, out);
+                };
+                let n = param(p, key::HISTORY_LENGTH)
+                    .and_then(Value::as_i32)
+                    .unwrap_or(-1);
                 if let Some(ch) = self.channels.get(&(app.clone(), name.clone())) {
-                    let past: Vec<&(i32, String, Value)> =
-                        if n < 0 { ch.history.iter().collect() } else { ch.history.iter().rev().take(n as usize).rev().collect() };
+                    let past: Vec<&(i32, String, Value)> = if n < 0 {
+                        ch.history.iter().collect()
+                    } else {
+                        ch.history.iter().rev().take(n as usize).rev().collect()
+                    };
                     if !past.is_empty() {
                         out.push((conn, messages_event(&name, &past)));
                     }
@@ -406,15 +560,25 @@ impl Chat {
 
 /// The private conversation key between two users, the same whichever one sends.
 fn private_key(app: &str, a: &str, b: &str) -> (String, String, String) {
-    if a <= b { (app.into(), a.into(), b.into()) } else { (app.into(), b.into(), a.into()) }
+    if a <= b {
+        (app.into(), a.into(), b.into())
+    } else {
+        (app.into(), b.into(), a.into())
+    }
 }
 
 fn messages_event(channel: &str, msgs: &[&(i32, String, Value)]) -> EventMsg {
     event(
         ev::CHAT_MESSAGES,
         vec![
-            (key::MESSAGES, Value::Objects(msgs.iter().map(|m| m.2.clone()).collect())),
-            (key::SENDERS, Value::Strs(msgs.iter().map(|m| m.1.clone()).collect())),
+            (
+                key::MESSAGES,
+                Value::Objects(msgs.iter().map(|m| m.2.clone()).collect()),
+            ),
+            (
+                key::SENDERS,
+                Value::Strs(msgs.iter().map(|m| m.1.clone()).collect()),
+            ),
             (key::CHANNEL, Value::Str(channel.into())),
             (key::MSG_ID, Value::Int(msgs.last().map_or(0, |m| m.0))),
         ],
@@ -428,19 +592,37 @@ fn props_of(v: &Value) -> Option<(i32, bool)> {
         Value::Dict(_, d) => d.clone(),
         _ => return None,
     };
-    let get = |k: u8| pairs.iter().find(|(key, _)| key.as_u8() == Some(k)).map(|(_, v)| v.clone());
+    let get = |k: u8| {
+        pairs
+            .iter()
+            .find(|(key, _)| key.as_u8() == Some(k))
+            .map(|(_, v)| v.clone())
+    };
     Some((
-        get(PROP_MAX_SUBSCRIBERS).and_then(|v| v.as_i32()).unwrap_or(0),
-        get(PROP_PUBLISH_SUBSCRIBERS).and_then(|v| v.as_bool()).unwrap_or(false),
+        get(PROP_MAX_SUBSCRIBERS)
+            .and_then(|v| v.as_i32())
+            .unwrap_or(0),
+        get(PROP_PUBLISH_SUBSCRIBERS)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     ))
 }
 
 fn props_value(ch: &Channel) -> Value {
     Value::Dict(
-        DictTy { key: Ty::Any, val: Ty::Any },
+        DictTy {
+            key: Ty::Any,
+            val: Ty::Any,
+        },
         vec![
-            (Value::Byte(PROP_MAX_SUBSCRIBERS), Value::Int(ch.max_subscribers)),
-            (Value::Byte(PROP_PUBLISH_SUBSCRIBERS), Value::Bool(ch.publish_subscribers)),
+            (
+                Value::Byte(PROP_MAX_SUBSCRIBERS),
+                Value::Int(ch.max_subscribers),
+            ),
+            (
+                Value::Byte(PROP_PUBLISH_SUBSCRIBERS),
+                Value::Bool(ch.publish_subscribers),
+            ),
         ],
     )
 }
@@ -454,7 +636,10 @@ mod tests {
     }
 
     fn codes(e: &Events, to: u64) -> Vec<u8> {
-        e.iter().filter(|(c, _)| *c == to).map(|(_, e)| e.code).collect()
+        e.iter()
+            .filter(|(c, _)| *c == to)
+            .map(|(_, e)| e.code)
+            .collect()
     }
 
     #[test]
@@ -464,37 +649,121 @@ mod tests {
         chat.signed_in(2, "app", "bob", None);
         chat.signed_in(3, "other", "bob", None);
         // Ann subscribes to a channel that publishes its subscribers, then Bob joins.
-        let props = Value::Dict(DictTy { key: Ty::Any, val: Ty::Any }, vec![(Value::Byte(254), Value::Bool(true))]);
-        let (r, e) = chat.op(1, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["lobby".into()])), (key::PROPERTIES, props)]));
+        let props = Value::Dict(
+            DictTy {
+                key: Ty::Any,
+                val: Ty::Any,
+            },
+            vec![(Value::Byte(254), Value::Bool(true))],
+        );
+        let (r, e) = chat.op(
+            1,
+            &req(
+                op::SUBSCRIBE,
+                vec![
+                    (key::CHANNELS, Value::Strs(vec!["lobby".into()])),
+                    (key::PROPERTIES, props),
+                ],
+            ),
+        );
         assert_eq!(r, 0);
         assert_eq!(codes(&e, 1), vec![ev::SUBSCRIBE]);
-        let (_, e) = chat.op(2, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["lobby".into()]))]));
+        let (_, e) = chat.op(
+            2,
+            &req(
+                op::SUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["lobby".into()]))],
+            ),
+        );
         assert_eq!(codes(&e, 1), vec![ev::USER_SUBSCRIBED]);
-        let sub = &e.iter().find(|(c, e)| *c == 2 && e.code == ev::SUBSCRIBE).unwrap().1;
-        assert_eq!(param(&sub.params, key::CHANNEL_SUBSCRIBERS), Some(&Value::Strs(vec!["ann".into(), "bob".into()])));
+        let sub = &e
+            .iter()
+            .find(|(c, e)| *c == 2 && e.code == ev::SUBSCRIBE)
+            .unwrap()
+            .1;
+        assert_eq!(
+            param(&sub.params, key::CHANNEL_SUBSCRIBERS),
+            Some(&Value::Strs(vec!["ann".into(), "bob".into()]))
+        );
         // A message reaches both subscribers; history comes back to a late subscriber.
-        let (_, e) = chat.op(1, &req(op::PUBLISH, vec![(key::CHANNEL, Value::Str("lobby".into())), (key::MESSAGE, Value::Str("hi".into()))]));
+        let (_, e) = chat.op(
+            1,
+            &req(
+                op::PUBLISH,
+                vec![
+                    (key::CHANNEL, Value::Str("lobby".into())),
+                    (key::MESSAGE, Value::Str("hi".into())),
+                ],
+            ),
+        );
         assert_eq!(codes(&e, 1), vec![ev::CHAT_MESSAGES]);
         assert_eq!(codes(&e, 2), vec![ev::CHAT_MESSAGES]);
-        assert_eq!(param(&e[0].1.params, key::SENDERS), Some(&Value::Strs(vec!["ann".into()])));
+        assert_eq!(
+            param(&e[0].1.params, key::SENDERS),
+            Some(&Value::Strs(vec!["ann".into()]))
+        );
         chat.signed_in(4, "app", "cat", None);
-        let (_, e) = chat.op(4, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["lobby".into()])), (key::HISTORY_LENGTH, Value::Int(-1))]));
+        let (_, e) = chat.op(
+            4,
+            &req(
+                op::SUBSCRIBE,
+                vec![
+                    (key::CHANNELS, Value::Strs(vec!["lobby".into()])),
+                    (key::HISTORY_LENGTH, Value::Int(-1)),
+                ],
+            ),
+        );
         assert_eq!(codes(&e, 4), vec![ev::SUBSCRIBE, ev::CHAT_MESSAGES]);
         // A private message: to Bob in this app only, and a copy back naming Bob.
-        let (_, e) = chat.op(1, &req(op::SEND_PRIVATE, vec![(key::USER_ID, Value::Str("bob".into())), (key::MESSAGE, Value::Str("psst".into()))]));
+        let (_, e) = chat.op(
+            1,
+            &req(
+                op::SEND_PRIVATE,
+                vec![
+                    (key::USER_ID, Value::Str("bob".into())),
+                    (key::MESSAGE, Value::Str("psst".into())),
+                ],
+            ),
+        );
         assert_eq!(codes(&e, 2), vec![ev::PRIVATE_MESSAGE]);
         assert!(codes(&e, 3).is_empty());
         let mine = &e.iter().find(|(c, _)| *c == 1).unwrap().1;
-        assert_eq!(param(&mine.params, key::USER_ID), Some(&Value::Str("bob".into())));
+        assert_eq!(
+            param(&mine.params, key::USER_ID),
+            Some(&Value::Str("bob".into()))
+        );
         // Friends: Bob is online at once; his status change and his leaving reach Ann.
-        let (_, e) = chat.op(1, &req(op::ADD_FRIENDS, vec![(key::FRIENDS, Value::Strs(vec!["bob".into(), "nobody".into()]))]));
+        let (_, e) = chat.op(
+            1,
+            &req(
+                op::ADD_FRIENDS,
+                vec![(
+                    key::FRIENDS,
+                    Value::Strs(vec!["bob".into(), "nobody".into()]),
+                )],
+            ),
+        );
         assert_eq!(codes(&e, 1), vec![ev::STATUS_UPDATE]);
-        let (_, e) = chat.op(2, &req(op::UPDATE_STATUS, vec![(key::STATUS, Value::Int(3)), (key::MESSAGE, Value::Str("brb".into()))]));
+        let (_, e) = chat.op(
+            2,
+            &req(
+                op::UPDATE_STATUS,
+                vec![
+                    (key::STATUS, Value::Int(3)),
+                    (key::MESSAGE, Value::Str("brb".into())),
+                ],
+            ),
+        );
         assert_eq!(param(&e[0].1.params, key::STATUS), Some(&Value::Int(3)));
         assert_eq!(e[0].0, 1);
         let e = chat.gone(2);
-        assert!(e.iter().any(|(c, e)| *c == 1 && e.code == ev::USER_UNSUBSCRIBED));
-        assert!(e.iter().any(|(c, e)| *c == 1 && e.code == ev::STATUS_UPDATE && param(&e.params, key::STATUS) == Some(&Value::Int(OFFLINE))));
+        assert!(
+            e.iter()
+                .any(|(c, e)| *c == 1 && e.code == ev::USER_UNSUBSCRIBED)
+        );
+        assert!(e.iter().any(|(c, e)| *c == 1
+            && e.code == ev::STATUS_UPDATE
+            && param(&e.params, key::STATUS) == Some(&Value::Int(OFFLINE))));
     }
 
     #[test]
@@ -504,12 +773,39 @@ mod tests {
             chat.signed_in(c, "app", u, None);
         }
         let props = Value::Hashtable(vec![(Value::Byte(255), Value::Int(1))]);
-        chat.op(1, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["x".into()])), (key::PROPERTIES, props)]));
-        let (_, e) = chat.op(2, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["x".into()]))]));
-        assert_eq!(param(&e[0].1.params, key::SUBSCRIBE_RESULTS), Some(&Value::Bools(vec![false])));
+        chat.op(
+            1,
+            &req(
+                op::SUBSCRIBE,
+                vec![
+                    (key::CHANNELS, Value::Strs(vec!["x".into()])),
+                    (key::PROPERTIES, props),
+                ],
+            ),
+        );
+        let (_, e) = chat.op(
+            2,
+            &req(
+                op::SUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["x".into()]))],
+            ),
+        );
+        assert_eq!(
+            param(&e[0].1.params, key::SUBSCRIBE_RESULTS),
+            Some(&Value::Bools(vec![false]))
+        );
         assert_eq!(chat.op(1, &req(77, vec![])).0, -2);
         // Publishing needs the channel subscribed.
-        let (r, e) = chat.op(2, &req(op::PUBLISH, vec![(key::CHANNEL, Value::Str("x".into())), (key::MESSAGE, Value::Str("hi".into()))]));
+        let (r, e) = chat.op(
+            2,
+            &req(
+                op::PUBLISH,
+                vec![
+                    (key::CHANNEL, Value::Str("x".into())),
+                    (key::MESSAGE, Value::Str("hi".into())),
+                ],
+            ),
+        );
         assert_eq!(r, -3);
         assert!(e.is_empty());
     }
@@ -519,9 +815,18 @@ mod tests {
     fn a_user_id_names_one_player() {
         let mut chat = Chat::default();
         assert!(chat.signed_in(1, "app", "ann", Some([1; 16])));
-        assert!(!chat.signed_in(2, "app", "ann", Some([2; 16])), "another player as Ann");
-        assert!(chat.signed_in(3, "app", "ann", Some([1; 16])), "Ann's second connection");
-        assert!(chat.signed_in(4, "other", "ann", Some([2; 16])), "another app's Ann");
+        assert!(
+            !chat.signed_in(2, "app", "ann", Some([2; 16])),
+            "another player as Ann"
+        );
+        assert!(
+            chat.signed_in(3, "app", "ann", Some([1; 16])),
+            "Ann's second connection"
+        );
+        assert!(
+            chat.signed_in(4, "other", "ann", Some([2; 16])),
+            "another app's Ann"
+        );
     }
 
     #[test]
@@ -532,8 +837,26 @@ mod tests {
         chat.signed_in(3, "app", "bob", None);
         // Consecutive private messages increment MSG_ID across operations instead of
         // being wiped by expire() or colliding with public channels containing ':'.
-        let (_, e1) = chat.op(1, &req(op::SEND_PRIVATE, vec![(key::USER_ID, Value::Str("bob".into())), (key::MESSAGE, Value::Str("m1".into()))]));
-        let (_, e2) = chat.op(2, &req(op::SEND_PRIVATE, vec![(key::USER_ID, Value::Str("ann".into())), (key::MESSAGE, Value::Str("m2".into()))]));
+        let (_, e1) = chat.op(
+            1,
+            &req(
+                op::SEND_PRIVATE,
+                vec![
+                    (key::USER_ID, Value::Str("bob".into())),
+                    (key::MESSAGE, Value::Str("m1".into())),
+                ],
+            ),
+        );
+        let (_, e2) = chat.op(
+            2,
+            &req(
+                op::SEND_PRIVATE,
+                vec![
+                    (key::USER_ID, Value::Str("ann".into())),
+                    (key::MESSAGE, Value::Str("m2".into())),
+                ],
+            ),
+        );
         let id1 = param(&e1[0].1.params, key::MSG_ID);
         let id2 = param(&e2[0].1.params, key::MSG_ID);
         assert_eq!(id1, Some(&Value::Int(1)));
@@ -541,22 +864,65 @@ mod tests {
 
         // Both of Bob's connections subscribe to a channel with PublishSubscribers + MaxSubscribers=2.
         let props = Value::Dict(
-            DictTy { key: Ty::Any, val: Ty::Any },
-            vec![(Value::Byte(PROP_MAX_SUBSCRIBERS), Value::Int(2)), (Value::Byte(PROP_PUBLISH_SUBSCRIBERS), Value::Bool(true))],
+            DictTy {
+                key: Ty::Any,
+                val: Ty::Any,
+            },
+            vec![
+                (Value::Byte(PROP_MAX_SUBSCRIBERS), Value::Int(2)),
+                (Value::Byte(PROP_PUBLISH_SUBSCRIBERS), Value::Bool(true)),
+            ],
         );
-        chat.op(2, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()])), (key::PROPERTIES, props)]));
-        let (_, e) = chat.op(3, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))]));
-        let sub = &e.iter().find(|(c, e)| *c == 3 && e.code == ev::SUBSCRIBE).unwrap().1;
-        assert_eq!(param(&sub.params, key::CHANNEL_SUBSCRIBERS), Some(&Value::Strs(vec!["bob".into()])));
+        chat.op(
+            2,
+            &req(
+                op::SUBSCRIBE,
+                vec![
+                    (key::CHANNELS, Value::Strs(vec!["ann:bob".into()])),
+                    (key::PROPERTIES, props),
+                ],
+            ),
+        );
+        let (_, e) = chat.op(
+            3,
+            &req(
+                op::SUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))],
+            ),
+        );
+        let sub = &e
+            .iter()
+            .find(|(c, e)| *c == 3 && e.code == ev::SUBSCRIBE)
+            .unwrap()
+            .1;
+        assert_eq!(
+            param(&sub.params, key::CHANNEL_SUBSCRIBERS),
+            Some(&Value::Strs(vec!["bob".into()]))
+        );
         assert!(!e.iter().any(|(_, e)| e.code == ev::USER_SUBSCRIBED));
 
         // A third connection is refused because MaxSubscribers=2, and does not receive CHANNEL_SUBSCRIBERS.
-        let (_, refused) = chat.op(1, &req(op::SUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))]));
-        assert_eq!(param(&refused[0].1.params, key::SUBSCRIBE_RESULTS), Some(&Value::Bools(vec![false])));
+        let (_, refused) = chat.op(
+            1,
+            &req(
+                op::SUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))],
+            ),
+        );
+        assert_eq!(
+            param(&refused[0].1.params, key::SUBSCRIBE_RESULTS),
+            Some(&Value::Bools(vec![false]))
+        );
         assert_eq!(param(&refused[0].1.params, key::CHANNEL_SUBSCRIBERS), None);
 
         // Unsubscribing one of Bob's connections while the other stays subscribed does not emit USER_UNSUBSCRIBED.
-        let (_, unsub) = chat.op(2, &req(op::UNSUBSCRIBE, vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))]));
+        let (_, unsub) = chat.op(
+            2,
+            &req(
+                op::UNSUBSCRIBE,
+                vec![(key::CHANNELS, Value::Strs(vec!["ann:bob".into()]))],
+            ),
+        );
         assert!(!unsub.iter().any(|(_, e)| e.code == ev::USER_UNSUBSCRIBED));
     }
 }

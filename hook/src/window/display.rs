@@ -12,7 +12,11 @@ pub(super) fn keep_display_mode(mode: usize) -> Option<i32> {
     if mode != 0 && !TOLD_DISPLAY_MODE.swap(true, Ordering::Relaxed) {
         log!(
             "window: the game changes the display mode (fullscreen): left as it is, as this copy {}",
-            if pane { "is in a pane" } else { "shares the screen with other copies (it has no pane right now)" }
+            if pane {
+                "is in a pane"
+            } else {
+                "shares the screen with other copies (it has no pane right now)"
+            }
         );
     }
     // DISP_CHANGE_SUCCESSFUL.
@@ -53,19 +57,37 @@ pub(super) static CALLERS: Mutex<Vec<(usize, Caller)>> = Mutex::new(Vec::new());
 /// opengl32.dll), past PeerParty's and Windows' own modules on the stack.
 #[inline(never)]
 pub(super) fn from_graphics_driver() -> bool {
-    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleHandleExW,
+    };
     let mut frames = [std::ptr::null_mut(); 12];
-    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let n = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
+            1,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
     let owner = |addr: usize| {
         let mut m = std::ptr::null_mut();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0).then_some(m as usize)
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        (unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) } != 0)
+            .then_some(m as usize)
     };
     let ours = owner(from_graphics_driver as *const () as usize);
     for &f in &frames[..n.min(frames.len())] {
         // Code outside any module (a game's generated code, another program's patch).
-        let Some(m) = owner(f as usize) else { return false };
-        let kind = if Some(m) == ours { Caller::Passed } else { caller_kind(m) };
+        let Some(m) = owner(f as usize) else {
+            return false;
+        };
+        let kind = if Some(m) == ours {
+            Caller::Passed
+        } else {
+            caller_kind(m)
+        };
         match kind {
             Caller::Passed => continue,
             Caller::Driver => return true,
@@ -80,19 +102,31 @@ pub(super) fn caller_kind(m: usize) -> Caller {
         return k;
     }
     let mut buf = [0u16; 520];
-    let len = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(m as _, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let len = unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(
+            m as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
     let path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase();
+    let system = std::env::var("SystemRoot")
+        .unwrap_or_else(|_| r"C:\Windows".into())
+        .to_ascii_lowercase();
     let kind = if path.contains(r"\driverstore\") {
         Caller::Driver
-    } else if path.starts_with(&format!(r"{system}\system32\")) || path.starts_with(&format!(r"{system}\syswow64\")) {
+    } else if path.starts_with(&format!(r"{system}\system32\"))
+        || path.starts_with(&format!(r"{system}\syswow64\"))
+    {
         Caller::Passed
     } else {
         Caller::Other
     };
     if kind == Caller::Driver {
         let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-        log!("window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)");
+        log!(
+            "window: {name} (a graphics driver) asks for the screen's size: it's told the real one, not the pane's (told the pane's, it takes the display for the game's window as fullscreen)"
+        );
     }
     let mut c = crate::sys::lock(&CALLERS);
     if c.len() < 256 {
@@ -119,12 +153,19 @@ pub(super) fn patch_monitor_info(mon: isize, mi: *mut MonitorInfo) {
     if mi.is_null() {
         return;
     }
-    let Some((w, h)) = screen_for_caller() else { return };
+    let Some((w, h)) = screen_for_caller() else {
+        return;
+    };
     let mi = unsafe { &mut *mi };
     if (mi.cb_size as usize) < std::mem::size_of::<MonitorInfo>() {
         return;
     }
-    let r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
+    let r = RECT {
+        left: 0,
+        top: 0,
+        right: clamp_i32(w),
+        bottom: clamp_i32(h),
+    };
     mi.rc_monitor = r;
     mi.rc_work = r;
     // In a pane, EnumDisplayMonitors lists only the pane's monitor: mark it primary so
@@ -141,7 +182,9 @@ pub(super) const DEVMODEW_POSITION: usize = 76;
 pub(super) const DEVMODEA_POSITION: usize = 44;
 
 pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usize, off_h: usize) {
-    if dm.is_null() || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS && mode != 0) {
+    if dm.is_null()
+        || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS && mode != 0)
+    {
         return;
     }
     let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
@@ -149,14 +192,20 @@ pub(super) fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usiz
     if dm_size < needed {
         return;
     }
-    let Some((w, h)) = screen_for_caller() else { return };
+    let Some((w, h)) = screen_for_caller() else {
+        return;
+    };
     unsafe {
         (dm.add(off_w) as *mut u32).write_unaligned(w);
         (dm.add(off_h) as *mut u32).write_unaligned(h);
         // Zero `dmPosition` on ENUM_CURRENT_SETTINGS so copies on secondary monitors (e.g.
         // x = 1920) see virtual origin (0, 0) matching GetMonitorInfo's rcMonitor.
         if mode == ENUM_CURRENT_SETTINGS {
-            let off_pos = if off_size == DEVMODEW_SIZE { DEVMODEW_POSITION } else { DEVMODEA_POSITION };
+            let off_pos = if off_size == DEVMODEW_SIZE {
+                DEVMODEW_POSITION
+            } else {
+                DEVMODEA_POSITION
+            };
             if dm_size >= off_pos + 8 {
                 (dm.add(off_pos) as *mut i32).write_unaligned(0);
                 (dm.add(off_pos + 4) as *mut i32).write_unaligned(0);
@@ -205,10 +254,22 @@ crate::sys::ffi::ffi_fn! {
 /// Whether `spoof_system_metric` changes metric `index`: the rest skip the session's
 /// lock (a game asks for metrics often, most of them not these).
 pub(super) fn spoofed_metric(index: i32) -> bool {
-    matches!(index, SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN | SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN)
+    matches!(
+        index,
+        SM_CXSCREEN
+            | SM_CXFULLSCREEN
+            | SM_CXVIRTUALSCREEN
+            | SM_CYSCREEN
+            | SM_CYFULLSCREEN
+            | SM_CYVIRTUALSCREEN
+    )
 }
 
-fn get_monitor_info_impl(cell: &OnceLock<GenericDetour<GetMonitorInfoFn>>, mon: isize, mi: *mut MonitorInfo) -> i32 {
+fn get_monitor_info_impl(
+    cell: &OnceLock<GenericDetour<GetMonitorInfoFn>>,
+    mon: isize,
+    mi: *mut MonitorInfo,
+) -> i32 {
     let Some(h) = cell.get() else { return 0 };
     let ok = unsafe { h.call(mon, mi) };
     if ok != 0 {
@@ -237,7 +298,8 @@ pub(super) const DEVMODEA_FULL: u16 = 156;
 /// monitor's modes at its current resolution and colour depth, by their real numbers.
 pub(super) static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::new());
 /// Monitor handle `MODE_LISTS` was built for; invalidated whenever a copy moves across monitors.
-pub(super) static MODE_LISTS_MONITOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub(super) static MODE_LISTS_MONITOR: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 
 pub(super) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
     format!("{}:{flags:x}:{dev}", if wide { "w" } else { "a" })
@@ -248,7 +310,14 @@ pub(super) fn mode_list_key(wide: bool, flags: u32, dev: &str) -> String {
 /// other size, as DXGI's and Direct3D 9's lists are. A game that checks its saved
 /// resolution against the list (or picks the largest) finds the pane's. `call(i, buf)`
 /// is the real call for mode `i`; `key` names the display. None: not answered here.
-pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut u8, call: impl Fn(u32, *mut u8) -> i32) -> Option<i32> {
+pub(super) fn pane_mode(
+    key: String,
+    wide: bool,
+    flags: u32,
+    mode: u32,
+    dm: *mut u8,
+    call: impl Fn(u32, *mut u8) -> i32,
+) -> Option<i32> {
     if dm.is_null() || mode == ENUM_CURRENT_SETTINGS || mode == ENUM_REGISTRY_SETTINGS {
         return None;
     }
@@ -258,16 +327,29 @@ pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut
     }
     let (w, h) = modes_for_caller()?;
     let (off_size, off_w, off_h, full) = if wide {
-        (DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT, DEVMODEW_FULL)
+        (
+            DEVMODEW_SIZE,
+            DEVMODEW_PELS_WIDTH,
+            DEVMODEW_PELS_HEIGHT,
+            DEVMODEW_FULL,
+        )
     } else {
-        (DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT, DEVMODEA_FULL)
+        (
+            DEVMODEA_SIZE,
+            DEVMODEA_PELS_WIDTH,
+            DEVMODEA_PELS_HEIGHT,
+            DEVMODEA_FULL,
+        )
     };
     let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
     if dm_size < off_h + 4 {
         return None;
     }
     let key = mode_list_key(wide, flags, &key);
-    let cached = crate::sys::lock(&MODE_LISTS).iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone());
+    let cached = crate::sys::lock(&MODE_LISTS)
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, l)| l.clone());
     let list = match cached {
         Some(l) => l,
         None => {
@@ -276,7 +358,9 @@ pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut
                 buf.fill(0);
                 buf[off_size..off_size + 2].copy_from_slice(&full.to_le_bytes());
             };
-            let read = |buf: &[u8; 512], off: usize| u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+            let read = |buf: &[u8; 512], off: usize| {
+                u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+            };
             fresh(&mut buf);
             if call(ENUM_CURRENT_SETTINGS, buf.as_mut_ptr()) == 0 {
                 return None;
@@ -306,7 +390,9 @@ pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut
     if list.is_empty() {
         return None;
     }
-    let Some(&real) = list.get(mode as usize) else { return Some(0) };
+    let Some(&real) = list.get(mode as usize) else {
+        return Some(0);
+    };
     let ok = call(real, dm);
     if ok != 0 {
         unsafe {
@@ -315,7 +401,10 @@ pub(super) fn pane_mode(key: String, wide: bool, flags: u32, mode: u32, dm: *mut
         }
         static TOLD: AtomicBool = AtomicBool::new(false);
         if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {} refresh rate(s)", list.len());
+            log!(
+                "window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {} refresh rate(s)",
+                list.len()
+            );
         }
     }
     Some(ok)
@@ -363,13 +452,25 @@ impl DisplayChar for u8 {
     }
 }
 
-fn enum_display_impl<C: DisplayChar>(dev: *const C, mode: u32, dm: *mut u8, flags: u32, call: impl Fn(u32, *mut u8) -> i32) -> i32 {
+fn enum_display_impl<C: DisplayChar>(
+    dev: *const C,
+    mode: u32,
+    dm: *mut u8,
+    flags: u32,
+    call: impl Fn(u32, *mut u8) -> i32,
+) -> i32 {
     if let Some(r) = pane_mode(C::display_key(dev), C::WIDE, flags, mode, dm, &call) {
         return r;
     }
     let ok = call(mode, dm);
     if ok != 0 {
-        patch_devmode(mode, dm, C::DEVMODE_SIZE, C::DEVMODE_PELS_WIDTH, C::DEVMODE_PELS_HEIGHT);
+        patch_devmode(
+            mode,
+            dm,
+            C::DEVMODE_SIZE,
+            C::DEVMODE_PELS_WIDTH,
+            C::DEVMODE_PELS_HEIGHT,
+        );
     }
     ok
 }
@@ -436,15 +537,30 @@ pub(crate) fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
     let mut info = MonitorInfoExA {
         base: MonitorInfo {
             cb_size: std::mem::size_of::<MonitorInfoExA>() as u32,
-            rc_monitor: RECT { left: 0, top: 0, right: 0, bottom: 0 },
-            rc_work: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            rc_monitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rc_work: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
             dw_flags: 0,
         },
         sz_device: [0u8; 32],
     };
     let ok = match MONITOR_INFO_A.get() {
         Some(h) => unsafe { h.call(mon, &mut info.base) },
-        None => unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA(mon as _, (&mut info.base as *mut MonitorInfo).cast()) },
+        None => unsafe {
+            windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA(
+                mon as _,
+                (&mut info.base as *mut MonitorInfo).cast(),
+            )
+        },
     };
     (ok != 0 && info.sz_device[0] != 0).then_some(info.sz_device)
 }
@@ -466,4 +582,3 @@ crate::sys::ffi::ffi_fn! {
         1
     }
 }
-

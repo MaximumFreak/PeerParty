@@ -21,30 +21,30 @@
 //! PartyCSharpSDK.Interop) and Party_c.h from the C++ SDK
 //! (nuget.org/packages/Microsoft.PlayFab.PlayFabParty.Cpp.Windows).
 
-
 mod auth;
 mod chat;
 mod endpoints;
 mod exports;
 mod state;
-pub mod xbl;
 #[cfg(test)]
 mod tests;
+pub mod xbl;
 
-
+use peerparty_core::sync::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::LazyLock;
-use peerparty_core::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, Packet, PeerId, SendResult, Value, find_attr, set_attr};
+use peerparty_core::{
+    Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, Packet, PeerId, SendResult, Value,
+    find_attr, set_attr,
+};
 
 use crate::log;
 use crate::net::{self, Front};
 use crate::sys::pe::Export;
-
 
 use exports::{note, resolve};
 
@@ -604,13 +604,18 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance
     // it. Until those have exact signatures, a 32-bit game keeps its own SDK.
     if cfg!(target_arch = "x86") {
-        log!("party-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is");
+        log!(
+            "party-lan: off in 32-bit games (its stand-ins are x64-only for now): {module_name} runs as it is"
+        );
         return HashSet::new();
     }
     crate::host::swap::register(base, module_name, resolve);
     net::subscribe(Front::Party);
     LOADED.store(true, Ordering::Relaxed);
-    let ours = exports.iter().filter(|e| e.name.starts_with("Party")).count();
+    let ours = exports
+        .iter()
+        .filter(|e| e.name.starts_with("Party"))
+        .count();
     log!(
         "party-lan on for {module_name}: {ours} Party functions are PeerParty's (chat carried; transcription and text-to-speech report unsupported)"
     );
@@ -618,7 +623,9 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
 }
 
 fn trace(name: &str, detail: impl FnOnce() -> String) {
-    crate::log::throttled(name, 4, |n| log!("party-lan call {name} n={n} {}", detail()));
+    crate::log::throttled(name, 4, |n| {
+        log!("party-lan call {name} n={n} {}", detail())
+    });
 }
 
 // ---- helpers ----
@@ -646,7 +653,14 @@ fn descriptor_for(guid: &str) -> Descriptor {
 
 fn new_guid() -> String {
     let h = PeerId::random().hex();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 fn uid_of(peer: PeerId) -> u16 {
@@ -673,7 +687,11 @@ fn published_uids(lan: &peerparty_core::Lan, guid: &str) -> HashMap<PeerId, u16>
         .map(|l| {
             l.members
                 .iter()
-                .filter_map(|m| peerparty_core::find_attr(&m.attrs, UID_KEY).and_then(|a| a.value.text().parse::<u16>().ok()).map(|u| (m.id, u)))
+                .filter_map(|m| {
+                    peerparty_core::find_attr(&m.attrs, UID_KEY)
+                        .and_then(|a| a.value.text().parse::<u16>().ok())
+                        .map(|u| (m.id, u))
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -700,7 +718,10 @@ unsafe fn invitation_entities(c: *const InvitationConfig) -> Vec<String> {
     if p.is_null() {
         return Vec::new();
     }
-    (0..n.min(1024) as usize).map(|i| unsafe { text(*p.add(i)) }).filter(|e| !e.is_empty()).collect()
+    (0..n.min(1024) as usize)
+        .map(|i| unsafe { text(*p.add(i)) })
+        .filter(|e| !e.is_empty())
+        .collect()
 }
 
 unsafe fn put<T>(out: *mut T, v: T) {
@@ -744,12 +765,23 @@ impl State {
         let at = data.as_mut_ptr() as *mut T;
         unsafe { at.write(c) };
         let t: Vec<usize> = texts.iter().map(|t| t.as_ptr() as usize).collect();
-        fix(unsafe { &mut *at }, bytes.as_ptr() as usize, ptrs.as_ptr() as usize, &t);
+        fix(
+            unsafe { &mut *at },
+            bytes.as_ptr() as usize,
+            ptrs.as_ptr() as usize,
+            &t,
+        );
         self.queue_change(data, bytes, ptrs, texts);
     }
 
     #[inline(never)]
-    fn queue_change(&mut self, data: Box<[u64]>, bytes: Vec<u8>, ptrs: Vec<usize>, texts: Vec<CString>) {
+    fn queue_change(
+        &mut self,
+        data: Box<[u64]>,
+        bytes: Vec<u8>,
+        ptrs: Vec<usize>,
+        texts: Vec<CString>,
+    ) {
         let ptr = data.as_ptr() as usize;
         self.queue.push(Change {
             _data: data,
@@ -759,7 +791,6 @@ impl State {
             _texts: texts,
         });
     }
-
 }
 
 /// Zeroed words for a change of `size` bytes and the union room after it.
@@ -767,4 +798,3 @@ impl State {
 fn change_room(size: usize) -> Box<[u64]> {
     vec![0u64; (size + UNION_ROOM).div_ceil(8)].into_boxed_slice()
 }
-

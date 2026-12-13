@@ -54,10 +54,10 @@
 //! com.unity.services.vivox package (16.11.0) for the order Unity expects and the
 //! session sequence. No code was taken.
 
+use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::traced::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Lan, PeerId};
@@ -274,12 +274,18 @@ impl Out {
                 ((p + MSG_CREATE_TIME) as *mut u64).write_unaligned(now_ms());
             }
         }
-        Out { p, owned: Vec::new() }
+        Out {
+            p,
+            owned: Vec::new(),
+        }
     }
 
     fn response(req: usize, kind: i32, owned: bool) -> Out {
         let mut o = Out::new(MSG_RESPONSE);
-        o.i32(RESP_TYPE, kind).i32(RESP_RETURN_CODE, 0).i32(RESP_STATUS_CODE, 0).ptr(RESP_REQUEST, req);
+        o.i32(RESP_TYPE, kind)
+            .i32(RESP_RETURN_CODE, 0)
+            .i32(RESP_STATUS_CODE, 0)
+            .ptr(RESP_REQUEST, req);
         if owned {
             o.owned.push(req);
         }
@@ -328,7 +334,10 @@ impl Out {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 // ---- URIs, positional properties, the fade ----
@@ -398,7 +407,11 @@ fn fade(p: &Props, distance: f64) -> f64 {
         3 => (d / c).powf(-p.rolloff),
         _ => c / (c + p.rolloff * (d - c)),
     };
-    if g.is_finite() { g.clamp(0.0, 1.0) } else { 0.0 }
+    if g.is_finite() {
+        g.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -406,7 +419,11 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// Where a speaker is for a listener facing `at` with `up` overhead: -1 (left) to 1
@@ -416,13 +433,21 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn pan(listener: [f64; 3], at: [f64; 3], up: [f64; 3], speaker: [f64; 3]) -> f64 {
     let right = cross(up, at);
     let r = distance(right, [0.0; 3]);
-    let rel = [speaker[0] - listener[0], speaker[1] - listener[1], speaker[2] - listener[2]];
+    let rel = [
+        speaker[0] - listener[0],
+        speaker[1] - listener[1],
+        speaker[2] - listener[2],
+    ];
     let d = distance(rel, [0.0; 3]);
     if !(r > 1e-6 && d > 1e-6) {
         return 0.0;
     }
     let p = (rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2]) / (r * d);
-    if p.is_finite() { p.clamp(-1.0, 1.0) } else { 0.0 }
+    if p.is_finite() {
+        p.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn hello(name: &str, display: &str) -> Vec<u8> {
@@ -553,12 +578,14 @@ impl Default for State {
     }
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("voice.vivox.x64.state", Default::default()));
+static STATE: LazyLock<Mutex<State>> =
+    LazyLock::new(|| Mutex::new("voice.vivox.x64.state", Default::default()));
 /// Requests allocated by PeerParty's `vx_req_*_create` hooks that haven't yet been
 /// handed to an `Out` response or freed via `destroy_req`. Only these may be passed to
 /// `HeapFree(GetProcessHeap(), ...)`: unintercepted `vx_req_*_create` exports allocate
 /// on the real Vivox DLL's own heap.
-static OWNED_REQS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new("voice.vivox.x64.owned_reqs", Default::default()));
+static OWNED_REQS: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new("voice.vivox.x64.owned_reqs", Default::default()));
 
 fn alloc_req(kind: i32) -> usize {
     let p = heap_alloc(REQ_SIZE);
@@ -608,10 +635,17 @@ fn active() -> bool {
 
 /// vivoxsdk.dll loaded: its functions come to PeerParty (decided per call later).
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
-    let _ = REAL.set(exports.iter().map(|e| (e.name.clone(), e.addr as usize)).collect());
+    let _ = REAL.set(
+        exports
+            .iter()
+            .map(|e| (e.name.clone(), e.addr as usize))
+            .collect(),
+    );
     SDK_BASE.store(base, Ordering::Relaxed);
     crate::host::swap::register(base, module_name, resolve);
-    log!("vivox: {module_name} found; its voice calls come to PeerParty once the game starts Vivox");
+    log!(
+        "vivox: {module_name} found; its voice calls come to PeerParty once the game starts Vivox"
+    );
     // The SDK's own code is never patched: its exports are taken over by name only.
     exports.iter().map(|e| e.addr as usize).collect()
 }
@@ -800,7 +834,9 @@ fn issue(req: usize) -> i32 {
         return E_NOT_INITIALIZED;
     }
     let kind = unsafe { rd_i32(req, REQ_TYPE) };
-    crate::log::throttled_key(("vivox request", &kind), 3, |n| log!("vivox request {} n={n}", request_name(kind)));
+    crate::log::throttled_key(("vivox request", &kind), 3, |n| {
+        log!("vivox request {} n={n}", request_name(kind))
+    });
     let lan = net::lan();
     let outs = s.handle(lan, req, kind);
     s.queue.extend(outs);
@@ -813,7 +849,9 @@ impl State {
         match kind {
             req::CONNECTOR_CREATE => {
                 let handle = unsafe { rd_str(req, CONNECTOR_CREATE_HANDLE) };
-                outs[0].str(CONNECTOR_RESP_HANDLE, &handle).str(CONNECTOR_RESP_VERSION, "peerparty");
+                outs[0]
+                    .str(CONNECTOR_RESP_HANDLE, &handle)
+                    .str(CONNECTOR_RESP_VERSION, "peerparty");
             }
             req::CONNECTOR_INITIATE_SHUTDOWN => {}
             req::ACCOUNT_ANONYMOUS_LOGIN => {
@@ -823,25 +861,34 @@ impl State {
                 log!("vivox: logged in as {name} ({display})");
                 for state in [LOGGING_IN, LOGGED_IN] {
                     let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);
-                    e.i32(LOGIN_EVT_STATE, state).str(LOGIN_EVT_ACCOUNT, &handle);
+                    e.i32(LOGIN_EVT_STATE, state)
+                        .str(LOGIN_EVT_ACCOUNT, &handle);
                     outs.push(e);
                 }
                 let mut c = Out::event(evt::CONNECTION_STATE_CHANGED);
-                c.i32(CONNECTION_EVT_STATE, CONNECTION_CONNECTED).str(CONNECTION_EVT_ACCOUNT, &handle);
+                c.i32(CONNECTION_EVT_STATE, CONNECTION_CONNECTED)
+                    .str(CONNECTION_EVT_ACCOUNT, &handle);
                 outs.push(c);
                 self.accounts.insert(handle, Account { name, display });
             }
             req::ACCOUNT_LOGOUT => {
                 let handle = unsafe { rd_str(req, LOGOUT_ACCOUNT_HANDLE) };
                 let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);
-                e.i32(LOGIN_EVT_STATE, LOGGING_OUT).str(LOGIN_EVT_ACCOUNT, &handle);
+                e.i32(LOGIN_EVT_STATE, LOGGING_OUT)
+                    .str(LOGIN_EVT_ACCOUNT, &handle);
                 outs.push(e);
-                let mine: Vec<String> = self.sessions.iter().filter(|(_, v)| v.account == handle).map(|(k, _)| k.clone()).collect();
+                let mine: Vec<String> = self
+                    .sessions
+                    .iter()
+                    .filter(|(_, v)| v.account == handle)
+                    .map(|(k, _)| k.clone())
+                    .collect();
                 for h in mine {
                     outs.extend(self.leave(lan, &h));
                 }
                 let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);
-                e.i32(LOGIN_EVT_STATE, LOGGED_OUT).str(LOGIN_EVT_ACCOUNT, &handle);
+                e.i32(LOGIN_EVT_STATE, LOGGED_OUT)
+                    .str(LOGIN_EVT_ACCOUNT, &handle);
                 outs.push(e);
                 self.accounts.remove(&handle);
                 log!("vivox: logged out");
@@ -857,14 +904,17 @@ impl State {
                 if self.sessions.contains_key(&h) {
                     outs.extend(self.leave(lan, &h));
                 } else {
-                    outs[0].i32(RESP_RETURN_CODE, 1).i32(RESP_STATUS_CODE, E_NO_EXIST);
+                    outs[0]
+                        .i32(RESP_RETURN_CODE, 1)
+                        .i32(RESP_STATUS_CODE, E_NO_EXIST);
                 }
             }
             req::SESSION_SET_3D_POSITION => {
                 let h = unsafe { rd_str(req, POS_SESSION) };
                 let speaker = unsafe { rd_vec3(req, POS_SPEAKER) };
                 let listener = unsafe { rd_vec3(req, POS_LISTENER) };
-                let facing = unsafe { (rd_vec3(req, POS_LISTENER_AT), rd_vec3(req, POS_LISTENER_UP)) };
+                let facing =
+                    unsafe { (rd_vec3(req, POS_LISTENER_AT), rd_vec3(req, POS_LISTENER_UP)) };
                 if let Some(sess) = self.sessions.get_mut(&h) {
                     if speaker.iter().all(|v| v.is_finite()) {
                         if sess.speaker != Some(speaker) {
@@ -875,7 +925,9 @@ impl State {
                     if listener.iter().all(|v| v.is_finite()) {
                         sess.listener = Some(listener);
                     }
-                    if facing.0.iter().all(|v| v.is_finite()) && facing.1.iter().all(|v| v.is_finite()) {
+                    if facing.0.iter().all(|v| v.is_finite())
+                        && facing.1.iter().all(|v| v.is_finite())
+                    {
                         sess.facing = Some(facing);
                     }
                     let peers: Vec<PeerId> = sess.remotes.keys().copied().collect();
@@ -886,7 +938,10 @@ impl State {
             }
             req::CONNECTOR_MUTE_LOCAL_MIC => {
                 self.mic_muted = unsafe { rd_i32(req, MUTE_LEVEL) } != 0;
-                log!("vivox: microphone {}", if self.mic_muted { "muted" } else { "on" });
+                log!(
+                    "vivox: microphone {}",
+                    if self.mic_muted { "muted" } else { "on" }
+                );
                 self.apply_sending();
             }
             req::CONNECTOR_MUTE_LOCAL_SPEAKER => {
@@ -906,24 +961,37 @@ impl State {
                 self.apply_volumes();
             }
             req::AUX_SET_MIC_LEVEL => {
-                crate::log_gap!("vivox", "microphone level (PeerParty's microphone level is automatic)");
+                crate::log_gap!(
+                    "vivox",
+                    "microphone level (PeerParty's microphone level is automatic)"
+                );
             }
             req::SESSION_SET_PARTICIPANT_MUTE_FOR_ME => {
                 let h = unsafe { rd_str(req, MUTE_FOR_ME_SESSION) };
                 let uri = unsafe { rd_str(req, MUTE_FOR_ME_URI) };
                 let mute = unsafe { rd_i32(req, MUTE_FOR_ME_MUTE) } != 0;
                 let found = self.sessions.get_mut(&h).and_then(|sess| {
-                    let p = sess.remotes.iter_mut().find(|(_, r)| r.uri == uri).map(|(p, r)| {
-                        r.muted = mute;
-                        *p
-                    })?;
+                    let p = sess
+                        .remotes
+                        .iter_mut()
+                        .find(|(_, r)| r.uri == uri)
+                        .map(|(p, r)| {
+                            r.muted = mute;
+                            *p
+                        })?;
                     voice::set_receiving(&sess.room, Some(p), !mute);
                     outs.push(sess.updated(Some(p)));
                     Some(p)
                 });
                 crate::log::throttled_key(("vivox mute for me", &uri), 20, |n| match found {
-                    Some(_) => log!("vivox: the game {} {uri} for this player n={n}", if mute { "muted" } else { "unmuted" }),
-                    None => log!("vivox: the game {} {uri}, who isn't in that channel n={n}", if mute { "muted" } else { "unmuted" }),
+                    Some(_) => log!(
+                        "vivox: the game {} {uri} for this player n={n}",
+                        if mute { "muted" } else { "unmuted" }
+                    ),
+                    None => log!(
+                        "vivox: the game {} {uri}, who isn't in that channel n={n}",
+                        if mute { "muted" } else { "unmuted" }
+                    ),
                 });
             }
             req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME => {
@@ -931,17 +999,23 @@ impl State {
                 let uri = unsafe { rd_str(req, VOLUME_FOR_ME_URI) };
                 let v = unsafe { rd_i32(req, VOLUME_FOR_ME_VOLUME) }.clamp(0, 100);
                 if let Some(sess) = self.sessions.get_mut(&h) {
-                    let found = sess.remotes.iter_mut().find(|(_, r)| r.uri == uri).map(|(p, r)| {
-                        r.volume = v;
-                        *p
-                    });
+                    let found =
+                        sess.remotes
+                            .iter_mut()
+                            .find(|(_, r)| r.uri == uri)
+                            .map(|(p, r)| {
+                                r.volume = v;
+                                *p
+                            });
                     if let Some(p) = found {
                         sess.apply_gain(p);
                         outs.push(sess.updated(Some(p)));
                     }
                 }
                 crate::log::throttled_key(("vivox volume for me", &uri), 20, |n| {
-                    log!("vivox: the game set {uri} to volume {v} (50 unchanged) for this player n={n}")
+                    log!(
+                        "vivox: the game set {uri} to volume {v} (50 unchanged) for this player n={n}"
+                    )
                 });
             }
             req::SESSIONGROUP_SET_TX_ALL_SESSIONS => {
@@ -970,17 +1044,26 @@ impl State {
                 let side = snap.side(output);
                 if let voice::Choice::Device(id) = &choice {
                     if side.get(id).is_none() {
-                        log!("vivox: the game chose a device Windows doesn't have now ('{id}'); the default communications device plays until it's back");
+                        log!(
+                            "vivox: the game chose a device Windows doesn't have now ('{id}'); the default communications device plays until it's back"
+                        );
                     }
                 }
-                let open = side.effective(&choice).map(|e| e.id.clone()).unwrap_or_default();
+                let open = side
+                    .effective(&choice)
+                    .map(|e| e.id.clone())
+                    .unwrap_or_default();
                 voice::choose_device(output, choice);
                 outs[0].str(SET_DEVICE_RESP_OPEN, &open);
             }
             req::ACCOUNT_CONTROL_COMMUNICATIONS => {
                 let op = unsafe { rd_i32(req, COMMS_OPERATION) };
                 let uris = unsafe { rd_str(req, COMMS_USER_URIS) };
-                let names: Vec<String> = uris.split('\n').map(|u| account_name_of(u.trim())).filter(|n| !n.is_empty()).collect();
+                let names: Vec<String> = uris
+                    .split('\n')
+                    .map(|u| account_name_of(u.trim()))
+                    .filter(|n| !n.is_empty())
+                    .collect();
                 let answer = match op {
                     COMMS_BLOCK | COMMS_UNBLOCK => {
                         for n in &names {
@@ -1004,7 +1087,13 @@ impl State {
                 outs[0].str(COMMS_RESP_BLOCKED_URIS, &answer);
             }
             _ => {
-                crate::log::gap("vivox", &format!("request {} (answered as done, nothing carried)", request_name(kind)));
+                crate::log::gap(
+                    "vivox",
+                    &format!(
+                        "request {} (answered as done, nothing carried)",
+                        request_name(kind)
+                    ),
+                );
             }
         }
         outs
@@ -1027,7 +1116,12 @@ impl State {
         let props = props_of(&uri);
         log!(
             "vivox: joined channel {uri} as {self_uri} (audio={audio} text={text}{})",
-            props.map(|p| format!(", positional: audible {} m, full volume within {} m, fade model {}", p.audible, p.conversational, p.model)).unwrap_or_default()
+            props
+                .map(|p| format!(
+                    ", positional: audible {} m, full volume within {} m, fade model {}",
+                    p.audible, p.conversational, p.model
+                ))
+                .unwrap_or_default()
         );
         if audio {
             if let Some(lan) = lan {
@@ -1060,13 +1154,18 @@ impl State {
         if audio {
             for state in [MEDIA_CONNECTING, MEDIA_CONNECTED] {
                 let mut e = Out::event(evt::MEDIA_STREAM_UPDATED);
-                e.str(EVT_GROUP, &group).str(EVT_SESSION, &handle).i32(MEDIA_EVT_STATE, state);
+                e.str(EVT_GROUP, &group)
+                    .str(EVT_SESSION, &handle)
+                    .i32(MEDIA_EVT_STATE, state);
                 outs.push(e);
             }
         }
         if text {
             let mut e = Out::event(evt::TEXT_STREAM_UPDATED);
-            e.str(EVT_GROUP, &group).str(EVT_SESSION, &handle).i32(TEXT_EVT_ENABLED, 1).i32(TEXT_EVT_STATE, TEXT_CONNECTED);
+            e.str(EVT_GROUP, &group)
+                .str(EVT_SESSION, &handle)
+                .i32(TEXT_EVT_ENABLED, 1)
+                .i32(TEXT_EVT_STATE, TEXT_CONNECTED);
             outs.push(e);
         }
         let mut me = Out::event(evt::PARTICIPANT_ADDED);
@@ -1093,7 +1192,9 @@ impl State {
     }
 
     fn leave(&mut self, lan: Option<&'static Lan>, handle: &str) -> Vec<Out> {
-        let Some(sess) = self.sessions.remove(handle) else { return vec![] };
+        let Some(sess) = self.sessions.remove(handle) else {
+            return vec![];
+        };
         // Two channels can be one room (a positional one and its plain twin): the room
         // stays while another session is in it.
         if let Some(lan) = lan
@@ -1108,29 +1209,48 @@ impl State {
         for r in sess.remotes.values() {
             outs.push(sess.removed(&r.uri, &r.name, false));
         }
-        let name = self.accounts.get(&sess.account).map(|a| a.name.clone()).unwrap_or_default();
+        let name = self
+            .accounts
+            .get(&sess.account)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         outs.push(sess.removed(&sess.me, &name, true));
         if sess.audio {
             for state in [MEDIA_DISCONNECTING, MEDIA_DISCONNECTED] {
                 let mut e = Out::event(evt::MEDIA_STREAM_UPDATED);
-                e.str(EVT_GROUP, &sess.group).str(EVT_SESSION, handle).i32(MEDIA_EVT_STATE, state);
+                e.str(EVT_GROUP, &sess.group)
+                    .str(EVT_SESSION, handle)
+                    .i32(MEDIA_EVT_STATE, state);
                 outs.push(e);
             }
         }
         if sess.text {
             let mut e = Out::event(evt::TEXT_STREAM_UPDATED);
-            e.str(EVT_GROUP, &sess.group).str(EVT_SESSION, handle).i32(TEXT_EVT_STATE, TEXT_DISCONNECTED);
+            e.str(EVT_GROUP, &sess.group)
+                .str(EVT_SESSION, handle)
+                .i32(TEXT_EVT_STATE, TEXT_DISCONNECTED);
             outs.push(e);
         }
         let mut e = Out::event(evt::SESSION_REMOVED);
-        e.str(EVT_GROUP, &sess.group).str(EVT_SESSION, handle).str(REMOVED_EVT_URI, &sess.uri);
+        e.str(EVT_GROUP, &sess.group)
+            .str(EVT_SESSION, handle)
+            .str(REMOVED_EVT_URI, &sess.uri);
         outs.push(e);
         outs
     }
 
     fn blocked_uris(&self) -> String {
-        let domain = self.sessions.values().next().map(|s| s.domain.clone()).unwrap_or_default();
-        self.blocked.iter().map(|n| account_uri(n, &domain)).collect::<Vec<_>>().join("\n")
+        let domain = self
+            .sessions
+            .values()
+            .next()
+            .map(|s| s.domain.clone())
+            .unwrap_or_default();
+        self.blocked
+            .iter()
+            .map(|n| account_uri(n, &domain))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Our audio goes to the channels transmission is set to, unless muted.
@@ -1164,7 +1284,11 @@ impl State {
     fn apply_blocks(&self) {
         for sess in self.sessions.values() {
             for (p, r) in &sess.remotes {
-                voice::set_blocked(&sess.room, *p, self.blocked.contains(&account_name_of(&r.name)));
+                voice::set_blocked(
+                    &sess.room,
+                    *p,
+                    self.blocked.contains(&account_name_of(&r.name)),
+                );
             }
         }
     }
@@ -1183,10 +1307,22 @@ fn choice_of(key: &str) -> voice::Choice {
 /// current entry is the choice, the effective one the device it comes to.
 fn fill_devices(o: &mut Out, side: &voice::Side, chosen: &voice::Choice) {
     let mut entries = vec![
-        (DEFAULT_SYSTEM.to_string(), DEFAULT_SYSTEM.to_string(), DEVICE_DEFAULT_SYSTEM),
-        (DEFAULT_COMMUNICATION.to_string(), DEFAULT_COMMUNICATION.to_string(), DEVICE_DEFAULT_COMMUNICATION),
+        (
+            DEFAULT_SYSTEM.to_string(),
+            DEFAULT_SYSTEM.to_string(),
+            DEVICE_DEFAULT_SYSTEM,
+        ),
+        (
+            DEFAULT_COMMUNICATION.to_string(),
+            DEFAULT_COMMUNICATION.to_string(),
+            DEVICE_DEFAULT_COMMUNICATION,
+        ),
     ];
-    entries.extend(side.list.iter().map(|e| (e.id.clone(), e.name.clone(), DEVICE_SPECIFIC)));
+    entries.extend(
+        side.list
+            .iter()
+            .map(|e| (e.id.clone(), e.name.clone(), DEVICE_SPECIFIC)),
+    );
     let devs: Vec<usize> = entries
         .iter()
         .map(|(id, name, ty)| {
@@ -1211,7 +1347,12 @@ fn fill_devices(o: &mut Out, side: &voice::Side, chosen: &voice::Choice) {
     o.owned.push(list);
     // A device's own entry, or the default entry `fallback`.
     let find = |id: Option<&str>, fallback: usize| {
-        id.and_then(|id| entries.iter().position(|e| e.2 == DEVICE_SPECIFIC && e.0 == id)).map_or(devs[fallback], |i| devs[i])
+        id.and_then(|id| {
+            entries
+                .iter()
+                .position(|e| e.2 == DEVICE_SPECIFIC && e.0 == id)
+        })
+        .map_or(devs[fallback], |i| devs[i])
     };
     let current = match chosen {
         voice::Choice::System => devs[0],
@@ -1221,9 +1362,15 @@ fn fill_devices(o: &mut Out, side: &voice::Side, chosen: &voice::Choice) {
     o.i32(DEVICES_COUNT, devs.len() as i32)
         .ptr(DEVICES_LIST, list)
         .ptr(DEVICES_CURRENT, current)
-        .ptr(DEVICES_EFFECTIVE, find(side.effective(chosen).map(|e| e.id.as_str()), 1))
+        .ptr(
+            DEVICES_EFFECTIVE,
+            find(side.effective(chosen).map(|e| e.id.as_str()), 1),
+        )
         .ptr(DEVICES_DEFAULT, find(side.system.as_deref(), 0))
-        .ptr(DEVICES_DEFAULT_COMMUNICATION, find(side.communications.as_deref(), 1));
+        .ptr(
+            DEVICES_DEFAULT_COMMUNICATION,
+            find(side.communications.as_deref(), 1),
+        );
 }
 
 /// `.issuer.name.` from `sip:.issuer.name.@domain`.
@@ -1235,7 +1382,8 @@ fn account_name_of(uri: &str) -> String {
 impl Session {
     /// A participant's state (`None`: our own).
     fn updated(&self, peer: Option<PeerId>) -> Out {
-        let (uri, speaking, muted, volume, current) = match peer.and_then(|p| self.remotes.get(&p)) {
+        let (uri, speaking, muted, volume, current) = match peer.and_then(|p| self.remotes.get(&p))
+        {
             Some(r) => (r.uri.as_str(), r.speaking, r.muted, r.volume, 0),
             None => (self.me.as_str(), self.self_speaking, false, 50, 1),
         };
@@ -1246,7 +1394,10 @@ impl Session {
             .i32(PART_UPDATED_SPEAKING, speaking as i32)
             .i32(PART_UPDATED_VOLUME, volume)
             .f64(PART_UPDATED_ENERGY, if speaking { 0.5 } else { 0.0 })
-            .i32(PART_UPDATED_ACTIVE_MEDIA, (self.audio as i32) | (self.text as i32) << 1)
+            .i32(
+                PART_UPDATED_ACTIVE_MEDIA,
+                (self.audio as i32) | (self.text as i32) << 1,
+            )
             .i32(PART_UPDATED_MUTED_FOR_ME, muted as i32)
             .i32(PART_UPDATED_CURRENT_USER, current);
         e
@@ -1265,13 +1416,21 @@ impl Session {
     /// A speaker's volume and place from where they are and where we listen, times the
     /// player's own volume for them.
     fn apply_gain(&self, peer: PeerId) {
-        let (g, p) = match (self.props, self.listener, self.remotes.get(&peer).and_then(|r| r.position)) {
+        let (g, p) = match (
+            self.props,
+            self.listener,
+            self.remotes.get(&peer).and_then(|r| r.position),
+        ) {
             (Some(props), Some(l), Some(s)) => {
                 let d = distance(l, s);
                 let g = fade(&props, d);
                 let p = self.facing.map_or(0.0, |(at, up)| pan(l, at, up, s));
                 crate::log::throttled_key(("vivox gain", &peer), 4, |n| {
-                    log!("vivox: {peer} is {d:.1} away in {}: volume {:.0}%, pan {p:+.2} n={n}", self.uri, g * 100.0)
+                    log!(
+                        "vivox: {peer} is {d:.1} away in {}: volume {:.0}%, pan {p:+.2} n={n}",
+                        self.uri,
+                        g * 100.0
+                    )
                 });
                 (g, p)
             }
@@ -1303,14 +1462,22 @@ fn pump(s: &mut State) {
     // Drain each unique voice room once so multiple sessions sharing a room all see its events.
     let mut room_events: HashMap<String, Vec<RoomEvent>> = HashMap::new();
     for sess in sessions.values() {
-        room_events.entry(sess.room.clone()).or_insert_with(|| voice::take(&sess.room));
+        room_events
+            .entry(sess.room.clone())
+            .or_insert_with(|| voice::take(&sess.room));
     }
     let mut outs = Vec::new();
     for (h, sess) in sessions.iter_mut() {
-        let Some(acct) = accounts.get(&sess.account).map(|a| (a.name.as_str(), a.display.as_str())) else {
+        let Some(acct) = accounts
+            .get(&sess.account)
+            .map(|a| (a.name.as_str(), a.display.as_str()))
+        else {
             continue;
         };
-        let events = room_events.get(&sess.room).map(Vec::as_slice).unwrap_or(&[]);
+        let events = room_events
+            .get(&sess.room)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for ev in events {
             match ev {
                 RoomEvent::Joined(p) => {
@@ -1342,8 +1509,22 @@ fn pump(s: &mut State) {
                             .str(PART_ADDED_DISPLAYNAME, &display)
                             .i32(PART_ADDED_CURRENT_USER, 0);
                         outs.push(e);
-                        voice::set_blocked(&sess.room, *p, blocked.contains(&account_name_of(&name)));
-                        sess.remotes.insert(*p, Remote { uri, name, position: None, speaking: false, muted: false, volume: 50 });
+                        voice::set_blocked(
+                            &sess.room,
+                            *p,
+                            blocked.contains(&account_name_of(&name)),
+                        );
+                        sess.remotes.insert(
+                            *p,
+                            Remote {
+                                uri,
+                                name,
+                                position: None,
+                                speaking: false,
+                                muted: false,
+                                volume: 50,
+                            },
+                        );
                         sess.apply_gain(*p);
                         outs.push(sess.updated(Some(*p)));
                     } else if let Some(pos) = parse_position(bytes) {
@@ -1359,7 +1540,16 @@ fn pump(s: &mut State) {
                             r.speaking = *on;
                             if *on {
                                 crate::log::throttled_key(("vivox speaking", p), 5, |n| {
-                                    log!("vivox: hearing {} in {}{} n={n}", r.uri, sess.uri, if r.muted { " (muted for this player)" } else { "" })
+                                    log!(
+                                        "vivox: hearing {} in {}{} n={n}",
+                                        r.uri,
+                                        sess.uri,
+                                        if r.muted {
+                                            " (muted for this player)"
+                                        } else {
+                                            ""
+                                        }
+                                    )
                                 });
                             }
                             outs.push(sess.updated(Some(*p)));
@@ -1373,11 +1563,17 @@ fn pump(s: &mut State) {
         if talking != sess.self_speaking {
             sess.self_speaking = talking;
             if talking {
-                crate::log::throttled_key(("vivox talking", &h), 5, |n| log!("vivox: this player is talking in {} n={n}", sess.uri));
+                crate::log::throttled_key(("vivox talking", &h), 5, |n| {
+                    log!("vivox: this player is talking in {} n={n}", sess.uri)
+                });
             }
             outs.push(sess.updated(None));
         }
-        if sess.position_dirty && sess.position_sent.is_none_or(|t| t.elapsed() >= POSITION_EVERY) {
+        if sess.position_dirty
+            && sess
+                .position_sent
+                .is_none_or(|t| t.elapsed() >= POSITION_EVERY)
+        {
             if let Some(pos) = sess.speaker {
                 voice::send_data(lan, &sess.room, &position_msg(pos));
             }
@@ -1406,7 +1602,15 @@ mod tests {
     #[test]
     fn positional_properties_come_from_the_uri() {
         let p = props_of(POSITIONAL).unwrap();
-        assert_eq!(p, Props { audible: 32.0, conversational: 1.0, rolloff: 1.0, model: 1 });
+        assert_eq!(
+            p,
+            Props {
+                audible: 32.0,
+                conversational: 1.0,
+                rolloff: 1.0,
+                model: 1
+            }
+        );
         assert!(props_of("sip:confctl-g-dish1234-dev.lobbyABC@mtu1xp.vivox.com").is_none());
         assert!(props_of("sip:confctl-d-x.y!p-1-2-3@d").is_none());
     }
@@ -1419,14 +1623,25 @@ mod tests {
         );
         assert_eq!(room_of("sip:confctl-g-a.b@d"), "vivox:sip:confctl-g-a.b@d");
         assert_eq!(domain_of(POSITIONAL), "mtu1xp.vivox.com");
-        assert_eq!(account_uri(".dish1234-dev.a1456ddca99c0f11f3715476e228.", "mtu1xp.vivox.com"), "sip:.dish1234-dev.a1456ddca99c0f11f3715476e228.@mtu1xp.vivox.com");
+        assert_eq!(
+            account_uri(
+                ".dish1234-dev.a1456ddca99c0f11f3715476e228.",
+                "mtu1xp.vivox.com"
+            ),
+            "sip:.dish1234-dev.a1456ddca99c0f11f3715476e228.@mtu1xp.vivox.com"
+        );
         assert_eq!(account_uri("sip:.i.n.@d", "other"), "sip:.i.n.@d");
         assert_eq!(account_name_of("sip:.i.n.@d"), ".i.n.");
     }
 
     #[test]
     fn the_fade_models_are_full_near_and_silent_past_the_audible_distance() {
-        let inv = Props { audible: 32.0, conversational: 1.0, rolloff: 1.0, model: 1 };
+        let inv = Props {
+            audible: 32.0,
+            conversational: 1.0,
+            rolloff: 1.0,
+            model: 1,
+        };
         assert_eq!(fade(&inv, 0.5), 1.0);
         assert!((fade(&inv, 2.0) - 0.5).abs() < 1e-9);
         assert!((fade(&inv, 31.0) - 1.0 / 31.0).abs() < 1e-9);
@@ -1434,7 +1649,11 @@ mod tests {
         let lin = Props { model: 2, ..inv };
         assert!((fade(&lin, 16.5) - 0.5).abs() < 1e-9);
         assert_eq!(fade(&lin, 32.0), 0.0);
-        let exp = Props { model: 3, rolloff: 2.0, ..inv };
+        let exp = Props {
+            model: 3,
+            rolloff: 2.0,
+            ..inv
+        };
         assert!((fade(&exp, 2.0) - 0.25).abs() < 1e-9);
         assert_eq!(fade(&inv, f64::NAN), 0.0);
     }
@@ -1443,11 +1662,20 @@ mod tests {
     #[test]
     fn speakers_pan_by_where_the_listener_faces() {
         let (o, fwd, up) = ([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
-        assert!((pan(o, fwd, up, [5.0, 0.0, 0.0]) - 1.0).abs() < 1e-9, "to the right");
-        assert!((pan(o, fwd, up, [-5.0, 0.0, 0.0]) + 1.0).abs() < 1e-9, "to the left");
+        assert!(
+            (pan(o, fwd, up, [5.0, 0.0, 0.0]) - 1.0).abs() < 1e-9,
+            "to the right"
+        );
+        assert!(
+            (pan(o, fwd, up, [-5.0, 0.0, 0.0]) + 1.0).abs() < 1e-9,
+            "to the left"
+        );
         assert!(pan(o, fwd, up, [0.0, 0.0, 5.0]).abs() < 1e-9, "ahead");
         assert!(pan(o, fwd, up, [0.0, 0.0, -5.0]).abs() < 1e-9, "behind");
-        assert!((pan(o, fwd, up, [1.0, 0.0, 1.0]) - 0.5f64.sqrt()).abs() < 1e-9, "ahead and right");
+        assert!(
+            (pan(o, fwd, up, [1.0, 0.0, 1.0]) - 0.5f64.sqrt()).abs() < 1e-9,
+            "ahead and right"
+        );
         // Turned to face +x (right of the world): a speaker at -z is now to the right.
         assert!((pan(o, [1.0, 0.0, 0.0], up, [0.0, 0.0, -3.0]) - 1.0).abs() < 1e-9);
         // Panning off (at = up), unknown facing, or on top of the listener: the middle.
@@ -1458,7 +1686,10 @@ mod tests {
 
     #[test]
     fn device_lists_lead_with_vivoxs_defaults_and_point_at_the_devices() {
-        let ep = |id: &str, name: &str| voice::Endpoint { id: id.into(), name: name.into() };
+        let ep = |id: &str, name: &str| voice::Endpoint {
+            id: id.into(),
+            name: name.into(),
+        };
         let side = voice::Side {
             list: vec![ep("{a}", "Speakers"), ep("{b}", "Headset")],
             system: Some("{a}".into()),
@@ -1473,14 +1704,25 @@ mod tests {
         unsafe {
             assert_eq!(rd_i32(o.p, DEVICES_COUNT), 4);
             let list = rd_ptr(o.p, DEVICES_LIST);
-            let keys: Vec<String> = (0..4).map(|i| rd_str(rd_ptr(list, i * 8), DEVICE_ID)).collect();
+            let keys: Vec<String> = (0..4)
+                .map(|i| rd_str(rd_ptr(list, i * 8), DEVICE_ID))
+                .collect();
             assert_eq!(keys, [DEFAULT_SYSTEM, DEFAULT_COMMUNICATION, "{a}", "{b}"]);
             assert_eq!(rd_str(rd_ptr(list, 24), DEVICE_NAME), "Headset");
         }
-        assert_eq!(entry(&o, DEVICES_CURRENT), (DEFAULT_SYSTEM.into(), DEVICE_DEFAULT_SYSTEM));
-        assert_eq!(entry(&o, DEVICES_EFFECTIVE), ("{a}".into(), DEVICE_SPECIFIC));
+        assert_eq!(
+            entry(&o, DEVICES_CURRENT),
+            (DEFAULT_SYSTEM.into(), DEVICE_DEFAULT_SYSTEM)
+        );
+        assert_eq!(
+            entry(&o, DEVICES_EFFECTIVE),
+            ("{a}".into(), DEVICE_SPECIFIC)
+        );
         assert_eq!(entry(&o, DEVICES_DEFAULT), ("{a}".into(), DEVICE_SPECIFIC));
-        assert_eq!(entry(&o, DEVICES_DEFAULT_COMMUNICATION), ("{b}".into(), DEVICE_SPECIFIC));
+        assert_eq!(
+            entry(&o, DEVICES_DEFAULT_COMMUNICATION),
+            ("{b}".into(), DEVICE_SPECIFIC)
+        );
         o.free();
         // A device chosen by its key, and one that went away (the communications default plays).
         let mut o = Out::new(MSG_RESPONSE);
@@ -1492,17 +1734,29 @@ mod tests {
         assert_eq!(entry(&o, DEVICES_CURRENT).0, DEFAULT_COMMUNICATION);
         assert_eq!(entry(&o, DEVICES_EFFECTIVE).0, "{b}");
         o.free();
-        assert_eq!(choice_of(DEFAULT_COMMUNICATION), voice::Choice::Communications);
+        assert_eq!(
+            choice_of(DEFAULT_COMMUNICATION),
+            voice::Choice::Communications
+        );
         assert_eq!(choice_of(""), voice::Choice::System);
     }
 
     #[test]
     fn hellos_and_positions_round_trip() {
-        assert_eq!(parse_hello(&hello(".i.n.", "Timber")), Some((".i.n.".into(), "Timber".into())));
-        assert_eq!(parse_hello(&hello(".i.n.", "")), Some((".i.n.".into(), "".into())));
+        assert_eq!(
+            parse_hello(&hello(".i.n.", "Timber")),
+            Some((".i.n.".into(), "Timber".into()))
+        );
+        assert_eq!(
+            parse_hello(&hello(".i.n.", "")),
+            Some((".i.n.".into(), "".into()))
+        );
         assert_eq!(parse_hello(b"H"), None);
         assert_eq!(parse_hello(b"P123"), None);
-        assert_eq!(parse_position(&position_msg([1.0, -2.5, 3.0])), Some([1.0, -2.5, 3.0]));
+        assert_eq!(
+            parse_position(&position_msg([1.0, -2.5, 3.0])),
+            Some([1.0, -2.5, 3.0])
+        );
         assert_eq!(parse_position(&position_msg([f64::NAN, 0.0, 0.0])), None);
         assert_eq!(parse_position(b"P"), None);
         assert!((distance([0.0, 0.0, 0.0], [3.0, 4.0, 0.0]) - 5.0).abs() < 1e-9);
@@ -1511,7 +1765,8 @@ mod tests {
     #[test]
     fn built_messages_carry_their_fields() {
         let mut e = Out::event(evt::PARTICIPANT_ADDED);
-        e.str(PART_URI, "sip:.i.n.@d").i32(PART_ADDED_CURRENT_USER, 1);
+        e.str(PART_URI, "sip:.i.n.@d")
+            .i32(PART_ADDED_CURRENT_USER, 1);
         unsafe {
             assert_eq!(rd_i32(e.p, MSG_TYPE), MSG_EVENT);
             assert_eq!(rd_i32(e.p, EVT_TYPE), evt::PARTICIPANT_ADDED);
@@ -1597,7 +1852,14 @@ mod tests {
             volume: 0,
             remotes: HashMap::from([(
                 peer,
-                Remote { uri: "sip:.i.peer.@d".into(), name: ".i.peer.".into(), position: None, speaking: false, muted: false, volume: 50 },
+                Remote {
+                    uri: "sip:.i.peer.@d".into(),
+                    name: ".i.peer.".into(),
+                    position: None,
+                    speaking: false,
+                    muted: false,
+                    volume: 50,
+                },
             )]),
             greeted: HashSet::new(),
             self_speaking: false,
@@ -1634,7 +1896,10 @@ mod tests {
         }
         let outs = s.handle(None, vol_req, req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME);
         assert_eq!(outs.len(), 2);
-        assert_eq!(unsafe { rd_i32(outs[1].p, EVT_TYPE) }, evt::PARTICIPANT_UPDATED);
+        assert_eq!(
+            unsafe { rd_i32(outs[1].p, EVT_TYPE) },
+            evt::PARTICIPANT_UPDATED
+        );
         assert_eq!(unsafe { rd_i32(outs[1].p, PART_UPDATED_VOLUME) }, 75);
         for o in outs {
             o.free();
@@ -1668,7 +1933,10 @@ mod tests {
                 o.free();
             }
             heap_free(uri_c);
-            assert!(s.blocked.contains(&account_name_of(&name)), "block list must match {raw_name}");
+            assert!(
+                s.blocked.contains(&account_name_of(&name)),
+                "block list must match {raw_name}"
+            );
             s.blocked.clear();
         }
     }

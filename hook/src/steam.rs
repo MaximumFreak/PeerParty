@@ -5,9 +5,16 @@ use crate::watch::sdk::Sdk;
 
 pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
     match sdk {
-        Sdk::SteamApi => peerparty_hook_steam::attach(peerparty_hook_steam::SteamSdk::SteamApi, exports),
-        Sdk::SteamClient => peerparty_hook_steam::attach(peerparty_hook_steam::SteamSdk::SteamClient, exports),
-        _ => Typed { skip: Default::default(), hooked: 0 },
+        Sdk::SteamApi => {
+            peerparty_hook_steam::attach(peerparty_hook_steam::SteamSdk::SteamApi, exports)
+        }
+        Sdk::SteamClient => {
+            peerparty_hook_steam::attach(peerparty_hook_steam::SteamSdk::SteamClient, exports)
+        }
+        _ => Typed {
+            skip: Default::default(),
+            hooked: 0,
+        },
     }
 }
 
@@ -19,7 +26,9 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
     current_lobby: peerparty_hook_steam::mm::current_lobby,
     // A game that gives no `connect` but hosts a game server invites to that.
     my_connect: || {
-        Some(lan::my_connect()).filter(|c| !c.is_empty()).or_else(gs::server_invite)
+        Some(lan::my_connect())
+            .filter(|c| !c.is_empty())
+            .or_else(gs::server_invite)
     },
     in_our_session: |peer| {
         crate::demonware::active()
@@ -41,8 +50,9 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
 };
 
 /// The game hears PeerParty's overlay as Steam's (`GameOverlayActivated_t`).
-pub static OVERLAY: crate::overlay::OverlayListener =
-    crate::overlay::OverlayListener { on_overlay_visible: lan::overlay_activated };
+pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
+    on_overlay_visible: lan::overlay_activated,
+};
 
 pub mod web {
     use peerparty_hook_steam::web::{HOST, decided_early, is_host, redirect};
@@ -59,8 +69,11 @@ pub mod web {
     };
 
     /// Lookups of the Web API's host.
-    pub static DNS: crate::net::dns::DnsService =
-        crate::net::dns::DnsService { layer: "steam", is_host, redirect };
+    pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
+        layer: "steam",
+        is_host,
+        redirect,
+    };
 
     fn handle(req: &crate::https::Request) -> (u16, String) {
         peerparty_hook_steam::web::handle(req)

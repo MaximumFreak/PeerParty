@@ -18,24 +18,24 @@
 //! is in front), it minimizes once a game starts (by default), and while a game it
 //! started runs with the window behind, the process drops to background priority.
 
-pub use peerparty_launcher_ui_kit::fx;
 use peerparty_launcher_scan::compat;
+pub use peerparty_launcher_ui_kit::fx;
 mod game;
 pub use peerparty_launcher_ui_kit::icons;
+pub(crate) mod covers;
 pub(crate) mod input_stage;
 mod library;
-pub(crate) mod covers;
 pub use peerparty_launcher_scan::mainexe;
+pub use peerparty_launcher_scan::scan;
 pub(crate) use peerparty_launcher_ui_kit::nav;
 use peerparty_launcher_ui_kit::padgate;
 use peerparty_launcher_ui_kit::pads;
-pub use peerparty_launcher_scan::scan;
 pub mod settings;
 pub use peerparty_launcher_ui_kit::shared;
+mod saves;
 pub(crate) mod shell_chrome;
 #[cfg(windows)]
 pub(crate) mod shell_win;
-mod saves;
 pub use peerparty_launcher_rt::store;
 pub use peerparty_launcher_ui_kit::theme;
 mod together;
@@ -52,20 +52,20 @@ mod tests;
 use app_actions::{brand_mark, compat_worker, file_uri, icon_worker, source_name, start_scan};
 use app_chrome::{first_focus, hover_in};
 
+use peerparty_core::sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
-use peerparty_core::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Color32, Margin, Sense, TextureHandle, TextureOptions, pos2, vec2};
 #[cfg(test)]
 use eframe::egui::Pos2;
 #[cfg(any(windows, test))]
 use eframe::egui::Rect;
+use eframe::egui::{self, Color32, Margin, Sense, TextureHandle, TextureOptions, pos2, vec2};
 
 use crate::firewall;
 use crate::platform;
@@ -94,7 +94,10 @@ pub(crate) fn couch_physical_width(logical_w: f32, pixels_per_point: f32) -> Opt
 /// Computes the physical viewport `(width, height)` in pixels from egui's logical content
 /// rect and `pixels_per_point`, invariant to `zoom_factor`.
 #[cfg(any(not(windows), test))]
-pub(crate) fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) -> Option<(f32, f32)> {
+pub(crate) fn couch_physical_size(
+    logical: egui::Rect,
+    pixels_per_point: f32,
+) -> Option<(f32, f32)> {
     let w = couch_physical_width(logical.width(), pixels_per_point)?;
     let h = logical.height() * pixels_per_point;
     (h.is_finite() && h >= 240.0).then_some((w, h))
@@ -108,7 +111,12 @@ pub(crate) fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) ->
 /// fits comfortably at 1:1 native pixels, `1.2` at 1080p, `1.4` at 1440p, `2.0` at 4K)
 /// and clamps so the logical viewport never shrinks below `1100x640` points.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn couch_target_ppp(couch: bool, physical_w: f32, physical_h: f32, env_override: Option<&str>) -> f32 {
+pub(crate) fn couch_target_ppp(
+    couch: bool,
+    physical_w: f32,
+    physical_h: f32,
+    env_override: Option<&str>,
+) -> f32 {
     if let Some(raw) = env_override
         && let Ok(v) = raw.trim().parse::<f32>()
         && v.is_finite()
@@ -128,7 +136,9 @@ pub(crate) fn couch_target_ppp(couch: bool, physical_w: f32, physical_h: f32, en
         1.0
     };
     if physical_w.is_finite() && physical_h.is_finite() && physical_w > 0.0 && physical_h > 0.0 {
-        let max_safe = (physical_w / 1100.0).min(physical_h / 640.0).clamp(0.75, 2.5);
+        let max_safe = (physical_w / 1100.0)
+            .min(physical_h / 640.0)
+            .clamp(0.75, 2.5);
         ideal.min(max_safe)
     } else {
         ideal
@@ -140,7 +150,11 @@ pub(crate) fn couch_target_ppp(couch: bool, physical_w: f32, physical_h: f32, en
 /// heuristics report `native_ppp >= 2.0`).
 #[cfg(any(not(windows), test))]
 pub(crate) fn couch_zoom_for_native(target_ppp: f32, native_ppp: f32) -> f32 {
-    let native = if native_ppp.is_finite() && native_ppp > 0.05 { native_ppp } else { 1.0 };
+    let native = if native_ppp.is_finite() && native_ppp > 0.05 {
+        native_ppp
+    } else {
+        1.0
+    };
     (target_ppp / native).clamp(0.25, 4.0)
 }
 
@@ -183,7 +197,9 @@ fn configure_viewport(
             .with_fullscreen(true)
             .with_decorations(false);
     } else {
-        viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE);
+        viewport = viewport
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE);
         if let Some(w) = saved {
             viewport = viewport
                 .with_inner_size([w.w.max(MIN_WINDOW_SIZE[0]), w.h.max(MIN_WINDOW_SIZE[1])])
@@ -193,7 +209,10 @@ fn configure_viewport(
                 viewport = viewport.with_position([w.x, w.y]);
                 centered = false;
             } else {
-                eprintln!("peerparty: window: its last place ({}, {}) isn't on a screen now: centred", w.x, w.y);
+                eprintln!(
+                    "peerparty: window: its last place ({}, {}) isn't on a screen now: centred",
+                    w.x, w.y
+                );
             }
         } else {
             // First run: open maximized while keeping the 1080x700 fallback size for restore.
@@ -228,8 +247,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         .with_title("PeerParty")
         .with_app_id("peerparty")
         .with_icon(window_icon());
-    let (viewport, centered) = configure_viewport(base, couch, settings.window, platform::on_screen);
-    let options = eframe::NativeOptions { viewport, centered, ..Default::default() };
+    let (viewport, centered) =
+        configure_viewport(base, couch, settings.window, platform::on_screen);
+    let options = eframe::NativeOptions {
+        viewport,
+        centered,
+        ..Default::default()
+    };
     eframe::run_native(
         "peerparty",
         options,
@@ -285,7 +309,11 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 fn window_icon() -> egui::IconData {
     let n = 128;
-    egui::IconData { rgba: crate::icon_art::icon_rgba(n), width: n as u32, height: n as u32 }
+    egui::IconData {
+        rgba: crate::icon_art::icon_rgba(n),
+        width: n as u32,
+        height: n as u32,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -381,11 +409,17 @@ pub(super) enum DangerConfirm {
 }
 
 impl DangerConfirm {
-    pub(super) const ALL: [DangerConfirm; 3] = [DangerConfirm::CloseAll, DangerConfirm::LeaveRoom, DangerConfirm::UnblockAll];
+    pub(super) const ALL: [DangerConfirm; 3] = [
+        DangerConfirm::CloseAll,
+        DangerConfirm::LeaveRoom,
+        DangerConfirm::UnblockAll,
+    ];
 }
 
 /// Visual tone and lifetime for a floating snackbar message.
-pub(crate) use peerparty_launcher_shell_ui::{EmbeddedLibraryOutcome, SnackTone, SwitchGameRequest};
+pub(crate) use peerparty_launcher_shell_ui::{
+    EmbeddedLibraryOutcome, SnackTone, SwitchGameRequest,
+};
 
 /// A short message at the bottom of the window.
 struct Snack {
@@ -576,7 +610,9 @@ fn in_category_cached(
         _ if is_hidden => false,
         Category::All => true,
         Category::Recent => recent.contains_key(key),
-        Category::Multiplayer => compat.get(key).is_some_and(compat::CompatInfo::is_multiplayer_ready),
+        Category::Multiplayer => compat
+            .get(key)
+            .is_some_and(compat::CompatInfo::is_multiplayer_ready),
         Category::Source(s) => g.source == s && !(s == Source::Added && !added.contains(key)),
     }
 }
@@ -617,7 +653,8 @@ impl LibraryCache {
         if self.added_sig != Some(sig) {
             self.added_sig = Some(sig);
             self.added_keys.clear();
-            self.added_keys.extend(added.iter().map(|p| store::key_of(p)));
+            self.added_keys
+                .extend(added.iter().map(|p| store::key_of(p)));
         }
         sig
     }
@@ -650,7 +687,15 @@ impl LibraryCache {
             for (i, g) in lib.entries.iter().enumerate() {
                 let key = self.entry_keys[i].as_ref();
                 for (c, n) in counts.iter_mut() {
-                    if in_category_cached(g, key, *c, &self.hidden_keys, &self.added_keys, &lib.recent, &lib.compat) {
+                    if in_category_cached(
+                        g,
+                        key,
+                        *c,
+                        &self.hidden_keys,
+                        &self.added_keys,
+                        &lib.recent,
+                        &lib.compat,
+                    ) {
                         *n += 1;
                     }
                 }
@@ -669,22 +714,35 @@ impl LibraryCache {
     fn sync_visible(&mut self, lib: &LibraryState, settings: &Settings) {
         let sig = self.sync_counts(lib, settings);
         let shown = lib.shown();
-        if self.visible_sig == Some(sig) && self.visible_shown == Some(shown) && self.visible_search == lib.search {
+        if self.visible_sig == Some(sig)
+            && self.visible_shown == Some(shown)
+            && self.visible_search == lib.search
+        {
             return;
         }
         let needle = lib.search.trim().to_lowercase();
         self.visible.clear();
         for (i, g) in lib.entries.iter().enumerate() {
             let key = self.entry_keys[i].as_ref();
-            if in_category_cached(g, key, shown, &self.hidden_keys, &self.added_keys, &lib.recent, &lib.compat)
-                && (needle.is_empty() || self.entry_names_lower[i].contains(&needle) || key.contains(&needle))
+            if in_category_cached(
+                g,
+                key,
+                shown,
+                &self.hidden_keys,
+                &self.added_keys,
+                &lib.recent,
+                &lib.compat,
+            ) && (needle.is_empty()
+                || self.entry_names_lower[i].contains(&needle)
+                || key.contains(&needle))
             {
                 self.visible.push(i);
             }
         }
         if shown == Category::Recent {
             let keys = &self.entry_keys;
-            self.visible.sort_by_key(|&i| std::cmp::Reverse(lib.recent.get(keys[i].as_ref()).copied()));
+            self.visible
+                .sort_by_key(|&i| std::cmp::Reverse(lib.recent.get(keys[i].as_ref()).copied()));
         }
         self.visible_sig = Some(sig);
         self.visible_shown = Some(shown);
@@ -695,7 +753,9 @@ impl LibraryCache {
 
 impl LibraryState {
     fn is_header_id(&self, id: egui::Id) -> bool {
-        self.top_bar_ids.contains(&id) || self.chip_ids.contains(&id) || self.steamos_banner_ids.contains(&id)
+        self.top_bar_ids.contains(&id)
+            || self.chip_ids.contains(&id)
+            || self.steamos_banner_ids.contains(&id)
     }
 
     fn new(ctx: &egui::Context, folders: Vec<PathBuf>, scan: bool) -> LibraryState {
@@ -749,7 +809,10 @@ impl LibraryState {
     }
 
     fn reload_recent(&mut self) {
-        self.recent = store::recent().into_iter().map(|r| (store::key_of(&r.exe), r.when)).collect();
+        self.recent = store::recent()
+            .into_iter()
+            .map(|r| (store::key_of(&r.exe), r.when))
+            .collect();
     }
 
     fn rebuild(&mut self, settings: &Settings) {
@@ -786,7 +849,11 @@ impl LibraryState {
         let launches = store::recent();
         for r in &launches {
             let key = store::key_of(&r.exe);
-            if r.exe.is_file() && !picked.contains_key(&key) && owner(&out, &key).is_none() && seen.insert(key) {
+            if r.exe.is_file()
+                && !picked.contains_key(&key)
+                && owner(&out, &key).is_none()
+                && seen.insert(key)
+            {
                 out.push(scan::loose(&r.exe, Source::Added));
             }
         }
@@ -794,8 +861,15 @@ impl LibraryState {
         let mut recent: HashMap<String, u64> = HashMap::new();
         for r in launches {
             let key = store::key_of(&r.exe);
-            let game = if out.iter().any(|g| store::key_of(&g.exe) == key) { Some(key.clone()) } else { None };
-            let game = game.or_else(|| picked.get(&key).cloned()).or_else(|| owner(&out, &key)).unwrap_or(key);
+            let game = if out.iter().any(|g| store::key_of(&g.exe) == key) {
+                Some(key.clone())
+            } else {
+                None
+            };
+            let game = game
+                .or_else(|| picked.get(&key).cloned())
+                .or_else(|| owner(&out, &key))
+                .unwrap_or(key);
             let when = recent.entry(game).or_insert(r.when);
             *when = (*when).max(r.when);
         }
@@ -807,7 +881,11 @@ impl LibraryState {
                 let key = store::key_of(&g.exe);
                 if self.compat_queued.insert(key.clone()) {
                     let exe = settings.options(&key).exe.unwrap_or_else(|| g.exe.clone());
-                    let _ = tx.send(CompatJob { key, exe, dir: g.dir.clone() });
+                    let _ = tx.send(CompatJob {
+                        key,
+                        exe,
+                        dir: g.dir.clone(),
+                    });
                 }
             }
         }
@@ -869,7 +947,8 @@ impl LibraryState {
             let mut cache = self.cache.lock();
             cache.sync_entries(self.entries_gen, &self.entries);
             let before = self.compat.len();
-            self.compat.retain(|k, _| cache.key_to_index.contains_key(k.as_str()));
+            self.compat
+                .retain(|k, _| cache.key_to_index.contains_key(k.as_str()));
             if self.compat.len() != before {
                 self.compat_gen = self.compat_gen.wrapping_add(1);
             }
@@ -900,7 +979,11 @@ fn owner(games: &[Game], exe_key: &str) -> Option<String> {
     let exe = Path::new(exe_key);
     games
         .iter()
-        .filter(|g| g.source != Source::Added && !g.dir.as_os_str().is_empty() && store::key_of(&g.exe) != exe_key)
+        .filter(|g| {
+            g.source != Source::Added
+                && !g.dir.as_os_str().is_empty()
+                && store::key_of(&g.exe) != exe_key
+        })
         .filter(|g| exe.starts_with(store::key_of(&g.dir)))
         .max_by_key(|g| g.dir.components().count())
         .map(|g| store::key_of(&g.exe))
@@ -912,26 +995,46 @@ fn owner(games: &[Game], exe_key: &str) -> Option<String> {
 fn rekey_moved(settings: &mut Settings, games: &[Game]) -> bool {
     let keys: HashSet<String> = games.iter().map(|g| store::key_of(&g.exe)).collect();
     let mut moved = false;
-    let mut stale: Vec<String> = settings.games.keys().filter(|k| !keys.contains(*k)).cloned().collect();
+    let mut stale: Vec<String> = settings
+        .games
+        .keys()
+        .filter(|k| !keys.contains(*k))
+        .cloned()
+        .collect();
     stale.sort();
     for old in stale {
-        let Some(new) = owner(games, &old) else { continue };
+        let Some(new) = owner(games, &old) else {
+            continue;
+        };
         if settings.games.contains_key(&new) {
             continue;
         }
-        let Some(mut o) = settings.games.remove(&old) else { continue };
+        let Some(mut o) = settings.games.remove(&old) else {
+            continue;
+        };
         // Picked by hand in place of the one found then: now it's the one found.
         o.exe = o.exe.filter(|e| store::key_of(e) != new);
-        eprintln!("peerparty: library: {old}: its options now belong to {new}, the program found for its game");
+        eprintln!(
+            "peerparty: library: {old}: its options now belong to {new}, the program found for its game"
+        );
         settings.games.insert(new, o);
         moved = true;
     }
-    let stale: Vec<String> = settings.hidden.iter().filter(|k| !keys.contains(*k)).cloned().collect();
+    let stale: Vec<String> = settings
+        .hidden
+        .iter()
+        .filter(|k| !keys.contains(*k))
+        .cloned()
+        .collect();
     for old in stale {
-        let Some(new) = owner(games, &old) else { continue };
+        let Some(new) = owner(games, &old) else {
+            continue;
+        };
         settings.hidden.retain(|h| *h != old);
         if !settings.hidden.contains(&new) {
-            eprintln!("peerparty: library: {old}: hidden, so {new} (the program found for its game) is too");
+            eprintln!(
+                "peerparty: library: {old}: hidden, so {new} (the program found for its game) is too"
+            );
             settings.hidden.push(new);
         }
         moved = true;
@@ -943,7 +1046,11 @@ impl LibraryState {
     /// The filter the grid is showing: a search looks through All, whichever filter was
     /// picked (in Hidden it looks through the hidden games, which All leaves out).
     fn shown(&self) -> Category {
-        if self.search.trim().is_empty() || self.category == Category::Hidden { self.category } else { Category::All }
+        if self.search.trim().is_empty() || self.category == Category::Hidden {
+            self.category
+        } else {
+            Category::All
+        }
     }
 
     /// Picks a filter. A search goes on in All and Hidden; any other filter clears it,
@@ -1013,11 +1120,26 @@ impl SessionManager {
     }
 
     /// Starts peerparty.exe for a game; a thread of its own waits for it to end.
-    fn spawn(&mut self, ctx: &egui::Context, key: &str, name: &str, args: Vec<String>, player: u8, split_players: u8) -> Result<(), std::io::Error> {
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        name: &str,
+        args: Vec<String>,
+        player: u8,
+        split_players: u8,
+    ) -> Result<(), std::io::Error> {
         let mut cmd = Command::new(&self.peerparty);
-        cmd.arg("--why").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        cmd.arg("--why")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
-        cmd.env(peerparty_protocol::env::LAUNCHER_PID, std::process::id().to_string());
+        cmd.env(
+            peerparty_protocol::env::LAUNCHER_PID,
+            std::process::id().to_string(),
+        );
         let mut child = platform::quiet(&mut cmd).spawn()?;
         let pid = child.id();
         let id = self.next_session;
@@ -1031,7 +1153,8 @@ impl SessionManager {
         let restore_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(unix)]
         let live_children = {
-            self.live_children.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.live_children
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.live_children.clone()
         };
         std::thread::spawn(move || {
@@ -1043,7 +1166,9 @@ impl SessionManager {
             let code = child.wait().ok().and_then(|s| s.code());
             let _ = tx.send((id, code));
             #[cfg(unix)]
-            if live_children.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 && restore_gamescope {
+            if live_children.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+                && restore_gamescope
+            {
                 crate::host::set_gamescope_launcher_focus(true);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1090,7 +1215,12 @@ struct IconLoader {
 impl IconLoader {
     fn start(ctx: egui::Context) -> IconLoader {
         let (tx, rx) = icon_worker(ctx);
-        IconLoader { tx, rx, icons: HashMap::new(), glows: HashMap::new() }
+        IconLoader {
+            tx,
+            rx,
+            icons: HashMap::new(),
+            glows: HashMap::new(),
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
@@ -1099,7 +1229,10 @@ impl IconLoader {
             any = true;
             let slot = match done.icon {
                 Some(rgba) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([rgba.width, rgba.height], &rgba.pixels);
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width, rgba.height],
+                        &rgba.pixels,
+                    );
                     IconSlot::Ready(ctx.load_texture(&done.key, img, TextureOptions::LINEAR))
                 }
                 None => IconSlot::Missing,
@@ -1114,7 +1247,10 @@ impl IconLoader {
 
     /// The colour a game's light takes: its picture's, else one from its name.
     fn glow_of(&self, g: &Game, key: &str) -> Color32 {
-        self.glows.get(key).copied().unwrap_or_else(|| theme::mix(theme::tint_for(&g.name), Color32::WHITE, 0.35))
+        self.glows
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| theme::mix(theme::tint_for(&g.name), Color32::WHITE, 0.35))
     }
 }
 
@@ -1176,7 +1312,10 @@ impl InputNav {
             pads: pads::PadThread::start(ctx),
             pad_gate: padgate::PadGate::default(),
             repeat: shared::RepeatTimer::default(),
-            trig_repeat: shared::RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240)),
+            trig_repeat: shared::RepeatTimer::with_cadence(
+                Duration::from_millis(360),
+                Duration::from_millis(240),
+            ),
             pad_fire: 0,
             pad_page_jump: 0,
             pad_scroll_y: 0.0,
@@ -1279,7 +1418,14 @@ pub(super) enum SteamOsInstall {
 
 impl SteamOsInstall {
     pub(super) fn is_registered(&self) -> bool {
-        matches!(self, SteamOsInstall::Registered | SteamOsInstall::Installing { was_registered: true, .. })
+        matches!(
+            self,
+            SteamOsInstall::Registered
+                | SteamOsInstall::Installing {
+                    was_registered: true,
+                    ..
+                }
+        )
     }
 
     pub(super) fn is_installing(&self) -> bool {
@@ -1315,7 +1461,11 @@ impl SteamOsState {
             };
         }
         let on_steamos = crate::steamos::is_steamos();
-        let registered = if cfg!(unix) { crate::steamos::is_registered() } else { false };
+        let registered = if cfg!(unix) {
+            crate::steamos::is_registered()
+        } else {
+            false
+        };
         let syncing = if cfg!(unix) {
             let (tx, rx) = channel();
             let ctx = ctx.clone();
@@ -1330,7 +1480,11 @@ impl SteamOsState {
         };
         SteamOsState {
             on_steamos,
-            install: if registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered },
+            install: if registered {
+                SteamOsInstall::Registered
+            } else {
+                SteamOsInstall::Unregistered
+            },
             syncing,
             show_settings_card: cfg!(unix),
         }
@@ -1389,7 +1543,13 @@ impl SettingsSaver {
             })
             .ok();
         let tx = thread.is_some().then_some(tx);
-        Self { tx, done: done_rx, sent_seq: 0, done_seq: 0, thread }
+        Self {
+            tx,
+            done: done_rx,
+            sent_seq: 0,
+            done_seq: 0,
+            thread,
+        }
     }
 
     fn set_base(&self, base: Settings) {
@@ -1521,7 +1681,10 @@ pub(crate) struct App {
 /// The window's place to remember now, from its viewport: None while minimized,
 /// fullscreen, or not yet known. Maximized, it keeps the place it had before (`saved`),
 /// to go back to.
-fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) -> Option<store::WindowPlace> {
+fn window_place(
+    saved: Option<store::WindowPlace>,
+    info: &egui::ViewportInfo,
+) -> Option<store::WindowPlace> {
     if info.minimized == Some(true) || info.fullscreen == Some(true) {
         return None;
     }
@@ -1539,10 +1702,20 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
             maximized: false,
             dpi,
         });
-        return Some(store::WindowPlace { maximized: true, ..before });
+        return Some(store::WindowPlace {
+            maximized: true,
+            ..before
+        });
     }
     let inner = info.inner_rect?;
-    Some(store::WindowPlace { x: outer.min.x.round(), y: outer.min.y.round(), w: inner.width().round(), h: inner.height().round(), maximized: false, dpi })
+    Some(store::WindowPlace {
+        x: outer.min.x.round(),
+        y: outer.min.y.round(),
+        w: inner.width().round(),
+        h: inner.height().round(),
+        maximized: false,
+        dpi,
+    })
 }
 
 impl App {
@@ -1562,12 +1735,16 @@ impl App {
             return;
         }
         match self.window_settling {
-            Some((place, since)) if place == now && since.elapsed() >= Duration::from_millis(600) => {
+            Some((place, since))
+                if place == now && since.elapsed() >= Duration::from_millis(600) =>
+            {
                 self.window_settling = None;
                 self.settings.window = Some(now);
                 self.save_settings();
             }
-            Some((place, _)) if place == now => ctx.request_repaint_after(Duration::from_millis(200)),
+            Some((place, _)) if place == now => {
+                ctx.request_repaint_after(Duration::from_millis(200))
+            }
             _ => {
                 self.window_settling = Some((now, Instant::now()));
                 ctx.request_repaint_after(Duration::from_millis(700));
@@ -1643,7 +1820,10 @@ impl App {
     }
 
     pub(super) fn show_steamos_prompt(&self) -> bool {
-        if self.embedded_live_session || self.welcome.is_some() || self.steamos.install.is_deferred() {
+        if self.embedded_live_session
+            || self.welcome.is_some()
+            || self.steamos.install.is_deferred()
+        {
             return false;
         }
         if self.steamos.install.is_installing() {
@@ -1654,8 +1834,11 @@ impl App {
             self.settings.steamos_prompt_dismissed_version.as_deref(),
             &crate::steamos::current_build_id(),
         );
-        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.install.is_registered(), dismissed)
-            == crate::steamos::PromptDecision::Show
+        crate::steamos::prompt_decision(
+            self.steamos.on_steamos,
+            self.steamos.install.is_registered(),
+            dismissed,
+        ) == crate::steamos::PromptDecision::Show
     }
 
     pub(super) fn start_steamos_install(&mut self) {
@@ -1690,12 +1873,16 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        let SteamOsInstall::Installing { rx, was_registered } = &self.steamos.install else { return };
+        let SteamOsInstall::Installing { rx, was_registered } = &self.steamos.install else {
+            return;
+        };
         let was_registered = *was_registered;
         match rx.try_recv() {
             Ok(Ok(report)) => {
                 self.steamos.install = SteamOsInstall::Registered;
-                if self.settings.steamos_prompt_dismissed || self.settings.steamos_prompt_dismissed_version.is_some() {
+                if self.settings.steamos_prompt_dismissed
+                    || self.settings.steamos_prompt_dismissed_version.is_some()
+                {
                     self.settings.steamos_prompt_dismissed = false;
                     self.settings.steamos_prompt_dismissed_version = None;
                     self.save_settings();
@@ -1707,11 +1894,19 @@ impl App {
                 }
             }
             Ok(Err(err)) => {
-                self.steamos.install = if was_registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered };
+                self.steamos.install = if was_registered {
+                    SteamOsInstall::Registered
+                } else {
+                    SteamOsInstall::Unregistered
+                };
                 self.say(t!("steamos.install_failed", error = err), false);
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.steamos.install = if was_registered { SteamOsInstall::Registered } else { SteamOsInstall::Unregistered };
+                self.steamos.install = if was_registered {
+                    SteamOsInstall::Registered
+                } else {
+                    SteamOsInstall::Unregistered
+                };
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }

@@ -35,11 +35,19 @@ fn socket_for(dir: &Path, pid: u32) -> PathBuf {
 
 /// Answers questions for this run on a thread of its own: `invite` asks every player on
 /// the network to the game (`invite` says whether it went), `close` closes the game.
-pub fn listen(invite: impl Fn() -> bool + Send + 'static, close: impl Fn() + Send + 'static) -> Option<Control> {
+pub fn listen(
+    invite: impl Fn() -> bool + Send + 'static,
+    close: impl Fn() + Send + 'static,
+) -> Option<Control> {
     listen_in(&runtime_dir(), std::process::id(), invite, close)
 }
 
-fn listen_in(dir: &Path, pid: u32, invite: impl Fn() -> bool + Send + 'static, close: impl Fn() + Send + 'static) -> Option<Control> {
+fn listen_in(
+    dir: &Path,
+    pid: u32,
+    invite: impl Fn() -> bool + Send + 'static,
+    close: impl Fn() + Send + 'static,
+) -> Option<Control> {
     let path = socket_for(dir, pid);
     // One left by an earlier process of this id (it ended without cleaning up).
     let _ = std::fs::remove_file(&path);
@@ -97,7 +105,11 @@ fn runs(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(PREFIX) && n.ends_with(SUFFIX)))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(PREFIX) && n.ends_with(SUFFIX))
+        })
         .collect()
 }
 
@@ -130,14 +142,20 @@ mod tests {
     /// goes when the run does.
     #[test]
     fn runs_answer_invites_and_close() {
-        let dir = std::env::temp_dir().join(format!("peerparty-control-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("peerparty-control-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (invited, closed) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
         let (i, c) = (invited.clone(), closed.clone());
-        let run = listen_in(&dir, 4242, move || i.fetch_add(1, Ordering::SeqCst) == 0, move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        })
+        let run = listen_in(
+            &dir,
+            4242,
+            move || i.fetch_add(1, Ordering::SeqCst) == 0,
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
         .expect("a socket");
         // A socket nobody listens on any more.
         let stale = socket_for(&dir, 99);
@@ -147,7 +165,13 @@ mod tests {
         assert!(!invite_in(&dir), "the second one didn't");
         assert_eq!(ask(&socket_for(&dir, 4242), "close"), Some(true));
         assert_eq!(ask(&socket_for(&dir, 4242), "something else"), Some(false));
-        assert_eq!((invited.load(Ordering::SeqCst), closed.load(Ordering::SeqCst)), (2, 1));
+        assert_eq!(
+            (
+                invited.load(Ordering::SeqCst),
+                closed.load(Ordering::SeqCst)
+            ),
+            (2, 1)
+        );
         drop(run);
         assert!(runs(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);

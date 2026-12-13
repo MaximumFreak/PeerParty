@@ -34,7 +34,9 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 
 /// `PEERPARTY_DATA_DIR`, when it's set to an absolute path.
 pub(crate) fn data_dir_override() -> Option<PathBuf> {
-    std::env::var_os(crate::env::DATA_DIR).map(PathBuf::from).filter(|p| p.is_absolute())
+    std::env::var_os(crate::env::DATA_DIR)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
 }
 
 /// PeerParty's folder (`data_dir`), else one in the temp folder.
@@ -105,17 +107,29 @@ mod tests {
 
         // Multi-packet batch across two destinations in one call.
         let multi: Vec<(Vec<u8>, SocketAddr)> = (0u8..12)
-            .map(|i| (vec![i, i.wrapping_add(1), i.wrapping_add(2)], if i % 2 == 0 { dst1 } else { dst2 }))
+            .map(|i| {
+                (
+                    vec![i, i.wrapping_add(1), i.wrapping_add(2)],
+                    if i % 2 == 0 { dst1 } else { dst2 },
+                )
+            })
             .collect();
-        let refs: Vec<(&[u8], SocketAddr)> = multi.iter().map(|(b, a)| (b.as_slice(), *a)).collect();
+        let refs: Vec<(&[u8], SocketAddr)> =
+            multi.iter().map(|(b, a)| (b.as_slice(), *a)).collect();
         assert_eq!(send_batch(&tx, &refs), multi.len());
         for i in (0u8..12).step_by(2) {
             let (n, from) = rx1.recv_from(&mut buf).unwrap();
-            assert_eq!((&buf[..n], from), (&[i, i.wrapping_add(1), i.wrapping_add(2)][..], src));
+            assert_eq!(
+                (&buf[..n], from),
+                (&[i, i.wrapping_add(1), i.wrapping_add(2)][..], src)
+            );
         }
         for i in (1u8..12).step_by(2) {
             let (n, from) = rx2.recv_from(&mut buf).unwrap();
-            assert_eq!((&buf[..n], from), (&[i, i.wrapping_add(1), i.wrapping_add(2)][..], src));
+            assert_eq!(
+                (&buf[..n], from),
+                (&[i, i.wrapping_add(1), i.wrapping_add(2)][..], src)
+            );
         }
 
         // Over-batch-cap (> 64) burst preserves exact count and ordering across chunks.
@@ -127,14 +141,21 @@ mod tests {
             let (n, from) = rx1.recv_from(&mut buf).unwrap();
             assert_eq!(from, src);
             assert_eq!(n, 8);
-            assert_eq!(u64::from_le_bytes(buf[..8].try_into().unwrap()) as usize, expected);
+            assert_eq!(
+                u64::from_le_bytes(buf[..8].try_into().unwrap()) as usize,
+                expected
+            );
         }
     }
 
     #[test]
     fn send_batch_ipv6_loopback_preserves_order() {
-        let Ok(rx) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
-        let Ok(tx) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
+        let Ok(rx) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) else {
+            return;
+        };
+        let Ok(tx) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) else {
+            return;
+        };
         udp_buffers(&rx, 1 << 20);
         rx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let dst = rx.local_addr().unwrap();
@@ -150,7 +171,10 @@ mod tests {
             let (n, from) = rx.recv_from(&mut buf).unwrap();
             assert_eq!(from, src);
             assert_eq!(n, 4);
-            assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize, expected);
+            assert_eq!(
+                u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize,
+                expected
+            );
         }
     }
 }

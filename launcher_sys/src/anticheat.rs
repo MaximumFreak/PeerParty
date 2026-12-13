@@ -56,12 +56,26 @@ mod tests {
         std::fs::create_dir_all(dir.join("EasyAntiCheat")).unwrap();
         std::fs::write(dir.join("Game.exe"), b"MZ").unwrap();
         // An installer in a subfolder alone: the game may run without it.
-        std::fs::write(dir.join("EasyAntiCheat").join("EasyAntiCheat_EOS_Setup.exe"), b"MZ").unwrap();
+        std::fs::write(
+            dir.join("EasyAntiCheat")
+                .join("EasyAntiCheat_EOS_Setup.exe"),
+            b"MZ",
+        )
+        .unwrap();
         assert_eq!(refuse(&dir.join("Game.exe")), None);
-        assert_eq!(refuse(&dir.join("start_protected_game.exe")).as_deref(), Some("start_protected_game.exe"));
-        assert_eq!(refuse(&dir.join("EAC_Launcher.exe")).as_deref(), Some("EAC_Launcher.exe"));
+        assert_eq!(
+            refuse(&dir.join("start_protected_game.exe")).as_deref(),
+            Some("start_protected_game.exe")
+        );
+        assert_eq!(
+            refuse(&dir.join("EAC_Launcher.exe")).as_deref(),
+            Some("EAC_Launcher.exe")
+        );
         std::fs::write(dir.join("BEClient_x64.dll"), b"MZ").unwrap();
-        assert_eq!(refuse(&dir.join("Game.exe")).as_deref(), Some("BEClient_x64.dll"));
+        assert_eq!(
+            refuse(&dir.join("Game.exe")).as_deref(),
+            Some("BEClient_x64.dll")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

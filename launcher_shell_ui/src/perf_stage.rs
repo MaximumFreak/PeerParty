@@ -10,8 +10,8 @@ use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, pos2};
 use super::perf::copy_target_fps;
 use super::{ShellSessionView, ShellUi, map_slot_to_stage};
 use peerparty_launcher_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
-use peerparty_launcher_perf::{PerfHudMode, PerfSnapshot};
 use peerparty_launcher_perf::hud as perf_hud;
+use peerparty_launcher_perf::{PerfHudMode, PerfSnapshot};
 
 impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     /// Draws top-left RTSS-style telemetry OSD cards on each live pane in `stage_rect`
@@ -36,7 +36,10 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         }
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("shell-perf-stage"));
         let p = ctx.layer_painter(layer);
-        let pointer_free = self.pointer.visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
+        let pointer_free = self.pointer.visible
+            && !clicked_mon_pill
+            && !egui::Popup::is_any_open(ctx)
+            && !ctx.is_pointer_over_egui();
 
         // Preview the chosen In-Game HUD density live on the stage (defaulting to Compact when
         // In-Game HUD is Off so the Performance tab's Live View always displays rich metrics).
@@ -55,18 +58,29 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             if slot_monitor(slot, mon_count) != active_mon {
                 continue;
             }
-            if let Some(z) = studio_info.zoomed && z != i {
+            if let Some(z) = studio_info.zoomed
+                && z != i
+            {
                 continue;
             }
-            let Some(copy) = perf.copies.get(i) else { continue };
-            let mapped = if studio_info.zoomed == Some(i) { stage_rect } else { map_slot_to_stage(slot, stage_rect) };
+            let Some(copy) = perf.copies.get(i) else {
+                continue;
+            };
+            let mapped = if studio_info.zoomed == Some(i) {
+                stage_rect
+            } else {
+                map_slot_to_stage(slot, stage_rect)
+            };
             if mapped.width() < 90.0 || mapped.height() < 40.0 {
                 continue;
             }
 
             let margin = 8.0;
             // Offset top-left pane OSD below the M1/M2 switcher pills when multi-monitor is active.
-            let mon_off = if view.monitor_count > 1 && mapped.top() < stage_rect.top() + 34.0 && mapped.left() < mon_pills_right {
+            let mon_off = if view.monitor_count > 1
+                && mapped.top() < stage_rect.top() + 34.0
+                && mapped.left() < mon_pills_right
+            {
                 28.0
             } else {
                 0.0
@@ -74,8 +88,21 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             let origin = pos2(mapped.left() + margin, mapped.top() + margin + mon_off);
             let max_w = (mapped.width() - margin * 2.0).max(80.0);
             let max_h = (mapped.height() - margin * 2.0 - mon_off).max(28.0);
-            let pane_cap = view.pane_fps_caps.get(i).copied().flatten().unwrap_or(view.fps_cap);
-            let target_fps = copy_target_fps(pane_cap, view.sync, if copy.monitor_hz >= 30 { copy.monitor_hz } else { perf.system.target_hz });
+            let pane_cap = view
+                .pane_fps_caps
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(view.fps_cap);
+            let target_fps = copy_target_fps(
+                pane_cap,
+                view.sync,
+                if copy.monitor_hz >= 30 {
+                    copy.monitor_hz
+                } else {
+                    perf.system.target_hz
+                },
+            );
 
             let selected = self.perf_tab.selected_pane == Some(i);
             let osd_rect = perf_hud::paint_pane_osd(
@@ -95,7 +122,12 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 // Keep subtle player border highlight when selected so user sees which pane is focused.
                 if selected {
                     let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-                    p.rect_stroke(mapped.shrink(2.0), 6.0, Stroke::new(1.8, col.gamma_multiply(0.85 * ease)), StrokeKind::Inside);
+                    p.rect_stroke(
+                        mapped.shrink(2.0),
+                        6.0,
+                        Stroke::new(1.8, col.gamma_multiply(0.85 * ease)),
+                        StrokeKind::Inside,
+                    );
                 }
                 if pointer_free && osd_rect.contains(cursor) {
                     hovered_any_osd = true;
@@ -106,7 +138,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     }
                 }
                 // Avoid colliding the top-right System Ribbon with an OSD card on single/wide top panes.
-                if osd_rect.top() < stage_rect.top() + 36.0 && osd_rect.right() > stage_rect.right() - 260.0 {
+                if osd_rect.top() < stage_rect.top() + 36.0
+                    && osd_rect.right() > stage_rect.right() - 260.0
+                {
                     system_ribbon_top_y = stage_rect.bottom() - 34.0;
                 }
             }

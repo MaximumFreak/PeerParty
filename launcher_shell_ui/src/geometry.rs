@@ -13,7 +13,12 @@ pub fn compute_stage_rect(screen: Vec2, tab: ShellTab, t: f32) -> Rect {
 /// Computes the eased stage rectangle for `tab` at zoom progress `t` (`0.0` = fullscreen,
 /// `1.0` = fully zoomed out), fitting a previewed monitor with aspect ratio `stage_aspect`
 /// inside the host `screen` without stretching panes across mixed-aspect displays.
-pub fn compute_stage_rect_for_aspect(screen: Vec2, stage_aspect: f32, tab: ShellTab, t: f32) -> Rect {
+pub fn compute_stage_rect_for_aspect(
+    screen: Vec2,
+    stage_aspect: f32,
+    tab: ShellTab,
+    t: f32,
+) -> Rect {
     let t = t.clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
     let full = Rect::from_min_size(Pos2::ZERO, screen);
@@ -71,8 +76,14 @@ pub fn compute_stage_rect_for_aspect(screen: Vec2, stage_aspect: f32, tab: Shell
     };
     let lerp = |a: f32, b: f32| a + (b - a) * ease;
     Rect::from_min_max(
-        pos2(lerp(full.left(), target.left()), lerp(full.top(), target.top())),
-        pos2(lerp(full.right(), target.right()), lerp(full.bottom(), target.bottom())),
+        pos2(
+            lerp(full.left(), target.left()),
+            lerp(full.top(), target.top()),
+        ),
+        pos2(
+            lerp(full.right(), target.right()),
+            lerp(full.bottom(), target.bottom()),
+        ),
     )
 }
 
@@ -185,7 +196,9 @@ pub(super) fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, MapVirtualKeyW, ToUnicode};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, MapVirtualKeyW, ToUnicode,
+        };
         let mut state = [0u8; 256];
         if shift {
             state[0x10] = 0x80;
@@ -203,7 +216,16 @@ pub(super) fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<
         let scan = unsafe { MapVirtualKeyW(vk, 0) };
         let mut buf = [0u16; 8];
         // Flag 0x04 preserves kernel dead-key state instead of mutating it.
-        let n = unsafe { ToUnicode(vk, scan, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 0x04) };
+        let n = unsafe {
+            ToUnicode(
+                vk,
+                scan,
+                state.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                0x04,
+            )
+        };
         if n > 0 {
             let s = String::from_utf16_lossy(&buf[..n as usize]);
             let clean: String = s.chars().filter(|c| !c.is_control()).collect();
@@ -219,26 +241,89 @@ pub(super) fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<
             0x20 => ' ',
             0x30..=0x39 => {
                 let d = (vk - 0x30) as usize;
-                if shift { b")!@#$%^&*("[d] as char } else { (b'0' + d as u8) as char }
+                if shift {
+                    b")!@#$%^&*("[d] as char
+                } else {
+                    (b'0' + d as u8) as char
+                }
             }
             0x41..=0x5A => {
                 let base = if shift { b'A' } else { b'a' };
                 (base + (vk - 0x41) as u8) as char
             }
             0x60..=0x69 => (b'0' + (vk - 0x60) as u8) as char,
-            0xBD => if shift { '_' } else { '-' },
-            0xBB => if shift { '+' } else { '=' },
-            0xBC => if shift { '<' } else { ',' },
-            0xBE => if shift { '>' } else { '.' },
-            0xBF => if shift { '?' } else { '/' },
-            0xBA => if shift { ':' } else { ';' },
-            0xDE => if shift { '"' } else { '\'' },
-            0xDB => if shift { '{' } else { '[' },
-            0xDD => if shift { '}' } else { ']' },
-            0xDC => if shift { '|' } else { '\\' },
+            0xBD => {
+                if shift {
+                    '_'
+                } else {
+                    '-'
+                }
+            }
+            0xBB => {
+                if shift {
+                    '+'
+                } else {
+                    '='
+                }
+            }
+            0xBC => {
+                if shift {
+                    '<'
+                } else {
+                    ','
+                }
+            }
+            0xBE => {
+                if shift {
+                    '>'
+                } else {
+                    '.'
+                }
+            }
+            0xBF => {
+                if shift {
+                    '?'
+                } else {
+                    '/'
+                }
+            }
+            0xBA => {
+                if shift {
+                    ':'
+                } else {
+                    ';'
+                }
+            }
+            0xDE => {
+                if shift {
+                    '"'
+                } else {
+                    '\''
+                }
+            }
+            0xDB => {
+                if shift {
+                    '{'
+                } else {
+                    '['
+                }
+            }
+            0xDD => {
+                if shift {
+                    '}'
+                } else {
+                    ']'
+                }
+            }
+            0xDC => {
+                if shift {
+                    '|'
+                } else {
+                    '\\'
+                }
+            }
             _ => return None,
         };
         Some(ch.to_string())
     }
 }
-

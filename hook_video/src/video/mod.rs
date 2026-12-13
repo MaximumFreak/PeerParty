@@ -35,7 +35,8 @@ pub(super) use overlay::{Frame, frame};
 
 /// Which API drew a frame last ("" until one has).
 static API: traced::Mutex<&'static str> = traced::Mutex::new("video.api", "");
-static LAST_VIEWPORT: traced::Mutex<(u32, u32, usize, &'static str)> = traced::Mutex::new("video.last_viewport", (0, 0, 0, ""));
+static LAST_VIEWPORT: traced::Mutex<(u32, u32, usize, &'static str)> =
+    traced::Mutex::new("video.last_viewport", (0, 0, 0, ""));
 
 fn skipped() -> bool {
     crate::net::skip("present") || crate::net::skip("video")
@@ -78,8 +79,16 @@ pub fn pane_resized(w: u32, h: u32) {
     if !exclusive && api != "d3d9" {
         return;
     }
-    let hwnd = if hwnd != 0 { hwnd } else { crate::window::game_window() };
-    let kind = if exclusive { "exclusive fullscreen" } else { "Direct3D 9" };
+    let hwnd = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::window::game_window()
+    };
+    let kind = if exclusive {
+        "exclusive fullscreen"
+    } else {
+        "Direct3D 9"
+    };
     let told = hwnd != 0 && {
         use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_DISPLAYCHANGE};
         // wParam: bits per pixel; lParam: the width in the low word, the height in the high.
@@ -87,9 +96,13 @@ pub fn pane_resized(w: u32, h: u32) {
         unsafe { PostMessageW(hwnd as _, WM_DISPLAYCHANGE, 32, size) != 0 }
     };
     if told {
-        log!("video: the pane is {w}x{h} now and the game draws {kind} ({vw}x{vh}, {api}): told it the display changed to {w}x{h} (WM_DISPLAYCHANGE to 0x{hwnd:x}); a game that sets its mode again takes the pane's size, one that doesn't has its frames scaled into the pane until its resolution is chosen again in its settings");
+        log!(
+            "video: the pane is {w}x{h} now and the game draws {kind} ({vw}x{vh}, {api}): told it the display changed to {w}x{h} (WM_DISPLAYCHANGE to 0x{hwnd:x}); a game that sets its mode again takes the pane's size, one that doesn't has its frames scaled into the pane until its resolution is chosen again in its settings"
+        );
     } else {
-        log!("video: the pane is {w}x{h} now, but the game draws {kind} ({vw}x{vh}, {api}) and its window isn't known, so it isn't told: its frames are scaled into the pane until its resolution is chosen again in its settings");
+        log!(
+            "video: the pane is {w}x{h} now, but the game draws {kind} ({vw}x{vh}, {api}) and its window isn't known, so it isn't told: its frames are scaled into the pane until its resolution is chosen again in its settings"
+        );
     }
 }
 
@@ -125,7 +138,12 @@ pub(crate) fn presented() {
     let now = Instant::now();
     let line = {
         let mut pace = crate::sys::lock(&PACE);
-        let p = pace.get_or_insert(Pace { since: now, last: now, frames: 0, longest: Duration::ZERO });
+        let p = pace.get_or_insert(Pace {
+            since: now,
+            last: now,
+            frames: 0,
+            longest: Duration::ZERO,
+        });
         p.frames += 1;
         p.longest = p.longest.max(now - p.last);
         p.last = now;
@@ -137,7 +155,12 @@ pub(crate) fn presented() {
                 span.as_secs_f64(),
                 p.longest.as_millis()
             );
-            *p = Pace { since: now, last: now, frames: 0, longest: Duration::ZERO };
+            *p = Pace {
+                since: now,
+                last: now,
+                frames: 0,
+                longest: Duration::ZERO,
+            };
             line
         })
     };
@@ -155,7 +178,11 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     if hwnd != 0 {
         crate::window::note_game_window(hwnd);
     }
-    let cloak_hwnd = if hwnd != 0 { hwnd } else { crate::window::game_window() };
+    let cloak_hwnd = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::window::game_window()
+    };
     capture::sync_cloak(cloak_hwnd);
     if width == 0 || height == 0 {
         return;
@@ -163,7 +190,10 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     fullscreen::note_presented(width, height, hwnd);
     // Lock-free fast-path: steady-state presents repeat the exact same (w, h, hwnd, api).
     static LAST_VP_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let fast_hash = ((width as u64) << 32) ^ (height as u64) ^ (hwnd as u64).rotate_left(17) ^ (api.as_ptr() as u64).rotate_left(7);
+    let fast_hash = ((width as u64) << 32)
+        ^ (height as u64)
+        ^ (hwnd as u64).rotate_left(17)
+        ^ (api.as_ptr() as u64).rotate_left(7);
     if fast_hash != 0 && LAST_VP_HASH.load(Ordering::Relaxed) == fast_hash {
         return;
     }
@@ -180,7 +210,8 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     log!("video: viewport {width}x{height} ({api}, hwnd=0x{hwnd:x})");
     // A new size of the game's frames in a pane: where it keeps its resolution may be
     // learned from it (saves/screen_learn.rs).
-    if hwnd != 0 && hwnd == crate::window::game_window() && crate::window::virtual_size().is_some() {
+    if hwnd != 0 && hwnd == crate::window::game_window() && crate::window::virtual_size().is_some()
+    {
         crate::saves::screen_learn::note_frames(width, height);
     }
     if crate::ipc::connected() {
@@ -327,12 +358,18 @@ impl Api {
         }
         self.state().store(INSTALLING, Ordering::Release);
         let ok = std::panic::catch_unwind(|| self.install()).unwrap_or(false);
-        self.state().store(if ok { HOOKED } else { FAILED }, Ordering::Release);
+        self.state()
+            .store(if ok { HOOKED } else { FAILED }, Ordering::Release);
         Some(ok)
     }
 }
 
-fn should_spawn_install_thread(deferred_to_entry: bool, wanted: bool, vram_dxgi: bool, state: u8) -> bool {
+fn should_spawn_install_thread(
+    deferred_to_entry: bool,
+    wanted: bool,
+    vram_dxgi: bool,
+    state: u8,
+) -> bool {
     !deferred_to_entry && (wanted || vram_dxgi) && state == NOT_TRIED
 }
 
@@ -345,12 +382,18 @@ fn should_spawn_install_thread(deferred_to_entry: bool, wanted: bool, vram_dxgi:
 /// their full COM hooks go in synchronously before the game's first factory/device call
 /// without spawning a racing background install thread.
 pub fn module_loaded(name: &str, module: windows_sys::Win32::Foundation::HMODULE) {
-    let Some(api) = Api::of_module(name) else { return };
+    let Some(api) = Api::of_module(name) else {
+        return;
+    };
     if skipped() {
         return;
     }
     let deferred_to_entry = match api {
-        Api::Vulkan if crate::ipc::enabled() && prefer_ingame() || capture::wanted() || vram::share().is_some() => {
+        Api::Vulkan
+            if crate::ipc::enabled() && prefer_ingame()
+                || capture::wanted()
+                || vram::share().is_some() =>
+        {
             vulkan::loaded_in_loader();
             false
         }
@@ -365,13 +408,26 @@ pub fn module_loaded(name: &str, module: windows_sys::Win32::Foundation::HMODULE
         return;
     }
     let module = name.to_string();
-    let spawned = std::thread::Builder::new().name("peerparty-video".into()).spawn(move || {
-        if let Some(ok) = api.try_install() {
-            log!("video: the game loaded {module} after the present hooks went in: {} {}", api.label(), if ok { "hooked now" } else { "couldn't be hooked" });
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("peerparty-video".into())
+        .spawn(move || {
+            if let Some(ok) = api.try_install() {
+                log!(
+                    "video: the game loaded {module} after the present hooks went in: {} {}",
+                    api.label(),
+                    if ok {
+                        "hooked now"
+                    } else {
+                        "couldn't be hooked"
+                    }
+                );
+            }
+        });
     if spawned.is_err() {
-        log!("video: the game loaded {name}, but no thread could be started to hook {}", api.label());
+        log!(
+            "video: the game loaded {name}, but no thread could be started to hook {}",
+            api.label()
+        );
     }
 }
 
@@ -384,7 +440,10 @@ pub(super) fn ensure_dxgi_hooks() {
     }
     WANTED.store(true, Ordering::Release);
     if let Some(ok) = Api::Dxgi.try_install() {
-        log!("video: DXGI {} before the game's first factory/device call", if ok { "hooked" } else { "couldn't be hooked" });
+        log!(
+            "video: DXGI {} before the game's first factory/device call",
+            if ok { "hooked" } else { "couldn't be hooked" }
+        );
     }
 }
 
@@ -397,7 +456,10 @@ pub(super) fn ensure_d3d9_hooks() {
     }
     WANTED.store(true, Ordering::Release);
     if let Some(ok) = Api::D3d9.try_install() {
-        log!("video: Direct3D 9 {} before the game's first Direct3DCreate9 call", if ok { "hooked" } else { "couldn't be hooked" });
+        log!(
+            "video: Direct3D 9 {} before the game's first Direct3DCreate9 call",
+            if ok { "hooked" } else { "couldn't be hooked" }
+        );
     }
 }
 
@@ -443,10 +505,18 @@ impl Drop for FlagGuard {
 }
 
 /// The session's window draws this copy's frames, or stops (`HostMsg::Capture`).
-pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace: Option<&str>, pixels: bool) {
+pub fn set_capture(
+    enabled: bool,
+    ring: Option<&str>,
+    event: Option<&str>,
+    pace: Option<&str>,
+    pixels: bool,
+) {
     if skipped() {
         if enabled {
-            log!("video: PEERPARTY_SKIP=present (or video) is set: this copy's frames never reach the split-screen window, which shows Windows' own picture of it instead (and nothing while it's hidden)");
+            log!(
+                "video: PEERPARTY_SKIP=present (or video) is set: this copy's frames never reach the split-screen window, which shows Windows' own picture of it instead (and nothing while it's hidden)"
+            );
         }
         return;
     }
@@ -481,7 +551,9 @@ pub fn attach_split_screen() {
     if skipped() {
         return;
     }
-    let Some(_reentry) = TryInstallGuard::enter(Api::D3d9) else { return };
+    let Some(_reentry) = TryInstallGuard::enter(Api::D3d9) else {
+        return;
+    };
     let _guard = crate::sys::lock(&INSTALL_LOCKS[Api::D3d9 as usize]);
     if Api::D3d9.state().load(Ordering::Acquire) == HOOKED {
         d3d9::install_split_hooks();
@@ -505,7 +577,14 @@ fn ensure_hooks() {
     if !first && hooked.is_empty() && failed.is_empty() {
         return;
     }
-    let mut line = format!("video: hooked {}", if hooked.is_empty() { "nothing now".to_string() } else { hooked.join(", ") });
+    let mut line = format!(
+        "video: hooked {}",
+        if hooked.is_empty() {
+            "nothing now".to_string()
+        } else {
+            hooked.join(", ")
+        }
+    );
     if !failed.is_empty() {
         line += &format!("; {} loaded but couldn't be hooked", failed.join(", "));
     }
@@ -517,7 +596,9 @@ fn ensure_hooks() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, should_spawn_install_thread};
+    use super::{
+        Api, FAILED, HOOKED, INSTALLING, NOT_TRIED, TryInstallGuard, should_spawn_install_thread,
+    };
 
     #[test]
     fn early_redirect_suppresses_background_install_thread() {
@@ -545,11 +626,21 @@ mod tests {
     #[test]
     fn try_install_reentrancy_guard_avoids_self_deadlock() {
         let _d3d9 = TryInstallGuard::enter(Api::D3d9).expect("first entry succeeds");
-        assert!(TryInstallGuard::enter(Api::D3d9).is_none(), "same-thread re-entry into same API is rejected");
-        assert!(Api::D3d9.try_install().is_none(), "re-entrant try_install returns None instead of deadlocking");
-        let _dxgi = TryInstallGuard::enter(Api::Dxgi).expect("independent API can still be entered");
+        assert!(
+            TryInstallGuard::enter(Api::D3d9).is_none(),
+            "same-thread re-entry into same API is rejected"
+        );
+        assert!(
+            Api::D3d9.try_install().is_none(),
+            "re-entrant try_install returns None instead of deadlocking"
+        );
+        let _dxgi =
+            TryInstallGuard::enter(Api::Dxgi).expect("independent API can still be entered");
         assert!(TryInstallGuard::enter(Api::Dxgi).is_none());
         drop(_dxgi);
-        assert!(TryInstallGuard::enter(Api::Dxgi).is_some(), "bit cleared after drop");
+        assert!(
+            TryInstallGuard::enter(Api::Dxgi).is_some(),
+            "bit cleared after drop"
+        );
     }
 }

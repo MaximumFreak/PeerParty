@@ -21,14 +21,17 @@
 //! handshake, makes the Init a WebSocket client doesn't send, and answers its pings.
 
 use super::enet::{self, Peer, State};
-use super::server::{is_region_ping, is_tcp, is_ws, socket_role, Config, Out, Server, PORTS, TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS};
+use super::server::{
+    Config, Out, PORTS, Server, TCP_BASE, TCP_PORTS, WS_BASE, WS_NAME_PORT_OLD, WS_PORTS,
+    is_region_ping, is_tcp, is_ws, socket_role,
+};
 use super::ws;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -84,12 +87,22 @@ impl Drop for Adapter {
 
 impl Adapter {
     fn new(peer: Peer, stream: TcpStream, ws: bool, drop_init_response: bool) -> Adapter {
-        Adapter { peer, stream, queued: Vec::new(), ws, drop_init_response }
+        Adapter {
+            peer,
+            stream,
+            queued: Vec::new(),
+            ws,
+            drop_init_response,
+        }
     }
 
     fn write(&mut self, channel: u8, reliable: bool, msg: &[u8]) {
         if self.ws {
-            if self.drop_init_response && msg.len() >= 2 && matches!(msg[0], 0xF3 | 0xFD) && msg[1] & 0x7F == 1 {
+            if self.drop_init_response
+                && msg.len() >= 2
+                && matches!(msg[0], 0xF3 | 0xFD)
+                && msg[1] & 0x7F == 1
+            {
                 self.drop_init_response = false;
                 return;
             }
@@ -125,7 +138,8 @@ fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<In
         match first[0] {
             0xF0 => {
                 let mut t = [0u8; 4];
-                if s.read_exact(&mut t).is_err() || tx.send(Input::TcpPing(sock, from, t)).is_err() {
+                if s.read_exact(&mut t).is_err() || tx.send(Input::TcpPing(sock, from, t)).is_err()
+                {
                     break;
                 }
             }
@@ -143,7 +157,10 @@ fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<In
                     break;
                 }
                 // Delivery modes 1 and 3 are reliable.
-                if tx.send(Input::TcpFrame(sock, from, h[4], h[5] & 1 == 1, msg)).is_err() {
+                if tx
+                    .send(Input::TcpFrame(sock, from, h[4], h[5] & 1 == 1, msg))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -154,12 +171,21 @@ fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<In
 }
 
 /// Does a WebSocket client's handshake, then reads its messages until it closes.
-fn read_ws(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Input>, start: Instant) {
+fn read_ws(
+    sock: usize,
+    from: SocketAddr,
+    mut s: TcpStream,
+    tx: mpsc::Sender<Input>,
+    start: Instant,
+) {
     let _ = s.set_read_timeout(Some(WRITE_TIMEOUT));
     let Ok(hs) = ws::accept(&mut s) else { return };
     let _ = s.set_read_timeout(None);
     let Ok(w) = s.try_clone() else { return };
-    if tx.send(Input::WsOpen(sock, from, w, hs.init.is_some())).is_err() {
+    if tx
+        .send(Input::WsOpen(sock, from, w, hs.init.is_some()))
+        .is_err()
+    {
         return;
     }
     if let Some(init) = hs.init {
@@ -175,7 +201,11 @@ fn read_ws(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Inp
                 if !fin || payload.len() > 125 {
                     break;
                 }
-                let _ = tx.send(Input::Write(sock, from, ws::frame(ws::OP_CLOSE, &payload[..payload.len().min(2)])));
+                let _ = tx.send(Input::Write(
+                    sock,
+                    from,
+                    ws::frame(ws::OP_CLOSE, &payload[..payload.len().min(2)]),
+                ));
                 break;
             }
             ws::OP_PING => {
@@ -208,7 +238,9 @@ fn read_ws(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Inp
         let whole = std::mem::take(&mut msg);
         let out = match ws::sort(whole, hs.proto, start.elapsed().as_millis() as i32) {
             ws::Message::ToServer(m) => Input::TcpFrame(sock, from, 0, true, m),
-            ws::Message::Ping(answer) => Input::Write(sock, from, ws::frame(ws::OP_BINARY, &answer)),
+            ws::Message::Ping(answer) => {
+                Input::Write(sock, from, ws::frame(ws::OP_BINARY, &answer))
+            }
         };
         if tx.send(out).is_err() {
             break;
@@ -222,7 +254,13 @@ const QUEUED_MAX: usize = 256;
 
 /// Hands the server's datagrams to UDP sockets or to TCP adapters, and the adapters'
 /// answers back to the server, until nothing is left to move.
-fn route(server: &mut Server, adapters: &mut HashMap<(usize, SocketAddr), Adapter>, senders: &[Option<UdpSocket>], outs: Vec<Out>, now: i64) {
+fn route(
+    server: &mut Server,
+    adapters: &mut HashMap<(usize, SocketAddr), Adapter>,
+    senders: &[Option<UdpSocket>],
+    outs: Vec<Out>,
+    now: i64,
+) {
     let mut work: VecDeque<Out> = outs.into();
     while let Some(o) = work.pop_front() {
         if !is_tcp(o.sock) {
@@ -231,7 +269,9 @@ fn route(server: &mut Server, adapters: &mut HashMap<(usize, SocketAddr), Adapte
             }
             continue;
         }
-        let Some(a) = adapters.get_mut(&(o.sock, o.to)) else { continue };
+        let Some(a) = adapters.get_mut(&(o.sock, o.to)) else {
+            continue;
+        };
         if let Ok((hdr, cmds)) = enet::parse(&o.data) {
             a.peer.handle(&hdr, cmds, now);
         }
@@ -254,7 +294,14 @@ fn route(server: &mut Server, adapters: &mut HashMap<(usize, SocketAddr), Adapte
 }
 
 /// Datagrams an adapter produced, into the server and on to wherever its answers go.
-fn feed(server: &mut Server, adapters: &mut HashMap<(usize, SocketAddr), Adapter>, senders: &[Option<UdpSocket>], key: (usize, SocketAddr), dgs: Vec<Vec<u8>>, now: i64) {
+fn feed(
+    server: &mut Server,
+    adapters: &mut HashMap<(usize, SocketAddr), Adapter>,
+    senders: &[Option<UdpSocket>],
+    key: (usize, SocketAddr),
+    dgs: Vec<Vec<u8>>,
+    now: i64,
+) {
     for dg in dgs {
         let outs = server.on_datagram(key.0, key.1, &dg, now);
         route(server, adapters, senders, outs, now);
@@ -289,7 +336,10 @@ const ALLOW_FOR: Duration = Duration::from_secs(2);
 
 impl Allowed {
     fn new(allow: Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>) -> Allowed {
-        Allowed { allow, seen: HashMap::new() }
+        Allowed {
+            allow,
+            seen: HashMap::new(),
+        }
     }
 
     fn check(&mut self, from: SocketAddr) -> bool {
@@ -315,7 +365,16 @@ impl Options {
         allow: Arc<dyn Fn(std::net::SocketAddr) -> bool + Send + Sync>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
-        Options { bind, ports: PORTS, tcp_ports: TCP_PORTS, ws_ports: WS_PORTS, advertise, player, allow, log }
+        Options {
+            bind,
+            ports: PORTS,
+            tcp_ports: TCP_PORTS,
+            ws_ports: WS_PORTS,
+            advertise,
+            player,
+            allow,
+            log,
+        }
     }
 }
 
@@ -336,7 +395,9 @@ impl Host {
                     return Err(io::Error::new(e.kind(), format!("UDP port {want}: {e}")));
                 }
                 Err(e) => {
-                    (opt.log)(&format!("photon: alternative UDP port {want} unavailable ({e}); skipping it"));
+                    (opt.log)(&format!(
+                        "photon: alternative UDP port {want} unavailable ({e}); skipping it"
+                    ));
                     sockets.push(None);
                 }
             }
@@ -360,30 +421,36 @@ impl Host {
             // would rewrite replies to a peer's 10.240/12 address to its local backing IP
             // instead of letting ipfwd route them back through the forwarder.
             if crate::net::vlan::active() {
-                crate::net::vlan::note_own_socket(std::os::windows::io::AsRawSocket::as_raw_socket(&sender) as usize);
+                crate::net::vlan::note_own_socket(
+                    std::os::windows::io::AsRawSocket::as_raw_socket(&sender) as usize,
+                );
             }
             senders.push(Some(sender));
             let (tx, stop) = (tx.clone(), stop.clone());
             let mut allowed = Allowed::new(opt.allow.clone());
-            threads.push(thread::Builder::new().name(format!("pp-photon-rx{i}")).spawn(move || {
-                let mut buf = vec![0u8; 65536];
-                while !stop.load(Ordering::Relaxed) {
-                    match s.recv_from(&mut buf) {
-                        Ok((_, from)) if !allowed.check(from) => {}
-                        Ok((n, from)) => {
-                            let data = &buf[..n];
-                            if is_region_ping(data) {
-                                let _ = s.send_to(data, from);
-                            } else if tx.send(Input::Udp(i, from, data.to_vec())).is_err() {
-                                break;
+            threads.push(
+                thread::Builder::new()
+                    .name(format!("pp-photon-rx{i}"))
+                    .spawn(move || {
+                        let mut buf = vec![0u8; 65536];
+                        while !stop.load(Ordering::Relaxed) {
+                            match s.recv_from(&mut buf) {
+                                Ok((_, from)) if !allowed.check(from) => {}
+                                Ok((n, from)) => {
+                                    let data = &buf[..n];
+                                    if is_region_ping(data) {
+                                        let _ = s.send_to(data, from);
+                                    } else if tx.send(Input::Udp(i, from, data.to_vec())).is_err() {
+                                        break;
+                                    }
+                                }
+                                // Timeouts, and Windows' WSAECONNRESET after an ICMP
+                                // port-unreachable, are both just "nothing to read".
+                                Err(_) => {}
                             }
                         }
-                        // Timeouts, and Windows' WSAECONNRESET after an ICMP
-                        // port-unreachable, are both just "nothing to read".
-                        Err(_) => {}
-                    }
-                }
-            })?);
+                    })?,
+            );
         }
         // TCP: best effort (a port taken by something else only loses that transport).
         let mut tcp_ports = [0u16; 3];
@@ -391,7 +458,9 @@ impl Host {
             let l = match TcpListener::bind(SocketAddr::new(opt.bind, want)) {
                 Ok(l) => l,
                 Err(e) => {
-                    (opt.log)(&format!("photon: TCP port {want} unavailable ({e}); Photon's TCP transport is off for that server"));
+                    (opt.log)(&format!(
+                        "photon: TCP port {want} unavailable ({e}); Photon's TCP transport is off for that server"
+                    ));
                     continue;
                 }
             };
@@ -399,31 +468,35 @@ impl Host {
             l.set_nonblocking(true)?;
             let (tx, stop) = (tx.clone(), stop.clone());
             let mut allowed = Allowed::new(opt.allow.clone());
-            threads.push(thread::Builder::new().name(format!("pp-photon-tcp{r}")).spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match l.accept() {
-                        Ok((_, from)) if !allowed.check(from) => {}
-                        Ok((s, from)) => {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_nodelay(true);
-                            let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-                            let Ok(w) = s.try_clone() else { continue };
-                            if tx.send(Input::TcpOpen(TCP_BASE + r, from, w)).is_err() {
-                                break;
-                            }
-                            let tx_rx = tx.clone();
-                            if thread::Builder::new()
-                                .name("pp-photon-tcp-rx".into())
-                                .spawn(move || read_tcp(TCP_BASE + r, from, s, tx_rx))
-                                .is_err()
-                            {
-                                let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
+            threads.push(
+                thread::Builder::new()
+                    .name(format!("pp-photon-tcp{r}"))
+                    .spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            match l.accept() {
+                                Ok((_, from)) if !allowed.check(from) => {}
+                                Ok((s, from)) => {
+                                    let _ = s.set_nonblocking(false);
+                                    let _ = s.set_nodelay(true);
+                                    let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
+                                    let Ok(w) = s.try_clone() else { continue };
+                                    if tx.send(Input::TcpOpen(TCP_BASE + r, from, w)).is_err() {
+                                        break;
+                                    }
+                                    let tx_rx = tx.clone();
+                                    if thread::Builder::new()
+                                        .name("pp-photon-tcp-rx".into())
+                                        .spawn(move || read_tcp(TCP_BASE + r, from, s, tx_rx))
+                                        .is_err()
+                                    {
+                                        let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
+                                    }
+                                }
+                                Err(_) => thread::sleep(Duration::from_millis(50)),
                             }
                         }
-                        Err(_) => thread::sleep(Duration::from_millis(50)),
-                    }
-                }
-            })?);
+                    })?,
+            );
         }
         // WebSocket: best effort too. Older Realtime clients dial the name server on 80.
         let mut ws_ports = [0u16; 3];
@@ -445,21 +518,27 @@ impl Host {
             l.set_nonblocking(true)?;
             let (tx, stop) = (tx.clone(), stop.clone());
             let mut allowed = Allowed::new(opt.allow.clone());
-            threads.push(thread::Builder::new().name(format!("pp-photon-ws{r}")).spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match l.accept() {
-                        Ok((_, from)) if !allowed.check(from) => {}
-                        Ok((s, from)) => {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_nodelay(true);
-                            let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
-                            let tx = tx.clone();
-                            let _ = thread::Builder::new().name("pp-photon-ws-rx".into()).spawn(move || read_ws(WS_BASE + r, from, s, tx, start));
+            threads.push(
+                thread::Builder::new()
+                    .name(format!("pp-photon-ws{r}"))
+                    .spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            match l.accept() {
+                                Ok((_, from)) if !allowed.check(from) => {}
+                                Ok((s, from)) => {
+                                    let _ = s.set_nonblocking(false);
+                                    let _ = s.set_nodelay(true);
+                                    let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
+                                    let tx = tx.clone();
+                                    let _ = thread::Builder::new()
+                                        .name("pp-photon-ws-rx".into())
+                                        .spawn(move || read_ws(WS_BASE + r, from, s, tx, start));
+                                }
+                                Err(_) => thread::sleep(Duration::from_millis(50)),
+                            }
                         }
-                        Err(_) => thread::sleep(Duration::from_millis(50)),
-                    }
-                }
-            })?);
+                    })?,
+            );
         }
         drop(tx);
         let log = opt.log.clone();
@@ -592,10 +671,28 @@ impl Host {
             .filter(|i| ports[i / 3][i % 3] != 0)
             .map(|i| format!("{} {}", socket_role(i).0.label(), ports[i / 3][i % 3]))
             .collect();
-        roles.extend((0..3).filter(|r| tcp_ports[*r] != 0).map(|r| format!("{} TCP {}", socket_role(r).0.label(), tcp_ports[r])));
-        roles.extend((0..3).filter(|r| ws_ports[*r] != 0).map(|r| format!("{} WebSocket {}", socket_role(r).0.label(), ws_ports[r])));
-        (opt.log)(&format!("photon: serving on {} ({})", opt.bind, roles.join(", ")));
-        Ok(Host { stop, threads, ports, tcp_ports, ws_ports })
+        roles.extend(
+            (0..3)
+                .filter(|r| tcp_ports[*r] != 0)
+                .map(|r| format!("{} TCP {}", socket_role(r).0.label(), tcp_ports[r])),
+        );
+        roles.extend(
+            (0..3)
+                .filter(|r| ws_ports[*r] != 0)
+                .map(|r| format!("{} WebSocket {}", socket_role(r).0.label(), ws_ports[r])),
+        );
+        (opt.log)(&format!(
+            "photon: serving on {} ({})",
+            opt.bind,
+            roles.join(", ")
+        ));
+        Ok(Host {
+            stop,
+            threads,
+            ports,
+            tcp_ports,
+            ws_ports,
+        })
     }
 
     pub fn stop(mut self) {

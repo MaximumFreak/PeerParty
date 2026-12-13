@@ -52,17 +52,17 @@
 //! per code, gone with its host, and a forwarding table per room. It doesn't speak
 //! Unity's relay protocol; no code was taken.
 
+use peerparty_core::sync::Mutex;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{LazyLock, OnceLock};
-use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Filter, Lobby, Op, Query, Value};
 
-use crate::util::json::Json;
 use crate::log;
 use crate::net;
+use crate::util::json::Json;
 
 use super::dtls;
 use super::error_body;
@@ -128,7 +128,11 @@ pub fn parse_connection_data(d: &[u8]) -> Option<(AllocId, bool, u16)> {
     if d.len() < 24 || &d[..4] != MAGIC || d[4] != 1 {
         return None;
     }
-    Some((d[6..22].try_into().ok()?, d[5] == 0, u16::from_le_bytes([d[22], d[23]])))
+    Some((
+        d[6..22].try_into().ok()?,
+        d[5] == 0,
+        u16::from_le_bytes([d[22], d[23]]),
+    ))
 }
 
 /// A new allocation's key (64 bytes, as Unity's RelayHMACKey).
@@ -209,9 +213,15 @@ impl Server {
     /// allocations dropped (their join codes go too): one is kept while it is bound, and
     /// for `UNBOUND_KEY_LIFE` after it was made.
     pub fn expire(&mut self, now: Instant) -> Vec<AllocId> {
-        self.tls.retain(|_, s| now.duration_since(s.last_seen) < IDLE);
+        self.tls
+            .retain(|_, s| now.duration_since(s.last_seen) < IDLE);
         let before = self.bound.len();
-        let gone: Vec<AllocId> = self.bound.iter().filter(|(_, (_, at, _))| now.duration_since(*at) >= IDLE).map(|(id, _)| *id).collect();
+        let gone: Vec<AllocId> = self
+            .bound
+            .iter()
+            .filter(|(_, (_, at, _))| now.duration_since(*at) >= IDLE)
+            .map(|(id, _)| *id)
+            .collect();
         for id in &gone {
             self.bound.remove(id);
             // A joiner gone quiet is gone: its game makes a new allocation to come back.
@@ -223,17 +233,27 @@ impl Server {
         let hosts_gone: Vec<AllocId> = self
             .hosts
             .keys()
-            .filter(|id| !bound.contains_key(*id) && keys.get(*id).is_none_or(|(_, made)| now.duration_since(*made) >= UNBOUND_KEY_LIFE))
+            .filter(|id| {
+                !bound.contains_key(*id)
+                    && keys
+                        .get(*id)
+                        .is_none_or(|(_, made)| now.duration_since(*made) >= UNBOUND_KEY_LIFE)
+            })
             .copied()
             .collect();
         for id in &hosts_gone {
             self.hosts.remove(id);
         }
         let (bound, hosts) = (&self.bound, &self.hosts);
-        self.keys.retain(|id, (_, made)| hosts.contains_key(id) || bound.contains_key(id) || now.duration_since(*made) < UNBOUND_KEY_LIFE);
+        self.keys.retain(|id, (_, made)| {
+            hosts.contains_key(id)
+                || bound.contains_key(id)
+                || now.duration_since(*made) < UNBOUND_KEY_LIFE
+        });
         if self.bound.len() != before || !hosts_gone.is_empty() {
             let (bound, hosts) = (&self.bound, &self.hosts);
-            self.links.retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
+            self.links
+                .retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
         }
         hosts_gone
     }
@@ -263,12 +283,18 @@ impl Server {
         self.bound.retain(|_, (a, _, _)| *a != addr);
         if self.bound.len() != before {
             let (bound, hosts) = (&self.bound, &self.hosts);
-            self.links.retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
+            self.links
+                .retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
         }
     }
 
     /// One datagram from `from`, plain or DTLS: what to send where.
-    pub fn datagram(&mut self, from: SocketAddr, pkt: &[u8], now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
+    pub fn datagram(
+        &mut self,
+        from: SocketAddr,
+        pkt: &[u8],
+        now: Instant,
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut out = vec![];
         let from_dtls = dtls::is_dtls(pkt);
         let msgs = if from_dtls {
@@ -311,7 +337,10 @@ impl Server {
                 keys.get(&id).map(|(k, _)| k.clone())
             });
             if r.opened {
-                log!("ugs relay: DTLS session with {from} open (allocation {})", hex(&s.identity));
+                log!(
+                    "ugs relay: DTLS session with {from} open (allocation {})",
+                    hex(&s.identity)
+                );
             }
             if let Some(why) = &r.problem {
                 log!("ugs relay: DTLS with {from}: {why}");
@@ -325,7 +354,9 @@ impl Server {
         } else if self.tls.contains_key(&from) {
             // An address that talks DTLS sends everything sealed: a plain packet from it
             // is someone else's, using its address.
-            crate::log_throttled!(3, |n| log!("ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"));
+            crate::log_throttled!(3, |n| log!(
+                "ugs relay: a plain packet from {from}, which talks DTLS, dropped n={n}"
+            ));
             return out;
         } else {
             vec![pkt.to_vec()]
@@ -344,13 +375,20 @@ impl Server {
     }
 
     /// One Relay message from `from`: what to send where.
-    pub fn handle(&mut self, from: SocketAddr, pkt: &[u8], now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
+    pub fn handle(
+        &mut self,
+        from: SocketAddr,
+        pkt: &[u8],
+        now: Instant,
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
         if pkt.len() < 4 || pkt[..3] != header(0)[..3] {
             return vec![];
         }
         match pkt[3] {
             BIND => {
-                let (Some(data), Some(mac)) = (pkt.get(8..8 + 255), pkt.get(263..295)) else { return vec![] };
+                let (Some(data), Some(mac)) = (pkt.get(8..8 + 255), pkt.get(263..295)) else {
+                    return vec![];
+                };
                 let nonce = u16::from_le_bytes([pkt[5], pkt[6]]);
                 let Some((id, _, _)) = parse_connection_data(data) else {
                     return vec![(from, error(&[0; 16], ERR_NOT_FOUND))];
@@ -358,31 +396,51 @@ impl Server {
                 // Not an allocation this relay made, or not signed with its key: the
                 // sender doesn't have the key, so nothing is said back.
                 let Some((key, _)) = self.keys.get(&id) else {
-                    crate::log_throttled!(3, |n| log!("ugs relay: Bind from {from} for an allocation this relay didn't make, dropped n={n}"));
+                    crate::log_throttled!(3, |n| log!(
+                        "ugs relay: Bind from {from} for an allocation this relay didn't make, dropped n={n}"
+                    ));
                     return vec![];
                 };
                 if !bind_hmac(key, pkt).is_some_and(|h| same(&h, mac)) {
-                    crate::log_throttled!(3, |n| log!("ugs relay: Bind from {from} for {} without its key's HMAC, dropped n={n}", hex(&id)));
+                    crate::log_throttled!(3, |n| log!(
+                        "ugs relay: Bind from {from} for {} without its key's HMAC, dropped n={n}",
+                        hex(&id)
+                    ));
                     return vec![];
                 }
                 match self.bound.get(&id) {
                     // Someone else's, still there, and this Bind's nonce was already seen.
-                    Some((at, seen, seen_nonces)) if *at != from && now.duration_since(*seen) < REBIND_AFTER && seen_nonces.contains(&nonce) => {
+                    Some((at, seen, seen_nonces))
+                        if *at != from
+                            && now.duration_since(*seen) < REBIND_AFTER
+                            && seen_nonces.contains(&nonce) =>
+                    {
                         return vec![];
                     }
-                    Some((at, _, _)) if *at != from => log!("ugs relay: allocation {} bound again, from {from}", hex(&id)),
+                    Some((at, _, _)) if *at != from => log!(
+                        "ugs relay: allocation {} bound again, from {from}",
+                        hex(&id)
+                    ),
                     Some(_) => {}
                     None if self.bound.len() >= MAX_BOUND => return vec![],
-                    None => log!("ugs relay: allocation {} bound from {from} (Bind HMAC checks out)", hex(&id)),
+                    None => log!(
+                        "ugs relay: allocation {} bound from {from} (Bind HMAC checks out)",
+                        hex(&id)
+                    ),
                 }
-                let entry = self.bound.entry(id).or_insert_with(|| (from, now, std::collections::HashSet::new()));
+                let entry = self
+                    .bound
+                    .entry(id)
+                    .or_insert_with(|| (from, now, std::collections::HashSet::new()));
                 entry.0 = from;
                 entry.1 = now;
                 entry.2.insert(nonce);
                 vec![(from, header(BIND_RECEIVED).to_vec())]
             }
             PING => {
-                let Some(id) = id_at(pkt, 4) else { return vec![] };
+                let Some(id) = id_at(pkt, 4) else {
+                    return vec![];
+                };
                 if self.known(&id, from, now) {
                     vec![(from, pkt.to_vec())]
                 } else {
@@ -390,7 +448,9 @@ impl Server {
                 }
             }
             CONNECT_REQUEST => {
-                let (Some(client), Some(data)) = (id_at(pkt, 4), pkt.get(21..21 + 255)) else { return vec![] };
+                let (Some(client), Some(data)) = (id_at(pkt, 4), pkt.get(21..21 + 255)) else {
+                    return vec![];
+                };
                 if !self.known(&client, from, now) {
                     return vec![(from, error(&client, ERR_CLIENT_MISMATCH))];
                 }
@@ -403,18 +463,30 @@ impl Server {
                 let Some(&max) = self.hosts.get(&host) else {
                     return vec![(from, error(&client, ERR_NOT_FOUND))];
                 };
-                if self.links.get(&client) != Some(&host) && self.clients_of(&host) >= max as usize {
+                if self.links.get(&client) != Some(&host) && self.clients_of(&host) >= max as usize
+                {
                     log!("ugs relay: host {} is full ({max})", hex(&host));
                     return vec![(from, pair(REJECTED, &host, &client))];
                 }
                 if self.links.insert(client, host).is_none() {
-                    log!("ugs relay: {} connected to host {}", hex(&client), hex(&host));
+                    log!(
+                        "ugs relay: {} connected to host {}",
+                        hex(&client),
+                        hex(&host)
+                    );
                 }
                 vec![(from, pair(ACCEPTED, &host, &client))]
             }
             RELAY => {
-                let (Some(src), Some(dst)) = (id_at(pkt, 4), id_at(pkt, 20)) else { return vec![] };
-                let Some(len) = pkt.get(36..38).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize) else { return vec![] };
+                let (Some(src), Some(dst)) = (id_at(pkt, 4), id_at(pkt, 20)) else {
+                    return vec![];
+                };
+                let Some(len) = pkt
+                    .get(36..38)
+                    .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+                else {
+                    return vec![];
+                };
                 if pkt.len() != 38 + len {
                     return vec![];
                 }
@@ -427,7 +499,9 @@ impl Server {
                 }
             }
             DISCONNECT => {
-                let (Some(src), Some(dst)) = (id_at(pkt, 4), id_at(pkt, 20)) else { return vec![] };
+                let (Some(src), Some(dst)) = (id_at(pkt, 4), id_at(pkt, 20)) else {
+                    return vec![];
+                };
                 if !self.known(&src, from, now) || !self.linked(&src, &dst) {
                     return vec![];
                 }
@@ -482,7 +556,10 @@ fn relay() -> Option<&'static Running> {
                 return None;
             }
         };
-        let running: &'static Running = Box::leak(Box::new(Running { port, server: Mutex::new(Server::default()) }));
+        let running: &'static Running = Box::leak(Box::new(Running {
+            port,
+            server: Mutex::new(Server::default()),
+        }));
         let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 65_535];
@@ -493,7 +570,8 @@ fn relay() -> Option<&'static Running> {
                     // away as an error on the next receive.
                     Err(_) => continue,
                 };
-                let out = crate::sys::lock(&running.server).datagram(from, &buf[..n], Instant::now());
+                let out =
+                    crate::sys::lock(&running.server).datagram(from, &buf[..n], Instant::now());
                 for (to, pkt) in out {
                     let _ = sock.send_to(&pkt, to);
                 }
@@ -509,8 +587,17 @@ pub fn tick() {
     if let Some(Some(r)) = RELAY_SERVER.get() {
         let gone = crate::sys::lock(&r.server).expire(Instant::now());
         for id in gone {
-            let Some(a) = crate::sys::lock(&ALLOCS).remove(&guid(&id)) else { continue };
-            log!("ugs relay: allocation {} expired{}", guid(&id), a.code.as_deref().map(|c| format!(", join code {c} with it")).unwrap_or_default());
+            let Some(a) = crate::sys::lock(&ALLOCS).remove(&guid(&id)) else {
+                continue;
+            };
+            log!(
+                "ugs relay: allocation {} expired{}",
+                guid(&id),
+                a.code
+                    .as_deref()
+                    .map(|c| format!(", join code {c} with it"))
+                    .unwrap_or_default()
+            );
             if let (Some(code), Some(lan)) = (a.code, net::lan()) {
                 let _ = lan.destroy(&format!("relay:{code}"));
             }
@@ -529,14 +616,23 @@ struct Alloc {
 /// This copy's requests to codes' hosts for an allocation: None while waiting, then the
 /// answer (None again inside: refused).
 type Answer = Option<Option<(AllocId, Vec<u8>)>>;
-static ANSWERS: LazyLock<(Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>, peerparty_core::sync::Condvar)> = LazyLock::new(Default::default);
+static ANSWERS: LazyLock<(
+    Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>,
+    peerparty_core::sync::Condvar,
+)> = LazyLock::new(Default::default);
 
 static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> = LazyLock::new(Mutex::default);
 
 type Reply = (u16, String);
 
 fn meta(status: u16) -> Json {
-    Json::obj(vec![("requestId", Json::str(guid(&random_bytes(16).try_into().unwrap()))), ("status", Json::Num(status as f64))])
+    Json::obj(vec![
+        (
+            "requestId",
+            Json::str(guid(&random_bytes(16).try_into().unwrap())),
+        ),
+        ("status", Json::Num(status as f64)),
+    ])
 }
 
 fn err(status: u16, code: u32, title: &str, detail: &str) -> Reply {
@@ -561,11 +657,25 @@ fn endpoints(host: &str, port: u16) -> Json {
     )
 }
 
-fn allocation(id: &AllocId, key: &[u8], data: &[u8], host: &str, port: u16, region: &str, host_data: Option<&[u8]>) -> Json {
+fn allocation(
+    id: &AllocId,
+    key: &[u8],
+    data: &[u8],
+    host: &str,
+    port: u16,
+    region: &str,
+    host_data: Option<&[u8]>,
+) -> Json {
     let mut a = vec![
         ("allocationId", Json::str(guid(id))),
         ("serverEndpoints", endpoints(host, port)),
-        ("relayServer", Json::obj(vec![("ipV4", Json::str(host)), ("port", Json::Num(port as f64))])),
+        (
+            "relayServer",
+            Json::obj(vec![
+                ("ipV4", Json::str(host)),
+                ("port", Json::Num(port as f64)),
+            ]),
+        ),
         ("key", Json::str(base64(key))),
         ("connectionData", Json::str(base64(data))),
         ("allocationIdBytes", Json::str(base64(id))),
@@ -580,36 +690,76 @@ fn allocation(id: &AllocId, key: &[u8], data: &[u8], host: &str, port: u16, regi
 fn allocate(body: &Json) -> Reply {
     let max = body.get("maxConnections").as_f64().unwrap_or(0.0);
     if !(1.0..=100.0).contains(&max) {
-        return err(400, 15001, "Invalid Request", "maxConnections must be 1 to 100");
+        return err(
+            400,
+            15001,
+            "Invalid Request",
+            "maxConnections must be 1 to 100",
+        );
     }
     let Some(r) = relay() else {
-        return err(503, 15010, "No Suitable Relay", "PeerParty couldn't open its relay socket");
+        return err(
+            503,
+            15010,
+            "No Suitable Relay",
+            "PeerParty couldn't open its relay socket",
+        );
     };
     let id: AllocId = random_bytes(16).try_into().unwrap();
     let key = new_key();
     let data = connection_data(&id, true, max as u16);
     crate::sys::lock(&r.server).add_host(id, max as u16, key.clone(), Instant::now());
     let region = body.get("region").as_str().unwrap_or("lan").to_string();
-    crate::sys::lock(&ALLOCS).insert(guid(&id), Alloc { id, data: data.clone(), code: None });
-    log!("ugs relay: allocation {} for {max} connection(s), relay on port {}", guid(&id), r.port);
+    crate::sys::lock(&ALLOCS).insert(
+        guid(&id),
+        Alloc {
+            id,
+            data: data.clone(),
+            code: None,
+        },
+    );
+    log!(
+        "ugs relay: allocation {} for {max} connection(s), relay on port {}",
+        guid(&id),
+        r.port
+    );
     let out = Json::obj(vec![
         ("meta", meta(201)),
-        ("data", Json::obj(vec![("allocation", allocation(&id, &key, &data, "127.0.0.1", r.port, &region, None))])),
+        (
+            "data",
+            Json::obj(vec![(
+                "allocation",
+                allocation(&id, &key, &data, "127.0.0.1", r.port, &region, None),
+            )]),
+        ),
     ]);
     (201, out.to_string())
 }
 
 fn join_code(body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return err(503, 15010, "No Suitable Relay", "no LAN") };
-    let key = body.get("allocationId").as_str().unwrap_or_default().to_ascii_lowercase();
+    let Some(lan) = net::lan() else {
+        return err(503, 15010, "No Suitable Relay", "no LAN");
+    };
+    let key = body
+        .get("allocationId")
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let mut allocs = crate::sys::lock(&ALLOCS);
     let Some(a) = allocs.get_mut(&key) else {
-        return err(404, 15008, "Allocation Not Found", "no such allocation on this copy");
+        return err(
+            404,
+            15008,
+            "Allocation Not Found",
+            "no such allocation on this copy",
+        );
     };
     let code = match &a.code {
         Some(c) => c.clone(),
         None => {
-            let Some(r) = relay() else { return err(503, 15010, "No Suitable Relay", "no relay") };
+            let Some(r) = relay() else {
+                return err(503, 15010, "No Suitable Relay", "no relay");
+            };
             let code = random_text(6, CODE_ALPHABET);
             let mut l = Lobby::new(NS);
             l.id = format!("relay:{code}");
@@ -621,10 +771,19 @@ fn join_code(body: &Json) -> Reply {
                 ("data", Value::Str(base64(&a.data))),
                 ("alloc", Value::Str(guid(&a.id))),
             ] {
-                l.attrs.push(Attr { key: k.into(), value: v, public: true });
+                l.attrs.push(Attr {
+                    key: k.into(),
+                    value: v,
+                    public: true,
+                });
             }
             if let Err(e) = lan.create_lobby(l) {
-                return err(500, 15000, "Error", &format!("couldn't publish the code: {e:?}"));
+                return err(
+                    500,
+                    15000,
+                    "Error",
+                    &format!("couldn't publish the code: {e:?}"),
+                );
             }
             log!("ugs relay: join code {code} for allocation {key}");
             a.code = Some(code.clone());
@@ -640,8 +799,15 @@ fn join_code(body: &Json) -> Reply {
 }
 
 fn join(body: &Json) -> Reply {
-    let Some(lan) = net::lan() else { return err(503, 15010, "No Suitable Relay", "no LAN") };
-    let code = body.get("joinCode").as_str().unwrap_or_default().trim().to_ascii_uppercase();
+    let Some(lan) = net::lan() else {
+        return err(503, 15010, "No Suitable Relay", "no LAN");
+    };
+    let code = body
+        .get("joinCode")
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
     if code.is_empty() {
         return err(400, 15001, "Invalid Request", "a join code is needed");
     }
@@ -649,12 +815,22 @@ fn join(body: &Json) -> Reply {
     let own = lan.lobby(&format!("relay:{code}"));
     let found = own.or_else(|| {
         let mut q = Query::new(NS);
-        q.filters.push(Filter::Bucket { op: Op::Eq, value: code.clone() });
-        super::search(q, Duration::from_secs(2)).into_iter().find(|l| l.namespace == NS)
+        q.filters.push(Filter::Bucket {
+            op: Op::Eq,
+            value: code.clone(),
+        });
+        super::search(q, Duration::from_secs(2))
+            .into_iter()
+            .find(|l| l.namespace == NS)
     });
     let Some(l) = found else {
         log!("ugs relay: join code {code} isn't on the LAN");
-        return err(404, 15009, "Join Code Not Found", "no copy on the LAN has this join code");
+        return err(
+            404,
+            15009,
+            "Join Code Not Found",
+            "no copy on the LAN has this join code",
+        );
     };
     let ip: IpAddr = if l.owner == lan.me() {
         Ipv4Addr::LOCALHOST.into()
@@ -667,24 +843,59 @@ fn join(body: &Json) -> Reply {
     let attr = |k: &str| l.attr(k).map(|a| a.value.text()).unwrap_or_default();
     let port: u16 = attr("port").parse().unwrap_or(0);
     if port == 0 {
-        return err(404, 15009, "Join Code Not Found", "the code's relay port is unreadable");
+        return err(
+            404,
+            15009,
+            "Join Code Not Found",
+            "the code's relay port is unreadable",
+        );
     }
-    let Some(host_data) = crate::util::encoding::base64_decode(&attr("data")).filter(|d| d.len() == 255) else {
-        return err(404, 15009, "Join Code Not Found", "the code's host data is unreadable");
+    let Some(host_data) =
+        crate::util::encoding::base64_decode(&attr("data")).filter(|d| d.len() == 255)
+    else {
+        return err(
+            404,
+            15009,
+            "Join Code Not Found",
+            "the code's host data is unreadable",
+        );
     };
     // The allocation is the host's relay's to make: only it and this player learn the key.
-    let made = if l.owner == lan.me() { make_client(&code) } else { ask_host(lan, l.owner, &code) };
+    let made = if l.owner == lan.me() {
+        make_client(&code)
+    } else {
+        ask_host(lan, l.owner, &code)
+    };
     let Some((id, key)) = made else {
         log!("ugs relay: the host of code {code} gave no allocation");
-        return err(404, 15009, "Join Code Not Found", "the code's host didn't answer");
+        return err(
+            404,
+            15009,
+            "Join Code Not Found",
+            "the code's host didn't answer",
+        );
     };
     let data = connection_data(&id, false, 0);
-    log!("ugs relay: joined code {code}: relay {ip}:{port}, allocation {} (made by the host's relay)", guid(&id));
+    log!(
+        "ugs relay: joined code {code}: relay {ip}:{port}, allocation {} (made by the host's relay)",
+        guid(&id)
+    );
     let out = Json::obj(vec![
         ("meta", meta(200)),
         (
             "data",
-            Json::obj(vec![("allocation", allocation(&id, &key, &data, &ip.to_string(), port, "lan", Some(&host_data)))]),
+            Json::obj(vec![(
+                "allocation",
+                allocation(
+                    &id,
+                    &key,
+                    &data,
+                    &ip.to_string(),
+                    port,
+                    "lan",
+                    Some(&host_data),
+                ),
+            )]),
         ),
     ]);
     (200, out.to_string())
@@ -692,18 +903,27 @@ fn join(body: &Json) -> Reply {
 
 /// A joiner's allocation on this copy's relay, for one of this copy's join codes.
 fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
-    if !crate::sys::lock(&ALLOCS).values().any(|a| a.code.as_deref() == Some(code)) {
+    if !crate::sys::lock(&ALLOCS)
+        .values()
+        .any(|a| a.code.as_deref() == Some(code))
+    {
         return None;
     }
     let r = relay()?;
     let id: AllocId = random_bytes(16).try_into().unwrap();
     let key = new_key();
-    crate::sys::lock(&r.server).add_client(id, key.clone(), Instant::now()).then_some((id, key))
+    crate::sys::lock(&r.server)
+        .add_client(id, key.clone(), Instant::now())
+        .then_some((id, key))
 }
 
 /// Asks the host of a join code for an allocation on its relay (the core's channel to
 /// that player, which only the two of them read). None if it refuses or doesn't answer.
-fn ask_host(lan: &peerparty_core::Lan, host: peerparty_core::PeerId, code: &str) -> Option<(AllocId, Vec<u8>)> {
+fn ask_host(
+    lan: &peerparty_core::Lan,
+    host: peerparty_core::PeerId,
+    code: &str,
+) -> Option<(AllocId, Vec<u8>)> {
     super::start_pump();
     let ask: u64 = u64::from_le_bytes(random_bytes(8).try_into().unwrap());
     let mut m = ask.to_le_bytes().to_vec();
@@ -737,7 +957,11 @@ pub fn serve(lan: &peerparty_core::Lan) {
         // lobby with us.
         if lan.knows(p.peer) {
             if let Some((id, key)) = make_client(&code) {
-                log!("ugs relay: allocation {} for {} on code {code}", guid(&id), p.peer);
+                log!(
+                    "ugs relay: allocation {} for {} on code {code}",
+                    guid(&id),
+                    p.peer
+                );
                 reply.extend_from_slice(&id);
                 reply.extend_from_slice(&key);
             }
@@ -745,8 +969,15 @@ pub fn serve(lan: &peerparty_core::Lan) {
         lan.send(p.peer, SOCKET, CH_ANSWER, &reply, true, true, true);
     }
     while let Some(p) = lan.receive_where(Some(CH_ANSWER), |s| s == SOCKET) {
-        let Some(ask) = p.data.get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())) else { continue };
-        let made = (p.data.len() == 8 + 16 + 64).then(|| (p.data[8..24].try_into().unwrap(), p.data[24..].to_vec()));
+        let Some(ask) = p
+            .data
+            .get(..8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        else {
+            continue;
+        };
+        let made = (p.data.len() == 8 + 16 + 64)
+            .then(|| (p.data[8..24].try_into().unwrap(), p.data[24..].to_vec()));
         let (lock, cv) = &*ANSWERS;
         // Only an answer someone here is waiting for.
         if let Some((expected_host, slot @ None)) = crate::sys::lock(lock).get_mut(&ask)
@@ -765,7 +996,10 @@ fn regions() -> Reply {
             "data",
             Json::obj(vec![(
                 "regions",
-                Json::Arr(vec![Json::obj(vec![("id", Json::str("lan")), ("description", Json::str("PeerParty LAN relay"))])]),
+                Json::Arr(vec![Json::obj(vec![
+                    ("id", Json::str("lan")),
+                    ("description", Json::str("PeerParty LAN relay")),
+                ])]),
             )]),
         ),
     ]);
@@ -779,7 +1013,12 @@ pub fn handle(method: &str, path: &str, body: &Json) -> Reply {
         ("POST", "/v1/joincode") => join_code(body),
         ("POST", "/v1/join") => join(body),
         ("GET", "/v1/regions") => regions(),
-        _ => err(404, 15404, "Not Found", "PeerParty doesn't answer this Relay call"),
+        _ => err(
+            404,
+            15404,
+            "Not Found",
+            "PeerParty doesn't answer this Relay call",
+        ),
     }
 }
 
@@ -874,11 +1113,20 @@ mod tests {
         let out = s.handle(addr(2), &connect(&a, &host), now);
         assert_eq!(out, vec![(addr(2), pair(ACCEPTED, &host, &a))]);
         assert_eq!(out[0].1.len(), 36, "RelayMessageAccepted.k_Length");
-        assert_eq!(s.handle(addr(3), &connect(&b, &host), now)[0].1[3], ACCEPTED);
+        assert_eq!(
+            s.handle(addr(3), &connect(&b, &host), now)[0].1[3],
+            ACCEPTED
+        );
         // A third client is over the host's limit of 2.
-        assert_eq!(s.handle(addr(4), &connect(&c, &host), now)[0].1[3], REJECTED);
+        assert_eq!(
+            s.handle(addr(4), &connect(&c, &host), now)[0].1[3],
+            REJECTED
+        );
         // Asking again while connected is still accepted.
-        assert_eq!(s.handle(addr(2), &connect(&a, &host), now)[0].1[3], ACCEPTED);
+        assert_eq!(
+            s.handle(addr(2), &connect(&a, &host), now)[0].1[3],
+            ACCEPTED
+        );
         // Relay both ways, verbatim.
         let up = relay_msg(&a, &host, b"hello");
         assert_eq!(s.handle(addr(2), &up, now), vec![(addr(1), up.clone())]);
@@ -889,7 +1137,10 @@ mod tests {
         bad.push(0);
         assert!(s.handle(addr(2), &bad, now).is_empty());
         let stranger = relay_msg(&[7u8; 16], &host, b"x");
-        assert_eq!(s.handle(addr(9), &stranger, now)[0].1, error(&[7u8; 16], ERR_CLIENT_MISMATCH));
+        assert_eq!(
+            s.handle(addr(9), &stranger, now)[0].1,
+            error(&[7u8; 16], ERR_CLIENT_MISMATCH)
+        );
         // Ping is echoed (the client counts any packet as life).
         let mut ping = header(PING).to_vec();
         ping.extend_from_slice(&a);
@@ -899,13 +1150,19 @@ mod tests {
         // Disconnect goes to the other side and frees a slot.
         let bye = pair(DISCONNECT, &a, &host);
         assert_eq!(s.handle(addr(2), &bye, now), vec![(addr(1), bye.clone())]);
-        assert_eq!(s.handle(addr(4), &connect(&c, &host), now)[0].1[3], ACCEPTED);
+        assert_eq!(
+            s.handle(addr(4), &connect(&c, &host), now)[0].1[3],
+            ACCEPTED
+        );
         // Rebinding from a new port moves the allocation, once its old port has gone
         // quiet, or at once with a new Bind (the tests below are about the rest).
         let fresh = bind_signed(&c, false, 1, &key(&c));
         assert_eq!(s.handle(addr(40), &fresh, now)[0].1, header(BIND_RECEIVED));
         let later = now + REBIND_AFTER;
-        assert_eq!(s.handle(addr(20), &bind(&b, false), later)[0].1, header(BIND_RECEIVED));
+        assert_eq!(
+            s.handle(addr(20), &bind(&b, false), later)[0].1,
+            header(BIND_RECEIVED)
+        );
         let down = relay_msg(&host, &b, b"to its new port");
         s.handle(addr(1), &bind(&host, true), later);
         assert_eq!(s.handle(addr(1), &down, later), vec![(addr(20), down)]);
@@ -921,22 +1178,40 @@ mod tests {
         let mut s = server(host, 4, &[a, x], now);
         s.handle(addr(1), &bind(&host, true), now);
         s.handle(addr(2), &bind(&a, false), now);
-        assert_eq!(s.handle(addr(2), &connect(&a, &host), now)[0].1[3], ACCEPTED);
+        assert_eq!(
+            s.handle(addr(2), &connect(&a, &host), now)[0].1[3],
+            ACCEPTED
+        );
         let (thief, soon) = (addr(66), now + Duration::from_secs(1));
         // A ping, a connect request, a packet and a disconnect, each naming the
         // joiner's allocation from somewhere else; then a Bind for it.
         let mut ping = header(PING).to_vec();
         ping.extend_from_slice(&a);
         ping.extend_from_slice(&1u16.to_le_bytes());
-        for forged in [ping, connect(&a, &host), relay_msg(&a, &host, b"x"), pair(DISCONNECT, &a, &host)] {
+        for forged in [
+            ping,
+            connect(&a, &host),
+            relay_msg(&a, &host, b"x"),
+            pair(DISCONNECT, &a, &host),
+        ] {
             let out = s.handle(thief, &forged, soon);
-            assert!(out.iter().all(|(to, p)| *to == thief && p.get(3) != Some(&RELAY)), "{out:?}");
+            assert!(
+                out.iter()
+                    .all(|(to, p)| *to == thief && p.get(3) != Some(&RELAY)),
+                "{out:?}"
+            );
         }
         // A Bind copied off the network (the same nonce) moves nothing; one the thief
         // makes without the key, or with another allocation's, isn't even answered.
         assert!(s.handle(thief, &bind(&a, false), soon).is_empty());
-        assert!(s.handle(thief, &bind_signed(&a, false, 7, &[0u8; 64]), soon).is_empty());
-        assert!(s.handle(thief, &bind_signed(&a, false, 7, &key(&x)), soon).is_empty());
+        assert!(
+            s.handle(thief, &bind_signed(&a, false, 7, &[0u8; 64]), soon)
+                .is_empty()
+        );
+        assert!(
+            s.handle(thief, &bind_signed(&a, false, 7, &key(&x)), soon)
+                .is_empty()
+        );
         let mut flipped = bind_signed(&a, false, 7, &key(&a));
         flipped[20] ^= 1;
         assert!(s.handle(thief, &flipped, soon).is_empty());
@@ -949,14 +1224,20 @@ mod tests {
         // packets can be sent: only a joiner and its host pass them.
         s.handle(addr(77), &bind(&x, false), soon);
         let aimed = relay_msg(&a, &x, &[0u8; 1000]);
-        assert_eq!(s.handle(addr(2), &aimed, soon), vec![(addr(2), error(&a, ERR_NOT_CONNECTED))]);
+        assert_eq!(
+            s.handle(addr(2), &aimed, soon),
+            vec![(addr(2), error(&a, ERR_NOT_CONNECTED))]
+        );
 
         // Allocations the relay didn't make can't be bound at all, and what it keeps
         // has an end.
         for i in 0..(MAX_BOUND as u32 + 50) {
             let mut id = [0xEEu8; 16];
             id[..4].copy_from_slice(&i.to_le_bytes());
-            assert!(s.handle(addr(1000 + (i % 60_000) as u16), &bind(&id, false), soon).is_empty());
+            assert!(
+                s.handle(addr(1000 + (i % 60_000) as u16), &bind(&id, false), soon)
+                    .is_empty()
+            );
             s.add_client(id, key(&id), soon);
         }
         assert_eq!(s.keys.len(), MAX_BOUND);
@@ -995,7 +1276,10 @@ mod tests {
         assert!(s.handle(addr(2), &bind(&a, false), now).is_empty());
         // A bound joiner keeps its key while it talks; once it has gone quiet it's gone.
         assert!(s.add_client(a, key(&a), now));
-        assert_eq!(s.handle(addr(2), &bind(&a, false), now)[0].1, header(BIND_RECEIVED));
+        assert_eq!(
+            s.handle(addr(2), &bind(&a, false), now)[0].1,
+            header(BIND_RECEIVED)
+        );
         s.expire(now + IDLE - Duration::from_secs(1));
         assert!(s.keys.contains_key(&a));
         s.expire(now + IDLE + Duration::from_secs(1));
@@ -1003,10 +1287,19 @@ mod tests {
     }
 
     /// A DTLS client's handshake with the relay, done in place.
-    fn dtls_bind(s: &mut Server, port: u16, id: &AllocId, host: bool, now: Instant) -> dtls::client::Client {
+    fn dtls_bind(
+        s: &mut Server,
+        port: u16,
+        id: &AllocId,
+        host: bool,
+        now: Instant,
+    ) -> dtls::client::Client {
         let mut c = dtls::client::Client::new(id, &key(id), true);
         let out = s.datagram(addr(port), &c.hello(), now);
-        assert!(!s.tls.contains_key(&addr(port)), "no session before the cookie");
+        assert!(
+            !s.tls.contains_key(&addr(port)),
+            "no session before the cookie"
+        );
         let (again, _) = c.recv(&out[0].1);
         let out = s.datagram(addr(port), &again.unwrap(), now);
         let (f3, _) = c.recv(&out[0].1);
@@ -1027,7 +1320,10 @@ mod tests {
         let mut h = dtls_bind(&mut s, 1, &host, true, now);
         let mut ca = dtls_bind(&mut s, 2, &a, false, now);
         s.datagram(addr(3), &bind(&b, false), now);
-        assert_eq!(s.datagram(addr(3), &connect(&b, &host), now)[0].1[3], ACCEPTED);
+        assert_eq!(
+            s.datagram(addr(3), &connect(&b, &host), now)[0].1[3],
+            ACCEPTED
+        );
         // The DTLS joiner connects and talks to the DTLS host, sealed both ways.
         let out = s.datagram(addr(2), &ca.seal(&connect(&a, &host)), now);
         assert_eq!(ca.recv(&out[0].1).1, vec![pair(ACCEPTED, &host, &a)]);
@@ -1106,7 +1402,10 @@ mod tests {
         assert!(!s.tls.contains_key(&addr(2)));
         let after_close = relay_msg(&host, &a, b"never plaintext");
         let out = s.datagram(addr(1), &h.seal(&after_close), now);
-        assert!(out.iter().all(|(to, _)| *to != addr(2)), "must not send plaintext to closed DTLS peer");
+        assert!(
+            out.iter().all(|(to, _)| *to != addr(2)),
+            "must not send plaintext to closed DTLS peer"
+        );
         assert_eq!(h.recv(&out[0].1).1, vec![error(&host, ERR_NOT_CONNECTED)]);
     }
 
@@ -1117,7 +1416,10 @@ mod tests {
         let (host, a) = ([1u8; 16], [2u8; 16]);
         s.add_client(a, key(&a), now);
         s.handle(addr(2), &bind(&a, false), now);
-        assert_eq!(s.handle(addr(2), &connect(&a, &host), now)[0].1, error(&a, ERR_NOT_FOUND));
+        assert_eq!(
+            s.handle(addr(2), &connect(&a, &host), now)[0].1,
+            error(&a, ERR_NOT_FOUND)
+        );
         s.add_host(a, 4, key(&a), now);
         let mut p = header(CONNECT_REQUEST).to_vec();
         p.extend_from_slice(&a);
@@ -1126,7 +1428,10 @@ mod tests {
         assert_eq!(s.handle(addr(2), &p, now)[0].1, error(&a, ERR_SELF_CONNECT));
         // Garbage and foreign headers are ignored.
         assert!(s.handle(addr(2), b"\x00\x01", now).is_empty());
-        assert!(s.handle(addr(2), &[0x13, 0x37, 0, 0, 1, 2, 3], now).is_empty());
+        assert!(
+            s.handle(addr(2), &[0x13, 0x37, 0, 0, 1, 2, 3], now)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1153,11 +1458,17 @@ mod tests {
         assert!(s.expire(later).is_empty());
         assert!(s.hosts.contains_key(&[1; 16]));
         // Quiet past IDLE: unbound, and past its life, so gone with its key.
-        assert_eq!(s.expire(later + IDLE + Duration::from_secs(1)), vec![[1; 16]]);
+        assert_eq!(
+            s.expire(later + IDLE + Duration::from_secs(1)),
+            vec![[1; 16]]
+        );
         assert!(!s.hosts.contains_key(&[1; 16]) && !s.keys.contains_key(&[1; 16]));
         // Never bound: gone once its life is up, not before.
         let mut s = server([3; 16], 1, &[], t0);
-        assert!(s.expire(t0 + UNBOUND_KEY_LIFE - Duration::from_secs(1)).is_empty());
+        assert!(
+            s.expire(t0 + UNBOUND_KEY_LIFE - Duration::from_secs(1))
+                .is_empty()
+        );
         assert_eq!(s.expire(t0 + UNBOUND_KEY_LIFE), vec![[3; 16]]);
     }
 
@@ -1165,15 +1476,48 @@ mod tests {
     fn allocations_parse_as_the_sdk_models_expect() {
         let id = [5u8; 16];
         let k = new_key();
-        let a = allocation(&id, &k, &connection_data(&id, false, 0), "10.0.0.2", 4000, "lan", Some(&connection_data(&[6; 16], true, 2)));
-        assert_eq!(crate::util::encoding::base64_decode(a.get("allocationIdBytes").as_str().unwrap()).unwrap(), id.to_vec());
-        assert_eq!(crate::util::encoding::base64_decode(a.get("key").as_str().unwrap()).unwrap(), k, "RelayHMACKey, 64 bytes");
+        let a = allocation(
+            &id,
+            &k,
+            &connection_data(&id, false, 0),
+            "10.0.0.2",
+            4000,
+            "lan",
+            Some(&connection_data(&[6; 16], true, 2)),
+        );
+        assert_eq!(
+            crate::util::encoding::base64_decode(a.get("allocationIdBytes").as_str().unwrap())
+                .unwrap(),
+            id.to_vec()
+        );
+        assert_eq!(
+            crate::util::encoding::base64_decode(a.get("key").as_str().unwrap()).unwrap(),
+            k,
+            "RelayHMACKey, 64 bytes"
+        );
         assert_eq!(k.len(), 64);
         assert_ne!(k, new_key(), "random per allocation");
-        assert_eq!(crate::util::encoding::base64_decode(a.get("connectionData").as_str().unwrap()).unwrap().len(), 255);
+        assert_eq!(
+            crate::util::encoding::base64_decode(a.get("connectionData").as_str().unwrap())
+                .unwrap()
+                .len(),
+            255
+        );
         let eps = a.get("serverEndpoints").as_arr();
-        assert!(eps.iter().any(|e| e.get("connectionType").as_str() == Some("dtls") && e.get("secure") == &Json::Bool(false)));
+        assert!(
+            eps.iter()
+                .any(|e| e.get("connectionType").as_str() == Some("dtls")
+                    && e.get("secure") == &Json::Bool(false))
+        );
         assert_eq!(handle("GET", "/v1/regions", &Json::Null).0, 200);
-        assert_eq!(handle("POST", "/v1/allocate", &Json::obj(vec![("maxConnections", Json::Num(0.0))])).0, 400);
+        assert_eq!(
+            handle(
+                "POST",
+                "/v1/allocate",
+                &Json::obj(vec![("maxConnections", Json::Num(0.0))])
+            )
+            .0,
+            400
+        );
     }
 }

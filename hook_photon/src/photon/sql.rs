@@ -84,13 +84,17 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
         let c = b[i];
         if c.is_whitespace() {
             i += 1;
-        } else if c.is_ascii_digit() || (c == '.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+        } else if c.is_ascii_digit()
+            || (c == '.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
             let start = i;
             while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
                 i += 1;
             }
             let text: String = b[start..i].iter().collect();
-            out.push(Tok::Num(text.parse().map_err(|_| format!("bad number {text}"))?));
+            out.push(Tok::Num(
+                text.parse().map_err(|_| format!("bad number {text}"))?,
+            ));
         } else if c == '\'' || c == '"' {
             let mut text = String::new();
             i += 1;
@@ -121,7 +125,13 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
                 i += 1;
             }
             let start = i;
-            while i < b.len() && if quoted { b[i] != close } else { b[i].is_alphanumeric() || b[i] == '_' } {
+            while i < b.len()
+                && if quoted {
+                    b[i] != close
+                } else {
+                    b[i].is_alphanumeric() || b[i] == '_'
+                }
+            {
                 i += 1;
             }
             if quoted {
@@ -138,12 +148,17 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             }
         } else {
             let two: String = b[i..(i + 2).min(b.len())].iter().collect();
-            let op = ["<=", ">=", "<>", "!=", "=="].into_iter().find(|o| *o == two);
+            let op = ["<=", ">=", "<>", "!=", "=="]
+                .into_iter()
+                .find(|o| *o == two);
             if let Some(op) = op {
                 out.push(Tok::Op(op));
                 i += 2;
             } else {
-                let op = ["(", ")", ",", ";", "=", "<", ">", "+", "-", "*", "/", "%"].into_iter().find(|o| o.starts_with(c)).ok_or(format!("unexpected '{c}'"))?;
+                let op = ["(", ")", ",", ";", "=", "<", ">", "+", "-", "*", "/", "%"]
+                    .into_iter()
+                    .find(|o| o.starts_with(c))
+                    .ok_or(format!("unexpected '{c}'"))?;
                 out.push(Tok::Op(op));
                 i += 1;
             }
@@ -187,7 +202,11 @@ struct P {
 impl P {
     fn deeper(&mut self) -> Result<(), String> {
         self.depth += 1;
-        if self.depth > MAX_NESTING { Err("filter nested too deep".into()) } else { Ok(()) }
+        if self.depth > MAX_NESTING {
+            Err("filter nested too deep".into())
+        } else {
+            Ok(())
+        }
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -210,7 +229,11 @@ impl P {
         yes
     }
     fn expect_op(&mut self, o: &str) -> Result<(), String> {
-        if self.eat_op(o) { Ok(()) } else { Err(format!("expected '{o}'")) }
+        if self.eat_op(o) {
+            Ok(())
+        } else {
+            Err(format!("expected '{o}'"))
+        }
     }
 
     fn or(&mut self) -> Result<Expr, String> {
@@ -281,7 +304,12 @@ impl P {
                 return Err("expected AND in BETWEEN".into());
             }
             let hi = self.add()?;
-            return Ok(Expr::Between(Box::new(left), Box::new(lo), Box::new(hi), negated));
+            return Ok(Expr::Between(
+                Box::new(left),
+                Box::new(lo),
+                Box::new(hi),
+                negated,
+            ));
         }
         if negated {
             return Err("expected LIKE, IN or BETWEEN after NOT".into());
@@ -291,7 +319,13 @@ impl P {
     fn add(&mut self) -> Result<Expr, String> {
         let mut e = self.mul()?;
         loop {
-            let o = if self.eat_op("+") { "+" } else if self.eat_op("-") { "-" } else { break };
+            let o = if self.eat_op("+") {
+                "+"
+            } else if self.eat_op("-") {
+                "-"
+            } else {
+                break;
+            };
             e = Expr::Arith(o, Box::new(e), Box::new(self.mul()?));
         }
         Ok(e)
@@ -299,7 +333,15 @@ impl P {
     fn mul(&mut self) -> Result<Expr, String> {
         let mut e = self.unary()?;
         loop {
-            let o = if self.eat_op("*") { "*" } else if self.eat_op("/") { "/" } else if self.eat_op("%") { "%" } else { break };
+            let o = if self.eat_op("*") {
+                "*"
+            } else if self.eat_op("/") {
+                "/"
+            } else if self.eat_op("%") {
+                "%"
+            } else {
+                break;
+            };
             e = Expr::Arith(o, Box::new(e), Box::new(self.unary()?));
         }
         Ok(e)
@@ -350,8 +392,16 @@ impl P {
 }
 
 fn like(text: &str, pattern: &str) -> bool {
-    let t: Vec<char> = text.chars().take(MAX_LIKE + 1).map(|c| c.to_ascii_lowercase()).collect();
-    let p: Vec<char> = pattern.chars().take(MAX_LIKE + 1).map(|c| c.to_ascii_lowercase()).collect();
+    let t: Vec<char> = text
+        .chars()
+        .take(MAX_LIKE + 1)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let p: Vec<char> = pattern
+        .chars()
+        .take(MAX_LIKE + 1)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     if t.len() > MAX_LIKE || p.len() > MAX_LIKE {
         return false;
     }
@@ -438,7 +488,11 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
                     _ => {}
                 }
             }
-            if null { V::Null } else { bool_v(Some(*negated)) }
+            if null {
+                V::Null
+            } else {
+                bool_v(Some(*negated))
+            }
         }
         Expr::Between(a, lo, hi, negated) => {
             let (a, lo, hi) = (eval(a, col), eval(lo, col), eval(hi, col));
@@ -453,11 +507,37 @@ fn eval(e: &Expr, col: &dyn Fn(&str) -> V) -> V {
             let vals: Vec<V> = args.iter().map(|a| eval(a, col)).collect();
             match (f.as_str(), vals.as_slice()) {
                 ("ABS", [x]) => x.num().map_or(V::Null, |n| V::Num(n.abs())),
-                ("LOWER", [x]) => if *x == V::Null { V::Null } else { V::Text(text(x).to_ascii_lowercase()) },
-                ("UPPER", [x]) => if *x == V::Null { V::Null } else { V::Text(text(x).to_ascii_uppercase()) },
-                ("LENGTH", [x]) => if *x == V::Null { V::Null } else { V::Num(text(x).chars().count() as f64) },
-                ("MIN", v) if v.len() > 1 => v.iter().cloned().min_by(|a, b| a.order(b)).unwrap_or(V::Null),
-                ("MAX", v) if v.len() > 1 => v.iter().cloned().max_by(|a, b| a.order(b)).unwrap_or(V::Null),
+                ("LOWER", [x]) => {
+                    if *x == V::Null {
+                        V::Null
+                    } else {
+                        V::Text(text(x).to_ascii_lowercase())
+                    }
+                }
+                ("UPPER", [x]) => {
+                    if *x == V::Null {
+                        V::Null
+                    } else {
+                        V::Text(text(x).to_ascii_uppercase())
+                    }
+                }
+                ("LENGTH", [x]) => {
+                    if *x == V::Null {
+                        V::Null
+                    } else {
+                        V::Num(text(x).chars().count() as f64)
+                    }
+                }
+                ("MIN", v) if v.len() > 1 => v
+                    .iter()
+                    .cloned()
+                    .min_by(|a, b| a.order(b))
+                    .unwrap_or(V::Null),
+                ("MAX", v) if v.len() > 1 => v
+                    .iter()
+                    .cloned()
+                    .max_by(|a, b| a.order(b))
+                    .unwrap_or(V::Null),
                 _ => V::Null,
             }
         }
@@ -494,17 +574,28 @@ impl Filter {
         if toks.len() > MAX_TOKENS {
             return Err("filter too long".into());
         }
-        let mut p = P { t: toks, i: 0, depth: 0 };
+        let mut p = P {
+            t: toks,
+            i: 0,
+            depth: 0,
+        };
         let mut clauses = Vec::new();
         loop {
             while p.eat_op(";") {}
             if p.peek().is_none() {
                 if clauses.is_empty() {
-                    clauses.push(Clause { filter: None, order: Vec::new() });
+                    clauses.push(Clause {
+                        filter: None,
+                        order: Vec::new(),
+                    });
                 }
                 break;
             }
-            let filter = if p.op(";") || p.word("ORDER") { None } else { Some(p.or()?) };
+            let filter = if p.op(";") || p.word("ORDER") {
+                None
+            } else {
+                Some(p.or()?)
+            };
             let mut order = Vec::new();
             if p.eat_word("ORDER") {
                 if !p.eat_word("BY") {
@@ -537,7 +628,11 @@ impl Filter {
 
     fn first_match(&self, prop: &dyn Fn(&str) -> Option<Value>) -> Option<usize> {
         let col = |n: &str| prop(n).map_or(V::Null, |v| V::of(&v));
-        self.clauses.iter().position(|c| c.filter.as_ref().is_none_or(|f| eval(f, &col).truth() == Some(true)))
+        self.clauses.iter().position(|c| {
+            c.filter
+                .as_ref()
+                .is_none_or(|f| eval(f, &col).truth() == Some(true))
+        })
     }
 
     /// Whether a room with these properties passes (`prop` finds one by name).
@@ -550,7 +645,11 @@ impl Filter {
     }
 
     /// Compares two rooms by the first matching chained clause and its ORDER BY terms.
-    pub fn compare(&self, a: &dyn Fn(&str) -> Option<Value>, b: &dyn Fn(&str) -> Option<Value>) -> Ordering {
+    pub fn compare(
+        &self,
+        a: &dyn Fn(&str) -> Option<Value>,
+        b: &dyn Fn(&str) -> Option<Value>,
+    ) -> Ordering {
         let (ma, mb) = (self.first_match(a), self.first_match(b));
         match (ma, mb) {
             (Some(ia), Some(ib)) if ia != ib => return ia.cmp(&ib),
@@ -579,12 +678,21 @@ mod tests {
     use super::*;
 
     fn room<'a>(pairs: &'a [(&'a str, Value)]) -> impl Fn(&str) -> Option<Value> + 'a {
-        move |n: &str| pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone())
+        move |n: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| v.clone())
+        }
     }
 
     #[test]
     fn photons_documented_filters() {
-        let r = [("C0", Value::Int(400)), ("C1", Value::Str("Map2".into())), ("C2", Value::Byte(3))];
+        let r = [
+            ("C0", Value::Int(400)),
+            ("C1", Value::Str("Map2".into())),
+            ("C2", Value::Byte(3)),
+        ];
         let r = room(&r);
         for (f, want) in [
             ("C0 BETWEEN 345 AND 475", true),
@@ -618,7 +726,8 @@ mod tests {
         assert!(Filter::parse("[C0] = 400;").unwrap().matches(&r));
 
         // Semicolon-chained filters match earlier clauses before later fallbacks.
-        let chained = Filter::parse("C0 = 500; C0 BETWEEN 350 AND 450 ORDER BY C0 = 400 DESC").unwrap();
+        let chained =
+            Filter::parse("C0 = 500; C0 BETWEEN 350 AND 450 ORDER BY C0 = 400 DESC").unwrap();
         assert!(chained.matches(&r));
         assert!(chained.has_order());
         let exact = [("C0", Value::Int(500))];
@@ -632,8 +741,16 @@ mod tests {
         let a = [("C0", Value::Int(12)), ("C1", Value::Int(1))];
         let b = [("C0", Value::Int(9)), ("C1", Value::Int(1))];
         let c = [("C0", Value::Int(11)), ("C1", Value::Int(5))];
-        assert_eq!(f.compare(&room(&b), &room(&a)), Ordering::Less, "closer to 10 first");
-        assert_eq!(f.compare(&room(&c), &room(&b)), Ordering::Less, "equal distance: C1 descending");
+        assert_eq!(
+            f.compare(&room(&b), &room(&a)),
+            Ordering::Less,
+            "closer to 10 first"
+        );
+        assert_eq!(
+            f.compare(&room(&c), &room(&b)),
+            Ordering::Less,
+            "equal distance: C1 descending"
+        );
         assert!(Filter::parse("ORDER BY C0").unwrap().matches(&room(&a)));
     }
 
@@ -654,20 +771,32 @@ mod tests {
                     format!("1{}", " OR 1".repeat(100_000)),
                     "x".repeat(1 << 20),
                 ] {
-                    assert!(Filter::parse(&f).is_err(), "{} bytes starting {:?}", f.len(), &f[..12]);
+                    assert!(
+                        Filter::parse(&f).is_err(),
+                        "{} bytes starting {:?}",
+                        f.len(),
+                        &f[..12]
+                    );
                 }
                 // The longest chain let through still evaluates, and drops, on this stack.
                 let chain = format!("C0 = 1{}", " OR C0 = 2".repeat((MAX_TOKENS - 3) / 4));
                 let r = [("C0", Value::Int(2))];
                 assert!(Filter::parse(&chain).unwrap().matches(&room(&r)));
-                let nest = format!("{}C0 = 2{}", "(".repeat(MAX_NESTING - 1), ")".repeat(MAX_NESTING - 1));
+                let nest = format!(
+                    "{}C0 = 2{}",
+                    "(".repeat(MAX_NESTING - 1),
+                    ")".repeat(MAX_NESTING - 1)
+                );
                 assert!(Filter::parse(&nest).unwrap().matches(&room(&r)));
             })
             .unwrap()
             .join()
             .unwrap();
         // LIKE's cost is bounded: an oversized side just doesn't match.
-        assert!(!like(&"a".repeat(200_000), &format!("%{}b", "a".repeat(100_000))));
+        assert!(!like(
+            &"a".repeat(200_000),
+            &format!("%{}b", "a".repeat(100_000))
+        ));
         assert!(like(&"a".repeat(MAX_LIKE), "a%a"));
     }
 
@@ -679,7 +808,16 @@ mod tests {
             let f = Filter::parse(by).unwrap();
             for n in [16usize, 32, 64, 500] {
                 let rooms: Vec<[(&str, Value); 1]> = (0..n)
-                    .map(|i| [("C0", if i % 5 == 0 { Value::Float(f32::NAN) } else { Value::Str(vals[(i * 7) % vals.len()].into()) })])
+                    .map(|i| {
+                        [(
+                            "C0",
+                            if i % 5 == 0 {
+                                Value::Float(f32::NAN)
+                            } else {
+                                Value::Str(vals[(i * 7) % vals.len()].into())
+                            },
+                        )]
+                    })
                     .collect();
                 let mut order: Vec<usize> = (0..n).collect();
                 order.sort_by(|a, b| f.compare(&room(&rooms[*a]), &room(&rooms[*b])));

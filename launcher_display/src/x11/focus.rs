@@ -1,8 +1,8 @@
 //! Desktop Mode and native Wayland focus tracking, peer XID registry, and `/proc`
 //! session process-tree matching.
 
-use std::ffi::{c_int, c_uint};
 use peerparty_core::sync::Mutex;
+use std::ffi::{c_int, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -67,7 +67,9 @@ fn xwayland_focus_belongs_to_session() -> bool {
     }
     let _guard = lock(&X11_HELPER_LOCK);
     let Some(x) = X::get() else { return false };
-    let Some(get_focus) = x.get_input_focus else { return false };
+    let Some(get_focus) = x.get_input_focus else {
+        return false;
+    };
     ensure_nonfatal_x11_errors(x);
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
@@ -103,16 +105,17 @@ pub fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
         WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
     };
     let initial_next_mask = crate::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
-    let (xw_session, couch) = if initial_next_mask == 0 && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0 {
-        let couch = peerparty_launcher_rt::shell_state::is_couch_session();
-        let xw = xwayland_focus_belongs_to_session();
-        if xw {
-            demote_xwayland_game_windows();
-        }
-        (xw, couch)
-    } else {
-        (false, false)
-    };
+    let (xw_session, couch) =
+        if initial_next_mask == 0 && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0 {
+            let couch = peerparty_launcher_rt::shell_state::is_couch_session();
+            let xw = xwayland_focus_belongs_to_session();
+            if xw {
+                demote_xwayland_game_windows();
+            }
+            (xw, couch)
+        } else {
+            (false, false)
+        };
     // Re-read the live mask under lock after the blocking X11 check so a concurrent
     // `wl_keyboard::Enter` on another monitor can never be overwritten with `false`.
     let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
@@ -200,12 +203,21 @@ pub(super) fn should_ignore_focus_in(mode: c_int, detail: c_int) -> bool {
 /// process names that contain spaces or parentheses.
 pub(super) fn parse_proc_ppid(stat: &str) -> Option<u32> {
     let after_comm = stat.rsplit_once(')')?.1;
-    after_comm.split_whitespace().nth(1)?.parse::<u32>().ok().filter(|&p| p > 0)
+    after_comm
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u32>()
+        .ok()
+        .filter(|&p| p > 0)
 }
 
 /// Returns true if `pid` matches `session_pids` directly or via up to 16 parent-process hops
 /// (handling Steam Linux Runtime / Proton / Wine launcher -> game process trees).
-pub(super) fn pid_in_session_tree(pid: u32, session_pids: &[u32], mut read_ppid: impl FnMut(u32) -> Option<u32>) -> bool {
+pub(super) fn pid_in_session_tree(
+    pid: u32,
+    session_pids: &[u32],
+    mut read_ppid: impl FnMut(u32) -> Option<u32>,
+) -> bool {
     if pid == 0 || session_pids.is_empty() {
         return false;
     }
@@ -238,18 +250,31 @@ pub(super) fn is_session_pid(pid: u32) -> bool {
         pids.push(self_pid);
     }
     pid_in_session_tree(pid, &pids, |p| {
-        std::fs::read_to_string(format!("/proc/{p}/stat")).ok().as_deref().and_then(parse_proc_ppid)
+        std::fs::read_to_string(format!("/proc/{p}/stat"))
+            .ok()
+            .as_deref()
+            .and_then(parse_proc_ppid)
     })
 }
 
-fn window_belongs_to_peer_or_session(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> bool {
+fn window_belongs_to_peer_or_session(
+    x: &X,
+    dpy: *mut Display,
+    win: Window,
+    net_wm_pid: Atom,
+) -> bool {
     is_peer_xid(win) || window_net_wm_pid(x, dpy, win, net_wm_pid).is_some_and(is_session_pid)
 }
 
 /// Resolves whether `focus_win` is a PeerParty compositor window, a child of one,
 /// a WM-reparented frame (e.g. KWin in SteamOS Desktop Mode) containing one, or an active
 /// session game window (so mapping a Proton/Wine copy does not kill overlays or `ShellUi`).
-pub(super) fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, net_wm_pid: Atom) -> bool {
+pub(super) fn focus_belongs_to_peer(
+    x: &X,
+    dpy: *mut Display,
+    focus_win: Window,
+    net_wm_pid: Atom,
+) -> bool {
     if focus_win <= 1 {
         return false;
     }
@@ -266,12 +291,24 @@ pub(super) fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window,
         let mut parent: Window = 0;
         let mut children: *mut Window = std::ptr::null_mut();
         let mut nchildren: c_uint = 0;
-        let ok = unsafe { query_tree(dpy, cur, &mut root, &mut parent, &mut children, &mut nchildren) };
+        let ok = unsafe {
+            query_tree(
+                dpy,
+                cur,
+                &mut root,
+                &mut parent,
+                &mut children,
+                &mut nchildren,
+            )
+        };
         if ok != 0 {
             if cur == focus_win && !children.is_null() && nchildren > 0 {
                 // Check direct children in case `focus_win` is a WM frame reparenting a peer or game window.
                 let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
-                if slice.iter().any(|&c| window_belongs_to_peer_or_session(x, dpy, c, net_wm_pid)) {
+                if slice
+                    .iter()
+                    .any(|&c| window_belongs_to_peer_or_session(x, dpy, c, net_wm_pid))
+                {
                     unsafe { xfree(children.cast()) };
                     return true;
                 }

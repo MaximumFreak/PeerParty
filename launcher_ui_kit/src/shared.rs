@@ -5,13 +5,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
+use eframe::egui::{
+    self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2,
+};
 
-use peerparty_launcher_sys::firewall;
-use peerparty_launcher_input::pad;
-use peerparty_launcher_rt::t;
 use crate::fx;
 use crate::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
+use peerparty_launcher_input::pad;
+use peerparty_launcher_rt::t;
+use peerparty_launcher_sys::firewall;
 
 /// Controller glyph style values, in display/cycle order.
 pub const GLYPH_VALUES: [&str; 4] = ["auto", "xbox", "playstation", "nintendo"];
@@ -50,11 +52,35 @@ pub fn paint_switch(p: &egui::Painter, rect: Rect, t: f32, hot: bool, enabled: b
         }
         p.rect_filled(rect, r, theme::mix(FIELD, ACCENT, t));
         if t > 0.0 {
-            fx::gradient(p, rect, r, false, &[(0.0, ACCENT.gamma_multiply(t)), (1.0, theme::mix(ACCENT, VIOLET, 0.5).gamma_multiply(t))]);
-            let hi = Rect::from_min_size(rect.min + vec2(r * 0.75, 1.0), vec2((rect.width() - r * 1.5).max(0.0), 1.0));
+            fx::gradient(
+                p,
+                rect,
+                r,
+                false,
+                &[
+                    (0.0, ACCENT.gamma_multiply(t)),
+                    (1.0, theme::mix(ACCENT, VIOLET, 0.5).gamma_multiply(t)),
+                ],
+            );
+            let hi = Rect::from_min_size(
+                rect.min + vec2(r * 0.75, 1.0),
+                vec2((rect.width() - r * 1.5).max(0.0), 1.0),
+            );
             p.rect_filled(hi, 0.5, Color32::from_white_alpha((44.0 * t) as u8));
         }
-        p.rect_stroke(rect, r, Stroke::new(1.0, if hot { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            r,
+            Stroke::new(
+                1.0,
+                if hot {
+                    theme::line_strong()
+                } else {
+                    theme::line()
+                },
+            ),
+            StrokeKind::Inside,
+        );
     } else {
         p.rect_filled(rect, r, theme::mix(FIELD, CARD_HI, 0.5 + 0.35 * t));
         p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
@@ -62,11 +88,23 @@ pub fn paint_switch(p: &egui::Painter, rect: Rect, t: f32, hot: bool, enabled: b
     let x = egui::lerp(rect.left() + r..=rect.right() - r, t);
     let knob = pos2(x, rect.center().y);
     let kr = r - 3.5;
-    p.circle_filled(knob + vec2(0.0, 1.0), r - 3.0, Color32::from_black_alpha(if enabled { 70 } else { 40 }));
-    let knob_col = if enabled { theme::mix(Color32::from_gray(200), Color32::WHITE, t) } else { TEXT3 };
+    p.circle_filled(
+        knob + vec2(0.0, 1.0),
+        r - 3.0,
+        Color32::from_black_alpha(if enabled { 70 } else { 40 }),
+    );
+    let knob_col = if enabled {
+        theme::mix(Color32::from_gray(200), Color32::WHITE, t)
+    } else {
+        TEXT3
+    };
     p.circle_filled(knob, kr, knob_col);
     if enabled {
-        p.circle_filled(knob - vec2(kr * 0.25, kr * 0.28), kr * 0.35, Color32::from_white_alpha(90));
+        p.circle_filled(
+            knob - vec2(kr * 0.25, kr * 0.28),
+            kr * 0.35,
+            Color32::from_white_alpha(90),
+        );
     }
 }
 
@@ -76,16 +114,35 @@ pub fn brand_mark(p: &egui::Painter, r: Rect) {
     let ppp = p.ctx().pixels_per_point();
     let n = (r.width() * ppp).round().max(16.0) as usize;
     let id = egui::Id::unique(("brand_mark", n));
-    let tex = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-        let img = egui::ColorImage::from_rgba_unmultiplied([n, n], &peerparty_launcher_rt::icon_art::icon_rgba(n));
-        let tex = p.ctx().load_texture(format!("brand_mark_{n}"), img, TextureOptions::LINEAR);
-        p.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
-        tex
-    });
+    let tex = p
+        .ctx()
+        .data(|d| d.get_temp::<TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [n, n],
+                &peerparty_launcher_rt::icon_art::icon_rgba(n),
+            );
+            let tex = p
+                .ctx()
+                .load_texture(format!("brand_mark_{n}"), img, TextureOptions::LINEAR);
+            p.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        });
     let min = pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp);
     let r = Rect::from_min_size(min, vec2(n as f32 / ppp, n as f32 / ppp));
-    fx::glow(p, r, r.width() * 14.0 / 64.0, VIOLET.gamma_multiply(0.30), 12.0);
-    p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    fx::glow(
+        p,
+        r,
+        r.width() * 14.0 / 64.0,
+        VIOLET.gamma_multiply(0.30),
+        12.0,
+    );
+    p.image(
+        tex.id(),
+        r,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 /// D-pad / stick / trigger repeat timer: fires once after `initial`, then every `period`
@@ -104,7 +161,11 @@ impl Default for RepeatTimer {
 
 impl RepeatTimer {
     pub fn with_cadence(initial: Duration, period: Duration) -> Self {
-        Self { held: None, initial, period }
+        Self {
+            held: None,
+            initial,
+            period,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -114,7 +175,9 @@ impl RepeatTimer {
     /// Returns any repeated direction bits due at `now` for the currently held `dirs`.
     pub fn step(&mut self, dirs: u32, now: Instant) -> u32 {
         match self.held {
-            Some((d, t)) if d == dirs && dirs != 0 && now.saturating_duration_since(t) > self.initial => {
+            Some((d, t))
+                if d == dirs && dirs != 0 && now.saturating_duration_since(t) > self.initial =>
+            {
                 self.held = Some((d, t + self.period));
                 dirs
             }
@@ -139,10 +202,22 @@ pub enum HoldStep {
 enum HoldState {
     #[default]
     Idle,
-    Ready { target: egui::Id },
-    Holding { target: egui::Id, started: Instant, half_ticked: bool },
-    Decaying { target: egui::Id, from: f32, at: Instant },
-    Latched { target: egui::Id },
+    Ready {
+        target: egui::Id,
+    },
+    Holding {
+        target: egui::Id,
+        started: Instant,
+        half_ticked: bool,
+    },
+    Decaying {
+        target: egui::Id,
+        from: f32,
+        at: Instant,
+    },
+    Latched {
+        target: egui::Id,
+    },
 }
 
 impl HoldState {
@@ -181,10 +256,12 @@ impl HoldConfirm {
     fn progress_with_effects(&self, now: Instant, effects: bool) -> f32 {
         match self.state {
             HoldState::Holding { started, .. } => {
-                (now.saturating_duration_since(started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0)
+                (now.saturating_duration_since(started).as_secs_f32() / Self::DURATION_SECS)
+                    .clamp(0.0, 1.0)
             }
             HoldState::Decaying { from, at, .. } if effects => {
-                let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS).clamp(0.0, 1.0);
+                let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS)
+                    .clamp(0.0, 1.0);
                 (from * (1.0 - t)).clamp(0.0, 1.0)
             }
             _ => 0.0,
@@ -199,7 +276,12 @@ impl HoldConfirm {
     /// Steps the hold state keyed by the focused button's `egui::Id`. If `target` is `None`,
     /// resets everything; if `target` changes to a different button, resets prior ramp/decay
     /// and latches if `active` is already `true` so a carried-over press can never confirm.
-    pub fn step_target(&mut self, target: Option<egui::Id>, active: bool, now: Instant) -> HoldStep {
+    pub fn step_target(
+        &mut self,
+        target: Option<egui::Id>,
+        active: bool,
+        now: Instant,
+    ) -> HoldStep {
         let Some(id) = target else {
             self.reset();
             return HoldStep::Idle;
@@ -215,15 +297,27 @@ impl HoldConfirm {
         if !active {
             self.state = match self.state {
                 HoldState::Holding { started, .. } => {
-                    let prev = (now.saturating_duration_since(started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+                    let prev = (now.saturating_duration_since(started).as_secs_f32()
+                        / Self::DURATION_SECS)
+                        .clamp(0.0, 1.0);
                     if prev > 0.01 {
-                        HoldState::Decaying { target: id, from: prev, at: now }
+                        HoldState::Decaying {
+                            target: id,
+                            from: prev,
+                            at: now,
+                        }
                     } else {
                         HoldState::Ready { target: id }
                     }
                 }
-                HoldState::Decaying { from, at, .. } if now.saturating_duration_since(at).as_secs_f32() < Self::DECAY_SECS => {
-                    HoldState::Decaying { target: id, from, at }
+                HoldState::Decaying { from, at, .. }
+                    if now.saturating_duration_since(at).as_secs_f32() < Self::DECAY_SECS =>
+                {
+                    HoldState::Decaying {
+                        target: id,
+                        from,
+                        at,
+                    }
                 }
                 _ => HoldState::Ready { target: id },
             };
@@ -231,8 +325,14 @@ impl HoldConfirm {
         }
         match &mut self.state {
             HoldState::Latched { .. } => HoldStep::Idle,
-            HoldState::Holding { started, half_ticked, .. } => {
-                let progress = (now.saturating_duration_since(*started).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+            HoldState::Holding {
+                started,
+                half_ticked,
+                ..
+            } => {
+                let progress = (now.saturating_duration_since(*started).as_secs_f32()
+                    / Self::DURATION_SECS)
+                    .clamp(0.0, 1.0);
                 if progress >= 1.0 {
                     self.state = HoldState::Latched { target: id };
                     return HoldStep::Completed;
@@ -246,7 +346,11 @@ impl HoldConfirm {
                 HoldStep::Holding(haptic)
             }
             HoldState::Idle | HoldState::Ready { .. } | HoldState::Decaying { .. } => {
-                self.state = HoldState::Holding { target: id, started: now, half_ticked: false };
+                self.state = HoldState::Holding {
+                    target: id,
+                    started: now,
+                    half_ticked: false,
+                };
                 HoldStep::Holding(Some(pad::Haptic::Tick))
             }
         }
@@ -254,7 +358,12 @@ impl HoldConfirm {
 }
 
 /// Runs `firewall::fix_or_open` off the UI/host thread, notifying `on_done` when it finishes.
-pub fn spawn_firewall_fix(peerparty: PathBuf, exe: PathBuf, public: bool, on_done: impl FnOnce() + Send + 'static) -> Receiver<(String, bool)> {
+pub fn spawn_firewall_fix(
+    peerparty: PathBuf,
+    exe: PathBuf,
+    public: bool,
+    on_done: impl FnOnce() + Send + 'static,
+) -> Receiver<(String, bool)> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let _ = tx.send(firewall::fix_or_open(&peerparty, &exe, public));
@@ -282,7 +391,11 @@ pub fn top_bar_divider(ui: &mut egui::Ui) {
 /// Renders a vertical subtle separator of height `h` for compact horizontal toolbars or text bars.
 pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, h), egui::Sense::hover());
-    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))), 0.0, theme::line_strong());
+    ui.painter().rect_filled(
+        Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))),
+        0.0,
+        theme::line_strong(),
+    );
 }
 
 #[cfg(test)]
@@ -305,7 +418,8 @@ mod tests {
         assert_eq!(r.step(0, t0 + Duration::from_millis(800)), 0);
 
         // Custom slower cadence for LT/RT page jumps.
-        let mut page = RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240));
+        let mut page =
+            RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240));
         assert_eq!(page.step(2, t0), 0);
         assert_eq!(page.step(2, t0 + Duration::from_millis(300)), 0);
         assert_eq!(page.step(2, t0 + Duration::from_millis(361)), 2);
@@ -323,41 +437,92 @@ mod tests {
         assert_eq!(h.progress(t0), 0.0);
 
         // First press emits initial tick at progress 0.
-        assert_eq!(h.step_target(Some(btn_a), true, t0), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t0),
+            HoldStep::Holding(Some(pad::Haptic::Tick))
+        );
 
         // Releasing early triggers smooth cancel-decay retraction when effects are on,
         // and snaps to 0 immediately when reduced motion disables effects.
-        assert_eq!(h.step_target(Some(btn_a), false, t0 + Duration::from_millis(120)), HoldStep::Idle);
+        assert_eq!(
+            h.step_target(Some(btn_a), false, t0 + Duration::from_millis(120)),
+            HoldStep::Idle
+        );
         let decay_mid = h.progress_with_effects(t0 + Duration::from_millis(160), true);
-        assert!(decay_mid > 0.0 && decay_mid < 0.25, "expected smooth cancel-decay, got {decay_mid}");
-        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(160), false), 0.0);
-        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(300), true), 0.0);
+        assert!(
+            decay_mid > 0.0 && decay_mid < 0.25,
+            "expected smooth cancel-decay, got {decay_mid}"
+        );
+        assert_eq!(
+            h.progress_with_effects(t0 + Duration::from_millis(160), false),
+            0.0
+        );
+        assert_eq!(
+            h.progress_with_effects(t0 + Duration::from_millis(300), true),
+            0.0
+        );
         assert!(!h.is_animating(t0 + Duration::from_millis(300)));
 
         // Full hold emits start tick -> midpoint tick at >=50% -> Completed once at >=550ms.
         let t1 = t0 + Duration::from_millis(350);
-        assert_eq!(h.step_target(Some(btn_a), true, t1), HoldStep::Holding(Some(pad::Haptic::Tick)));
-        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(300)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1),
+            HoldStep::Holding(Some(pad::Haptic::Tick))
+        );
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1 + Duration::from_millis(300)),
+            HoldStep::Holding(Some(pad::Haptic::Tick))
+        );
         let mid_p = h.progress(t1 + Duration::from_millis(300));
         assert!(mid_p >= 0.5 && mid_p < 1.0);
         // Subsequent mid-hold frame does not re-emit midpoint tick.
-        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(400)), HoldStep::Holding(None));
-        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(560)), HoldStep::Completed);
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1 + Duration::from_millis(400)),
+            HoldStep::Holding(None)
+        );
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1 + Duration::from_millis(560)),
+            HoldStep::Completed
+        );
         // Continuing to hold after completion never double-fires.
-        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(900)), HoldStep::Idle);
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1 + Duration::from_millis(900)),
+            HoldStep::Idle
+        );
         // Releasing re-arms for a future confirmation.
-        assert_eq!(h.step_target(Some(btn_a), false, t1 + Duration::from_millis(950)), HoldStep::Idle);
-        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(1000)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(
+            h.step_target(Some(btn_a), false, t1 + Duration::from_millis(950)),
+            HoldStep::Idle
+        );
+        assert_eq!(
+            h.step_target(Some(btn_a), true, t1 + Duration::from_millis(1000)),
+            HoldStep::Holding(Some(pad::Haptic::Tick))
+        );
 
         // Switching directly to a different danger button while holding resets progress and latches until released.
-        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(1450)), HoldStep::Idle);
+        assert_eq!(
+            h.step_target(Some(btn_b), true, t1 + Duration::from_millis(1450)),
+            HoldStep::Idle
+        );
         assert_eq!(h.progress(t1 + Duration::from_millis(1450)), 0.0);
-        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2100)), HoldStep::Idle);
-        assert_eq!(h.step_target(Some(btn_b), false, t1 + Duration::from_millis(2150)), HoldStep::Idle);
-        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2200)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(
+            h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2100)),
+            HoldStep::Idle
+        );
+        assert_eq!(
+            h.step_target(Some(btn_b), false, t1 + Duration::from_millis(2150)),
+            HoldStep::Idle
+        );
+        assert_eq!(
+            h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2200)),
+            HoldStep::Holding(Some(pad::Haptic::Tick))
+        );
 
         // Losing focus resets cleanly.
-        assert_eq!(h.step_target(None, true, t1 + Duration::from_millis(2250)), HoldStep::Idle);
+        assert_eq!(
+            h.step_target(None, true, t1 + Duration::from_millis(2250)),
+            HoldStep::Idle
+        );
         assert_eq!(h.progress(t1 + Duration::from_millis(2250)), 0.0);
     }
 }

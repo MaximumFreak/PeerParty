@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use peerparty_protocol::ipc::{HostMsg, HookMsg};
+use peerparty_protocol::ipc::{HookMsg, HostMsg};
 
 use super::*;
 
@@ -8,13 +8,15 @@ impl SessionHost {
     /// Every copy's messages since the last tick.
     pub(super) fn messages(&mut self) {
         for i in 0..self.instances.len() {
-            let msgs: Vec<HookMsg> = self.instances[i].pipe().map(|p| p.rx.try_iter().collect()).unwrap_or_default();
+            let msgs: Vec<HookMsg> = self.instances[i]
+                .pipe()
+                .map(|p| p.rx.try_iter().collect())
+                .unwrap_or_default();
             for msg in msgs {
                 self.message(i, msg);
             }
         }
     }
-
 
     /// A message from copy `i`'s hook.
     pub(super) fn message(&mut self, i: usize, msg: HookMsg) {
@@ -27,7 +29,11 @@ impl SessionHost {
             }
             HookMsg::LocalSaves { service, .. } => {
                 let p = &mut self.panes[i];
-                p.overlay.note(crate::t!("toast.local_saves", service = service), crate::t!("toast.local_saves_detail").into(), p.visible);
+                p.overlay.note(
+                    crate::t!("toast.local_saves", service = service),
+                    crate::t!("toast.local_saves_detail").into(),
+                    p.visible,
+                );
                 p.render.dirty = true;
             }
             HookMsg::Close => self.hide(i),
@@ -50,7 +56,8 @@ impl SessionHost {
                 // The game asked: its own copy's overlay opens, over its own pane. Asked
                 // again for the same page while it's open (a game pressing its invite
                 // button over and over), it stays where its player has gone on it.
-                let again = self.panes[i].visible && self.panes[i].nav.game_asked.as_deref() == Some(asked.as_str());
+                let again = self.panes[i].visible
+                    && self.panes[i].nav.game_asked.as_deref() == Some(asked.as_str());
                 if self.prefs.overlay && !again {
                     self.show(i, page, invite, "the game");
                     if self.panes[i].visible {
@@ -66,8 +73,18 @@ impl SessionHost {
             HookMsg::CursorLock { on } => self.instances[i].cursor_locked = on,
             HookMsg::CursorHide { hidden } => self.instances[i].cursor_hidden = hidden,
             HookMsg::CursorShape { handle } => self.instances[i].cursor_shape = Some(handle),
-            HookMsg::Viewport { width, height, hwnd, api } => {
-                let v = Viewport { width, height, hwnd, api };
+            HookMsg::Viewport {
+                width,
+                height,
+                hwnd,
+                api,
+            } => {
+                let v = Viewport {
+                    width,
+                    height,
+                    hwnd,
+                    api,
+                };
                 let inst = &mut self.instances[i];
                 if inst.viewport.as_ref() != Some(&v) {
                     // A session's window shows the copy's window once it's known and
@@ -78,19 +95,41 @@ impl SessionHost {
                 }
             }
             HookMsg::Surface(m) => {
-                let s = Surface { generation: m.generation, width: m.width, height: m.height, format: m.format, api: m.api.clone() };
+                let s = Surface {
+                    generation: m.generation,
+                    width: m.width,
+                    height: m.height,
+                    format: m.format,
+                    api: m.api.clone(),
+                };
                 // Its handles come out of the copy's process now, while they're still
                 // open there (the hook keeps two sets back), or its pixel file is mapped.
                 if let Some(c) = self.compositor.as_mut() {
-                    let how = if m.pixels.is_some() { "pixels" } else { "shared textures" };
-                    let what = format!("{}x{} {how} (format {}, colour space {}, {}, set {})", m.width, m.height, m.format, m.color_space, m.api, m.generation);
+                    let how = if m.pixels.is_some() {
+                        "pixels"
+                    } else {
+                        "shared textures"
+                    };
+                    let what = format!(
+                        "{}x{} {how} (format {}, colour space {}, {}, set {})",
+                        m.width, m.height, m.format, m.color_space, m.api, m.generation
+                    );
                     // Each new set in a burst isn't worth a line: the first few, then now and then.
                     let n = m.generation;
                     let line = if c.set_frames(i, &m, self.instances[i].ring.clone()) {
-                        format!("session: player {}'s frames come as {what}: the window draws them", i + 1)
+                        format!(
+                            "session: player {}'s frames come as {what}: the window draws them",
+                            i + 1
+                        )
                     } else {
-                        eprintln!("peerparty: session: player {}'s frames couldn't be shared with the window; its window is shown instead", i + 1);
-                        format!("session: player {}'s frames ({what}) couldn't be opened by the window: its window's thumbnail is shown instead", i + 1)
+                        eprintln!(
+                            "peerparty: session: player {}'s frames couldn't be shared with the window; its window is shown instead",
+                            i + 1
+                        );
+                        format!(
+                            "session: player {}'s frames ({what}) couldn't be opened by the window: its window's thumbnail is shown instead",
+                            i + 1
+                        )
                     };
                     if n <= 3 || n.is_power_of_two() {
                         crate::launch::note(self.instances[i].pid, &line);
@@ -112,7 +151,11 @@ impl SessionHost {
     pub(super) fn state(&mut self, i: usize, state: &peerparty_protocol::Json) {
         // A starter program handed over to the game it started (pipe.rs): the overlay
         // follows the process that's talking now.
-        let pid = state.get("pid").as_u64().and_then(|p| u32::try_from(p).ok()).unwrap_or(0);
+        let pid = state
+            .get("pid")
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .unwrap_or(0);
         let old_pid = self.instances[i].pid;
         let handoff = self.instances[i].follow_pid(pid);
         let connected = self.instances[i].first_state || handoff;
@@ -166,7 +209,10 @@ impl SessionHost {
         if !inst.first_state && toasts && !visible {
             for p in &st.pending {
                 if !inst.seen_pending.contains(&p.id) {
-                    pane.overlay.toast(ui::invite_text(&p.name, &p.kind), crate::t!("toast.press_to_answer", keys = hint));
+                    pane.overlay.toast(
+                        ui::invite_text(&p.name, &p.kind),
+                        crate::t!("toast.press_to_answer", keys = hint),
+                    );
                 }
             }
             for p in &st.peers {
@@ -181,11 +227,15 @@ impl SessionHost {
         // player (its own name, id and saves). Said once.
         if st.me_slot > 0 && !inst.slot_told && toasts {
             inst.slot_told = true;
-            pane.overlay.toast(crate::t!("toast.later_slot", name = st.me), crate::t!("toast.later_slot_detail").to_string());
+            pane.overlay.toast(
+                crate::t!("toast.later_slot", name = st.me),
+                crate::t!("toast.later_slot_detail").to_string(),
+            );
         }
         // Players of this game on another PeerParty, who never show up.
         if st.other_version > 0 && inst.other_version == 0 && !visible {
-            pane.overlay.toast(ui::other_version_title(&st), ui::other_version_detail(&st));
+            pane.overlay
+                .toast(ui::other_version_title(&st), ui::other_version_detail(&st));
         }
         inst.other_version = st.other_version;
         inst.seen_pending = st.pending.iter().map(|p| p.id).collect();
@@ -223,7 +273,10 @@ impl SessionHost {
         }
         // Players on our network we can't reach: say so once, when it starts.
         if unreachable > 0 && self.firewall.unreachable == 0 && !visible {
-            self.panes[i].overlay.toast(crate::t!("overlay.unreachable", n = unreachable), crate::t!("toast.unreachable_detail"));
+            self.panes[i].overlay.toast(
+                crate::t!("overlay.unreachable", n = unreachable),
+                crate::t!("toast.unreachable_detail"),
+            );
         }
         self.firewall.unreachable = unreachable;
         self.refresh_hints();
@@ -233,7 +286,10 @@ impl SessionHost {
             self.cur().send(&HostMsg::Note { text: format!("overlay: {key} isn't used in this game: {store}'s overlay is loaded and opens on it too") });
             if self.prefs.toasts {
                 let hint = self.open_hint();
-                self.panes[i].overlay.toast(crate::t!("toast.key_left", key = key, store = store), crate::t!("toast.key_left_detail", keys = hint));
+                self.panes[i].overlay.toast(
+                    crate::t!("toast.key_left", key = key, store = store),
+                    crate::t!("toast.key_left_detail", keys = hint),
+                );
             }
         }
     }
@@ -265,19 +321,29 @@ impl SessionHost {
         let why = if !self.prefs.overlay {
             "the overlay is turned off for this game".to_string()
         } else if gamebar {
-            "Game Bar looks open over the game (it has the keyboard and controller meanwhile)".to_string()
+            "Game Bar looks open over the game (it has the keyboard and controller meanwhile)"
+                .to_string()
         } else if !front {
             let fg = desktop::foreground();
             let pid = fg.pid;
             let name = crate::platform::process_exe(pid)
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| format!("process {pid}"));
-            let console = if fg.console { ", a console window, like the one a mod loader opens: click the game to bring it to the front" } else { "" };
-            format!("the game isn't the window in front ({name} is{console}; the game is process {})", self.cur().pid)
+            let console = if fg.console {
+                ", a console window, like the one a mod loader opens: click the game to bring it to the front"
+            } else {
+                ""
+            };
+            format!(
+                "the game isn't the window in front ({name} is{console}; the game is process {})",
+                self.cur().pid
+            )
         } else {
             return;
         };
-        self.cur().send(&HostMsg::Note { text: format!("overlay: {key} pressed but the overlay can't open: {why}") });
+        self.cur().send(&HostMsg::Note {
+            text: format!("overlay: {key} pressed but the overlay can't open: {why}"),
+        });
     }
 
     /// Into the game's log whenever the game stops being the window in front, with what
@@ -287,7 +353,12 @@ impl SessionHost {
         let inst = &mut self.instances[self.focus];
         if front {
             if let FocusHistory::Away { since, .. } = inst.focus {
-                inst.send(&HostMsg::Note { text: format!("focus: the game is the window in front again, after {:.1} s", since.elapsed().as_secs_f32()) });
+                inst.send(&HostMsg::Note {
+                    text: format!(
+                        "focus: the game is the window in front again, after {:.1} s",
+                        since.elapsed().as_secs_f32()
+                    ),
+                });
             }
             inst.focus = FocusHistory::InFront;
             return;
@@ -297,16 +368,30 @@ impl SessionHost {
         match inst.focus {
             FocusHistory::Never => return,
             FocusHistory::Away { owner, .. } if owner == pid => return,
-            FocusHistory::Away { since, .. } => inst.focus = FocusHistory::Away { since, owner: pid },
-            FocusHistory::InFront => inst.focus = FocusHistory::Away { since: Instant::now(), owner: pid },
+            FocusHistory::Away { since, .. } => {
+                inst.focus = FocusHistory::Away { since, owner: pid }
+            }
+            FocusHistory::InFront => {
+                inst.focus = FocusHistory::Away {
+                    since: Instant::now(),
+                    owner: pid,
+                }
+            }
         }
         let who = if fg.none {
-            "no window (a Windows prompt, such as the administrator one, has the screen)".to_string()
+            "no window (a Windows prompt, such as the administrator one, has the screen)"
+                .to_string()
         } else if pid == std::process::id() {
             "PeerParty's own window".to_string()
         } else {
-            let name = crate::platform::process_exe(pid).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| format!("process {pid}"));
-            if fg.console { format!("{name}, a console window") } else { name }
+            let name = crate::platform::process_exe(pid)
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| format!("process {pid}"));
+            if fg.console {
+                format!("{name}, a console window")
+            } else {
+                name
+            }
         };
         inst.send(&HostMsg::Note { text: format!("focus: the game isn't the window in front: {who} is (many games ignore the keyboard and controller meanwhile)") });
     }
@@ -321,10 +406,15 @@ impl SessionHost {
         }
         let found = self.input.pads().found();
         if self.pads_logged.as_ref() != Some(&found) {
-            let list = if found.is_empty() { "none".to_string() } else { found.join(", ") };
-            self.cur().send(&HostMsg::Note { text: format!("overlay: controllers read: {list}") });
+            let list = if found.is_empty() {
+                "none".to_string()
+            } else {
+                found.join(", ")
+            };
+            self.cur().send(&HostMsg::Note {
+                text: format!("overlay: controllers read: {list}"),
+            });
             self.pads_logged = Some(found);
         }
     }
-
 }
