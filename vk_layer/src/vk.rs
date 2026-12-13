@@ -71,6 +71,10 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES: VkStructureType = 100
 pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
 pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
 pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO: VkStructureType = 1000076000;
+pub const VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES: VkStructureType = 1000076001;
+pub const VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: VkStructureType = 1000077000;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR: VkStructureType = 1000079001;
 pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
 pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
 pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: VkStructureType = 1000127001;
@@ -119,6 +123,9 @@ pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
 pub const VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0002;
+pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT: VkFlags = 0x0000_0001;
+pub const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0010;
+pub const VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT: VkFlags = 0x0000_0001;
 pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
 
 pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
@@ -167,6 +174,7 @@ pub type PfnVkGetPhysicalDeviceMemoryProperties = unsafe extern "C" fn(VkPhysica
 pub type PfnVkGetPhysicalDeviceProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2);
 pub type PfnVkGetPhysicalDeviceFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, VkFormat, *mut VkFormatProperties2);
 pub type PfnVkGetPhysicalDeviceImageFormatProperties2 = unsafe extern "C" fn(VkPhysicalDevice, *const VkPhysicalDeviceImageFormatInfo2, *mut VkImageFormatProperties2) -> VkResult;
+pub type PfnVkGetPhysicalDeviceExternalSemaphoreProperties = unsafe extern "C" fn(VkPhysicalDevice, *const VkPhysicalDeviceExternalSemaphoreInfo, *mut VkExternalSemaphoreProperties);
 pub type PfnVkGetDeviceQueue = unsafe extern "C" fn(VkDevice, u32, u32, *mut VkQueue);
 pub type PfnVkGetDeviceQueue2 = unsafe extern "C" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue);
 
@@ -225,6 +233,7 @@ pub type PfnVkGetFenceFdKHR = unsafe extern "C" fn(VkDevice, *const VkFenceGetFd
 
 pub type PfnVkCreateSemaphore = unsafe extern "C" fn(VkDevice, *const VkSemaphoreCreateInfo, *const c_void, *mut VkSemaphore) -> VkResult;
 pub type PfnVkDestroySemaphore = unsafe extern "C" fn(VkDevice, VkSemaphore, *const c_void);
+pub type PfnVkGetSemaphoreFdKHR = unsafe extern "C" fn(VkDevice, *const VkSemaphoreGetFdInfoKHR, *mut c_int) -> VkResult;
 pub type PfnVkDeviceWaitIdle = unsafe extern "C" fn(VkDevice) -> VkResult;
 
 // --- Loader layer interface structs ------------------------------------------------------
@@ -761,6 +770,37 @@ pub struct VkImageDrmFormatModifierPropertiesEXT {
 }
 
 #[repr(C)]
+pub struct VkPhysicalDeviceExternalSemaphoreInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_type: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkExternalSemaphoreProperties {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub export_from_imported_handle_types: VkFlags,
+    pub compatible_handle_types: VkFlags,
+    pub external_semaphore_features: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkExportSemaphoreCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_types: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkSemaphoreGetFdInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub semaphore: VkSemaphore,
+    pub handle_type: VkFlags,
+}
+
+#[repr(C)]
 pub struct VkExportFenceCreateInfo {
     pub s_type: VkStructureType,
     pub p_next: *const c_void,
@@ -804,12 +844,19 @@ mod tests {
         assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 1000072001);
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, 1000072002);
         assert_eq!(VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 1000074002);
+        assert_eq!(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, 1000076000);
+        assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, 1000076001);
+        assert_eq!(VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, 1000077000);
+        assert_eq!(VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, 1000079001);
         assert_eq!(VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO, 1000113000);
         assert_eq!(VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR, 1000115001);
         assert_eq!(VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, 1000127001);
         assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, 1000158003);
         assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT, 1000158005);
         assert_eq!(VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, 0x0000_0200);
+        assert_eq!(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT, 0x0000_0001);
+        assert_eq!(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, 0x0000_0010);
+        assert_eq!(VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT, 0x0000_0001);
         assert_eq!(VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT, 0x0000_0008);
         assert_eq!(VK_IMAGE_TILING_LINEAR, 1);
         assert_eq!(VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, 1000158000);
@@ -831,6 +878,11 @@ mod tests {
         assert_eq!(offset_of!(VkExportMemoryAllocateInfo, handle_types), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkMemoryDedicatedAllocateInfo, image), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkMemoryGetFdInfoKHR, memory), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkPhysicalDeviceExternalSemaphoreInfo, handle_type), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkExternalSemaphoreProperties, export_from_imported_handle_types), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkExternalSemaphoreProperties, external_semaphore_features), size_of::<usize>() * 2 + 8);
+        assert_eq!(offset_of!(VkExportSemaphoreCreateInfo, handle_types), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkSemaphoreGetFdInfoKHR, semaphore), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkExportFenceCreateInfo, handle_types), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkFenceGetFdInfoKHR, fence), size_of::<usize>() * 2);
         assert_eq!(offset_of!(VkImageDrmFormatModifierPropertiesEXT, drm_format_modifier), size_of::<usize>() * 2);
