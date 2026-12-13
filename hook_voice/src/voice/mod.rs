@@ -601,11 +601,17 @@ pub fn decode_audio(b: &[u8]) -> Option<Frame> {
     if !RATES.contains(&rate) || !(1..=MAX_CHANNELS).contains(&channels) {
         return None;
     }
-    // A frame is a few hundredths of a second; one claiming over a second isn't one.
-    if (b.len() - 6) / 2 > (rate * channels) as usize {
+    let payload = &b[6..];
+    let frame_bytes = channels as usize * 2;
+    // Empty, truncated, or channel-misaligned PCM frames are dropped.
+    if payload.is_empty() || payload.len() % frame_bytes != 0 {
         return None;
     }
-    let samples = b[6..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    // A frame is a few hundredths of a second; one claiming over a second isn't one.
+    if payload.len() / 2 > (rate * channels) as usize {
+        return None;
+    }
+    let samples = payload.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     Some(Frame { rate, channels, samples })
 }
 
@@ -731,18 +737,24 @@ fn sweep(lan: &Lan) {
         return;
     }
     let mut greet = Vec::new();
+    let mut evicted = Vec::new();
     {
         let mut s = crate::sys::lock(&S);
         for (name, r) in s.rooms.iter_mut() {
             for (p, known) in &strangers {
                 if !known {
                     r.greeted.remove(p);
-                    r.peer_left(*p);
+                    if r.peer_left(*p) {
+                        evicted.push((name.clone(), *p));
+                    }
                 } else if r.greeted.insert(*p) && !r.members.contains(p) {
                     greet.push((name.clone(), *p));
                 }
             }
         }
+    }
+    for (room, p) in evicted {
+        devices::drop_room_peer(&room, p);
     }
     for (room, p) in greet {
         lan.accept(p, &socket(&room));
@@ -764,6 +776,7 @@ pub fn pump(lan: &Lan) {
             continue;
         }
         let mut reply = false;
+        let mut left = false;
         {
             let mut s = crate::sys::lock(&S);
             let Some(r) = s.rooms.get_mut(room) else { continue };
@@ -775,7 +788,7 @@ pub fn pump(lan: &Lan) {
                     reply = kind == JOIN;
                 }
                 LEAVE => {
-                    r.peer_left(p.peer);
+                    left = r.peer_left(p.peer);
                 }
                 AUDIO | OPUS => {
                     if !r.members.contains(&p.peer) {
@@ -810,6 +823,9 @@ pub fn pump(lan: &Lan) {
                 }
                 _ => {}
             }
+        }
+        if left {
+            devices::drop_room_peer(room, p.peer);
         }
         if reply {
             send(lan, p.peer, room, CH_CTRL, &[HERE], true);
@@ -1059,11 +1075,16 @@ mod devices {
 
     /// Queues a frame for the speakers at `gain` [left, right].
     pub(super) fn play(room: &str, peer: PeerId, f: &Frame, gain: [f32; 2]) {
+        if !WANT_OUT.load(Ordering::Relaxed) {
+            return;
+        }
         let samples = to_stereo(f);
+        let sanitize = |g: f32| if g.is_finite() { g } else { 1.0 };
+        let (gl, gr) = (sanitize(gain[0]), sanitize(gain[1]));
         let scale = |s: i16, g: f32| (s as f32 * g).clamp(-32768.0, 32767.0) as i16;
         let mut q = crate::sys::lock(&QUEUES);
         let queue = q.entry((room.to_string(), peer)).or_default();
-        queue.extend(samples.iter().map(|[l, r]| [scale(*l, gain[0]), scale(*r, gain[1])]));
+        queue.extend(samples.iter().map(|[l, r]| [scale(*l, gl), scale(*r, gr)]));
         while queue.len() > MAX_QUEUE {
             queue.pop_front();
         }
@@ -1075,6 +1096,10 @@ mod devices {
 
     pub(super) fn drop_peer(peer: PeerId) {
         crate::sys::lock(&QUEUES).retain(|(_, p), _| *p != peer);
+    }
+
+    pub(super) fn drop_room_peer(room: &str, peer: PeerId) {
+        crate::sys::lock(&QUEUES).remove(&(room.to_string(), peer));
     }
 
     /// One frame of everyone's voices, added together (interleaved stereo).
@@ -1177,7 +1202,8 @@ mod devices {
 
     fn capture_loop() {
         let mut gate = Gate { hold: 0 };
-        let mut aec = aec_wanted();
+        let aec = aec_wanted();
+        let mut aec_failed_for: Option<[Option<Endpoint>; 2]> = None;
         loop {
             if !WANT_IN.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(100));
@@ -1190,11 +1216,12 @@ mod devices {
                 continue;
             }
             // Without an endpoint (Windows wouldn't list them) waveIn's default is tried.
-            if aec && target[0].is_some() {
+            if aec && target[0].is_some() && aec_failed_for.as_ref() != Some(&target) {
                 if capture_with_aec(&mut gate, &target) {
+                    aec_failed_for = None;
                     continue;
                 }
-                aec = false;
+                aec_failed_for = Some(target.clone());
             }
             let mut h = 0usize;
             let r = unsafe { waveInOpen(&mut h, wave_device(false, target[0].as_ref()), &format(1), 0, 0, 0) };
@@ -1205,14 +1232,38 @@ mod devices {
             }
             log!("voice: microphone {} open (16 kHz mono, no echo cancellation)", label(target[0].as_ref()));
             let mut b = buffers(FRAME);
+            let mut prepared = 0usize;
+            let mut setup_err = 0u32;
             for hdr in b.hdrs.iter_mut() {
-                unsafe {
-                    waveInPrepareHeader(h, hdr, HDR);
-                    waveInAddBuffer(h, hdr, HDR);
+                let pr = unsafe { waveInPrepareHeader(h, hdr, HDR) };
+                if pr != 0 {
+                    setup_err = pr;
+                    break;
+                }
+                prepared += 1;
+                let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
+                if ar != 0 {
+                    setup_err = ar;
+                    break;
                 }
             }
-            unsafe { waveInStart(h) };
+            if setup_err == 0 {
+                setup_err = unsafe { waveInStart(h) };
+            }
+            if setup_err != 0 {
+                log!("voice: microphone failed to start ({setup_err}); sending nothing");
+                unsafe {
+                    waveInReset(h);
+                    for hdr in b.hdrs[..prepared].iter_mut() {
+                        waveInUnprepareHeader(h, hdr, HDR);
+                    }
+                    waveInClose(h);
+                }
+                wait_while_unchanged(&WANT_IN, &target);
+                continue;
+            }
             let mut checked = Instant::now();
+            let mut failed = false;
             while WANT_IN.load(Ordering::Relaxed) {
                 if checked.elapsed() >= RECHECK {
                     checked = Instant::now();
@@ -1227,11 +1278,19 @@ mod devices {
                         let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
                         let n = recorded.min(hdr.buffer_length) as usize / 2;
                         let samples = unsafe { std::slice::from_raw_parts(hdr.data as *const i16, n) }.to_vec();
-                        unsafe { waveInAddBuffer(h, hdr, HDR) };
-                        if gate.open(&samples) {
+                        let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
+                        if ar != 0 {
+                            log!("voice: microphone read stopped (waveInAddBuffer {ar})");
+                            failed = true;
+                            break;
+                        }
+                        if n > 0 && gate.open(&samples) {
                             from_microphone(&samples);
                         }
                     }
+                }
+                if failed {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1243,6 +1302,9 @@ mod devices {
                 waveInClose(h);
             }
             log!("voice: microphone closed");
+            if failed {
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 
@@ -1264,11 +1326,32 @@ mod devices {
             log!("voice: speakers {} open (16 kHz stereo)", label(target[1].as_ref()));
             *crate::sys::lock(&SPEAKERS_OPEN) = Some(target[1].as_ref().map(|e| e.id.clone()));
             let mut b = buffers(FRAME * 2);
+            let mut prepared = 0usize;
+            let mut setup_err = 0u32;
             for hdr in b.hdrs.iter_mut() {
-                unsafe { waveOutPrepareHeader(h, hdr, HDR) };
+                let pr = unsafe { waveOutPrepareHeader(h, hdr, HDR) };
+                if pr != 0 {
+                    setup_err = pr;
+                    break;
+                }
+                prepared += 1;
                 hdr.flags |= WHDR_DONE;
             }
+            if setup_err != 0 {
+                log!("voice: speakers failed to prepare ({setup_err}); voices aren't played");
+                unsafe {
+                    waveOutReset(h);
+                    for hdr in b.hdrs[..prepared].iter_mut() {
+                        waveOutUnprepareHeader(h, hdr, HDR);
+                    }
+                    waveOutClose(h);
+                }
+                *crate::sys::lock(&SPEAKERS_OPEN) = None;
+                wait_while_unchanged(&WANT_OUT, &target);
+                continue;
+            }
             let mut checked = Instant::now();
+            let mut failed = false;
             while WANT_OUT.load(Ordering::Relaxed) {
                 if checked.elapsed() >= RECHECK {
                     checked = Instant::now();
@@ -1280,14 +1363,20 @@ mod devices {
                     let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
                     if flags & WHDR_DONE != 0 {
                         let frame = mix();
-                        unsafe {
+                        let wr = unsafe {
                             std::ptr::copy_nonoverlapping(frame.as_ptr(), hdr.data as *mut i16, FRAME * 2);
                             std::ptr::write_volatile(&mut hdr.flags, flags & !WHDR_DONE);
-                            if waveOutWrite(h, hdr, HDR) != 0 {
-                                std::ptr::write_volatile(&mut hdr.flags, flags | WHDR_DONE);
-                            }
+                            waveOutWrite(h, hdr, HDR)
+                        };
+                        if wr != 0 {
+                            log!("voice: speakers write stopped (waveOutWrite {wr})");
+                            failed = true;
+                            break;
                         }
                     }
+                }
+                if failed {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1299,6 +1388,9 @@ mod devices {
                 waveOutClose(h);
             }
             *crate::sys::lock(&SPEAKERS_OPEN) = None;
+            if failed {
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 }
@@ -1392,9 +1484,22 @@ mod tests {
         };
         assert!(decode_audio(&frame(16_000, 1, 320)).is_some());
         assert!(decode_audio(&frame(48_000, 2, 1920)).is_some());
-        for (rate, channels, samples) in [(1, 1, 4000), (7_999, 1, 320), (4_000_000_000, 1, 320), (16_000, 9, 320), (16_000, 0, 320), (16_000, 1, 16_001)] {
+        for (rate, channels, samples) in [
+            (1, 1, 4000),
+            (7_999, 1, 320),
+            (4_000_000_000, 1, 320),
+            (16_000, 9, 320),
+            (16_000, 0, 320),
+            (16_000, 1, 16_001),
+            (16_000, 1, 0),
+            (48_000, 2, 3),
+        ] {
             assert_eq!(decode_audio(&frame(rate, channels, samples)), None, "{rate} Hz, {channels} channels, {samples} samples");
         }
+        // Truncated sample (odd byte count).
+        let mut odd = frame(16_000, 1, 1);
+        odd.push(0);
+        assert_eq!(decode_audio(&odd), None);
     }
 
     /// A public player isn't in a room for saying so, or for sending audio; they are

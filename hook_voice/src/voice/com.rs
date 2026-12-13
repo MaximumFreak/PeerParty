@@ -34,10 +34,19 @@ pub struct PropVariant {
     pub value: [u64; 2],
 }
 
+thread_local! {
+    static COM_INITIALIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The calling thread in the multithreaded apartment (if it has none yet), and the
 /// endpoint enumerator. Release it when done.
 pub fn enumerator() -> Option<usize> {
-    unsafe { CoInitializeEx(std::ptr::null(), 0) }; // COINIT_MULTITHREADED; S_FALSE if already
+    COM_INITIALIZED.with(|init| {
+        if !init.get() {
+            unsafe { CoInitializeEx(std::ptr::null(), 0) }; // COINIT_MULTITHREADED; S_FALSE if already
+            init.set(true);
+        }
+    });
     let mut e = 0usize;
     let hr = unsafe { CoCreateInstance(&CLSID_MM_ENUMERATOR, std::ptr::null(), 1, &IID_MM_ENUMERATOR, &mut e) };
     (hr >= 0 && e != 0).then_some(e)
@@ -79,13 +88,17 @@ pub fn device_name(dev: usize) -> Option<String> {
     let ok = vcall!(store, 5, fn(*const Key, *mut PropVariant) -> Hresult, &FRIENDLY_NAME, &mut v) >= 0;
     release(store);
     // VT_LPWSTR
-    let name = if ok && v.vt == 31 && v.value[0] != 0 {
+    let name = if ok && v.vt == 31 {
         let p = v.value[0] as usize as *const u16;
-        let mut n = 0;
-        while unsafe { *p.add(n) } != 0 {
-            n += 1;
+        if !p.is_null() {
+            let mut n = 0;
+            while unsafe { *p.add(n) } != 0 {
+                n += 1;
+            }
+            Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }))
+        } else {
+            None
         }
-        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) }))
     } else {
         None
     };

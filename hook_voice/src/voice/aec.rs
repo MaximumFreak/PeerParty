@@ -199,11 +199,12 @@ struct Silence {
 impl Silence {
     fn start(device: usize) -> Option<Silence> {
         let mut client = 0usize;
-        if vcall!(device, 3, fn(*const Guid, u32, *const c_void, *mut usize) -> Hresult, &IID_AUDIO_CLIENT, 0x17, std::ptr::null(), &mut client) < 0 {
+        if vcall!(device, 3, fn(*const Guid, u32, *const c_void, *mut usize) -> Hresult, &IID_AUDIO_CLIENT, 0x17, std::ptr::null(), &mut client) < 0 || client == 0 {
             return None;
         }
         let mut format: *mut c_void = std::ptr::null_mut();
         let ok = vcall!(client, 8, fn(*mut *mut c_void) -> Hresult, &mut format) >= 0
+            && !format.is_null()
             && vcall!(client, 3, fn(u32, u32, i64, i64, *const c_void, *const Guid) -> Hresult, 0, 0, 1_000_000, 0, format, std::ptr::null()) >= 0;
         if !format.is_null() {
             unsafe { com::CoTaskMemFree(format) };
@@ -213,6 +214,7 @@ impl Silence {
         if !ok
             || vcall!(client, 4, fn(*mut u32) -> Hresult, &mut frames) < 0
             || vcall!(client, 14, fn(*const Guid, *mut usize) -> Hresult, &IID_RENDER_CLIENT, &mut render) < 0
+            || render == 0
         {
             release(client);
             return None;
@@ -273,12 +275,13 @@ impl Capture {
         let mic = mic?;
         let mut dmo = 0usize;
         let hr = unsafe { com::CoCreateInstance(&CLSID_AEC, std::ptr::null(), 1, &IID_MEDIA_OBJECT, &mut dmo) };
-        if hr < 0 {
+        if hr < 0 || dmo == 0 {
             log!("voice: Windows' Voice Capture DSP isn't available ({hr:#x}); echo cancellation off");
             return None;
         }
         let mut store = 0usize;
         let ok = vcall!(dmo, 0, fn(*const Guid, *mut usize) -> Hresult, &IID_PROPERTY_STORE, &mut store) >= 0
+            && store != 0
             && set_prop(store, SYSTEM_MODE, 3, 0) // VT_I4 SINGLE_CHANNEL_AEC
             && set_prop(store, DEVICE_INDEXES, 3, ((speakers.unwrap_or(0) as i32) << 16) | (mic as i32 & 0xFFFF))
             && set_prop(store, FEATURE_MODE, 11, -1) // VT_BOOL VARIANT_TRUE
@@ -328,7 +331,7 @@ impl Capture {
         if let Some(s) = &self.silence {
             s.top_up();
         }
-        loop {
+        for _ in 0..64 {
             self.buf.len = 0;
             let mut ob = OutputBuffer { buffer: &mut *self.buf, status: 0, timestamp: 0, length: 0 };
             let mut status = 0u32;
@@ -344,6 +347,7 @@ impl Capture {
                 return true;
             }
         }
+        true
     }
 }
 
