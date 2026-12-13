@@ -414,6 +414,18 @@ mod imp {
                                 RecvFds::Many(out)
                             }
                         };
+                        // Linux `unix_stream_read_generic` can coalesce a 0-fd skb with a
+                        // following skb that carries `SCM_RIGHTS`, so `self.fds` may hold fds
+                        // for a later message still in `self.buf[self.pos..self.len]`. Once
+                        // all buffered bytes are drained (`self.pos == self.len`), any leftover
+                        // fds are guaranteed excess and must fail closed so they cannot shift
+                        // onto future messages.
+                        if self.pos == self.len && !self.fds.is_empty() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "dmabuf unexpected excess fds",
+                            ));
+                        }
                         return Ok(Some((msg, fds)));
                     }
                 }
@@ -544,11 +556,21 @@ mod imp {
     }
 
     fn send_latest_pace_ring_on(inner: &ReceiverInner, peer: &UnixStream) {
+        // Hold `send_buf` across the `ring` snapshot and wire write so a concurrent `Hello`
+        // and `bind_ring` can never serialize an older ring fd after a newer one.
+        let mut buf = inner.send_buf.lock();
         let Some(ring) = inner.ring.lock().clone() else {
             return;
         };
         let Some(fd) = ring.file_raw_fd() else { return };
-        inner.send_msg_on_peer(peer, &DmabufMsg::PaceRing, &[fd]);
+        buf.clear();
+        DmabufMsg::PaceRing.encode_into(&mut buf);
+        let _ = send_msg_with_fds_flags(
+            peer.as_raw_fd(),
+            &buf,
+            &[fd],
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        );
     }
 
     impl DmabufReceiver {
@@ -1313,6 +1335,34 @@ mod imp {
                 .recv_next(b.as_raw_fd())
                 .expect_err("mid-frame timeout must fail closed");
             assert_eq!(mid_err.kind(), io::ErrorKind::BrokenPipe);
+        }
+
+        #[test]
+        fn msg_reader_rejects_excess_fds_instead_of_shifting() {
+            let (a, b) = UnixStream::pair().expect("socketpair");
+            b.set_read_timeout(Some(Duration::from_millis(50)))
+                .expect("timeout");
+            let mut reader = MsgReader::new();
+
+            // Send a 0-fd Frame message with an unexpected attached fd.
+            let bad = DmabufFrame {
+                generation: 1,
+                slot: 0,
+                has_sync_fd: false,
+                seq: 1,
+            };
+            let stray = make_pipe_fd();
+            send_msg_with_fds(
+                a.as_raw_fd(),
+                &DmabufMsg::Frame(bad).encode(),
+                &[stray.as_raw_fd()],
+            )
+            .expect("send bad frame");
+
+            let err = reader
+                .recv_next(b.as_raw_fd())
+                .expect_err("excess fd must fail closed");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
     }
 }
