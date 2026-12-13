@@ -15,10 +15,17 @@ use std::time::Duration;
 
 use peerparty_protocol::dmabuf::{
     DRM_FORMAT_MOD_LINEAR, DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufPlane, DmabufSurface,
-    MAX_DIMENSION, MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
+    MAX_PLANES, vk_color_space_to_dxgi, vk_format_raw_unorm, vk_format_to_dxgi,
 };
-use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::SLOTS;
+pub(crate) use peerparty_protocol::vk_swapchain::{
+    VIRTUAL_SWAPCHAIN_HANDLE_BASE, is_virtual_swapchain_enabled, present_barrier_masks,
+};
+use peerparty_protocol::vk_swapchain::{
+    VirtualSwapchainGeometry, copy_swapchain_images, extract_image_format_list,
+    is_virtual_swapchain_geometry_eligible, pick_round_robin_slot,
+    present_release_src_queue_family,
+};
 
 use crate::capture::{
     CaptureFuncs, LocalModifierSupport, SlotSync, close_fds, find_memory_type, negotiate_modifiers,
@@ -26,27 +33,6 @@ use crate::capture::{
 };
 use crate::ipc::DmabufClient;
 use crate::vk;
-
-/// Base value for synthetic non-null `VkSwapchainKHR` handles owned by the layer.
-pub(crate) const VIRTUAL_SWAPCHAIN_HANDLE_BASE: vk::VkSwapchainKHR = 0x5050_5653_0000_0001;
-
-const ALLOWED_SWAPCHAIN_FLAGS: vk::VkFlags = vk::VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
-
-pub(crate) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
-    match val.map(str::trim) {
-        None | Some("") => true,
-        Some(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-    }
-}
-
-/// Returns `true` unless `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` is explicitly disabled (`0`/`off`/`false`).
-pub(crate) fn is_virtual_swapchain_enabled() -> bool {
-    let val = std::env::var(env::VK_VIRTUAL_SWAPCHAIN).ok();
-    is_virtual_swapchain_enabled_val(val.as_deref())
-}
 
 /// Returns `true` when `info` describes a standard 2D swapchain that can be backed directly
 /// by a `SLOTS`-image zero-copy DMA-BUF ring without losing required Vulkan semantics.
@@ -56,43 +42,17 @@ pub(crate) fn is_virtual_swapchain_eligible(info: &vk::VkSwapchainCreateInfoKHR)
     {
         return false;
     }
-    if !(1..=MAX_DIMENSION).contains(&info.image_extent.width)
-        || !(1..=MAX_DIMENSION).contains(&info.image_extent.height)
-    {
-        return false;
-    }
-    if info.image_array_layers != 1
-        || info.min_image_count > SLOTS as u32
-        || info.image_usage == 0
-        || (info.flags & !ALLOWED_SWAPCHAIN_FLAGS) != 0
-    {
-        return false;
-    }
-    match info.image_sharing_mode {
-        vk::VK_SHARING_MODE_EXCLUSIVE => true,
-        vk::VK_SHARING_MODE_CONCURRENT => {
-            info.queue_family_index_count >= 2 && !info.p_queue_family_indices.is_null()
-        }
-        _ => false,
-    }
-}
-
-unsafe fn extract_format_list(p_next: *const c_void) -> Vec<vk::VkFormat> {
-    let mut cur = p_next.cast::<vk::VkBaseInStructure>();
-    while !cur.is_null() {
-        if unsafe { (*cur).s_type } == vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO {
-            let list = cur.cast::<vk::VkImageFormatListCreateInfo>();
-            let count = unsafe { (*list).view_format_count } as usize;
-            let ptr = unsafe { (*list).p_view_formats };
-            if count > 0 && !ptr.is_null() {
-                let bounded = count.min(64);
-                return (0..bounded).map(|i| unsafe { *ptr.add(i) }).collect();
-            }
-            return Vec::new();
-        }
-        cur = unsafe { (*cur).p_next };
-    }
-    Vec::new()
+    is_virtual_swapchain_geometry_eligible(VirtualSwapchainGeometry {
+        width: info.image_extent.width,
+        height: info.image_extent.height,
+        array_layers: info.image_array_layers,
+        min_image_count: info.min_image_count,
+        image_usage: info.image_usage,
+        flags: info.flags,
+        sharing_mode: info.image_sharing_mode,
+        queue_family_index_count: info.queue_family_index_count,
+        has_queue_family_indices: !info.p_queue_family_indices.is_null(),
+    })
 }
 
 /// Outcome of draining host IPC replies on a virtual swapchain.
@@ -207,7 +167,7 @@ impl VirtualSwapchain {
             0
         };
         let view_formats = if mutable {
-            unsafe { extract_format_list(orig.p_next) }
+            unsafe { extract_image_format_list(orig.p_next) }
         } else {
             Vec::new()
         };
@@ -764,25 +724,8 @@ impl VirtualSwapchain {
         p_count: *mut u32,
         p_images: *mut vk::VkImage,
     ) -> vk::VkResult {
-        if p_count.is_null() {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        }
-        let total = self.slots.len();
-        if p_images.is_null() {
-            unsafe { *p_count = total as u32 };
-            return vk::VK_SUCCESS;
-        }
-        let cap = unsafe { *p_count } as usize;
-        let to_write = cap.min(total);
-        for (i, slot) in self.slots.iter().enumerate().take(to_write) {
-            unsafe { *p_images.add(i) = slot.image };
-        }
-        unsafe { *p_count = to_write as u32 };
-        if to_write < total {
-            vk::VK_INCOMPLETE
-        } else {
-            vk::VK_SUCCESS
-        }
+        let images: Vec<vk::VkImage> = self.slots.iter().map(|s| s.image).collect();
+        unsafe { copy_swapchain_images(&images, p_count, p_images) }
     }
 
     /// Drains non-blocking host replies (`Release`, `SurfaceReject`, `HostCaps`) and
@@ -852,17 +795,11 @@ impl VirtualSwapchain {
         funcs: &CaptureFuncs,
     ) -> Option<usize> {
         let num_slots = self.slots.len();
-        if num_slots == 0 {
-            return None;
-        }
-        let start = self.next_acquire_idx % num_slots;
-        let idx = (0..num_slots)
-            .map(|off| (start + off) % num_slots)
-            .find(|&i| {
-                !self.slots[i].acquired
-                    && !self.slots[i].host_busy
-                    && self.is_slot_gpu_ready(device, funcs, i)
-            })?;
+        let idx = pick_round_robin_slot(num_slots, self.next_acquire_idx, |i| {
+            !self.slots[i].acquired
+                && !self.slots[i].host_busy
+                && self.is_slot_gpu_ready(device, funcs, i)
+        })?;
         self.slots[idx].acquired = true;
         self.next_acquire_idx = (idx + 1) % num_slots;
         Some(idx)
@@ -1041,19 +978,6 @@ impl VirtualSwapchain {
     }
 }
 
-/// Derives the narrowed `(src_stage_mask, src_access_mask)` for a virtual swapchain's
-/// present release barrier and `vkQueueSubmit` wait stage mask from its `imageUsage`.
-pub(crate) fn present_barrier_masks(image_usage: vk::VkFlags) -> (vk::VkFlags, vk::VkFlags) {
-    let mut stage =
-        vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vk::VK_PIPELINE_STAGE_TRANSFER_BIT;
-    let mut access = vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_TRANSFER_WRITE_BIT;
-    if (image_usage & vk::VK_IMAGE_USAGE_STORAGE_BIT) != 0 {
-        stage |= vk::VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | vk::VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
-        access |= vk::VK_ACCESS_SHADER_WRITE_BIT;
-    }
-    (stage, access)
-}
-
 /// Records and submits a lightweight `PRESENT_SRC_KHR -> GENERAL` + external queue-family
 /// ownership release barrier (zero `vkCmdCopyImage`) and exports the `sync_file` fd.
 ///
@@ -1098,11 +1022,10 @@ pub(crate) unsafe fn record_and_submit_present(
         dst_access_mask: 0,
         old_layout: vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         new_layout: vk::VK_IMAGE_LAYOUT_GENERAL,
-        src_queue_family_index: if prep.is_concurrent {
-            vk::VK_QUEUE_FAMILY_IGNORED
-        } else {
-            prep.queue_family
-        },
+        src_queue_family_index: present_release_src_queue_family(
+            prep.is_concurrent,
+            prep.queue_family,
+        ),
         dst_queue_family_index: vk::VK_QUEUE_FAMILY_EXTERNAL,
         image: prep.image,
         subresource_range: color_range,
@@ -1188,6 +1111,7 @@ pub(crate) unsafe fn record_and_submit_present(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peerparty_protocol::vk_swapchain::is_virtual_swapchain_enabled_val;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicUsize, Ordering};

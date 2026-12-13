@@ -17,6 +17,10 @@
 //!   mappings, or loopback TCP with a token and a file), as environment strings.
 //! - `session`: copies of a game sharing one screen.
 //! - `saves`: where players 2–4 keep their saves, and which paths are whose.
+//! - `vk_ffi`: shared `#[repr(C)]` Vulkan types, constants, PFN aliases, and compact raw
+//!   structs used by `vk_layer`, `hook_video`, and `launcher_gfx`.
+//! - `vk_swapchain`: platform-independent virtual Vulkan swapchain eligibility, barrier
+//!   mask, `pNext` format-list, image-copy, and round-robin slot-ring helpers.
 //!
 //! No dependencies and no OS calls: it builds for the x64 and x86 hooks and for Linux
 //! alike.
@@ -32,6 +36,8 @@ pub mod saves;
 pub mod session;
 pub mod shm;
 pub mod transport;
+pub mod vk_ffi;
+pub mod vk_swapchain;
 
 pub use catalog::{
     ANTICHEAT_PATTERNS, FRONTS, LAYERS, LayerEntry, SDKS, SdkEntry, is_anticheat_name,

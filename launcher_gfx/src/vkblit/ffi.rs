@@ -1,9 +1,36 @@
 //! Raw Vulkan FFI types, loader bindings, format constants, and helper macros.
+//!
+//! Shared Vulkan constants and compact `usize`-handle `#[repr(C)]` structs live in
+//! `peerparty_protocol::vk_ffi` and are re-exported here.
 
 use std::ffi::{CStr, c_char, c_void};
 
 use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
 use peerparty_protocol::session::PaneRect;
+pub use peerparty_protocol::vk_ffi::raw::{AllocInfo, ImageBarrier, SubmitInfo};
+pub(super) use peerparty_protocol::vk_ffi::raw::{
+    BlendState, BufferInfo, DescPoolInfo, DynamicState, FramebufferInfo, ImageDesc, ImageInfo,
+    InputAssembly, MemAlloc, Multisample, PipelineLayoutInfo, Raster, SamplerInfo, SetAllocInfo,
+    ShaderInfo, StageInfo, ViewInfo, ViewportState,
+};
+use peerparty_protocol::vk_ffi::{
+    VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+};
+pub(super) use peerparty_protocol::vk_ffi::{
+    VK_FORMAT_A2B10G10R10_UNORM_PACK32 as A2B10G10R10_UNORM,
+    VK_FORMAT_R8G8B8A8_UNORM as R8G8B8A8_UNORM,
+    VK_FORMAT_R16G16B16A16_SFLOAT as R16G16B16A16_SFLOAT, VK_FORMAT_R32G32_SFLOAT as R32G32_SFLOAT,
+    VK_IMAGE_LAYOUT_GENERAL as GENERAL, VK_QUEUE_FAMILY_EXTERNAL,
+    VK_QUEUE_FAMILY_IGNORED as IGNORED,
+};
+pub use peerparty_protocol::vk_ffi::{
+    VK_FORMAT_B8G8R8A8_UNORM as B8G8R8A8_UNORM,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL as COLOR_ATTACHMENT,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR as PRESENT_SRC,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL as SHADER_READ,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL as TRANSFER_DST,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL as TRANSFER_SRC, VK_IMAGE_LAYOUT_UNDEFINED as UNDEFINED,
+};
 
 pub type Pfn = usize;
 
@@ -106,25 +133,6 @@ macro_rules! vkfn {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ImageBarrier {
-    pub s_type: u32,
-    pub next: usize,
-    pub src_access: u32,
-    pub dst_access: u32,
-    pub old_layout: u32,
-    pub new_layout: u32,
-    pub src_family: u32,
-    pub dst_family: u32,
-    pub image: u64,
-    pub aspect: u32,
-    pub base_mip: u32,
-    pub mips: u32,
-    pub base_layer: u32,
-    pub layers: u32,
-}
-
-#[repr(C)]
 pub(super) struct BufferImageCopy {
     pub(super) offset: u64,
     pub(super) row_length: u32,
@@ -132,90 +140,6 @@ pub(super) struct BufferImageCopy {
     pub(super) sub: [u32; 4],
     pub(super) offset3: [i32; 3],
     pub(super) extent: [u32; 3],
-}
-
-#[repr(C)]
-pub(super) struct ImageInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) image_type: u32,
-    pub(super) format: u32,
-    pub(super) extent: [u32; 3],
-    pub(super) mips: u32,
-    pub(super) layers: u32,
-    pub(super) samples: u32,
-    pub(super) tiling: u32,
-    pub(super) usage: u32,
-    pub(super) sharing: u32,
-    pub(super) family_count: u32,
-    pub(super) families: usize,
-    pub(super) initial_layout: u32,
-}
-
-#[repr(C)]
-pub(super) struct BufferInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) size: u64,
-    pub(super) usage: u32,
-    pub(super) sharing: u32,
-    pub(super) family_count: u32,
-    pub(super) families: usize,
-}
-
-#[repr(C)]
-pub(super) struct MemAlloc {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) size: u64,
-    pub(super) type_index: u32,
-}
-
-#[repr(C)]
-pub struct SubmitInfo {
-    pub s_type: u32,
-    pub next: usize,
-    pub wait_count: u32,
-    pub waits: *const u64,
-    pub stages: *const u32,
-    pub cmd_count: u32,
-    pub cmds: *const usize,
-    pub signal_count: u32,
-    pub signals: *const u64,
-}
-
-#[repr(C)]
-pub(super) struct ViewInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) image: u64,
-    pub(super) view_type: u32,
-    pub(super) format: u32,
-    pub(super) components: [u32; 4],
-    pub(super) range: [u32; 5],
-}
-
-#[repr(C)]
-pub(super) struct SamplerInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) mag: u32,
-    pub(super) min: u32,
-    pub(super) mipmap: u32,
-    pub(super) address: [u32; 3],
-    pub(super) lod_bias: f32,
-    pub(super) anisotropy: u32,
-    pub(super) max_anisotropy: f32,
-    pub(super) compare: u32,
-    pub(super) compare_op: u32,
-    pub(super) min_lod: f32,
-    pub(super) max_lod: f32,
-    pub(super) border: u32,
-    pub(super) unnormalized: u32,
 }
 
 #[repr(C)]
@@ -237,32 +161,6 @@ pub(super) struct SetLayoutInfo {
 }
 
 #[repr(C)]
-pub(super) struct DescPoolInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) max_sets: u32,
-    pub(super) size_count: u32,
-    pub(super) sizes: *const [u32; 2],
-}
-
-#[repr(C)]
-pub(super) struct SetAllocInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) pool: u64,
-    pub(super) count: u32,
-    pub(super) layouts: *const u64,
-}
-
-#[repr(C)]
-pub(super) struct ImageDesc {
-    pub(super) sampler: u64,
-    pub(super) view: u64,
-    pub(super) layout: u32,
-}
-
-#[repr(C)]
 pub(super) struct WriteSet {
     pub(super) s_type: u32,
     pub(super) next: usize,
@@ -274,37 +172,6 @@ pub(super) struct WriteSet {
     pub(super) image: *const ImageDesc,
     pub(super) buffer: usize,
     pub(super) texel: usize,
-}
-
-#[repr(C)]
-pub(super) struct PipelineLayoutInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) set_count: u32,
-    pub(super) sets: *const u64,
-    pub(super) push_count: u32,
-    pub(super) pushes: *const [u32; 3],
-}
-
-#[repr(C)]
-pub(super) struct ShaderInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) size: usize,
-    pub(super) code: *const u32,
-}
-
-#[repr(C)]
-pub(super) struct StageInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) stage: u32,
-    pub(super) module: u64,
-    pub(super) name: *const c_char,
-    pub(super) specialization: usize,
 }
 
 #[repr(C)]
@@ -331,75 +198,6 @@ pub(super) struct VertexInput {
     pub(super) bindings: usize,
     pub(super) attribute_count: u32,
     pub(super) attributes: usize,
-}
-
-#[repr(C)]
-pub(super) struct InputAssembly {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) topology: u32,
-    pub(super) restart: u32,
-}
-
-#[repr(C)]
-pub(super) struct ViewportState {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) viewport_count: u32,
-    pub(super) viewports: usize,
-    pub(super) scissor_count: u32,
-    pub(super) scissors: usize,
-}
-
-#[repr(C)]
-pub(super) struct Raster {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) depth_clamp: u32,
-    pub(super) discard: u32,
-    pub(super) polygon: u32,
-    pub(super) cull: u32,
-    pub(super) front: u32,
-    pub(super) depth_bias: u32,
-    pub(super) bias: [f32; 3],
-    pub(super) line_width: f32,
-}
-
-#[repr(C)]
-pub(super) struct Multisample {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) samples: u32,
-    pub(super) sample_shading: u32,
-    pub(super) min_sample_shading: f32,
-    pub(super) mask: usize,
-    pub(super) alpha_to_coverage: u32,
-    pub(super) alpha_to_one: u32,
-}
-
-#[repr(C)]
-pub(super) struct BlendState {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) logic_enable: u32,
-    pub(super) logic_op: u32,
-    pub(super) count: u32,
-    pub(super) attachments: *const [u32; 8],
-    pub(super) constants: [f32; 4],
-}
-
-#[repr(C)]
-pub(super) struct DynamicState {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) count: u32,
-    pub(super) states: *const u32,
 }
 
 #[repr(C)]
@@ -450,19 +248,6 @@ pub(super) struct RenderPassInfo {
     pub(super) subpasses: *const Subpass,
     pub(super) dep_count: u32,
     pub(super) deps: usize,
-}
-
-#[repr(C)]
-pub(super) struct FramebufferInfo {
-    pub(super) s_type: u32,
-    pub(super) next: usize,
-    pub(super) flags: u32,
-    pub(super) pass: u64,
-    pub(super) count: u32,
-    pub(super) attachments: *const u64,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) layers: u32,
 }
 
 #[repr(C)]
@@ -523,42 +308,27 @@ pub fn cas_strength_for_pane(
     }
 }
 
-pub const UNDEFINED: u32 = 0;
-pub(super) const GENERAL: u32 = 1;
-pub const COLOR_ATTACHMENT: u32 = 2;
-pub const SHADER_READ: u32 = 5;
-pub const TRANSFER_SRC: u32 = 6;
-pub const TRANSFER_DST: u32 = 7;
-pub const PRESENT_SRC: u32 = 1000001002;
-pub(super) const IGNORED: u32 = u32::MAX;
-pub(super) const VK_QUEUE_FAMILY_EXTERNAL: u32 = 0xFFFF_FFFE;
-
 /// Builds the Vulkan image memory barrier that acquires a DMA-BUF slot image exported
 /// in `VK_IMAGE_LAYOUT_GENERAL` (`VK_QUEUE_FAMILY_EXTERNAL`) into `dst_family` for
 /// fragment-shader sampling (`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`).
 pub(super) fn dmabuf_acquire_barrier(image: u64, dst_family: u32) -> ImageBarrier {
     ImageBarrier {
-        s_type: 45,
+        s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         next: 0,
         src_access: 0,
-        dst_access: 0x20, // VK_ACCESS_SHADER_READ_BIT
+        dst_access: VK_ACCESS_SHADER_READ_BIT,
         old_layout: GENERAL,
         new_layout: SHADER_READ,
         src_family: VK_QUEUE_FAMILY_EXTERNAL,
         dst_family,
         image,
-        aspect: 1,
+        aspect: VK_IMAGE_ASPECT_COLOR_BIT,
         base_mip: 0,
         mips: 1,
         base_layer: 0,
         layers: 1,
     }
 }
-pub const B8G8R8A8_UNORM: u32 = 44;
-pub(super) const R8G8B8A8_UNORM: u32 = 37;
-pub(super) const A2B10G10R10_UNORM: u32 = 64;
-pub(super) const R16G16B16A16_SFLOAT: u32 = 97;
-pub(super) const R32G32_SFLOAT: u32 = 103;
 
 /// Maps a DXGI pixel format + color space to its native Vulkan sampled-image format,
 /// bytes per pixel, and compositor fragment-shader mode (0 = SDR, 1 = scRGB, 2 = HDR10 PQ).
@@ -681,15 +451,6 @@ pub struct DeviceFns {
     pub(super) map: unsafe extern "system" fn(usize, u64, u64, u64, u32, *mut *mut u8) -> i32,
     pub device_idle: unsafe extern "system" fn(usize) -> i32,
     pub destroy_device: unsafe extern "system" fn(usize, usize),
-}
-
-#[repr(C)]
-pub struct AllocInfo {
-    pub s_type: u32,
-    pub next: usize,
-    pub pool: u64,
-    pub level: u32,
-    pub count: u32,
 }
 
 #[repr(C)]

@@ -11,18 +11,29 @@
 //! fence_value)` to `RingHeader`, paces the frame, and skips the real WSI present.
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_base::sync::traced::Mutex;
-use peerparty_protocol::env;
 use peerparty_protocol::frame_ring::SLOTS;
+use peerparty_protocol::vk_ffi::{
+    VK_SEMAPHORE_WAIT_ANY_BIT, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+};
+#[cfg(test)]
+pub(super) use peerparty_protocol::vk_swapchain::is_virtual_swapchain_enabled_val;
+pub(super) use peerparty_protocol::vk_swapchain::{
+    SlotState, VIRTUAL_SWAPCHAIN_HANDLE_BASE, copy_swapchain_images, is_virtual_swapchain_enabled,
+    pick_virtual_slot, present_barrier_masks,
+};
+use peerparty_protocol::vk_swapchain::{
+    VirtualSwapchainGeometry, extract_image_format_list, is_virtual_swapchain_geometry_eligible,
+    present_release_src_queue_family,
+};
 
 use super::super::capture::{self, D3d11Ring};
 use super::*;
 
-/// Base value for synthetic non-null `VkSwapchainKHR` handles owned by PeerParty.
-pub(super) const VIRTUAL_SWAPCHAIN_HANDLE_BASE: u64 = 0x5050_5653_0000_0001;
 static NEXT_VIRTUAL_HANDLE: AtomicU64 = AtomicU64::new(VIRTUAL_SWAPCHAIN_HANDLE_BASE);
 
 /// Fast-path flag indicating at least one virtual Vulkan swapchain is alive.
@@ -95,30 +106,10 @@ impl Drop for InternalSubmitGuard {
     }
 }
 
-const MAX_DIMENSION: u32 = 16_384;
 const SLOT_WAIT_CAP_MS: u64 = 20;
-const VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO: u32 = 1_000_207_004;
-const VK_SEMAPHORE_WAIT_ANY_BIT: u32 = 1;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
-
-/// Pure env-var parser: enabled by default unless explicitly set to `0`/`false`/`off`/`no`.
-pub(super) fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
-    match val.map(str::trim) {
-        None | Some("") => true,
-        Some(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-    }
-}
-
-/// Returns `true` unless `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` is explicitly disabled.
-pub(super) fn is_virtual_swapchain_enabled() -> bool {
-    let val = std::env::var(env::VK_VIRTUAL_SWAPCHAIN).ok();
-    is_virtual_swapchain_enabled_val(val.as_deref())
-}
 
 /// Fast gate before checking device/descriptor eligibility.
 pub(super) fn should_try() -> bool {
@@ -134,21 +125,17 @@ pub(super) fn is_eligible_info(info: &SwapchainInfo) -> bool {
     if vkcapture::twin(info.format).is_none() {
         return false;
     }
-    if !(1..=MAX_DIMENSION).contains(&info.width) || !(1..=MAX_DIMENSION).contains(&info.height) {
-        return false;
-    }
-    if info.layers != 1
-        || info.min_images > SLOTS as u32
-        || info.usage == 0
-        || (info.flags & !VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) != 0
-    {
-        return false;
-    }
-    match info.sharing {
-        0 => true,                                         // VK_SHARING_MODE_EXCLUSIVE
-        1 => info.family_count >= 2 && info.families != 0, // VK_SHARING_MODE_CONCURRENT
-        _ => false,
-    }
+    is_virtual_swapchain_geometry_eligible(VirtualSwapchainGeometry {
+        width: info.width,
+        height: info.height,
+        array_layers: info.layers,
+        min_image_count: info.min_images,
+        image_usage: info.usage,
+        flags: info.flags,
+        sharing_mode: info.sharing,
+        queue_family_index_count: info.family_count,
+        has_queue_family_indices: info.families != 0,
+    })
 }
 
 /// D3D11 bind flags for virtual swapchain backing textures matching `vk_usage`.
@@ -164,89 +151,6 @@ pub(super) fn d3d11_bind_flags(vk_usage: u32) -> u32 {
 /// requested usage and ensures `COLOR_ATTACHMENT_BIT` so the in-game overlay can draw.
 pub(super) fn virtual_image_usage(vk_usage: u32) -> u32 {
     vk_usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-}
-
-/// Extracts `VkImageFormatListCreateInfo::pViewFormats` from `pNext`, if present.
-fn extract_format_list(mut next: usize) -> Vec<u32> {
-    #[repr(C)]
-    struct BaseIn {
-        s_type: u32,
-        next: usize,
-    }
-    for _ in 0..64 {
-        if next == 0 {
-            return Vec::new();
-        }
-        let header = unsafe { &*(next as *const BaseIn) };
-        if header.s_type == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO {
-            let list = unsafe { &*(next as *const ImageFormatListInfo) };
-            if list.view_format_count > 0 && !list.view_formats.is_null() {
-                let count = (list.view_format_count as usize).min(64);
-                return (0..count)
-                    .map(|i| unsafe { *list.view_formats.add(i) })
-                    .collect();
-            }
-            return Vec::new();
-        }
-        next = header.next;
-    }
-    Vec::new()
-}
-
-/// Per-slot acquire and GPU submission state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SlotState {
-    pub(super) acquired: bool,
-    pub(super) gpu_pending: bool,
-}
-
-/// Picks the next free slot index in `0..slots.len()` starting round-robin from `next_idx`.
-/// Never picks a slot currently `acquired` by the game or still `gpu_pending`. When
-/// `compositor_live && !allow_busy_fallback`, also skips any slot currently held by the
-/// compositor (`is_busy(i)`).
-pub(super) fn pick_virtual_slot(
-    slots: &[SlotState],
-    next_idx: usize,
-    compositor_live: bool,
-    allow_busy_fallback: bool,
-    is_busy: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    let n = slots.len();
-    if n == 0 {
-        return None;
-    }
-    let start = next_idx % n;
-    let check_busy = compositor_live && !allow_busy_fallback;
-    (0..n)
-        .map(|off| (start + off) % n)
-        .find(|&i| !slots[i].acquired && !slots[i].gpu_pending && (!check_busy || !is_busy(i)))
-}
-
-/// Implements `vkGetSwapchainImagesKHR` count/array/`VK_INCOMPLETE` semantics.
-pub(super) unsafe fn copy_swapchain_images(
-    images: &[u64],
-    p_count: *mut u32,
-    p_images: *mut u64,
-) -> i32 {
-    if p_count.is_null() {
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    let total = images.len();
-    if p_images.is_null() {
-        unsafe { *p_count = total as u32 };
-        return VK_SUCCESS;
-    }
-    let cap = unsafe { *p_count } as usize;
-    let to_write = cap.min(total);
-    for (i, &img) in images.iter().take(to_write).enumerate() {
-        unsafe { *p_images.add(i) = img };
-    }
-    unsafe { *p_count = to_write as u32 };
-    if to_write < total {
-        VK_INCOMPLETE
-    } else {
-        VK_SUCCESS
-    }
 }
 
 /// Updates `HAS_VIRTUAL_SWAPCHAIN` from `world.virtual_swaps`.
@@ -324,7 +228,7 @@ impl VirtualSwapchain {
             0
         };
         let view_formats = if mutable {
-            extract_format_list(info.next)
+            unsafe { extract_image_format_list(info.next as *const c_void) }
         } else {
             Vec::new()
         };
@@ -803,18 +707,6 @@ pub(super) fn check_presentable(swapchain: u64, slot_idx: usize) -> bool {
     true
 }
 
-/// Derives the narrowed `(src_stage_mask, src_access_mask)` for a virtual swapchain's
-/// present release barrier and `vkQueueSubmit` wait stage mask from its `imageUsage`.
-pub(super) fn present_barrier_masks(image_usage: u32) -> (u32, u32) {
-    let mut stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-    let mut access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    if (image_usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 {
-        stage |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
-        access |= VK_ACCESS_SHADER_WRITE_BIT;
-    }
-    (stage, access)
-}
-
 struct PresentPrep {
     dev: usize,
     family: u32,
@@ -937,11 +829,7 @@ pub(super) fn present_slot(
         dst_access: 0,
         old_layout: vkcapture::PRESENT_SRC,
         new_layout: vkcapture::GENERAL,
-        src_family: if prep.is_concurrent {
-            vkcapture::IGNORED
-        } else {
-            prep.family
-        },
+        src_family: present_release_src_queue_family(prep.is_concurrent, prep.family),
         dst_family: vkcapture::QUEUE_FAMILY_EXTERNAL,
         image: prep.image,
         aspect: 1,
