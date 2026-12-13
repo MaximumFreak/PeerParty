@@ -615,6 +615,37 @@ fn virtual_swapchain_bind_flags_and_image_usage() {
 }
 
 #[test]
+fn virtual_swapchain_present_barrier_masks() {
+    use super::virtual_swapchain::present_barrier_masks;
+
+    let base_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    let base_access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    let storage_stage =
+        base_stage | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    let storage_access = base_access | VK_ACCESS_SHADER_WRITE_BIT;
+
+    assert_eq!(
+        present_barrier_masks(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
+        (base_stage, base_access)
+    );
+    assert_eq!(
+        present_barrier_masks(0x1 | 0x2 | 0x4),
+        (base_stage, base_access)
+    );
+    assert_eq!(
+        present_barrier_masks(VK_IMAGE_USAGE_STORAGE_BIT),
+        (storage_stage, storage_access)
+    );
+    assert_eq!(
+        present_barrier_masks(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT),
+        (storage_stage, storage_access)
+    );
+    // Never falls back to VK_PIPELINE_STAGE_ALL_COMMANDS_BIT / VK_ACCESS_MEMORY_WRITE_BIT (0x10000).
+    assert_eq!(storage_stage & 0x10000, 0);
+    assert_eq!(storage_access & 0x10000, 0);
+}
+
+#[test]
 fn virtual_swapchain_slot_selection_and_pacing() {
     use super::virtual_swapchain::{SlotState, pick_virtual_slot};
 

@@ -458,7 +458,12 @@ pub(super) unsafe fn acquire_virtual_swapchain(
     };
 
     loop {
-        let mut poll_fds: Vec<libc::pollfd> = Vec::with_capacity(4);
+        let mut poll_fds = [libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; 8];
+        let mut poll_fd_len = 0usize;
         let acquired = {
             let mut inner = state.inner.lock();
             match drain_device_messages(&mut inner, state.local_mods.as_ref(), swapchain) {
@@ -498,19 +503,26 @@ pub(super) unsafe fn acquire_virtual_swapchain(
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     return Some(vk::VK_TIMEOUT);
                 }
-                if let Some(client_ref) = client.as_ref() {
-                    poll_fds.push(libc::pollfd {
+                if let Some(client_ref) = client.as_ref()
+                    && poll_fd_len < poll_fds.len()
+                {
+                    poll_fds[poll_fd_len] = libc::pollfd {
                         fd: client_ref.raw_fd(),
                         events: libc::POLLIN,
                         revents: 0,
-                    });
+                    };
+                    poll_fd_len += 1;
                 }
                 for fd in vsc.collect_wait_fds() {
-                    poll_fds.push(libc::pollfd {
+                    if poll_fd_len >= poll_fds.len() {
+                        break;
+                    }
+                    poll_fds[poll_fd_len] = libc::pollfd {
                         fd,
                         events: libc::POLLIN,
                         revents: 0,
-                    });
+                    };
+                    poll_fd_len += 1;
                 }
                 None
             }
@@ -542,13 +554,9 @@ pub(super) unsafe fn acquire_virtual_swapchain(
             },
             None => 5,
         };
-        if !poll_fds.is_empty() {
+        if poll_fd_len > 0 {
             unsafe {
-                libc::poll(
-                    poll_fds.as_mut_ptr(),
-                    poll_fds.len() as libc::nfds_t,
-                    wait_ms,
-                );
+                libc::poll(poll_fds.as_mut_ptr(), poll_fd_len as libc::nfds_t, wait_ms);
             }
         }
     }
