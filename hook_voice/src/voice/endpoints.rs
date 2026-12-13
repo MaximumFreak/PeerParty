@@ -9,8 +9,9 @@
 //! communications default until it comes back.
 
 use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{self, Condvar};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Once};
+use std::sync::{Arc, LazyLock, Once};
 use std::time::{Duration, Instant};
 
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};
@@ -25,15 +26,15 @@ struct WakeState {
     wake_seq: u64,
 }
 
-static WAKE: LazyLock<(std::sync::Mutex<WakeState>, Condvar)> =
-    LazyLock::new(|| (std::sync::Mutex::new(WakeState::default()), Condvar::new()));
+static WAKE: LazyLock<(sync::Mutex<WakeState>, Condvar)> =
+    LazyLock::new(|| (sync::Mutex::new(WakeState::default()), Condvar::new()));
 
 /// Tells the endpoint watcher whether voice capture or playback is currently active.
 /// While inactive, COM `IMMDeviceEnumerator` polling backs off to `IDLE_REFRESH`; when
 /// voice activates, the watcher wakes immediately.
 pub(super) fn set_active(active: bool) {
     let (lock, cv) = &*WAKE;
-    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = lock.lock();
     let became_active = active && !st.active;
     st.active = active;
     if became_active {
@@ -182,12 +183,12 @@ pub fn start() {
         std::thread::spawn(|| {
             let mut seen_wake = {
                 let (lock, _) = &*WAKE;
-                lock.lock().unwrap_or_else(|e| e.into_inner()).wake_seq
+                lock.lock().wake_seq
             };
             loop {
                 refresh();
                 let (lock, cv) = &*WAKE;
-                let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let st = lock.lock();
                 if st.wake_seq != seen_wake {
                     seen_wake = st.wake_seq;
                     continue;
@@ -197,9 +198,7 @@ pub fn start() {
                 } else {
                     IDLE_REFRESH
                 };
-                let (st, _) = cv
-                    .wait_timeout_while(st, interval, |s| s.wake_seq == seen_wake)
-                    .unwrap_or_else(|e| e.into_inner());
+                let (st, _) = cv.wait_timeout_while(st, interval, |s| s.wake_seq == seen_wake);
                 seen_wake = st.wake_seq;
             }
         });

@@ -52,10 +52,10 @@ use hid::xinput;
 #[cfg(windows)]
 use hid::xinput_pair;
 
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::{Condvar, Mutex};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -82,14 +82,14 @@ struct ScanState {
 /// Single reusable background scan worker thread (`peerparty-pad-scan`) that parks on a
 /// `Condvar` between scans instead of spawning a new OS thread every scan interval.
 struct ScanWorker {
-    state: Arc<(std::sync::Mutex<ScanState>, Condvar)>,
+    state: Arc<(Mutex<ScanState>, Condvar)>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl ScanWorker {
     fn new() -> Self {
         Self {
-            state: Arc::new((std::sync::Mutex::new(ScanState::default()), Condvar::new())),
+            state: Arc::new((Mutex::new(ScanState::default()), Condvar::new())),
             worker: None,
         }
     }
@@ -98,7 +98,7 @@ impl ScanWorker {
         if self.worker.is_none() {
             return true;
         }
-        let st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.state.0.lock();
         !st.running && !st.pending
     }
 
@@ -111,7 +111,7 @@ impl ScanWorker {
     ) {
         if self.worker.is_none() {
             {
-                let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.state.0.lock();
                 st.pending = true;
                 st.stop = false;
             }
@@ -127,9 +127,9 @@ impl ScanWorker {
                     loop {
                         {
                             let (lock, cv) = &*state;
-                            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut st = lock.lock();
                             while !st.pending && !st.stop {
-                                st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                                st = cv.wait(st);
                             }
                             if st.stop {
                                 break;
@@ -144,7 +144,7 @@ impl ScanWorker {
                         scanned.store(true, Ordering::Release);
                         {
                             let (lock, _) = &*state;
-                            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut st = lock.lock();
                             st.running = false;
                         }
                     }
@@ -153,14 +153,14 @@ impl ScanWorker {
                     self.worker = Some(handle);
                 }
                 Err(_) => {
-                    let mut st = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut st = self.state.0.lock();
                     st.pending = false;
                 }
             }
             return;
         }
         let (lock, cv) = &*self.state;
-        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock.lock();
         st.pending = true;
         cv.notify_one();
     }
@@ -168,7 +168,7 @@ impl ScanWorker {
     fn stop(&mut self, wait: Duration) {
         {
             let (lock, cv) = &*self.state;
-            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = lock.lock();
             st.stop = true;
             cv.notify_one();
         }

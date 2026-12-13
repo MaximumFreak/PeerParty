@@ -433,4 +433,52 @@ mod tests {
         assert!(list_contains_ci("steam, eos", " STEAM "));
         assert!(!list_contains_ci("steamown", "steam"), "whole items only");
     }
+
+    #[test]
+    fn core_env_constants_match_protocol() {
+        fn parse_env_consts(src: &str) -> Vec<(&str, &str)> {
+            let mut out = Vec::new();
+            for line in src.lines() {
+                let line = line.trim();
+                let Some(rest) = line
+                    .strip_prefix("pub(crate) const ")
+                    .or_else(|| line.strip_prefix("pub const "))
+                else {
+                    continue;
+                };
+                let Some((name, rhs)) = rest.split_once(": &str = \"") else {
+                    continue;
+                };
+                let Some((val, _)) = rhs.split_once("\";") else {
+                    continue;
+                };
+                if val.starts_with("PEERPARTY_") {
+                    out.push((name.trim(), val));
+                }
+            }
+            out
+        }
+
+        let core_consts = parse_env_consts(include_str!("../../core/src/env.rs"));
+        let protocol_consts = parse_env_consts(include_str!("env.rs"));
+
+        assert!(
+            !core_consts.is_empty(),
+            "failed to parse any PEERPARTY_* constants from core/src/env.rs"
+        );
+        assert!(
+            !protocol_consts.is_empty(),
+            "failed to parse any PEERPARTY_* constants from protocol/src/env.rs"
+        );
+
+        for (name, val) in core_consts {
+            if val == "PEERPARTY_TEST_TURNS" {
+                continue;
+            }
+            assert!(
+                protocol_consts.contains(&(name, val)),
+                "core/src/env.rs constant {name} = {val:?} is missing or differs in protocol/src/env.rs"
+            );
+        }
+    }
 }
