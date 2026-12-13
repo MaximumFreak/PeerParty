@@ -367,3 +367,122 @@ fn clamp_restore_glide_rect_keeps_visible_window_and_rescues_unplugged_monitor()
         (2100, 100, 3100, 740)
     );
 }
+
+#[test]
+fn resize_border_hittest_identifies_edges_corners_and_interior() {
+    let wr = RECT {
+        left: 100,
+        top: 50,
+        right: 1100,
+        bottom: 750,
+    };
+    let border = 6;
+    assert_eq!(
+        wnd_proc::resize_border_hittest(102, 52, wr, border),
+        Some(HTTOPLEFT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(1096, 52, wr, border),
+        Some(HTTOPRIGHT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(102, 746, wr, border),
+        Some(HTBOTTOMLEFT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(1096, 746, wr, border),
+        Some(HTBOTTOMRIGHT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(102, 400, wr, border),
+        Some(HTLEFT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(1096, 400, wr, border),
+        Some(HTRIGHT as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(500, 52, wr, border),
+        Some(HTTOP as isize)
+    );
+    assert_eq!(
+        wnd_proc::resize_border_hittest(500, 746, wr, border),
+        Some(HTBOTTOM as isize)
+    );
+    assert_eq!(wnd_proc::resize_border_hittest(500, 400, wr, border), None);
+}
+
+#[test]
+fn decode_utf16_char_handles_bmp_and_surrogate_pairs() {
+    let mut sur = None;
+    assert_eq!(
+        wnd_proc::decode_utf16_char(&mut sur, b'A' as u16),
+        Some('A')
+    );
+    assert_eq!(sur, None);
+
+    // U+1F3AE GAME CONTROLLER = D83C DFAE
+    assert_eq!(wnd_proc::decode_utf16_char(&mut sur, 0xD83C), None);
+    assert_eq!(sur, Some(0xD83C));
+    assert_eq!(
+        wnd_proc::decode_utf16_char(&mut sur, 0xDFAE),
+        Some('\u{1F3AE}')
+    );
+    assert_eq!(sur, None);
+
+    // Lone low surrogate yields None without panicking.
+    assert_eq!(wnd_proc::decode_utf16_char(&mut sur, 0xDFAE), None);
+    assert_eq!(sur, None);
+}
+
+#[test]
+fn glide_easing_and_rect_lerp_clamp_to_minimum_dimensions() {
+    assert_eq!(session::ease_out_cubic(0.0), 0.0);
+    assert_eq!(session::ease_out_cubic(1.0), 1.0);
+    assert!((session::ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
+
+    let src = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let dst = RECT {
+        left: 200,
+        top: 100,
+        right: 1400,
+        bottom: 900,
+    };
+    assert_eq!(session::lerp_glide_rect(src, dst, 0.0), (0, 0, 1920, 1080));
+    assert_eq!(
+        session::lerp_glide_rect(src, dst, 1.0),
+        (200, 100, 1200, 800)
+    );
+
+    // Tiny destination clamps width/height to MIN_W/MIN_H.
+    let tiny = RECT {
+        left: 100,
+        top: 100,
+        right: 300,
+        bottom: 200,
+    };
+    assert_eq!(
+        session::lerp_glide_rect(src, tiny, 1.0),
+        (100, 100, MIN_W, MIN_H)
+    );
+}
+
+#[test]
+fn compute_idle_wait_ms_bounds_between_1ms_and_250ms() {
+    let now = Instant::now();
+    assert_eq!(compute_idle_wait_ms(None, now), 250);
+    assert_eq!(compute_idle_wait_ms(Some(now), now), 1);
+    assert_eq!(
+        compute_idle_wait_ms(Some(now + Duration::from_millis(42)), now),
+        42
+    );
+    assert_eq!(
+        compute_idle_wait_ms(Some(now + Duration::from_secs(10)), now),
+        250
+    );
+}

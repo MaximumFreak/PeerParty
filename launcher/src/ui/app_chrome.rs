@@ -7,6 +7,28 @@ use super::theme::{SIDEBAR, TEXT2};
 use super::*;
 use crate::host::pad;
 
+#[derive(Default)]
+struct TopBarActions {
+    start_now: Option<String>,
+    cancel_pending: Option<String>,
+    invite: bool,
+    close_all: bool,
+}
+
+fn cycle_view(current: View, reverse: bool) -> View {
+    let idx = View::ALL.iter().position(|v| *v == current).unwrap_or(0);
+    if reverse {
+        View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
+    } else {
+        View::ALL[(idx + 1) % View::ALL.len()]
+    }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 fn push_key(raw: &mut egui::RawInput, k: Key) {
     for pressed in [true, false] {
         raw.events.push(egui::Event::Key {
@@ -865,53 +887,14 @@ impl App {
             self.window.titlebar_drag_rect = None;
         }
         shell_chrome::top_bar_backdrop(ui, full, 255);
-        let mut start_now: Option<String> = None;
-        let mut cancel_pending: Option<String> = None;
-        let mut invite = false;
-        let mut close_all = false;
+        let mut acts = TopBarActions::default();
         egui::Frame::new()
             .inner_margin(Margin::symmetric(16, 0))
             .show(ui, |ui| {
                 ui.set_min_height(shell_chrome::TOP_BAR_H);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    shell_chrome::brand_header(ui, "PeerParty", false);
-                    ui.add_space(10.0);
-                    let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
-                    for v in View::ALL {
-                        let active = self.views.current == v;
-                        let badge = match v {
-                            View::Library if !self.lib.entries.is_empty() => {
-                                Some(self.lib.entries.len().to_string())
-                            }
-                            _ => None,
-                        };
-                        let tab_r = shell_chrome::tab_pill_in_strip(
-                            ui,
-                            &mut tab_strip,
-                            Some(v.icon()),
-                            v.name(),
-                            badge.as_deref(),
-                            false,
-                            active,
-                        );
-                        self.nav.shell_bar_ids.insert(tab_r.id);
-                        if tab_r.clicked() {
-                            self.open_view(v, false);
-                        }
-                    }
-                    tab_strip.finish(ui);
-                    if self.nav.pad_mode {
-                        let gw = icons::glyph_width(Glyph::North);
-                        let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
-                        icons::glyph_alpha(
-                            ui.painter(),
-                            gr.center(),
-                            Glyph::North,
-                            self.glyph_style(),
-                            0.85,
-                        );
-                    }
+                    self.top_bar_tabs(ui);
                     if self.sessions.sessions.is_empty() {
                         self.sessions.confirm_close = None;
                     }
@@ -919,249 +902,276 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if self.window.custom_chrome && !self.shell.embedded_live_session {
-                            if let Some(act) =
-                                shell_chrome::window_controls(ui, self.window.maximized)
-                            {
-                                match act {
-                                    shell_chrome::WindowChromeAction::Minimize => ui
-                                        .ctx()
-                                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                                    shell_chrome::WindowChromeAction::ToggleMaximize => ui
-                                        .ctx()
-                                        .send_viewport_cmd(egui::ViewportCommand::Maximized(
-                                            !self.window.maximized,
-                                        )),
-                                    shell_chrome::WindowChromeAction::Close => {
-                                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
-                                    }
-                                }
-                            }
+                            self.top_bar_window_controls(ui);
                             ui.add_space(6.0);
                         }
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
-                            if !self.sessions.sessions.is_empty() {
-                                ui.push_id("top-bar-close-all", |ui| {
-                                    if self.sessions.confirm_close.is_some() {
-                                        let r = widgets::button(
-                                            ui,
-                                            Some(Icon::Close),
-                                            t!("nav.close_all_confirm"),
-                                            widgets::Kind::Danger,
-                                        );
-                                        self.nav.shell_bar_ids.insert(r.id);
-                                        self.nav.danger_confirm_btns
-                                            [DangerConfirm::CloseAll as usize] = Some(r.id);
-                                        if self.nav.pad_mode && widgets::is_focused(&r) {
-                                            widgets::paint_hold_confirm_overlay(
-                                                ui,
-                                                r.rect,
-                                                8.0,
-                                                self.nav.close_hold.progress(Instant::now()),
-                                                self.glyph_style(),
-                                            );
-                                        }
-                                        let clicked_close = r.clicked();
-                                        let cancel = widgets::button(
-                                            ui,
-                                            None,
-                                            t!("common.cancel"),
-                                            widgets::Kind::Ghost,
-                                        );
-                                        self.nav.shell_bar_ids.insert(cancel.id);
-                                        if self
-                                            .sessions
-                                            .confirm_close
-                                            .as_mut()
-                                            .is_some_and(|c| std::mem::take(&mut c.focus))
-                                        {
-                                            cancel.request_focus();
-                                        }
-                                        if clicked_close {
-                                            close_all = true;
-                                            self.sessions.confirm_close = None;
-                                        } else if cancel.clicked() {
-                                            self.sessions.confirm_close = None;
-                                        }
-                                    } else {
-                                        let r = widgets::button(
-                                            ui,
-                                            Some(Icon::Close),
-                                            t!("nav.close_all"),
-                                            widgets::Kind::Secondary,
-                                        );
-                                        self.nav.shell_bar_ids.insert(r.id);
-                                        if r.clicked() {
-                                            self.sessions.confirm_close =
-                                                Some(super::CloseConfirm {
-                                                    focus: widgets::nav_mode(),
-                                                });
-                                        }
-                                    }
-                                });
-                                ui.push_id("top-bar-invite", |ui| {
-                                    let inv_r = widgets::button(
-                                        ui,
-                                        Some(Icon::People),
-                                        t!("nav.invite_everyone"),
-                                        widgets::Kind::Secondary,
-                                    )
-                                    .on_hover_text(t!("nav.invite_everyone_tip"));
-                                    self.nav.shell_bar_ids.insert(inv_r.id);
-                                    if inv_r.clicked() {
-                                        invite = true;
-                                    }
-                                });
-                            }
-                            ui.push_id("top-bar-pending", |ui| {
-                                if let Some(pend) = self.sessions.pending.first() {
-                                    let left =
-                                        pend.at.saturating_duration_since(Instant::now()).as_secs()
-                                            + 1;
-                                    let r_cancel =
-                                        widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
-                                    self.nav.shell_bar_ids.insert(r_cancel.id);
-                                    if r_cancel.clicked() {
-                                        cancel_pending = Some(pend.key.clone());
-                                    }
-                                    let r_start = widgets::button(
-                                        ui,
-                                        None,
-                                        t!("nav.start_now"),
-                                        widgets::Kind::Primary,
-                                    );
-                                    self.nav.shell_bar_ids.insert(r_start.id);
-                                    if r_start.clicked() {
-                                        start_now = Some(pend.key.clone());
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(t!(
-                                            "nav.instance_in",
-                                            game = pend.name,
-                                            player = pend.player,
-                                            n = left
-                                        ))
-                                        .size(12.0)
-                                        .color(TEXT2),
-                                    );
-                                } else {
-                                    let count = self.sessions.sessions.len();
-                                    shell_chrome::status_pill(
-                                        ui,
-                                        &t!("shell.n_running", n = count),
-                                        Some(theme::GOOD),
-                                        false,
-                                    );
-                                }
-                            });
+                            self.top_bar_session_controls(ui, &mut acts);
                         } else {
-                            ui.push_id("top-bar-idle-pills", |ui| {
-                                let pad_count = self.nav.pads.device_count();
-                                let summary = together::summary(&self.settings.prefs);
-                                let ver_text = crate::update::current_version_tag();
-                                let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
-                                let pad_w = (pad_count > 0)
-                                    .then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
-                                let room_w = (!summary.is_empty())
-                                    .then(|| shell_chrome::status_pill_width(ui, &summary, true));
-                                let (show_ver, show_pad, show_room) =
-                                    shell_chrome::fit_idle_top_bar_pills(
-                                        ui.available_width(),
-                                        ver_w,
-                                        pad_w,
-                                        room_w,
-                                        ui.spacing().item_spacing.x,
-                                    );
-                                if show_ver {
-                                    shell_chrome::status_pill(ui, &ver_text, None, false);
-                                }
-                                if show_pad {
-                                    let gp = shell_chrome::gamepad_pill(
-                                        ui,
-                                        pad_count,
-                                        self.nav.pad_mode,
-                                    );
-                                    if gp.hovered() {
-                                        let tip: String = self
-                                            .nav
-                                            .pads
-                                            .devices()
-                                            .into_iter()
-                                            .map(|d| d.label)
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
-                                        if !tip.is_empty() {
-                                            gp.on_hover_text(tip);
-                                        }
-                                    }
-                                }
-                                if show_room {
-                                    ui.push_id("top-bar-room-pill", |ui| {
-                                        let dot = if !self.settings.prefs.room.is_empty()
-                                            || self.settings.prefs.public
-                                        {
-                                            Some(if self.settings.prefs.internet {
-                                                theme::GOOD
-                                            } else {
-                                                theme::WARN
-                                            })
-                                        } else {
-                                            Some(ACCENT)
-                                        };
-                                        let pill_r =
-                                            shell_chrome::status_pill(ui, &summary, dot, true);
-                                        self.nav.shell_bar_ids.insert(pill_r.id);
-                                        if pill_r.clicked() {
-                                            self.open_view(View::Together, false);
-                                        }
-                                    });
-                                }
-                            });
+                            self.top_bar_idle_pills(ui);
                         }
                         if self.window.custom_chrome && !self.shell.embedded_live_session {
-                            let mut drag_rect = ui.available_rect_before_wrap();
-                            drag_rect.min.y = full.min.y;
-                            drag_rect.max.y = full.max.y;
-                            if drag_rect.width() > 4.0 {
-                                #[cfg(windows)]
-                                {
-                                    self.window.titlebar_drag_rect = Some(drag_rect);
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    let bar_resp = ui.interact(
-                                        drag_rect,
-                                        ui.scope_id().with("titlebar-drag"),
-                                        Sense::click_and_drag(),
-                                    );
-                                    if bar_resp.double_clicked() {
-                                        ui.ctx().send_viewport_cmd(
-                                            egui::ViewportCommand::Maximized(
-                                                !self.window.maximized,
-                                            ),
-                                        );
-                                    } else if bar_resp.drag_started_by(egui::PointerButton::Primary)
-                                    {
-                                        ui.ctx()
-                                            .send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                                    }
-                                }
-                            }
+                            self.top_bar_drag_region(ui, full);
                         }
                     });
                 });
             });
-        if invite {
+        if acts.invite {
             self.invite_everyone();
         }
-        if close_all {
+        if acts.close_all {
             self.close_all();
         }
-        if let Some(k) = start_now {
+        if let Some(k) = acts.start_now {
             self.start_pending_now(&k);
         }
-        if let Some(k) = cancel_pending {
+        if let Some(k) = acts.cancel_pending {
             self.cancel_pending(&k);
+        }
+    }
+
+    fn top_bar_tabs(&mut self, ui: &mut egui::Ui) {
+        shell_chrome::brand_header(ui, "PeerParty", false);
+        ui.add_space(10.0);
+        let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
+        for v in View::ALL {
+            let active = self.views.current == v;
+            let badge = match v {
+                View::Library if !self.lib.entries.is_empty() => {
+                    Some(self.lib.entries.len().to_string())
+                }
+                _ => None,
+            };
+            let tab_r = shell_chrome::tab_pill_in_strip(
+                ui,
+                &mut tab_strip,
+                Some(v.icon()),
+                v.name(),
+                badge.as_deref(),
+                false,
+                active,
+            );
+            self.nav.shell_bar_ids.insert(tab_r.id);
+            if tab_r.clicked() {
+                self.open_view(v, false);
+            }
+        }
+        tab_strip.finish(ui);
+        if self.nav.pad_mode {
+            let gw = icons::glyph_width(Glyph::North);
+            let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
+            icons::glyph_alpha(
+                ui.painter(),
+                gr.center(),
+                Glyph::North,
+                self.glyph_style(),
+                0.85,
+            );
+        }
+    }
+
+    fn top_bar_window_controls(&self, ui: &mut egui::Ui) {
+        if let Some(act) = shell_chrome::window_controls(ui, self.window.maximized) {
+            match act {
+                shell_chrome::WindowChromeAction::Minimize => ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                shell_chrome::WindowChromeAction::ToggleMaximize => ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window.maximized)),
+                shell_chrome::WindowChromeAction::Close => {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                }
+            }
+        }
+    }
+
+    fn top_bar_session_controls(&mut self, ui: &mut egui::Ui, acts: &mut TopBarActions) {
+        if !self.sessions.sessions.is_empty() {
+            ui.push_id("top-bar-close-all", |ui| {
+                if self.sessions.confirm_close.is_some() {
+                    let r = widgets::button(
+                        ui,
+                        Some(Icon::Close),
+                        t!("nav.close_all_confirm"),
+                        widgets::Kind::Danger,
+                    );
+                    self.nav.shell_bar_ids.insert(r.id);
+                    self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
+                    if self.nav.pad_mode && widgets::is_focused(&r) {
+                        widgets::paint_hold_confirm_overlay(
+                            ui,
+                            r.rect,
+                            8.0,
+                            self.nav.close_hold.progress(Instant::now()),
+                            self.glyph_style(),
+                        );
+                    }
+                    let clicked_close = r.clicked();
+                    let cancel =
+                        widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
+                    self.nav.shell_bar_ids.insert(cancel.id);
+                    if self
+                        .sessions
+                        .confirm_close
+                        .as_mut()
+                        .is_some_and(|c| std::mem::take(&mut c.focus))
+                    {
+                        cancel.request_focus();
+                    }
+                    if clicked_close {
+                        acts.close_all = true;
+                        self.sessions.confirm_close = None;
+                    } else if cancel.clicked() {
+                        self.sessions.confirm_close = None;
+                    }
+                } else {
+                    let r = widgets::button(
+                        ui,
+                        Some(Icon::Close),
+                        t!("nav.close_all"),
+                        widgets::Kind::Secondary,
+                    );
+                    self.nav.shell_bar_ids.insert(r.id);
+                    if r.clicked() {
+                        self.sessions.confirm_close = Some(super::CloseConfirm {
+                            focus: widgets::nav_mode(),
+                        });
+                    }
+                }
+            });
+            ui.push_id("top-bar-invite", |ui| {
+                let inv_r = widgets::button(
+                    ui,
+                    Some(Icon::People),
+                    t!("nav.invite_everyone"),
+                    widgets::Kind::Secondary,
+                )
+                .on_hover_text(t!("nav.invite_everyone_tip"));
+                self.nav.shell_bar_ids.insert(inv_r.id);
+                if inv_r.clicked() {
+                    acts.invite = true;
+                }
+            });
+        }
+        ui.push_id("top-bar-pending", |ui| {
+            if let Some(pend) = self.sessions.pending.first() {
+                let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
+                let r_cancel = widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
+                self.nav.shell_bar_ids.insert(r_cancel.id);
+                if r_cancel.clicked() {
+                    acts.cancel_pending = Some(pend.key.clone());
+                }
+                let r_start =
+                    widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary);
+                self.nav.shell_bar_ids.insert(r_start.id);
+                if r_start.clicked() {
+                    acts.start_now = Some(pend.key.clone());
+                }
+                ui.label(
+                    egui::RichText::new(t!(
+                        "nav.instance_in",
+                        game = pend.name,
+                        player = pend.player,
+                        n = left
+                    ))
+                    .size(12.0)
+                    .color(TEXT2),
+                );
+            } else {
+                let count = self.sessions.sessions.len();
+                shell_chrome::status_pill(
+                    ui,
+                    &t!("shell.n_running", n = count),
+                    Some(theme::GOOD),
+                    false,
+                );
+            }
+        });
+    }
+
+    fn top_bar_idle_pills(&mut self, ui: &mut egui::Ui) {
+        ui.push_id("top-bar-idle-pills", |ui| {
+            let pad_count = self.nav.pads.device_count();
+            let summary = together::summary(&self.settings.prefs);
+            let ver_text = crate::update::current_version_tag();
+            let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
+            let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
+            let room_w =
+                (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
+            let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
+                ui.available_width(),
+                ver_w,
+                pad_w,
+                room_w,
+                ui.spacing().item_spacing.x,
+            );
+            if show_ver {
+                shell_chrome::status_pill(ui, &ver_text, None, false);
+            }
+            if show_pad {
+                let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
+                if gp.hovered() {
+                    let tip: String = self
+                        .nav
+                        .pads
+                        .devices()
+                        .into_iter()
+                        .map(|d| d.label)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !tip.is_empty() {
+                        gp.on_hover_text(tip);
+                    }
+                }
+            }
+            if show_room {
+                ui.push_id("top-bar-room-pill", |ui| {
+                    let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public
+                    {
+                        Some(if self.settings.prefs.internet {
+                            theme::GOOD
+                        } else {
+                            theme::WARN
+                        })
+                    } else {
+                        Some(ACCENT)
+                    };
+                    let pill_r = shell_chrome::status_pill(ui, &summary, dot, true);
+                    self.nav.shell_bar_ids.insert(pill_r.id);
+                    if pill_r.clicked() {
+                        self.open_view(View::Together, false);
+                    }
+                });
+            }
+        });
+    }
+
+    fn top_bar_drag_region(&mut self, ui: &mut egui::Ui, full: Rect) {
+        let mut drag_rect = ui.available_rect_before_wrap();
+        drag_rect.min.y = full.min.y;
+        drag_rect.max.y = full.max.y;
+        if drag_rect.width() <= 4.0 {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            self.window.titlebar_drag_rect = Some(drag_rect);
+        }
+        #[cfg(not(windows))]
+        {
+            let bar_resp = ui.interact(
+                drag_rect,
+                ui.scope_id().with("titlebar-drag"),
+                Sense::click_and_drag(),
+            );
+            if bar_resp.double_clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window.maximized));
+            } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
     }
 
@@ -1622,6 +1632,55 @@ impl App {
             || self.modals.input_stage.is_some()
             || self.update_modal_open();
         let popup_open = egui::Popup::is_any_open(&ctx);
+        let enter = self.handle_frame_shortcuts(&ctx, modal_open, popup_open);
+
+        egui::Panel::top("unified-nav")
+            .resizable(false)
+            .exact_size(52.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
+            .show(ui, |ui| {
+                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui))
+            });
+        let active_scope = match self.views.current {
+            View::Library => "app-library",
+            View::Together => "app-together",
+            View::Settings => "app-settings",
+        };
+        nav::bridge_down(&ctx, "app-top-bar", active_scope);
+        egui::Panel::bottom("hints")
+            .exact_size(shell_chrome::BOTTOM_BAR_H)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
+            .show(ui, |ui| {
+                self.bottom_bar(ui);
+            });
+
+        let (view_ease, view_slide) = self.view_transition_state(&ctx);
+        self.draw_details_panel(ui, &ctx, view_ease);
+        let (ambient, amb_strength) = self.compute_ambient_glow(&ctx);
+        let content = self.draw_central_content(ui, ambient, amb_strength, view_ease, view_slide);
+
+        if self.modals.welcome.is_some() {
+            self.welcome_modal(&ctx);
+        }
+        if self.modals.input_stage.is_some() {
+            self.draw_input_stage_modal(&ctx);
+        }
+        if self.update_modal_open() {
+            self.update_modal(&ctx);
+        }
+        self.finish_frame_haptics(&ctx);
+        self.snackbar(&ctx, content);
+        if enter && let Some(k) = self.lib.selected.clone() {
+            self.play(&k);
+        }
+    }
+
+    fn handle_frame_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        modal_open: bool,
+        popup_open: bool,
+    ) -> bool {
         if !modal_open && !popup_open {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
                 self.open_view(View::Library, false);
@@ -1640,15 +1699,7 @@ impl App {
             let next_tab =
                 !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
             if prev_tab || next_tab {
-                let idx = View::ALL
-                    .iter()
-                    .position(|v| *v == self.views.current)
-                    .unwrap_or(0);
-                let next = if prev_tab {
-                    View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
-                } else {
-                    View::ALL[(idx + 1) % View::ALL.len()]
-                };
+                let next = cycle_view(self.views.current, prev_tab);
                 widgets::set_nav_mode(true);
                 self.nav.pad_mode = false;
                 self.open_view(next, true);
@@ -1675,7 +1726,7 @@ impl App {
                 self.rescan();
             }
         }
-        let typing = widgets::focused_is_text_edit(&ctx);
+        let typing = widgets::focused_is_text_edit(ctx);
         if !modal_open
             && !typing
             && !popup_open
@@ -1729,28 +1780,12 @@ impl App {
                     }
                 }
             }
-            self.grid_pad(&ctx);
+            self.grid_pad(ctx);
         }
+        enter
+    }
 
-        egui::Panel::top("unified-nav")
-            .resizable(false)
-            .exact_size(52.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| {
-                nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui))
-            });
-        let active_scope = match self.views.current {
-            View::Library => "app-library",
-            View::Together => "app-together",
-            View::Settings => "app-settings",
-        };
-        nav::bridge_down(&ctx, "app-top-bar", active_scope);
-        egui::Panel::bottom("hints")
-            .exact_size(shell_chrome::BOTTOM_BAR_H)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| {
-                self.bottom_bar(ui);
-            });
+    fn view_transition_state(&mut self, ctx: &egui::Context) -> (f32, f32) {
         let view_t = if theme::effects() {
             self.views
                 .anim_at
@@ -1760,7 +1795,7 @@ impl App {
         };
         let view_ease = if view_t < 1.0 {
             ctx.request_repaint();
-            1.0 - (1.0 - view_t).powi(3)
+            ease_out_cubic(view_t)
         } else {
             self.views.anim_at = None;
             1.0
@@ -1770,60 +1805,67 @@ impl App {
         } else {
             0.0
         };
-        if let Some(key) = self
+        (view_ease, view_slide)
+    }
+
+    fn draw_details_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, view_ease: f32) {
+        let Some(key) = self
             .lib
             .selected
             .clone()
             .filter(|_| self.views.current == View::Library)
-        {
-            let (det_ease, det_slide) = self.details_anim(&ctx);
-            let panel_ease = view_ease * det_ease;
-            let wide = ui.ctx().content_rect().width() >= 1220.0;
-            egui::Panel::right("game")
-                .resizable(false)
-                .show_separator_line(false)
-                .exact_size(if wide { 436.0 } else { 392.0 })
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
-                    left: (6 + det_slide).max(0),
-                    right: (18 - det_slide).max(0),
-                    top: 14,
-                    bottom: 14,
-                }))
-                .show(ui, |ui| {
-                    if panel_ease < 1.0 {
-                        ui.multiply_opacity(panel_ease);
-                    }
-                    let card_out = egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(
-                            theme::SURFACE.r(),
-                            theme::SURFACE.g(),
-                            theme::SURFACE.b(),
-                            248,
-                        ))
-                        .stroke(egui::Stroke::new(1.0, theme::line_strong()))
-                        .corner_radius(egui::CornerRadius::same(14))
-                        .shadow(egui::Shadow {
-                            offset: [0, 4],
-                            blur: 12,
-                            spread: 0,
-                            color: Color32::from_black_alpha(76),
-                        })
-                        .inner_margin(Margin::ZERO)
-                        .show(ui, |ui| {
-                            nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key))
-                        });
-                    let pr = card_out.response.rect;
-                    let phi = Rect::from_min_size(
-                        pr.min + vec2(14.0, 1.0),
-                        vec2((pr.width() - 28.0).max(0.0), 1.0),
-                    );
-                    ui.painter()
-                        .rect_filled(phi, 0.5, Color32::from_white_alpha(26));
-                });
-        } else {
+        else {
             self.lib.details_rect = None;
             self.views.details_anim_at = None;
-        }
+            return;
+        };
+        let (det_ease, det_slide) = self.details_anim(ctx);
+        let panel_ease = view_ease * det_ease;
+        let wide = ui.ctx().content_rect().width() >= 1220.0;
+        egui::Panel::right("game")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(if wide { 436.0 } else { 392.0 })
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin {
+                left: (6 + det_slide).max(0),
+                right: (18 - det_slide).max(0),
+                top: 14,
+                bottom: 14,
+            }))
+            .show(ui, |ui| {
+                if panel_ease < 1.0 {
+                    ui.multiply_opacity(panel_ease);
+                }
+                let card_out = egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        theme::SURFACE.r(),
+                        theme::SURFACE.g(),
+                        theme::SURFACE.b(),
+                        248,
+                    ))
+                    .stroke(egui::Stroke::new(1.0, theme::line_strong()))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_black_alpha(76),
+                    })
+                    .inner_margin(Margin::ZERO)
+                    .show(ui, |ui| {
+                        nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key))
+                    });
+                let pr = card_out.response.rect;
+                let phi = Rect::from_min_size(
+                    pr.min + vec2(14.0, 1.0),
+                    vec2((pr.width() - 28.0).max(0.0), 1.0),
+                );
+                ui.painter()
+                    .rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+            });
+    }
+
+    fn compute_ambient_glow(&self, ctx: &egui::Context) -> (Color32, f32) {
         let selected_glow = (self.views.current == View::Library)
             .then_some(self.lib.selected.as_deref())
             .flatten()
@@ -1855,6 +1897,17 @@ impl App {
             amb_g.round().clamp(0.0, 255.0) as u8,
             amb_b.round().clamp(0.0, 255.0) as u8,
         );
+        (ambient, amb_strength)
+    }
+
+    fn draw_central_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        ambient: Color32,
+        amb_strength: f32,
+        view_ease: f32,
+        view_slide: f32,
+    ) -> Rect {
         let mut content = Rect::NOTHING;
         let slide_px = view_slide.round() as i8;
         egui::CentralPanel::default()
@@ -1893,61 +1946,63 @@ impl App {
                     }
                 }
             });
-        if self.modals.welcome.is_some() {
-            self.welcome_modal(&ctx);
+        content
+    }
+
+    fn draw_input_stage_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut stage) = self.modals.input_stage.take() else {
+            return;
+        };
+        let key = stage.game_key.clone();
+        let mut o = self.settings.options(&key);
+        let count = usize::from(
+            o.players
+                .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8),
+        );
+        let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+        let pads = self.nav.pads.devices();
+        #[cfg(unix)]
+        let stage_front =
+            ctx.input(|i| i.focused) && platform::in_front() && !self.window.hidden_for_session;
+        #[cfg(not(unix))]
+        let stage_front = ctx.input(|i| i.focused) && platform::in_front();
+        let active_pad = if stage_front {
+            pads.iter().find(|d| d.active).cloned()
+        } else {
+            None
+        };
+        let kbm_ctx = ctx.clone();
+        let kbm = crate::host::input_hub::list_kbm_devices_with_wake(move || {
+            kbm_ctx.request_repaint();
+        });
+        let (closed, changed) = input_stage::show_modal(
+            ctx,
+            &mut stage,
+            &mut o,
+            &names,
+            &pads,
+            active_pad.as_ref(),
+            &kbm,
+        );
+        if changed {
+            self.settings.games.insert(key, o);
+            self.save_settings();
         }
-        if let Some(mut stage) = self.modals.input_stage.take() {
-            let key = stage.game_key.clone();
-            let mut o = self.settings.options(&key);
-            let count = usize::from(
-                o.players
-                    .clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8),
-            );
-            let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
-            let pads = self.nav.pads.devices();
-            #[cfg(unix)]
-            let stage_front =
-                ctx.input(|i| i.focused) && platform::in_front() && !self.window.hidden_for_session;
-            #[cfg(not(unix))]
-            let stage_front = ctx.input(|i| i.focused) && platform::in_front();
-            let active_pad = if stage_front {
-                pads.iter().find(|d| d.active).cloned()
-            } else {
-                None
-            };
-            let kbm_ctx = ctx.clone();
-            let kbm = crate::host::input_hub::list_kbm_devices_with_wake(move || {
-                kbm_ctx.request_repaint();
-            });
-            let (closed, changed) = input_stage::show_modal(
-                &ctx,
-                &mut stage,
-                &mut o,
-                &names,
-                &pads,
-                active_pad.as_ref(),
-                &kbm,
-            );
-            if changed {
-                self.settings.games.insert(key, o);
-                self.save_settings();
+        if closed {
+            if let Some(prev) = self.nav.saved_focus.take() {
+                ctx.memory_mut(|m| m.request_focus(prev));
+            } else if self.nav.pad_mode || widgets::nav_mode() {
+                self.nav.focus_configure = true;
             }
-            if closed {
-                if let Some(prev) = self.nav.saved_focus.take() {
-                    ctx.memory_mut(|m| m.request_focus(prev));
-                } else if self.nav.pad_mode || widgets::nav_mode() {
-                    self.nav.focus_configure = true;
-                }
-                ctx.request_repaint();
-            } else {
-                self.modals.input_stage = Some(stage);
-            }
+            ctx.request_repaint();
+        } else {
+            self.modals.input_stage = Some(stage);
         }
-        if self.update_modal_open() {
-            self.update_modal(&ctx);
-        }
-        nav::end_frame(&ctx);
-        let value_changed = widgets::take_value_changed(&ctx);
+    }
+
+    fn finish_frame_haptics(&mut self, ctx: &egui::Context) {
+        nav::end_frame(ctx);
+        let value_changed = widgets::take_value_changed(ctx);
         if self.nav.nav_haptic_armed {
             if value_changed {
                 self.nav.nav_haptic_armed = false;
@@ -1959,10 +2014,6 @@ impl App {
                 // request one immediate pass so `prepare_raw_input` checks the committed focus.
                 ctx.request_repaint();
             }
-        }
-        self.snackbar(&ctx, content);
-        if enter && let Some(k) = self.lib.selected.clone() {
-            self.play(&k);
         }
     }
 
@@ -2033,4 +2084,29 @@ pub(super) fn first_focus(r: &egui::Response, flag: &mut bool) {
 /// The pointer, if it's over `rect`.
 pub(super) fn hover_in(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
     ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycle_view_wraps_forward_and_backward() {
+        assert_eq!(cycle_view(View::Library, false), View::Together);
+        assert_eq!(cycle_view(View::Together, false), View::Settings);
+        assert_eq!(cycle_view(View::Settings, false), View::Library);
+
+        assert_eq!(cycle_view(View::Library, true), View::Settings);
+        assert_eq!(cycle_view(View::Settings, true), View::Together);
+        assert_eq!(cycle_view(View::Together, true), View::Library);
+    }
+
+    #[test]
+    fn ease_out_cubic_clamps_and_eases() {
+        assert_eq!(ease_out_cubic(-0.5), 0.0);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_out_cubic(1.5), 1.0);
+    }
 }
