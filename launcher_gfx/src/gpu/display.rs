@@ -251,6 +251,12 @@ pub(super) struct Opened {
     pub(super) content: usize,
     /// Last `content` fence value armed with `SetEventOnCompletion` on the session's frame event.
     pub(super) armed_fence: u64,
+    /// Highest `content` fence value submitted to `ID3D11DeviceContext4::Wait` (or completed)
+    /// for this surface set; prevents stacking multiple in-flight GPU waits on a slow copy.
+    pub(super) last_submitted_fence: u64,
+    /// Remaining presents during which this pane uses strict CPU-completed fence checks
+    /// after a `Present` stall occurred while it had an active GPU fence wait.
+    pub(super) stall_cooldown: u8,
     pub(super) release: usize,
     pub(super) released: u64,
     /// `cbuffer Pane`'s `input` for its frames.

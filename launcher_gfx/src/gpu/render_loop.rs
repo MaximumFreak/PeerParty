@@ -234,13 +234,49 @@ pub(super) fn arm_content_fence(o: &mut Opened, done: u64, target: u64, wake_eve
     }
 }
 
+/// Remaining presents during which a pane uses strict CPU-completed fence gating
+/// after a `Present` stall occurred while it had an active GPU fence wait.
+pub(super) const STALL_COOLDOWN_PRESENTS: u8 = 60;
+
+/// Pure decision helper: returns the maximum `content` fence value acceptable for a
+/// shared-texture pane given the GPU's completed value `done`, the pane's previous
+/// submitted fence, its stall cooldown, whether an unshown CPU-completed frame is already
+/// ready, and the ring's newest `published` fence value.
+///
+/// Returns `done + 1` (enabling true GPU-to-GPU `ID3D11DeviceContext4::Wait` pipelining
+/// for at most 1 in-flight frame) only when the surface set has already completed at least
+/// one frame (`done > 0`), no previous compositor GPU wait is still pending, the pane is
+/// not in stall cooldown, no unshown CPU-completed frame is waiting, and the producer is
+/// not backed up with 2+ uncompleted frames.
+pub(super) fn pipelined_fence_limit(
+    allow_pipeline: bool,
+    done: u64,
+    last_submitted_fence: u64,
+    stall_cooldown: u8,
+    has_fresh_completed: bool,
+    published_ready: Option<u64>,
+) -> u64 {
+    if !allow_pipeline
+        || done == 0
+        || last_submitted_fence > done
+        || stall_cooldown > 0
+        || has_fresh_completed
+    {
+        return done;
+    }
+    match published_ready {
+        Some(r) if r > done && r <= done.saturating_add(1) => done.saturating_add(1),
+        _ => done,
+    }
+}
+
 /// Whether `take_frames` would find something new to draw: a pane's copy has published a
-/// GPU-completed frame not drawn yet (in any slot of its generation), a pane has moved on
-/// from its previous set, or a virtual cursor moved. Checks all visible panes without
-/// short-circuiting so any pane with an in-flight content fence arms `frames` for wake-up.
-/// Also reports whether every pane marked in `expected_mask` has a fresh GPU-completed
+/// GPU-completed (or healthy single-frame-in-flight GPU-pipelined) frame not drawn yet, a
+/// pane has moved on from its previous set, or a virtual cursor moved. Checks all visible
+/// panes without short-circuiting so any pane with a pending content fence arms `frames`
+/// for wake-up. Also reports whether every pane marked in `expected_mask` has a fresh
 /// frame ready (used by VBlank-aligned late-latch compositing to present early once all
-/// active synced panes finish rendering).
+/// active synced panes submit/finish rendering).
 pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expected_mask: u64) -> (bool, bool) {
     let mut fresh = false;
     let mut all_expected = expected_mask != 0;
@@ -258,12 +294,37 @@ pub(super) fn any_fresh_with_expected(panes: &mut [Pane], frames: HANDLE, expect
                     pane_fresh = true;
                 }
             } else if let Some(done) = content_completed(o) {
-                let (newest_ready, earliest_pending) = ring.header().inspect_slots(o.surface.generation, done);
-                if let Some(pending) = earliest_pending {
-                    arm_content_fence(o, done, pending, frames);
-                }
-                if newest_ready.is_some_and(|f| o.last != Some(f)) {
-                    pane_fresh = true;
+                let generation = o.surface.generation;
+                if o.last_submitted_fence > done {
+                    arm_content_fence(o, done, o.last_submitted_fence, frames);
+                } else {
+                    let (newest_completed, earliest_pending) = ring.header().inspect_slots(generation, done);
+                    let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
+                    let pub_ready = ring.header().published().filter(|pub_f| pub_f.generation == generation).map(|pub_f| pub_f.ready);
+                    let limit = pipelined_fence_limit(
+                        !p.draw.preview,
+                        done,
+                        o.last_submitted_fence,
+                        o.stall_cooldown,
+                        has_fresh_completed,
+                        pub_ready,
+                    );
+                    if limit > done {
+                        let (newest_pipe, next_pending) = ring.header().inspect_slots(generation, limit);
+                        if newest_pipe.is_some_and(|f| o.last != Some(f)) {
+                            pane_fresh = true;
+                        }
+                        if let Some(pending) = next_pending {
+                            arm_content_fence(o, done, pending, frames);
+                        }
+                    } else {
+                        if let Some(pending) = earliest_pending {
+                            arm_content_fence(o, done, pending, frames);
+                        }
+                        if has_fresh_completed {
+                            pane_fresh = true;
+                        }
+                    }
                 }
             }
         }
@@ -379,27 +440,57 @@ pub(super) fn take_frames_with_mask(r: &mut Renderer, panes: &mut [Pane], dirty:
                 }
             } else if let Some(done) = content_completed(o) {
                 let generation = o.surface.generation;
-                let (_, earliest_pending) = ring.header().inspect_slots(generation, done);
-                if let Some(pending) = earliest_pending {
-                    arm_content_fence(o, done, pending, frames);
-                }
-                let frame = if preview {
-                    ring.header().peek_ready(generation, |ready| ready == 0 || ready <= done)
-                } else {
-                    ring.header().take_ready(generation, |ready| ready == 0 || ready <= done)
-                };
-                if let Some(f) = frame {
-                    if o.last != Some((f.slot, f.seq)) {
-                        fresh = true;
-                        pane_fresh = true;
+                if o.last_submitted_fence > done {
+                    // Previous GPU-pipelined frame for this pane is still in flight on the GPU:
+                    // keep `reading` pinned on `o.last` (never regressing to an older slot) and
+                    // arm `frames` so we wake immediately once it finishes.
+                    arm_content_fence(o, done, o.last_submitted_fence, frames);
+                    if let Some((slot, _)) = o.last {
+                        t = Some((slot, o.last_submitted_fence));
+                        now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
                     }
-                    o.last = Some((f.slot, f.seq));
-                    t = Some((f.slot, 0));
-                    now = !preview;
-                } else if let Some((slot, _)) = o.last {
-                    t = Some((slot, 0));
-                    // Signal release only if this generation is still active in the ring.
-                    now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
+                } else {
+                    let (newest_completed, earliest_pending) = ring.header().inspect_slots(generation, done);
+                    let has_fresh_completed = newest_completed.is_some_and(|f| o.last != Some(f));
+                    let pub_ready = ring.header().published().filter(|pub_f| pub_f.generation == generation).map(|pub_f| pub_f.ready);
+                    let limit = pipelined_fence_limit(
+                        !preview,
+                        done,
+                        o.last_submitted_fence,
+                        o.stall_cooldown,
+                        has_fresh_completed,
+                        pub_ready,
+                    );
+                    let frame = if preview {
+                        ring.header().peek_ready(generation, |ready| ready == 0 || ready <= limit)
+                    } else {
+                        ring.header().take_ready(generation, |ready| ready == 0 || ready <= limit)
+                    };
+                    if let Some(f) = frame {
+                        let wait_fence = if f.ready > done { f.ready } else { 0 };
+                        if o.last != Some((f.slot, f.seq)) {
+                            fresh = true;
+                            pane_fresh = true;
+                        }
+                        o.last = Some((f.slot, f.seq));
+                        if f.ready > o.last_submitted_fence {
+                            o.last_submitted_fence = f.ready;
+                        }
+                        t = Some((f.slot, wait_fence));
+                        now = !preview;
+                        if let Some(pending) = earliest_pending.filter(|&p| p > f.ready) {
+                            arm_content_fence(o, done, pending, frames);
+                        }
+                    } else {
+                        if let Some(pending) = earliest_pending {
+                            arm_content_fence(o, done, pending, frames);
+                        }
+                        if let Some((slot, _)) = o.last {
+                            t = Some((slot, 0));
+                            // Signal release only if this generation is still active in the ring.
+                            now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
+                        }
+                    }
                 }
             }
             if pane_fresh && !preview && i < 64 && ring.header().sync_active() {
@@ -833,22 +924,43 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
         vblank_at = None;
         let present_ms = present_at.elapsed().as_millis();
+        let any_gpu_wait = take.iter().any(|t| t.is_some_and(|(_, ready)| ready > 0));
         if present_ms >= PRESENT_STALL_MS {
+            for (i, slot_opt) in take.iter().enumerate() {
+                if slot_opt.is_some_and(|(_, ready)| ready > 0)
+                    && let Some(o) = panes[i].opened.as_mut()
+                {
+                    o.stall_cooldown = STALL_COOLDOWN_PRESENTS;
+                }
+            }
             stall_logs += 1;
             if stall_logs <= 5 {
                 let msg = format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
                 eprintln!("peerparty: {msg}");
                 note_all(&panes, &msg);
             }
-            if !r.composition && sync_interval > 0 {
+            if !any_gpu_wait && !r.composition && sync_interval > 0 {
                 hwnd_flip_stalls += 1;
                 if hwnd_flip_stalls >= 2 && !r.fallbacks.dcomp_failed {
                     r.fallbacks.hwnd_flip_failed = true;
                     note_all(&panes, "session: compositor HWND flip stalled repeatedly under VSync; falling back to DirectComposition");
                 }
             }
-        } else if !r.composition && sync_interval > 0 {
-            hwnd_flip_stalls = 0;
+        } else {
+            if !r.composition && sync_interval > 0 {
+                hwnd_flip_stalls = 0;
+            }
+            if hr >= 0 {
+                for p in &mut panes {
+                    if p.draw.dest.width > 0
+                        && p.draw.dest.height > 0
+                        && let Some(o) = p.opened.as_mut()
+                        && o.stall_cooldown > 0
+                    {
+                        o.stall_cooldown -= 1;
+                    }
+                }
+            }
         }
         if hr < 0 {
             set_live(shared, &panes, false);
