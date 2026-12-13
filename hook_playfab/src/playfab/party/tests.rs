@@ -122,7 +122,7 @@ fn show(s: &mut State, peer: PeerId) -> usize {
 fn packet(peer: PeerId, n: u8, ordered: bool) -> Packet {
     Packet {
         peer,
-        socket: format!("{SOCKET_PREFIX}g"),
+        socket: format!("{SOCKET_PREFIX}g").into(),
         channel: 0,
         data: vec![if ordered { 1 } else { 0 }, n],
         ordered,
@@ -736,7 +736,7 @@ fn messages_for_a_gone_network_or_empty_ones_are_dropped() {
     let mut reconcile = |_: &mut State, _: usize| {};
     let mut reconciled = Vec::new();
     let mut p = packet(A, 1, true);
-    p.socket = format!("{SOCKET_PREFIX}other");
+    p.socket = format!("{SOCKET_PREFIX}other").into();
     receive(
         &mut s,
         &mut reconcile,
