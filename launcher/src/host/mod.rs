@@ -643,36 +643,13 @@ struct TickScratch {
     pending: Vec<u32>,
 }
 
-struct SessionHost {
-    /// Every copy, in pane order; a copy that ended stays, `gone`.
-    instances: Vec<InstanceConn>,
-    /// Each copy's overlay, by the same index.
+/// Per-pane overlay instances, hotkey/navigation latches, system-overlay pause state
+/// (Xbox Game Bar / Gamescope Steam UI), and one-shot overlay hints.
+struct OverlayController {
+    /// Each copy's overlay, by the same index as `SessionHost::instances`.
     panes: Vec<PaneOverlay>,
-    /// The copy in front, or the last one that was: the PC's keyboard and mouse work its
-    /// overlay, and the log lines about the session as a whole go to it.
-    focus: Tracked<usize>,
-    input: InputHub,
-    /// This tick's controllers (`poll_pads`).
-    pads: PadFrame,
-    firewall: FirewallWatcher,
-    /// Tracked mirror of the latest firewall warning shown in `ShellSessionView`.
-    firewall_status: Tracked<Option<ui::Firewall>>,
-    saver: PrefsSync,
-    /// A split-screen session's window (none for a copy alone).
-    compositor: Option<CompositorWindow>,
-    /// The panes need telling to the copies again (a layout change, a copy's window
-    /// reported).
-    panes_stale: bool,
-    close: Tracked<ClosePhase>,
+    /// PC keyboard/hotkey edges and split-screen session key latches.
     nav: NavState,
-    key: String,
-    prefs: Tracked<Prefs>,
-    /// ui.json's settings for this game as last read, when it was last changed, and when
-    /// that was last looked at (`reload_prefs`).
-    file_prefs: Prefs,
-    file_seen: Option<std::time::SystemTime>,
-    file_checked: Instant,
-    started: Instant,
     /// Game Bar's overlay over the game (it never takes the foreground), and whether it
     /// was open at the last tick: the overlays leave the input to it meanwhile.
     gamebar: gamebar::GameBar,
@@ -682,6 +659,214 @@ struct SessionHost {
     under_steam_overlay: bool,
     /// A hotkey left to a store's overlay has been mentioned (once a run).
     key_left_told: bool,
+    /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
+    hint_shown: bool,
+}
+
+impl OverlayController {
+    fn new(count: usize, title: &str) -> Self {
+        Self {
+            panes: (0..count)
+                .map(|_| PaneOverlay::new(title.to_string()))
+                .collect(),
+            nav: NavState::new(),
+            gamebar: gamebar::GameBar::new(),
+            under_gamebar: false,
+            under_steam_overlay: false,
+            key_left_told: false,
+            hint_shown: false,
+        }
+    }
+
+    fn any_open(&self) -> bool {
+        self.panes.iter().any(|p| p.visible)
+    }
+
+    fn is_open(&self, i: usize) -> bool {
+        self.panes.get(i).is_some_and(|p| p.visible)
+    }
+
+    fn any_system_overlay(&self) -> bool {
+        self.under_gamebar || self.under_steam_overlay
+    }
+
+    fn redraw_all(&mut self) {
+        for p in &mut self.panes {
+            p.render.dirty = true;
+        }
+    }
+
+    /// Latches all opening hotkeys high so currently-held keys do not re-trigger an open.
+    fn latch_open_keys(&mut self) {
+        self.nav.keys_down = [true; 4];
+    }
+
+    /// Latches Esc and closing hotkeys high so held keys do not trigger a false rising edge.
+    fn latch_dismiss_keys(&mut self) {
+        self.nav.esc_down = true;
+        self.nav.close_keys_down = [true; 4];
+    }
+
+    /// Clears pane `i`'s transient notice banner if its deadline has passed, marking the
+    /// pane dirty so the cleared state repaints.
+    fn expire_notice(&mut self, i: usize, now: Instant) -> bool {
+        let Some(p) = self.panes.get_mut(i) else {
+            return false;
+        };
+        if p.overlay
+            .notice
+            .as_ref()
+            .is_some_and(|(_, until)| *until <= now)
+        {
+            p.overlay.notice = None;
+            p.render.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Effective session preferences, `ui.json` hot-reload snapshot, and async disk saver.
+struct PrefsState {
+    key: String,
+    current: Tracked<Prefs>,
+    saver: PrefsSync,
+    /// `ui.json`'s settings for this game as last read, when it was last changed, and
+    /// when that was last looked at (`reload_prefs`).
+    file_prefs: Prefs,
+    file_seen: Option<std::time::SystemTime>,
+    file_checked: Instant,
+}
+
+impl PrefsState {
+    fn new(exe: &Path, prefs: Prefs) -> Self {
+        let key = crate::ui::store::key_of(exe);
+        let file = crate::ui::store::Settings::load();
+        let file_prefs = file.prefs.effective_for(&file.options(&key));
+        let saver = PrefsSync::start(&prefs);
+        Self {
+            key,
+            current: Tracked::new(prefs),
+            saver,
+            file_prefs,
+            file_seen: crate::ui::store::Settings::modified(),
+            file_checked: Instant::now(),
+        }
+    }
+
+    fn view_rev(&self) -> u64 {
+        self.current.rev()
+    }
+
+    fn set(&mut self, value: Prefs) -> bool {
+        self.current.set(value)
+    }
+
+    fn edit_if(&mut self, f: impl FnOnce(&mut Prefs) -> bool) -> bool {
+        self.current.edit_if(f)
+    }
+
+    #[cfg(test)]
+    fn get_mut(&mut self) -> &mut Prefs {
+        self.current.get_mut()
+    }
+
+    fn save(&mut self) {
+        self.saver.save(&self.key, &self.current);
+    }
+
+    fn finish(&mut self) {
+        self.saver.finish();
+    }
+
+    fn mark_file_synced(&mut self, prefs: Prefs) {
+        self.file_seen = crate::ui::store::Settings::modified();
+        self.file_prefs = prefs;
+    }
+}
+
+impl std::ops::Deref for PrefsState {
+    type Target = Prefs;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.current
+    }
+}
+
+/// Windows Firewall check/fix watcher and tracked UI mirror of its latest warning.
+struct FirewallState {
+    watcher: FirewallWatcher,
+    /// Tracked mirror of the latest firewall warning shown in `ShellSessionView`.
+    status: Tracked<Option<ui::Firewall>>,
+}
+
+impl FirewallState {
+    fn new(exe: std::path::PathBuf, packaged: bool) -> Self {
+        Self {
+            watcher: FirewallWatcher::new(exe, packaged),
+            status: Tracked::new(None),
+        }
+    }
+
+    fn view_rev(&self) -> u64 {
+        self.status.rev()
+    }
+}
+
+/// Per-copy audio mute/output mixer and periodic session refresh timestamp.
+struct AudioState {
+    mixer: Tracked<AudioMixer>,
+    refresh: Instant,
+}
+
+impl AudioState {
+    fn new() -> Self {
+        Self {
+            mixer: Tracked::new(AudioMixer::new()),
+            refresh: Instant::now(),
+        }
+    }
+
+    fn view_rev(&self) -> u64 {
+        self.mixer.rev()
+    }
+
+    fn get_mut(&mut self) -> &mut AudioMixer {
+        self.mixer.get_mut()
+    }
+}
+
+impl std::ops::Deref for AudioState {
+    type Target = AudioMixer;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.mixer
+    }
+}
+
+struct SessionHost {
+    /// Every copy, in pane order; a copy that ended stays, `gone`.
+    instances: Vec<InstanceConn>,
+    /// Per-pane overlays, hotkey latches, system-overlay pause state, and launch hints.
+    overlay: OverlayController,
+    /// The copy in front, or the last one that was: the PC's keyboard and mouse work its
+    /// overlay, and the log lines about the session as a whole go to it.
+    focus: Tracked<usize>,
+    input: InputHub,
+    /// This tick's controllers (`poll_pads`).
+    pads: PadFrame,
+    firewall: FirewallState,
+    /// A split-screen session's window (none for a copy alone).
+    compositor: Option<CompositorWindow>,
+    /// The panes need telling to the copies again (a layout change, a copy's window
+    /// reported).
+    panes_stale: bool,
+    close: Tracked<ClosePhase>,
+    prefs: PrefsState,
+    started: Instant,
     /// The controllers last named in the game's log (none named yet: `None`).
     pads_logged: Option<Vec<String>>,
     /// Ticks that panicked (each is caught; the first few go to the game's log).
@@ -694,13 +879,10 @@ struct SessionHost {
     studio_last_unix_mon: Option<usize>,
     shell: ShellState,
     perf: PerfState,
-    /// Per-copy WASAPI audio mute controller.
-    audio: Tracked<AudioMixer>,
-    audio_refresh: Instant,
+    /// Per-copy audio mute/output controller and refresh schedule.
+    audio: AudioState,
     stagger: StaggerState,
     pixels: bool,
-    /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
-    overlay_hint_shown: bool,
     /// Last `pipe::hook_msg_seq()` observed by `SessionHost::step()` so incoming IPC messages
     /// wake the host loop immediately on a full tick even between idle wakeups.
     last_hook_msg_seq: u64,
@@ -748,39 +930,23 @@ impl SessionHost {
             .unwrap_or_default();
         let pid = instances.first().map_or(0, |i| i.pid);
         let title = game_title(exe, &name);
-        let panes = (0..instances.len())
-            .map(|_| PaneOverlay::new(title.clone()))
-            .collect();
-        let file = crate::ui::store::Settings::load();
         let total_count = instances.len();
+        let overlay = OverlayController::new(total_count, &title);
         let mut host = SessionHost {
             instances,
-            panes,
+            overlay,
             focus: Tracked::new(0),
             input: InputHub::new(),
             pads: PadFrame::default(),
-            firewall: FirewallWatcher::new(
+            firewall: FirewallState::new(
                 crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()),
                 packaged,
             ),
-            firewall_status: Tracked::new(None),
-            saver: PrefsSync::start(&prefs),
             panes_stale: compositor.is_some(),
             close: Tracked::new(ClosePhase::Idle),
             compositor,
-            nav: NavState::new(),
-            key: crate::ui::store::key_of(exe),
-            file_prefs: file
-                .prefs
-                .effective_for(&file.options(&crate::ui::store::key_of(exe))),
-            file_seen: crate::ui::store::Settings::modified(),
-            file_checked: Instant::now(),
-            prefs: Tracked::new(prefs),
+            prefs: PrefsState::new(exe, prefs),
             started: Instant::now(),
-            gamebar: gamebar::GameBar::new(),
-            under_gamebar: false,
-            under_steam_overlay: false,
-            key_left_told: false,
             pads_logged: None,
             panics: 0,
             routing: InputRoutingState::default(),
@@ -826,8 +992,7 @@ impl SessionHost {
                 auto_pace_at: None,
                 auto_pace_logged: false,
             },
-            audio: Tracked::new(AudioMixer::new()),
-            audio_refresh: Instant::now(),
+            audio: AudioState::new(),
             stagger: StaggerState {
                 total_count: Tracked::new(total_count),
                 pending_seat_toasts: Vec::new(),
@@ -838,7 +1003,6 @@ impl SessionHost {
                 ready_at: None,
             },
             pixels: false,
-            overlay_hint_shown: false,
             last_hook_msg_seq: pipe::hook_msg_seq(),
             game_title: title,
             scratch: TickScratch::default(),
@@ -863,10 +1027,10 @@ impl SessionHost {
             .shell
             .external_view_gen
             .wrapping_add(self.focus.rev())
-            .wrapping_add(self.prefs.rev())
+            .wrapping_add(self.prefs.view_rev())
             .wrapping_add(self.close.rev())
-            .wrapping_add(self.audio.rev())
-            .wrapping_add(self.firewall_status.rev())
+            .wrapping_add(self.audio.view_rev())
+            .wrapping_add(self.firewall.view_rev())
             .wrapping_add(self.routing.view_rev())
             .wrapping_add(self.perf.view_rev())
             .wrapping_add(self.stagger.view_rev())
@@ -896,10 +1060,10 @@ impl SessionHost {
     /// `ShellUi` on the same monitor (or the pane that invoked `ShellUi` if moved off
     /// `shell_monitor`, or all panes if `shell_monitor` was emptied without a seated invoker).
     pub(super) fn pane_blocked_by_ui(&self, i: usize) -> bool {
-        if self.under_steam_overlay {
+        if self.overlay.under_steam_overlay {
             return true;
         }
-        if self.panes.get(i).is_some_and(|p| p.visible) {
+        if self.overlay.is_open(i) {
             return true;
         }
         if self.layout_studio.active {
