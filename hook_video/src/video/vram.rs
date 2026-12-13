@@ -7,7 +7,7 @@
 //! their own streaming pools gracefully without WDDM PCIe paging stutter, and never
 //! double-divides when WDDM has already lowered the per-process budget.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};

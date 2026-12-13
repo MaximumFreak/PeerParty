@@ -8,7 +8,7 @@
 //! doesn't list them (`input::raw_device_list`) and a handle opened before reads as
 //! unplugged (hid.rs).
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
 use std::sync::OnceLock;
 

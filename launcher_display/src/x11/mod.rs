@@ -16,7 +16,7 @@ mod swapchain;
 #[cfg(test)]
 mod tests;
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};

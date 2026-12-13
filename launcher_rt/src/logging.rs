@@ -128,7 +128,7 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
         .lines()
         .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
         .collect();
-    let line = peerparty_core::redact::log_line(line);
+    let line = peerparty_base::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = write!(f, "[launcher {clock}] {line}\r\n");
         if !gaps.is_empty() {
@@ -138,7 +138,7 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
                 gaps.len()
             );
             for g in &gaps {
-                let g = peerparty_core::redact::log_line(g);
+                let g = peerparty_base::redact::log_line(g);
                 let _ = write!(f, "[launcher {clock}]   gap: {g}\r\n");
             }
         }
@@ -146,8 +146,8 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 }
 
 /// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
-pub(super) static LOG_DIR: peerparty_core::sync::RwLock<Option<PathBuf>> =
-    peerparty_core::sync::RwLock::new(None);
+pub(super) static LOG_DIR: peerparty_base::sync::RwLock<Option<PathBuf>> =
+    peerparty_base::sync::RwLock::new(None);
 
 /// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
 /// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
@@ -313,7 +313,7 @@ pub fn shell_note(line: &str) {
         let explicit = env::var_os(penv::LOG_DIR)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        if explicit.is_none() && peerparty_core::loopback_only() {
+        if explicit.is_none() && peerparty_base::loopback_only() {
             return None;
         }
         let dir = explicit.unwrap_or_else(platform::logs_dir);
@@ -330,7 +330,7 @@ pub fn shell_note(line: &str) {
     });
     let Some(path) = path.as_ref() else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
-    let line = peerparty_core::redact::log_line(line);
+    let line = peerparty_base::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = write!(f, "[shell {hour:02}:{minute:02}:{second:02}] {line}\r\n");
     }
@@ -346,7 +346,7 @@ pub fn note(pid: u32, line: &str) {
         return;
     };
     let [_, _, _, hour, minute, second] = platform::local_time();
-    let line = peerparty_core::redact::log_line(line);
+    let line = peerparty_base::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
         let _ = write!(f, "[launcher {hour:02}:{minute:02}:{second:02}] {line}\r\n");
     }
@@ -373,7 +373,7 @@ pub fn find_log(dir: &Path, pid: u32) -> Option<PathBuf> {
 /// over it), never emptied and refilled: a launch that read it mid-rewrite used to write
 /// back only its own line, and the rest of the list was gone.
 pub fn remember(exe: &Path) {
-    if peerparty_core::loopback_only() {
+    if peerparty_base::loopback_only() {
         return;
     }
     let dir = platform::data_dir();

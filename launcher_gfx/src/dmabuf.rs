@@ -18,7 +18,7 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use peerparty_protocol::dmabuf::{
         DmabufFrame, DmabufHostCaps, DmabufMsg, DmabufRelease, DmabufSurface, DmabufSurfaceReject,
         MAX_MSG_BYTES,
@@ -36,7 +36,7 @@ mod imp {
     const CMSG_CAP_WORDS: usize = 32;
 
     fn token() -> String {
-        peerparty_core::inet::crypto::random_array::<8>()
+        peerparty_base::random_array::<8>()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()

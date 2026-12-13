@@ -53,7 +53,7 @@ use hid::xinput;
 #[cfg(windows)]
 use hid::xinput_pair;
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar};

@@ -18,7 +18,7 @@
 //! Neither side waits for the other on the CPU: a slot whose release the session's GPU
 //! hasn't passed yet is not written (`RingHeader::pick`), and that frame isn't copied.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -185,7 +185,7 @@ pub fn configure_as(
 }
 
 fn wide(s: &str) -> Vec<u16> {
-    peerparty_core::wide_str(s)
+    peerparty_base::wide_str(s)
 }
 
 /// The ring's mapping: a named one (a plain name or `ShmBacking::WinMapping`), or one of

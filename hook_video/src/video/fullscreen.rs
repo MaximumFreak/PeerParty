@@ -33,7 +33,7 @@
 //! and the size it starts at is made the pane's where it comes from: the display modes
 //! it's offered and its saved settings (saves/screen_learn.rs).
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

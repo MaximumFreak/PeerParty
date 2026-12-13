@@ -21,7 +21,7 @@
 //! Tasks with no answer of their own here get success with no results, and are logged
 //! once each with their arguments, so a game's log says what it asked for.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};

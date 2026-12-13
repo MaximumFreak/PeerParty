@@ -24,7 +24,7 @@ pub(crate) const REL_WHEEL_HI_RES: u16 = 0x0B;
 
 /// Stable 64-bit FNV-1a hash matching `backend::linux::pads::list_kbm_devices()`.
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    peerparty_core::hash::fnv1a64(bytes)
+    peerparty_base::hash::fnv1a64(bytes)
 }
 
 /// Returns true for Steam Input's virtual `uinput` Desktop-Config keyboard/mouse
@@ -310,7 +310,7 @@ impl EvdevPacket {
 
 #[cfg(unix)]
 mod runtime {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1269,7 +1269,7 @@ mod tests {
     fn direct_routing_and_x11_fallback_update_shm_and_release_cleanly() {
         use crate::input_hub::{DirectKbTarget, DirectMouseTarget, DirectRouting, InputBlock};
 
-        static TEST_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+        static TEST_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
         let _guard = TEST_LOCK.lock();
 
         let dir = std::env::temp_dir();

@@ -20,7 +20,7 @@
 //! the keys that are on) and its release, so the game never sees Shift+Tab and the like
 //! open its own menus as the overlay opens. Every other key goes on to the game.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 

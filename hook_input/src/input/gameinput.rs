@@ -19,7 +19,7 @@
 //! Nothing here calls into GameInput from a load notification: `GameInputCreate` and
 //! `GameInputInitialize` are hooked by export, and the objects they return give the rest.
 
-use peerparty_core::sync::{Condvar, Mutex};
+use peerparty_base::sync::{Condvar, Mutex};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 

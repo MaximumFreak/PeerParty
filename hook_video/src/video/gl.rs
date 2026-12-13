@@ -17,7 +17,7 @@
 //! GL-on-Vulkan driver (Zink) the Vulkan hooks see the frames last and draw and copy them
 //! there (`super::lower_layer_presents`).
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 

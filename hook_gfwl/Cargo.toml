@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 peerparty_core = { path = "../core" }
 peerparty_hook_rt = { path = "../hook_rt" }
-retour = "0.3.1"
+retour = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]

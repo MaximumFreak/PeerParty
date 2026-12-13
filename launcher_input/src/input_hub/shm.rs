@@ -117,7 +117,7 @@ impl InputBlock {
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
         let name = format!(
             r"Local\peerparty-input-{tag}-{}",
-            token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())
+            token_from_bytes(&peerparty_base::random_array::<8>())
         );
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let map = unsafe {
@@ -408,6 +408,6 @@ impl InputBlock {
 pub(super) fn block_path_tagged(dir: &Path, tag: &str) -> std::path::PathBuf {
     dir.join(format!(
         "peerparty-input-{tag}-{}.bin",
-        token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())
+        token_from_bytes(&peerparty_base::random_array::<8>())
     ))
 }

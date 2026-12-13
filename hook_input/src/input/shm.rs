@@ -4,7 +4,7 @@
 //! (`ShmBacking::FileMmap`, used by a Linux host with a game under Wine) read-only and
 //! reads lock-free seqlock snapshots for `input::policy()`.
 
-use peerparty_core::sync::traced;
+use peerparty_base::sync::traced;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use peerparty_protocol::input_shm::{
@@ -45,8 +45,8 @@ thread_local! {
 }
 
 type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
-static LAST_PADS: peerparty_core::sync::Mutex<Option<PadsCache>> =
-    peerparty_core::sync::Mutex::new(None);
+static LAST_PADS: peerparty_base::sync::Mutex<Option<PadsCache>> =
+    peerparty_base::sync::Mutex::new(None);
 
 /// Last `(base, header_seq, pad_seq)` observed by this thread, for skipping redundant
 /// seat hashing when neither SHM block changed since the previous `policy()` call.

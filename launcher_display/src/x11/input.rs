@@ -1,6 +1,6 @@
 //! X11 forwarded input queue, keysym-to-VK translation, and the non-blocking `WakePipe`.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::ffi::c_int;
 
 use super::ffi::KeySym;

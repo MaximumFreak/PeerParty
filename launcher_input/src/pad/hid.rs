@@ -1,5 +1,5 @@
 use super::*;
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 #[cfg(windows)]
 use std::collections::HashSet;
 use std::sync::Arc;

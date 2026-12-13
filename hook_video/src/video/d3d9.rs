@@ -17,7 +17,7 @@
 //!
 //! Slots are from d3d9.h, IDirect3DDevice9 in declaration order.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 

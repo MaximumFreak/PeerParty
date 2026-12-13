@@ -441,7 +441,7 @@ enum Done {
         stride: u32,
         mem: u64,
         coherent: bool,
-        frames: Arc<peerparty_core::sync::Mutex<CpuFrames>>,
+        frames: Arc<peerparty_base::sync::Mutex<CpuFrames>>,
     },
 }
 
@@ -457,7 +457,7 @@ struct Readback {
     buffers: Vec<(u64, u64, *mut u8, bool)>,
     kind: Kind,
     stride: u32,
-    frames: Arc<peerparty_core::sync::Mutex<CpuFrames>>,
+    frames: Arc<peerparty_base::sync::Mutex<CpuFrames>>,
     cached_file: Option<(u64, Arc<PixelFile>)>,
 }
 
@@ -639,7 +639,7 @@ impl VkCapture {
             }
         }
         let frames = frames.unwrap_or_else(|| {
-            Arc::new(peerparty_core::sync::Mutex::new(CpuFrames::new(
+            Arc::new(peerparty_base::sync::Mutex::new(CpuFrames::new(
                 self.luid, "vulkan",
             )))
         });

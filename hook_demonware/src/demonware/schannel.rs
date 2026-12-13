@@ -15,7 +15,7 @@
 //! values come back for later credentials and contexts once it's freed, and one still
 //! remembered here would put another host's connection on the twin.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::OnceLock;

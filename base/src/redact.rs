@@ -12,16 +12,18 @@ use std::sync::OnceLock;
 /// `PEERPARTY_INET_DEBUG=1`: show real addresses in logs and `--net-test`.
 pub fn debug() -> bool {
     static D: OnceLock<bool> = OnceLock::new();
-    *D.get_or_init(|| std::env::var(crate::env::INET_DEBUG).is_ok_and(|v| v.trim() == "1"))
+    *D.get_or_init(|| {
+        std::env::var(peerparty_protocol::env::INET_DEBUG).is_ok_and(|v| v.trim() == "1")
+    })
 }
 
 fn key() -> &'static [u8; 32] {
     static K: OnceLock<[u8; 32]> = OnceLock::new();
-    K.get_or_init(crate::crypto::random_array)
+    K.get_or_init(crate::random_array)
 }
 
 fn hash(prefix: &str, what: &str) -> String {
-    let m = crate::crypto::mac16(key(), &[what.as_bytes()]);
+    let m = crate::mac16(key(), &[what.as_bytes()]);
     format!("{prefix}-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
@@ -476,7 +478,7 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
 /// games that ask where a player is: stable for the peer, in 198.18.0.0/15 (reserved
 /// for benchmarking, never routed on the internet), never its real address.
 pub fn stand_in(id: &[u8; 16]) -> std::net::Ipv4Addr {
-    let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty stand-in address", id]);
+    let h = crate::mac16(&[0x5a; 32], &[b"peerparty stand-in address", id]);
     std::net::Ipv4Addr::new(198, 18 + (h[0] & 1), h[1], 1 + h[2] % 254)
 }
 
@@ -493,7 +495,7 @@ pub fn is_vlan_ip(ip: Ipv4Addr) -> bool {
 /// the peer's id so every copy on the LAN or internet agrees on it without revealing any
 /// real address.
 pub fn vlan_ip(id: &[u8; 16]) -> Ipv4Addr {
-    let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty virtual lan address", id]);
+    let h = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan address", id]);
     Ipv4Addr::new(10, 241 + (h[0] % 15), h[1], 1 + (h[2] % 254))
 }
 
@@ -501,7 +503,7 @@ pub fn vlan_ip(id: &[u8; 16]) -> Ipv4Addr {
 /// peer's virtual LAN adapter, so engines that derive machine ids from adapter MACs see
 /// each copy as a distinct machine.
 pub fn vlan_mac(id: &[u8; 16]) -> [u8; 6] {
-    let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty virtual lan mac", id]);
+    let h = crate::mac16(&[0x5a; 32], &[b"peerparty virtual lan mac", id]);
     [0x02, 0x50, 0x50, h[0], h[1], h[2]]
 }
 

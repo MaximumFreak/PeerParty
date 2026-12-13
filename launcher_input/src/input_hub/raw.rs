@@ -17,7 +17,7 @@ pub struct RawInput {
 
 #[cfg(windows)]
 pub(crate) mod raw_win {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ops::{Deref, DerefMut};

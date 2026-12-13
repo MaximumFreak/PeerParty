@@ -50,7 +50,7 @@ impl Shared {
     #[cfg(windows)]
     pub fn create(pid: u32, pixels: usize) -> Option<Shared> {
         let capacity = clamp_capacity(pixels);
-        let name = frame_mapping_name(pid, &peerparty_core::inet::crypto::random_array::<8>());
+        let name = frame_mapping_name(pid, &peerparty_base::random_array::<8>());
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let size = block_size(capacity)?;
         let map = unsafe {
@@ -81,7 +81,7 @@ impl Shared {
         let capacity = clamp_capacity(pixels);
         let size = block_size(capacity)?;
         let file = FileShm::create(
-            &FileShm::path_in(dir, pid, &peerparty_core::inet::crypto::random_array::<8>()),
+            &FileShm::path_in(dir, pid, &peerparty_base::random_array::<8>()),
             size as u64,
         )
         .ok()?;
@@ -111,7 +111,7 @@ impl Shared {
         let capacity = clamp_capacity(pixels);
         let size = peerparty_protocol::shm::block_size(capacity)?;
         let file = FileShm::create(
-            &FileShm::path_in(dir, pid, &peerparty_core::inet::crypto::random_array::<8>()),
+            &FileShm::path_in(dir, pid, &peerparty_base::random_array::<8>()),
             size as u64,
         )
         .ok()?;

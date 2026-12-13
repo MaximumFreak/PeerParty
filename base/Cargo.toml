@@ -1,0 +1,22 @@
+[package]
+name = "peerparty_base"
+description = "Low-level primitives shared across PeerParty crates: non-poisoning locks, FNV-1a hashing, hex, random/HMAC, port ownership, redaction, and Win32 UTF-16 helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Test-only hooks (forcing loopback_only without mutating the process environment).
+test-util = []
+
+[dependencies]
+getrandom = "0.2"
+hmac = "0.12"
+peerparty_protocol = { path = "../protocol" }
+sha2 = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[lints]
+workspace = true

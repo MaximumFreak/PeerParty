@@ -723,13 +723,13 @@ fn shared_copy(device: usize, pdev: usize, w: u32, h: u32) -> Option<InFlight> {
     })
 }
 
-static CAPTURE: peerparty_core::sync::Mutex<Option<D3d9Capture>> =
-    peerparty_core::sync::Mutex::new(None);
+static CAPTURE: peerparty_base::sync::Mutex<Option<D3d9Capture>> =
+    peerparty_base::sync::Mutex::new(None);
 
 /// What the last capture that couldn't be made was for (device, size, pixels, the
 /// session's capture setup), so it isn't tried again every frame.
-static FAILED_FOR: peerparty_core::sync::Mutex<Option<(usize, (u32, u32), bool, u64)>> =
-    peerparty_core::sync::Mutex::new(None);
+static FAILED_FOR: peerparty_base::sync::Mutex<Option<(usize, (u32, u32), bool, u64)>> =
+    peerparty_base::sync::Mutex::new(None);
 
 /// The row pitch a locked surface gave, when it holds a whole row of `width` pixels.
 fn valid_readback_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {

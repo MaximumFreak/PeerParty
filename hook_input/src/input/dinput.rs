@@ -26,7 +26,7 @@
 //! a device whose format was set before the hooks is taken as the standard joystick
 //! format of its size.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 

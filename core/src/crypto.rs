@@ -12,39 +12,11 @@
 use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
-/// Fills `buf` from the OS's secure random source.
-pub fn random(buf: &mut [u8]) {
-    getrandom::getrandom(buf).expect("the OS random source failed");
-}
-
-pub fn random_array<const N: usize>() -> [u8; N] {
-    let mut b = [0u8; N];
-    random(&mut b);
-    b
-}
-
-/// HMAC-SHA256 over `parts`, cut to 16 bytes.
-pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length works");
-    for p in parts {
-        m.update(p);
-    }
-    m.finalize().into_bytes()[..16].try_into().unwrap()
-}
-
-/// Checks a `mac16` in constant time.
-pub fn mac16_ok(key: &[u8; 32], parts: &[&[u8]], tag: &[u8]) -> bool {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length works");
-    for p in parts {
-        m.update(p);
-    }
-    tag.len() == 16 && m.verify_truncated_left(tag).is_ok()
-}
+pub use peerparty_base::{mac16, mac16_ok, random, random_array};
 
 /// One side's half of a handshake: an ephemeral key pair and a nonce.
 pub struct Ephemeral {

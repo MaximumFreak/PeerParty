@@ -8,7 +8,7 @@
 //! and acquired / released around the draw; `release_buffers` lets them go before the
 //! game resizes its swap chain.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

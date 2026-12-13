@@ -11,7 +11,7 @@
 //! - **Nearest-survivor focus recovery** when the currently focused control disappears
 //!   (e.g. dismissing an alert, closing a confirmation, or a device/peer disconnecting).
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::Arc;
 
 use eframe::egui::{self, Pos2, Rect, Response, Ui};

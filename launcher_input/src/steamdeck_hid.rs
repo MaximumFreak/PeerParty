@@ -305,7 +305,7 @@ pub const HIDRAW_PATH_PREFIX: &str = "hidraw:";
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -401,7 +401,7 @@ mod imp {
     const POLL_MS: libc::c_int = 120;
 
     fn fnv1a64(bytes: &[u8]) -> u64 {
-        peerparty_core::hash::fnv1a64(bytes)
+        peerparty_base::hash::fnv1a64(bytes)
     }
 
     static PROBE_LOGGED: AtomicBool = AtomicBool::new(false);

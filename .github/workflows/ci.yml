@@ -154,7 +154,7 @@ jobs:
               r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
           )
           brittle_unwraps = []
-          for root in ["core/src", *hook_src_dirs, *vk_src_dirs]:
+          for root in ["base/src", "core/src", *hook_src_dirs, *vk_src_dirs]:
               is_vk = root == "vk_layer/src"
               for f in sorted(pathlib.Path(root).rglob("*.rs")):
                   rel = f.as_posix()
@@ -168,7 +168,7 @@ jobs:
                       if brittle_unwrap_re.search(code):
                           brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
           if brittle_unwraps:
-              sys.exit("Brittle map/option .unwrap() in core/src, hook/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
+              sys.exit("Brittle map/option .unwrap() in base/src, core/src, hook/src, or vk_layer/src:\n" + "\n".join(brittle_unwraps))
 
           # Enforce centralized PEERPARTY_* environment variable constants:
           # production code outside protocol/src/env.rs (and core/src/env.rs, since
@@ -239,7 +239,7 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          HOOK_HASH: ${{ hashFiles('hook*/src/**', 'hook*/build.rs', 'hook*/Cargo.toml', 'base/src/**', 'base/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
         run: |
           python3 - << 'EOF'
           import json, os, pathlib, re, subprocess, tomllib
@@ -405,7 +405,7 @@ jobs:
               if launcher_affected and "launcher_rt" in member_set:
                   launcher_affected.add("launcher_rt")
               launcher_pkgs = [pkg_name[m] for m in all_launcher_members if m in launcher_affected]
-              test_core = core_tests_only or ("core" in affected) or ("protocol" in affected)
+              test_core = core_tests_only or ("base" in affected) or ("core" in affected) or ("protocol" in affected)
               test_hook = bool(hook_pkgs)
               test_launcher = bool(launcher_pkgs)
               test_vk_layer = "vk_layer" in affected
@@ -479,7 +479,7 @@ jobs:
           RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
-          cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core -p peerparty_protocol
+          cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_base -p peerparty_core -p peerparty_protocol
           if ($LASTEXITCODE -ne 0) { throw "core/protocol nextest failed" }
 
       - name: Show sccache stats
@@ -576,7 +576,7 @@ jobs:
           }
           $pkgs = @()
           if ($env:TEST_CORE -eq "true") {
-            $pkgs += @("-p", "peerparty_core", "-p", "peerparty_protocol")
+            $pkgs += @("-p", "peerparty_base", "-p", "peerparty_core", "-p", "peerparty_protocol")
           }
           if ($env:TEST_HOOK -eq "true") {
             if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
@@ -1015,7 +1015,7 @@ jobs:
 
           PKGS=()
           if [ "$TEST_CORE" = "true" ]; then
-            PKGS+=(-p peerparty_core -p peerparty_protocol)
+            PKGS+=(-p peerparty_base -p peerparty_core -p peerparty_protocol)
           fi
           if [ "${#LAUNCHER_ARGS[@]}" -gt 0 ]; then
             PKGS+=("${LAUNCHER_ARGS[@]}")
@@ -1026,7 +1026,7 @@ jobs:
           fi
           cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
           if [ "$TEST_CORE" = "true" ]; then
-            cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_core -p peerparty_protocol
+            cargo nextest run --profile ci --test-threads 6 --locked -p peerparty_base -p peerparty_core -p peerparty_protocol
           fi
           if [ "${#LAUNCHER_ARGS[@]}" -gt 0 ]; then
             cargo nextest run --profile ci --locked "${LAUNCHER_ARGS[@]}"

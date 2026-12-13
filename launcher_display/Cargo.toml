@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-peerparty_core = { path = "../core" }
+peerparty_base = { path = "../base" }
 peerparty_launcher_gfx = { path = "../launcher_gfx" }
 peerparty_launcher_input = { path = "../launcher_input" }
 peerparty_launcher_rt = { path = "../launcher_rt" }
@@ -16,9 +16,9 @@ peerparty_protocol = { path = "../protocol" }
 windows-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
-wayland-client = { version = "0.31", features = ["system", "dlopen"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+libc = { workspace = true }
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
 
 [lints]
 workspace = true

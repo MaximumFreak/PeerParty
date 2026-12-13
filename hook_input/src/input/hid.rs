@@ -18,7 +18,7 @@
 //! answered at once, or a loop reading until nothing is left (HIDAPI's) never ends. One
 //! completed through a completion port isn't seen, and gets the device's own report.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

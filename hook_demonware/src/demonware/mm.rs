@@ -12,7 +12,7 @@
 //! sessions of some players (u64 ids; a session whose game fields hold one of them is
 //! an answer, all of them if none does, since on a LAN the one being joined is there).
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::collections::BTreeMap;
 
 use crate::log;

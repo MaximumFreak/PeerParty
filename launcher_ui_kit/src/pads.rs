@@ -3,7 +3,7 @@
 //! times a second, and wakes the window only when a button changes (or a direction is
 //! held, for its repeat). With the window behind a game it only checks a flag.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};

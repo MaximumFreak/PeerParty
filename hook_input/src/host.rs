@@ -109,7 +109,7 @@ pub(crate) mod overlay {
 
     #[cfg(test)]
     pub(crate) fn test_turn() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+        static TURN: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
         crate::sys::lock(&TURN)
     }
 

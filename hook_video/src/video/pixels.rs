@@ -13,7 +13,7 @@
 //! - Otherwise: uploaded into the shared textures of a `D3d11Ring` on a Direct3D 11
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
 
 use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
@@ -44,7 +44,7 @@ unsafe impl Send for PixelFile {}
 unsafe impl Sync for PixelFile {}
 
 fn wide(s: &str) -> Vec<u16> {
-    peerparty_core::wide_str(s)
+    peerparty_base::wide_str(s)
 }
 
 impl PixelFile {

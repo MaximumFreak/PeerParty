@@ -10,14 +10,13 @@ license.workspace = true
 test-util = []
 
 [dependencies]
-peerparty_core = { path = "../core" }
+peerparty_base = { path = "../base" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../protocol" }
-retour = "0.3.1"
+retour = { workspace = true }
 windows-sys = { workspace = true }
 
 [dev-dependencies]
-peerparty_core = { path = "../core", features = ["test-util"] }
 peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
 
 [lints]

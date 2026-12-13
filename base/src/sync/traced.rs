@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     /// A rough cost of a lock/unlock pair against `std::sync::Mutex`, no threshold:
-    /// `cargo test -p peerparty_core --release sync::traced::tests::cost -- --ignored --nocapture`.
+    /// `cargo test -p peerparty_base --release sync::traced::tests::cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn cost_of_the_uncontended_path() {

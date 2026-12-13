@@ -18,7 +18,7 @@
 //!    queries the active XWayland screen size rather than assuming 1280x800, and exposes
 //!    physical DRM displays for one-click multi-display session handoff.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -1166,7 +1166,7 @@ pub mod wayland_outputs {
 
 #[cfg(unix)]
 mod xrandr {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_ushort, c_void};
     use std::sync::OnceLock;
 

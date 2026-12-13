@@ -9,7 +9,7 @@
 //! `peerparty.exe` takes no DLL from its own folder. Polled on a dedicated MTA thread
 //! stopped cleanly when dropped.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -145,7 +145,7 @@ impl Drop for WgiPads {
 
 #[cfg(windows)]
 mod win {
-    use peerparty_core::sync::Mutex;
+    use peerparty_base::sync::Mutex;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;

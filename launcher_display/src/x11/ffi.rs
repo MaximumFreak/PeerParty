@@ -1,7 +1,7 @@
 //! Raw `dlopen` bindings for libX11 and libXinerama, X11 event/attribute structs,
 //! EWMH property helpers, and Xinerama monitor matching.
 
-use peerparty_core::sync::Mutex;
+use peerparty_base::sync::Mutex;
 use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 
 use peerparty_launcher_rt::display::MonitorBounds;
