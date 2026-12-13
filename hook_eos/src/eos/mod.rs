@@ -260,7 +260,7 @@ fn pump() {
     run_later();
 }
 
-fn run_later() {
+pub(super) fn run_later() {
     {
         let now = Instant::now();
         let mut due = crate::sys::lock(&DUE);

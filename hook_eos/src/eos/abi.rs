@@ -674,3 +674,63 @@ mod tests {
         assert_eq!(std::mem::size_of::<SocketId>(), 40);
     }
 }
+
+#[cfg(all(test, target_arch = "x86"))]
+mod x86_tests {
+    use super::*;
+    use std::mem::offset_of;
+
+    /// Offsets checked against the struct layouts in the SDK's headers (x86 / MSVC).
+    #[test]
+    fn x86_offsets_match_the_sdk() {
+        assert_eq!(offset_of!(CreateLobbyOptions, BucketId), 24);
+        assert_eq!(offset_of!(CreateLobbyOptions, LobbyId), 40);
+        assert_eq!(offset_of!(CreateLobbyOptions, bEnableJoinById), 44);
+        assert_eq!(offset_of!(AttributeData, Value), 8);
+        assert_eq!(offset_of!(AttributeData, ValueType), 16);
+        assert_eq!(offset_of!(LobbyDetailsInfo, BucketId), 28);
+        assert_eq!(offset_of!(LobbyDetailsInfo, AllowedPlatformIdsCount), 56);
+        assert_eq!(offset_of!(SendPacketOptions, Channel), 16);
+        assert_eq!(offset_of!(SendPacketOptions, DataLengthBytes), 20);
+        assert_eq!(offset_of!(SendPacketOptions, Reliability), 32);
+        assert_eq!(
+            offset_of!(SendPacketOptions, bDisableAutoAcceptConnection),
+            36
+        );
+        assert_eq!(offset_of!(ReceivePacketOptions, RequestedChannel), 12);
+        assert_eq!(offset_of!(ConnectionEstablishedInfo, NetworkType), 20);
+        assert_eq!(offset_of!(ConnectionClosedInfo, Reason), 16);
+        assert_eq!(offset_of!(LobbyMemberStatusInfo, CurrentStatus), 12);
+        assert_eq!(offset_of!(NatTypeInfo, NATType), 8);
+        assert_eq!(offset_of!(PlatformOptions, ProductId), 8);
+        assert_eq!(
+            offset_of!(PacketQueueSizeOptions, IncomingPacketQueueMaxSizeBytes),
+            8
+        );
+        assert_eq!(offset_of!(PortRangeOptions, MaxAdditionalPortsToTry), 6);
+        assert_eq!(std::mem::size_of::<SocketId>(), 40);
+    }
+}
+
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+
+    #[test]
+    fn version_cutoffs_and_constants_are_consistent() {
+        const {
+            assert!(CREATELOBBY_PRESENCE < CREATELOBBY_ALLOW_INVITES);
+            assert!(CREATELOBBY_ALLOW_INVITES < CREATELOBBY_BUCKET);
+            assert!(CREATELOBBY_BUCKET < CREATELOBBY_DISABLE_MIGRATION);
+            assert!(CREATELOBBY_DISABLE_MIGRATION < CREATELOBBY_RTC);
+            assert!(CREATELOBBY_RTC < CREATELOBBY_LOBBY_ID);
+            assert!(CREATELOBBY_LOBBY_ID < CREATELOBBY_JOIN_BY_ID);
+            assert!(SENDPACKET_RELIABILITY < SENDPACKET_DISABLE_AUTO_ACCEPT);
+        }
+        assert_eq!(P2P_MAX_PACKET_SIZE, 1170);
+        assert_eq!(SOCKET_NAME_SIZE, 33);
+        assert_eq!(result::SUCCESS, 0);
+        assert_ne!(result::INVALID_PARAMETERS, result::LIMIT_EXCEEDED);
+        assert_ne!(result::NOT_FOUND, result::NO_CONNECTION);
+    }
+}

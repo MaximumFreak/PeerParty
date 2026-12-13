@@ -404,21 +404,31 @@ eos_fn! {
     create_modification(_h: usize, o: *const CreateOptions, out: *mut usize) -> i32 => {
         if o.is_null() || out.is_null() { return INVALID_PARAMETERS; }
         unsafe { *out = 0 };
-        let o = unsafe { &*o };
-        let Some(name) = name_of(o.SessionName) else { return INVALID_PARAMETERS; };
+        let (api_version, name_ptr, bucket_ptr, max_players) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).SessionName).read(),
+                std::ptr::addr_of!((*o).BucketId).read(),
+                std::ptr::addr_of!((*o).MaxPlayers).read(),
+            )
+        };
+        let Some(name) = name_of(name_ptr) else { return INVALID_PARAMETERS; };
         let mut l = Lobby::new(NS);
-        l.bucket = unsafe { text(o.BucketId) }.unwrap_or_default();
-        l.max_members = o.MaxPlayers.max(1);
+        l.bucket = unsafe { text(bucket_ptr) }.unwrap_or_default();
+        l.max_members = max_players.max(1);
         l.join_by_id = true;
         l.host_migration = false;
-        if o.ApiVersion >= 3 {
-            l.id = unsafe { text(o.SessionId) }.unwrap_or_default();
+        let presence = api_version >= 2
+            && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
+        if api_version >= 3 {
+            let sid_ptr = unsafe { std::ptr::addr_of!((*o).SessionId).read() };
+            l.id = unsafe { text(sid_ptr) }.unwrap_or_default();
         }
         let m = Box::new(ModObj {
             name,
             creating: true,
             edited: l,
-            presence: o.ApiVersion >= 2 && o.bPresenceEnabled != 0,
+            presence,
         });
         let k = handle_key(&*m);
         crate::sys::lock(&H).mods.insert(k, m);
@@ -555,14 +565,21 @@ eos_fn! {
     };
     join_session(_h: usize, o: *const JoinOptions, cd: usize, cb: usize) => {
         if o.is_null() { return done(cb, cd, INVALID_PARAMETERS); }
-        let o = unsafe { &*o };
-        let name = name_of(o.SessionName).unwrap_or_default();
-        let target = crate::sys::lock(&H).details.get(&o.SessionHandle).map(|l| (**l).clone());
+        let (api_version, name_ptr, session_handle) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).SessionName).read(),
+                std::ptr::addr_of!((*o).SessionHandle).read(),
+            )
+        };
+        let name = name_of(name_ptr).unwrap_or_default();
+        let target = crate::sys::lock(&H).details.get(&session_handle).map(|l| (**l).clone());
         let (Some(lan), Some(target), false) = (lan(), target, name.is_empty()) else {
             return done(cb, cd, INVALID_PARAMETERS);
         };
         if session_id(&name).is_some() { return done(cb, cd, SESSION_ALREADY_EXISTS); }
-        let presence = o.ApiVersion >= 2 && o.bPresenceEnabled != 0;
+        let presence = api_version >= 2
+            && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
         trace("EOS_Sessions_JoinSession", || format!("{name} -> {} owner={}", target.id, target.owner));
         crate::sys::lock(&H).ids.insert(target.id.clone());
         match lan.join(&target) {
@@ -603,7 +620,7 @@ fn set_state(o: *const abi::PtrOptions, cd: usize, cb: usize, new: i32, allowed:
 
 fn players(o: &PlayersOptions) -> Vec<peerparty_core::PeerId> {
     let count = o.Count as usize;
-    let max_players = (isize::MAX as usize) / size_of::<usize>();
+    let max_players = ((isize::MAX as usize) / size_of::<usize>()).min(1024);
     if o.Players.is_null() || count == 0 || count > max_players {
         return Vec::new();
     }
@@ -1198,5 +1215,210 @@ mod tests {
         assert_eq!(h.invites.ui_events.len(), MAX_INVITES);
         assert!(h.invites.ui_events.contains_key(&last.1));
         assert!(!h.invites.ui_events.contains_key(&1));
+    }
+
+    #[test]
+    fn is_hidden_and_state_and_error_helpers() {
+        assert!(is_hidden("peerparty:host"));
+        assert!(is_hidden("PEERPARTY:STATE"));
+        assert!(is_hidden("PeerParty:custom"));
+        assert!(!is_hidden("peerparty"));
+        assert!(!is_hidden("map"));
+
+        let mut l = Lobby::new(NS);
+        assert_eq!(state(&l), STATE_PENDING);
+        set_hidden(&mut l, KEY_STATE, STATE_IN_PROGRESS.to_string());
+        assert_eq!(state(&l), STATE_IN_PROGRESS);
+        set_hidden(&mut l, KEY_STATE, STATE_ENDED.to_string());
+        assert_eq!(state(&l), STATE_ENDED);
+        set_hidden(&mut l, KEY_STATE, "corrupt".into());
+        assert_eq!(state(&l), STATE_PENDING);
+
+        assert_eq!(lobby_error(LobbyError::NotFound), NOT_FOUND);
+        assert_eq!(lobby_error(LobbyError::NotMember), NOT_FOUND);
+        assert_eq!(lobby_error(LobbyError::AlreadyIn), SESSION_ALREADY_EXISTS);
+        assert_eq!(lobby_error(LobbyError::NotOwner), SESSION_NOT_ALLOWED);
+    }
+
+    #[test]
+    fn create_modification_respects_api_versions_and_clamps_max_players() {
+        // Null guards and empty session name.
+        let mut mh = 0usize;
+        assert_eq!(unsafe { create_modification(0, std::ptr::null(), &mut mh) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { create_modification(0, std::ptr::null(), std::ptr::null_mut()) }, INVALID_PARAMETERS);
+
+        // Version 1 struct: smaller layout without bPresenceEnabled or SessionId.
+        #[allow(non_snake_case)]
+        #[repr(C)]
+        struct CreateOptionsV1 {
+            ApiVersion: i32,
+            SessionName: *const c_char,
+            BucketId: *const c_char,
+            MaxPlayers: u32,
+            LocalUserId: usize,
+        }
+        let v1 = CreateOptionsV1 {
+            ApiVersion: 1,
+            SessionName: c"SessV1".as_ptr(),
+            BucketId: c"bkt".as_ptr(),
+            MaxPlayers: 0,
+            LocalUserId: 0,
+        };
+        assert_eq!(unsafe { create_modification(0, (&v1 as *const CreateOptionsV1).cast(), &mut mh) }, SUCCESS);
+        {
+            let h = crate::sys::lock(&H);
+            let m = &h.mods[&mh];
+            assert_eq!(m.name, "SessV1");
+            assert_eq!(m.edited.bucket, "bkt");
+            assert_eq!(m.edited.max_members, 1);
+            assert!(!m.presence);
+            assert!(m.edited.id.is_empty());
+        }
+        unsafe { mod_release(mh) };
+
+        // Version 3 struct sets presence and custom SessionId.
+        let v3 = CreateOptions {
+            ApiVersion: 3,
+            SessionName: c"SessV3".as_ptr(),
+            BucketId: c"bkt3".as_ptr(),
+            MaxPlayers: 6,
+            LocalUserId: 0,
+            bPresenceEnabled: 1,
+            SessionId: c"custom-sid".as_ptr(),
+        };
+        assert_eq!(unsafe { create_modification(0, &v3, &mut mh) }, SUCCESS);
+        {
+            let h = crate::sys::lock(&H);
+            let m = &h.mods[&mh];
+            assert!(m.presence);
+            assert_eq!(m.edited.id, "custom-sid");
+            assert_eq!(m.edited.max_members, 6);
+        }
+        unsafe { mod_release(mh) };
+    }
+
+    #[test]
+    fn session_modification_setters_and_visibility_mapping() {
+        let v1 = CreateOptions {
+            ApiVersion: 1,
+            SessionName: c"ModSess".as_ptr(),
+            BucketId: c"init".as_ptr(),
+            MaxPlayers: 4,
+            LocalUserId: 0,
+            bPresenceEnabled: 0,
+            SessionId: std::ptr::null(),
+        };
+        let mut mh = 0usize;
+        assert_eq!(unsafe { create_modification(0, &v1, &mut mh) }, SUCCESS);
+
+        assert_eq!(unsafe { mod_set_bucket(mh, &abi::PtrOptions { ApiVersion: 1, Value: c"new-bkt".as_ptr() as usize }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_host(mh, &abi::PtrOptions { ApiVersion: 1, Value: c"10.0.0.5:7777".as_ptr() as usize }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 99 }) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 2 }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_jip(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_max(mh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_invites(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+
+        // Sessions visibility: 1 = advertise (public), 0 = private.
+        let pub_attr = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"gamemode".as_ptr(),
+            Value: abi::AttrValue { AsUtf8: c"dm".as_ptr() },
+            ValueType: abi::ATTR_STRING,
+        };
+        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &pub_attr, Visibility: 1 }) }, SUCCESS);
+        let priv_attr = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"secret".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 7 },
+            ValueType: abi::ATTR_INT64,
+        };
+        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &priv_attr, Visibility: 0 }) }, SUCCESS);
+        // Hidden key rejected on add.
+        let hidden_attr = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"PeerParty:host".as_ptr(),
+            Value: abi::AttrValue { AsUtf8: c"evil".as_ptr() },
+            ValueType: abi::ATTR_STRING,
+        };
+        assert_eq!(unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &hidden_attr, Visibility: 1 }) }, INVALID_PARAMETERS);
+
+        {
+            let h = crate::sys::lock(&H);
+            let l = &h.mods[&mh].edited;
+            assert_eq!(l.bucket, "new-bkt");
+            assert_eq!(l.max_members, 1);
+            assert!(!l.allow_invites);
+            assert_eq!(hidden(l, KEY_HOST).as_deref(), Some("10.0.0.5:7777"));
+            assert_eq!(hidden(l, KEY_JIP).as_deref(), Some("0"));
+            assert!(l.attr("gamemode").unwrap().public);
+            assert!(!l.attr("secret").unwrap().public);
+        }
+        unsafe { mod_release(mh) };
+    }
+
+    #[test]
+    fn session_search_details_and_players_bounds() {
+        let mut sh = 0usize;
+        assert_eq!(unsafe { create_search(0, &abi::U32Options { ApiVersion: 1, Value: 10 }, &mut sh) }, SUCCESS);
+        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.max_results, 1);
+        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 999 }) }, SUCCESS);
+        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.max_results, 200);
+
+        let nonempty = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"nonemptyonly".as_ptr(),
+            Value: abi::AttrValue { AsBool: 1 },
+            ValueType: abi::ATTR_BOOL,
+        };
+        let emptyonly = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"emptyonly".as_ptr(),
+            Value: abi::AttrValue { AsBool: 1 },
+            ValueType: abi::ATTR_BOOL,
+        };
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &nonempty, ComparisonOp: 0 }) }, SUCCESS);
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &emptyonly, ComparisonOp: 0 }) }, SUCCESS);
+        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.filters.len(), 1);
+        assert_eq!(unsafe { search_remove_parameter(sh, &RemoveParameterOptions { ApiVersion: 1, Key: c"NONEMPTYONLY".as_ptr(), ComparisonOp: 0 }) }, SUCCESS);
+        assert!(crate::sys::lock(&H).search.searches[&sh].query.filters.is_empty());
+        unsafe { search_release(sh) };
+
+        // Details copy info and visible attributes.
+        let mut l = Lobby::new(NS);
+        l.id = "sess-det-1".into();
+        l.max_members = 4;
+        let p1 = peerparty_core::PeerId([0x51; 16]);
+        let p2 = peerparty_core::PeerId([0x52; 16]);
+        set_registered(&mut l, &[p1, p2]);
+        set_hidden(&mut l, KEY_HOST, "192.168.1.10".into());
+        set_hidden(&mut l, KEY_JIP, "0".into());
+        peerparty_core::set_attr(&mut l.attrs, Attr { key: "Map".into(), value: Value::Str("forest".into()), public: true });
+
+        let mut dh = 0usize;
+        assert_eq!(hand_out_details(l, &mut dh), SUCCESS);
+        assert_eq!(unsafe { details_attr_count(dh, 0) }, 1);
+        let mut info_ptr = 0usize;
+        assert_eq!(unsafe { details_copy_info(dh, 0, &mut info_ptr) }, SUCCESS);
+        let info = unsafe { &*(info_ptr as *const DetailsInfo) };
+        assert_eq!(info.NumOpenPublicConnections, 2);
+        let settings = unsafe { &*info.Settings };
+        assert_eq!(settings.NumPublicConnections, 4);
+        assert_eq!(settings.bAllowJoinInProgress, 0);
+        unsafe { free(info_ptr) };
+
+        let mut attr_ptr = 0usize;
+        assert_eq!(unsafe { details_attr_by_key(dh, &abi::KeyOptions { ApiVersion: 1, Key: c"map".as_ptr() }, &mut attr_ptr) }, SUCCESS);
+        unsafe { free(attr_ptr) };
+        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut attr_ptr) }, NOT_FOUND);
+        unsafe { details_release(dh) };
+
+        // Players helper bounds & filtering.
+        let overflow = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: &0usize, Count: u32::MAX };
+        assert!(players(&overflow).is_empty());
+        let mix = [ids::puid(p1), 0, 0xBAD, ids::puid(p2)];
+        let valid = PlayersOptions { ApiVersion: 1, SessionName: c"s".as_ptr(), Players: mix.as_ptr(), Count: mix.len() as u32 };
+        assert_eq!(players(&valid), vec![p1, p2]);
     }
 }

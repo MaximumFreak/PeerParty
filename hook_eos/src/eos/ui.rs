@@ -116,3 +116,83 @@ pub(crate) fn overlay_visible(on: bool) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    #[test]
+    fn resolve_covers_ui_exports_and_rejects_unknown() {
+        for name in [
+            "EOS_UI_ShowFriends",
+            "EOS_UI_HideFriends",
+            "EOS_UI_GetFriendsVisible",
+            "EOS_UI_GetFriendsExclusiveInput",
+            "EOS_UI_ShowNativeProfile",
+            "EOS_UI_ShowBlockPlayer",
+            "EOS_UI_ShowReportPlayer",
+            "EOS_UI_AddNotifyDisplaySettingsUpdated",
+            "EOS_UI_RemoveNotifyDisplaySettingsUpdated",
+            "EOS_UI_SetToggleFriendsKey",
+            "EOS_UI_SetToggleFriendsButton",
+        ] {
+            assert!(resolve(name).is_some(), "missing {name}");
+        }
+        assert!(resolve("EOS_UI_Unknown").is_none());
+    }
+
+    #[test]
+    fn toggle_key_and_hide_friends_complete_cleanly() {
+        assert_eq!(unsafe { success(0, 0) }, SUCCESS);
+        static GOT_RES: AtomicI32 = AtomicI32::new(-1);
+        static GOT_CD: AtomicUsize = AtomicUsize::new(0);
+        static GOT_ID: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn cb(info: *const CompletionId) {
+            let info = unsafe { &*info };
+            GOT_RES.store(info.ResultCode, Ordering::SeqCst);
+            GOT_CD.store(info.ClientData, Ordering::SeqCst);
+            GOT_ID.store(info.Id, Ordering::SeqCst);
+        }
+        let opts = LocalUserOptions { ApiVersion: 1, LocalUserId: 0x42 };
+        unsafe { hide_friends(0, &opts, 0x99, cb as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(GOT_RES.load(Ordering::SeqCst), SUCCESS);
+        assert_eq!(GOT_CD.load(Ordering::SeqCst), 0x99);
+        assert_eq!(GOT_ID.load(Ordering::SeqCst), 0x42);
+
+        // Null options still completes with Id = 0.
+        unsafe { hide_friends(0, std::ptr::null(), 0x77, cb as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(GOT_ID.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn overlay_visible_notifies_and_stops_after_remove() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LAST_VIS: AtomicI32 = AtomicI32::new(-1);
+        static LAST_EXCL: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn on_display(info: *const DisplaySettingsInfo) {
+            let info = unsafe { &*info };
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            LAST_VIS.store(info.bIsVisible, Ordering::SeqCst);
+            LAST_EXCL.store(info.bIsExclusiveInput, Ordering::SeqCst);
+        }
+        let id = unsafe { notify_display(0, 0, 0x123, on_display as *const () as usize) };
+        assert_ne!(id, 0);
+        overlay_visible(true);
+        super::super::run_later();
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!((LAST_VIS.load(Ordering::SeqCst), LAST_EXCL.load(Ordering::SeqCst)), (1, 1));
+
+        overlay_visible(false);
+        super::super::run_later();
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!((LAST_VIS.load(Ordering::SeqCst), LAST_EXCL.load(Ordering::SeqCst)), (0, 0));
+
+        unsafe { remove_notify(0, id) };
+        overlay_visible(true);
+        super::super::run_later();
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+    }
+}

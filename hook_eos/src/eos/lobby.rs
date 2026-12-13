@@ -173,35 +173,57 @@ crate::sys::ffi::ffi_fn! {
         cd: usize,
         cb: usize,
     ) {
-        let (Some(lan), false) = (lan(), o.is_null()) else {
+        if o.is_null() {
+            return complete(cb, cd, INVALID_PARAMETERS, "");
+        }
+        let Some(lan) = lan() else {
             return complete(cb, cd, NO_CONNECTION, "");
         };
-        let o = unsafe { &*o };
-        let v = o.ApiVersion;
-        let Some(permission) = u8::try_from(o.PermissionLevel).ok().and_then(Permission::from_u8) else {
+        let (v, max_members, perm_raw) = unsafe {
+            (
+                std::ptr::addr_of!((*o).ApiVersion).read(),
+                std::ptr::addr_of!((*o).MaxLobbyMembers).read(),
+                std::ptr::addr_of!((*o).PermissionLevel).read(),
+            )
+        };
+        let Some(permission) = u8::try_from(perm_raw).ok().and_then(Permission::from_u8) else {
             return complete(cb, cd, INVALID_PARAMETERS, "");
         };
         let mut spec = Lobby::new(NS);
-        spec.max_members = o.MaxLobbyMembers.max(1);
+        spec.max_members = max_members.max(1);
         spec.permission = permission;
-        spec.allow_invites = v < abi::CREATELOBBY_ALLOW_INVITES || o.bAllowInvites != 0;
+        spec.allow_invites = v < abi::CREATELOBBY_ALLOW_INVITES
+            || unsafe { std::ptr::addr_of!((*o).bAllowInvites).read() } != 0;
         if v >= abi::CREATELOBBY_BUCKET {
-            spec.bucket = unsafe { text(o.BucketId) }.unwrap_or_default();
+            let bucket_ptr = unsafe { std::ptr::addr_of!((*o).BucketId).read() };
+            spec.bucket = unsafe { text(bucket_ptr) }.unwrap_or_default();
         }
-        spec.host_migration = v < abi::CREATELOBBY_DISABLE_MIGRATION || o.bDisableHostMigration == 0;
+        spec.host_migration = v < abi::CREATELOBBY_DISABLE_MIGRATION
+            || unsafe { std::ptr::addr_of!((*o).bDisableHostMigration).read() } == 0;
         if v >= abi::CREATELOBBY_LOBBY_ID {
-            spec.id = unsafe { text(o.LobbyId) }.unwrap_or_default();
+            let lobby_id_ptr = unsafe { std::ptr::addr_of!((*o).LobbyId).read() };
+            spec.id = unsafe { text(lobby_id_ptr) }.unwrap_or_default();
         }
-        spec.join_by_id = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bEnableJoinById != 0;
+        spec.join_by_id = v >= abi::CREATELOBBY_JOIN_BY_ID
+            && unsafe { std::ptr::addr_of!((*o).bEnableJoinById).read() } != 0;
         // bEnableRTCRoom and LocalRTCOptions follow bDisableHostMigration (eos_lobby_types.h),
         // one version on: in an older struct they'd be read from past its end.
-        let rtc = v >= abi::CREATELOBBY_RTC && o.bEnableRTCRoom != 0;
+        let rtc = v >= abi::CREATELOBBY_RTC
+            && unsafe { std::ptr::addr_of!((*o).bEnableRTCRoom).read() } != 0;
+        let rtc_options = if rtc {
+            unsafe { std::ptr::addr_of!((*o).LocalRTCOptions).read() }
+        } else {
+            0
+        };
         if rtc {
-            super::rtc::lobby_voice(o.LocalRTCOptions);
+            super::rtc::lobby_voice(rtc_options);
         }
         // What LobbyDetails_CopyInfo says back, on every member's PC: kept with the lobby.
-        let rejoin = v >= abi::CREATELOBBY_JOIN_BY_ID && o.bRejoinAfterKickRequiresInvite != 0;
-        for (key, on) in [(FLAG_PRESENCE, v >= abi::CREATELOBBY_PRESENCE && o.bPresenceEnabled != 0), (FLAG_RTC, rtc), (FLAG_REJOIN, rejoin)] {
+        let presence = v >= abi::CREATELOBBY_PRESENCE
+            && unsafe { std::ptr::addr_of!((*o).bPresenceEnabled).read() } != 0;
+        let rejoin = v >= abi::CREATELOBBY_JOIN_BY_ID
+            && unsafe { std::ptr::addr_of!((*o).bRejoinAfterKickRequiresInvite).read() } != 0;
+        for (key, on) in [(FLAG_PRESENCE, presence), (FLAG_RTC, rtc), (FLAG_REJOIN, rejoin)] {
             if on {
                 peerparty_core::set_attr(&mut spec.attrs, Attr { key: key.into(), value: Value::Bool(true), public: true });
             }
@@ -209,7 +231,7 @@ crate::sys::ffi::ffi_fn! {
         match lan.create_lobby(spec) {
             Ok(l) => {
                 if rtc {
-                    super::rtc::lobby_voice_for(&l.id, o.LocalRTCOptions);
+                    super::rtc::lobby_voice_for(&l.id, rtc_options);
                 }
                 trace("EOS_Lobby_CreateLobby", || format!("v={v} id={} bucket={} max={}", l.id, l.bucket, l.max_members));
                 complete(cb, cd, SUCCESS, &l.id)
@@ -244,8 +266,8 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
     match start() {
         Ok(()) => {
             let mut h = crate::sys::lock(&H);
-            h.joins.insert(id.clone(), vec![(cb, cd)]);
-            h.held.insert(id, Vec::new());
+            h.joins.entry(id.clone()).or_default().push((cb, cd));
+            h.held.entry(id).or_default();
         }
         Err(e) => complete(cb, cd, lobby_error(e), &id),
     }
@@ -981,5 +1003,290 @@ mod tests {
         assert_eq!(h.invites.ui_events.len(), MAX_INVITES);
         assert!(h.invites.ui_events.contains_key(&last.1));
         assert!(!h.invites.ui_events.contains_key(&1));
+    }
+
+    #[test]
+    fn resolve_and_error_and_event_filter_mappings() {
+        for name in [
+            "EOS_Lobby_CreateLobby",
+            "EOS_Lobby_JoinLobby",
+            "EOS_Lobby_JoinLobbyById",
+            "EOS_Lobby_LeaveLobby",
+            "EOS_Lobby_DestroyLobby",
+            "EOS_Lobby_UpdateLobbyModification",
+            "EOS_Lobby_UpdateLobby",
+            "EOS_Lobby_CreateLobbySearch",
+            "EOS_Lobby_CopyLobbyDetailsHandle",
+            "EOS_Lobby_RemoveNotifyLobbyUpdateReceived",
+            "EOS_LobbyModification_AddAttribute",
+            "EOS_LobbySearch_SetParameter",
+            "EOS_LobbyDetails_CopyInfo",
+        ] {
+            assert!(resolve(name).is_some(), "missing {name}");
+        }
+        assert!(resolve("EOS_Lobby_Unknown").is_none());
+
+        assert_eq!(join_result(JoinResult::Ok), SUCCESS);
+        assert_eq!(join_result(JoinResult::Full), LOBBY_TOO_MANY_PLAYERS);
+        assert_eq!(join_result(JoinResult::NotFound), NOT_FOUND);
+        assert_eq!(join_result(JoinResult::NotAllowed), LOBBY_NOT_ALLOWED);
+        assert_eq!(join_result(JoinResult::WrongSecret), LOBBY_NOT_ALLOWED);
+        assert_eq!(join_result(JoinResult::TimedOut), TIMED_OUT);
+
+        assert_eq!(lobby_error(LobbyError::NotFound), NOT_FOUND);
+        assert_eq!(lobby_error(LobbyError::NotMember), NOT_FOUND);
+        assert_eq!(lobby_error(LobbyError::OwnerUnknown), NOT_FOUND);
+        assert_eq!(lobby_error(LobbyError::AlreadyIn), LOBBY_PRESENCE_LOBBY_EXISTS);
+        assert_eq!(lobby_error(LobbyError::NotOwner), LOBBY_NOT_OWNER);
+
+        assert!(not_ours(&Event::LobbyUpdated { lobby: "steam:123".into() }));
+        assert!(!not_ours(&Event::LobbyUpdated { lobby: "plain-lobby".into() }));
+        assert!(!not_ours(&Event::PeerJoined(peerparty_core::PeerId([1; 16]))));
+    }
+
+    #[test]
+    fn create_lobby_with_null_options_completes_with_invalid_parameters() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static GOT_RES: AtomicI32 = AtomicI32::new(-1);
+        unsafe extern "system" fn cb(info: *const abi::CompletionId) {
+            GOT_RES.store(unsafe { (*info).ResultCode }, Ordering::SeqCst);
+        }
+        unsafe { create_lobby(0, std::ptr::null(), 1, cb as *const () as usize) };
+        super::super::run_later();
+        assert_eq!(GOT_RES.load(Ordering::SeqCst), INVALID_PARAMETERS);
+    }
+
+    #[test]
+    fn lobby_modification_handles_setters_bounds_and_internal_flags() {
+        let mut l = Lobby::new(NS);
+        l.id = "mod-test-lobby".into();
+        let m = Box::new(ModObj {
+            lobby_id: l.id.clone(),
+            edited: l,
+            lobby_changed: false,
+            member_set: Vec::new(),
+            member_remove: Vec::new(),
+        });
+        let mh = handle_key(&*m);
+        crate::sys::lock(&H).mods.insert(mh, m);
+
+        // Null option guards and invalid handle.
+        assert_eq!(unsafe { mod_set_bucket(mh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_permission(mh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_max_members(mh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_invites(mh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_ignore(0xBAD, 0) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_ignore(mh, 0) }, SUCCESS);
+
+        let bucket_opts = abi::PtrOptions { ApiVersion: 1, Value: c"region:eu".as_ptr() as usize };
+        assert_eq!(unsafe { mod_set_bucket(mh, &bucket_opts) }, SUCCESS);
+
+        // Invalid permission rejected; valid permission applied.
+        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 99 }) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: -1 }) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { mod_set_permission(mh, &abi::I32Options { ApiVersion: 1, Value: 1 }) }, SUCCESS);
+
+        // Max members 0 clamps to 1.
+        assert_eq!(unsafe { mod_set_max_members(mh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+        assert_eq!(crate::sys::lock(&H).mods[&mh].edited.max_members, 1);
+        assert_eq!(unsafe { mod_set_max_members(mh, &abi::U32Options { ApiVersion: 1, Value: 8 }) }, SUCCESS);
+        assert_eq!(unsafe { mod_set_invites(mh, &abi::I32Options { ApiVersion: 1, Value: 0 }) }, SUCCESS);
+
+        // Internal '\x01' flag keys cannot be added or removed by the game.
+        let bad_attr_data = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"\x01eos:rtc".as_ptr(),
+            Value: abi::AttrValue { AsBool: 1 },
+            ValueType: abi::ATTR_BOOL,
+        };
+        assert_eq!(
+            unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &bad_attr_data, Visibility: 0 }) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            unsafe { mod_remove_attribute(mh, &abi::KeyOptions { ApiVersion: 1, Key: c"\x01eos:rtc".as_ptr() }) },
+            INVALID_PARAMETERS
+        );
+
+        // Normal lobby and member attributes.
+        let good_attr = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"map".as_ptr(),
+            Value: abi::AttrValue { AsUtf8: c"arena".as_ptr() },
+            ValueType: abi::ATTR_STRING,
+        };
+        assert_eq!(
+            unsafe { mod_add_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &good_attr, Visibility: 0 }) },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe { mod_add_member_attribute(mh, &abi::AddAttributeOptions { ApiVersion: 1, Attribute: &good_attr, Visibility: 0 }) },
+            SUCCESS
+        );
+        assert_eq!(
+            unsafe { mod_remove_member_attribute(mh, &abi::KeyOptions { ApiVersion: 1, Key: c"MAP".as_ptr() }) },
+            SUCCESS
+        );
+        {
+            let h = crate::sys::lock(&H);
+            let obj = &h.mods[&mh];
+            assert_eq!(obj.edited.bucket, "region:eu");
+            assert_eq!(obj.edited.max_members, 8);
+            assert!(!obj.edited.allow_invites);
+            assert!(obj.lobby_changed);
+            assert!(obj.member_set.is_empty());
+            assert_eq!(obj.member_remove, vec!["MAP".to_string()]);
+        }
+        unsafe { mod_release(mh) };
+        assert!(!crate::sys::lock(&H).mods.contains_key(&mh));
+    }
+
+    #[test]
+    fn lobby_search_parameters_filters_bounds_and_copy_result() {
+        let mut sh = 0usize;
+        assert_eq!(unsafe { create_search(0, &abi::U32Options { ApiVersion: 1, Value: 10 }, &mut sh) }, SUCCESS);
+        assert_ne!(sh, 0);
+
+        // Max results bounds: 0 and >200 rejected.
+        assert_eq!(unsafe { search_set_max(sh, std::ptr::null()) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 201 }) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { search_set_max(sh, &abi::U32Options { ApiVersion: 1, Value: 50 }) }, SUCCESS);
+
+        // Set bucket, mincurrentmembers, minslotsavailable, and custom attribute.
+        let bucket_param = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"bucket".as_ptr(),
+            Value: abi::AttrValue { AsUtf8: c"coop".as_ptr() },
+            ValueType: abi::ATTR_STRING,
+        };
+        let min_m = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"MinCurrentMembers".as_ptr(),
+            Value: abi::AttrValue { AsInt64: 2 },
+            ValueType: abi::ATTR_INT64,
+        };
+        let min_s = abi::AttributeData {
+            ApiVersion: 1,
+            Key: c"MinSlotsAvailable".as_ptr(),
+            Value: abi::AttrValue { AsDouble: 3.0 },
+            ValueType: abi::ATTR_DOUBLE,
+        };
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &bucket_param, ComparisonOp: 0 }) }, SUCCESS);
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &min_m, ComparisonOp: 3 }) }, SUCCESS);
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &min_s, ComparisonOp: 3 }) }, SUCCESS);
+        // Setting bucket again overwrites instead of duplicating.
+        assert_eq!(unsafe { search_set_parameter(sh, &abi::SetParameterOptions { ApiVersion: 1, Parameter: &bucket_param, ComparisonOp: 0 }) }, SUCCESS);
+        assert_eq!(crate::sys::lock(&H).search.searches[&sh].query.filters.len(), 3);
+
+        // Remove parameter (case-insensitive) -> SUCCESS then NOT_FOUND.
+        assert_eq!(unsafe { search_remove_parameter(sh, &abi::RemoveParameterOptions { ApiVersion: 1, Key: c"BUCKET".as_ptr(), ComparisonOp: 0 }) }, SUCCESS);
+        assert_eq!(unsafe { search_remove_parameter(sh, &abi::RemoveParameterOptions { ApiVersion: 1, Key: c"BUCKET".as_ptr(), ComparisonOp: 0 }) }, NOT_FOUND);
+
+        // Inject a result and copy details handle.
+        let mut found = Lobby::new(NS);
+        found.id = "search-hit-1".into();
+        if let Some(entry) = crate::sys::lock(&H).search.searches.get_mut(&sh) {
+            entry.results.push(found);
+        }
+        assert_eq!(unsafe { search_count(sh, 0) }, 1);
+        let mut dh = 0usize;
+        assert_eq!(unsafe { search_copy_result(sh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut dh) }, INVALID_PARAMETERS);
+        assert_eq!(unsafe { search_copy_result(sh, &abi::U32Options { ApiVersion: 1, Value: 0 }, &mut dh) }, SUCCESS);
+        assert_ne!(dh, 0);
+        unsafe {
+            details_release(dh);
+            search_release(sh);
+        }
+    }
+
+    #[test]
+    fn lobby_details_reports_flags_hides_internal_attrs_and_exposes_members() {
+        let owner = peerparty_core::PeerId([0x41; 16]);
+        let guest = peerparty_core::PeerId([0x42; 16]);
+        let mut l = Lobby::new(NS);
+        l.id = "det-lobby".into();
+        l.owner = owner;
+        l.bucket = "ranked".into();
+        l.max_members = 4;
+        l.join_by_id = true;
+        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_PRESENCE.into(), value: Value::Bool(true), public: true });
+        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_RTC.into(), value: Value::Bool(true), public: true });
+        peerparty_core::set_attr(&mut l.attrs, Attr { key: FLAG_REJOIN.into(), value: Value::Bool(true), public: true });
+        peerparty_core::set_attr(&mut l.attrs, Attr { key: "mode".into(), value: Value::Str("ctf".into()), public: true });
+        l.members.push(peerparty_core::Member {
+            id: owner,
+            attrs: vec![Attr { key: "ready".into(), value: Value::Bool(true), public: true }],
+        });
+        l.members.push(peerparty_core::Member { id: guest, attrs: Vec::new() });
+
+        let mut dh = 0usize;
+        assert_eq!(hand_out_details(l, &mut dh), SUCCESS);
+        assert_eq!(unsafe { details_owner(dh, 0) }, ids::puid(owner));
+        assert_eq!(unsafe { details_attr_count(dh, 0) }, 1, "internal flags hidden");
+        assert_eq!(unsafe { details_member_count(dh, 0) }, 2);
+        assert_eq!(unsafe { details_member_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 0 }) }, ids::puid(owner));
+        assert_eq!(unsafe { details_member_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 5 }) }, 0);
+
+        let mut info_ptr = 0usize;
+        assert_eq!(unsafe { details_copy_info(dh, 0, &mut info_ptr) }, SUCCESS);
+        let info = unsafe { &*(info_ptr as *const abi::LobbyDetailsInfo) };
+        assert_eq!(info.MaxMembers, 4);
+        assert_eq!(info.AvailableSlots, 2);
+        assert_eq!(info.bPresenceEnabled, 1);
+        assert_eq!(info.bRTCRoomEnabled, 1);
+        assert_eq!(info.bRejoinAfterKickRequiresInvite, 1);
+        assert_eq!(info.bAllowJoinById, 1);
+        unsafe { free(info_ptr) };
+
+        // Internal flag lookup by key returns NOT_FOUND; game attr succeeds.
+        let mut attr_ptr = 0usize;
+        assert_eq!(unsafe { details_attr_by_key(dh, &abi::PtrOptions { ApiVersion: 1, Value: c"\x01eos:rtc".as_ptr() as usize }, &mut attr_ptr) }, NOT_FOUND);
+        assert_eq!(unsafe { details_attr_by_key(dh, &abi::PtrOptions { ApiVersion: 1, Value: c"mode".as_ptr() as usize }, &mut attr_ptr) }, SUCCESS);
+        unsafe { free(attr_ptr) };
+        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 0 }, &mut attr_ptr) }, SUCCESS);
+        unsafe { free(attr_ptr) };
+        assert_eq!(unsafe { details_attr_by_index(dh, &abi::U32Options { ApiVersion: 1, Value: 1 }, &mut attr_ptr) }, INVALID_PARAMETERS);
+
+        // Member attributes and member info.
+        assert_eq!(unsafe { details_member_attr_count(dh, &abi::PtrOptions { ApiVersion: 1, Value: ids::puid(owner) }) }, 1);
+        assert_eq!(unsafe { details_member_attr_by_key(dh, &abi::TargetAttrKeyOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrKey: c"ready".as_ptr() }, &mut attr_ptr) }, SUCCESS);
+        unsafe { free(attr_ptr) };
+        assert_eq!(unsafe { details_member_attr_by_index(dh, &abi::TargetAttrIndexOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrIndex: 0 }, &mut attr_ptr) }, SUCCESS);
+        unsafe { free(attr_ptr) };
+        assert_eq!(unsafe { details_member_attr_by_index(dh, &abi::TargetAttrIndexOptions { ApiVersion: 1, TargetUserId: ids::puid(owner), AttrIndex: 3 }, &mut attr_ptr) }, INVALID_PARAMETERS);
+
+        let mut minfo_ptr = 0usize;
+        assert_eq!(unsafe { details_member_info(dh, &abi::PtrOptions { ApiVersion: 1, Value: ids::puid(guest) }, &mut minfo_ptr) }, SUCCESS);
+        unsafe { free(minfo_ptr) };
+        assert_eq!(unsafe { details_member_info(dh, &abi::PtrOptions { ApiVersion: 1, Value: 0xBAD }, &mut minfo_ptr) }, NOT_FOUND);
+
+        unsafe { details_release(dh) };
+    }
+
+    #[test]
+    fn notify_dispatches_all_member_status_codes() {
+        use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+        static LAST_STATUS: AtomicI32 = AtomicI32::new(-1);
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn on_status(info: *const abi::LobbyMemberStatusInfo) {
+            LAST_STATUS.store(unsafe { (*info).CurrentStatus }, Ordering::SeqCst);
+            COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+        let lid = unsafe { notify_member_status(0, 0, 1, on_status as *const () as usize) };
+        let peer = peerparty_core::PeerId([0x43; 16]);
+        for (status, expected) in [
+            (MemberStatus::Joined, 0),
+            (MemberStatus::Left, 1),
+            (MemberStatus::Disconnected, 2),
+            (MemberStatus::Kicked, 3),
+            (MemberStatus::Promoted, 4),
+            (MemberStatus::Closed, 5),
+        ] {
+            notify(&Event::MemberStatus { lobby: "status-lob".into(), member: peer, status });
+            assert_eq!(LAST_STATUS.load(Ordering::SeqCst), expected);
+        }
+        assert_eq!(COUNT.load(Ordering::SeqCst), 6);
+        unsafe { remove_notify(0, lid) };
     }
 }

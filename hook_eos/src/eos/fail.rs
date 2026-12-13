@@ -341,4 +341,93 @@ mod tests {
         let s = unsafe { &*(i.as_ptr() as *const Plain) };
         assert_eq!((s.result, s.client_data), (result::NO_CONNECTION, 0xC0DE));
     }
+
+    #[test]
+    fn handler_rejects_pass_and_out_of_range_slot_counts() {
+        assert!(handler(Class::Pass, 4).is_none());
+        assert!(handler(Class::Async, 0).is_none());
+        assert!(handler(Class::Async, 3).is_none());
+        assert!(handler(Class::AsyncAfterPtr, 3).is_none());
+        assert!(handler(Class::AsyncAfterU32, 3).is_none());
+        assert!(handler(Class::Result, 11).is_none());
+        assert!(handler(Class::Zero, 255).is_none());
+        assert!(handler(Class::Async, 4).is_some());
+        assert!(handler(Class::AsyncAfterPtr, 4).is_some());
+        assert!(handler(Class::AsyncAfterU32, 4).is_some());
+    }
+
+    #[test]
+    fn handler_shapes_cover_result_zero_void_and_copy_edge_cases() {
+        let res: unsafe extern "system" fn(usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Result, 2).unwrap()) };
+        assert_eq!(unsafe { res(1, 2) }, result::NO_CONNECTION as usize);
+
+        let zero: unsafe extern "system" fn(usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Zero, 2).unwrap()) };
+        assert_eq!(unsafe { zero(1, 2) }, 0);
+
+        let void_fn: unsafe extern "system" fn(usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Void, 1).unwrap()) };
+        assert_eq!(unsafe { void_fn(1) }, 0);
+
+        // Copy(i) where i >= slots returns NOT_FOUND without touching memory.
+        let copy_oob: unsafe extern "system" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Copy(3), 3).unwrap()) };
+        assert_eq!(unsafe { copy_oob(1, 2, 0x1234) }, result::NOT_FOUND as usize);
+
+        // Copy(i) with null out pointer returns NOT_FOUND safely.
+        let copy_null: unsafe extern "system" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Copy(2), 3).unwrap()) };
+        assert_eq!(unsafe { copy_null(1, 2, 0) }, result::NOT_FOUND as usize);
+
+        // Copy with unsupported index falls back to Result (NO_CONNECTION).
+        let copy_other: unsafe extern "system" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Copy(9), 3).unwrap()) };
+        assert_eq!(unsafe { copy_other(1, 2, 3) }, result::NO_CONNECTION as usize);
+    }
+
+    #[test]
+    fn async_handler_delivers_no_connection_and_client_data_on_tick() {
+        use std::sync::atomic::AtomicI32;
+        static GOT_RES: AtomicI32 = AtomicI32::new(-1);
+        static GOT_CD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "system" fn cb(info: *const super::super::abi::Completion) {
+            let info = unsafe { &*info };
+            GOT_RES.store(info.ResultCode, Ordering::SeqCst);
+            GOT_CD.store(info.ClientData, Ordering::SeqCst);
+        }
+        let h: unsafe extern "system" fn(usize, usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(handler(Class::Async, 4).unwrap()) };
+        // Null callback is a safe no-op.
+        assert_eq!(unsafe { h(0, 0, 0x1111, 0) }, 0);
+        assert_eq!(unsafe { h(0, 0, 0xBEEF, cb as *const () as usize) }, 0);
+        super::super::run_later();
+        assert_eq!(GOT_RES.load(Ordering::SeqCst), result::NO_CONNECTION);
+        assert_eq!(GOT_CD.load(Ordering::SeqCst), 0xBEEF);
+    }
+
+    #[test]
+    fn eos_table_is_sorted_unique_and_every_non_pass_entry_has_a_handler() {
+        let table = super::super::table::TABLE;
+        assert!(!table.is_empty());
+        for pair in table.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "TABLE must be strictly sorted for binary_search: {} >= {}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for &(name, class, slots) in table {
+            assert!(name.starts_with("EOS_"), "unexpected export name {name}");
+            if class == Class::Pass {
+                assert!(handler(class, slots).is_none());
+            } else {
+                assert!(
+                    handler(class, slots).is_some(),
+                    "missing handler for {name} ({class:?}, slots={slots})"
+                );
+            }
+        }
+    }
 }
