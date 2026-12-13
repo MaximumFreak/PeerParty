@@ -168,11 +168,14 @@ pub struct SavesServices {
 #[derive(Clone, Copy)]
 pub struct ProcessServices {
     pub child_sdk_loaded: fn(&str),
+    pub screen_prefs_get_value_hooked: fn() -> bool,
+    pub screen_prefs_is_default: fn(&str) -> Option<bool>,
     pub swap_register: SwapRegisterFn,
     pub swap_patch_imports: fn(),
     pub swap_importers_patched: fn(usize) -> usize,
     pub watch_stop: fn(&str) -> !,
     pub window_session_slot: fn() -> Option<u32>,
+    pub window_virtual_size: fn() -> Option<(u32, u32)>,
 }
 
 /// Cross-SDK bridge callbacks shared between hook crates.
@@ -182,7 +185,17 @@ pub struct BridgeServices {
     pub curl_xcurl_traced: fn() -> bool,
     pub demonware_active: fn() -> bool,
     pub demonware_app_ticket: fn(u64, &[u8]) -> Vec<u8>,
+    pub demonware_harvest_wanted: fn() -> bool,
+    pub demonware_note_lpc_write: fn(&str, bool),
     pub eos_product_user_id: fn(PeerId) -> String,
+    pub gfwl_active: fn() -> bool,
+    pub gfwl_peer_xuid: fn(PeerId) -> u64,
+    pub input_refuse_open_w: fn(*const u16) -> bool,
+    pub input_opened_w: fn(*const u16, isize),
+    pub input_refuse_open_a: fn(*const u8) -> bool,
+    pub input_opened_a: fn(*const u8, isize),
+    pub playfab_entity_of: fn(PeerId) -> String,
+    pub steam_lan_steam_id: fn(PeerId) -> u64,
     pub ugs_wanted: fn() -> bool,
     pub xboxlive_learn: fn(u64),
     pub xboxlive_my_xuid: fn() -> Option<u64>,
@@ -246,6 +259,18 @@ pub mod demonware {
             })
         }
     }
+
+    pub mod storage {
+        pub fn harvest_wanted() -> bool {
+            super::super::host().is_some_and(|h| (h.bridges.demonware_harvest_wanted)())
+        }
+
+        pub fn note_lpc_write(path: &str, finalized: bool) {
+            if let Some(h) = super::super::host() {
+                (h.bridges.demonware_note_lpc_write)(path, finalized);
+            }
+        }
+    }
 }
 
 pub mod eos {
@@ -253,6 +278,49 @@ pub mod eos {
 
     pub fn product_user_id(peer: PeerId) -> String {
         super::host().map_or_else(|| peer.hex(), |h| (h.bridges.eos_product_user_id)(peer))
+    }
+}
+
+pub mod gfwl {
+    pub fn active() -> bool {
+        super::host().is_some_and(|h| (h.bridges.gfwl_active)())
+    }
+
+    pub mod state {
+        use peerparty_core::PeerId;
+
+        pub fn peer_xuid(peer: PeerId) -> u64 {
+            super::super::host().map_or_else(
+                || {
+                    let low =
+                        u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]) as u64;
+                    0x0009_0000_0000_0000 | low.max(1)
+                },
+                |h| (h.bridges.gfwl_peer_xuid)(peer),
+            )
+        }
+    }
+}
+
+pub mod input {
+    pub fn refuse_open_w(name: *const u16) -> bool {
+        super::host().is_some_and(|h| (h.bridges.input_refuse_open_w)(name))
+    }
+
+    pub fn opened_w(name: *const u16, handle: isize) {
+        if let Some(h) = super::host() {
+            (h.bridges.input_opened_w)(name, handle);
+        }
+    }
+
+    pub fn refuse_open_a(name: *const u8) -> bool {
+        super::host().is_some_and(|h| (h.bridges.input_refuse_open_a)(name))
+    }
+
+    pub fn opened_a(name: *const u8, handle: isize) {
+        if let Some(h) = super::host() {
+            (h.bridges.input_opened_a)(name, handle);
+        }
     }
 }
 
@@ -690,9 +758,57 @@ pub mod watch {
     }
 }
 
+pub mod playfab {
+    use peerparty_core::PeerId;
+
+    pub fn entity_of(peer: PeerId) -> String {
+        super::host().map_or_else(
+            || peer.0[..8].iter().map(|b| format!("{b:02X}")).collect(),
+            |h| (h.bridges.playfab_entity_of)(peer),
+        )
+    }
+}
+
+pub mod screen_prefs {
+    pub fn get_value_hooked() -> bool {
+        super::host().is_some_and(|h| (h.process.screen_prefs_get_value_hooked)())
+    }
+
+    pub fn is_default(name: &str) -> Option<bool> {
+        super::host().map_or_else(
+            || {
+                let rest = name.strip_prefix("Screenmanager ")?;
+                Some(rest.contains(" Default_h"))
+            },
+            |h| (h.process.screen_prefs_is_default)(name),
+        )
+    }
+}
+
+pub mod steam {
+    pub mod ids {
+        use peerparty_core::PeerId;
+
+        pub fn lan_steam_id(peer: PeerId) -> u64 {
+            super::super::host().map_or_else(
+                || {
+                    let b = [peer.0[0], peer.0[1], peer.0[2], peer.0[3]];
+                    let account = u32::from_le_bytes(b) | 0x8000_0000;
+                    (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+                },
+                |h| (h.bridges.steam_lan_steam_id)(peer),
+            )
+        }
+    }
+}
+
 pub mod window {
     pub fn session_slot() -> Option<u32> {
         super::host().and_then(|h| (h.process.window_session_slot)())
+    }
+
+    pub fn virtual_size() -> Option<(u32, u32)> {
+        super::host().and_then(|h| (h.process.window_virtual_size)())
     }
 }
 

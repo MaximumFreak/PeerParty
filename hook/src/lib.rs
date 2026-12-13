@@ -20,7 +20,7 @@ mod msghook;
 mod net;
 mod overlay;
 mod pointer;
-mod saves;
+pub(crate) use peerparty_hook_saves::saves;
 mod screen_prefs;
 mod voice;
 mod vr;
@@ -204,18 +204,33 @@ pub(crate) fn register_host_services() {
         },
         process: ProcessServices {
             child_sdk_loaded: child::sdk_loaded,
+            screen_prefs_get_value_hooked: screen_prefs::get_value_hooked,
+            screen_prefs_is_default: |name| {
+                screen_prefs::screen_value(name).map(|s| s == screen_prefs::Screen::Default)
+            },
             swap_register: sys::swap::register,
             swap_patch_imports: sys::swap::patch_imports,
             swap_importers_patched: sys::swap::importers_patched,
             watch_stop: watch::stop,
             window_session_slot: window::session_slot,
+            window_virtual_size: window::virtual_size,
         },
         bridges: BridgeServices {
             curl_trace: curl::trace,
             curl_xcurl_traced: curl::xcurl_traced,
             demonware_active: demonware::active,
             demonware_app_ticket: demonware::auth::app_ticket,
+            demonware_harvest_wanted: demonware::storage::harvest_wanted,
+            demonware_note_lpc_write: demonware::storage::note_lpc_write,
             eos_product_user_id: eos::product_user_id,
+            gfwl_active: gfwl::active,
+            gfwl_peer_xuid: gfwl::state::peer_xuid,
+            input_refuse_open_w: input::refuse_open_w,
+            input_opened_w: input::opened_w,
+            input_refuse_open_a: input::refuse_open_a,
+            input_opened_a: input::opened_a,
+            playfab_entity_of: playfab::entity_of,
+            steam_lan_steam_id: steam::ids::lan_steam_id,
             ugs_wanted: ugs::wanted,
             xboxlive_learn: xboxlive::learn,
             xboxlive_my_xuid: xboxlive::my_xuid,

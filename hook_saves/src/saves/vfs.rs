@@ -433,7 +433,7 @@ pub fn route(path: &str, intent: Intent) -> Route {
 
 /// Wide-string fast path for `route`, avoiding the UTF-16 -> UTF-8 -> UTF-16 round-trip
 /// (and skipping string decoding completely on Player 1 read-only calls).
-pub unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
+pub(crate) unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
     let Some(st) = state() else {
         return Route::Same;
     };
