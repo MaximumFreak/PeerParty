@@ -145,10 +145,9 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
             .players
             .get(self.players_tab.active_copy)
             .is_some_and(|p| p.gone)
+            && let Some(live_p) = view.players.iter().find(|p| !p.gone)
         {
-            if let Some(live_p) = view.players.iter().find(|p| !p.gone) {
-                self.players_tab.active_copy = live_p.index;
-            }
+            self.players_tab.active_copy = live_p.index;
         }
         self.players_tab.active_copy
     }

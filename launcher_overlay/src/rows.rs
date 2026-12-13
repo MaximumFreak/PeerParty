@@ -11,7 +11,6 @@ use peerparty_launcher_ui_kit::icons::Icon;
 impl Overlay {
     /// Problems that keep other players out: the firewall (fixed from here), players on
     /// this network we can't reach.
-
     pub(super) fn problems(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(fw) = &self.firewall {

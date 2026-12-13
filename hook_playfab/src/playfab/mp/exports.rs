@@ -165,7 +165,7 @@ pub(super) static TICKS: AtomicUsize = AtomicUsize::new(0);
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn mp_start_lobby(_0: usize, count: *mut u32, changes: *mut usize) -> i32 {
         let _ = std::panic::catch_unwind(|| {
-            if net::lan().is_some() && TICKS.fetch_add(1, Ordering::Relaxed) % 256 == 0 {
+            if net::lan().is_some() && TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
                 crate::host::swap::patch_imports();
             }
         });

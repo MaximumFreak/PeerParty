@@ -43,7 +43,7 @@ pub fn parse_mode_line(line: &str) -> Option<(u32, u32, u32)> {
                 .parse()
                 .ok()
         })
-        .filter(|&n| n >= 24 && n <= 500)
+        .filter(|&n| (24..=500).contains(&n))
         .unwrap_or(60);
     Some((w, h, hz))
 }
@@ -418,7 +418,10 @@ pub fn output_has_per_output_dpi(name: &str) -> bool {
 /// Reads KDE per-output scale maps from environment (`QT_SCREEN_SCALE_FACTORS`) and user
 /// config (`~/.config/kdeglobals`, `~/.config/kwinoutputconfig.json`).
 #[cfg(unix)]
-fn read_kde_scale_maps() -> (Vec<(String, f32)>, Vec<(String, f32)>) {
+type ScaleEntries = Vec<(String, f32)>;
+
+#[cfg(unix)]
+fn read_kde_scale_maps() -> (ScaleEntries, ScaleEntries) {
     let mut qt = std::env::var("QT_SCREEN_SCALE_FACTORS")
         .ok()
         .map(|raw| parse_qt_screen_scale_factors(&raw))
@@ -905,10 +908,8 @@ pub mod wayland_outputs {
                         self.int_scale = factor;
                     }
                 }
-                wl_output::Event::Name { name } => {
-                    if !name.trim().is_empty() {
-                        self.name = name.trim().to_string();
-                    }
+                wl_output::Event::Name { name } if !name.trim().is_empty() => {
+                    self.name = name.trim().to_string();
                 }
                 _ => {}
             }
@@ -931,10 +932,10 @@ pub mod wayland_outputs {
                         size_changed = true;
                     }
                 }
-                zxdg_output_v1::Event::Name { name } => {
-                    if self.name.is_empty() && !name.trim().is_empty() {
-                        self.name = name.trim().to_string();
-                    }
+                zxdg_output_v1::Event::Name { name }
+                    if self.name.is_empty() && !name.trim().is_empty() =>
+                {
+                    self.name = name.trim().to_string();
                 }
                 _ => {}
             }
@@ -1266,25 +1267,25 @@ mod xrandr {
                 *mut c_uint,
             ) -> c_int,
         >,
-        get_window_property: Option<
-            unsafe extern "C" fn(
-                *mut Display,
-                Window,
-                c_ulong,
-                c_long,
-                c_long,
-                c_int,
-                c_ulong,
-                *mut c_ulong,
-                *mut c_int,
-                *mut c_ulong,
-                *mut c_ulong,
-                *mut *mut u8,
-            ) -> c_int,
-        >,
+        get_window_property: Option<XGetWindowPropertyFn>,
         xfree: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
         rdb_string: Option<unsafe extern "C" fn(*mut Display) -> *const c_char>,
     }
+
+    type XGetWindowPropertyFn = unsafe extern "C" fn(
+        *mut Display,
+        Window,
+        c_ulong,
+        c_long,
+        c_long,
+        c_int,
+        c_ulong,
+        *mut c_ulong,
+        *mut c_int,
+        *mut c_ulong,
+        *mut c_ulong,
+        *mut *mut u8,
+    ) -> c_int;
 
     #[repr(C)]
     struct XTransform {

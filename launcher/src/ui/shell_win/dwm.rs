@@ -187,7 +187,12 @@ pub(super) fn dwm_flush() {
 pub(super) fn create_icon(size: usize) -> HICON {
     let rgba = crate::icon_art::icon_rgba(size);
     let mut bgra = vec![0u8; rgba.len()];
-    for (src, dst) in rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
+    for (src, dst) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0)
+    {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];

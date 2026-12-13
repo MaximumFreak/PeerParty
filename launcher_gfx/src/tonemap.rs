@@ -129,25 +129,40 @@ pub fn to_bgra(
         match format {
             87 | 91 | 88 | 93 if s.len() >= row => {
                 // Word-wise OR of 0xFF00_0000 so LLVM auto-vectorizes the alpha-force pass.
-                for (o, i) in d.chunks_exact_mut(4).zip(s[..row].chunks_exact(4)) {
-                    let px = u32::from_le_bytes([i[0], i[1], i[2], i[3]]) | 0xFF00_0000;
-                    o.copy_from_slice(&px.to_le_bytes());
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s[..row].as_chunks::<4>().0)
+                {
+                    let px = u32::from_le_bytes(*i) | 0xFF00_0000;
+                    *o = px.to_le_bytes();
                 }
             }
             28 | 29 if s.len() >= row => {
-                for (o, i) in d.chunks_exact_mut(4).zip(s[..row].chunks_exact(4)) {
-                    let px = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s[..row].as_chunks::<4>().0)
+                {
+                    let px = u32::from_le_bytes(*i);
                     let bgra = (px & 0x0000_FF00)
                         | ((px & 0x0000_00FF) << 16)
                         | ((px & 0x00FF_0000) >> 16)
                         | 0xFF00_0000;
-                    o.copy_from_slice(&bgra.to_le_bytes());
+                    *o = bgra.to_le_bytes();
                 }
             }
             24 if s.len() >= row => {
                 let hdr10 = color_space == COLOR_SPACE_HDR10;
-                for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                    let v = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s.as_chunks::<4>().0)
+                {
+                    let v = u32::from_le_bytes(*i);
                     let (r, g, b) = (
                         (v & 0x3ff) as usize,
                         ((v >> 10) & 0x3ff) as usize,
@@ -158,14 +173,19 @@ pub fn to_bgra(
                     } else {
                         [(b >> 2) as u8, (g >> 2) as u8, (r >> 2) as u8, 255]
                     };
-                    o.copy_from_slice(&px);
+                    *o = px;
                 }
             }
             10 if s.len() >= w * 8 => {
                 let k = 80.0 / HDR_WHITE_NITS;
-                for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(8)) {
+                for (o, i) in d
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(s.as_chunks::<8>().0)
+                {
                     let c = |n: usize| half(u16::from_le_bytes([i[n], i[n + 1]])) * k;
-                    o.copy_from_slice(&encode(t, [c(0), c(2), c(4)]));
+                    *o = encode(t, [c(0), c(2), c(4)]);
                 }
             }
             _ => return,

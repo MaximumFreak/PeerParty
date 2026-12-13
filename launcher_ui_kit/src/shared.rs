@@ -474,7 +474,7 @@ mod tests {
             HoldStep::Holding(Some(pad::Haptic::Tick))
         );
         let mid_p = h.progress(t1 + Duration::from_millis(300));
-        assert!(mid_p >= 0.5 && mid_p < 1.0);
+        assert!((0.5..1.0).contains(&mid_p));
         // Subsequent mid-hold frame does not re-emit midpoint tick.
         assert_eq!(
             h.step_target(Some(btn_a), true, t1 + Duration::from_millis(400)),

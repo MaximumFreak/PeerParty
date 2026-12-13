@@ -466,11 +466,11 @@ mod runtime {
                                 _ => {}
                             }
                         }
-                        if mouse_dev.is_some_and(|d| d != device) {
-                            if let Some(prev) = mouse_dev {
-                                st.engine.apply_mouse(prev, &mouse_batch);
-                                mouse_batch.clear();
-                            }
+                        if let Some(prev) = mouse_dev
+                            && prev != device
+                        {
+                            st.engine.apply_mouse(prev, &mouse_batch);
+                            mouse_batch.clear();
                         }
                         mouse_dev = Some(device);
                         mouse_batch.push(ev);

@@ -768,7 +768,7 @@ impl LayoutStudio {
                             Axis::Horizontal => egui::CursorIcon::ResizeVertical,
                         })
                     } else if let Some((_, edges)) = hit_pane_edges_on(
-                        &shown_slots(&self.slots, &shown),
+                        &shown_slots(&self.slots, shown),
                         active_mon,
                         mon_count,
                         local_cursor,
@@ -794,7 +794,7 @@ impl LayoutStudio {
                 });
                 self.dirty = true;
             } else if let Some((pane, edges)) = hit_pane_edges_on(
-                &shown_slots(&self.slots, &shown),
+                &shown_slots(&self.slots, shown),
                 active_mon,
                 mon_count,
                 local_cursor,

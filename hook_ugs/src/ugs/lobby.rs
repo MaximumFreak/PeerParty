@@ -179,10 +179,8 @@ fn data_entry(v: &Json, lobby_data: bool) -> Json {
         .unwrap_or("public")
         .to_ascii_lowercase();
     let mut e = vec![("value", value), ("visibility", Json::str(vis))];
-    if lobby_data {
-        if let Some(i) = v.get("index").as_str() {
-            e.push(("index", Json::str(i.to_ascii_uppercase())));
-        }
+    if lobby_data && let Some(i) = v.get("index").as_str() {
+        e.push(("index", Json::str(i.to_ascii_uppercase())));
     }
     Json::obj(e)
 }

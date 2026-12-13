@@ -403,14 +403,12 @@ pub(crate) fn sync_cloak(hwnd: usize) {
         let _ = apply_dwm_cloak(cur, false);
         CLOAKED_HWND.store(0, Ordering::Release);
     }
-    if target != 0 {
-        if apply_dwm_cloak(target, true) {
-            CLOAKED_HWND.store(target, Ordering::Release);
-            if !CLOAK_LOGGED.swap(true, Ordering::Relaxed) {
-                log!(
-                    "video: DWM-cloaked game pane window 0x{target:x} while compositor presents shared textures"
-                );
-            }
+    if target != 0 && apply_dwm_cloak(target, true) {
+        CLOAKED_HWND.store(target, Ordering::Release);
+        if !CLOAK_LOGGED.swap(true, Ordering::Relaxed) {
+            log!(
+                "video: DWM-cloaked game pane window 0x{target:x} while compositor presents shared textures"
+            );
         }
     }
 }
@@ -871,7 +869,7 @@ impl FrameTimeWindow {
         }
         let dt = now_us - prev;
         // Ignore multi-second stalls (loading screen / alt-tab) from polluting steady pacing.
-        if dt < 100 || dt > 1_000_000 {
+        if !(100..=1_000_000).contains(&dt) {
             return None;
         }
         self.samples[self.cursor] = dt as u32;
@@ -2260,7 +2258,6 @@ pub(crate) mod tests {
     }
 
     /// A Direct3D 11 frame goes into a shared texture another device opens: the pixels
-
     /// arrive, the content fence reaches the published value, and the slots go round.
     #[test]
     fn d3d11_frames_reach_another_device() {
@@ -2507,7 +2504,6 @@ pub(crate) mod tests {
     }
 
     /// A Direct3D 12 frame (a texture cleared red on a WARP device's queue) goes into a
-
     /// shared committed texture that a Direct3D 11 device opens, as the session does.
     #[test]
     fn d3d12_frames_reach_a_d3d11_device() {
@@ -2811,7 +2807,7 @@ pub(crate) mod tests {
         let t2 = std::time::Instant::now();
         pace();
         let ms = t2.elapsed().as_millis();
-        assert!(ms >= 20 && ms < 200, "safety timeout bounded ({ms} ms)");
+        assert!((20..200).contains(&ms), "safety timeout bounded ({ms} ms)");
 
         // Half-rate VSync divisor scales the safety timeout above 35 ms so a 60 Hz / 2
         // compositor present (~33 ms) waits cleanly without timing out early.
@@ -2826,7 +2822,7 @@ pub(crate) mod tests {
         signaler2.join().unwrap();
         let half_ms = t_half.elapsed().as_millis();
         assert!(
-            half_ms >= 38 && half_ms < 200,
+            (38..200).contains(&half_ms),
             "half-rate divisor waited for signal ({half_ms} ms)"
         );
         with_ring(|h| h.set_sync_divisor(1));
@@ -2842,7 +2838,7 @@ pub(crate) mod tests {
         pace();
         let cap_ms = t3.elapsed().as_millis();
         assert!(
-            cap_ms >= 18 && cap_ms < 120,
+            (18..120).contains(&cap_ms),
             "FPS cap waited ~25 ms ({cap_ms} ms)"
         );
 

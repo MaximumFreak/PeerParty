@@ -160,18 +160,18 @@ mod tests {
                 .zip(&whole.canvas.px)
                 .filter(|(a, b)| a != b)
                 .count();
-            if differ > 0 {
-                if let Some(d) = std::env::var_os("PEERPARTY_PREVIEW_DIR") {
-                    for (name, c) in [("fast", &fast.canvas), ("whole", &whole.canvas)] {
-                        let rgba: Vec<u8> =
-                            c.px.iter()
-                                .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255])
-                                .collect();
-                        image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-                            .unwrap()
-                            .save(std::path::Path::new(&d).join(format!("render-{name}.png")))
-                            .unwrap();
-                    }
+            if differ > 0
+                && let Some(d) = std::env::var_os("PEERPARTY_PREVIEW_DIR")
+            {
+                for (name, c) in [("fast", &fast.canvas), ("whole", &whole.canvas)] {
+                    let rgba: Vec<u8> =
+                        c.px.iter()
+                            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255])
+                            .collect();
+                    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+                        .unwrap()
+                        .save(std::path::Path::new(&d).join(format!("render-{name}.png")))
+                        .unwrap();
                 }
             }
             assert_eq!(

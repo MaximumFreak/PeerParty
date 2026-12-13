@@ -220,13 +220,15 @@ fn seq_newer(a: u32, b: u32) -> bool {
     a != b && (a.wrapping_sub(b) & 0xff_ffff) < 0x80_0000
 }
 
+type ReadySlot = (u64, u32, usize, u64);
+
 impl RingHeader {
     /// The header of the block at `ptr`, `len` bytes long (None if too short or misaligned).
     ///
     /// # Safety
     /// `ptr` must stay valid for `len` bytes for as long as the returned reference.
     pub unsafe fn from_raw<'a>(ptr: *const u8, len: usize) -> Option<&'a RingHeader> {
-        if ptr.is_null() || len < BLOCK_SIZE || ptr as usize % 8 != 0 {
+        if ptr.is_null() || len < BLOCK_SIZE || !(ptr as usize).is_multiple_of(8) {
             return None;
         }
         Some(unsafe { &*(ptr as *const RingHeader) })
@@ -480,8 +482,8 @@ impl RingHeader {
         &self,
         generation: u32,
         mut is_ready: impl FnMut(u64) -> bool,
-    ) -> (Option<(u64, u32, usize, u64)>, Option<u64>) {
-        let mut best: Option<(u64, u32, usize, u64)> = None;
+    ) -> (Option<ReadySlot>, Option<u64>) {
+        let mut best: Option<ReadySlot> = None;
         let mut earliest_pending: Option<u64> = None;
         for s in 0..SLOTS {
             let raw = self.slot_frame[s].load(Ordering::SeqCst);

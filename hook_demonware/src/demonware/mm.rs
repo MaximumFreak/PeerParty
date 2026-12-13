@@ -162,7 +162,7 @@ impl Session {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -203,10 +203,10 @@ fn all_sessions() -> Vec<Session> {
     let prefix = key_prefix();
     for (peer, _) in lan.peers() {
         for (k, v) in lan.presence(peer) {
-            if k.starts_with(&prefix) {
-                if let Some(s) = Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id)) {
-                    out.push(s);
-                }
+            if k.starts_with(&prefix)
+                && let Some(s) = Session::decode(&v).filter(|s| !out.iter().any(|o| o.id == s.id))
+            {
+                out.push(s);
             }
         }
     }
@@ -265,12 +265,12 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
                 r.u32()?;
             }
             let mut mine = crate::sys::lock(&MINE);
-            if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id) {
-                if let Some(s) = Session::from_info(id, r.rest()) {
-                    e.insert(s);
-                    drop(mine);
-                    publish();
-                }
+            if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
+                && let Some(s) = Session::from_info(id, r.rest())
+            {
+                e.insert(s);
+                drop(mine);
+                publish();
             }
             Some(Vec::new())
         }

@@ -1369,8 +1369,6 @@ pub fn bottom_hint_bar(
     shown
 }
 
-/// Resolves the launching stage preview slots from `--layout` in `args`, falling back
-
 #[cfg(test)]
 mod tests {
     use super::*;

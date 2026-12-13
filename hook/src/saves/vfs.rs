@@ -387,12 +387,11 @@ fn as_game_path(p: &Path) -> String {
 }
 
 fn ensure_parent(p: &Path) {
-    if let Some(parent) = p.parent() {
-        if !parent.is_dir() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                log!("saves: {} couldn't be made ({e})", parent.display());
-            }
-        }
+    if let Some(parent) = p.parent()
+        && !parent.is_dir()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        log!("saves: {} couldn't be made ({e})", parent.display());
     }
 }
 

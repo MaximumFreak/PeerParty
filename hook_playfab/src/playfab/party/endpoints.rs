@@ -65,10 +65,8 @@ crate::sys::ffi::ffi_fn! {
             async_id,
         });
         drop(s);
-        if pending {
-            if let Some(lan) = net::lan() {
-                let _ = lan.update(&guid, None, &[], &[auth::AUTH_KEY.to_string()]);
-            }
+        if pending && let Some(lan) = net::lan() {
+            let _ = lan.update(&guid, None, &[], &[auth::AUTH_KEY.to_string()]);
         }
         OK
     }
@@ -421,10 +419,15 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_HANDLE;
         };
         // Published for the owner's checks (auth.rs): it lets in whom it names.
-        if let Some(lan) = net::lan() {
-            if let Err(e) = lan.update(&n.guid, None, &[auth::invitation_attr(&id, &entities, revocability)], &[]) {
-                log!("party-lan invitation on {}: {e:?}", n.guid);
-            }
+        if let Some(lan) = net::lan()
+            && let Err(e) = lan.update(
+                &n.guid,
+                None,
+                &[auth::invitation_attr(&id, &entities, revocability)],
+                &[],
+            )
+        {
+            log!("party-lan invitation on {}: {e:?}", n.guid);
         }
         let creator = s
             .users

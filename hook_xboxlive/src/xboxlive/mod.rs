@@ -343,12 +343,13 @@ pub fn handle(req: &Request) -> (u16, String) {
     }
     let body = Json::parse(&String::from_utf8_lossy(&req.body)).unwrap_or(Json::Null);
     let (status, mut out) = api::route(service, &req.method, &req.path, &body, &directory());
-    if service == "privacy" && status == 200 {
-        if let Some((200, real_answer)) = real::ask(req) {
-            real::learn(&req.method, &req.path, &body, &real_answer);
-            if let Some(merged) = api::merge_privacy(&req.method, &req.path, &out, &real_answer) {
-                out = merged;
-            }
+    if service == "privacy"
+        && status == 200
+        && let Some((200, real_answer)) = real::ask(req)
+    {
+        real::learn(&req.method, &req.path, &body, &real_answer);
+        if let Some(merged) = api::merge_privacy(&req.method, &req.path, &out, &real_answer) {
+            out = merged;
         }
     }
     let shape = shape(&req.path);

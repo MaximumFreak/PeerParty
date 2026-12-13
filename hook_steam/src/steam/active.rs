@@ -240,8 +240,7 @@ fn read_reg_string(h: HKEY, name: &str) -> Option<String> {
         )
     } != 0
         || kind != REG_SZ
-        || len < 2
-        || len > 4096
+        || !(2..=4096).contains(&len)
     {
         return None;
     }
@@ -484,8 +483,10 @@ fn key_is_active_process(key: isize) -> bool {
         return false;
     }
     let units: Vec<u16> = buf[4..end]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     let path = String::from_utf16_lossy(&units);
     is_active_process_key(&path)

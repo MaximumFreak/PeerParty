@@ -45,7 +45,7 @@ fn fmt_mem_compact(mib: u32) -> String {
 }
 
 pub fn fmt_gpu_pct(pct: f32) -> String {
-    if pct >= 0.05 && pct < 1.0 {
+    if (0.05..1.0).contains(&pct) {
         format!("{pct:.1}%")
     } else {
         format!("{pct:>2.0}%")

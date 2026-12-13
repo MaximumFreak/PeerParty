@@ -164,10 +164,8 @@ pub mod input {
             }
             return false;
         }
-        if down && key_down(0x10) && !alt_down() {
-            if WATCHED_HOTKEYS.lock().contains(&vk) {
-                HOTKEY_HIT.store(vk, Ordering::Release);
-            }
+        if down && key_down(0x10) && !alt_down() && WATCHED_HOTKEYS.lock().contains(&vk) {
+            HOTKEY_HIT.store(vk, Ordering::Release);
         }
         false
     }

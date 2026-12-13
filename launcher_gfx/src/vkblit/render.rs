@@ -305,8 +305,8 @@ impl Blitter {
         });
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 
-        if use_gpu {
-            if let Some(drawn) = self.record_gpu(
+        if use_gpu
+            && let Some(drawn) = self.record_gpu(
                 target,
                 size,
                 target_format,
@@ -316,9 +316,9 @@ impl Blitter {
                 valid_ov,
                 overlay_rev,
                 egui_layer,
-            ) {
-                return drawn;
-            }
+            )
+        {
+            return drawn;
         }
         self.record_fallback(
             target,
@@ -746,8 +746,8 @@ impl Blitter {
             let stage_buf = stage.buffer;
             let out_len = size.0 as usize * size.1 as usize * 4;
             let dst = unsafe { std::slice::from_raw_parts_mut(stage_ptr, out_len) };
-            for px in dst.chunks_exact_mut(4) {
-                px.copy_from_slice(&[0, 0, 0, 255]);
+            for px in dst.as_chunks_mut::<4>().0 {
+                *px = [0, 0, 0, 255];
             }
             for &i in &drawn {
                 let Some(p) = self.panes[i].as_ref() else {

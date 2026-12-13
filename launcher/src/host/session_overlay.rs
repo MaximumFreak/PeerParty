@@ -656,12 +656,13 @@ impl SessionHost {
                     }
                     let shift_now = *shift || (global_poll && down(VK_SHIFT));
                     let alt_now = *alt || (global_poll && down(VK_MENU));
-                    if shift_now && !alt_now {
-                        if let Some(k) = hotkeys.iter().position(|(on, k)| *on && *k == vk) {
-                            nav.close = true;
-                            hook_close[k] = true;
-                            continue;
-                        }
+                    if shift_now
+                        && !alt_now
+                        && let Some(k) = hotkeys.iter().position(|(on, k)| *on && *k == vk)
+                    {
+                        nav.close = true;
+                        hook_close[k] = true;
+                        continue;
                     }
                     match vk {
                         0x26 => nav.up = true,

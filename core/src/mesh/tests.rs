@@ -841,8 +841,9 @@ fn writer_drains_cleanly_on_bye_and_retire() {
 
 #[test]
 fn handle_datagram_uses_borrowed_chan_data_fast_path() {
+    type CapturedPacket = (String, u8, bool, Vec<u8>);
     struct CaptureSink {
-        got: Mutex<Vec<(String, u8, bool, Vec<u8>)>>,
+        got: Mutex<Vec<CapturedPacket>>,
         fallback_msgs: AtomicUsize,
     }
     impl Sink for CaptureSink {

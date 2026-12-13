@@ -674,10 +674,12 @@ impl HostWindow {
                 if GetCursorPos(&mut pt) != 0
                     && ScreenToClient(self.hwnd, &mut pt) != 0
                     && GetClientRect(self.hwnd, &mut rc) != 0
+                    && pt.x >= rc.left
+                    && pt.y >= rc.top
+                    && pt.x < rc.right
+                    && pt.y < rc.bottom
                 {
-                    if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
-                        SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
-                    }
+                    SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
                 }
             }
         }

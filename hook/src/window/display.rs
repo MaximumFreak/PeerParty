@@ -134,8 +134,6 @@ pub(super) fn caller_kind(m: usize) -> Caller {
     kind
 }
 
-/// Current pane rectangle, if a split-screen session assigned one.
-
 pub fn spoof_system_metric(index: i32, real: i32, vp: Option<(u32, u32)>) -> i32 {
     let Some((w, h)) = vp else { return real };
     match index {
@@ -144,9 +142,6 @@ pub fn spoof_system_metric(index: i32, real: i32, vp: Option<(u32, u32)>) -> i32
         _ => real,
     }
 }
-
-/// Pure helper: whether a window message represents focus loss that should be suppressed
-/// while `focus_spoof` is enabled.
 
 pub(super) fn patch_monitor_info(mon: isize, mi: *mut MonitorInfo) {
     if mi.is_null() {

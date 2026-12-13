@@ -944,8 +944,10 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
             if unicode {
                 let units: Vec<u16> = arr
                     .4
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_le_bytes(c))
                     .collect();
                 let n = units.iter().position(|&c| c == 0).expect("wide NUL");
                 assert_eq!(String::from_utf16(&units[..n]).unwrap(), custom_str);

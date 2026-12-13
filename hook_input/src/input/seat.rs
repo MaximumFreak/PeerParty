@@ -125,9 +125,9 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
     if multi_changed {
         let mut resting =
             [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
-        for i in 0..count {
+        for (i, slot) in resting.iter_mut().enumerate().take(count) {
             if let Some(p) = snap.pad_at(i) {
-                resting[i] = VirtualPad {
+                *slot = VirtualPad {
                     connected: p.connected,
                     xinput_slot: p.xinput_slot,
                     hid_key: p.hid_key,

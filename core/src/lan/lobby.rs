@@ -428,15 +428,13 @@ impl Lan {
             return Err(LobbyError::NotFound);
         };
         let owner = held.role == Role::Hosting;
-        if owner {
-            if let Some(e) = edited {
-                let l = &mut held.lobby;
-                l.bucket = e.bucket.clone();
-                l.max_members = e.max_members;
-                l.permission = e.permission;
-                l.allow_invites = e.allow_invites;
-                l.attrs = e.attrs.clone();
-            }
+        if owner && let Some(e) = edited {
+            let l = &mut held.lobby;
+            l.bucket = e.bucket.clone();
+            l.max_members = e.max_members;
+            l.permission = e.permission;
+            l.allow_invites = e.allow_invites;
+            l.attrs = e.attrs.clone();
         }
         let Some(mine) = held.lobby.member_mut(me) else {
             return Err(LobbyError::NotMember);
@@ -720,9 +718,7 @@ impl State {
     /// What it returns is the taken owner's lobby state, for the caller to handle now.
     #[must_use]
     pub(super) fn settle_by_id(&mut self, id: &str) -> Option<(PeerId, Msg)> {
-        let Some(mut b) = self.by_id.remove(id) else {
-            return None;
-        };
+        let mut b = self.by_id.remove(id)?;
         let asking = self.joins.contains_key(id)
             && self
                 .lobbies

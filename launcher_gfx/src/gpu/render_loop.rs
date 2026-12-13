@@ -80,9 +80,6 @@ pub(super) fn note_external_osd() {
     }
 }
 
-/// Cached GPU cursor texture for a pane (uploaded from `CursorBitmapSlot` on shape
-/// changes, or built-in crisp arrow fallback tinted with the player's accent outline).
-
 /// A pane on the drawing thread.
 pub(super) struct Pane {
     pub(super) draw: PaneDraw,
@@ -488,12 +485,14 @@ pub(super) fn note_all(panes: &[Pane], line: &str) {
 /// that's its current set's frame taken now (only those are released: an old set's fence
 /// means nothing to the copy now), and a bitmask of visible synced panes that advanced
 /// to a fresh frame on this draw.
+pub(super) type TakenFrames = (bool, Vec<Option<(usize, u64)>>, Vec<bool>, u64);
+
 pub(super) fn take_frames_with_mask(
     r: &mut Renderer,
     panes: &mut [Pane],
     dirty: &mut bool,
     frames: HANDLE,
-) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>, u64) {
+) -> TakenFrames {
     let mut fresh = false;
     let mut synced_fresh_mask = 0u64;
     let mut take: Vec<Option<(usize, u64)>> = Vec::with_capacity(panes.len());
@@ -625,12 +624,15 @@ pub(super) fn take_frames_with_mask(
 }
 
 #[cfg(test)]
+pub(super) type TestTakenFrames = (bool, Vec<Option<(usize, u64)>>, Vec<bool>);
+
+#[cfg(test)]
 pub(super) fn take_frames(
     r: &mut Renderer,
     panes: &mut [Pane],
     dirty: &mut bool,
     frames: HANDLE,
-) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
+) -> TestTakenFrames {
     let (fresh, take, taken, _) = take_frames_with_mask(r, panes, dirty, frames);
     (fresh, take, taken)
 }

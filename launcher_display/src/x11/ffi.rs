@@ -6,6 +6,21 @@ use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 
 use peerparty_launcher_rt::display::MonitorBounds;
 
+pub(super) type XGetWindowPropertyFn = unsafe extern "C" fn(
+    *mut Display,
+    Window,
+    Atom,
+    c_long,
+    c_long,
+    c_int,
+    Atom,
+    *mut Atom,
+    *mut c_int,
+    *mut c_ulong,
+    *mut c_ulong,
+    *mut *mut u8,
+) -> c_int;
+
 pub(super) type Display = c_void;
 pub(super) type Window = c_ulong;
 pub(super) type Atom = c_ulong;
@@ -122,22 +137,7 @@ pub(super) struct X {
             *mut Window,
         ) -> c_int,
     >,
-    pub(super) get_window_property: Option<
-        unsafe extern "C" fn(
-            *mut Display,
-            Window,
-            Atom,
-            c_long,
-            c_long,
-            c_int,
-            Atom,
-            *mut Atom,
-            *mut c_int,
-            *mut c_ulong,
-            *mut c_ulong,
-            *mut *mut u8,
-        ) -> c_int,
-    >,
+    pub(super) get_window_property: Option<XGetWindowPropertyFn>,
     pub(super) delete_property: Option<unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int>,
     pub(super) connection_number: Option<unsafe extern "C" fn(*mut Display) -> c_int>,
     pub(super) warp_pointer: Option<

@@ -187,10 +187,10 @@ pub fn choose(
                 continue;
             }
         }
-        if let Some(want) = &e.file_version {
-            if version != Some(want.as_str()) {
-                continue;
-            }
+        if let Some(want) = &e.file_version
+            && version != Some(want.as_str())
+        {
+            continue;
         }
         if best.is_none_or(|b| e.rank() > entries[b].rank()) {
             best = Some(i);

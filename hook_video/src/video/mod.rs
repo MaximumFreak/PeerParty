@@ -107,7 +107,6 @@ pub fn pane_resized(w: u32, h: u32) {
 }
 
 /// The graphics API PeerParty draws into ("" until a frame has been drawn there).
-
 pub fn api() -> &'static str {
     *crate::sys::lock(&API)
 }
@@ -346,9 +345,7 @@ impl Api {
         if matches!(self.state().load(Ordering::Acquire), HOOKED | FAILED) {
             return None;
         }
-        let Some(_reentry) = TryInstallGuard::enter(self) else {
-            return None;
-        };
+        let _reentry = TryInstallGuard::enter(self)?;
         let _guard = crate::sys::lock(&INSTALL_LOCKS[self as usize]);
         if self.state().load(Ordering::Acquire) != NOT_TRIED {
             return None;
@@ -469,7 +466,6 @@ pub fn is_graphics_module(name: &str) -> bool {
 }
 
 /// The launcher made its overlay frame block: open it and hook the game's presents.
-
 pub fn attach(name: &str) {
     if skipped() {
         return;

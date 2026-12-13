@@ -437,12 +437,12 @@ impl App {
     pub(super) fn reload_prefs(&mut self) {
         // Looked at twice a second, not every frame (a file's time is a system call).
         thread_local!(static CHECKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
-        if let Some((saved, modified)) = self.settings_saver.poll_done() {
-            if !self.settings_saver.in_flight() {
-                self.settings = self.settings.merged_with(&self.settings_base, &saved);
-                self.settings_base = saved;
-                self.settings_seen = modified;
-            }
+        if let Some((saved, modified)) = self.settings_saver.poll_done()
+            && !self.settings_saver.in_flight()
+        {
+            self.settings = self.settings.merged_with(&self.settings_base, &saved);
+            self.settings_base = saved;
+            self.settings_seen = modified;
         }
         if self.settings_saver.in_flight() {
             return;

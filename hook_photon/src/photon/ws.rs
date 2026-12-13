@@ -153,23 +153,26 @@ pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
         return Message::ToServer(msg[7..end].to_vec());
     }
     // An internal operation request (kind 6), code 1: a ping.
-    if msg.len() >= 3 && matches!(msg[0], 0xF3 | 0xFD) && msg[1] & 0x7F == 6 && msg[2] == 1 {
-        if let Ok((Msg::InternalRequest(q), _)) = proto.decode(&msg, None) {
-            let theirs = q
-                .params
-                .iter()
-                .find(|(k, _)| *k == 1)
-                .map(|(_, v)| v.clone())
-                .unwrap_or(Value::Int(0));
-            let resp = Msg::InternalResponse(Response {
-                code: 1,
-                ret: 0,
-                debug: None,
-                params: vec![(1, theirs), (2, Value::Int(server_time))],
-            });
-            if let Ok(bytes) = proto.encode(&resp, None) {
-                return Message::Ping(bytes);
-            }
+    if msg.len() >= 3
+        && matches!(msg[0], 0xF3 | 0xFD)
+        && msg[1] & 0x7F == 6
+        && msg[2] == 1
+        && let Ok((Msg::InternalRequest(q), _)) = proto.decode(&msg, None)
+    {
+        let theirs = q
+            .params
+            .iter()
+            .find(|(k, _)| *k == 1)
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Value::Int(0));
+        let resp = Msg::InternalResponse(Response {
+            code: 1,
+            ret: 0,
+            debug: None,
+            params: vec![(1, theirs), (2, Value::Int(server_time))],
+        });
+        if let Ok(bytes) = proto.encode(&resp, None) {
+            return Message::Ping(bytes);
         }
     }
     Message::ToServer(msg)

@@ -11,20 +11,12 @@ license = "MIT"
 # Shared Clippy configuration so local `cargo clippy` matches CI without passing a
 # long list of `-A` flags on the command line.
 [workspace.lints.clippy]
-collapsible_if = "allow"
-type_complexity = "allow"
-chunks_exact_to_as_chunks = "allow"
-needless_borrow = "allow"
-missing_transmute_annotations = "allow"
-needless_return = "allow"
+# FFI hook detours and egui rendering helpers routinely exceed 7 parameters.
 too_many_arguments = "allow"
-empty_line_after_doc_comments = "allow"
-manual_is_multiple_of = "allow"
-doc_lazy_continuation = "allow"
-manual_range_contains = "allow"
-needless_range_loop = "allow"
-collapsible_match = "allow"
-question_mark = "allow"
+# Extensive FFI vtable, GetProcAddress, and dlsym function-pointer casts.
+missing_transmute_annotations = "allow"
+# FFI function-pointer tables, COM/Win32 callbacks, and UI/layout tuples.
+type_complexity = "allow"
 struct_excessive_bools = "warn"
 
 [workspace.dependencies]

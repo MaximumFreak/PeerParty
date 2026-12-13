@@ -363,12 +363,12 @@ impl Server {
         c.token = Some(token.clone());
         c.user_id = user_id.clone();
         c.app = Some(app.clone());
-        if role != Role::Name {
-            if let Some(s) = secret {
-                // AuthOnce: payload encryption with the secret the name server handed
-                // out (Photon Cloud behaviour; Luxon leaves this out).
-                c.aes = Some(Aes256::new(&s));
-            }
+        if role != Role::Name
+            && let Some(s) = secret
+        {
+            // AuthOnce: payload encryption with the secret the name server handed
+            // out (Photon Cloud behaviour; Luxon leaves this out).
+            c.aes = Some(Aes256::new(&s));
         }
         let mut params = vec![];
         match role {

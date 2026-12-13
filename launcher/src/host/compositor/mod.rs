@@ -228,12 +228,10 @@ impl CompositorWindow {
             .copied()
             .flatten()
             .unwrap_or(self.render_scale);
-        if raw == peerparty_protocol::session::RENDER_SCALE_AUTO {
-            if let Some((w, h)) = self.unscaled_virtual_size(i) {
-                return peerparty_protocol::session::auto_low_power_render_scale_for(
-                    w, h, self.count,
-                );
-            }
+        if raw == peerparty_protocol::session::RENDER_SCALE_AUTO
+            && let Some((w, h)) = self.unscaled_virtual_size(i)
+        {
+            return peerparty_protocol::session::auto_low_power_render_scale_for(w, h, self.count);
         }
         peerparty_protocol::session::resolve_render_scale_for(1280, 800, raw, self.count)
     }
@@ -373,21 +371,19 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            return self
-                .outputs
+            self.outputs
                 .get(m)
                 .and_then(Option::as_ref)
                 .and_then(|w| w.gpu.as_ref())
-                .is_some_and(|g| g.live(i));
+                .is_some_and(|g| g.live(i))
         }
         #[cfg(unix)]
         {
             let m = self.pane_monitor(i);
-            return self
-                .outputs
+            self.outputs
                 .get(m)
                 .and_then(Option::as_ref)
-                .is_some_and(|w| w.live(i));
+                .is_some_and(|w| w.live(i))
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -402,11 +398,10 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let m = self.pane_monitor(i);
-            return self
-                .outputs
+            self.outputs
                 .get(m)
                 .and_then(Option::as_ref)
-                .is_some_and(|w| w.is_dwm_fallback(i));
+                .is_some_and(|w| w.is_dwm_fallback(i))
         }
         #[cfg(not(windows))]
         {
@@ -1471,14 +1466,14 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.hwnd as u64;
             }
-            return self.hwnd();
+            self.hwnd()
         }
         #[cfg(unix)]
         {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.xid();
             }
-            return self.hwnd();
+            self.hwnd()
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -1495,7 +1490,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.hwnd as u64;
             }
-            return self.hwnd();
+            self.hwnd()
         }
         #[cfg(unix)]
         {
@@ -1503,7 +1498,7 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.xid();
             }
-            return self.hwnd();
+            self.hwnd()
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -1525,7 +1520,7 @@ impl CompositorWindow {
             {
                 return Some(h);
             }
-            return self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i));
+            self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i))
         }
         #[cfg(not(windows))]
         {

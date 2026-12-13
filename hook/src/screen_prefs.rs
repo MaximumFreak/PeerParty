@@ -514,17 +514,17 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
     if real == 0 {
         return;
     }
-    if !name.is_null() && f != 0 {
-        if let Ok(n) = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_str()
-            && is_set_resolution(n)
-        {
-            let ours = set_resolution as SetResolution as usize;
-            let (wrapped, first) = note_real(&REAL_SET_RESOLUTION, f, &[ours]);
-            if first {
-                log!("window: the engine registers {n}: the size the game asks for is its pane's");
-            }
-            f = wrapped;
+    if !name.is_null()
+        && f != 0
+        && let Ok(n) = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_str()
+        && is_set_resolution(n)
+    {
+        let ours = set_resolution as SetResolution as usize;
+        let (wrapped, first) = note_real(&REAL_SET_RESOLUTION, f, &[ours]);
+        if first {
+            log!("window: the engine registers {n}: the size the game asks for is its pane's");
         }
+        f = wrapped;
     }
     // Never call a wrapper as the real call (it would call itself); noted above too.
     if real == add_il2cpp as AddInternalCall as usize

@@ -297,10 +297,10 @@ unsafe fn find_load_library(h: HANDLE) -> Result<u32, String> {
             })
         };
         for dll in ["kernel32.dll", "kernelbase.dll"] {
-            if let Some(m) = base_of(dll) {
-                if let Some(addr) = export32(h, m as usize as u32, "LoadLibraryW")? {
-                    return Ok(addr);
-                }
+            if let Some(m) = base_of(dll)
+                && let Some(addr) = export32(h, m as usize as u32, "LoadLibraryW")?
+            {
+                return Ok(addr);
             }
         }
         Err("no 32-bit LoadLibraryW in the game".into())
@@ -423,10 +423,10 @@ unsafe fn hide_import(
                 end = Some(i);
                 break;
             }
-            if let Some(name_addr) = base.checked_add(name_rva) {
-                if read_cstr(h, name_addr)?.eq_ignore_ascii_case(dll_name) {
-                    matches.push(i);
-                }
+            if let Some(name_addr) = base.checked_add(name_rva)
+                && read_cstr(h, name_addr)?.eq_ignore_ascii_case(dll_name)
+            {
+                matches.push(i);
             }
         }
         let (Some(&first), Some(end)) = (matches.first(), end) else {

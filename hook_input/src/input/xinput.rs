@@ -49,15 +49,14 @@ pub(super) fn hook_xinput(dll: &str) -> usize {
         ),
         (100 as *const u8, "XInputGetStateEx", true),
     ] {
-        if let Some(a) = proc_addr(m, name) {
-            if arm_slot(&STATES, a, state_detours(), label, |slot| {
+        if let Some(a) = proc_addr(m, name)
+            && arm_slot(&STATES, a, state_detours(), label, |slot| {
                 STATES_IS_EX[slot].store(is_ex, Ordering::Relaxed);
             })
             .is_some()
-            {
-                names.push(format!("{label} at {a:#x}"));
-                n += 1;
-            }
+        {
+            names.push(format!("{label} at {a:#x}"));
+            n += 1;
         }
     }
     if let Some(a) = proc_addr(m, c"XInputGetKeystroke".as_ptr().cast()) {

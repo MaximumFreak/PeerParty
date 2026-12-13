@@ -467,10 +467,10 @@ pub fn patch_imports() {
                 let f = *cache
                     .entry(imp.name.clone())
                     .or_insert_with(|| answer(*base, *resolve, &imp.name));
-                if let Some(f) = f {
-                    if unsafe { crate::sys::pe::write_slot(imp.slot, f) } {
-                        n += 1;
-                    }
+                if let Some(f) = f
+                    && unsafe { crate::sys::pe::write_slot(imp.slot, f) }
+                {
+                    n += 1;
                 }
             }
             if n > 0 {

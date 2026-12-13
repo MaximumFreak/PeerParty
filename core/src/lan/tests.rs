@@ -1346,7 +1346,7 @@ fn auth_ticket_proof_found_in_suffix_and_padded_buffers() {
 
     // Random or repeated magic bytes without a valid signature are ignored.
     let mut fake = vec![0u8; 256];
-    for chunk in fake[..128].chunks_exact_mut(4) {
+    for chunk in fake[..128].as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(TICKET_MAGIC);
     }
     assert_eq!(check_auth_ticket_bytes(&fake, me), None);

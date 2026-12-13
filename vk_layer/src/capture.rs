@@ -192,10 +192,8 @@ pub(crate) fn find_memory_type(
     let count = (mem_props.memory_type_count as usize).min(vk::VK_MAX_MEMORY_TYPES);
     // Prefer device-local memory first, then fall back to any compatible type.
     for required in [vk::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0] {
-        for i in 0..count {
-            if (type_bits & (1u32 << i)) != 0
-                && (mem_props.memory_types[i].property_flags & required) == required
-            {
+        for (i, mem_type) in mem_props.memory_types[..count].iter().enumerate() {
+            if (type_bits & (1u32 << i)) != 0 && (mem_type.property_flags & required) == required {
                 return Some(i as u32);
             }
         }
@@ -214,6 +212,14 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
     let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
     rc != 0
 }
+
+type CaptureSlots = (
+    Vec<CaptureSlot>,
+    Vec<RawFd>,
+    u64,
+    usize,
+    [DmabufPlane; MAX_PLANES],
+);
 
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
@@ -387,13 +393,7 @@ impl SwapchainCapture {
         can_drm_mod: bool,
         use_fence_fd: bool,
         negotiated: &[(u64, u32)],
-    ) -> Option<(
-        Vec<CaptureSlot>,
-        Vec<RawFd>,
-        u64,
-        usize,
-        [DmabufPlane; MAX_PLANES],
-    )> {
+    ) -> Option<CaptureSlots> {
         let mut slots = Vec::with_capacity(SLOTS);
         let mut export_fds = Vec::with_capacity(SLOTS);
         let mut surface_modifier = DRM_FORMAT_MOD_LINEAR;
@@ -637,7 +637,7 @@ impl SwapchainCapture {
         }
 
         let mut planes = [DmabufPlane::default(); MAX_PLANES];
-        for p in 0..plane_count {
+        for (p, plane) in planes.iter_mut().enumerate().take(plane_count) {
             let aspect_mask = if used_drm_mod {
                 vk::VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p
             } else {
@@ -652,7 +652,7 @@ impl SwapchainCapture {
             unsafe { (funcs.get_image_subresource_layout)(device, image, &subres, &mut layout) };
             let offset = u32::try_from(layout.offset).ok()?;
             let stride = u32::try_from(layout.row_pitch).ok().filter(|&s| s > 0)?;
-            planes[p] = DmabufPlane { offset, stride };
+            *plane = DmabufPlane { offset, stride };
         }
 
         let fd_info = vk::VkMemoryGetFdInfoKHR {

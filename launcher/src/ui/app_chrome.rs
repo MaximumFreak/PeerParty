@@ -285,15 +285,14 @@ impl App {
             && self.view == View::Library
             && !focused
                 .is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
+            && let Some(k) = self.lib.selected.clone()
         {
-            if let Some(k) = self.lib.selected.clone() {
-                self.nav.pad_gate.played(now);
-                if self.settings.prefs.haptics {
-                    self.nav.pads.pulse(pad::Haptic::Launch);
-                }
-                self.play(&k);
-                return;
+            self.nav.pad_gate.played(now);
+            if self.settings.prefs.haptics {
+                self.nav.pads.pulse(pad::Haptic::Launch);
             }
+            self.play(&k);
+            return;
         }
         if fire & (pad::LB | pad::RB) != 0 && !popup {
             let d = if fire & pad::RB != 0 { 1 } else { -1 };
@@ -1308,9 +1307,6 @@ impl App {
     }
 }
 
-/// Text inside a .bat file's line: cmd reads `%` as the start of a variable, even inside
-/// quotes, so one that's meant is written twice.
-
 impl App {
     pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Complete post-`end_pass` focus-delta haptics from the previous frame before this
@@ -1841,10 +1837,8 @@ impl App {
             }
         }
         self.snackbar(&ctx, content);
-        if enter {
-            if let Some(k) = self.lib.selected.clone() {
-                self.play(&k);
-            }
+        if enter && let Some(k) = self.lib.selected.clone() {
+            self.play(&k);
         }
     }
 

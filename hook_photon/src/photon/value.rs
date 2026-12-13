@@ -435,7 +435,7 @@ mod tests {
                 2 => Value::Int((v % 40) as i32),
                 3 => Value::Long((v % 40) as i64),
                 4 => Value::Short((v % 30) as i16),
-                _ => Value::Bool(v % 2 == 0),
+                _ => Value::Bool(v.is_multiple_of(2)),
             }
         };
         let (mut plain, mut fast) = (Table::new(), TableIn::with_capacity(0));

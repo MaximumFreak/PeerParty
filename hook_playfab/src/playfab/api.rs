@@ -1638,6 +1638,7 @@ fn strings(v: &Json) -> Vec<&str> {
 /// - platform lists (PLAT) must overlap when both have one
 /// - every other text attribute both have (a password, a mode) must be equal; a game
 ///   may mark a joiner's copy of a value with a trailing `j`, so that's ignored
+///
 /// Numbers (levels, counts) aren't compared: on a LAN anyone may play anyone.
 pub(crate) fn compatible(a: &str, b: &str) -> bool {
     let (Some(a), Some(b)) = (Json::parse(a), Json::parse(b)) else {

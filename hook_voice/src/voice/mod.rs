@@ -149,7 +149,7 @@ pub struct Opus {
 const OPUS_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 
 fn opus_takes(f: &Frame) -> Option<usize> {
-    if !(1..=2).contains(&f.channels) || f.samples.len() % f.channels as usize != 0 {
+    if !(1..=2).contains(&f.channels) || !f.samples.len().is_multiple_of(f.channels as usize) {
         return None;
     }
     opus_length(f.rate, f.samples.len() / f.channels as usize)
@@ -708,7 +708,7 @@ pub fn decode_audio(b: &[u8]) -> Option<Frame> {
     let payload = &b[6..];
     let frame_bytes = channels as usize * 2;
     // Empty, truncated, or channel-misaligned PCM frames are dropped.
-    if payload.is_empty() || payload.len() % frame_bytes != 0 {
+    if payload.is_empty() || !payload.len().is_multiple_of(frame_bytes) {
         return None;
     }
     // A frame is a few hundredths of a second; one claiming over a second isn't one.
@@ -716,8 +716,10 @@ pub fn decode_audio(b: &[u8]) -> Option<Frame> {
         return None;
     }
     let samples = payload
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| i16::from_le_bytes(c))
         .collect();
     Some(Frame {
         rate,
@@ -1342,7 +1344,7 @@ mod devices {
         let mut acc = [0i32; FRAME * 2];
         let mut q = crate::sys::lock(&QUEUES);
         for queue in q.values_mut() {
-            for o in acc.chunks_exact_mut(2) {
+            for o in acc.as_chunks_mut::<2>().0 {
                 match queue.pop_front() {
                     Some([l, r]) => {
                         o[0] += l as i32;

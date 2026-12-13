@@ -269,10 +269,10 @@ fn install_loader_hooks() {
     let k32 = unsafe { GetModuleHandleW(wide("kernel32.dll").as_ptr()) };
     let find = |sym: &CStr| -> Option<*const ()> {
         for dll in [kb, k32] {
-            if !dll.is_null() {
-                if let Some(p) = unsafe { GetProcAddress(dll, sym.as_ptr().cast()) } {
-                    return Some(p as *const ());
-                }
+            if !dll.is_null()
+                && let Some(p) = unsafe { GetProcAddress(dll, sym.as_ptr().cast()) }
+            {
+                return Some(p as *const ());
             }
         }
         None

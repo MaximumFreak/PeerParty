@@ -250,7 +250,7 @@ fn build_codewords(spec: &VersionSpec, data: &[u8]) -> Vec<u8> {
     }
 
     let mut raw = Vec::with_capacity(total_data);
-    for chunk in bits.chunks_exact(8) {
+    for chunk in bits.as_chunks::<8>().0 {
         let mut b = 0u8;
         for &bit in chunk {
             b = (b << 1) | u8::from(bit);

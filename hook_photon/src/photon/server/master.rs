@@ -76,10 +76,10 @@ impl Server {
             .and_then(Value::as_u8)
             .unwrap_or(0);
         let lk = (app, name, ty);
-        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
-            if let Some(l) = self.lobbies.get_mut(&old) {
-                l.members.remove(&id);
-            }
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take())
+            && let Some(l) = self.lobbies.get_mut(&old)
+        {
+            l.members.remove(&id);
         }
         self.lobbies
             .entry(lk.clone())
@@ -110,10 +110,10 @@ impl Server {
     }
 
     pub(super) fn on_leave_lobby(&mut self, id: u64) {
-        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take()) {
-            if let Some(l) = self.lobbies.get_mut(&old) {
-                l.members.remove(&id);
-            }
+        if let Some(old) = self.conns.get_mut(&id).and_then(|c| c.lobby.take())
+            && let Some(l) = self.lobbies.get_mut(&old)
+        {
+            l.members.remove(&id);
         }
         self.respond(id, resp(op::LEAVE_LOBBY, err::OK, None, vec![]), 0, false);
     }

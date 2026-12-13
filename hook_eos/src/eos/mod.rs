@@ -253,7 +253,7 @@ pub(crate) fn trace(name: &str, detail: impl FnOnce() -> String) {
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
 fn pump() {
-    if TICKS.fetch_add(1, Ordering::Relaxed) % 256 == 0 {
+    if TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(256) {
         crate::host::swap::patch_imports();
     }
     run_later();

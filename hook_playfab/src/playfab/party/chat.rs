@@ -475,19 +475,22 @@ fn format_supported(f: &AudioFormat) -> bool {
 fn to_frame(f: &AudioFormat, bytes: &[u8]) -> Frame {
     let samples: Vec<i16> = match (f.sample_type, f.bits_per_sample) {
         (SAMPLE_FLOAT, 32) => bytes
-            .chunks_exact(4)
-            .map(|c| {
-                (f32::from_le_bytes([c[0], c[1], c[2], c[3]]) * 32767.0).clamp(-32768.0, 32767.0)
-                    as i16
-            })
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| (f32::from_le_bytes(c) * 32767.0).clamp(-32768.0, 32767.0) as i16)
             .collect(),
         (SAMPLE_INTEGER, 16) => bytes
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| i16::from_le_bytes(c))
             .collect(),
         (SAMPLE_INTEGER, 32) => bytes
-            .chunks_exact(4)
-            .map(|c| (i32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 16) as i16)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| (i32::from_le_bytes(c) >> 16) as i16)
             .collect(),
         _ => Vec::new(),
     };

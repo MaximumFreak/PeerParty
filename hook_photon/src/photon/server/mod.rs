@@ -19,6 +19,7 @@
 //!   (avoids racing the Leave response with an ENet disconnect).
 //! - CheckUserOnJoin only refuses a duplicate user id from the same IP address, so
 //!   two LAN PCs that sign in as the same account can still play together.
+//!
 //! SQL lobbies' filters (JoinRandomGame and GetGameList, WHERE and ORDER BY) are
 //! evaluated by sql.rs over the rooms' lobby properties.
 //! Inactive players: in a room with a PlayerTTL, an actor whose client drops (or leaves
@@ -27,6 +28,7 @@
 //! - AuthOnce's expected protocol (195) picks the protocol of the master server address
 //!   the name server gives: Realtime v5 signs in over `wss://` (wss.rs brings it here
 //!   as a plain WebSocket) and goes on over UDP.
+//!
 //! Not supported: plugins, webhooks,
 //! slice caches, datagram encryption. TCP and WebSocket clients
 //! are served through host.rs, which turns each connection into an ENet peer of its own:
@@ -414,10 +416,11 @@ impl Server {
         for (to, e) in self.chat.gone(id) {
             self.send(to, &Msg::Event(e), 0, true, false);
         }
-        if let Some(g) = c.game.clone() {
-            if c.actor != 0 && !c.left {
-                self.actor_gone(&g, c.actor, now, true);
-            }
+        if let Some(g) = c.game.clone()
+            && c.actor != 0
+            && !c.left
+        {
+            self.actor_gone(&g, c.actor, now, true);
         }
     }
 

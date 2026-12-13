@@ -730,8 +730,8 @@ impl SessionHost {
                     let old_slots = c.slots().to_vec();
                     let multi_mon = c.monitors().len() > 1;
                     if multi_mon {
-                        for i in 0..self.panes.len() {
-                            if self.instances[i].gone {
+                        for (i, inst) in self.instances.iter().take(self.panes.len()).enumerate() {
+                            if inst.gone {
                                 continue;
                             }
                             let old_s = old_slots.get(i).copied();

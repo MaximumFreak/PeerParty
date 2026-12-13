@@ -460,22 +460,19 @@ pub fn end_frame(ctx: &egui::Context) {
     }
 
     // If a popup just closed, restore focus to the control that opened it when possible.
-    if !popup_open {
-        if let Some(ret_id) = st.popup_return_focus.take() {
-            let cur_missing = focused.is_none_or(|fid| !st.cur_nodes.iter().any(|n| n.id == fid));
-            if cur_missing && let Some(node) = st.cur_nodes.iter().find(|n| n.id == ret_id).copied()
-            {
-                st.last_focus = Some(FocusSnapshot {
-                    id: node.id,
-                    rect: node.rect,
-                    scope: node.scope,
-                });
-                st.anchor = Some(node.rect.center());
-                st.anchor_for_id = Some(node.id);
-                ctx.memory_mut(|m| m.request_focus(node.id));
-                ctx.request_repaint();
-                return;
-            }
+    if !popup_open && let Some(ret_id) = st.popup_return_focus.take() {
+        let cur_missing = focused.is_none_or(|fid| !st.cur_nodes.iter().any(|n| n.id == fid));
+        if cur_missing && let Some(node) = st.cur_nodes.iter().find(|n| n.id == ret_id).copied() {
+            st.last_focus = Some(FocusSnapshot {
+                id: node.id,
+                rect: node.rect,
+                scope: node.scope,
+            });
+            st.anchor = Some(node.rect.center());
+            st.anchor_for_id = Some(node.id);
+            ctx.memory_mut(|m| m.request_focus(node.id));
+            ctx.request_repaint();
+            return;
         }
     }
 

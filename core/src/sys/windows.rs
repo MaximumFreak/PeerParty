@@ -110,7 +110,7 @@ pub fn has_visible_window(pid: u32) -> bool {
 /// `R` is the table's row type, and plain data: any bytes make a valid `R`.
 unsafe fn table_rows<R: Copy>(buf: &[u64], len: usize, rows_at: usize) -> Vec<R> {
     let len = len.min(buf.len() * 8);
-    debug_assert!(align_of::<R>() <= align_of::<u64>() && rows_at % align_of::<R>() == 0);
+    debug_assert!(align_of::<R>() <= align_of::<u64>() && rows_at.is_multiple_of(align_of::<R>()));
     if len < 4 || rows_at > len {
         return Vec::new();
     }

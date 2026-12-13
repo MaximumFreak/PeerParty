@@ -159,7 +159,7 @@ fn parse_pe_resource_table<R: Read + Seek>(
     }
     let num_sections = usize::from(u16_le(&coff, 6)?).min(MAX_SECTIONS);
     let opt_size = usize::from(u16_le(&coff, 20)?);
-    if num_sections == 0 || opt_size < 112 || opt_size > 4096 {
+    if num_sections == 0 || !(112..=4096).contains(&opt_size) {
         return None;
     }
 
@@ -183,7 +183,7 @@ fn parse_pe_resource_table<R: Read + Seek>(
     let sec_off = pe_off.checked_add(24)?.checked_add(opt_size as u64)?;
     let sec_bytes = read_exact_at(r, file_len, sec_off, num_sections.checked_mul(40)?)?;
     let mut sections = Vec::with_capacity(num_sections);
-    for chunk in sec_bytes.chunks_exact(40) {
+    for chunk in sec_bytes.as_chunks::<40>().0 {
         sections.push(Section {
             virtual_size: u32_le(chunk, 8)?,
             va: u32_le(chunk, 12)?,
@@ -254,7 +254,7 @@ fn read_dir_entries<R: Read + Seek>(
         MAX_DIR_ENTRIES * 8,
     )?;
     let mut out = Vec::with_capacity(total);
-    for c in list_bytes.chunks_exact(8) {
+    for c in list_bytes.as_chunks::<8>().0 {
         out.push((u32_le(c, 0)?, u32_le(c, 4)?));
     }
     Some(out)
@@ -505,7 +505,7 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
 
     // Old 32-bpp icons carry all-zero alpha and rely on the 1-bpp AND mask, just like
     // `< 32-bpp` icons always do.
-    let needs_mask = bpp < 32 || pixels.chunks_exact(4).all(|p| p[3] == 0);
+    let needs_mask = bpp < 32 || pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
     if needs_mask {
         let mask_off = xor_off + xor_bytes;
         let mask_stride = w_usize.div_ceil(32) * 4;
@@ -522,7 +522,7 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
             }
         } else if bpp == 32 {
             // No AND mask present and all alpha bytes were zero: make opaque.
-            for p in pixels.chunks_exact_mut(4) {
+            for p in pixels.as_chunks_mut::<4>().0 {
                 p[3] = 255;
             }
         }

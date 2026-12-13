@@ -62,13 +62,13 @@ fn geq(a: &[u32], b: &[u32]) -> bool {
 
 fn sub_in_place(a: &mut [u32], b: &[u32]) {
     let mut borrow = 0i64;
-    for i in 0..a.len() {
-        let v = a[i] as i64 - b.get(i).copied().unwrap_or(0) as i64 - borrow;
+    for (i, ai) in a.iter_mut().enumerate() {
+        let v = *ai as i64 - b.get(i).copied().unwrap_or(0) as i64 - borrow;
         if v < 0 {
-            a[i] = (v + (1i64 << 32)) as u32;
+            *ai = (v + (1i64 << 32)) as u32;
             borrow = 1;
         } else {
-            a[i] = v as u32;
+            *ai = v as u32;
             borrow = 0;
         }
     }
@@ -111,10 +111,10 @@ impl Mont {
         let s = self.n.len();
         let n = &self.n;
         let mut t = vec![0u32; s + 2];
-        for i in 0..s {
+        for &bi in &b[..s] {
             let mut c = 0u64;
             for j in 0..s {
-                let x = t[j] as u64 + a[j] as u64 * b[i] as u64 + c;
+                let x = t[j] as u64 + a[j] as u64 * bi as u64 + c;
                 t[j] = x as u32;
                 c = x >> 32;
             }

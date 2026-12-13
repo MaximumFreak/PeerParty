@@ -619,10 +619,10 @@ pub(super) fn drain(inner: &Inner, s: &mut State) {
                 // Dropping the sender ends our mesh's side.
                 s.relay.ends.remove(&(sender, from, stream));
             }
-            Msg::RelayEnd { stream, from, to } if from == sender => {
-                if s.relay.hops.remove(&hop_key(from, to, stream)) {
-                    s.send_to(to, &Msg::RelayEnd { stream, from, to });
-                }
+            Msg::RelayEnd { stream, from, to }
+                if from == sender && s.relay.hops.remove(&hop_key(from, to, stream)) =>
+            {
+                s.send_to(to, &Msg::RelayEnd { stream, from, to });
             }
             _ => {}
         }

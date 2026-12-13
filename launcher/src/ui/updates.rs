@@ -531,7 +531,7 @@ impl App {
                         TEXT,
                     );
                     if addon {
-                        note(ui, &t!("update.addon"));
+                        note(ui, t!("update.addon"));
                     } else if !r.installable() {
                         note(ui, r.why.as_deref().unwrap_or(t!("update.cant_check")));
                     } else {

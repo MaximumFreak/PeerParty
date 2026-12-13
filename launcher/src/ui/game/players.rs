@@ -324,7 +324,7 @@ fn split_layout_selector(
 
 /// Live Visual Layout & Multi-Monitor Preview: shows every player's pane across connected
 /// monitor(s) in the exact anchor order `initial_session_monitors` uses at launch; when
-/// >= 2 monitors exist, clicking any player tile moves them to the next monitor and saves
+/// at least 2 monitors exist, clicking any player tile moves them to the next monitor and saves
 /// the arrangement.
 fn split_layout_preview(
     ui: &mut egui::Ui,

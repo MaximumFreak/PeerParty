@@ -651,10 +651,10 @@ pub(super) fn pump(s: &mut State) {
                 }
             }
             Event::ChanRequest { peer, socket } => {
-                if let Some(guid) = socket.strip_prefix(SOCKET_PREFIX) {
-                    if s.network_of_guid(guid).is_some() {
-                        lan.accept(peer, &socket);
-                    }
+                if let Some(guid) = socket.strip_prefix(SOCKET_PREFIX)
+                    && s.network_of_guid(guid).is_some()
+                {
+                    lan.accept(peer, &socket);
                 }
             }
             _ => {}

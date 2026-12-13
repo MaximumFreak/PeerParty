@@ -117,7 +117,11 @@ pub fn rewrite(data: &mut [u8]) -> usize {
 /// # Safety
 /// `p` must point to `len` bytes, or be checked unusable here.
 pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
-    if pair().is_none() || p.is_null() || len < 8 || len > 1 << 20 || !writable(p as usize, len) {
+    if pair().is_none()
+        || p.is_null()
+        || !(8..=1 << 20).contains(&len)
+        || !writable(p as usize, len)
+    {
         return 0;
     }
     let n = rewrite(unsafe { std::slice::from_raw_parts_mut(p, len) });
@@ -327,9 +331,7 @@ fn real(name: &str) -> Option<usize> {
 
 /// PeerParty's stand-in for flat function `name`, if it maps SteamIDs or guards output buffers.
 pub fn resolve(name: &str) -> Option<usize> {
-    if real(name).is_none() {
-        return None;
-    }
+    real(name)?;
     if name == "SteamAPI_ISteamApps_GetLaunchCommandLine" {
         return Some(get_launch_command_line as *const () as usize);
     }

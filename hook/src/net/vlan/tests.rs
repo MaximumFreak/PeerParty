@@ -70,9 +70,8 @@ fn four_slots_bind_same_port_and_exchange_packets_with_distinct_ips() {
 
     // Players 2, 3, 4 each send to Player 1 on the same port.
     let host_addr = SocketAddrV4::new(backing_for_slot(0), port);
-    for slot in 1..4usize {
-        socks[slot]
-            .send_to(format!("p{}", slot + 1).as_bytes(), host_addr)
+    for (i, sock) in socks[1..4].iter().enumerate() {
+        sock.send_to(format!("p{}", i + 2).as_bytes(), host_addr)
             .unwrap();
     }
     let mut senders = HashSet::new();

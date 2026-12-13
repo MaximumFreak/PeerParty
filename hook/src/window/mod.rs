@@ -431,10 +431,6 @@ fn forget_window(hwnd: usize) {
     }
 }
 
-/// A game window whose window procedure is wrapped (`focus_proc`): the window, the
-/// procedure it had, and whether it's a Unicode window (an ANSI one's procedure is
-/// set and called through the ANSI calls, or its text messages come garbled).
-
 pub fn update_spec(spec: InstanceSpec) {
     let pane = spec.pane;
     let slot = spec.slot;
@@ -502,10 +498,6 @@ fn apply_spec(spec: InstanceSpec) {
 pub fn in_pane() -> bool {
     current_pane().is_some()
 }
-
-/// A display mode change while this copy is in a pane, or one of several copies sharing
-/// the screen (between panes too): it would change the monitor under every pane, so it
-/// is answered as done and nothing changes. `None` passes it on.
 
 fn enable_dpi_awareness() {
     static DONE: Once = Once::new();

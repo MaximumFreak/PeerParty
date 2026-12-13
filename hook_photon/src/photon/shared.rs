@@ -56,7 +56,7 @@ impl BitWriter {
         }
     }
     pub fn pad(&mut self) {
-        while self.bit_len() % 8 != 0 {
+        while !self.bit_len().is_multiple_of(8) {
             self.bool(false);
         }
     }
@@ -1193,9 +1193,7 @@ impl Server {
         // Timing feedback.
         let started = self.core.started_ms.unwrap_or(now);
         let tick_ms = self.tick_ms();
-        let Some(c) = self.conns.get_mut(&actor) else {
-            return None;
-        };
+        let c = self.conns.get_mut(&actor)?;
         for t in ticks {
             if t > c.input_tick {
                 c.input_tick = t;
@@ -1299,8 +1297,10 @@ impl Server {
             msg::SCENE_OBJECT_DATA if actor == master || master == 0 => {
                 let body = &m.data[4.min(m.data.len())..];
                 let words: Vec<i32> = body
-                    .chunks_exact(4)
-                    .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| i32::from_le_bytes(*b))
                     .collect();
                 if words.len() < word::HEADER || words[word::WORD_COUNT] as usize != words.len() {
                     return;
@@ -1918,9 +1918,9 @@ mod tests {
                     r.f64().unwrap();
                 }
                 self.tick = r.leb().unwrap() as i32;
-                for i in 0..32 {
+                for g in &mut self.globals {
                     if r.bool().unwrap() {
-                        self.globals[i] = r.varlen(8).unwrap() as i32;
+                        *g = r.varlen(8).unwrap() as i32;
                     }
                 }
                 if r.bool().unwrap() {

@@ -59,7 +59,7 @@ impl BitWriter {
     }
     pub fn bits(&mut self, value: u64, n: usize) {
         for i in 0..n {
-            if self.bits % 8 == 0 {
+            if self.bits.is_multiple_of(8) {
                 self.data.push(0);
             }
             if i < 64 && (value >> i) & 1 != 0 {

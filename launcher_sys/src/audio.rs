@@ -138,7 +138,7 @@ impl AudioMixer {
                 }
             }
             self.router.set_slot_muted(slot, mute);
-            return mute;
+            mute
         }
         #[cfg(not(unix))]
         {
@@ -935,8 +935,8 @@ mod unix_audio {
         };
 
         // Compute desired sink (index, name, short label) for each slot.
-        let mut desired: Vec<(Option<(u32, String)>, String, Option<String>)> =
-            Vec::with_capacity(slots_cfg.len());
+        type DesiredSink = (Option<(u32, String)>, String, Option<String>);
+        let mut desired: Vec<DesiredSink> = Vec::with_capacity(slots_cfg.len());
         let any_routing_active = slots_cfg
             .iter()
             .any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault) || s.restore_default);

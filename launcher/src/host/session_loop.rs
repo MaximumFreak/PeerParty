@@ -1677,10 +1677,11 @@ impl SessionHost {
                 // SDL2 to treat the click as a focus-only click and swallow its release).
                 self.set_focus(i);
                 self.panes_stale = true;
-            } else if keyed == Some(i) && was_kbm_off {
-                if let Some(c) = self.compositor.as_ref() {
-                    c.activate_pane(i, &self.instances);
-                }
+            } else if keyed == Some(i)
+                && was_kbm_off
+                && let Some(c) = self.compositor.as_ref()
+            {
+                c.activate_pane(i, &self.instances);
             }
             if keyed == Some(i) && self.prefs.toasts {
                 self.panes[i].overlay.toast(

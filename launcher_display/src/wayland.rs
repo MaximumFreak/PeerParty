@@ -314,8 +314,11 @@ mod imp {
         cur_cursor_hidden: bool,
     }
 
+    type OutputModes = (Option<(u32, u32)>, Option<(u32, u32)>);
+    type SwapchainExtent = ((u32, u32), (u32, u32), (u32, u32), bool, bool);
+
     impl WlState {
-        fn target_output_modes(&self) -> (Option<(u32, u32)>, Option<(u32, u32)>) {
+        fn target_output_modes(&self) -> OutputModes {
             let Some(o) = self.target_output_idx.and_then(|i| self.outputs.get(i)) else {
                 return (None, None);
             };
@@ -324,7 +327,7 @@ mod imp {
             (phys, log)
         }
 
-        fn resolve_swapchain_extent(&self) -> ((u32, u32), (u32, u32), (u32, u32), bool, bool) {
+        fn resolve_swapchain_extent(&self) -> SwapchainExtent {
             let raw = physical_extent_for_fractional_scale(
                 self.logical_size.0,
                 self.logical_size.1,

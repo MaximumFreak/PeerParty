@@ -536,25 +536,26 @@ unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
         let get_id: unsafe extern "system" fn(usize, *mut usize) -> i32 =
             unsafe { std::mem::transmute(slot(raw2, 7)) };
         let mut hs = 0usize;
-        if unsafe { get_id(raw2, &mut hs) } >= 0 && hs != 0 {
-            if let Some(combase) = module("combase.dll") {
-                type GetBuf = unsafe extern "system" fn(usize, *mut u32) -> *const u16;
-                type DelStr = unsafe extern "system" fn(usize) -> i32;
-                if let (Some(buf_a), Some(del_a)) = (
-                    proc_addr(combase, c"WindowsGetStringRawBuffer".as_ptr().cast()),
-                    proc_addr(combase, c"WindowsDeleteString".as_ptr().cast()),
-                ) {
-                    let get_buf: GetBuf = unsafe { std::mem::transmute(buf_a) };
-                    let del_str: DelStr = unsafe { std::mem::transmute(del_a) };
-                    let mut len = 0u32;
-                    let ptr = unsafe { get_buf(hs, &mut len) };
-                    if !ptr.is_null() && len > 0 {
-                        nrid = String::from_utf16_lossy(unsafe {
-                            std::slice::from_raw_parts(ptr, len as usize)
-                        });
-                    }
-                    unsafe { del_str(hs) };
+        if unsafe { get_id(raw2, &mut hs) } >= 0
+            && hs != 0
+            && let Some(combase) = module("combase.dll")
+        {
+            type GetBuf = unsafe extern "system" fn(usize, *mut u32) -> *const u16;
+            type DelStr = unsafe extern "system" fn(usize) -> i32;
+            if let (Some(buf_a), Some(del_a)) = (
+                proc_addr(combase, c"WindowsGetStringRawBuffer".as_ptr().cast()),
+                proc_addr(combase, c"WindowsDeleteString".as_ptr().cast()),
+            ) {
+                let get_buf: GetBuf = unsafe { std::mem::transmute(buf_a) };
+                let del_str: DelStr = unsafe { std::mem::transmute(del_a) };
+                let mut len = 0u32;
+                let ptr = unsafe { get_buf(hs, &mut len) };
+                if !ptr.is_null() && len > 0 {
+                    nrid = String::from_utf16_lossy(unsafe {
+                        std::slice::from_raw_parts(ptr, len as usize)
+                    });
                 }
+                unsafe { del_str(hs) };
             }
         }
         release(raw2);
@@ -654,13 +655,14 @@ crate::sys::ffi::ffi_fn! {
                 }
                 release(c);
             }
-        } else if got == IID_WHEEL_STATICS && ENABLED.load(Ordering::Relaxed) & 32 == 0 {
-            if let Some(c) = unsafe { first_of(obj, 10) } {
-                if arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
-                    ENABLED.fetch_or(32, Ordering::Relaxed);
-                }
-                release(c);
+        } else if got == IID_WHEEL_STATICS
+            && ENABLED.load(Ordering::Relaxed) & 32 == 0
+            && let Some(c) = unsafe { first_of(obj, 10) }
+        {
+            if arm(&WHEEL, slot(c, 13), wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
+                ENABLED.fetch_or(32, Ordering::Relaxed);
             }
+            release(c);
         }
         hr
     }

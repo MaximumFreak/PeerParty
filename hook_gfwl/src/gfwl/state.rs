@@ -152,10 +152,10 @@ static ACCEPTED_INVITE: LazyLock<traced::Mutex<Option<AcceptedInvite>>> =
 /// LAN address when split-screen/multi-instance isolation is active so same-PC slots
 /// don't collide on `127.0.0.1` in `XNET_ADDRS`.
 fn peer_v4(peer: PeerId) -> Ipv4Addr {
-    if crate::net::vlan::active() {
-        if let Some(vip) = crate::net::vlan::vlan_ip_for_peer(peer) {
-            return vip;
-        }
+    if crate::net::vlan::active()
+        && let Some(vip) = crate::net::vlan::vlan_ip_for_peer(peer)
+    {
+        return vip;
     }
     net::lan()
         .and_then(|l| l.peer_direct_ip(peer).or_else(|| l.peer_ip(peer)))
@@ -517,34 +517,32 @@ pub unsafe fn session_create(
         unsafe { nonce_out.write_unaligned(session_id) };
     }
     let mut lobby_id = None;
-    if is_host {
-        if let Some(lan) = net::lan() {
-            let max = max_public.saturating_add(max_private).clamp(2, 64);
-            let lobby = Lobby {
-                id: String::new(),
-                namespace: "gfwl.session".into(),
-                owner: lan.me(),
-                bucket: String::new(),
-                max_members: max,
-                permission: Permission::Public,
-                allow_invites: true,
-                host_migration: false,
-                join_by_id: true,
-                attrs: vec![Attr {
-                    key: "gfwl_sid".into(),
-                    value: Value::Str(format!("{session_id:016x}")),
-                    public: true,
-                }],
-                members: Vec::new(),
-                claim: Default::default(),
-            };
-            if let Ok(created) = lan.create_lobby(lobby) {
-                log!(
-                    "gfwl: XSessionCreate host lobby={} sid={session_id:016x}",
-                    created.id
-                );
-                lobby_id = Some(created.id);
-            }
+    if is_host && let Some(lan) = net::lan() {
+        let max = max_public.saturating_add(max_private).clamp(2, 64);
+        let lobby = Lobby {
+            id: String::new(),
+            namespace: "gfwl.session".into(),
+            owner: lan.me(),
+            bucket: String::new(),
+            max_members: max,
+            permission: Permission::Public,
+            allow_invites: true,
+            host_migration: false,
+            join_by_id: true,
+            attrs: vec![Attr {
+                key: "gfwl_sid".into(),
+                value: Value::Str(format!("{session_id:016x}")),
+                public: true,
+            }],
+            members: Vec::new(),
+            claim: Default::default(),
+        };
+        if let Ok(created) = lan.create_lobby(lobby) {
+            log!(
+                "gfwl: XSessionCreate host lobby={} sid={session_id:016x}",
+                created.id
+            );
+            lobby_id = Some(created.id);
         }
     }
     let h = alloc_handle();
@@ -688,10 +686,10 @@ pub fn close_handle(h: usize) -> i32 {
     crate::sys::lock(&NOTIFY).listeners.remove(&h);
     crate::sys::lock(&ENUMS).remove(&h);
     let removed = crate::sys::lock(&SESSIONS).remove(&h);
-    if let Some(s) = removed {
-        if let (Some(lid), Some(lan)) = (s.lobby_id, net::lan()) {
-            let _ = lan.leave(&lid);
-        }
+    if let Some(s) = removed
+        && let (Some(lid), Some(lan)) = (s.lobby_id, net::lan())
+    {
+        let _ = lan.leave(&lid);
     }
     1
 }

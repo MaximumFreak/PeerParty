@@ -397,10 +397,8 @@ pub fn parse_pactl_sinks_text(text: &str) -> Vec<AudioSink> {
                         s.is_filter_chain = true;
                     }
                 }
-                "node.virtual" | "filter.smart" => {
-                    if val.eq_ignore_ascii_case("true") {
-                        s.is_filter_chain = true;
-                    }
+                "node.virtual" | "filter.smart" if val.eq_ignore_ascii_case("true") => {
+                    s.is_filter_chain = true;
                 }
                 _ => {}
             }

@@ -287,13 +287,6 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
     }
 }
 
-/// Makes a split-screen game process Per-Monitor V2 DPI-aware before it creates its
-/// windows (falls back to `SetProcessDPIAware` on older Windows). Without this, a
-/// DPI-unaware game on a scaled monitor gets a DPI-virtualized window (`GetClientRect`
-/// smaller than the physical pane by the DPI scale) while its graphics device renders at
-/// the physical pane size, offsetting both the image in the pane and mouse projection.
-/// A game that already declared DPI awareness gets `ERROR_ACCESS_DENIED` (harmless no-op).
-
 pub fn should_contain_created_window(
     ex_style: u32,
     style: u32,
@@ -313,8 +306,6 @@ pub fn should_contain_created_window(
     }
     w >= 320 && h >= 200
 }
-
-/// Pure helper: maps `GetSystemMetrics(index)` to the spoofed viewport when applicable.
 
 pub(super) const DIALOG_CLASS_ATOM: usize = 32770;
 

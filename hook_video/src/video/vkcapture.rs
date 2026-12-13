@@ -1459,9 +1459,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
                 .prepare_file(kind)
                 .map(|f| (epoch, f));
         }
-        let Some((_, file)) = r.cached_file.as_ref() else {
-            return None;
-        };
+        let (_, file) = r.cached_file.as_ref()?;
         if !capture::has_free_slot(file.generation, u64::MAX, u64::MAX) {
             return None;
         }

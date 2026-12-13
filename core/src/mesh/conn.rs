@@ -63,6 +63,8 @@ impl std::ops::Deref for WireFrame {
     }
 }
 
+pub(super) type DgramTx = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 pub struct Conn {
     pub peer: PeerId,
     /// The side that dialed. Used to pick one connection when both dial at once.
@@ -78,7 +80,7 @@ pub struct Conn {
     pub(super) local: PeerId,
     pub(super) data: Arc<UdpSocket>,
     /// Direct in-process datagram sender for internet tunnel connections (bypasses loopback UDP).
-    pub(super) dgram_tx: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
+    pub(super) dgram_tx: Option<DgramTx>,
     /// Where the peer's data socket is: from its Hello, then from its pings.
     pub(super) udp: Mutex<Option<SocketAddr>>,
     /// Lock-free IPv4 fast-path cache for `udp` (`0` = none or IPv6 fallback).

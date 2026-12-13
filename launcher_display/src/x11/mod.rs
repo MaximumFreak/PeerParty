@@ -121,7 +121,7 @@ pub(super) struct Shared {
     pub(super) egui_toast: Mutex<EguiOverlayState>,
     pub(super) supports_gpu_egui: AtomicBool,
     pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
-    pub(super) stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
+    pub(super) stage: Mutex<StageState>,
     pub(super) bounds: Mutex<MonitorBounds>,
     pub(super) pending_bounds: Mutex<Option<MonitorBounds>>,
     pub(super) pending_warp: Mutex<Option<(i32, i32)>>,
@@ -149,11 +149,14 @@ impl Shared {
     }
 }
 
+pub(super) type StageState = (u64, Option<((u32, u32), [f32; 4])>);
+type SurfaceEntry = (Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool);
+
 /// The window and its drawing thread.
 pub struct LinuxWindow {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool)>,
+    surfaces: Vec<SurfaceEntry>,
     dmabufs: Vec<Option<Arc<DmabufReceiver>>>,
     panes: Vec<(PaneRect, [f32; 4], u8, u8)>,
 }

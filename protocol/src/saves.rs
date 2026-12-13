@@ -392,10 +392,9 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
         .as_deref()
         .map(normalize)
         .filter(|g| plausible_game_dir(g, roots))
+        && let Some(rel) = under(&p, &g)
     {
-        if let Some(rel) = under(&p, &g) {
-            return (!rel.is_empty()).then(|| (Zone::GameDir, rel.to_string()));
-        }
+        return (!rel.is_empty()).then(|| (Zone::GameDir, rel.to_string()));
     }
     for (i, extra) in roots.extra.iter().enumerate() {
         if let Some(rel) = under(&p, &normalize(extra)) {
@@ -425,10 +424,10 @@ pub fn classify(roots: &Roots, path: &str) -> Option<(Zone, String)> {
             continue;
         };
         let root = normalize(root);
-        if let Some(rel) = under(&p, &root) {
-            if best.is_none_or(|b| root.len() > b.2) {
-                best = Some((zone, rel, root.len()));
-            }
+        if let Some(rel) = under(&p, &root)
+            && best.is_none_or(|b| root.len() > b.2)
+        {
+            best = Some((zone, rel, root.len()));
         }
     }
     let (zone, rel, _) = best?;
@@ -622,9 +621,7 @@ impl Discovered {
             }
             "registry" => {
                 let k = f.next()?.to_string();
-                if game_registry_key(&k).is_none() {
-                    return None;
-                }
+                game_registry_key(&k)?;
                 Discovered::Registry(k)
             }
             "steamid" => Discovered::SteamId(f.next()?.parse().ok().filter(|v| *v != 0)?),
