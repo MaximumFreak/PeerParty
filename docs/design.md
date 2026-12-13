@@ -677,7 +677,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   and presents zero-copy DMA-BUF frames (or shared CPU pixel frames as fallback) through
   Vulkan (`vkblit.rs`) with UV cropping, rotation, stage zoom, Z-order sorting, and
   alpha-composited Unified Shell overlays.
-- **Frames** (`protocol/src/frame_ring.rs`, `protocol/src/dmabuf.rs`, `hook/src/video/capture.rs`,
+- **Frames** (`protocol/src/frame_ring.rs`, `vk_proto/src/dmabuf.rs`, `hook/src/video/capture.rs`,
   `vk_layer/`, `launcher/src/host/dmabuf.rs`, `launcher/src/backend/linux/vk_layer.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.
