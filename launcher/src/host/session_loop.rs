@@ -251,11 +251,11 @@ impl SessionHost {
         let Some(c) = self.compositor.as_ref() else {
             return peerparty_protocol::input_shm::PaneProjection::default();
         };
-        let overlay_open = self.pane_blocked_by_ui(self.focus);
+        let overlay_open = self.pane_blocked_by_ui(*self.focus);
         let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
         let comp_front = front
             && !overlay_open
-            && !self.routing.kbm_off
+            && !*self.routing.kbm_off
             && hwnd != 0
             && desktop::in_front(std::process::id());
         match focus {
@@ -277,11 +277,10 @@ impl SessionHost {
     pub(super) fn kbm_tick(&mut self) {
         self.forward_queued_input();
         let front = self.in_front();
-        let focus = self
-            .compositor
-            .as_ref()
-            .map(|_| self.focus)
-            .filter(|_| front && !self.routing.kbm_off && !self.pane_blocked_by_ui(self.focus));
+        let focus =
+            self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
+                front && !*self.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
+            });
         let multi_mouse = self.multi_mouse_active();
         // When `multi_mouse` is active, OS mouse forwarding is disabled so `combined_excluding`
         // uses unpinned Raw Input mouse client coordinates instead of `cursor_screen`.
@@ -356,7 +355,7 @@ impl SessionHost {
                 fold(since + PADS_HELD_MAX);
             }
         }
-        match self.close {
+        match *self.close {
             ClosePhase::Idle => {}
             ClosePhase::Waiting { since } => fold(since + CLOSE_WAIT),
             ClosePhase::Escalated { at } => fold(at + FORCE_CLOSE_WAIT),
@@ -396,7 +395,7 @@ impl SessionHost {
         } else if self.layout_studio.active {
             self.layout_studio.last_frame
         } else {
-            self.panes[self.focus].render.last_frame
+            self.panes[*self.focus].render.last_frame
         };
         if self.shell.ui.is_fast_animating() {
             // Smooth 60+ fps zoom-out / zoom-in easing curve.
@@ -447,7 +446,7 @@ impl SessionHost {
     /// their messages meanwhile, then looks at the others. True once every copy has
     /// ended.
     pub(super) fn wait(&mut self, ms: u32) -> bool {
-        let Some(first) = self.instances.iter().position(|i| !i.gone) else {
+        let Some(first) = self.instances.iter().position(|i| !i.is_gone()) else {
             return true;
         };
         let ended = match self.instances[first].ended() {
@@ -462,22 +461,25 @@ impl SessionHost {
         }
         let mut any_ended = ended;
         for inst in self.instances.iter_mut().skip(first + 1) {
-            any_ended |= !inst.gone && inst.check_ended();
+            any_ended |= !inst.is_gone() && inst.check_ended();
         }
-        if self.instances.iter().all(|i| i.gone) {
+        if self.instances.iter().all(|i| i.is_gone()) {
             return true;
         }
         if any_ended {
             self.panes_stale = true;
-            self.bump_shell_view();
             for i in 0..self.instances.len() {
-                if self.instances[i].gone {
+                if self.instances[i].is_gone() {
                     self.hide(i);
                 }
             }
-            if self.instances[self.focus].gone {
+            if self.instances[*self.focus].is_gone() {
                 // The keyboard goes to a copy still running.
-                let next = self.instances.iter().position(|i| !i.gone).unwrap_or(0);
+                let next = self
+                    .instances
+                    .iter()
+                    .position(|i| !i.is_gone())
+                    .unwrap_or(0);
                 self.set_focus(next);
             }
         }
@@ -486,7 +488,7 @@ impl SessionHost {
 
     /// The focused copy.
     pub(super) fn cur(&self) -> &InstanceConn {
-        &self.instances[self.focus]
+        &self.instances[*self.focus]
     }
 
     /// Whether some copy's overlay is open.
@@ -501,7 +503,7 @@ impl SessionHost {
             && desktop::in_front(std::process::id())
         {
             let i = c.focused();
-            if self.instances.get(i).is_some_and(|i| !i.gone) {
+            if self.instances.get(i).is_some_and(|i| !i.is_gone()) {
                 return Some(i);
             }
         }
@@ -511,7 +513,7 @@ impl SessionHost {
     /// Whether the game is on screen: the focused copy is the one in front (a session's
     /// other copies are on screen with it, in their panes).
     pub(super) fn in_front(&self) -> bool {
-        self.front_copy() == Some(self.focus)
+        self.front_copy() == Some(*self.focus)
     }
 
     /// Each copy's window: in front as it opened, or since (`Front`). A split-screen
@@ -523,22 +525,22 @@ impl SessionHost {
         let fg = desktop::foreground().pid;
         for k in 0..self.instances.len() {
             let inst = &mut self.instances[k];
-            if inst.gone {
+            if inst.is_gone() {
                 continue;
             }
             let was = inst.front;
             inst.front = was.next(inst.pid == fg);
             if inst.front == instance::Front::Opened
                 && was == instance::Front::Never
-                && k != self.focus
+                && k != *self.focus
             {
                 let text = format!(
                     "session: player {}'s window came to the front as it opened: the keyboard and mouse stay with player {} (click a pane, or Ctrl+Alt+1-4, to move them)",
                     k + 1,
-                    self.focus + 1
+                    *self.focus + 1
                 );
                 inst.send(&HostMsg::Note { text: text.clone() });
-                self.instances[self.focus].send(&HostMsg::Note { text });
+                self.instances[*self.focus].send(&HostMsg::Note { text });
             }
         }
     }
@@ -556,12 +558,11 @@ impl SessionHost {
     }
 
     pub(super) fn set_focus_inner(&mut self, i: usize, activate: bool) {
-        if i >= self.instances.len() || i == self.focus {
+        if i >= self.instances.len() || i == *self.focus {
             return;
         }
-        let prev = self.focus;
-        self.focus = i;
-        self.bump_shell_view();
+        let prev = *self.focus;
+        self.focus.set(i);
         if let Some(exe) = crate::platform::process_exe(self.instances[i].pid) {
             self.firewall.set_exe(exe);
         }
@@ -586,15 +587,15 @@ impl SessionHost {
     /// True if any running, non-WatchOnly instance is not blocked by an open UI layer
     /// and receives keyboard or mouse input (either pinned KBM or shared KBM on `focus`).
     pub(super) fn has_unblocked_kbm_instance(&self) -> bool {
-        if self.routing.kbm_off {
+        if *self.routing.kbm_off {
             return false;
         }
         self.routing.profiles.iter().enumerate().any(|(i, p)| {
-            !self.instances.get(i).is_some_and(|inst| inst.gone)
+            !self.instances.get(i).is_some_and(|inst| inst.is_gone())
                 && p.mode != InstanceInputMode::WatchOnly
                 && !self.pane_blocked_by_ui(i)
                 && (p.has_pinned_kbm()
-                    || (i == self.focus
+                    || (i == *self.focus
                         && (p.keyboard == KbmDeviceBinding::Shared
                             || p.mouse == KbmDeviceBinding::Shared)))
         })
@@ -628,14 +629,14 @@ impl SessionHost {
             Some(self.shell.monitor.unwrap_or(0).min(max_mon))
         } else if self.layout_studio.active {
             Some(self.layout_studio.active_monitor.min(max_mon))
-        } else if self.panes.get(self.focus).is_some_and(|p| p.visible) {
-            Some(c.pane_monitor(self.focus))
+        } else if self.panes.get(*self.focus).is_some_and(|p| p.visible) {
+            Some(c.pane_monitor(*self.focus))
         } else {
             None
         };
         let Some(ui_mon) = ui_mon else { return false };
         self.routing.profiles.iter().enumerate().any(|(i, p)| {
-            !self.instances.get(i).is_some_and(|inst| inst.gone)
+            !self.instances.get(i).is_some_and(|inst| inst.is_gone())
                 && p.mode != InstanceInputMode::WatchOnly
                 && !self.pane_blocked_by_ui(i)
                 && c.pane_monitor(i) != ui_mon
@@ -647,7 +648,7 @@ impl SessionHost {
     /// or Layout Studio is open (and neither Game Bar nor a foreground popup is over it);
     /// another copy's open overlay is worked with its player's controller alone.
     pub(super) fn update_capture(&self) {
-        let overlay = self.panes[self.focus].visible;
+        let overlay = self.panes[*self.focus].visible;
         let shell = self.shell_active() && !self.shell.unfocused;
         let avoid_swallow = self.other_monitor_has_unblocked_pinned_kbm();
         let max_mon = self
@@ -659,7 +660,9 @@ impl SessionHost {
         } else if self.layout_studio.active && !self.shell.unfocused {
             Some(self.layout_studio.active_monitor.min(max_mon))
         } else if overlay {
-            self.compositor.as_ref().map(|c| c.pane_monitor(self.focus))
+            self.compositor
+                .as_ref()
+                .map(|c| c.pane_monitor(*self.focus))
         } else {
             None
         };
@@ -678,7 +681,7 @@ impl SessionHost {
         });
         input::capture(want_capture);
         #[cfg(unix)]
-        if want_capture && self.pane_blocked_by_ui(self.focus) {
+        if want_capture && self.pane_blocked_by_ui(*self.focus) {
             crate::host::input_hub::linux_raw::release_x11_fallback();
         }
     }
@@ -722,7 +725,7 @@ impl SessionHost {
             return;
         }
         // If copy 0 died right after launch, don't pile on copies 2..N.
-        if self.instances.first().is_some_and(|i| i.gone)
+        if self.instances.first().is_some_and(|i| i.is_gone())
             && self.started.elapsed() < SMART_STAGGER_ABORT_WINDOW
         {
             self.stagger.pending_spawns.clear();
@@ -742,7 +745,7 @@ impl SessionHost {
                 let has_dmabuf = last.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
                 #[cfg(not(unix))]
                 let has_dmabuf = false;
-                if last.gone
+                if last.is_gone()
                     || last.surface.is_some()
                     || has_dmabuf
                     || self.stagger.last_spawned_at.elapsed() >= SMART_STAGGER_MAX
@@ -808,10 +811,10 @@ impl SessionHost {
                 let draws = self.compositor.as_ref().is_some_and(|c| c.draws_frames());
                 if draws {
                     conn.make_ring(self.pixels);
-                    conn.set_sync(self.perf.sync_frames);
+                    conn.set_sync(*self.perf.sync_frames);
                     conn.set_fps_cap(
                         self.effective_fps_cap_for(slot as usize),
-                        self.perf.sync_frames,
+                        *self.perf.sync_frames,
                         self.pane_refresh_hz(slot as usize),
                     );
                     conn.send_capture(event.as_deref());
@@ -834,7 +837,9 @@ impl SessionHost {
                         .as_ref()
                         .and_then(|c| c.pane_monitor_name(seat_idx))
                         .map(str::to_string);
-                    self.audio.register_slot(seat_idx, launch_pid, mon_name);
+                    self.audio
+                        .get_mut()
+                        .register_slot(seat_idx, launch_pid, mon_name);
                 }
                 let mut pane_ov = PaneOverlay::new(self.game_title.clone());
                 if self.prefs.toasts {
@@ -851,15 +856,25 @@ impl SessionHost {
                     });
                 }
                 self.panes.push(pane_ov);
-                if seat_idx < self.routing.inputs.len() {
-                    self.routing.inputs[seat_idx] = input;
-                } else {
-                    self.routing.inputs.push(input);
-                }
+                self.routing.inputs.edit_if(|inputs| {
+                    if seat_idx < inputs.len() {
+                        if inputs[seat_idx] == input {
+                            false
+                        } else {
+                            inputs[seat_idx] = input;
+                            true
+                        }
+                    } else {
+                        inputs.push(input);
+                        true
+                    }
+                });
                 if seat_idx >= self.routing.kbm_player.len() {
                     self.routing.kbm_player.resize(seat_idx + 1, false);
                 }
-                self.stagger.total_count = self.stagger.total_count.max(self.instances.len());
+                self.stagger
+                    .total_count
+                    .set((*self.stagger.total_count).max(self.instances.len()));
                 self.rebuild_seat_map();
                 if self
                     .routing
@@ -867,7 +882,7 @@ impl SessionHost {
                     .get(seat_idx)
                     .is_some_and(|p| p.is_kbm_only() || p.has_pinned_kbm())
                 {
-                    self.routing.kbm_off = false;
+                    self.routing.kbm_off.set(false);
                 }
                 self.refresh_hints();
                 self.panes_stale = true;
@@ -910,7 +925,7 @@ impl SessionHost {
 
     /// The focused copy's pane or window.
     pub(super) fn game_rect(&mut self) -> Option<Rect> {
-        self.pane_rect(self.focus)
+        self.pane_rect(*self.focus)
     }
 
     pub(super) fn tick(&mut self) {
@@ -930,7 +945,7 @@ impl SessionHost {
         self.messages();
         self.reload_prefs();
         self.note_fronts();
-        if let Some(i) = self.front_copy().filter(|&i| i != self.focus) {
+        if let Some(i) = self.front_copy().filter(|&i| i != *self.focus) {
             // In composited split screen, keyboard focus moves only by explicit user
             // action (clicking a pane, Ctrl+Alt+1-9, or overlay/Layout Studio) — never
             // silently when a background copy opens a Win32 dialog or steals foreground.
@@ -942,12 +957,12 @@ impl SessionHost {
         self.stagger_tick();
         if self.audio_refresh.elapsed() >= Duration::from_secs(2) {
             self.audio_refresh = Instant::now();
-            self.audio.refresh();
-            self.bump_shell_view();
+            let audio = self.audio.get_mut();
+            audio.refresh();
             #[cfg(unix)]
-            if let Some(msg) = self.audio.take_fallback_toast()
+            if let Some(msg) = audio.take_fallback_toast()
                 && self.prefs.toasts
-                && let Some(p) = self.panes.get_mut(self.focus)
+                && let Some(p) = self.panes.get_mut(*self.focus)
             {
                 p.overlay.toast(msg, String::new());
                 p.render.dirty = true;
@@ -1007,7 +1022,7 @@ impl SessionHost {
             self.steam_overlay_changed(steam_overlay);
         }
         let sys_overlay = gamebar || steam_overlay;
-        let was_focus_open = self.panes[self.focus].visible;
+        let was_focus_open = self.panes[*self.focus].visible;
         for i in 0..self.panes.len() {
             if !self.panes[i].visible {
                 continue;
@@ -1038,7 +1053,7 @@ impl SessionHost {
                 self.frame_open(i);
             }
         }
-        let focus_just_closed = was_focus_open && !self.panes[self.focus].visible;
+        let focus_just_closed = was_focus_open && !self.panes[*self.focus].visible;
         let shell_front = front && desktop::in_front(std::process::id());
         if self.shell.ui.is_visible() {
             let fg = if !shell_front {
@@ -1143,7 +1158,7 @@ impl SessionHost {
             && self
                 .instances
                 .iter()
-                .any(|inst| !inst.gone && (inst.viewport.is_some() || inst.surface.is_some()))
+                .any(|inst| !inst.is_gone() && (inst.viewport.is_some() || inst.surface.is_some()))
         {
             self.maybe_show_overlay_hint_toast();
         }
@@ -1162,18 +1177,17 @@ impl SessionHost {
         );
         // The keyboard and mouse are the focused player's only while the session is in
         // front, the focused pane is not blocked by an open UI layer, and KB/M to games is enabled.
-        let focus = self
-            .compositor
-            .as_ref()
-            .map(|_| self.focus)
-            .filter(|_| front && !self.routing.kbm_off && !self.pane_blocked_by_ui(self.focus));
+        let focus =
+            self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
+                front && !*self.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
+            });
         let virtual_cursors = self.multi_mouse_active();
         let focus_cursor = if virtual_cursors {
             None
         } else {
             self.compositor
                 .as_ref()
-                .and_then(|c| c.cursor_screen(self.focus))
+                .and_then(|c| c.cursor_screen(*self.focus))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
         self.fill_pane_compositor_hwnds();
@@ -1202,7 +1216,7 @@ impl SessionHost {
         if !crate::steamos::is_steamos() || self.compositor.is_none() {
             return;
         }
-        if self.perf.fps_cap != crate::launch::FpsCap::Display
+        if *self.perf.fps_cap != crate::launch::FpsCap::Display
             || self.perf.pane_fps_caps.iter().any(Option::is_some)
         {
             return;
@@ -1216,7 +1230,7 @@ impl SessionHost {
             return;
         }
         self.perf.auto_pace_at = Some(now);
-        let live_count = self.instances.iter().filter(|i| !i.gone).count();
+        let live_count = self.instances.iter().filter(|i| !i.is_gone()).count();
         if live_count < 2 {
             if self.perf.auto_fps_cap.is_some() {
                 self.clear_auto_fps_cap("fewer than 2 live copies");
@@ -1233,10 +1247,10 @@ impl SessionHost {
         if !self.perf.auto_pace_logged {
             self.perf.auto_pace_logged = true;
             self.perf.auto_pacer.pause_until_settled(now);
-            let boosted = if !self.perf.priority_boost {
+            let boosted = if !*self.perf.priority_boost {
                 let n = perf::apply_priority_boost_live(&self.instances, true);
                 if n > 0 {
-                    self.perf.priority_boost = true;
+                    self.perf.priority_boost.set(true);
                 }
                 n
             } else {
@@ -1279,9 +1293,8 @@ impl SessionHost {
         else {
             return;
         };
-        let prev_cap = self.perf.auto_fps_cap;
-        self.perf.auto_fps_cap = change.cap;
-        self.bump_shell_view();
+        let prev_cap = *self.perf.auto_fps_cap;
+        self.perf.auto_fps_cap.set(change.cap);
         let gpu_str = snap
             .system
             .gpu_pct
@@ -1453,7 +1466,7 @@ impl SessionHost {
         let mut shell_mon_gone = false;
         let mut studio_mon_changed = false;
         if let Some((recreated, remap, mon_count, slots)) = reconciled {
-            self.bump_shell_view();
+            self.bump_external_view();
             self.perf.monitor_refresh_at = None;
             if self.shell.ui.is_visible() {
                 self.shell.ui.studio.set_slots(slots.clone());
@@ -1501,24 +1514,24 @@ impl SessionHost {
             } else {
                 "Close all in PeerParty's window"
             };
-            match self.close {
+            match *self.close {
                 ClosePhase::Idle => {
                     c.close_instances(&self.instances, how);
-                    self.close = ClosePhase::Waiting {
+                    self.close.set(ClosePhase::Waiting {
                         since: Instant::now(),
-                    };
+                    });
                 }
                 ClosePhase::Waiting { .. } => {
                     // Asked again while they close: ended now.
-                    self.close = ClosePhase::Escalated { at: Instant::now() };
+                    self.close.set(ClosePhase::Escalated { at: Instant::now() });
                     c.terminate_instances(&self.instances, &format!("{how} again while closing"));
                 }
                 ClosePhase::Escalated { .. } => {}
             }
-        } else if let ClosePhase::Waiting { since } = self.close
+        } else if let ClosePhase::Waiting { since } = *self.close
             && since.elapsed() >= CLOSE_WAIT
         {
-            self.close = ClosePhase::Escalated { at: Instant::now() };
+            self.close.set(ClosePhase::Escalated { at: Instant::now() });
             c.terminate_instances(
                 &self.instances,
                 &format!(
@@ -1526,7 +1539,7 @@ impl SessionHost {
                     CLOSE_WAIT.as_secs()
                 ),
             );
-        } else if let ClosePhase::Escalated { at } = self.close
+        } else if let ClosePhase::Escalated { at } = *self.close
             && at.elapsed() >= FORCE_CLOSE_WAIT
         {
             c.terminate_instances(
@@ -1541,14 +1554,14 @@ impl SessionHost {
                 FORCE_CLOSE_WAIT.as_secs()
             ));
             for inst in &mut self.instances {
-                if !inst.gone {
+                if !inst.is_gone() {
                     inst.end();
                 }
             }
             return;
         }
         let click = c.take_click_with_monitor();
-        let clicked_pane = if self.routing.kbm_off || shell_on {
+        let clicked_pane = if *self.routing.kbm_off || shell_on {
             None
         } else {
             click.and_then(|(m, x, y)| c.pane_at_on(m, x, y))
@@ -1582,7 +1595,7 @@ impl SessionHost {
                     0 => {
                         c.cycle_layout();
                         let text = format!("session: the {} layout", c.layout().as_str());
-                        self.instances[self.focus].send(&HostMsg::Note { text });
+                        self.instances[*self.focus].send(&HostMsg::Note { text });
                         if self.shell.ui.is_visible() {
                             self.shell.ui.studio.set_slots(c.slots().to_vec());
                         }
@@ -1620,8 +1633,8 @@ impl SessionHost {
                         if len > 1 {
                             let step = if k == 24 { 1 } else { len - 1 };
                             for offset in 1..=len {
-                                let cand = (self.focus + offset * step) % len;
-                                if !self.instances[cand].gone {
+                                let cand = (*self.focus + offset * step) % len;
+                                if !self.instances[cand].is_gone() {
                                     focus = Some(cand);
                                     keyed = Some(cand);
                                     break;
@@ -1645,9 +1658,9 @@ impl SessionHost {
             self.sync_audio_monitors();
         }
         if let Some(i) = keyed {
-            let pid = self.instances.get(self.focus).map_or(0, |inst| inst.pid);
+            let pid = self.instances.get(*self.focus).map_or(0, |inst| inst.pid);
             match self.instances.get(i) {
-                Some(inst) if !inst.gone => crate::launch::note(
+                Some(inst) if !inst.is_gone() => crate::launch::note(
                     inst.pid,
                     &format!(
                         "session: Ctrl+Alt+{}: player {}'s pane has the keyboard and mouse",
@@ -1665,12 +1678,13 @@ impl SessionHost {
                 ),
             }
         }
-        if let Some(i) = focus.filter(|&i| i < self.instances.len() && !self.instances[i].gone) {
-            let was_kbm_off = self.routing.kbm_off;
+        if let Some(i) = focus.filter(|&i| i < self.instances.len() && !self.instances[i].is_gone())
+        {
+            let was_kbm_off = *self.routing.kbm_off;
             if keyed == Some(i) {
-                self.routing.kbm_off = false;
+                self.routing.kbm_off.set(false);
             }
-            if i != self.focus {
+            if i != *self.focus {
                 // `set_focus` updates `c.focus_pane(i)` and activates the pane once; never
                 // re-post WM_ACTIVATE on clicks inside the already-focused pane (an
                 // activation message arriving while a mouse button is down in SHM causes
@@ -1699,7 +1713,7 @@ impl SessionHost {
             if let Some(c) = self.compositor.as_mut() {
                 c.sync_instances(&mut self.instances);
                 for (i, inst) in self.instances.iter_mut().enumerate() {
-                    if !inst.gone {
+                    if !inst.is_gone() {
                         let ev = c.frame_event_for(i);
                         inst.sync_capture_event(ev.as_deref());
                     }
@@ -1713,7 +1727,10 @@ impl SessionHost {
         }
         if cycle_hud {
             let next = perf::PerfHudMode::from_pref(&self.prefs.perf_hud).next();
-            self.prefs.perf_hud = next.as_pref().into();
+            self.prefs.edit_if(|p| {
+                p.perf_hud = next.as_pref().into();
+                true
+            });
             self.save_prefs();
             #[cfg(windows)]
             {
@@ -1725,7 +1742,7 @@ impl SessionHost {
             );
             self.cur().send(&HostMsg::Note { text });
             if self.prefs.toasts {
-                self.panes[self.focus].overlay.toast(
+                self.panes[*self.focus].overlay.toast(
                     crate::t!("perf.hud_title"),
                     crate::t!("perf.toast_hud_mode", mode = next.label()),
                 );
@@ -1762,29 +1779,31 @@ impl SessionHost {
     /// its cursor by its window's mouse messages got them only every tick (33 ms), in
     /// bursts, and its cursor lagged and stepped behind the mouse.
     pub(super) fn forward_queued_input(&mut self) {
-        let overlay_open = self.pane_blocked_by_ui(self.focus);
+        let overlay_open = self.pane_blocked_by_ui(*self.focus);
         let any_pinned_kb = self.routing.profiles.iter().enumerate().any(|(i, p)| {
-            !self.instances.get(i).is_some_and(|inst| inst.gone)
+            !self.instances.get(i).is_some_and(|inst| inst.is_gone())
                 && p.mode != InstanceInputMode::WatchOnly
                 && matches!(p.keyboard, KbmDeviceBinding::Pinned(_))
         });
-        let focus_kb_shared = self.routing.profiles.get(self.focus).is_none_or(|p| {
+        let focus_kb_shared = self.routing.profiles.get(*self.focus).is_none_or(|p| {
             p.mode != InstanceInputMode::WatchOnly && p.keyboard == KbmDeviceBinding::Shared
         });
-        let focus_ms_shared = self.routing.profiles.get(self.focus).is_none_or(|p| {
+        let focus_ms_shared = self.routing.profiles.get(*self.focus).is_none_or(|p| {
             p.mode != InstanceInputMode::WatchOnly && p.mouse == KbmDeviceBinding::Shared
         });
         let forward_kb =
-            !overlay_open && !self.routing.kbm_off && !any_pinned_kb && focus_kb_shared;
-        let forward_mouse =
-            !overlay_open && !self.routing.kbm_off && !self.multi_mouse_active() && focus_ms_shared;
+            !overlay_open && !*self.routing.kbm_off && !any_pinned_kb && focus_kb_shared;
+        let forward_mouse = !overlay_open
+            && !*self.routing.kbm_off
+            && !self.multi_mouse_active()
+            && focus_ms_shared;
         self.scratch.can_click.clear();
         for i in 0..self.instances.len() {
             self.scratch.can_click.push(self.click_can_focus(i));
         }
         let clicked_focus = match self.compositor.as_mut() {
             Some(c) => c.forward_input(
-                self.focus,
+                *self.focus,
                 forward_kb,
                 forward_mouse,
                 &self.scratch.can_click,
@@ -1792,9 +1811,9 @@ impl SessionHost {
             ),
             None => None,
         };
-        if let Some(i) = clicked_focus
-            .filter(|&i| i != self.focus && i < self.instances.len() && !self.instances[i].gone)
-        {
+        if let Some(i) = clicked_focus.filter(|&i| {
+            i != *self.focus && i < self.instances.len() && !self.instances[i].is_gone()
+        }) {
             // `forward_input` already activated pane `i` before posting the button-down
             // message; don't post a second WM_ACTIVATE after the click.
             self.set_focus_inner(i, false);

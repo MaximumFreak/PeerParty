@@ -20,7 +20,7 @@ impl SessionHost {
         let host_mon = self.shell.monitor.unwrap_or(0);
         let (title, detail) = (title.into(), detail.into());
         for i in 0..self.panes.len() {
-            if !self.instances[i].gone && c.pane_monitor(i) != host_mon {
+            if !self.instances[i].is_gone() && c.pane_monitor(i) != host_mon {
                 self.panes[i].overlay.toast(title.clone(), detail.clone());
             }
         }
@@ -28,9 +28,6 @@ impl SessionHost {
 
     pub(super) fn apply_shell_actions(&mut self, actions: Vec<shell_ui::ShellAction>) {
         use shell_ui::ShellAction;
-        if !actions.is_empty() {
-            self.bump_shell_view();
-        }
         for act in actions {
             match act {
                 ShellAction::Studio(sa) => self.apply_studio_action(sa),
@@ -41,18 +38,18 @@ impl SessionHost {
                     self.input.stop_rumble();
                     self.shell.ui.cancel_auto_zoom();
                     if let Some(c) = self.compositor.as_ref() {
-                        match self.close {
+                        match *self.close {
                             ClosePhase::Idle => {
                                 c.close_instances(
                                     &self.instances,
                                     "Close Session in Unified Shell",
                                 );
-                                self.close = ClosePhase::Waiting {
+                                self.close.set(ClosePhase::Waiting {
                                     since: Instant::now(),
-                                };
+                                });
                             }
                             ClosePhase::Waiting { .. } => {
-                                self.close = ClosePhase::Escalated { at: Instant::now() };
+                                self.close.set(ClosePhase::Escalated { at: Instant::now() });
                                 c.terminate_instances(
                                     &self.instances,
                                     "Force Close in Unified Shell",
@@ -61,9 +58,9 @@ impl SessionHost {
                             ClosePhase::Escalated { .. } => {}
                         }
                     } else if !self.close.is_closing() {
-                        self.close = ClosePhase::Waiting {
+                        self.close.set(ClosePhase::Waiting {
                             since: Instant::now(),
-                        };
+                        });
                     }
                 }
                 ShellAction::SwitchGame(req) => {
@@ -84,21 +81,21 @@ impl SessionHost {
                         );
                     }
                     if !self.close.is_closing() {
-                        self.close = ClosePhase::Waiting {
+                        self.close.set(ClosePhase::Waiting {
                             since: Instant::now(),
-                        };
+                        });
                     }
                 }
                 ShellAction::SyncPrefs(before, after) => self.apply_sync_prefs(before, after),
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 #[cfg(unix)]
                 ShellAction::SetAudioPerDisplay(on) => {
-                    self.audio.set_per_display(on);
+                    self.audio.get_mut().set_per_display(on);
                     self.sync_audio_monitors();
                 }
                 #[cfg(unix)]
                 ShellAction::CyclePlayerAudioSink(i) => {
-                    let next = self.audio.cycle_slot_target(i);
+                    let next = self.audio.get_mut().cycle_slot_target(i);
                     let lbl = self.audio.slot_output_label(i);
                     if let Some(inst) = self.instances.get(i) {
                         inst.send(&HostMsg::Note {
@@ -157,9 +154,16 @@ impl SessionHost {
                     on,
                 } => {
                     if let Some(inst) = self.instances.get_mut(copy_idx) {
-                        if let Some(p) = inst.state.peers.iter_mut().find(|p| p.id == peer_id) {
-                            p.muted = on;
-                        }
+                        inst.state.edit_if(|st| {
+                            if let Some(p) = st.peers.iter_mut().find(|p| p.id == peer_id)
+                                && p.muted != on
+                            {
+                                p.muted = on;
+                                true
+                            } else {
+                                false
+                            }
+                        });
                         inst.send(&HostMsg::Mute { peer: peer_id, on });
                     }
                 }
@@ -228,34 +232,39 @@ impl SessionHost {
     fn apply_sync_prefs(&mut self, before: Prefs, after: Prefs) {
         // Diff only the fields edited in the embedded UI so per-game or CLI `--set`
         // overrides active for this session are never clobbered.
-        macro_rules! sync_field {
-            ($f:ident) => {
-                if after.$f != before.$f {
-                    self.prefs.$f = after.$f.clone();
-                }
-            };
-        }
-        sync_field!(name);
-        sync_field!(other_name);
-        sync_field!(third_name);
-        sync_field!(fourth_name);
-        sync_field!(extra_names);
-        sync_field!(room);
-        sync_field!(public);
-        sync_field!(public_name);
-        sync_field!(public_voice);
-        sync_field!(internet);
-        sync_field!(auto_accept);
-        sync_field!(voice);
-        sync_field!(effects);
-        sync_field!(language);
-        sync_field!(overlay);
-        sync_field!(overlay_scale);
-        sync_field!(glyphs);
-        sync_field!(hotkeys);
-        sync_field!(toasts);
-        sync_field!(perf_hud);
-        sync_field!(perf_hud_graph);
+        self.prefs.edit_if(|prefs| {
+            let mut changed = false;
+            macro_rules! sync_field {
+                ($f:ident) => {
+                    if after.$f != before.$f && prefs.$f != after.$f {
+                        prefs.$f = after.$f.clone();
+                        changed = true;
+                    }
+                };
+            }
+            sync_field!(name);
+            sync_field!(other_name);
+            sync_field!(third_name);
+            sync_field!(fourth_name);
+            sync_field!(extra_names);
+            sync_field!(room);
+            sync_field!(public);
+            sync_field!(public_name);
+            sync_field!(public_voice);
+            sync_field!(internet);
+            sync_field!(auto_accept);
+            sync_field!(voice);
+            sync_field!(effects);
+            sync_field!(language);
+            sync_field!(overlay);
+            sync_field!(overlay_scale);
+            sync_field!(glyphs);
+            sync_field!(hotkeys);
+            sync_field!(toasts);
+            sync_field!(perf_hud);
+            sync_field!(perf_hud_graph);
+            changed
+        });
 
         self.file_seen = crate::ui::store::Settings::modified();
         self.file_prefs = after.clone();
@@ -268,7 +277,7 @@ impl SessionHost {
         }
         if after.room != before.room {
             let val = self.prefs.room.clone();
-            for inst in self.instances.iter().filter(|c| !c.gone) {
+            for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "room".into(),
                     value: val.clone(),
@@ -277,7 +286,7 @@ impl SessionHost {
         }
         if after.public != before.public {
             let val = if self.prefs.public { "1" } else { "0" };
-            for inst in self.instances.iter().filter(|c| !c.gone) {
+            for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "public".into(),
                     value: val.into(),
@@ -286,7 +295,7 @@ impl SessionHost {
         }
         if after.internet != before.internet {
             let val = if self.prefs.internet { "1" } else { "0" };
-            for inst in self.instances.iter().filter(|c| !c.gone) {
+            for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "internet".into(),
                     value: val.into(),
@@ -299,7 +308,7 @@ impl SessionHost {
             } else {
                 "ask"
             };
-            for inst in self.instances.iter().filter(|c| !c.gone) {
+            for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "auto_accept".into(),
                     value: val.into(),
@@ -308,7 +317,7 @@ impl SessionHost {
         }
         if after.name != before.name && !self.prefs.name.trim().is_empty() {
             let val = self.prefs.name.clone();
-            if let Some(inst) = self.instances.first().filter(|c| !c.gone) {
+            if let Some(inst) = self.instances.first().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "name".into(),
                     value: val,
@@ -317,7 +326,7 @@ impl SessionHost {
         }
         if after.voice != before.voice {
             let val = if self.prefs.voice { "on" } else { "off" };
-            for inst in self.instances.iter().filter(|c| !c.gone) {
+            for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                 inst.send(&HostMsg::Set {
                     key: "voice".into(),
                     value: val.into(),
@@ -331,17 +340,17 @@ impl SessionHost {
         use shell_ui::ShellAction;
         match act {
             ShellAction::ToggleKbmOff => {
-                self.routing.kbm_off = !self.routing.kbm_off;
+                self.routing.kbm_off.set(!*self.routing.kbm_off);
                 self.routing.direct_sig = 0;
                 self.sync_direct_routing(true);
                 self.cur().send(&HostMsg::Note {
                     text: format!(
                         "input: keyboard and mouse in games turned {}",
-                        if self.routing.kbm_off { "off" } else { "on" }
+                        if *self.routing.kbm_off { "off" } else { "on" }
                     ),
                 });
                 self.toast_other_monitors(
-                    if self.routing.kbm_off {
+                    if *self.routing.kbm_off {
                         "Keyboard & mouse off"
                     } else {
                         "Keyboard & mouse on"
@@ -363,16 +372,18 @@ impl SessionHost {
                     .collect();
                 profiles.resize_with(total, InstanceInputs::auto);
                 crate::ui::input_stage::assign_device_to_instance(&mut profiles, target, &device);
-                self.routing.inputs = profiles
-                    .into_iter()
-                    .map(InstanceInputs::into_slot_input)
-                    .collect();
+                self.routing.inputs.set(
+                    profiles
+                        .into_iter()
+                        .map(InstanceInputs::into_slot_input)
+                        .collect(),
+                );
                 if matches!(
                     device,
                     crate::ui::input_stage::StageDevice::Keyboard { .. }
                         | crate::ui::input_stage::StageDevice::Mouse { .. }
                 ) {
-                    self.routing.kbm_off = false;
+                    self.routing.kbm_off.set(false);
                 }
                 self.rebuild_seat_map();
                 self.sync_direct_routing(true);
@@ -396,10 +407,12 @@ impl SessionHost {
                     target,
                     &device,
                 );
-                self.routing.inputs = profiles
-                    .into_iter()
-                    .map(InstanceInputs::into_slot_input)
-                    .collect();
+                self.routing.inputs.set(
+                    profiles
+                        .into_iter()
+                        .map(InstanceInputs::into_slot_input)
+                        .collect(),
+                );
                 self.rebuild_seat_map();
                 self.sync_direct_routing(true);
                 self.update_capture();
@@ -412,7 +425,7 @@ impl SessionHost {
                 if matches!(profile.keyboard, KbmDeviceBinding::Pinned(_))
                     || matches!(profile.mouse, KbmDeviceBinding::Pinned(_))
                 {
-                    self.routing.kbm_off = false;
+                    self.routing.kbm_off.set(false);
                 }
                 self.apply_live_profile(target, profile);
                 self.sync_direct_routing(true);
@@ -426,12 +439,13 @@ impl SessionHost {
                     matches!(p.keyboard, KbmDeviceBinding::Pinned(_))
                         || matches!(p.mouse, KbmDeviceBinding::Pinned(_))
                 }) {
-                    self.routing.kbm_off = false;
+                    self.routing.kbm_off.set(false);
                 }
-                self.routing.inputs = next
-                    .into_iter()
-                    .map(InstanceInputs::into_slot_input)
-                    .collect();
+                self.routing.inputs.set(
+                    next.into_iter()
+                        .map(InstanceInputs::into_slot_input)
+                        .collect(),
+                );
                 self.rebuild_seat_map();
                 self.sync_direct_routing(true);
                 self.update_capture();
@@ -453,13 +467,13 @@ impl SessionHost {
             ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
             ShellAction::SetFpsCap(cap) => {
                 self.clear_auto_fps_cap("manual FPS cap");
-                self.perf.pane_fps_caps.clear();
-                self.perf.fps_cap = if cap == 0 {
+                self.perf.pane_fps_caps.set(Vec::new());
+                self.perf.fps_cap.set(if cap == 0 {
                     crate::launch::FpsCap::Display
                 } else {
                     crate::launch::FpsCap::Fixed(cap.clamp(15, 240))
-                };
-                let interval = if self.perf.sync_frames {
+                });
+                let interval = if *self.perf.sync_frames {
                     self.perf.fps_cap.sync_divisor()
                 } else {
                     0
@@ -525,10 +539,18 @@ impl SessionHost {
             }
             ShellAction::SetPaneFpsCap { index, cap } => {
                 self.clear_auto_fps_cap("per-player FPS cap");
-                if self.perf.pane_fps_caps.len() <= index {
-                    self.perf.pane_fps_caps.resize(index + 1, None);
-                }
-                self.perf.pane_fps_caps[index] = cap.filter(|&c| c > 0).map(|c| c.clamp(15, 240));
+                let clamped = cap.filter(|&c| c > 0).map(|c| c.clamp(15, 240));
+                self.perf.pane_fps_caps.edit_if(|caps| {
+                    if caps.len() <= index {
+                        caps.resize(index + 1, None);
+                    }
+                    if caps[index] == clamped {
+                        false
+                    } else {
+                        caps[index] = clamped;
+                        true
+                    }
+                });
                 self.sync_all_fps_caps();
                 let lbl = match self.perf.pane_fps_caps[index] {
                     Some(fps) => format!("{fps} FPS"),
@@ -543,7 +565,7 @@ impl SessionHost {
                 );
             }
             ShellAction::SetVramBudget(on) => {
-                self.perf.vram_budget_saved = on;
+                self.perf.vram_budget_saved.set(on);
                 let key = self.key.clone();
                 crate::ui::store::Settings::update(|s| {
                     s.games.entry(key).or_default().split_no_vram_budget = !on;
@@ -559,7 +581,7 @@ impl SessionHost {
                     .show_toast(crate::t!("perf.toast_vram_saved"), crate::ui::theme::WARN);
             }
             ShellAction::SetCpuBalance(on) => {
-                self.perf.cpu_balance_live = on;
+                self.perf.cpu_balance_live.set(on);
                 let key = self.key.clone();
                 crate::ui::store::Settings::update(|s| {
                     s.games.entry(key).or_default().split_no_cpu_balance = !on;
@@ -579,7 +601,7 @@ impl SessionHost {
                 self.shell.ui.show_toast(msg, crate::ui::theme::GOOD);
             }
             ShellAction::SetPriorityBoost(on) => {
-                self.perf.priority_boost = on;
+                self.perf.priority_boost.set(on);
                 let count = perf::apply_priority_boost_live(&self.instances, on);
                 self.cur().send(&HostMsg::Note {
                     text: format!(
@@ -595,7 +617,15 @@ impl SessionHost {
                 self.shell.ui.show_toast(msg, crate::ui::theme::GOOD);
             }
             ShellAction::SetPerfHudMode(mode) => {
-                self.prefs.perf_hud = mode.as_pref().into();
+                self.prefs.edit_if(|p| {
+                    let next = mode.as_pref();
+                    if p.perf_hud == next {
+                        false
+                    } else {
+                        p.perf_hud = next.into();
+                        true
+                    }
+                });
                 self.save_prefs();
                 #[cfg(windows)]
                 {
@@ -610,7 +640,14 @@ impl SessionHost {
                 );
             }
             ShellAction::SetPerfHudGraph(on) => {
-                self.prefs.perf_hud_graph = on;
+                self.prefs.edit_if(|p| {
+                    if p.perf_hud_graph == on {
+                        false
+                    } else {
+                        p.perf_hud_graph = on;
+                        true
+                    }
+                });
                 self.save_prefs();
                 #[cfg(windows)]
                 {
@@ -638,7 +675,7 @@ impl SessionHost {
                         follow.push(ShellAction::SetFpsCap(60));
                         follow.push(ShellAction::SetRenderScale(75));
                         follow.push(ShellAction::SetUpscale(true));
-                        if !self.perf.priority_boost {
+                        if !*self.perf.priority_boost {
                             follow.push(ShellAction::SetPriorityBoost(true));
                         }
                     }
@@ -648,7 +685,7 @@ impl SessionHost {
                         follow.push(ShellAction::SetUpscale(true));
                     }
                 }
-                self.perf.pane_fps_caps.clear();
+                self.perf.pane_fps_caps.set(Vec::new());
                 self.apply_shell_actions(follow);
                 self.shell.ui.show_toast(
                     crate::t!("perf.toast_preset", preset = preset.label()),
@@ -659,7 +696,7 @@ impl SessionHost {
                 use perf::PerfFix;
                 let follow = match fix {
                     PerfFix::LockSharedFps(fps) => {
-                        self.perf.pane_fps_caps.clear();
+                        self.perf.pane_fps_caps.set(Vec::new());
                         vec![ShellAction::SetFpsCap(fps)]
                     }
                     PerfFix::SetRenderScale(pct) => vec![
@@ -667,7 +704,7 @@ impl SessionHost {
                         ShellAction::SetUpscale(true),
                     ],
                     PerfFix::SetHalfRefresh => {
-                        self.perf.pane_fps_caps.clear();
+                        self.perf.pane_fps_caps.set(Vec::new());
                         vec![ShellAction::SetSync(StudioSync::Half)]
                     }
                     PerfFix::EnableVramBudget => vec![ShellAction::SetVramBudget(true)],
@@ -678,8 +715,8 @@ impl SessionHost {
             }
             ShellAction::SavePerfDefaults => {
                 let key = self.key.clone();
-                let sync_on = self.perf.sync_frames;
-                let fps = self.perf.fps_cap;
+                let sync_on = *self.perf.sync_frames;
+                let fps = *self.perf.fps_cap;
                 let scale = self
                     .compositor
                     .as_ref()
@@ -688,8 +725,8 @@ impl SessionHost {
                     .compositor
                     .as_ref()
                     .is_none_or(CompositorWindow::upscale);
-                let vram_on = self.perf.vram_budget_saved;
-                let cpu_on = self.perf.cpu_balance_live;
+                let vram_on = *self.perf.vram_budget_saved;
+                let cpu_on = *self.perf.cpu_balance_live;
                 crate::ui::store::Settings::update(|s| {
                     let g = s.games.entry(key).or_default();
                     g.split_no_sync = !sync_on;
@@ -731,7 +768,7 @@ impl SessionHost {
                     let multi_mon = c.monitors().len() > 1;
                     if multi_mon {
                         for (i, inst) in self.instances.iter().take(self.panes.len()).enumerate() {
-                            if inst.gone {
+                            if inst.is_gone() {
                                 continue;
                             }
                             let old_s = old_slots.get(i).copied();
@@ -771,7 +808,7 @@ impl SessionHost {
             }
             StudioAction::ToggleMute(i) => {
                 if let Some(inst) = self.instances.get(i) {
-                    let muted = self.audio.toggle_slot(i, inst.pid);
+                    let muted = self.audio.get_mut().toggle_slot(i, inst.pid);
                     let msg = if muted {
                         format!("session: muted player {}'s game audio", i + 1)
                     } else {
@@ -782,7 +819,7 @@ impl SessionHost {
                 }
             }
             StudioAction::ToggleZoom(i) => {
-                if i < self.instances.len() && !self.instances[i].gone {
+                if i < self.instances.len() && !self.instances[i].is_gone() {
                     self.set_focus(i);
                     if let Some(c) = self.compositor.as_mut() {
                         let same = c.zoomed() && c.focused() == i;
@@ -796,15 +833,19 @@ impl SessionHost {
             StudioAction::SetSync(mode) => {
                 self.clear_auto_fps_cap("manual VSync change");
                 let on = mode.is_on();
-                self.perf.sync_frames = on;
+                self.perf.sync_frames.set(on);
                 match mode {
                     StudioSync::Full | StudioSync::Off => {
                         if self.perf.fps_cap.sync_divisor() > 1 {
-                            self.perf.fps_cap = crate::launch::FpsCap::Display;
+                            self.perf.fps_cap.set(crate::launch::FpsCap::Display);
                         }
                     }
-                    StudioSync::Half => self.perf.fps_cap = crate::launch::FpsCap::Divisor(2),
-                    StudioSync::Third => self.perf.fps_cap = crate::launch::FpsCap::Divisor(3),
+                    StudioSync::Half => {
+                        self.perf.fps_cap.set(crate::launch::FpsCap::Divisor(2));
+                    }
+                    StudioSync::Third => {
+                        self.perf.fps_cap.set(crate::launch::FpsCap::Divisor(3));
+                    }
                 }
                 let interval = if on {
                     self.perf.fps_cap.sync_divisor()
@@ -860,7 +901,7 @@ impl SessionHost {
             let mons: Vec<Option<String>> = (0..n)
                 .map(|i| c.pane_monitor_name(i).map(str::to_string))
                 .collect();
-            self.audio.update_slot_monitors(mons);
+            self.audio.get_mut().update_slot_monitors(mons);
         }
     }
 }

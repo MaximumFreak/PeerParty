@@ -437,15 +437,15 @@ pub fn run_session(
     if let Some(pre) = look.prewarmed_input {
         host.input = pre.input;
     }
-    host.stagger.total_count = total;
+    host.stagger.total_count.set(total);
     host.routing.kbm_player.resize(total, false);
     host.pixels = look.pixels;
-    host.perf.sync_frames = look.sync;
-    host.perf.fps_cap = look.fps;
-    host.perf.vram_budget_at_launch = look.vram_budget;
-    host.perf.vram_budget_saved = look.vram_budget;
-    host.perf.cpu_balance_at_launch = look.cpu_balance;
-    host.perf.cpu_balance_live = look.cpu_balance;
+    host.perf.sync_frames.set(look.sync);
+    host.perf.fps_cap.set(look.fps);
+    host.perf.vram_budget_at_launch.set(look.vram_budget);
+    host.perf.vram_budget_saved.set(look.vram_budget);
+    host.perf.cpu_balance_at_launch.set(look.cpu_balance);
+    host.perf.cpu_balance_live.set(look.cpu_balance);
     host.stagger.mode = look.stagger;
     if let Some(sp) = spawner {
         let start = host.instances.len() as u32;
@@ -475,6 +475,7 @@ pub fn run_session(
             })
             .collect();
         host.audio
+            .get_mut()
             .configure_routing(look.audio_per_display, targets);
         for i in 0..host.instances.len() {
             let mon_name = host
@@ -483,7 +484,7 @@ pub fn run_session(
                 .and_then(|c| c.pane_monitor_name(i))
                 .map(str::to_string);
             let lpid = host.instances[i].launch_pid;
-            host.audio.register_slot(i, lpid, mon_name);
+            host.audio.get_mut().register_slot(i, lpid, mon_name);
         }
     }
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
@@ -497,8 +498,8 @@ pub fn run_session(
         // ring block.
         if draws {
             inst.make_ring(look.pixels);
-            inst.set_sync(host.perf.sync_frames);
-            inst.set_fps_cap(host.perf.fps_cap, host.perf.sync_frames, hz);
+            inst.set_sync(*host.perf.sync_frames);
+            inst.set_fps_cap(*host.perf.fps_cap, *host.perf.sync_frames, hz);
             inst.send_capture(event.as_deref());
         }
         #[cfg(unix)]

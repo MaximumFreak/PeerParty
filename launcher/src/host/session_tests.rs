@@ -324,7 +324,7 @@ fn viewport_surface_and_prefer_ingame_reach_their_copy() {
         },
     );
     assert_eq!(
-        host.instances[1].viewport,
+        *host.instances[1].viewport,
         Some(Viewport {
             width: 3840,
             height: 2160,
@@ -350,7 +350,7 @@ fn viewport_surface_and_prefer_ingame_reach_their_copy() {
     };
     host.message(1, HookMsg::Surface(m));
     assert_eq!(
-        host.instances[1].surface,
+        *host.instances[1].surface,
         Some(Surface {
             generation: 2,
             width: 1920,
@@ -360,7 +360,7 @@ fn viewport_surface_and_prefer_ingame_reach_their_copy() {
         })
     );
     host.message(1, HookMsg::SurfaceCleared);
-    assert_eq!(host.instances[1].surface, None);
+    assert_eq!(*host.instances[1].surface, None);
     let state = |s: &str| Json::parse(s).unwrap();
     host.message(
         0,
@@ -399,13 +399,13 @@ fn each_copy_has_its_own_overlay() {
     assert_eq!(host.panes[0].overlay.state.me, "First");
     assert_eq!(host.panes[1].overlay.state.me, "Second");
     host.set_focus(1);
-    assert_eq!(host.focus, 1);
+    assert_eq!(*host.focus, 1);
     assert_eq!(
         host.panes[0].overlay.state.me, "First",
         "the focus doesn't move what an overlay shows"
     );
     host.set_focus(5);
-    assert_eq!(host.focus, 1, "no sixth copy");
+    assert_eq!(*host.focus, 1, "no sixth copy");
     // Both open at once; one closing its page leaves the other open.
     host.panes[0].visible = true;
     host.panes[1].visible = true;
@@ -555,9 +555,9 @@ fn seats_open_by_what_players_play_with() {
         SlotInput::KeyboardMouse,
         SlotInput::Controller,
     ]);
-    assert_eq!(host.focus, 1, "the keyboard player's pane has the focus");
+    assert_eq!(*host.focus, 1, "the keyboard player's pane has the focus");
     host.routing.kbm_player[0] = true;
-    host.instances[3].gone = true;
+    host.instances[3].mark_gone();
     assert_eq!(
         host.seat_open(),
         Some(vec![
@@ -576,13 +576,13 @@ fn seats_open_by_what_players_play_with() {
     assert_eq!((seats.me, seats.keyboard), (0, Some(1)));
     assert!(seats.players[0].can_swap && !seats.players[1].can_swap && !seats.players[3].can_swap);
     host.keyboard_step(1);
-    assert_eq!((host.focus, host.routing.kbm_off), (2, false));
+    assert_eq!((*host.focus, *host.routing.kbm_off), (2, false));
     host.keyboard_step(1);
-    assert!(host.routing.kbm_off, "Off step in the cycle");
+    assert!(*host.routing.kbm_off, "Off step in the cycle");
     assert_eq!(host.seats(0).unwrap().keyboard, None);
     host.keyboard_step(1);
     assert_eq!(
-        (host.focus, host.routing.kbm_off),
+        (*host.focus, *host.routing.kbm_off),
         (0, false),
         "wraps past the one that ended"
     );
@@ -874,7 +874,7 @@ fn shell_pad_isolates_gamepad_input_to_target_monitor() {
     );
 
     // A copy that ended no longer feeds `shell_pad` on its monitor.
-    host.instances[2].gone = true;
+    host.instances[2].mark_gone();
     let p1_after = host.shell_pad(1);
     assert!(p1_after.buttons & pad::EAST != 0);
     assert!(
@@ -943,7 +943,7 @@ fn other_monitor_has_unblocked_pinned_kbm_is_windows_only() {
     let mut host = multi_monitor_session();
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
-    host.routing.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+    host.routing.profiles.get_mut()[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
     #[cfg(windows)]
     {
         let _guard = InputTestGuard::lock();
@@ -1146,7 +1146,7 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
     host.panes[1].visible = true;
     host.panes[1].render.dirty = false;
     host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
-    host.focus = 1;
+    host.focus.set(1);
 
     // Merge Panes 0 and 1 onto Monitor 0: focused Pane 1 wins, Pane 0 is hidden.
     let mut s0 = PaneSlot::new(NormRect {
@@ -1195,7 +1195,7 @@ fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus
     host2.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
     host2.panes[2].visible = true;
     host2.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(2)));
-    host2.focus = 1;
+    host2.focus.set(1);
 
     let mut a0 = PaneSlot::new(NormRect {
         x: 0,
@@ -1616,7 +1616,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
 
     #[cfg(unix)]
     {
-        host.focus = 1;
+        host.focus.set(1);
         host.panes[1].visible = true;
         host.update_capture();
         let _ = input::take();
@@ -1684,9 +1684,9 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
 
     #[cfg(windows)]
     {
-        host.focus = 0;
+        host.focus.set(0);
         host.panes[0].visible = true;
-        host.routing.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+        host.routing.profiles.get_mut()[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         host.update_capture();
         let _ = input::take();
         assert_eq!(input::local_fallback_monitor(), Some(0));
@@ -1741,7 +1741,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
 fn collect_open_triggers_skips_global_kbm_while_shell_active() {
     let _guard = InputTestGuard::lock();
     let mut host = multi_monitor_session();
-    host.focus = 1;
+    host.focus.set(1);
     host.shell.ui.active = true;
     host.shell.monitor = Some(0);
     host.nav.keys_down = [false; 4];
@@ -1928,7 +1928,7 @@ fn open_layout_studio_retargets_cross_monitor_and_toggles_same_monitor() {
 
     // 1. Shell open on Monitor 0 (Players tab), focus on Monitor 1 -> switches to Layout
     //    and retargets active_monitor + compositor stage_monitor to Monitor 1.
-    host.focus = 1;
+    host.focus.set(1);
     host.open_layout_studio();
     assert!(
         host.shell.ui.is_visible(),
@@ -1986,8 +1986,8 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
         inst.pid = base_pid.wrapping_add(i as u32 + 100);
         inst.ring = super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
     }
-    host.perf.sync_frames = true;
-    host.perf.fps_cap = crate::launch::FpsCap::Divisor(2);
+    host.perf.sync_frames.set(true);
+    host.perf.fps_cap.set(crate::launch::FpsCap::Divisor(2));
     host.sync_all_fps_caps();
 
     let r0 = host.instances[0].ring.as_ref().expect("ring 0").clone();
@@ -2037,8 +2037,8 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
 
         // Full VSync (`Display`) paces each copy to its hosting monitor's refresh rate,
         // while VSync Off clears `pace_us` to uncapped (0).
-        host.perf.fps_cap = crate::launch::FpsCap::Display;
-        host.perf.sync_frames = true;
+        host.perf.fps_cap.set(crate::launch::FpsCap::Display);
+        host.perf.sync_frames.set(true);
         host.sync_all_fps_caps();
         assert_eq!(
             r0.header().pace_us(),
@@ -2051,7 +2051,7 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
             "Full VSync paces Pane 1 on 60 Hz TV"
         );
 
-        host.perf.sync_frames = false;
+        host.perf.sync_frames.set(false);
         host.sync_all_fps_caps();
         assert_eq!(r0.header().pace_us(), 0, "VSync Off leaves Pane 0 uncapped");
         assert_eq!(r1.header().pace_us(), 0, "VSync Off leaves Pane 1 uncapped");
@@ -2069,14 +2069,14 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
 fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
     let mut host = multi_monitor_session();
     // Toast pref off: does not fire or consume the one-shot flag.
-    host.prefs.toasts = false;
+    host.prefs.get_mut().toasts = false;
     host.maybe_show_overlay_hint_toast();
     assert!(!host.overlay_hint_shown);
     assert!(host.panes[0].overlay.toast_list().is_empty());
 
     // Multi-monitor (Pane 0 on M0, Panes 1 & 2 on M1): fires once on Pane 0 and once on
     // Pane 1, without duplicating onto sibling Pane 2 on the same monitor.
-    host.prefs.toasts = true;
+    host.prefs.get_mut().toasts = true;
     host.maybe_show_overlay_hint_toast();
     assert!(host.overlay_hint_shown);
     assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
@@ -2092,7 +2092,7 @@ fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
 #[test]
 fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     let mut host = multi_monitor_session();
-    host.prefs.perf_hud = "off".into();
+    host.prefs.get_mut().perf_hud = "off".into();
     let now = Instant::now();
 
     // Baseline idle compositor wait: 16 ms when XInput polling is active (Windows),
@@ -2125,9 +2125,9 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     host.panes[0].nav.chord = ChordState::Idle;
 
     // Close escalation timers (`CLOSE_WAIT` / `FORCE_CLOSE_WAIT`) clamp the idle wait.
-    host.close = ClosePhase::Waiting {
+    host.close.set(ClosePhase::Waiting {
         since: now - (CLOSE_WAIT - Duration::from_millis(15)),
-    };
+    });
     assert_eq!(
         host.idle_compositor_deadline(now)
             .expect("close wait deadline")
@@ -2137,9 +2137,9 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     if !host.input.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 15);
     }
-    host.close = ClosePhase::Escalated {
+    host.close.set(ClosePhase::Escalated {
         at: now - (FORCE_CLOSE_WAIT - Duration::from_millis(10)),
-    };
+    });
     assert_eq!(
         host.idle_compositor_deadline(now)
             .expect("force close deadline")
@@ -2149,7 +2149,7 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     if !host.input.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 10);
     }
-    host.close = ClosePhase::Idle;
+    host.close.set(ClosePhase::Idle);
 
     // Active stagger spawn settle deadline clamps the idle wait.
     host.stagger.pending_spawns.push_back(3);
@@ -2170,12 +2170,12 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     host.stagger.ready_at = None;
 
     // Active perf HUD (never sampled yet) clamps to `now` (1 ms floor).
-    host.prefs.perf_hud = "minimal".into();
+    host.prefs.get_mut().perf_hud = "minimal".into();
     assert_eq!(host.idle_compositor_deadline(now), Some(now));
     if !host.input.uses_xinput_polling() {
         assert_eq!(host.tick_wait_at(false, now, true), 1);
     }
-    host.prefs.perf_hud = "off".into();
+    host.prefs.get_mut().perf_hud = "off".into();
 
     // Active toasts always keep 60 Hz (16 ms).
     host.panes[0].overlay.toast("Toast", "Detail");
@@ -2185,24 +2185,150 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
 #[test]
 fn shell_view_gen_bumps_on_host_state_changes() {
     let mut host = multi_monitor_session();
-    let gen0 = host.shell.view_gen;
+    let g0 = host.view_gen();
     host.message(
         0,
         HookMsg::State(Json::parse(r#"{"t":"state","me":"Alice","pid":1234}"#).expect("json")),
     );
-    let gen1 = host.shell.view_gen;
-    assert_ne!(gen1, gen0, "HookMsg::State must bump shell view_gen");
+    let g1 = host.view_gen();
+    assert!(g1 > g0, "HookMsg::State must bump view_gen");
+
+    host.message(
+        0,
+        HookMsg::Viewport {
+            width: 1920,
+            height: 1080,
+            hwnd: 0x1234,
+            api: "d3d11".into(),
+        },
+    );
+    let g2 = host.view_gen();
+    assert!(g2 > g1, "HookMsg::Viewport must bump view_gen");
+
+    host.message(
+        0,
+        HookMsg::Surface(peerparty_protocol::SurfaceMsg {
+            pid: 0,
+            generation: 1,
+            textures: vec![1],
+            content: 2,
+            release: 3,
+            width: 1920,
+            height: 1080,
+            format: 90,
+            api: "d3d11".into(),
+            color_space: 0,
+            pixels: None,
+            stride: 0,
+        }),
+    );
+    let g3 = host.view_gen();
+    assert!(g3 > g2, "HookMsg::Surface must bump view_gen");
+
+    host.message(0, HookMsg::SurfaceCleared);
+    let g4 = host.view_gen();
+    assert!(g4 > g3, "HookMsg::SurfaceCleared must bump view_gen");
 
     host.set_focus_inner(1, false);
-    let gen2 = host.shell.view_gen;
-    assert_ne!(gen2, gen1, "focus change must bump shell view_gen");
+    let g5 = host.view_gen();
+    assert!(g5 > g4, "focus change must bump view_gen");
 
-    host.rebuild_seat_map();
-    let gen3 = host.shell.view_gen;
-    assert_ne!(gen3, gen2, "seat/profile rebuild must bump shell view_gen");
+    host.set_inputs(vec![
+        SlotInput::KeyboardMouse,
+        SlotInput::Controller,
+        SlotInput::Controller,
+    ]);
+    let g6 = host.view_gen();
+    assert!(g6 > g5, "input/seat change must bump view_gen");
 
-    host.perf.auto_fps_cap = Some(40);
+    host.perf.auto_fps_cap.set(Some(40));
+    let g7 = host.view_gen();
+    assert!(g7 > g6, "setting auto_fps_cap must bump view_gen");
     host.clear_auto_fps_cap("test");
-    let gen4 = host.shell.view_gen;
-    assert_ne!(gen4, gen3, "clearing auto_fps_cap must bump shell view_gen");
+    let g8 = host.view_gen();
+    assert!(g8 > g7, "clearing auto_fps_cap must bump view_gen");
+
+    host.prefs.get_mut().perf_hud = "minimal".into();
+    let g9 = host.view_gen();
+    assert!(g9 > g8, "prefs mutation must bump view_gen");
+
+    host.perf.priority_boost.set(true);
+    let g10 = host.view_gen();
+    assert!(g10 > g9, "priority_boost change must bump view_gen");
+
+    host.close.set(ClosePhase::Waiting {
+        since: Instant::now(),
+    });
+    let g11 = host.view_gen();
+    assert!(g11 > g10, "close phase change must bump view_gen");
+
+    host.instances[2].mark_gone();
+    let g12 = host.view_gen();
+    assert!(g12 > g11, "instance exit must bump view_gen");
+
+    let _ = host.audio.get_mut().toggle_slot(0, 0);
+    let g13 = host.view_gen();
+    assert!(g13 > g12, "audio mutation must bump view_gen");
+}
+
+#[test]
+fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
+    let mut host = multi_monitor_session();
+    let state_json = r#"{"t":"state","me":"Alice","pid":1234}"#;
+    host.message(0, HookMsg::State(Json::parse(state_json).expect("json")));
+    host.set_focus_inner(1, false);
+
+    let baseline = host.view_gen();
+
+    // Read-only queries and Deref reads must never bump view_gen.
+    let _ = host.view_gen();
+    let _ = host.build_studio_info();
+    let _ = host.studio_sync();
+    let _ = host.effective_fps_cap_for(0);
+    let _ = host.diag_context();
+    let _ = (
+        *host.focus,
+        host.prefs.perf_hud.as_str(),
+        *host.close,
+        host.audio.is_slot_muted(0, 0),
+        *host.routing.kbm_off,
+        host.routing.inputs.len(),
+        *host.perf.sync_frames,
+        *host.stagger.total_count,
+        host.instances[0].is_gone(),
+        host.instances[0].viewport.is_some(),
+        host.instances[0].surface.is_some(),
+    );
+    assert_eq!(
+        host.view_gen(),
+        baseline,
+        "read-only access must not bump view_gen"
+    );
+
+    // No-op writes must not bump view_gen (preserving idle-tick zero-clone fast path).
+    host.message(0, HookMsg::State(Json::parse(state_json).expect("json")));
+    host.message(0, HookMsg::SurfaceCleared);
+    host.message(
+        0,
+        HookMsg::Note(peerparty_protocol::Notice {
+            code: peerparty_protocol::NoticeCode::NobodyToInvite,
+            name: None,
+            count: None,
+            reason: None,
+            fallback_title: None,
+            fallback_detail: None,
+        }),
+    );
+    host.set_focus_inner(1, false);
+    host.rebuild_seat_map();
+    host.clear_auto_fps_cap("already-none");
+    assert!(!host.focus.set(1));
+    assert!(!host.perf.priority_boost.set(*host.perf.priority_boost));
+    assert!(!host.prefs.edit_if(|_| false));
+    assert!(host.instances[0].surface.take().is_none());
+    assert_eq!(
+        host.view_gen(),
+        baseline,
+        "no-op writes must not bump view_gen"
+    );
 }

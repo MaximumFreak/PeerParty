@@ -23,13 +23,11 @@ impl SessionHost {
         match msg {
             HookMsg::State(state) => {
                 self.state(i, &state);
-                self.bump_shell_view();
             }
             HookMsg::Note(note) => {
                 let p = &mut self.panes[i];
                 p.overlay.notice(&note, p.visible);
                 p.render.dirty = true;
-                self.bump_shell_view();
             }
             HookMsg::LocalSaves { service, .. } => {
                 let p = &mut self.panes[i];
@@ -39,7 +37,6 @@ impl SessionHost {
                     p.visible,
                 );
                 p.render.dirty = true;
-                self.bump_shell_view();
             }
             HookMsg::Close => self.hide(i),
             HookMsg::Open { page, peer } => {
@@ -97,7 +94,6 @@ impl SessionHost {
                     inst.set_viewport(v);
                     self.panes_stale = true;
                     self.panes[i].render.dirty = true;
-                    self.bump_shell_view();
                 }
             }
             HookMsg::Surface(m) => {
@@ -141,15 +137,13 @@ impl SessionHost {
                         crate::launch::note(self.instances[i].pid, &line);
                     }
                 }
-                self.instances[i].surface = Some(s);
-                self.bump_shell_view();
+                self.instances[i].surface.set(Some(s));
             }
             HookMsg::SurfaceCleared => {
                 if let Some(c) = self.compositor.as_mut() {
                     c.clear_frames(i);
                 }
-                self.instances[i].surface = None;
-                self.bump_shell_view();
+                self.instances[i].surface.set(None);
             }
         }
     }
@@ -168,9 +162,9 @@ impl SessionHost {
         let handoff = self.instances[i].follow_pid(pid);
         let connected = self.instances[i].first_state || handoff;
         if handoff {
-            self.audio.follow_pid(old_pid, pid);
+            self.audio.get_mut().follow_pid(old_pid, pid);
             self.send_settings(i);
-            if i == self.focus
+            if i == *self.focus
                 && let Some(exe) = crate::platform::process_exe(pid)
             {
                 self.firewall.set_exe(exe);
@@ -202,7 +196,7 @@ impl SessionHost {
             }
         }
         let my_id = st.me_id.clone();
-        let focused = i == self.focus;
+        let focused = i == *self.focus;
         let toasts = self.prefs.toasts;
         let hint = self.open_hint();
         let inst = &mut self.instances[i];
@@ -251,20 +245,23 @@ impl SessionHost {
         inst.first_state = false;
         pane.overlay.state = st.clone();
         pane.render.dirty = true;
-        inst.state = st;
+        inst.state.set(st);
         let unreachable = inst.state.lan_unreachable.unwrap_or(0);
         if !my_id.is_empty() {
             for j in 0..self.instances.len() {
                 if j == i {
                     continue;
                 }
-                let mut changed = false;
-                for p in &mut self.instances[j].state.peers {
-                    if p.id == my_id && !p.this_pc {
-                        p.this_pc = true;
-                        changed = true;
+                let mut changed = self.instances[j].state.edit_if(|st| {
+                    let mut dirty = false;
+                    for p in &mut st.peers {
+                        if p.id == my_id && !p.this_pc {
+                            p.this_pc = true;
+                            dirty = true;
+                        }
                     }
-                }
+                    dirty
+                });
                 for p in &mut self.panes[j].overlay.state.peers {
                     if p.id == my_id && !p.this_pc {
                         p.this_pc = true;
@@ -358,7 +355,7 @@ impl SessionHost {
     /// took it (a Windows prompt, another program), and when it's back: a game that seems
     /// frozen or deaf to input may just not have the keyboard and controller.
     pub(super) fn track_focus(&mut self, front: bool) {
-        let inst = &mut self.instances[self.focus];
+        let inst = &mut self.instances[*self.focus];
         if front {
             if let FocusHistory::Away { since, .. } = inst.focus {
                 inst.send(&HostMsg::Note {

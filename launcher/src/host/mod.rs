@@ -59,6 +59,7 @@ pub(crate) use peerparty_launcher_layout as layout_studio;
 mod overlay_render;
 pub(crate) use peerparty_launcher_input::pad;
 pub(crate) mod perf;
+mod tracked;
 pub(crate) use peerparty_launcher_perf::hud as perf_hud;
 pub(crate) use peerparty_launcher_shell_ui as shell_ui;
 pub mod pipe;
@@ -113,6 +114,7 @@ use instance::{FocusHistory, InstanceConn, Surface, Viewport};
 use layout_studio::{LayoutStudio, PlayerInfo, StudioAction, StudioInfo, StudioPad, StudioSync};
 use overlay_render::{FRAME_GAP, OverlayRenderer, scale_for};
 use prefs_sync::PrefsSync;
+use tracked::Tracked;
 use ui::{Cmd, Nav, Overlay, Page};
 
 const VK_SHIFT: i32 = 0x10;
@@ -465,7 +467,7 @@ pub(super) enum OverlayOwner {
 }
 
 /// Session shutdown / graceful close escalation state.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ClosePhase {
     #[default]
     Idle,
@@ -487,11 +489,11 @@ impl ClosePhase {
 #[derive(Default)]
 struct InputRoutingState {
     /// What each player plays with (`SessionLaunch::input`).
-    inputs: Vec<SlotInput>,
+    inputs: Tracked<Vec<SlotInput>>,
     /// Expanded composable profiles matching `inputs` (independent KB, Mouse, and 0..=8 pads).
-    profiles: Vec<InstanceInputs>,
+    profiles: Tracked<Vec<InstanceInputs>>,
     /// Maps `instance_idx -> Vec<flat_seat_idx>` in `Pads::seats` (`0..=8` ports per copy).
-    seat_map: Vec<Vec<usize>>,
+    seat_map: Tracked<Vec<Vec<usize>>>,
     /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
     direct_sig: u64,
     direct_active: bool,
@@ -500,7 +502,7 @@ struct InputRoutingState {
     kbm_devices_at: Option<Instant>,
     /// Keyboard and mouse are kept from reaching the games (controllers only); overlay
     /// and session hotkeys still work.
-    kbm_off: bool,
+    kbm_off: Tracked<bool>,
     /// The mouse went to another player (`set_focus`): the pointer goes into its pane
     /// once no overlay is open (`update_pointer`).
     pointer_to_focus: bool,
@@ -508,6 +510,16 @@ struct InputRoutingState {
     /// theirs was used (`watch_keyboard`): a controller goes to another player first.
     kbm_player: Vec<bool>,
     kbm_seen: KbmSeen,
+}
+
+impl InputRoutingState {
+    fn view_rev(&self) -> u64 {
+        self.inputs
+            .rev()
+            .wrapping_add(self.profiles.rev())
+            .wrapping_add(self.seat_map.rev())
+            .wrapping_add(self.kbm_off.rev())
+    }
 }
 
 /// Unified Zoom-Out Top-Tab Shell (`ShellUi`) hosting, GPU Layer 2 ownership, and deferred messages.
@@ -534,21 +546,15 @@ struct ShellState {
     /// Hook messages queued until the Unified Shell finishes closing and releases input capture
     /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
     pending_after_close: Vec<(usize, HostMsg)>,
-    /// Monotonic generation bumped whenever host state feeding `ShellSessionView` / `StudioInfo`
-    /// changes so idle 30 Hz Full Menu ticks skip view construction and deep cloning.
-    view_gen: u64,
+    /// Monotonic generation bumped only for external/non-tracked invalidations (monitor
+    /// hotplug, pad hotplug/seating, and `shell_fast_sig` changes); combined with all
+    /// `Tracked<T>` revisions in `SessionHost::view_gen()`.
+    external_view_gen: u64,
     /// Last zero-allocation fast-state signature computed in `frame_shell_inner`.
     last_fast_sig: u64,
 }
 
 /// Live performance telemetry, in-game HUD rasterizer, FPS caps, and handheld fair-share pacing.
-#[cfg_attr(
-    windows,
-    expect(
-        clippy::struct_excessive_bools,
-        reason = "orthogonal launch/live performance toggle flags"
-    )
-)]
 struct PerfState {
     /// Background ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
     monitor: perf::BackgroundPerfMonitor,
@@ -565,25 +571,25 @@ struct PerfState {
     #[cfg(windows)]
     hud_pushed: bool,
     /// Per-player FPS cap overrides (`None` = inherit global `fps_cap`).
-    pane_fps_caps: Vec<Option<u16>>,
+    pane_fps_caps: Tracked<Vec<Option<u16>>>,
     /// Whether `Share GPU memory budget` was active at session launch vs saved for next launch.
-    vram_budget_at_launch: bool,
-    vram_budget_saved: bool,
+    vram_budget_at_launch: Tracked<bool>,
+    vram_budget_saved: Tracked<bool>,
     /// Whether `Balance CPU cores` was active at launch vs live affinity state.
-    cpu_balance_at_launch: bool,
-    cpu_balance_live: bool,
+    cpu_balance_at_launch: Tracked<bool>,
+    cpu_balance_live: Tracked<bool>,
     /// Live process priority + Windows EcoQoS opt-out boost across running copies.
-    priority_boost: bool,
+    priority_boost: Tracked<bool>,
     /// Cached per-monitor refresh rates (indexed by compositor monitor) refreshed at most every 5s.
     monitor_refresh_hz: Vec<u32>,
     monitor_refresh_at: Option<Instant>,
     /// Compositor-locked frame pacing ("Sync games to screen", ON by default).
-    sync_frames: bool,
+    sync_frames: Tracked<bool>,
     /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
-    fps_cap: crate::launch::FpsCap,
+    fps_cap: Tracked<crate::launch::FpsCap>,
     /// Closed-loop fair-share FPS cap applied automatically on SteamOS handhelds when
     /// `fps_cap == FpsCap::Display` and no per-player FPS overrides are set.
-    auto_fps_cap: Option<u16>,
+    auto_fps_cap: Tracked<Option<u16>>,
     /// Hysteresis controller driving `auto_fps_cap` from live GPU and per-copy FPS telemetry.
     auto_pacer: perf::AutoFairPacer,
     /// Last time the handheld fair-share pacer sampled live telemetry (throttled to ~1 Hz).
@@ -592,10 +598,25 @@ struct PerfState {
     auto_pace_logged: bool,
 }
 
+impl PerfState {
+    fn view_rev(&self) -> u64 {
+        self.pane_fps_caps
+            .rev()
+            .wrapping_add(self.vram_budget_at_launch.rev())
+            .wrapping_add(self.vram_budget_saved.rev())
+            .wrapping_add(self.cpu_balance_at_launch.rev())
+            .wrapping_add(self.cpu_balance_live.rev())
+            .wrapping_add(self.priority_boost.rev())
+            .wrapping_add(self.sync_frames.rev())
+            .wrapping_add(self.fps_cap.rev())
+            .wrapping_add(self.auto_fps_cap.rev())
+    }
+}
+
 /// Smart ready-gate launch stagger queue and pending seat notifications.
 struct StaggerState {
     /// Total planned copy count for this session (including staggered copies not spawned yet).
-    total_count: usize,
+    total_count: Tracked<usize>,
     /// Controller-connected toasts queued for seats pre-seated before their staggered pane spawned.
     pending_seat_toasts: Vec<(usize, String)>,
     /// Copies waiting to be started by the smart ready-gate stagger queue.
@@ -604,6 +625,12 @@ struct StaggerState {
     mode: StaggerMode,
     last_spawned_at: Instant,
     ready_at: Option<Instant>,
+}
+
+impl StaggerState {
+    fn view_rev(&self) -> u64 {
+        self.total_count.rev()
+    }
 }
 
 /// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
@@ -623,21 +650,23 @@ struct SessionHost {
     panes: Vec<PaneOverlay>,
     /// The copy in front, or the last one that was: the PC's keyboard and mouse work its
     /// overlay, and the log lines about the session as a whole go to it.
-    focus: usize,
+    focus: Tracked<usize>,
     input: InputHub,
     /// This tick's controllers (`poll_pads`).
     pads: PadFrame,
     firewall: FirewallWatcher,
+    /// Tracked mirror of the latest firewall warning shown in `ShellSessionView`.
+    firewall_status: Tracked<Option<ui::Firewall>>,
     saver: PrefsSync,
     /// A split-screen session's window (none for a copy alone).
     compositor: Option<CompositorWindow>,
     /// The panes need telling to the copies again (a layout change, a copy's window
     /// reported).
     panes_stale: bool,
-    close: ClosePhase,
+    close: Tracked<ClosePhase>,
     nav: NavState,
     key: String,
-    prefs: Prefs,
+    prefs: Tracked<Prefs>,
     /// ui.json's settings for this game as last read, when it was last changed, and when
     /// that was last looked at (`reload_prefs`).
     file_prefs: Prefs,
@@ -666,7 +695,7 @@ struct SessionHost {
     shell: ShellState,
     perf: PerfState,
     /// Per-copy WASAPI audio mute controller.
-    audio: AudioMixer,
+    audio: Tracked<AudioMixer>,
     audio_refresh: Instant,
     stagger: StaggerState,
     pixels: bool,
@@ -727,16 +756,17 @@ impl SessionHost {
         let mut host = SessionHost {
             instances,
             panes,
-            focus: 0,
+            focus: Tracked::new(0),
             input: InputHub::new(),
             pads: PadFrame::default(),
             firewall: FirewallWatcher::new(
                 crate::platform::process_exe(pid).unwrap_or_else(|| exe.to_path_buf()),
                 packaged,
             ),
+            firewall_status: Tracked::new(None),
             saver: PrefsSync::start(&prefs),
             panes_stale: compositor.is_some(),
-            close: ClosePhase::Idle,
+            close: Tracked::new(ClosePhase::Idle),
             compositor,
             nav: NavState::new(),
             key: crate::ui::store::key_of(exe),
@@ -745,7 +775,7 @@ impl SessionHost {
                 .effective_for(&file.options(&crate::ui::store::key_of(exe))),
             file_seen: crate::ui::store::Settings::modified(),
             file_checked: Instant::now(),
-            prefs,
+            prefs: Tracked::new(prefs),
             started: Instant::now(),
             gamebar: gamebar::GameBar::new(),
             under_gamebar: false,
@@ -769,7 +799,7 @@ impl SessionHost {
                 opened_by_guide_at: None,
                 unfocused: false,
                 pending_after_close: Vec::new(),
-                view_gen: 0,
+                external_view_gen: 0,
                 last_fast_sig: 0,
             },
             perf: PerfState {
@@ -781,25 +811,25 @@ impl SessionHost {
                 hud_gen: None,
                 #[cfg(windows)]
                 hud_pushed: false,
-                pane_fps_caps: Vec::new(),
-                vram_budget_at_launch: true,
-                vram_budget_saved: true,
-                cpu_balance_at_launch: true,
-                cpu_balance_live: true,
-                priority_boost: false,
+                pane_fps_caps: Tracked::new(Vec::new()),
+                vram_budget_at_launch: Tracked::new(true),
+                vram_budget_saved: Tracked::new(true),
+                cpu_balance_at_launch: Tracked::new(true),
+                cpu_balance_live: Tracked::new(true),
+                priority_boost: Tracked::new(false),
                 monitor_refresh_hz: Vec::new(),
                 monitor_refresh_at: None,
-                sync_frames: true,
-                fps_cap: crate::launch::FpsCap::Display,
-                auto_fps_cap: None,
+                sync_frames: Tracked::new(true),
+                fps_cap: Tracked::new(crate::launch::FpsCap::Display),
+                auto_fps_cap: Tracked::new(None),
                 auto_pacer: perf::AutoFairPacer::default(),
                 auto_pace_at: None,
                 auto_pace_logged: false,
             },
-            audio: AudioMixer::new(),
+            audio: Tracked::new(AudioMixer::new()),
             audio_refresh: Instant::now(),
             stagger: StaggerState {
-                total_count,
+                total_count: Tracked::new(total_count),
                 pending_seat_toasts: Vec::new(),
                 pending_spawns: VecDeque::new(),
                 spawner: None,
@@ -813,9 +843,9 @@ impl SessionHost {
             game_title: title,
             scratch: TickScratch::default(),
         };
-        host.routing.inputs = vec![SlotInput::Auto; host.instances.len()];
-        host.routing.profiles = vec![InstanceInputs::auto(); host.instances.len()];
-        host.routing.seat_map = (0..host.instances.len()).map(|i| vec![i]).collect();
+        host.routing.inputs = Tracked::new(vec![SlotInput::Auto; host.instances.len()]);
+        host.routing.profiles = Tracked::new(vec![InstanceInputs::auto(); host.instances.len()]);
+        host.routing.seat_map = Tracked::new((0..host.instances.len()).map(|i| vec![i]).collect());
         host.routing.kbm_player = vec![false; host.instances.len()];
         if let Some(app) = STASHED_APP.lock().take() {
             host.shell.ui.set_app(app);
@@ -825,10 +855,32 @@ impl SessionHost {
         host
     }
 
-    /// Marks host-side data feeding `ShellSessionView` / `StudioInfo` as changed so the
-    /// next Full Menu tick rebuilds its view snapshot.
-    pub(super) fn bump_shell_view(&mut self) {
-        self.shell.view_gen = self.shell.view_gen.wrapping_add(1);
+    /// Monotonic view generation aggregated from every `Tracked<T>` UI-visible host field
+    /// plus external invalidations (monitor/pad hotplug and `shell_fast_sig` deltas).
+    /// Read-only access never changes this value; any state mutation automatically bumps it.
+    pub(super) fn view_gen(&self) -> u64 {
+        let mut rev = self
+            .shell
+            .external_view_gen
+            .wrapping_add(self.focus.rev())
+            .wrapping_add(self.prefs.rev())
+            .wrapping_add(self.close.rev())
+            .wrapping_add(self.audio.rev())
+            .wrapping_add(self.firewall_status.rev())
+            .wrapping_add(self.routing.view_rev())
+            .wrapping_add(self.perf.view_rev())
+            .wrapping_add(self.stagger.view_rev())
+            .wrapping_add(self.instances.len() as u64);
+        for inst in &self.instances {
+            rev = rev.wrapping_add(inst.view_rev());
+        }
+        rev
+    }
+
+    /// Marks external (non-`Tracked`) host state feeding `ShellSessionView` / `StudioInfo`
+    /// as changed (e.g., monitor topology hotplug, pad hotplug/seating, or `shell_fast_sig`).
+    pub(super) fn bump_external_view(&mut self) {
+        self.shell.external_view_gen = self.shell.external_view_gen.wrapping_add(1);
     }
 
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
@@ -892,7 +944,7 @@ impl SessionHost {
             return false;
         }
         let invoker_has_seat = self.shell.invoker.is_some_and(|inv| {
-            self.instances.get(inv).is_some_and(|c| !c.gone)
+            self.instances.get(inv).is_some_and(|c| !c.is_gone())
                 && (self
                     .routing
                     .seat_map
@@ -909,7 +961,7 @@ impl SessionHost {
     /// Whether at least one running (non-gone) pane currently lives on `target_mon`.
     pub(super) fn has_running_pane_on(&self, target_mon: usize) -> bool {
         self.instances.iter().enumerate().any(|(i, inst)| {
-            !inst.gone
+            !inst.is_gone()
                 && self
                     .compositor
                     .as_ref()
@@ -931,7 +983,7 @@ impl SessionHost {
                 .instances
                 .iter()
                 .enumerate()
-                .filter(|(_, inst)| !inst.gone)
+                .filter(|(_, inst)| !inst.is_gone())
                 .map(|(i, _)| c.pane_render_scale(i))
                 .max()
                 .unwrap_or(100),
@@ -939,9 +991,9 @@ impl SessionHost {
             None => 100,
         };
         perf::DiagContext {
-            vram_budget_on: self.perf.vram_budget_saved,
-            cpu_balance_on: self.perf.cpu_balance_live,
-            priority_boost_on: self.perf.priority_boost,
+            vram_budget_on: *self.perf.vram_budget_saved,
+            cpu_balance_on: *self.perf.cpu_balance_live,
+            priority_boost_on: *self.perf.priority_boost,
             render_scale,
         }
     }
@@ -951,18 +1003,17 @@ impl SessionHost {
     pub(super) fn effective_fps_cap_for(&self, i: usize) -> crate::launch::FpsCap {
         match self.perf.pane_fps_caps.get(i).copied().flatten() {
             Some(fps) if fps > 0 => crate::launch::FpsCap::Fixed(fps.clamp(15, 240)),
-            _ if self.perf.fps_cap != crate::launch::FpsCap::Display => self.perf.fps_cap,
+            _ if *self.perf.fps_cap != crate::launch::FpsCap::Display => *self.perf.fps_cap,
             _ => self
                 .perf
                 .auto_fps_cap
-                .map_or(self.perf.fps_cap, crate::launch::FpsCap::Fixed),
+                .map_or(*self.perf.fps_cap, crate::launch::FpsCap::Fixed),
         }
     }
 
     /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
     pub(super) fn clear_auto_fps_cap(&mut self, reason: &str) {
         if let Some(prev) = self.perf.auto_fps_cap.take() {
-            self.bump_shell_view();
             crate::launch::shell_note(&format!(
                 "perf: handheld auto-pace {prev} FPS -> off ({reason})"
             ));
@@ -974,10 +1025,10 @@ impl SessionHost {
     /// per-player override (when set) and hosting monitor's current refresh rate.
     pub(super) fn sync_all_fps_caps(&self) {
         for (i, inst) in self.instances.iter().enumerate() {
-            if !inst.gone {
+            if !inst.is_gone() {
                 inst.set_fps_cap(
                     self.effective_fps_cap_for(i),
-                    self.perf.sync_frames,
+                    *self.perf.sync_frames,
                     self.pane_refresh_hz(i),
                 );
             }

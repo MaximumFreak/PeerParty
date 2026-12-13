@@ -1284,7 +1284,7 @@ impl CompositorWindow {
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
-                        if on_target && !inst.gone {
+                        if on_target && !inst.is_gone() {
                             let (ring, surf) =
                                 self.cached_surfaces.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_surface(i, surf, ring);
@@ -1339,7 +1339,7 @@ impl CompositorWindow {
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
-                        if on_target && !inst.gone {
+                        if on_target && !inst.is_gone() {
                             let (ring, frames) =
                                 self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_pixels(i, frames, ring);

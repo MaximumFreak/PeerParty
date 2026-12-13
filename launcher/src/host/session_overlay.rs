@@ -29,7 +29,7 @@ impl SessionHost {
             for (k, (on, vk)) in keys.iter().enumerate() {
                 let d = down(*vk as i32);
                 if *on && ((shift && d && !self.nav.keys_down[k]) || hit == Some(*vk)) {
-                    opens.push((self.focus, HOTKEY_NAMES[k].to_string(), false, true));
+                    opens.push((*self.focus, HOTKEY_NAMES[k].to_string(), false, true));
                 }
                 self.nav.keys_down[k] = d;
             }
@@ -85,7 +85,7 @@ impl SessionHost {
             CHORD_HOLD
         };
         for i in 0..self.panes.len() {
-            if self.instances[i].gone || self.panes[i].visible {
+            if self.instances[i].is_gone() || self.panes[i].visible {
                 continue;
             }
             let held = chord_on && self.pane_pad(i) & chord == chord;
@@ -128,7 +128,7 @@ impl SessionHost {
             self.nav.qam_down = true;
             self.open_shell_on(
                 0,
-                Some(self.focus),
+                Some(*self.focus),
                 shell_ui::ShellTab::Performance,
                 "Quick Access (...) button",
                 true,
@@ -144,7 +144,7 @@ impl SessionHost {
                 self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
                     let m = c.pane_monitor(i);
                     let count = (0..self.instances.len())
-                        .filter(|&k| !self.instances[k].gone && c.pane_monitor(k) == m)
+                        .filter(|&k| !self.instances[k].is_gone() && c.pane_monitor(k) == m)
                         .count();
                     (m, count)
                 })
@@ -182,7 +182,10 @@ impl SessionHost {
                 }
                 if home && !self.prefs.guide_tip_shown {
                     self.panes[i].overlay.tip = Some(crate::t!("toast.gamebar_tip").into());
-                    self.prefs.guide_tip_shown = true;
+                    self.prefs.edit_if(|p| {
+                        p.guide_tip_shown = true;
+                        true
+                    });
                     self.save_prefs();
                 }
                 let page = self.landing(i);
@@ -195,7 +198,10 @@ impl SessionHost {
             }
             if home && !self.prefs.guide_tip_shown {
                 self.panes[i].overlay.tip = Some(crate::t!("toast.gamebar_tip").into());
-                self.prefs.guide_tip_shown = true;
+                self.prefs.edit_if(|p| {
+                    p.guide_tip_shown = true;
+                    true
+                });
                 self.save_prefs();
             }
             let page = self.landing(i);
@@ -344,7 +350,7 @@ impl SessionHost {
             ),
         });
         let accept = p.auto_accept != self.prefs.auto_accept;
-        self.prefs = p;
+        self.prefs.set(p);
         if accept {
             for k in 0..self.instances.len() {
                 self.send_settings(k);
@@ -354,12 +360,11 @@ impl SessionHost {
         self.shell.ui.sync_prefs(&self.prefs);
         self.refresh_hints();
         self.redraw_all();
-        self.bump_shell_view();
     }
 
     /// Opens copy `i`'s overlay on `page`. `why` goes into the game's log: what opened it.
     pub(super) fn show(&mut self, i: usize, page: Page, invite_mode: bool, why: &str) {
-        if !self.in_front() || self.instances[i].gone {
+        if !self.in_front() || self.instances[i].is_gone() {
             return;
         }
         // In composited mode, keep at most one Compact Overlay open per monitor so sibling
@@ -421,7 +426,7 @@ impl SessionHost {
             c.set_pane_toast(i, None);
         }
         self.update_capture();
-        if i == self.focus {
+        if i == *self.focus {
             if input::allow_global_key_poll() {
                 self.nav.shift = down(VK_SHIFT);
                 self.nav.alt = down(VK_MENU);
@@ -533,8 +538,8 @@ impl SessionHost {
             }
             for panes_on_mon in by_mon.into_values() {
                 if panes_on_mon.len() > 1 {
-                    let keep = if panes_on_mon.contains(&self.focus) {
-                        self.focus
+                    let keep = if panes_on_mon.contains(&*self.focus) {
+                        *self.focus
                     } else {
                         panes_on_mon[0]
                     };
@@ -632,7 +637,7 @@ impl SessionHost {
         // The PC's keyboard and mouse belong to the focused copy only when Unified Shell
         // / Layout Studio is not active (otherwise `ShellUi` owns the shared input queue
         // even if `self.focus` is on another monitor).
-        let kbm_owner = i == self.focus && !self.shell_active();
+        let kbm_owner = i == *self.focus && !self.shell_active();
         let global_poll = input::allow_global_key_poll();
         let taken = if kbm_owner { input::take() } else { Vec::new() };
         let shift = &mut self.nav.shift;
@@ -807,7 +812,7 @@ impl SessionHost {
     pub(super) fn frame_open(&mut self, i: usize) {
         self.panes[i].render.fonts();
         let Some(r) = self.pane_rect(i) else { return };
-        let pending = i == self.focus && !self.shell_active() && input::pending();
+        let pending = i == *self.focus && !self.shell_active() && input::pending();
         if pending && self.panes[i].render.last_frame.elapsed() < FRAME_GAP {
             // Soon: the loop wakes again when the gap is over.
             return;
@@ -1151,8 +1156,7 @@ impl SessionHost {
                 }
             }
         }
-        let prefs_changed = prefs != self.prefs;
-        self.prefs = prefs;
+        let prefs_changed = self.prefs.set(prefs);
         if prefs_changed {
             self.save_prefs();
             for k in 0..self.instances.len() {
@@ -1166,7 +1170,7 @@ impl SessionHost {
             match c {
                 // Internet play is the session's, not one player's: every copy switches.
                 Cmd::Hook(m @ HostMsg::Set { .. }) if matches!(&m, HostMsg::Set { key, .. } if key == "internet") => {
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                    for inst in self.instances.iter().filter(|c| !c.is_gone()) {
                         inst.send(&m);
                     }
                 }
@@ -1232,7 +1236,7 @@ impl SessionHost {
                 }
                 Cmd::ToggleGameAudioMute => {
                     if let Some(inst) = self.instances.get(i) {
-                        let muted = self.audio.toggle_slot(i, inst.pid);
+                        let muted = self.audio.get_mut().toggle_slot(i, inst.pid);
                         self.panes[i].overlay.audio_muted = muted;
                         self.panes[i].render.dirty = true;
                         let msg = if muted {
@@ -1279,7 +1283,7 @@ impl SessionHost {
     /// Checks Windows Firewall for the game now and then (only while PeerParty's engine
     /// runs in it), and picks up a fix's result.
     pub(super) fn firewall_tick(&mut self) {
-        let f = self.focus;
+        let f = *self.focus;
         match self
             .firewall
             .tick(self.panes[f].overlay.state.lan_unreachable.is_some())
@@ -1320,16 +1324,12 @@ impl SessionHost {
                         .overlay
                         .toast(title, crate::t!("toast.firewall_blocks", keys = hint));
                 }
-                let mut changed = false;
+                self.firewall_status.set(fw.clone());
                 for p in &mut self.panes {
                     if p.overlay.firewall != fw {
                         p.overlay.firewall = fw.clone();
                         p.render.dirty = true;
-                        changed = true;
                     }
-                }
-                if changed {
-                    self.bump_shell_view();
                 }
             }
             None => {}
@@ -1361,7 +1361,7 @@ impl SessionHost {
     /// Whether to draw inside the focused copy's frames (`draws_inside`).
     #[cfg_attr(not(all(windows, test)), allow(dead_code))]
     pub(super) fn use_ingame(&self) -> bool {
-        self.use_ingame_for(self.focus)
+        self.use_ingame_for(*self.focus)
     }
 
     /// Each copy's corner notifications, inside its own pane, while its overlay is closed.
@@ -1380,7 +1380,7 @@ impl SessionHost {
                 }
                 continue;
             }
-            if self.instances[i].gone || !self.panes[i].overlay.has_toasts() {
+            if self.instances[i].is_gone() || !self.panes[i].overlay.has_toasts() {
                 self.panes[i].render.hide_toast_window();
                 #[cfg(windows)]
                 if let Some(c) = self.compositor.as_mut() {
@@ -1513,7 +1513,7 @@ impl SessionHost {
             let time = self.started.elapsed().as_secs_f64();
             let show_graph = self.prefs.perf_hud_graph;
             let sync = self.studio_sync();
-            let global_cap = match self.perf.fps_cap {
+            let global_cap = match *self.perf.fps_cap {
                 crate::launch::FpsCap::Fixed(n) => n,
                 _ => 0,
             };
@@ -1527,7 +1527,7 @@ impl SessionHost {
             let mut updates: Vec<(usize, Option<std::sync::Arc<super::gpu::PaneToast>>)> =
                 Vec::with_capacity(self.instances.len());
             for (i, inst) in self.instances.iter().enumerate() {
-                if inst.gone || self.panes.get(i).is_some_and(|p| p.visible) {
+                if inst.is_gone() || self.panes.get(i).is_some_and(|p| p.visible) {
                     updates.push((i, None));
                     continue;
                 }
@@ -1623,7 +1623,7 @@ impl SessionHost {
                 .min(mon_count.saturating_sub(1))
         });
         let sync = self.studio_sync();
-        let global_cap = match self.perf.fps_cap {
+        let global_cap = match *self.perf.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
         };
@@ -1652,7 +1652,7 @@ impl SessionHost {
                 for (i, pane_ov) in self.panes.iter_mut().enumerate() {
                     if pane_monitors.get(i).copied() != Some(mon)
                         || pane_ov.visible
-                        || self.instances[i].gone
+                        || self.instances[i].is_gone()
                     {
                         continue;
                     }

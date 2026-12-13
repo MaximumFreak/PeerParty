@@ -52,7 +52,11 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(fg, &mut pid) };
-    if pid != 0 && instances.iter().any(|inst| !inst.gone && inst.pid == pid) {
+    if pid != 0
+        && instances
+            .iter()
+            .any(|inst| !inst.is_gone() && inst.pid == pid)
+    {
         return (true, true);
     }
     let mut cls = [0u16; 64];
@@ -154,7 +158,7 @@ impl HostWindow {
                     )
                 };
             } else {
-                for inst in instances.iter().filter(|inst| !inst.gone) {
+                for inst in instances.iter().filter(|inst| !inst.is_gone()) {
                     crate::launch::note(
                         inst.pid,
                         if minimized {
@@ -288,7 +292,7 @@ impl HostWindow {
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
-        if let Some(k) = instances.iter().position(|i| !i.gone && i.pid == pid) {
+        if let Some(k) = instances.iter().position(|i| !i.is_gone() && i.pid == pid) {
             // A pane's own window is given the foreground back by `keep_behind`, a
             // dialog box is looked after by `place_dialogs`.
             let source = self.shown.iter().flatten().any(|s| s.source as HWND == fg);
@@ -342,7 +346,7 @@ impl HostWindow {
         let went = unsafe { IsWindow(h) == 0 || IsWindowVisible(h) == 0 || IsIconic(h) != 0 };
         if !went
             || seen.elapsed() > Duration::from_millis(1500)
-            || instances.get(k).is_none_or(|i| i.gone)
+            || instances.get(k).is_none_or(|i| i.is_gone())
             || user_switching()
         {
             return;
@@ -384,7 +388,7 @@ impl HostWindow {
         self.dialogs_checked = Some(Instant::now());
         let mut active_pids: Vec<u32> = Vec::with_capacity(instances.len());
         for (i, inst) in instances.iter().enumerate() {
-            if !inst.gone
+            if !inst.is_gone()
                 && inst.pid != 0
                 && self
                     .display
@@ -397,7 +401,7 @@ impl HostWindow {
         let all_dialogs = desktop::dialogs_for_pids(&active_pids);
         let mut alive: Vec<(usize, usize)> = Vec::new();
         for (i, inst) in instances.iter().enumerate() {
-            if inst.gone {
+            if inst.is_gone() {
                 continue;
             }
             let Some(&(pane, ..)) = self
@@ -509,7 +513,7 @@ impl HostWindow {
         for (i, inst) in instances.iter().enumerate() {
             let pane = self.display.get(i).map(|d| d.0).unwrap_or(HIDDEN);
             let shown = self.shown.get(i).and_then(Option::as_ref);
-            let flags = u64::from(inst.gone)
+            let flags = u64::from(inst.is_gone())
                 | (u64::from(shown.is_some()) << 1)
                 | (u64::from(shown.is_some_and(|s| s.drawn)) << 2)
                 | (u64::from(self.surface_failed.get(i).copied().unwrap_or(false)) << 3);
@@ -533,7 +537,7 @@ impl HostWindow {
                 let window = shown.is_some();
                 let drawn =
                     shown.is_some_and(|s| s.drawn) || self.gpu.as_ref().is_some_and(|g| g.live(i));
-                let what = if instances[i].gone {
+                let what = if instances[i].is_gone() {
                     PaneState::Closed
                 } else if drawn || (self.pane_allows_dwm(i) && window) {
                     PaneState::Game

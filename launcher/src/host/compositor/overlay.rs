@@ -330,13 +330,13 @@ impl CompositorWindow {
                 } else {
                     wh.set_surface(i, surf, ring);
                 }
-                let toast = if on_target && !inst.gone {
+                let toast = if on_target && !inst.is_gone() {
                     self.pane_toasts.get(i).cloned().flatten()
                 } else {
                     None
                 };
                 wh.set_pane_toast(i, toast);
-                let hud = if on_target && !inst.gone {
+                let hud = if on_target && !inst.is_gone() {
                     self.pane_huds.get(i).cloned().flatten()
                 } else {
                     None

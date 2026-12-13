@@ -136,7 +136,7 @@ impl CompositorWindow {
             let _ = pending;
             let pids: Vec<u32> = instances
                 .iter()
-                .filter(|i| !i.gone && i.launch_pid != 0)
+                .filter(|i| !i.is_gone() && i.launch_pid != 0)
                 .map(|i| i.launch_pid)
                 .collect();
             crate::host::x11::set_session_pids(&pids);
@@ -186,7 +186,7 @@ impl CompositorWindow {
                     && forward_mouse
                     && let Some(hit) = self.pane_at_on(monitor, cx, cy)
                     && hit < instances.len()
-                    && !instances[hit].gone
+                    && !instances[hit].is_gone()
                     && hit != cur_focus
                     && can_click_focus.get(hit).copied().unwrap_or(true)
                 {
@@ -262,7 +262,7 @@ impl CompositorWindow {
                     ForwardedInput::ReleaseAll => {
                         linux_raw::release_x11_fallback();
                         for (bit, target, gx, gy) in self.unix_pressed_buttons.drain(..) {
-                            if target < instances.len() && !instances[target].gone {
+                            if target < instances.len() && !instances[target].is_gone() {
                                 instances[target].send(&HostMsg::WinInput(WinInput::MouseButton {
                                     x: gx,
                                     y: gy,
@@ -273,7 +273,7 @@ impl CompositorWindow {
                             }
                         }
                         for (vk, target) in self.unix_pressed_keys.drain(..) {
-                            if target < instances.len() && !instances[target].gone {
+                            if target < instances.len() && !instances[target].is_gone() {
                                 instances[target]
                                     .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                             }
@@ -293,7 +293,7 @@ impl CompositorWindow {
                         if down {
                             if forward_kb
                                 && cur_focus < instances.len()
-                                && !instances[cur_focus].gone
+                                && !instances[cur_focus].is_gone()
                             {
                                 if let Some(pos) =
                                     self.unix_pressed_keys.iter().position(|(k, _)| *k == vk)
@@ -301,7 +301,7 @@ impl CompositorWindow {
                                     let (_, old_target) = self.unix_pressed_keys.swap_remove(pos);
                                     if old_target != cur_focus
                                         && old_target < instances.len()
-                                        && !instances[old_target].gone
+                                        && !instances[old_target].is_gone()
                                     {
                                         instances[old_target].send(&HostMsg::WinInput(
                                             WinInput::Key { vk, down: false },
@@ -318,7 +318,7 @@ impl CompositorWindow {
                             self.unix_pressed_keys.iter().position(|(k, _)| *k == vk)
                         {
                             let (_, target) = self.unix_pressed_keys.swap_remove(pos);
-                            if target < instances.len() && !instances[target].gone {
+                            if target < instances.len() && !instances[target].is_gone() {
                                 instances[target]
                                     .send(&HostMsg::WinInput(WinInput::Key { vk, down: false }));
                             }
@@ -340,7 +340,7 @@ impl CompositorWindow {
                             && forward_mouse
                             && let Some(hit) = self.pane_at_on(monitor, cx, cy)
                             && hit < instances.len()
-                            && !instances[hit].gone
+                            && !instances[hit].is_gone()
                             && hit != cur_focus
                             && can_click_focus.get(hit).copied().unwrap_or(true)
                         {
@@ -358,7 +358,7 @@ impl CompositorWindow {
                         if down {
                             if forward_mouse
                                 && cur_focus < instances.len()
-                                && !instances[cur_focus].gone
+                                && !instances[cur_focus].is_gone()
                                 && let Some((gx, gy)) =
                                     self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
                             {
@@ -394,7 +394,7 @@ impl CompositorWindow {
                         {
                             let (_, target, last_gx, last_gy) =
                                 self.unix_pressed_buttons.swap_remove(pos);
-                            if target < instances.len() && !instances[target].gone {
+                            if target < instances.len() && !instances[target].is_gone() {
                                 let (gx, gy) = self
                                     .map_unix_pane_client(target, monitor, cx, cy, false)
                                     .unwrap_or((last_gx, last_gy));
@@ -429,7 +429,7 @@ impl CompositorWindow {
                             && monitor == target_mon
                             && switched.is_none()
                             && cur_focus < instances.len()
-                            && !instances[cur_focus].gone
+                            && !instances[cur_focus].is_gone()
                             && let Some((gx, gy)) =
                                 self.map_unix_pane_client(cur_focus, monitor, cx, cy, false)
                         {
@@ -459,7 +459,7 @@ impl CompositorWindow {
                             && monitor == target_mon
                             && switched.is_none()
                             && cur_focus < instances.len()
-                            && !instances[cur_focus].gone
+                            && !instances[cur_focus].is_gone()
                             && let Some((gx, gy)) =
                                 self.map_unix_pane_client(cur_focus, monitor, cx, cy, true)
                         {
@@ -777,7 +777,7 @@ impl CompositorWindow {
     /// Notifies copy `i`'s window that it is active/focused without stealing Win32 foreground.
     pub fn activate_pane(&self, i: usize, instances: &[InstanceConn]) {
         #[cfg(windows)]
-        if let Some(inst) = instances.get(i).filter(|inst| !inst.gone) {
+        if let Some(inst) = instances.get(i).filter(|inst| !inst.is_gone()) {
             let h = inst.best_hwnd();
             if h != 0 {
                 win::notify_active(h);
@@ -806,7 +806,11 @@ impl CompositorWindow {
 
     /// Asks each running copy to close as its close button would.
     pub fn close_instances(&self, instances: &[InstanceConn], why: &str) {
-        for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
+        for (i, inst) in instances
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| !inst.is_gone())
+        {
             let known = inst.best_hwnd();
             let asked = match inst.stop.as_ref() {
                 Some(s) => s.ask(known),
@@ -828,7 +832,11 @@ impl CompositorWindow {
 
     /// Ends every copy still running, all of its programs, `why` said in its log.
     pub fn terminate_instances(&self, instances: &[InstanceConn], why: &str) {
-        for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
+        for (i, inst) in instances
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| !inst.is_gone())
+        {
             crate::launch::note(
                 inst.pid,
                 &format!("session: player {}'s game is ended ({why})", i + 1),
@@ -908,7 +916,7 @@ impl CompositorWindow {
                     self.upscale
                 ));
                 inst.spec = spec;
-                if !inst.gone {
+                if !inst.is_gone() {
                     inst.send_instance();
                     told += 1;
                 }
@@ -934,7 +942,7 @@ impl CompositorWindow {
                         old_w.release_pane(i);
                     }
                     if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                        if !instances[i].gone
+                        if !instances[i].is_gone()
                             && let Some((ring, surf)) = self.cached_surfaces.get(i).cloned()
                             && (ring.is_some() || surf.is_some())
                         {
@@ -966,7 +974,7 @@ impl CompositorWindow {
                 for (i, inst) in instances.iter().enumerate() {
                     let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
                     let on_display = target_mons.get(i).copied().unwrap_or(0) == display_mon;
-                    let source = if on_this && !inst.gone {
+                    let source = if on_this && !inst.is_gone() {
                         inst.best_hwnd()
                     } else {
                         0
@@ -990,19 +998,19 @@ impl CompositorWindow {
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
                     if previewing_other {
                         w.contain_only(i, source, layout_pane, bounds);
-                        let (ring, surf) = if on_display && !inst.gone {
+                        let (ring, surf) = if on_display && !inst.is_gone() {
                             self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
                         } else {
                             (None, None)
                         };
                         w.set_preview_surface(i, surf, ring);
-                        let toast = if on_display && !inst.gone {
+                        let toast = if on_display && !inst.is_gone() {
                             self.pane_toasts.get(i).cloned().flatten()
                         } else {
                             None
                         };
                         w.set_pane_toast(i, toast);
-                        let hud = if on_display && !inst.gone {
+                        let hud = if on_display && !inst.is_gone() {
                             self.pane_huds.get(i).cloned().flatten()
                         } else {
                             None
@@ -1010,13 +1018,13 @@ impl CompositorWindow {
                         w.set_pane_hud(i, hud);
                         w.preview_pane(i, display_pane, fit, z, rot, aspect, vp);
                     } else {
-                        let toast = if on_this && !inst.gone {
+                        let toast = if on_this && !inst.is_gone() {
                             self.pane_toasts.get(i).cloned().flatten()
                         } else {
                             None
                         };
                         w.set_pane_toast(i, toast);
-                        let hud = if on_this && !inst.gone {
+                        let hud = if on_this && !inst.is_gone() {
                             self.pane_huds.get(i).cloned().flatten()
                         } else {
                             None
@@ -1034,7 +1042,7 @@ impl CompositorWindow {
                             bounds,
                             vp,
                         );
-                        if inst.gone {
+                        if inst.is_gone() {
                             w.set_surface(i, None, None);
                         }
                     }
@@ -1058,7 +1066,7 @@ impl CompositorWindow {
                         old_w.set_dmabuf(i, None);
                     }
                     if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                        if !instances[i].gone {
+                        if !instances[i].is_gone() {
                             if let Some((ring, frames)) = self.cached_pixels.get(i).cloned()
                                 && (ring.is_some() || frames.is_some())
                             {
@@ -1127,7 +1135,7 @@ impl CompositorWindow {
                     let owner = target_mons.get(i).copied().unwrap_or(0);
                     let on_this = owner == m;
                     let on_display = owner == display_mon;
-                    if inst.gone {
+                    if inst.is_gone() {
                         w.set_pixels(i, None, None);
                         w.set_dmabuf(i, None);
                     } else if previewing_other {

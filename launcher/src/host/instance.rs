@@ -14,6 +14,7 @@ use peerparty_protocol::transport::IpcEndpoint;
 
 use super::desktop::{self, Ended, GameWindow, Rect};
 use super::input_hub::InputBlock;
+use super::tracked::Tracked;
 use super::{frame, pipe, ui};
 
 /// How long an open overlay may go undrawn inside the game before it closes itself. The
@@ -80,7 +81,7 @@ pub struct InstanceConn {
     /// Signalled when the copy ends; None for one the session doesn't wait for.
     ended: Option<Ended>,
     /// The copy has ended.
-    pub gone: bool,
+    gone: Tracked<bool>,
     /// Its process: the one talking on the pipe now (a starter program hands over).
     pub pid: u32,
     /// Original Linux host PID spawned for this copy (preserved even when a Proton/Wine
@@ -88,14 +89,14 @@ pub struct InstanceConn {
     #[cfg(unix)]
     pub launch_pid: u32,
     /// What its hook last said for the overlay.
-    pub state: ui::GameState,
+    pub(super) state: Tracked<ui::GameState>,
     /// The overlay's frame block, for drawing inside its frames.
     pub frame: Option<frame::Shared>,
     /// Its virtual input block (a session's copies; none alone).
     pub input: Option<InputBlock>,
     /// Its frames, and a shared surface of them, as the hook reported them.
-    pub viewport: Option<Viewport>,
-    pub surface: Option<Surface>,
+    pub(super) viewport: Tracked<Option<Viewport>>,
+    pub(super) surface: Tracked<Option<Surface>>,
     /// The block saying which of its shared frames is newest (a session's copies).
     pub ring: Option<std::sync::Arc<super::ring::RingBlock>>,
     /// Zero-copy DMA-BUF receiver for this copy on Linux/Unix (if active).
@@ -190,15 +191,15 @@ impl InstanceConn {
             spec,
             pipe: None,
             ended: None,
-            gone: false,
+            gone: Tracked::new(false),
             pid: 0,
             #[cfg(unix)]
             launch_pid: 0,
-            state: ui::GameState::default(),
+            state: Tracked::new(ui::GameState::default()),
             frame: None,
             input: None,
-            viewport: None,
-            surface: None,
+            viewport: Tracked::new(None),
+            surface: Tracked::new(None),
             ring: None,
             #[cfg(unix)]
             dmabuf: None,
@@ -347,21 +348,43 @@ impl InstanceConn {
         }
     }
 
+    /// Whether this copy has ended.
+    #[inline]
+    pub fn is_gone(&self) -> bool {
+        *self.gone
+    }
+
+    /// Marks this copy as ended in tests without tearing down unrelated fields.
+    #[cfg(test)]
+    pub(super) fn mark_gone(&mut self) -> bool {
+        self.gone.set(true)
+    }
+
+    /// Aggregate revision of all UI-visible tracked fields on this copy.
+    #[inline]
+    pub(super) fn view_rev(&self) -> u64 {
+        self.gone
+            .rev()
+            .wrapping_add(self.state.rev())
+            .wrapping_add(self.viewport.rev())
+            .wrapping_add(self.surface.rev())
+    }
+
     /// Whether it has ended now (once it has, its connection and blocks are let go).
     pub fn check_ended(&mut self) -> bool {
-        if !self.gone && self.ended.as_ref().is_some_and(desktop::has_ended) {
+        if !*self.gone && self.ended.as_ref().is_some_and(desktop::has_ended) {
             self.end();
         }
-        self.gone
+        *self.gone
     }
 
     /// It ended: its connection and blocks go.
     pub fn end(&mut self) {
-        self.gone = true;
+        self.gone.set(true);
         self.pipe = None;
         self.frame = None;
         self.input = None;
-        self.surface = None;
+        self.surface.set(None);
         self.ring = None;
     }
 
@@ -372,7 +395,7 @@ impl InstanceConn {
 
     /// Its window is the one in front.
     pub fn in_front(&self) -> bool {
-        !self.gone && desktop::in_front(self.pid)
+        !*self.gone && desktop::in_front(self.pid)
     }
 
     /// Its process is another now (a starter program handed over to the game): its
@@ -383,7 +406,7 @@ impl InstanceConn {
         }
         self.pid = pid;
         self.front = Front::Never;
-        self.viewport = None;
+        self.viewport.set(None);
         self.game_window = GameWindow::none();
         self.hwnd_checked = None;
         self.frame = None;
@@ -392,7 +415,7 @@ impl InstanceConn {
 
     /// The hook reported its frames.
     pub fn set_viewport(&mut self, v: Viewport) {
-        self.viewport = Some(v);
+        self.viewport.set(Some(v));
     }
 
     /// The copy's window handle: the one its hook reported with its frames, else the
@@ -411,14 +434,18 @@ impl InstanceConn {
     pub fn refresh_window(&mut self) -> bool {
         // The window its frames came from is gone (the game made a new one, as for a
         // display mode change): looked for again.
-        if let Some(v) = self
-            .viewport
-            .as_mut()
-            .filter(|v| v.hwnd != 0 && !super::desktop::window_alive(v.hwnd))
-        {
-            v.hwnd = 0;
-        }
-        if self.gone || self.pid == 0 || self.viewport.as_ref().is_some_and(|v| v.hwnd != 0) {
+        self.viewport.edit_if(|vp| {
+            if let Some(v) = vp
+                .as_mut()
+                .filter(|v| v.hwnd != 0 && !super::desktop::window_alive(v.hwnd))
+            {
+                v.hwnd = 0;
+                true
+            } else {
+                false
+            }
+        });
+        if *self.gone || self.pid == 0 || self.viewport.as_ref().is_some_and(|v| v.hwnd != 0) {
             return false;
         }
         let interval = if self.game_window.alive() {
@@ -534,7 +561,7 @@ impl InstanceConn {
 
 impl peerparty_launcher_input::input_hub::InputInstance for InstanceConn {
     fn is_gone(&self) -> bool {
-        self.gone
+        *self.gone
     }
 
     fn has_input_block(&self) -> bool {
@@ -640,15 +667,15 @@ mod tests {
         assert_eq!(i.pid, 42);
         assert!(!i.make_input_block(), "no connection, no block");
         assert!(!i.check_ended(), "nothing to wait for");
-        i.surface = Some(Surface {
+        i.surface.set(Some(Surface {
             generation: 5,
             width: 2,
             height: 3,
             format: 87,
             api: "d3d11".into(),
-        });
+        }));
         i.end();
-        assert!(i.gone && i.surface.is_none() && i.pipe().is_none());
+        assert!(i.is_gone() && i.surface.is_none() && i.pipe().is_none());
         assert!(!i.in_front());
     }
 
