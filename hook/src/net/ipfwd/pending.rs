@@ -1,0 +1,636 @@
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use peerparty_core::sync::traced::Mutex;
+use retour::GenericDetour;
+
+use super::addr::fix_from;
+use super::hooks::{
+    Completion, CreateTpIo, HOOKS, OverlappedEntry, TpIoCallback, TpWrap, WSA_IO_INCOMPLETE,
+};
+use super::state::STATE;
+use crate::log;
+
+/// OVERLAPPED's hEvent, after Internal, InternalHigh and the 8-byte offset.
+pub(super) const OV_EVENT: usize = 2 * size_of::<usize>() + 8;
+/// STATUS_PENDING in OVERLAPPED.Internal: not finished yet.
+pub(super) const STATUS_PENDING: usize = 0x103;
+/// More than this many in flight: the game collects them some way that isn't hooked,
+/// so the table is cleared rather than grown.
+pub(super) const MAX_PENDING: usize = 4096;
+
+/// An overlapped WSARecvFrom still in flight: its socket, where the game wants the
+/// sender written (and that buffer's size), and its completion routine if it gave one.
+///
+/// A receive the game collects some way that isn't hooked leaves its entry behind, and
+/// the OVERLAPPED may then carry another operation: an entry goes when the same
+/// OVERLAPPED starts a send or a ConnectEx, a completion that names a socket must be
+/// on this one, and the sender buffer must still be there to be read (L-93).
+#[derive(Clone, Copy)]
+pub(super) struct Pending {
+    pub(super) socket: usize,
+    pub(super) from: usize,
+    pub(super) cap: i32,
+    pub(super) routine: Option<Completion>,
+    /// The OVERLAPPED's hEvent when it had one: a game that waits on that event and then
+    /// reads the result itself is seen through its wait (`completed_by_events`).
+    pub(super) event: usize,
+}
+
+#[inline]
+pub(super) fn event_bit_index(h: usize) -> usize {
+    let x = (h as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (x >> 58) as usize
+}
+
+#[inline]
+pub(super) fn event_bit(h: usize) -> u64 {
+    1u64 << event_bit_index(h)
+}
+
+/// The event an OVERLAPPED names (0 for none or one we can't read).
+pub(super) unsafe fn ov_event(ov: *mut u8) -> usize {
+    if ov.is_null() || !crate::sys::read::readable(ov as usize, OV_EVENT + size_of::<usize>()) {
+        return 0;
+    }
+    // The low bit only says "no completion port packet" for that call.
+    unsafe { std::ptr::read_unaligned(ov.add(OV_EVENT).cast::<usize>()) & !1 }
+}
+
+struct PendingTable {
+    map: HashMap<usize, Pending>,
+    /// Per-bit refcount for `event_mask` (one bucket per bit of the 64-bit bloom filter).
+    event_buckets: [u32; 64],
+    /// Total entries in `map` with `event != 0`.
+    event_count: usize,
+    /// Cached 64-bit mask matching non-zero entries of `event_buckets`.
+    event_mask: u64,
+}
+
+impl PendingTable {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            event_buckets: [0; 64],
+            event_count: 0,
+            event_mask: 0,
+        }
+    }
+
+    fn inc_event(&mut self, event: usize) {
+        if event == 0 {
+            return;
+        }
+        let idx = event_bit_index(event);
+        let prev = self.event_buckets[idx];
+        self.event_buckets[idx] = prev.saturating_add(1);
+        self.event_count += 1;
+        if prev == 0 {
+            self.event_mask |= 1u64 << idx;
+        }
+    }
+
+    fn dec_event(&mut self, event: usize) {
+        if event == 0 {
+            return;
+        }
+        let idx = event_bit_index(event);
+        let next = self.event_buckets[idx].saturating_sub(1);
+        self.event_buckets[idx] = next;
+        self.event_count = self.event_count.saturating_sub(1);
+        if next == 0 {
+            self.event_mask &= !(1u64 << idx);
+        }
+    }
+
+    /// Inserts `p` for `ov`. Returns `true` if event counts/mask changed.
+    fn insert(&mut self, ov: usize, p: Pending) -> bool {
+        let new_event = p.event;
+        let old_event = self.map.insert(ov, p).map_or(0, |o| o.event);
+        if old_event != new_event {
+            self.dec_event(old_event);
+            self.inc_event(new_event);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove(&mut self, ov: usize) -> Option<Pending> {
+        let p = self.map.remove(&ov)?;
+        if p.event != 0 {
+            self.dec_event(p.event);
+        }
+        Some(p)
+    }
+
+    /// Drops entries without a completion routine. Returns `true` if counts/mask should be republished.
+    fn retain_routines(&mut self) -> bool {
+        let mut dropped_events = false;
+        let buckets = &mut self.event_buckets;
+        let count = &mut self.event_count;
+        let mask = &mut self.event_mask;
+        self.map.retain(|_, p| {
+            if p.routine.is_some() {
+                true
+            } else {
+                if p.event != 0 {
+                    let idx = event_bit_index(p.event);
+                    let next = buckets[idx].saturating_sub(1);
+                    buckets[idx] = next;
+                    *count = count.saturating_sub(1);
+                    if next == 0 {
+                        *mask &= !(1u64 << idx);
+                    }
+                    dropped_events = true;
+                }
+                false
+            }
+        });
+        dropped_events || self.map.is_empty()
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.map.clear();
+        self.event_buckets = [0; 64];
+        self.event_count = 0;
+        self.event_mask = 0;
+    }
+}
+
+fn init_pending_table() -> Mutex<PendingTable> {
+    Mutex::new("net.ipfwd.pending", PendingTable::new())
+}
+
+fn init_routines() -> Mutex<HashMap<usize, Completion>> {
+    Mutex::new("net.ipfwd.routines", HashMap::new())
+}
+
+/// Consolidated state for in-flight overlapped receives, their O(1) wait-hook fast-path
+/// atomics, and wrapped completion routines.
+///
+/// Lock discipline:
+/// - `table` (`net.ipfwd.pending`) and `routines` (`net.ipfwd.routines`) are never held
+///   simultaneously; acquire one, release it, then acquire the other if needed.
+/// - `any_pending`, `event_pending`, and `event_mask` are mutated exclusively while holding
+///   `table` (`publish_counts`), with `Release` stores on `event_mask`/`event_pending` paired
+///   with `Acquire` loads in `handles_may_match`.
+/// - `routines` is kept separate from `table` because a receive can be collected first via
+///   `WSAGetOverlappedResult` while its completion routine is still queued to run; only
+///   `completion_shim` (or an immediate failure) removes an entry from `routines`.
+pub(super) struct PendingState {
+    /// Spares completion hooks a lock when no overlapped receives are in flight.
+    any_pending: AtomicBool,
+    /// How many in-flight receives name an event (`Pending::event`): only then can a wait finish one.
+    event_pending: AtomicUsize,
+    /// 64-bit bloom filter over active `Pending::event` handles so unrelated waits skip `table`.
+    event_mask: AtomicU64,
+    table: LazyLock<Mutex<PendingTable>>,
+    routines: LazyLock<Mutex<HashMap<usize, Completion>>>,
+}
+
+impl PendingState {
+    pub(super) const fn new() -> Self {
+        Self {
+            any_pending: AtomicBool::new(false),
+            event_pending: AtomicUsize::new(0),
+            event_mask: AtomicU64::new(0),
+            table: LazyLock::new(init_pending_table),
+            routines: LazyLock::new(init_routines),
+        }
+    }
+
+    fn publish_counts(&self, t: &PendingTable) {
+        self.event_mask.store(t.event_mask, Ordering::Release);
+        self.event_pending.store(t.event_count, Ordering::Release);
+        self.any_pending.store(!t.map.is_empty(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn any_pending(&self) -> bool {
+        self.any_pending.load(Ordering::Relaxed)
+    }
+
+    /// Whether a wait could have finished a receive we track: one noted with an event is
+    /// pending. Every wait in the game goes through these hooks (render, audio and pool
+    /// threads, thousands a second), and nearly always there's none: one atomic load.
+    #[inline]
+    pub(super) fn waits_matter(&self) -> bool {
+        self.event_pending.load(Ordering::Relaxed) != 0
+    }
+
+    #[inline]
+    pub(super) fn handles_may_match(&self, handles: &[usize]) -> bool {
+        let mask = self.event_mask.load(Ordering::Acquire);
+        mask != 0
+            && handles
+                .iter()
+                .any(|&h| h != 0 && (mask & event_bit(h)) != 0)
+    }
+
+    pub(super) fn note_pending(&self, ov: usize, p: Pending) {
+        let mut t = crate::sys::lock(&self.table);
+        if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
+            log!(
+                "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
+            );
+            // Not the ones with a completion routine: ours has to find the game's to call.
+            if t.retain_routines() {
+                self.publish_counts(&t);
+            }
+        }
+        if t.insert(ov, p) {
+            self.publish_counts(&t);
+        } else {
+            self.any_pending.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn take_pending(&self, ov: usize) -> Option<Pending> {
+        if ov == 0 || !self.any_pending() {
+            return None;
+        }
+        let mut t = crate::sys::lock(&self.table);
+        let p = t.remove(ov)?;
+        if p.event != 0 {
+            self.publish_counts(&t);
+        } else if t.map.is_empty() {
+            self.any_pending.store(false, Ordering::Relaxed);
+        }
+        Some(p)
+    }
+
+    pub(super) fn take_pending_on(&self, s: usize, ov: usize) -> Option<Pending> {
+        if ov == 0 || !self.any_pending() {
+            return None;
+        }
+        let mut t = crate::sys::lock(&self.table);
+        if t.map.get(&ov).is_some_and(|p| p.socket == s) {
+            let p = t.remove(ov)?;
+            if p.event != 0 {
+                self.publish_counts(&t);
+            } else if t.map.is_empty() {
+                self.any_pending.store(false, Ordering::Relaxed);
+            }
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    /// An OVERLAPPED starts another operation: a receive noted for it was collected some
+    /// way we didn't see, and is forgotten (one with a routine of ours ran it already).
+    pub(super) fn overlapped_reused(&self, ov: usize) {
+        if ov != 0 && self.any_pending() {
+            let mut t = crate::sys::lock(&self.table);
+            if t.map.get(&ov).is_some_and(|p| p.routine.is_none())
+                && let Some(p) = t.remove(ov)
+            {
+                if p.event != 0 {
+                    self.publish_counts(&t);
+                } else if t.map.is_empty() {
+                    self.any_pending.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    pub(super) fn insert_routine(&self, ov: usize, f: Completion) {
+        crate::sys::lock(&self.routines).insert(ov, f);
+    }
+
+    pub(super) fn take_routine(&self, ov: usize) -> Option<Completion> {
+        crate::sys::lock(&self.routines).remove(&ov)
+    }
+
+    /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
+    pub(super) fn completed(&self, ov: usize, ok: bool) -> Option<Pending> {
+        self.completed_with(ov, ok, |s, from, fromlen| unsafe {
+            fix_from(s, from, fromlen)
+        })
+    }
+
+    pub(super) fn completed_with(
+        &self,
+        ov: usize,
+        ok: bool,
+        fix: impl FnOnce(usize, *mut u8, *mut i32),
+    ) -> Option<Pending> {
+        let p = self.take_pending(ov)?;
+        Some(finish_pending(p, ok, fix))
+    }
+
+    /// A completion on socket `s`: only a receive noted on that socket is taken.
+    pub(super) fn completed_on(&self, s: usize, ov: usize, ok: bool) -> Option<Pending> {
+        let p = self.take_pending_on(s, ov)?;
+        Some(finish_pending(p, ok, |sock, from, fromlen| unsafe {
+            fix_from(sock, from, fromlen)
+        }))
+    }
+
+    /// A wait on `handles` returned with them signalled: receives noted with one of them as
+    /// their event that have finished (OVERLAPPED.Internal no longer STATUS_PENDING) get
+    /// their sender fixed, before the game reads it.
+    pub(super) fn completed_by_events(&self, handles: &[usize]) {
+        if handles.is_empty() || !self.handles_may_match(handles) {
+            return;
+        }
+        let candidates: Vec<usize> = {
+            let t = crate::sys::lock(&self.table);
+            t.map
+                .iter()
+                .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))
+                .map(|(ov, _)| *ov)
+                .collect()
+        };
+        for ov in candidates {
+            if crate::sys::read::readable(ov, size_of::<usize>()) {
+                let st = unsafe { std::ptr::read_volatile(ov as *const usize) };
+                if st != STATUS_PENDING {
+                    self.completed(ov, st == 0);
+                }
+            }
+        }
+    }
+
+    /// Clears all pending receives, bloom-filter counters, and saved completion routines.
+    #[cfg(test)]
+    pub(super) fn reset(&self) {
+        {
+            let mut t = crate::sys::lock(&self.table);
+            t.clear();
+            self.publish_counts(&t);
+        }
+        crate::sys::lock(&self.routines).clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn event_pending_count(&self) -> usize {
+        self.event_pending.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn event_mask_bits(&self) -> u64 {
+        self.event_mask.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, ov: usize) -> bool {
+        crate::sys::lock(&self.table).map.contains_key(&ov)
+    }
+
+    #[cfg(test)]
+    pub(super) fn event_bucket_count(&self, idx: usize) -> u32 {
+        crate::sys::lock(&self.table).event_buckets[idx]
+    }
+
+    #[cfg(test)]
+    pub(super) fn routines_len(&self) -> usize {
+        crate::sys::lock(&self.routines).len()
+    }
+}
+
+pub(super) static PENDING: PendingState = PendingState::new();
+
+fn finish_pending(p: Pending, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i32)) -> Pending {
+    // fix_from checks the buffer still holds one of the forwarder's loopback aliases
+    // or a virtual LAN backing address, so one the game has reused since is left alone;
+    // one no longer there isn't read.
+    if ok && p.cap > 0 && crate::sys::read::readable(p.from, p.cap as usize) {
+        let mut len = p.cap;
+        fix(p.socket, p.from as *mut u8, &mut len);
+    }
+    p
+}
+
+/// GetOverlappedResult(Ex) returned `ok` (padblock's detours call this): a receive
+/// that finished has its sender fixed. The thread's last error is kept.
+pub fn overlapped_result(ov: usize, ok: bool) {
+    if ov == 0 || !PENDING.any_pending() {
+        return;
+    }
+    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    // ERROR_IO_INCOMPLETE: still running; anything else that failed is done.
+    if ok || err != WSA_IO_INCOMPLETE as u32 {
+        PENDING.completed(ov, ok);
+    }
+    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+}
+
+/// A socket (or a pipe: GetFileType can't tell them apart). The thread's last error
+/// is kept.
+fn socket_like(h: usize) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    let pipe = h != 0 && h != usize::MAX && unsafe { GetFileType(h as _) } == FILE_TYPE_PIPE;
+    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+    pipe
+}
+
+pub(super) fn should_wrap_io(
+    callback: usize,
+    active: bool,
+    is_socket: impl FnOnce() -> bool,
+) -> bool {
+    callback != 0 && active && is_socket()
+}
+
+unsafe fn wrap_tp_io(
+    real: &GenericDetour<CreateTpIo>,
+    file: usize,
+    callback: usize,
+    context: usize,
+    env: usize,
+) -> usize {
+    if !should_wrap_io(
+        callback,
+        STATE.fwd().is_some() || crate::net::vlan::active(),
+        || socket_like(file),
+    ) {
+        return unsafe { real.call(file, callback, context, env) };
+    }
+    let callback = unsafe { std::mem::transmute::<usize, TpIoCallback>(callback) };
+    let wrap = Box::into_raw(Box::new(TpWrap { callback, context }));
+    let io = unsafe { real.call(file, tp_io_shim as *const () as usize, wrap as usize, env) };
+    if io == 0 {
+        // Not made: nothing will call it.
+        drop(unsafe { Box::from_raw(wrap) });
+    }
+    io
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// CreateThreadpoolIo for a socket: the callback is wrapped, so a receive that
+    /// completes through it has its sender fixed first. The wrapper (two words) lives as
+    /// long as the process: the pool may still call it after CloseThreadpoolIo returns.
+    pub(super) unsafe extern "system" fn detour_create_tp_io(
+        file: usize,
+        callback: usize,
+        context: usize,
+        env: usize,
+    ) -> usize {
+        unsafe { wrap_tp_io(HOOKS.create_tp_io.get().unwrap(), file, callback, context, env) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_create_tp_io_k32(
+        file: usize,
+        callback: usize,
+        context: usize,
+        env: usize,
+    ) -> usize {
+        unsafe { wrap_tp_io(HOOKS.create_tp_io_k32.get().unwrap(), file, callback, context, env) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn tp_io_shim(
+        instance: usize,
+        context: usize,
+        ov: *mut u8,
+        result: u32,
+        bytes: usize,
+        io: usize,
+    ) {
+        let w = unsafe { &*(context as *const TpWrap) };
+        PENDING.completed(ov as usize, result == 0);
+        unsafe { (w.callback)(instance, w.context, ov, result, bytes, io) };
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// BindIoCompletionCallback for a socket: its routine goes behind ours (see
+    /// `HOOKS.bind_routine`).
+    pub(super) unsafe extern "system" fn detour_bind_io(
+        file: usize,
+        routine: usize,
+        flags: u32,
+    ) -> i32 {
+        let real = HOOKS.bind_io.get().unwrap();
+        if !should_wrap_io(
+            routine,
+            STATE.fwd().is_some() || crate::net::vlan::active(),
+            || socket_like(file),
+        ) {
+            return unsafe { real.call(file, routine, flags) };
+        }
+        if *HOOKS.bind_routine.get_or_init(|| routine) != routine {
+            if !HOOKS.bind_second_routine_said.swap(true, Ordering::Relaxed) {
+                log!("ipfwd: BindIoCompletionCallback with a second routine: its receives keep a loopback sender");
+            }
+            return unsafe { real.call(file, routine, flags) };
+        }
+        unsafe { real.call(file, bind_shim as *const () as usize, flags) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn bind_shim(err: u32, bytes: u32, ov: *mut u8) {
+        PENDING.completed(ov as usize, err == 0);
+        let f = unsafe {
+            std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, *mut u8)>(
+                *HOOKS.bind_routine.get().unwrap(),
+            )
+        };
+        unsafe { f(err, bytes, ov) };
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn completion_shim(
+        err: u32,
+        bytes: u32,
+        ov: *mut u8,
+        flags: u32,
+    ) {
+        // The sender, unless another way of collecting it fixed it already.
+        PENDING.completed(ov as usize, err == 0);
+        if let Some(f) = PENDING.take_routine(ov as usize) {
+            unsafe { f(err, bytes, ov, flags) };
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_getqueued(
+        port: usize,
+        bytes: *mut u32,
+        key: *mut usize,
+        ov: *mut *mut u8,
+        ms: u32,
+    ) -> i32 {
+        let r = unsafe { HOOKS.getqueued.get().unwrap().call(port, bytes, key, ov, ms) };
+        if PENDING.any_pending() && !ov.is_null() {
+            let o = unsafe { *ov };
+            if !o.is_null() {
+                let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                PENDING.completed(o as usize, r != 0);
+                unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+            }
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_getqueued_ex(
+        port: usize,
+        entries: *mut OverlappedEntry,
+        count: u32,
+        removed: *mut u32,
+        ms: u32,
+        alertable: i32,
+    ) -> i32 {
+        let r = unsafe {
+            HOOKS
+                .getqueued_ex
+                .get()
+                .unwrap()
+                .call(port, entries, count, removed, ms, alertable)
+        };
+        if r != 0 && PENDING.any_pending() && !entries.is_null() && !removed.is_null() {
+            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            let n = unsafe { *removed }.min(count) as usize;
+            for e in unsafe { std::slice::from_raw_parts(entries, n) } {
+                // Internal holds the NTSTATUS: below 0x8000_0000 is success.
+                PENDING.completed(e.ov as usize, (e.internal as u32) < 0x8000_0000);
+            }
+            unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wsagetresult(
+        s: usize,
+        ov: *mut u8,
+        bytes: *mut u32,
+        wait: i32,
+        flags: *mut u32,
+    ) -> i32 {
+        let r = unsafe {
+            HOOKS
+                .wsagetresult
+                .get()
+                .unwrap()
+                .call(s, ov, bytes, wait, flags)
+        };
+        if PENDING.any_pending() {
+            if r != 0 {
+                PENDING.completed_on(s, ov as usize, true);
+            } else {
+                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+                // Still running: keep waiting. Anything else: it failed.
+                if err != WSA_IO_INCOMPLETE {
+                    PENDING.completed_on(s, ov as usize, false);
+                }
+                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            }
+        }
+        r
+    }
+}

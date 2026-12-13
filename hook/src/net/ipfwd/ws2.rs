@@ -1,0 +1,634 @@
+use peerparty_core::fwd;
+
+use super::addr::{
+    ADDR_MAX, broadcast_target, connect_target, fix_accepted_peer, fix_from, fix_peer_name,
+    is_datagram, parse, rewritten, udp_target,
+};
+use super::hooks::{Completion, HOOKS, INVALID_SOCKET, WSA_IO_PENDING};
+use super::pending::{PENDING, Pending, completion_shim, ov_event};
+use super::state::STATE;
+use crate::log;
+
+#[repr(C)]
+pub(super) struct WsaBuf {
+    pub(super) len: u32,
+    pub(super) buf: *const u8,
+}
+
+/// Gathers up to `max` bytes from a WSABUF array before an overlapped send can hand
+/// the buffers back to the game's completion thread.
+pub(super) unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
+    let out = unsafe { gather_wsabufs_any(bufs, count, max) }?;
+    (!out.is_empty()).then_some(out)
+}
+
+/// Like `gather_wsabufs`, but also allows a 0-byte datagram.
+pub(super) unsafe fn gather_wsabufs_any(
+    bufs: *const u8,
+    count: u32,
+    max: usize,
+) -> Option<Vec<u8>> {
+    if bufs.is_null() || count == 0 || count > 64 {
+        return None;
+    }
+    let mut total = 0usize;
+    for i in 0..count as usize {
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
+        total = total.checked_add(b.len as usize)?;
+        if total > max {
+            return None;
+        }
+    }
+    let mut out = Vec::with_capacity(total);
+    for i in 0..count as usize {
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
+        if b.len == 0 {
+            continue;
+        }
+        if b.buf.is_null() {
+            return None;
+        }
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buf, b.len as usize) });
+    }
+    Some(out)
+}
+
+pub(super) enum UdpSendKind {
+    Sync {
+        len: i32,
+    },
+    Wsa {
+        sent: *mut u32,
+        ov: *mut u8,
+        done: *mut u8,
+    },
+}
+
+/// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
+pub(super) unsafe fn dispatch_udp_send(
+    s: usize,
+    to: *const u8,
+    len: i32,
+    kind: UdpSendKind,
+    gather: impl Fn(usize, bool) -> Option<Vec<u8>>,
+    send_to: impl Fn(*const u8, i32, *mut u32, *mut u8, *mut u8) -> i32,
+    send_orig: impl FnOnce() -> i32,
+) -> i32 {
+    let (wsa_sent, wsa_ov, wsa_done) = match kind {
+        UdpSendKind::Sync { .. } => (
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ),
+        UdpSendKind::Wsa { sent, ov, done } => (sent, ov, done),
+    };
+    if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
+        // PeerParty sockets that bypassed bind() (such as try_clone() duplicates) aren't
+        // in OWN_SOCKETS yet; detect them once on first send so vlan doesn't rewrite
+        // their replies before udp_target() runs.
+        let own = match crate::net::vlan::own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let own = !crate::net::vlan::is_tracked_socket(s)
+                    && crate::net::vlan::caller_is_peerparty();
+                crate::net::vlan::note_socket_owner(s, own);
+                own
+            }
+        };
+        match if own {
+            crate::net::vlan::UdpSendAction::Pass
+        } else {
+            unsafe { crate::net::vlan::plan_udp_send(s, to, len) }
+        } {
+            crate::net::vlan::UdpSendAction::Pass => {}
+            crate::net::vlan::UdpSendAction::Refuse(err) => {
+                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+                return -1;
+            }
+            crate::net::vlan::UdpSendAction::Rewrite(buf) => {
+                return send_to(buf.as_ptr(), len.min(ADDR_MAX), wsa_sent, wsa_ov, wsa_done);
+            }
+            crate::net::vlan::UdpSendAction::FanOut {
+                targets,
+                v6,
+                local_port,
+                dest,
+            } => {
+                let need_payload = STATE.fwd().is_some_and(|f| f.has_relay_peers())
+                    || (matches!(kind, UdpSendKind::Wsa { .. })
+                        && targets.is_empty()
+                        && !wsa_sent.is_null());
+                let payload = if need_payload {
+                    gather(fwd::MAX_BROADCAST_PAYLOAD, false)
+                } else {
+                    None
+                };
+                if let Some(f) = STATE.fwd()
+                    && f.has_relay_peers()
+                    && let Some(p) = &payload
+                {
+                    f.relay_broadcast(local_port, dest, p);
+                }
+                match kind {
+                    UdpSendKind::Sync { len: sync_len } => {
+                        let mut sent = sync_len;
+                        for t in targets {
+                            let buf = unsafe { rewritten(to, len, t, v6) };
+                            let r = send_to(
+                                buf.as_ptr(),
+                                len.min(ADDR_MAX),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                            );
+                            if r >= 0 {
+                                sent = r;
+                            }
+                        }
+                        return sent;
+                    }
+                    UdpSendKind::Wsa { sent, ov, done } => {
+                        let mut last_rc = 0;
+                        let mut dummy_sent = 0u32;
+                        for (i, t) in targets.iter().enumerate() {
+                            let buf = unsafe { rewritten(to, len, *t, v6) };
+                            let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
+                                (sent, ov, done)
+                            } else {
+                                (
+                                    &mut dummy_sent as *mut u32,
+                                    std::ptr::null_mut(),
+                                    std::ptr::null_mut(),
+                                )
+                            };
+                            last_rc =
+                                send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
+                        }
+                        if targets.is_empty() {
+                            if (!ov.is_null() || !done.is_null())
+                                && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                            {
+                                let buf = unsafe { rewritten(to, len, sink, v6) };
+                                return send_to(buf.as_ptr(), len.min(ADDR_MAX), sent, ov, done);
+                            }
+                            if !sent.is_null() {
+                                unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                            }
+                        }
+                        return last_rc;
+                    }
+                }
+            }
+            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest, v6) => {
+                if let Some(p) = gather(65_507, true) {
+                    return match ext.send_to(&p, dest) {
+                        Ok(n) => match kind {
+                            UdpSendKind::Sync { .. } => n as i32,
+                            UdpSendKind::Wsa { sent, ov, done } => {
+                                if (!ov.is_null() || !done.is_null())
+                                    && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                                {
+                                    let buf = unsafe { rewritten(to, len, sink, v6) };
+                                    return send_to(
+                                        buf.as_ptr(),
+                                        len.min(ADDR_MAX),
+                                        sent,
+                                        ov,
+                                        done,
+                                    );
+                                }
+                                if !sent.is_null() {
+                                    unsafe { *sent = n as u32 };
+                                }
+                                0
+                            }
+                        },
+                        Err(e) => {
+                            unsafe {
+                                windows_sys::Win32::Networking::WinSock::WSASetLastError(
+                                    e.raw_os_error().unwrap_or(10051),
+                                )
+                            };
+                            -1
+                        }
+                    };
+                }
+            }
+        }
+    }
+    if let Some(buf) = unsafe { udp_target(s, to, len) } {
+        return send_to(buf.as_ptr(), len.min(ADDR_MAX), wsa_sent, wsa_ov, wsa_done);
+    }
+    match kind {
+        UdpSendKind::Sync { .. } => {
+            let r = send_orig();
+            if r > 0 && (r as usize) <= fwd::MAX_BROADCAST_PAYLOAD {
+                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+                if let Some((f, local, dest)) = unsafe { broadcast_target(s, to, len) }
+                    && let Some(payload) = gather(r as usize, false)
+                {
+                    let n = (r as usize).min(payload.len());
+                    f.relay_broadcast(local, dest, &payload[..n]);
+                }
+                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            }
+            r
+        }
+        UdpSendKind::Wsa { .. } => {
+            let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
+                gather(fwd::MAX_BROADCAST_PAYLOAD, false).map(|p| (f, local, dest, p))
+            });
+            let r = send_orig();
+            if let Some((f, local, dest, payload)) = bcast {
+                let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+                if r == 0 || err == WSA_IO_PENDING {
+                    f.relay_broadcast(local, dest, &payload);
+                }
+                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            }
+            r
+        }
+    }
+}
+
+/// Outcome of deciding where a `connect` / `WSAConnect` / `ConnectEx` call should go.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConnectPlan {
+    Pass,
+    Rewrite([u8; 28]),
+    Refuse(i32),
+}
+
+/// Applies virtual LAN rewriting (for game callers) and then PeerParty stand-in/virtual
+/// LAN forwarding. PeerParty's own callers skip `vlan` rewriting (and mark their socket
+/// as own) but still fall through to `ipfwd` so internal bridges such as the Photon
+/// `wss://` proxy can dial `198.18.0.0/15` stand-ins in split-screen mode.
+pub(super) unsafe fn plan_connect_with(
+    s: usize,
+    name: *const u8,
+    len: i32,
+    vlan_active: bool,
+    peerparty_caller: bool,
+    tcp_only: bool,
+    ipfwd_target: impl FnOnce() -> Option<[u8; 28]>,
+) -> ConnectPlan {
+    if vlan_active {
+        if peerparty_caller {
+            crate::net::vlan::note_own_socket(s);
+        } else {
+            let is_udp = !tcp_only && unsafe { is_datagram(s) };
+            match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
+                crate::net::vlan::ConnectAction::Pass => {}
+                crate::net::vlan::ConnectAction::Rewrite(buf) => return ConnectPlan::Rewrite(buf),
+                crate::net::vlan::ConnectAction::Refuse(err) => return ConnectPlan::Refuse(err),
+            }
+        }
+    }
+    match ipfwd_target() {
+        Some(buf) => ConnectPlan::Rewrite(buf),
+        None => ConnectPlan::Pass,
+    }
+}
+
+/// Logs stand-in / Photon connect fallthroughs or unexpected failures while preserving
+/// the thread's Winsock last error.
+unsafe fn log_connect_diag(
+    api: &str,
+    s: usize,
+    name: *const u8,
+    len: i32,
+    own: bool,
+    plan: &str,
+    rc: i32,
+    err: i32,
+) {
+    let failed = rc != 0 && err != 10035 && err != WSA_IO_PENDING;
+    if let Some((dest, v6)) = unsafe { parse(name, len) } {
+        let ip = *dest.ip();
+        let routable = fwd::is_routable(ip);
+        let photon = crate::photon::gave(ip);
+        if (routable && plan != "rewrite") || ((routable || photon) && failed) {
+            let is_udp = unsafe { is_datagram(s) };
+            let fwd_on = STATE.fwd().is_some();
+            let show_ip = ip.is_loopback() || ip.is_private() || routable;
+            let port = dest.port();
+            crate::log::throttled_key(
+                ("ipfwd diag", api, show_ip.then_some(ip), port, plan, err),
+                4,
+                |n| {
+                    let shown_ip = if show_ip {
+                        ip.to_string()
+                    } else {
+                        "<redacted>".to_string()
+                    };
+                    log!(
+                        "ipfwd: diag {api} dest={shown_ip}:{port} v6={v6} udp={is_udp} own={own} fwd={fwd_on} plan={plan} rc={rc} wsa={err} (n={n})"
+                    );
+                },
+            );
+        }
+    } else if !name.is_null() && len >= 4 && failed {
+        let is_udp = unsafe { is_datagram(s) };
+        let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
+        let family = u16::from_le_bytes([b[0], b[1]]);
+        let port = u16::from_be_bytes([b[2], b[3]]);
+        crate::log::throttled_key(
+            ("ipfwd diag-unparsed", api, family, len, port, err),
+            4,
+            |n| {
+                log!(
+                    "ipfwd: diag {api} unparsed fam={family} len={len} port={port} udp={is_udp} own={own} rc={rc} wsa={err} (n={n})"
+                );
+            },
+        );
+    }
+    if rc != 0 {
+        unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
+        let real = HOOKS.connect.get().unwrap();
+        let vlan_active = crate::net::vlan::active();
+        let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+        let (plan_tag, rc, err) = match unsafe {
+            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
+        } {
+            ConnectPlan::Pass => {
+                let rc = unsafe { real.call(s, name, len) };
+                let err = if rc != 0 {
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("pass", rc, err)
+            }
+            ConnectPlan::Rewrite(buf) => {
+                let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
+                let err = if rc != 0 {
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("rewrite", rc, err)
+            }
+            ConnectPlan::Refuse(err) => ("refuse", -1, err),
+        };
+        unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_wsaconnect(
+        s: usize,
+        name: *const u8,
+        len: i32,
+        caller: *mut u8,
+        callee: *mut u8,
+        sqos: *mut u8,
+        gqos: *mut u8,
+    ) -> i32 {
+        let real = HOOKS.wsaconnect.get().unwrap();
+        let vlan_active = crate::net::vlan::active();
+        let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+        let (plan_tag, rc, err) = match unsafe {
+            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
+        } {
+            ConnectPlan::Pass => {
+                let rc = unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+                let err = if rc != 0 {
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("pass", rc, err)
+            }
+            ConnectPlan::Rewrite(buf) => {
+                let rc = unsafe {
+                    real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
+                };
+                let err = if rc != 0 {
+                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+                } else {
+                    0
+                };
+                ("rewrite", rc, err)
+            }
+            ConnectPlan::Refuse(err) => ("refuse", -1, err),
+        };
+        unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
+        rc
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_sendto(
+        s: usize,
+        data: *const u8,
+        n: i32,
+        flags: i32,
+        to: *const u8,
+        len: i32,
+    ) -> i32 {
+        let real = HOOKS.sendto.get().unwrap();
+        unsafe {
+            dispatch_udp_send(
+                s,
+                to,
+                len,
+                UdpSendKind::Sync { len: n },
+                |max, allow_empty| {
+                    if allow_empty {
+                        (n >= 0 && (!data.is_null() || n == 0)).then(|| {
+                            if n == 0 {
+                                Vec::new()
+                            } else {
+                                std::slice::from_raw_parts(data, n as usize).to_vec()
+                            }
+                        })
+                    } else {
+                        (n > 0 && !data.is_null() && (n as usize) <= max)
+                            .then(|| std::slice::from_raw_parts(data, n as usize).to_vec())
+                    }
+                },
+                |addr, alen, _, _, _| real.call(s, data, n, flags, addr, alen),
+                || real.call(s, data, n, flags, to, len),
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    #[inline(never)]
+    pub(super) unsafe extern "system" fn detour_wsasendto(
+        s: usize,
+        bufs: *const u8,
+        count: u32,
+        sent: *mut u32,
+        flags: u32,
+        to: *const u8,
+        len: i32,
+        ov: *mut u8,
+        done: *mut u8,
+    ) -> i32 {
+        let real = HOOKS.wsasendto.get().unwrap();
+        PENDING.overlapped_reused(ov as usize);
+        unsafe {
+            dispatch_udp_send(
+                s,
+                to,
+                len,
+                UdpSendKind::Wsa { sent, ov, done },
+                |max, allow_empty| {
+                    if allow_empty {
+                        gather_wsabufs_any(bufs, count, max)
+                    } else {
+                        gather_wsabufs(bufs, count, max)
+                    }
+                },
+                |addr, alen, t_sent, t_ov, t_done| {
+                    real.call(s, bufs, count, t_sent, flags, addr, alen, t_ov, t_done)
+                },
+                || real.call(s, bufs, count, sent, flags, to, len, ov, done),
+            )
+        }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_recvfrom(
+        s: usize,
+        data: *mut u8,
+        n: i32,
+        flags: i32,
+        from: *mut u8,
+        fromlen: *mut i32,
+    ) -> i32 {
+        let r = unsafe { HOOKS.recvfrom.get().unwrap().call(s, data, n, flags, from, fromlen) };
+        if r >= 0 {
+            unsafe { fix_from(s, from, fromlen) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wsarecvfrom(
+        s: usize,
+        bufs: *const u8,
+        count: u32,
+        got: *mut u32,
+        flags: *mut u32,
+        from: *mut u8,
+        fromlen: *mut i32,
+        ov: *mut u8,
+        done: *mut u8,
+    ) -> i32 {
+        let real = HOOKS.wsarecvfrom.get().unwrap();
+        // Overlapped with a sender wanted: noted before the call, since another thread can
+        // collect the completion before this one returns. A completion routine is swapped
+        // for ours, which fixes the sender and then calls it (it runs even when the
+        // receive completes at once).
+        let track = !ov.is_null()
+            && !from.is_null()
+            && !fromlen.is_null()
+            && (STATE.fwd().is_some() || crate::net::vlan::active());
+        let mut routine = done;
+        if track {
+            let cap = unsafe { *fromlen };
+            let orig = (!done.is_null())
+                .then(|| unsafe { std::mem::transmute::<*mut u8, Completion>(done) });
+            PENDING.note_pending(
+                ov as usize,
+                Pending {
+                    socket: s,
+                    from: from as usize,
+                    cap,
+                    routine: orig,
+                    event: unsafe { ov_event(ov) },
+                },
+            );
+            if let Some(f) = orig {
+                PENDING.insert_routine(ov as usize, f);
+                routine = completion_shim as *const () as *mut u8;
+            }
+        }
+        let r = unsafe { real.call(s, bufs, count, got, flags, from, fromlen, ov, routine) };
+        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        // 0: it completed now and `from` is filled in (even when overlapped). For a
+        // tracked overlapped call, claim `ov` from `PENDING` first so we never race with
+        // an IOCP thread that already completed it and returned `from` to the game.
+        if r == 0 {
+            if !track || PENDING.take_pending(ov as usize).is_some() {
+                unsafe { fix_from(s, from, fromlen) };
+            }
+        } else if track && err != WSA_IO_PENDING {
+            // Failed at once: nothing completes later and no routine runs for it.
+            PENDING.take_pending(ov as usize);
+            if routine != done {
+                PENDING.take_routine(ov as usize);
+            }
+        }
+        if r != 0 {
+            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_accept(
+        s: usize,
+        addr: *mut u8,
+        addrlen: *mut i32,
+    ) -> usize {
+        let r = unsafe { HOOKS.accept.get().unwrap().call(s, addr, addrlen) };
+        if r != INVALID_SOCKET {
+            unsafe { fix_accepted_peer(r, addr, addrlen) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wsaaccept(
+        s: usize,
+        addr: *mut u8,
+        addrlen: *mut i32,
+        cond: *const u8,
+        data: usize,
+    ) -> usize {
+        let r = unsafe { HOOKS.wsaaccept.get().unwrap().call(s, addr, addrlen, cond, data) };
+        if r != INVALID_SOCKET {
+            unsafe { fix_accepted_peer(r, addr, addrlen) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_getpeername(
+        s: usize,
+        name: *mut u8,
+        namelen: *mut i32,
+    ) -> i32 {
+        let r = unsafe { HOOKS.getpeername.get().unwrap().call(s, name, namelen) };
+        if r == 0 {
+            unsafe { fix_peer_name(s, name, namelen) };
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
+        let rc = unsafe { HOOKS.closesocket.get().unwrap().call(s) };
+        STATE.forget_local_port(s);
+        rc
+    }
+}

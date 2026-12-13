@@ -1,0 +1,437 @@
+//! Games where a player types the host's IP address: their socket calls to a peer's
+//! stand-in address (198.18.x.y, shown in the overlay's Internet page) are redirected
+//! through the forwarder (peerparty_core::fwd), so they work with internet players.
+//! PeerParty's own servers on another PC (Photon's) are reached the same way, LAN or
+//! not, so their host's firewall never has to let a player in: the forwarder runs in
+//! every game once the LAN is up (it starts the LAN itself only for internet play).
+//!
+//! A connected UDP socket (`connect` on a datagram socket, as Photon's client does) is
+//! connected to the forwarder's local socket for that peer and port, so its plain
+//! `send` and `recv` work unhooked: the replies come from the address it connected to.
+//!
+//! Hooked: connect, WSAConnect, ConnectEx (handed out by WSAIoctl), sendto, WSASendTo,
+//! recvfrom and WSARecvFrom. An overlapped WSARecvFrom that completes later has its
+//! sender fixed when the game learns it finished, however it asks: its completion
+//! routine, GetQueuedCompletionStatus(Ex), WSAGetOverlappedResult,
+//! GetOverlappedResult(Ex) (padblock's detours, shared), a thread-pool IO object's
+//! callback (CreateThreadpoolIo) or BindIoCompletionCallback's. The last two are wrapped
+//! for socket and pipe handles only (GetFileType says "pipe" for both).
+//! `PEERPARTY_SKIP=ipfwd` turns it off.
+
+mod addr;
+mod ext;
+mod hooks;
+mod pending;
+mod state;
+mod wait;
+mod ws2;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::OnceLock;
+
+use peerparty_core::Event;
+use peerparty_core::fwd::{self, Forwarder};
+use retour::GenericDetour;
+
+use crate::log;
+use crate::sys::pe::Export;
+use crate::sys::win::proc_addr;
+
+use self::hooks::{
+    Accept, BindIo, CloseSocket, Connect, CreateTpIo, GetPeerName, GetQueued, GetQueuedEx, HOOKS,
+    RecvFrom, SendTo, WaitMany, WaitManyEx, WaitOne, WaitOneEx, WsaAccept, WsaConnect,
+    WsaGetResult, WsaIoctl, WsaRecvFrom, WsaSendTo, WsaWaitEvents,
+};
+use self::state::STATE;
+
+pub use self::pending::overlapped_result;
+
+/// Whether PeerParty itself has hooked Winsock's connect (net.rs tells its own patch from
+/// another module's).
+pub fn hooks_connect() -> bool {
+    HOOKS.connect.get().is_some()
+}
+
+/// The first 14 bytes of Winsock's `connect` right after PeerParty armed its detour.
+pub fn connect_prologue() -> Option<[u8; 14]> {
+    HOOKS.connect_prologue.get().copied()
+}
+
+/// Whether the forwarder runs (internet play is on and winsock is hooked): typed-IP
+/// addresses (stand-ins) then reach internet peers.
+pub fn active() -> bool {
+    STATE.fwd().is_some()
+}
+
+/// The internet peer behind a client a server in this process sees at `addr`: a
+/// stand-in (a rewritten datagram sender), one of our UDP aliases, or the loopback end
+/// of a stream we opened to the game.
+pub fn forwarded_peer(addr: std::net::SocketAddr) -> Option<peerparty_core::PeerId> {
+    let f = STATE.fwd()?;
+    let mapped = match addr.ip() {
+        std::net::IpAddr::V4(v4) => Some(v4),
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    if let Some(v4) = mapped
+        && fwd::is_routable(v4)
+    {
+        return f.peer_at(v4);
+    }
+    f.forwarded_peer(addr)
+}
+
+/// Whether internet play is configured (a room code or public sessions): only then do
+/// typed-IP games need the forwarder (on a LAN they reach each other's real addresses).
+pub(crate) fn internet_configured() -> bool {
+    let c = crate::config::HookConfig::global();
+    c.room.is_some() || c.public == Some(true)
+}
+
+pub(crate) fn note_local_port(s: usize, port: u16) {
+    STATE.note_local_port(s, port);
+}
+
+pub(crate) fn forget_local_port(s: usize) {
+    STATE.forget_local_port(s);
+}
+
+/// ws2_32.dll loaded: hooks its socket calls (shared by `ipfwd` and `vlan`) and starts
+/// the engine and forwarder on a thread of their own when `ipfwd` is on.
+pub fn attach_winsock(exports: &[Export]) -> usize {
+    let ipfwd_on = crate::net::enabled() && !crate::net::skip("ipfwd");
+    let vlan_on = crate::net::vlan::enabled();
+    if !ipfwd_on && !vlan_on {
+        return 0;
+    }
+    let mut n = 0;
+    n += hook_one(exports, "connect", |a| {
+        let ok = arm(
+            &HOOKS.connect,
+            unsafe { std::mem::transmute::<*const (), Connect>(a) },
+            ws2::detour_connect,
+            "connect",
+        );
+        if ok {
+            let mut bytes = [0u8; 14];
+            unsafe {
+                std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len())
+            };
+            let _ = HOOKS.connect_prologue.set(bytes);
+        }
+        ok
+    });
+    n += hook_one(exports, "WSAConnect", |a| {
+        arm(
+            &HOOKS.wsaconnect,
+            unsafe { std::mem::transmute::<*const (), WsaConnect>(a) },
+            ws2::detour_wsaconnect,
+            "WSAConnect",
+        )
+    });
+    n += hook_one(exports, "sendto", |a| {
+        arm(
+            &HOOKS.sendto,
+            unsafe { std::mem::transmute::<*const (), SendTo>(a) },
+            ws2::detour_sendto,
+            "sendto",
+        )
+    });
+    n += hook_one(exports, "WSASendTo", |a| {
+        arm(
+            &HOOKS.wsasendto,
+            unsafe { std::mem::transmute::<*const (), WsaSendTo>(a) },
+            ws2::detour_wsasendto,
+            "WSASendTo",
+        )
+    });
+    n += hook_one(exports, "recvfrom", |a| {
+        arm(
+            &HOOKS.recvfrom,
+            unsafe { std::mem::transmute::<*const (), RecvFrom>(a) },
+            ws2::detour_recvfrom,
+            "recvfrom",
+        )
+    });
+    n += hook_one(exports, "WSARecvFrom", |a| {
+        arm(
+            &HOOKS.wsarecvfrom,
+            unsafe { std::mem::transmute::<*const (), WsaRecvFrom>(a) },
+            ws2::detour_wsarecvfrom,
+            "WSARecvFrom",
+        )
+    });
+    n += hook_one(exports, "accept", |a| {
+        arm(
+            &HOOKS.accept,
+            unsafe { std::mem::transmute::<*const (), Accept>(a) },
+            ws2::detour_accept,
+            "accept",
+        )
+    });
+    n += hook_one(exports, "WSAAccept", |a| {
+        arm(
+            &HOOKS.wsaaccept,
+            unsafe { std::mem::transmute::<*const (), WsaAccept>(a) },
+            ws2::detour_wsaaccept,
+            "WSAAccept",
+        )
+    });
+    n += hook_one(exports, "getpeername", |a| {
+        arm(
+            &HOOKS.getpeername,
+            unsafe { std::mem::transmute::<*const (), GetPeerName>(a) },
+            ws2::detour_getpeername,
+            "getpeername",
+        )
+    });
+    n += hook_one(exports, "WSAIoctl", |a| {
+        arm(
+            &HOOKS.wsaioctl,
+            unsafe { std::mem::transmute::<*const (), WsaIoctl>(a) },
+            ext::detour_wsaioctl,
+            "WSAIoctl",
+        )
+    });
+    n += hook_one(exports, "WSAGetOverlappedResult", |a| {
+        arm(
+            &HOOKS.wsagetresult,
+            unsafe { std::mem::transmute::<*const (), WsaGetResult>(a) },
+            pending::detour_wsagetresult,
+            "WSAGetOverlappedResult",
+        )
+    });
+    if !vlan_on {
+        n += hook_one(exports, "closesocket", |a| {
+            arm(
+                &HOOKS.closesocket,
+                unsafe { std::mem::transmute::<*const (), CloseSocket>(a) },
+                ws2::detour_closesocket,
+                "closesocket",
+            )
+        });
+    }
+    // IO completion ports and thread-pool IO live in kernelbase (kernel32's call there).
+    if let Some(kb) = module("kernelbase.dll") {
+        if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatus") {
+            n += usize::from(arm(
+                &HOOKS.getqueued,
+                unsafe { std::mem::transmute::<usize, GetQueued>(a) },
+                pending::detour_getqueued,
+                "GetQueuedCompletionStatus",
+            ));
+        }
+        if let Some(a) = proc_addr(kb, c"GetQueuedCompletionStatusEx") {
+            n += usize::from(arm(
+                &HOOKS.getqueued_ex,
+                unsafe { std::mem::transmute::<usize, GetQueuedEx>(a) },
+                pending::detour_getqueued_ex,
+                "GetQueuedCompletionStatusEx",
+            ));
+        }
+        if let Some(a) = proc_addr(kb, c"CreateThreadpoolIo") {
+            n += usize::from(arm(
+                &HOOKS.create_tp_io,
+                unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
+                pending::detour_create_tp_io,
+                "CreateThreadpoolIo",
+            ));
+        }
+        // Waits on an OVERLAPPED's event, after which a game reads the result itself.
+        if let Some(a) = proc_addr(kb, c"WaitForSingleObject") {
+            n += usize::from(arm(
+                &HOOKS.wait_one,
+                unsafe { std::mem::transmute::<usize, WaitOne>(a) },
+                wait::detour_wait_one,
+                "WaitForSingleObject",
+            ));
+        }
+        if let Some(a) = proc_addr(kb, c"WaitForSingleObjectEx") {
+            n += usize::from(arm(
+                &HOOKS.wait_one_ex,
+                unsafe { std::mem::transmute::<usize, WaitOneEx>(a) },
+                wait::detour_wait_one_ex,
+                "WaitForSingleObjectEx",
+            ));
+        }
+        if let Some(a) = proc_addr(kb, c"WaitForMultipleObjects") {
+            n += usize::from(arm(
+                &HOOKS.wait_many,
+                unsafe { std::mem::transmute::<usize, WaitMany>(a) },
+                wait::detour_wait_many,
+                "WaitForMultipleObjects",
+            ));
+        }
+        if let Some(a) = proc_addr(kb, c"WaitForMultipleObjectsEx") {
+            n += usize::from(arm(
+                &HOOKS.wait_many_ex,
+                unsafe { std::mem::transmute::<usize, WaitManyEx>(a) },
+                wait::detour_wait_many_ex,
+                "WaitForMultipleObjectsEx",
+            ));
+        }
+    }
+    n += hook_one(exports, "WSAWaitForMultipleEvents", |a| {
+        arm(
+            &HOOKS.wsa_wait,
+            unsafe { std::mem::transmute::<*const (), WsaWaitEvents>(a) },
+            wait::detour_wsa_wait,
+            "WSAWaitForMultipleEvents",
+        )
+    });
+    // kernel32's own code, on ntdll's thread pool.
+    if let Some(k32) = module("kernel32.dll") {
+        if let Some(a) = proc_addr(k32, c"BindIoCompletionCallback") {
+            n += usize::from(arm(
+                &HOOKS.bind_io,
+                unsafe { std::mem::transmute::<usize, BindIo>(a) },
+                pending::detour_bind_io,
+                "BindIoCompletionCallback",
+            ));
+        }
+        let kb = module("kernelbase.dll").and_then(|kb| proc_addr(kb, c"CreateThreadpoolIo"));
+        if let Some(a) = proc_addr(k32, c"CreateThreadpoolIo").map(|a| unsafe { past_jump(a) })
+            && Some(a) != kb
+        {
+            n += usize::from(arm(
+                &HOOKS.create_tp_io_k32,
+                unsafe { std::mem::transmute::<usize, CreateTpIo>(a) },
+                pending::detour_create_tp_io_k32,
+                "kernel32 CreateThreadpoolIo",
+            ));
+        }
+    }
+    // GetOverlappedResult(Ex): shared dispatcher in `overlapped` notifies both ipfwd and input::hid.
+    n += crate::overlapped::install();
+    if n > 0 && ipfwd_on {
+        STATE.set_starting(true);
+        if std::thread::Builder::new()
+            .name("peerparty-ipfwd-start".into())
+            .spawn(|| {
+                // Internet play needs the LAN now (a typed-IP game has nothing else to start
+                // it), once this process is the game rather than its starter; otherwise it
+                // waits for whatever starts it (a game SDK, or native-LAN socket activity in
+                // virtual LAN mode), so a dedicated server still says it's one first.
+                let lan = if internet_configured() {
+                    lan_once_the_game()
+                } else {
+                    loop {
+                        if let Some(l) = crate::net::lan_if_started() {
+                            break Some(l);
+                        }
+                        if crate::net::vlan::lan_wanted() {
+                            break lan_once_the_game();
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                };
+                let Some(lan) = lan else {
+                    STATE.set_starting(false);
+                    return;
+                };
+                let f = Forwarder::new(lan.clone(), Some(crate::net::pump), core_log);
+                if crate::net::vlan::active() {
+                    crate::net::vlan::sync_forwarder(&f);
+                }
+                f.ensure_pump();
+                if STATE.set_fwd(f).is_ok() {
+                    log!("ipfwd: on; games that ask for an IP reach internet players at their 198.18.x.y address (overlay: Internet), and other PCs' Photon servers are reached over PeerParty");
+                }
+                STATE.set_starting(false);
+            })
+            .is_err()
+        {
+            STATE.set_starting(false);
+        }
+    }
+    n
+}
+
+/// How long a process with no game SDK waits before it takes itself for the game, with
+/// no program it started still to say whether it is; and at most, one still to say.
+const STARTER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const STARTER_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The LAN for internet play, started here once this process is the game: a game SDK
+/// loaded, or STARTER_WAIT passed with no program it started pending. A starter that
+/// hands the game to a program it started never starts one: it would take this PC's
+/// first player slot (its name, its saves), and the game would be the second player,
+/// "Name (2)". Whatever starts it first meanwhile (a game SDK) is used.
+fn lan_once_the_game() -> Option<&'static peerparty_core::Lan> {
+    let since = std::time::Instant::now();
+    loop {
+        if let Some(l) = crate::net::lan_if_started() {
+            return Some(l);
+        }
+        if crate::ipc::handed_over() {
+            log!("ipfwd: a program this one started is the game; no LAN in this one");
+            return None;
+        }
+        let waited = since.elapsed();
+        if crate::child::sdk_seen()
+            || (waited >= STARTER_WAIT && !crate::child::starter_pending())
+            || waited >= STARTER_WAIT_MAX
+        {
+            return crate::net::lan();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn core_log(line: &str) {
+    log!("{line}");
+}
+
+/// An engine event (net.rs hands every one over): channel events for the forwarder,
+/// and the address to type for a player who arrives over the internet.
+pub fn event(ev: &Event) {
+    let Some(f) = STATE.fwd() else { return };
+    if Forwarder::wants(ev) {
+        f.event(ev);
+    }
+    if matches!(ev, Event::PeerJoined(_) | Event::PeerLeft(_)) && crate::net::vlan::active() {
+        crate::net::vlan::sync_forwarder(f);
+    }
+    if let Event::PeerJoined(peer) = ev
+        && let Some(lan) = crate::net::lan_if_started()
+        && lan
+            .peer_ip(*peer)
+            .is_some_and(|ip| matches!(ip, std::net::IpAddr::V4(v) if fwd::is_stand_in(v)))
+    {
+        let name = lan.peer_name(*peer).unwrap_or_default();
+        log!(
+            "ipfwd: {name} is at {} for games that ask for an IP",
+            Forwarder::address_of(*peer)
+        );
+    }
+}
+
+fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let m = unsafe { GetModuleHandleW(wide.as_ptr()) };
+    (!m.is_null()).then_some(m)
+}
+
+/// Where a function that starts with a `jmp rel32` (kernel32's exports that lead to
+/// their code elsewhere in kernel32) really starts; else `a`.
+unsafe fn past_jump(a: usize) -> usize {
+    let p = a as *const u8;
+    if unsafe { *p } == 0xE9 {
+        let rel = unsafe { std::ptr::read_unaligned(p.add(1).cast::<i32>()) };
+        return (a as isize + 5 + rel as isize) as usize;
+    }
+    a
+}
+
+fn hook_one(exports: &[Export], name: &str, install: impl FnOnce(*const ()) -> bool) -> usize {
+    crate::sys::detour::hook_one(exports, "ipfwd", name, install)
+}
+
+fn arm<T>(slot: &OnceLock<GenericDetour<T>>, target: T, detour: T, label: &str) -> bool
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    crate::sys::detour::arm(slot, target, detour, "ipfwd", label)
+}

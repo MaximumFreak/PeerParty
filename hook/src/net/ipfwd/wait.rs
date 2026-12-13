@@ -1,0 +1,102 @@
+use super::hooks::HOOKS;
+use super::pending::PENDING;
+
+/// The handles a wait that returned `r` found signalled: all of them for a wait-all, the
+/// one it names otherwise (WAIT_OBJECT_0 + i). Read in place: no copy.
+pub(super) unsafe fn signalled<'a>(
+    r: u32,
+    n: u32,
+    handles: *const usize,
+    all: bool,
+) -> &'a [usize] {
+    if handles.is_null() || r >= n || n > 64 {
+        return &[];
+    }
+    let hs = unsafe { std::slice::from_raw_parts(handles, n as usize) };
+    if all {
+        hs
+    } else {
+        &hs[r as usize..r as usize + 1]
+    }
+}
+
+/// After a wait: fixes what finished, keeping the thread's last error.
+fn after_wait(handles: &[usize]) {
+    if handles.is_empty() || !PENDING.handles_may_match(handles) {
+        return;
+    }
+    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    PENDING.completed_by_events(handles);
+    unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wait_one(h: usize, ms: u32) -> u32 {
+        let r = unsafe { HOOKS.wait_one.get().unwrap().call(h, ms) };
+        if r == 0 && PENDING.waits_matter() {
+            after_wait(&[h]);
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wait_one_ex(
+        h: usize,
+        ms: u32,
+        alertable: i32,
+    ) -> u32 {
+        let r = unsafe { HOOKS.wait_one_ex.get().unwrap().call(h, ms, alertable) };
+        if r == 0 && PENDING.waits_matter() {
+            after_wait(&[h]);
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wait_many(
+        n: u32,
+        handles: *const usize,
+        all: i32,
+        ms: u32,
+    ) -> u32 {
+        let r = unsafe { HOOKS.wait_many.get().unwrap().call(n, handles, all, ms) };
+        if PENDING.waits_matter() {
+            after_wait(unsafe { signalled(r, n, handles, all != 0) });
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wait_many_ex(
+        n: u32,
+        handles: *const usize,
+        all: i32,
+        ms: u32,
+        alertable: i32,
+    ) -> u32 {
+        let r = unsafe { HOOKS.wait_many_ex.get().unwrap().call(n, handles, all, ms, alertable) };
+        if PENDING.waits_matter() {
+            after_wait(unsafe { signalled(r, n, handles, all != 0) });
+        }
+        r
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_wsa_wait(
+        n: u32,
+        events: *const usize,
+        all: i32,
+        ms: u32,
+        alertable: i32,
+    ) -> u32 {
+        let r = unsafe { HOOKS.wsa_wait.get().unwrap().call(n, events, all, ms, alertable) };
+        if PENDING.waits_matter() {
+            after_wait(unsafe { signalled(r, n, events, all != 0) });
+        }
+        r
+    }
+}
