@@ -226,7 +226,7 @@ fn pads_stop_their_threads_when_dropped() {
     let mut pads = Pads::new();
     pads.xinput = None;
     pads.poll();
-    assert!(pads.scan.is_some(), "the first poll scans");
+    assert!(pads.scanner.worker.is_some(), "the first poll scans");
     let threads = pads.threads.clone();
     drop(pads);
     assert!(threads.stopping());

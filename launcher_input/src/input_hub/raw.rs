@@ -54,6 +54,11 @@ pub(crate) mod raw_win {
     /// instead of waiting out the 2-second backoff, and caches refresh.
     pub(crate) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
     static DEVICE_CACHE_GEN: AtomicU64 = AtomicU64::new(1);
+    pub(super) static HOTPLUG_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn is_hotplug_active() -> bool {
+        HOTPLUG_ACTIVE.load(Ordering::Acquire)
+    }
 
     pub(crate) fn set_routing(r: DirectRouting) {
         direct::store_routing(r);
@@ -701,6 +706,7 @@ pub(crate) mod raw_win {
         if m == WM_DEVICECHANGE {
             DEVICE_CHANGED.store(true, Ordering::Release);
             DEVICE_CACHE_GEN.fetch_add(1, Ordering::Release);
+            crate::pad::notify_device_change();
         } else if m == WM_INPUT {
             let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
             let mut size = size_of::<RAWINPUT>() as u32;
@@ -780,7 +786,9 @@ impl RawInput {
     /// owning the `HWND_MESSAGE` window so `WM_INPUT` wakes immediately with zero
     /// host-tick latency.
     pub(crate) fn start() -> Option<RawInput> {
+        use std::sync::atomic::Ordering;
         use std::sync::mpsc;
+        use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::System::Threading::{
             GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
@@ -792,6 +800,26 @@ impl RawInput {
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
             RegisterClassW, WNDCLASSW,
         };
+        const DBT_DEVTYP_DEVICEINTERFACE: u32 = 5;
+        const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0x0000_0000;
+        const DEVICE_NOTIFY_ALL_INTERFACE_CLASSES: u32 = 0x0000_0004;
+        #[repr(C)]
+        struct DevBroadcastDeviceInterfaceW {
+            dbcc_size: u32,
+            dbcc_devicetype: u32,
+            dbcc_reserved: u32,
+            dbcc_classguid: [u8; 16],
+            dbcc_name: [u16; 1],
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn RegisterDeviceNotificationW(
+                hrecipient: HWND,
+                notificationfilter: *const std::ffi::c_void,
+                flags: u32,
+            ) -> *mut std::ffi::c_void;
+            fn UnregisterDeviceNotification(handle: *mut std::ffi::c_void) -> i32;
+        }
         let (tx, rx) = mpsc::channel::<Option<u32>>();
         let join = std::thread::Builder::new()
             .name("peerparty-rawinput".into())
@@ -847,11 +875,32 @@ impl RawInput {
                     let _ = tx.send(None);
                     return;
                 }
+                let filter = DevBroadcastDeviceInterfaceW {
+                    dbcc_size: size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+                    dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+                    dbcc_reserved: 0,
+                    dbcc_classguid: [0u8; 16],
+                    dbcc_name: [0u16; 1],
+                };
+                let dev_notify = unsafe {
+                    RegisterDeviceNotificationW(
+                        hwnd,
+                        (&filter as *const DevBroadcastDeviceInterfaceW).cast(),
+                        DEVICE_NOTIFY_WINDOW_HANDLE | DEVICE_NOTIFY_ALL_INTERFACE_CLASSES,
+                    )
+                };
+                if !dev_notify.is_null() {
+                    raw_win::HOTPLUG_ACTIVE.store(true, Ordering::Release);
+                }
                 let tid = unsafe { GetCurrentThreadId() };
                 let _ = tx.send(Some(tid));
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
                 while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                     unsafe { DispatchMessageW(&msg) };
+                }
+                raw_win::HOTPLUG_ACTIVE.store(false, Ordering::Release);
+                if !dev_notify.is_null() {
+                    unsafe { UnregisterDeviceNotification(dev_notify) };
                 }
                 let remove = [2u16, 6].map(|usage| RAWINPUTDEVICE {
                     usUsagePage: 1,

@@ -824,13 +824,18 @@ mod runtime {
         let mut acl_retry_at: Option<Instant> = None;
         let mut buf = [0u8; EVENT_SIZE * 64];
         let mut inotify_buf = [0u8; 4096];
+        let fallback_scan_interval = if inotify_fd >= 0 {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        };
 
         loop {
             if acl_retry_at.is_some_and(|at| Instant::now() >= at) {
                 acl_retry_at = None;
                 scan_kbm_devices(&mut devs);
                 last_scan = Instant::now();
-            } else if last_scan.elapsed() >= Duration::from_secs(3) {
+            } else if last_scan.elapsed() >= fallback_scan_interval {
                 scan_kbm_devices(&mut devs);
                 last_scan = Instant::now();
             }

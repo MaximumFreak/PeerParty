@@ -112,30 +112,12 @@ impl Pads {
     /// seats (including correlated `&IG_` `hid_key`s) are ready before launching copy 0.
     pub fn scan_initial(&mut self, timeout: Duration) {
         let start = Instant::now();
-        if !self.scanned() && self.scan.is_none() {
+        if !self.scanned() && self.scanner.is_idle() {
             self.last_scan = Some(start);
-            let (hid, scanned, threads) =
-                (self.hid.clone(), self.scanned.clone(), self.threads.clone());
-            #[cfg(windows)]
-            let x_ig = self.x_ig.clone();
-            self.scan = std::thread::Builder::new()
-                .name("peerparty-pad-scan".into())
-                .spawn(move || {
-                    #[cfg(windows)]
-                    scan_hid(&hid, &x_ig, &threads);
-                    #[cfg(not(windows))]
-                    scan_hid(&hid, &threads);
-                    scanned.store(true, Ordering::Release);
-                })
-                .ok();
+            self.trigger_scan();
         }
         while !self.scanned() && start.elapsed() < timeout {
             std::thread::sleep(Duration::from_millis(5));
-        }
-        if self.scan.as_ref().is_some_and(|t| t.is_finished())
-            && let Some(t) = self.scan.take()
-        {
-            let _ = t.join();
         }
         self.poll();
         let x_count = self.connected.iter().filter(|&&c| c).count();

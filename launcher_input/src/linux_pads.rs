@@ -502,7 +502,7 @@ impl Translate {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use device::{FfHandle, watch_hotplug};
+pub(crate) use device::{FfHandle, clear_non_gamepads, watch_hotplug};
 #[cfg(unix)]
 pub(crate) use device::{list_kbm_devices, scan};
 
@@ -1052,11 +1052,21 @@ mod device {
         }
     }
 
+    /// Clears the negative non-gamepad cache (called on explicit `request_rescan()`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn clear_non_gamepads() {
+        NON_GAMEPADS.lock().clear();
+    }
+
     /// Watches `/dev/input` with Linux `inotify` (`IN_CREATE | IN_ATTRIB | IN_MOVED_TO`)
     /// so USB and Bluetooth controllers waking from sleep trigger an immediate rescan
-    /// instead of waiting for the periodic 3-second fallback timer.
+    /// instead of waiting for the periodic fallback timer.
     #[cfg(target_os = "linux")]
-    pub(crate) fn watch_hotplug(dirty: Arc<AtomicBool>, threads: &Arc<Threads>) {
+    pub(crate) fn watch_hotplug(
+        dirty: Arc<AtomicBool>,
+        active: Arc<AtomicBool>,
+        threads: &Arc<Threads>,
+    ) {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return;
@@ -1072,6 +1082,8 @@ mod device {
             unsafe { libc::close(fd) };
             return;
         }
+        active.store(true, Ordering::Release);
+        let active_flag = active.clone();
         let stop = threads.clone();
         let started = threads.spawn("peerparty-pad-hotplug", move || {
             let mut buf = [0u8; 4096];
@@ -1159,9 +1171,11 @@ mod device {
                         Some(std::time::Instant::now() + std::time::Duration::from_millis(180));
                 }
             }
+            active_flag.store(false, Ordering::Release);
             unsafe { libc::close(fd) };
         });
         if !started {
+            active.store(false, Ordering::Release);
             unsafe { libc::close(fd) };
         }
     }

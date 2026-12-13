@@ -10,13 +10,37 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Once};
+use std::sync::{Arc, Condvar, LazyLock, Once};
 use std::time::{Duration, Instant};
 
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};
 use crate::log;
 
-const REFRESH: Duration = Duration::from_secs(2);
+const ACTIVE_REFRESH: Duration = Duration::from_secs(2);
+const IDLE_REFRESH: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct WakeState {
+    active: bool,
+    wake_seq: u64,
+}
+
+static WAKE: LazyLock<(std::sync::Mutex<WakeState>, Condvar)> =
+    LazyLock::new(|| (std::sync::Mutex::new(WakeState::default()), Condvar::new()));
+
+/// Tells the endpoint watcher whether voice capture or playback is currently active.
+/// While inactive, COM `IMMDeviceEnumerator` polling backs off to `IDLE_REFRESH`; when
+/// voice activates, the watcher wakes immediately.
+pub(super) fn set_active(active: bool) {
+    let (lock, cv) = &*WAKE;
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let became_active = active && !st.active;
+    st.active = active;
+    if became_active {
+        st.wake_seq = st.wake_seq.wrapping_add(1);
+        cv.notify_one();
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -156,9 +180,27 @@ fn refresh() {
 pub fn start() {
     STARTED.call_once(|| {
         std::thread::spawn(|| {
+            let mut seen_wake = {
+                let (lock, _) = &*WAKE;
+                lock.lock().unwrap_or_else(|e| e.into_inner()).wake_seq
+            };
             loop {
                 refresh();
-                std::thread::sleep(REFRESH);
+                let (lock, cv) = &*WAKE;
+                let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if st.wake_seq != seen_wake {
+                    seen_wake = st.wake_seq;
+                    continue;
+                }
+                let interval = if st.active {
+                    ACTIVE_REFRESH
+                } else {
+                    IDLE_REFRESH
+                };
+                let (st, _) = cv
+                    .wait_timeout_while(st, interval, |s| s.wake_seq == seen_wake)
+                    .unwrap_or_else(|e| e.into_inner());
+                seen_wake = st.wake_seq;
             }
         });
     });

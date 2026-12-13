@@ -1222,9 +1222,47 @@ mod devices {
     }
 
     const WAVE_MAPPER: u32 = u32::MAX;
+    const CALLBACK_EVENT: u32 = 0x0005_0000;
     const WHDR_DONE: u32 = 1;
     const BUFFERS: usize = 4;
     const HDR: u32 = std::mem::size_of::<WaveHdr>() as u32;
+
+    /// Auto-reset Win32 event passed to `waveInOpen`/`waveOutOpen` (`CALLBACK_EVENT`),
+    /// automatically closed on drop (always after `waveInClose`/`waveOutClose`).
+    struct EventHandle(windows_sys::Win32::Foundation::HANDLE);
+
+    impl EventHandle {
+        fn new() -> Option<Self> {
+            let h = unsafe {
+                windows_sys::Win32::System::Threading::CreateEventW(
+                    std::ptr::null(),
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            (!h.is_null()).then_some(Self(h))
+        }
+
+        fn raw(&self) -> usize {
+            self.0 as usize
+        }
+
+        fn wait(&self, timeout: Duration) {
+            let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(self.0, ms);
+            }
+        }
+    }
+
+    impl Drop for EventHandle {
+        fn drop(&mut self) {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
 
     /// 16 kHz 16-bit PCM: mono for the microphone, stereo for the speakers.
     fn format(channels: u16) -> WaveFormatEx {
@@ -1259,7 +1297,9 @@ mod devices {
         };
         WANT_IN.store(want_in, Ordering::Relaxed);
         WANT_OUT.store(want_out, Ordering::Relaxed);
-        if want_in || want_out {
+        let active = want_in || want_out;
+        endpoints::set_active(active);
+        if active {
             endpoints::start();
             STARTED.call_once(|| {
                 std::thread::spawn(capture_loop);
@@ -1297,12 +1337,12 @@ mod devices {
         crate::sys::lock(&QUEUES).remove(&(room.to_string(), peer));
     }
 
-    /// One frame of everyone's voices, added together (interleaved stereo).
-    fn mix() -> Vec<i16> {
-        let mut out = vec![0i32; FRAME * 2];
+    /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
+    fn mix_into(dst: &mut [i16; FRAME * 2]) {
+        let mut acc = [0i32; FRAME * 2];
         let mut q = crate::sys::lock(&QUEUES);
         for queue in q.values_mut() {
-            for o in out.chunks_exact_mut(2) {
+            for o in acc.chunks_exact_mut(2) {
                 match queue.pop_front() {
                     Some([l, r]) => {
                         o[0] += l as i32;
@@ -1313,9 +1353,9 @@ mod devices {
             }
         }
         q.retain(|_, v| !v.is_empty());
-        out.iter()
-            .map(|s| (*s).clamp(-32768, 32767) as i16)
-            .collect()
+        for (d, s) in dst.iter_mut().zip(acc.iter()) {
+            *d = (*s).clamp(-32768, 32767) as i16;
+        }
     }
 
     struct Buffers {
@@ -1437,15 +1477,17 @@ mod devices {
                 }
                 aec_failed_for = Some(target.clone());
             }
+            let ev = EventHandle::new();
+            let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
             let mut h = 0usize;
             let r = unsafe {
                 waveInOpen(
                     &mut h,
                     wave_device(false, target[0].as_ref()),
                     &format(1),
+                    cb,
                     0,
-                    0,
-                    0,
+                    cb_flags,
                 )
             };
             if r != 0 {
@@ -1490,6 +1532,7 @@ mod devices {
             }
             let mut checked = Instant::now();
             let mut failed = false;
+            let mut samples = [0i16; FRAME];
             while WANT_IN.load(Ordering::Relaxed) {
                 if checked.elapsed() >= RECHECK {
                     checked = Instant::now();
@@ -1503,25 +1546,33 @@ mod devices {
                     if flags & WHDR_DONE != 0 {
                         // Never past the buffer, whatever the driver says it recorded.
                         let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
-                        let n = recorded.min(hdr.buffer_length) as usize / 2;
-                        let samples =
-                            unsafe { std::slice::from_raw_parts(hdr.data as *const i16, n) }
-                                .to_vec();
+                        let n = (recorded.min(hdr.buffer_length) as usize / 2).min(FRAME);
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                hdr.data as *const i16,
+                                samples.as_mut_ptr(),
+                                n,
+                            );
+                        }
                         let ar = unsafe { waveInAddBuffer(h, hdr, HDR) };
                         if ar != 0 {
                             log!("voice: microphone read stopped (waveInAddBuffer {ar})");
                             failed = true;
                             break;
                         }
-                        if n > 0 && gate.open(&samples) {
-                            from_microphone(&samples);
+                        if n > 0 && gate.open(&samples[..n]) {
+                            from_microphone(&samples[..n]);
                         }
                     }
                 }
                 if failed {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                if let Some(ev) = &ev {
+                    ev.wait(RECHECK);
+                } else {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             unsafe {
                 waveInReset(h);
@@ -1545,15 +1596,17 @@ mod devices {
                 continue;
             }
             let target = targets();
+            let ev = EventHandle::new();
+            let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));
             let mut h = 0usize;
             let r = unsafe {
                 waveOutOpen(
                     &mut h,
                     wave_device(true, target[1].as_ref()),
                     &format(2),
+                    cb,
                     0,
-                    0,
-                    0,
+                    cb_flags,
                 )
             };
             if r != 0 {
@@ -1593,6 +1646,7 @@ mod devices {
             }
             let mut checked = Instant::now();
             let mut failed = false;
+            let mut frame = [0i16; FRAME * 2];
             while WANT_OUT.load(Ordering::Relaxed) {
                 if checked.elapsed() >= RECHECK {
                     checked = Instant::now();
@@ -1603,7 +1657,7 @@ mod devices {
                 for hdr in b.hdrs.iter_mut() {
                     let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
                     if flags & WHDR_DONE != 0 {
-                        let frame = mix();
+                        mix_into(&mut frame);
                         let wr = unsafe {
                             std::ptr::copy_nonoverlapping(
                                 frame.as_ptr(),
@@ -1623,7 +1677,11 @@ mod devices {
                 if failed {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                if let Some(ev) = &ev {
+                    ev.wait(RECHECK);
+                } else {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             unsafe {
                 waveOutReset(h);
