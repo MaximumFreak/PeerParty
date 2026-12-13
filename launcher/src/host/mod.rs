@@ -962,6 +962,7 @@ impl SessionHost {
     /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
     pub(super) fn clear_auto_fps_cap(&mut self, reason: &str) {
         if let Some(prev) = self.perf.auto_fps_cap.take() {
+            self.bump_shell_view();
             crate::launch::shell_note(&format!(
                 "perf: handheld auto-pace {prev} FPS -> off ({reason})"
             ));

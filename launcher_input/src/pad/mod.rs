@@ -849,6 +849,20 @@ impl Pads {
         self.xinput.is_some()
     }
 
+    /// Zero-allocation fingerprint of connected controllers and seat assignments so
+    /// idle UI views wake immediately on controller plug/unplug or seating changes.
+    pub fn topology_sig(&self) -> u64 {
+        let mut h =
+            self.hid_meta_sig ^ (self.live_buf.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h = h.rotate_left(7) ^ (self.seats.len() as u64);
+        for (i, s) in self.seats.iter().enumerate() {
+            if s.is_some() {
+                h ^= 1u64 << (i & 63);
+            }
+        }
+        h
+    }
+
     pub fn new() -> Pads {
         let threads = Threads::new();
         let hotplug_dirty = Arc::new(AtomicBool::new(false));

@@ -752,7 +752,23 @@ impl GlCapture {
                         if (f.check_framebuffer_status)(DRAW_FRAMEBUFFER) == FRAMEBUFFER_COMPLETE {
                             self.fbo_verified_mask |= bit;
                         } else {
+                            // Detach all other pre-attached slot FBOs before disabling
+                            // `fbo_attached` so `drop_ring` never leaves stale attachments.
+                            for (j, &other_fbo) in self.fbos.iter().enumerate() {
+                                if j != fbo_idx {
+                                    (f.bind_framebuffer)(DRAW_FRAMEBUFFER, other_fbo);
+                                    (f.framebuffer_texture)(
+                                        DRAW_FRAMEBUFFER,
+                                        COLOR_ATTACHMENT0,
+                                        TEXTURE_2D,
+                                        0,
+                                        0,
+                                    );
+                                }
+                            }
+                            (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
                             self.fbo_attached = false;
+                            self.fbo_verified_mask = 0;
                             detach_after = true;
                             log!(
                                 "video: pre-attached OpenGL capture FBO became incomplete after re-lock; falling back to per-frame attachment"
@@ -811,6 +827,11 @@ impl Drop for GlCapture {
 
 const PIXEL_PACK_BUFFER: u32 = 0x88EB;
 const PIXEL_PACK_BUFFER_BINDING: u32 = 0x88ED;
+const PACK_SWAP_BYTES: u32 = 0x0D00;
+const PACK_ROW_LENGTH: u32 = 0x0D02;
+const PACK_SKIP_ROWS: u32 = 0x0D03;
+const PACK_SKIP_PIXELS: u32 = 0x0D04;
+const PACK_ALIGNMENT: u32 = 0x0D05;
 const STREAM_READ: u32 = 0x88E1;
 const MAP_READ_BIT: u32 = 0x0001;
 const SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
@@ -834,6 +855,7 @@ struct ReadFns {
     read_pixels: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, usize),
     read_buffer: unsafe extern "system" fn(u32),
     get_integer: unsafe extern "system" fn(u32, *mut i32),
+    pixel_storei: unsafe extern "system" fn(u32, i32),
     flush: unsafe extern "system" fn(),
 }
 
@@ -869,6 +891,7 @@ fn read_fns() -> Option<ReadFns> {
         read_pixels: x!(c"glReadPixels"),
         read_buffer: x!(c"glReadBuffer"),
         get_integer: x!(c"glGetIntegerv"),
+        pixel_storei: x!(c"glPixelStorei"),
         flush: x!(c"glFlush"),
     })
 }
@@ -1025,9 +1048,34 @@ impl GlReadback {
         let mut prev_read_fbo = 0i32;
         let mut prev_read_buf = -1i32;
         let mut prev_pbo = 0i32;
+        let mut prev_pack_swap = 0i32;
+        let mut prev_pack_row = 0i32;
+        let mut prev_pack_skip_rows = 0i32;
+        let mut prev_pack_skip_px = 0i32;
+        let mut prev_pack_align = 4i32;
         unsafe {
             (f.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
             (f.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
+            (f.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
+            (f.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
+            (f.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
+            (f.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
+            (f.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
+            if prev_pack_swap != 0 {
+                (f.pixel_storei)(PACK_SWAP_BYTES, 0);
+            }
+            if prev_pack_row != 0 {
+                (f.pixel_storei)(PACK_ROW_LENGTH, 0);
+            }
+            if prev_pack_skip_rows != 0 {
+                (f.pixel_storei)(PACK_SKIP_ROWS, 0);
+            }
+            if prev_pack_skip_px != 0 {
+                (f.pixel_storei)(PACK_SKIP_PIXELS, 0);
+            }
+            if prev_pack_align != 4 {
+                (f.pixel_storei)(PACK_ALIGNMENT, 4);
+            }
             if prev_read_fbo != 0 {
                 (f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
             }
@@ -1038,6 +1086,21 @@ impl GlReadback {
             (f.bind_buffer)(PIXEL_PACK_BUFFER, self.buffers[i].0);
             (f.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
             (f.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
+            if prev_pack_align != 4 {
+                (f.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
+            }
+            if prev_pack_skip_px != 0 {
+                (f.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
+            }
+            if prev_pack_skip_rows != 0 {
+                (f.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
+            }
+            if prev_pack_row != 0 {
+                (f.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
+            }
+            if prev_pack_swap != 0 {
+                (f.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
+            }
             if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
                 (f.read_buffer)(prev_read_buf as u32);
             }
