@@ -111,6 +111,17 @@ pub fn attached() -> bool {
     ATTACHED.load(Ordering::Acquire)
 }
 
+/// Outcome of attempting to attach an input SHM block by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachOutcome {
+    /// Mapped a new input SHM block (first attach or switched to a different block).
+    AttachedNew,
+    /// The requested SHM block was already attached; no remapping occurred.
+    AlreadyAttached,
+    /// Failed to open or validate the requested SHM block.
+    Failed,
+}
+
 /// Opens `PEERPARTY_INPUT_SHM` if set in the process environment.
 pub fn init_from_env() -> bool {
     let Ok(name) = std::env::var(peerparty_protocol::env::INPUT_SHM) else {
@@ -120,18 +131,18 @@ pub fn init_from_env() -> bool {
     if name.is_empty() {
         return false;
     }
-    let ok = attach(name);
+    let ok = !matches!(attach(name), AttachOutcome::Failed);
     if ok {
         log!("input: attached virtual input block at process start from PEERPARTY_INPUT_SHM");
     }
     ok
 }
 
-/// Opens and maps `name` (a `ShmBacking` string). Returns true if attached.
-pub fn attach(name: &str) -> bool {
+/// Opens and maps `name` (a `ShmBacking` string).
+pub fn attach(name: &str) -> AttachOutcome {
     let mut known = crate::sys::lock(&VIEW_NAME);
     if *known == name && ATTACHED.load(Ordering::Acquire) {
-        return true;
+        return AttachOutcome::AlreadyAttached;
     }
     match open(name) {
         Some((base, size, writable)) => {
@@ -151,14 +162,14 @@ pub fn attach(name: &str) -> bool {
                 if writable { ", rw" } else { ", ro" }
             );
             super::cursor::on_shm_attached();
-            true
+            AttachOutcome::AttachedNew
         }
         None => {
             log!(
                 "input: couldn't map virtual input block {name}{}",
                 crate::sys::wine::tag()
             );
-            false
+            AttachOutcome::Failed
         }
     }
 }

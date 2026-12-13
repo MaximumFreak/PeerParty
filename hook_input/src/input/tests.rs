@@ -1264,6 +1264,13 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     RAW_COUNTERS
         .standby_raw_handle
         .store(0x5555, Ordering::Relaxed);
+    device::set_standby_anchor(Some(device::Hid {
+        vid: 0x045e,
+        pid: 0x028e,
+        key: 0,
+        inst: 0x1001,
+        controller: true,
+    }));
 
     // Single centralized reset boundary.
     reset_transient_state();
@@ -1299,4 +1306,29 @@ fn reset_transient_state_clears_all_overlay_and_session_latches() {
     assert!(!XINPUT_STATE.was_standby.load(Ordering::Relaxed));
     assert_eq!(XINPUT_STATE.last_pkt[0].load(Ordering::Relaxed), 0);
     assert_eq!(RAW_COUNTERS.standby_raw_handle.load(Ordering::Relaxed), 0);
+    assert!(device::standby_anchor().is_none());
+}
+
+#[test]
+fn attach_outcome_only_resets_transient_state_on_new_mapping() {
+    let mut reset = 0u32;
+    let mut installed = 0u32;
+    apply_attach_outcome(
+        shm::AttachOutcome::AttachedNew,
+        || reset += 1,
+        || installed += 1,
+    );
+    assert_eq!((reset, installed), (1, 1));
+
+    // Idempotent re-attach (e.g. HostMsg::InputShm matching PEERPARTY_INPUT_SHM or IPC
+    // reconnect) must still ensure hooks are installed without wiping live transient state.
+    apply_attach_outcome(
+        shm::AttachOutcome::AlreadyAttached,
+        || reset += 1,
+        || installed += 1,
+    );
+    assert_eq!((reset, installed), (1, 2));
+
+    apply_attach_outcome(shm::AttachOutcome::Failed, || reset += 1, || installed += 1);
+    assert_eq!((reset, installed), (1, 2));
 }

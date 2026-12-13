@@ -311,20 +311,34 @@ pub fn compositor_hwnd() -> u64 {
     shm::compositor_hwnd()
 }
 
+fn apply_attach_outcome(
+    outcome: shm::AttachOutcome,
+    on_reset: impl FnOnce(),
+    on_install: impl FnOnce(),
+) {
+    match outcome {
+        shm::AttachOutcome::AttachedNew => {
+            on_reset();
+            on_install();
+        }
+        shm::AttachOutcome::AlreadyAttached => {
+            on_install();
+        }
+        shm::AttachOutcome::Failed => {}
+    }
+}
+
 pub fn attach_shm(name: &str) {
     if skipped() {
         return;
     }
-    if shm::attach(name) {
-        reset_transient_state();
-        install();
-    }
+    apply_attach_outcome(shm::attach(name), reset_transient_state, install);
 }
 
 /// Resets all transient per-opening and per-session input state across `hook_input`:
 /// held/reached counters, overlay-hotkey suppression latches, virtual KBM down/toggle
 /// tracking, seat opening-replay state, XInput SHM-fallback/standby latches, cloaked
-/// Raw Input standby handle, and backend held-report caches.
+/// Raw Input standby handle & HID anchor, and backend held-report caches.
 pub fn reset_transient_state() {
     OVERLAY_HOLD.reset_transient();
     OVERLAY_HOTKEYS.reset_suppressed();
@@ -332,6 +346,7 @@ pub fn reset_transient_state() {
     SEAT.reset_transient();
     reset_xinput_shm_fallback();
     XINPUT_STATE.reset_transient();
+    device::set_standby_anchor(None);
     RAW_COUNTERS.clear_standby_handle();
     if INSTALLED.load(Ordering::Relaxed) {
         dinput::hidden();
