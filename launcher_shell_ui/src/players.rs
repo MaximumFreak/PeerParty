@@ -16,6 +16,19 @@ use peerparty_launcher_ui_kit::theme::{
 };
 use peerparty_launcher_ui_kit::widgets;
 
+struct ActivePlayersCtx<'a> {
+    view: &'a ShellSessionView,
+    game: &'a peerparty_launcher_overlay::GameState,
+    active_copy: usize,
+}
+
+struct PeerBucket<'a> {
+    title: &'a str,
+    icon: Icon,
+    id_prefix: &'a str,
+    peers: &'a [&'a peerparty_launcher_overlay::Peer],
+}
+
 impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
     pub(super) fn draw_players_panel(
         &mut self,
@@ -26,6 +39,103 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
         ask_close_shell: &mut bool,
     ) -> Option<(Prefs, Prefs)> {
         // Resolve the active local copy for Command Centre actions (`Act as`).
+        let active_copy = self.resolve_active_copy(view);
+        let game = view.copy_state(active_copy);
+        let pctx = ActivePlayersCtx {
+            view,
+            game,
+            active_copy,
+        };
+
+        // 1. Header: title, live lobby / room / game subtitle, and Close Session.
+        self.draw_players_header(ui, &pctx, pad_style, actions);
+        ui.add_space(10.0);
+
+        // 2. Urgent alerts & notices (Game Bar tip, Firewall, Unreachable LAN, Version mismatch, Layers off, Blocked Undo).
+        // Wrapped in one unconditional `push_id` so appearing/disappearing alerts never shift
+        // parent auto-IDs for the sections below.
+        self.draw_players_alerts(ui, &pctx, actions);
+
+        // 3. Invites & Room Codes across ALL local copies (only shown when non-empty).
+        self.draw_players_invites(ui, &pctx, actions, ask_close_shell);
+
+        // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
+        // onto our split-screen `view.players` rows so no local player ever appears twice.
+        let (player_peers, extra_local_players) =
+            partition_local_peers(game, &view.players, &view.copies, active_copy);
+        let local_servers: Vec<&peerparty_launcher_overlay::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
+            .collect();
+        let online_players: Vec<&peerparty_launcher_overlay::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
+            .collect();
+        let online_servers: Vec<&peerparty_launcher_overlay::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
+            .collect();
+
+        // 4a. Local Players (Command Centre: unified P1..PN + any extra this-PC / LAN players; hidden if empty).
+        self.draw_local_players_section(
+            ui,
+            &pctx,
+            &player_peers,
+            &extra_local_players,
+            actions,
+            ask_close_shell,
+        );
+
+        // 4b. Local Servers (only shown if non-empty).
+        self.draw_peer_bucket_section(
+            ui,
+            &pctx,
+            PeerBucket {
+                title: t!("shell.local_servers"),
+                icon: Icon::Home,
+                id_prefix: "local-srv",
+                peers: &local_servers,
+            },
+            actions,
+            ask_close_shell,
+        );
+
+        // 4c. Online Players (only shown if non-empty).
+        self.draw_peer_bucket_section(
+            ui,
+            &pctx,
+            PeerBucket {
+                title: t!("shell.online_players"),
+                icon: Icon::Globe,
+                id_prefix: "online-peer",
+                peers: &online_players,
+            },
+            actions,
+            ask_close_shell,
+        );
+
+        // 4d. Online Servers (only shown if non-empty).
+        self.draw_peer_bucket_section(
+            ui,
+            &pctx,
+            PeerBucket {
+                title: t!("shell.online_servers"),
+                icon: Icon::Globe,
+                id_prefix: "online-srv",
+                peers: &online_servers,
+            },
+            actions,
+            ask_close_shell,
+        );
+
+        // 5. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
+        self.draw_together_embedded_section(ui)
+    }
+
+    fn resolve_active_copy(&mut self, view: &ShellSessionView) -> usize {
         let copy_count = view.copies.len().max(view.players.len()).max(1);
         if !self.players_tab.active_copy_synced || self.players_tab.active_copy >= copy_count {
             self.players_tab.active_copy = view.focus_copy.min(copy_count - 1);
@@ -40,10 +150,18 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 self.players_tab.active_copy = live_p.index;
             }
         }
-        let active_copy = self.players_tab.active_copy;
-        let game = view.copy_state(active_copy);
+        self.players_tab.active_copy
+    }
 
-        // 1. Header: title, live lobby / room / game subtitle, and Close Session.
+    fn draw_players_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        pctx: &ActivePlayersCtx<'_>,
+        pad_style: pad::Style,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let view = pctx.view;
+        let game = pctx.game;
         ui.push_id("players-header", |ui| {
             widgets::action_row(
                 ui,
@@ -168,11 +286,16 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 },
             );
         });
-        ui.add_space(10.0);
+    }
 
-        // 2. Urgent alerts & notices (Game Bar tip, Firewall, Unreachable LAN, Version mismatch, Layers off, Blocked Undo).
-        // Wrapped in one unconditional `push_id` so appearing/disappearing alerts never shift
-        // parent auto-IDs for the sections below.
+    fn draw_players_alerts(
+        &mut self,
+        ui: &mut egui::Ui,
+        pctx: &ActivePlayersCtx<'_>,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let view = pctx.view;
+        let game = pctx.game;
         ui.push_id("players-alerts", |ui| {
             if self.gamebar_tip {
                 ui.push_id("players-gamebar-tip", |ui| {
@@ -287,12 +410,21 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 }
             }
         });
+    }
 
-        // 3. Invites & Room Codes across ALL local copies (only shown when non-empty).
+    fn draw_players_invites(
+        &mut self,
+        ui: &mut egui::Ui,
+        pctx: &ActivePlayersCtx<'_>,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let view = pctx.view;
+        let game = pctx.game;
         let mut photon_rooms: Vec<(usize, &peerparty_launcher_overlay::LobbyInfo)> = Vec::new();
         if view.copies.is_empty() {
             if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
-                photon_rooms.push((active_copy, l));
+                photon_rooms.push((pctx.active_copy, l));
             }
         } else {
             for (ci, cs) in view.copies.iter().enumerate() {
@@ -317,209 +449,11 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                     Some(Icon::Bell),
                     |ui| {
                         for (ci, l) in &photon_rooms {
-                            let members: Vec<String> = l
-                                .members
-                                .iter()
-                                .map(|(_, n, owner)| {
-                                    if *owner {
-                                        t!("overlay.host_name", name = n)
-                                    } else {
-                                        n.clone()
-                                    }
-                                })
-                                .collect();
-                            let base_title = if l.max > 0 {
-                                t!(
-                                    "overlay.in_room_max",
-                                    code = l.id,
-                                    n = l.members.len(),
-                                    max = l.max
-                                )
-                            } else {
-                                t!("overlay.in_room", code = l.id, n = l.members.len())
-                            };
-                            let title = if view.total_players > 1 {
-                                format!("P{} · {base_title}", ci + 1)
-                            } else {
-                                base_title
-                            };
-                            let mut copy_code = None;
-                            let row_out = egui::Frame::new()
-                                .fill(ACCENT.gamma_multiply(0.12))
-                                .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    widgets::action_row(
-                                        ui,
-                                        |ui| {
-                                            let cr = shell_chrome::pill_button_resp(
-                                                ui,
-                                                t!("overlay.copy_code"),
-                                                true,
-                                            );
-                                            take_panel_focus(&cr, &mut self.focus_panel, true);
-                                            if cr.clicked() {
-                                                copy_code = Some(l.id.clone());
-                                            }
-                                        },
-                                        |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(title)
-                                                            .font(theme::strong(12.5))
-                                                            .color(TEXT),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                if !members.is_empty() {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(members.join(", "))
-                                                                .font(theme::font(11.0))
-                                                                .color(TEXT2),
-                                                        )
-                                                        .wrap(),
-                                                    );
-                                                }
-                                            });
-                                        },
-                                    );
-                                });
-                            let rr = row_out.response.rect;
-                            let top_hi = Rect::from_min_size(
-                                rr.min + vec2(8.0, 1.0),
-                                vec2((rr.width() - 16.0).max(0.0), 1.0),
-                            );
-                            ui.painter()
-                                .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
-                            if let Some(code) = copy_code {
-                                ui.ctx().copy_text(code.clone());
-                                self.show_toast(t!("shell.room_copied", code = code), GOOD);
-                            }
-                            ui.add_space(4.0);
+                            self.draw_photon_room_card(ui, *ci, l, view.total_players);
                         }
 
                         for inv in &view.invites {
-                            let is_code = !inv.code.is_empty();
-                            let sender_name = if inv.name.is_empty() {
-                                inv.from.as_str()
-                            } else {
-                                inv.name.as_str()
-                            };
-                            let base_title = if is_code {
-                                t!("overlay.code_from", name = sender_name, code = inv.code)
-                            } else {
-                                peerparty_launcher_overlay::invite_text(sender_name, &inv.kind)
-                            };
-                            let title = if view.total_players > 1 {
-                                format!("{base_title} → P{}", inv.copy_idx + 1)
-                            } else {
-                                base_title
-                            };
-                            let target_game = view.copy_state(inv.copy_idx);
-                            let detail = if is_code {
-                                t!("overlay.code_answer").to_string()
-                            } else {
-                                target_game
-                                    .peers
-                                    .iter()
-                                    .find(|p| !inv.from.is_empty() && p.id == inv.from)
-                                    .map_or_else(
-                                        || t!("overlay.invite_answer").to_string(),
-                                        |p| peer_detail(target_game, p, true),
-                                    )
-                            };
-                            let row_out = egui::Frame::new()
-                                .fill(GOOD.gamma_multiply(0.11))
-                                .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.42)))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    widgets::action_row(
-                                        ui,
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            if shell_chrome::pill_button(
-                                                ui,
-                                                if is_code {
-                                                    t!("overlay.dismiss")
-                                                } else {
-                                                    t!("shell.decline")
-                                                },
-                                                false,
-                                            ) {
-                                                actions.push(ShellAction::DeclineInvite(
-                                                    inv.copy_idx,
-                                                    inv.seq,
-                                                ));
-                                            }
-                                            let ar = shell_chrome::pill_button_resp(
-                                                ui,
-                                                if is_code {
-                                                    t!("overlay.type_code")
-                                                } else {
-                                                    t!("shell.accept")
-                                                },
-                                                true,
-                                            );
-                                            take_panel_focus(&ar, &mut self.focus_panel, true);
-                                            if ar.clicked() {
-                                                actions.push(ShellAction::AcceptInvite(
-                                                    inv.copy_idx,
-                                                    inv.seq,
-                                                ));
-                                                if is_code || view.total_players <= 1 {
-                                                    *ask_close_shell = true;
-                                                } else {
-                                                    self.show_toast(
-                                                        t!(
-                                                            "shell.invite_accepted",
-                                                            n = inv.copy_idx + 1
-                                                        ),
-                                                        GOOD,
-                                                    );
-                                                }
-                                            }
-                                        },
-                                        |ui| {
-                                            let (bar, _) = ui.allocate_exact_size(
-                                                vec2(3.0, 22.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(bar, 1.5, GOOD);
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(title)
-                                                            .font(theme::strong(12.5))
-                                                            .color(TEXT),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(detail)
-                                                            .font(theme::font(10.5))
-                                                            .color(TEXT2),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            });
-                                        },
-                                    );
-                                });
-                            let rr = row_out.response.rect;
-                            let top_hi = Rect::from_min_size(
-                                rr.min + vec2(8.0, 1.0),
-                                vec2((rr.width() - 16.0).max(0.0), 1.0),
-                            );
-                            ui.painter()
-                                .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
-                            ui.add_space(4.0);
+                            self.draw_invite_card(ui, view, inv, actions, ask_close_shell);
                         }
 
                         if show_invite_block {
@@ -530,130 +464,293 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                 ui.add_space(8.0);
             }
         });
+    }
 
-        // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
-        // onto our split-screen `view.players` rows so no local player ever appears twice.
-        let (player_peers, extra_local_players) =
-            partition_local_peers(game, &view.players, &view.copies, active_copy);
-        let local_servers: Vec<&peerparty_launcher_overlay::Peer> = game
-            .peers
+    fn draw_photon_room_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        ci: usize,
+        l: &peerparty_launcher_overlay::LobbyInfo,
+        total_players: usize,
+    ) {
+        let members: Vec<String> = l
+            .members
             .iter()
-            .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
+            .map(|(_, n, owner)| {
+                if *owner {
+                    t!("overlay.host_name", name = n)
+                } else {
+                    n.clone()
+                }
+            })
             .collect();
-        let online_players: Vec<&peerparty_launcher_overlay::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
-            .collect();
-        let online_servers: Vec<&peerparty_launcher_overlay::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
-            .collect();
-
-        // 4a. Local Players (Command Centre: unified P1..PN + any extra this-PC / LAN players; hidden if empty).
-        if !view.players.is_empty() || !extra_local_players.is_empty() {
-            shell_chrome::section_card(
-                ui,
-                Some(t!("shell.local_players")),
-                Some(Icon::People),
-                |ui| {
-                    let live_local_count = view.players.iter().filter(|p| !p.gone).count();
-                    #[cfg(unix)]
-                    let show_screen_audio = view.monitor_count >= 2;
-                    #[cfg(not(unix))]
-                    let show_screen_audio = false;
-                    if live_local_count > 1 || show_screen_audio {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                            if live_local_count > 1 {
-                                ui.label(
-                                    RichText::new(t!("shell.control_as"))
-                                        .font(theme::strong(11.0))
-                                        .color(TEXT3),
+        let base_title = if l.max > 0 {
+            t!(
+                "overlay.in_room_max",
+                code = l.id,
+                n = l.members.len(),
+                max = l.max
+            )
+        } else {
+            t!("overlay.in_room", code = l.id, n = l.members.len())
+        };
+        let title = if total_players > 1 {
+            format!("P{} · {base_title}", ci + 1)
+        } else {
+            base_title
+        };
+        let mut copy_code = None;
+        let row_out = egui::Frame::new()
+            .fill(ACCENT.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        let cr = shell_chrome::pill_button_resp(ui, t!("overlay.copy_code"), true);
+                        take_panel_focus(&cr, &mut self.focus_panel, true);
+                        if cr.clicked() {
+                            copy_code = Some(l.id.clone());
+                        }
+                    },
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).font(theme::strong(12.5)).color(TEXT),
+                                )
+                                .truncate(),
+                            );
+                            if !members.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(members.join(", "))
+                                            .font(theme::font(11.0))
+                                            .color(TEXT2),
+                                    )
+                                    .wrap(),
                                 );
-                                for p in view.players.iter().filter(|p| !p.gone) {
-                                    let is_active = p.index == active_copy;
-                                    let lbl = format!("P{} {}", p.index + 1, p.name);
-                                    if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active
-                                    {
-                                        self.players_tab.active_copy = p.index;
-                                        self.players_tab.expanded_peer = None;
-                                        self.players_tab.block_armed = None;
-                                        self.cache.dirty = true;
-                                    }
-                                }
-                            }
-                            #[cfg(unix)]
-                            if show_screen_audio {
-                                let lbl = if view.audio_per_display {
-                                    t!("shell.screen_audio_on")
-                                } else {
-                                    t!("shell.screen_audio_off")
-                                };
-                                if shell_chrome::pill_button(ui, lbl, view.audio_per_display) {
-                                    actions.push(ShellAction::SetAudioPerDisplay(
-                                        !view.audio_per_display,
-                                    ));
-                                }
                             }
                         });
-                        ui.add_space(6.0);
-                    }
+                    },
+                );
+            });
+        let rr = row_out.response.rect;
+        let top_hi = Rect::from_min_size(
+            rr.min + vec2(8.0, 1.0),
+            vec2((rr.width() - 16.0).max(0.0), 1.0),
+        );
+        ui.painter()
+            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        if let Some(code) = copy_code {
+            ui.ctx().copy_text(code.clone());
+            self.show_toast(t!("shell.room_copied", code = code), GOOD);
+        }
+        ui.add_space(4.0);
+    }
 
-                    for (pl, matched_peer) in view.players.iter().zip(player_peers.iter()) {
-                        ui.push_id(("local-player", pl.index), |ui| {
-                            self.draw_local_player_row(
-                                ui,
-                                view,
-                                active_copy,
-                                game,
-                                pl,
-                                *matched_peer,
-                                actions,
-                                ask_close_shell,
+    fn draw_invite_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        inv: &super::ShellInviteRow,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let is_code = !inv.code.is_empty();
+        let sender_name = if inv.name.is_empty() {
+            inv.from.as_str()
+        } else {
+            inv.name.as_str()
+        };
+        let base_title = if is_code {
+            t!("overlay.code_from", name = sender_name, code = inv.code)
+        } else {
+            peerparty_launcher_overlay::invite_text(sender_name, &inv.kind)
+        };
+        let title = if view.total_players > 1 {
+            format!("{base_title} → P{}", inv.copy_idx + 1)
+        } else {
+            base_title
+        };
+        let target_game = view.copy_state(inv.copy_idx);
+        let detail = if is_code {
+            t!("overlay.code_answer").to_string()
+        } else {
+            target_game
+                .peers
+                .iter()
+                .find(|p| !inv.from.is_empty() && p.id == inv.from)
+                .map_or_else(
+                    || t!("overlay.invite_answer").to_string(),
+                    |p| peer_detail(target_game, p, true),
+                )
+        };
+        let row_out = egui::Frame::new()
+            .fill(GOOD.gamma_multiply(0.11))
+            .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.42)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if shell_chrome::pill_button(
+                            ui,
+                            if is_code {
+                                t!("overlay.dismiss")
+                            } else {
+                                t!("shell.decline")
+                            },
+                            false,
+                        ) {
+                            actions.push(ShellAction::DeclineInvite(inv.copy_idx, inv.seq));
+                        }
+                        let ar = shell_chrome::pill_button_resp(
+                            ui,
+                            if is_code {
+                                t!("overlay.type_code")
+                            } else {
+                                t!("shell.accept")
+                            },
+                            true,
+                        );
+                        take_panel_focus(&ar, &mut self.focus_panel, true);
+                        if ar.clicked() {
+                            actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
+                            if is_code || view.total_players <= 1 {
+                                *ask_close_shell = true;
+                            } else {
+                                self.show_toast(
+                                    t!("shell.invite_accepted", n = inv.copy_idx + 1),
+                                    GOOD,
+                                );
+                            }
+                        }
+                    },
+                    |ui| {
+                        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 22.0), Sense::hover());
+                        ui.painter().rect_filled(bar, 1.5, GOOD);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).font(theme::strong(12.5)).color(TEXT),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(detail).font(theme::font(10.5)).color(TEXT2),
+                                )
+                                .truncate(),
                             );
                         });
-                    }
+                    },
+                );
+            });
+        let rr = row_out.response.rect;
+        let top_hi = Rect::from_min_size(
+            rr.min + vec2(8.0, 1.0),
+            vec2((rr.width() - 16.0).max(0.0), 1.0),
+        );
+        ui.painter()
+            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        ui.add_space(4.0);
+    }
 
-                    if !extra_local_players.is_empty() {
-                        if !view.players.is_empty() {
-                            ui.add_space(4.0);
+    fn draw_local_players_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        pctx: &ActivePlayersCtx<'_>,
+        player_peers: &[Option<&peerparty_launcher_overlay::Peer>],
+        extra_local_players: &[&peerparty_launcher_overlay::Peer],
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let view = pctx.view;
+        let game = pctx.game;
+        let active_copy = pctx.active_copy;
+        if view.players.is_empty() && extra_local_players.is_empty() {
+            return;
+        }
+        shell_chrome::section_card(
+            ui,
+            Some(t!("shell.local_players")),
+            Some(Icon::People),
+            |ui| {
+                let live_local_count = view.players.iter().filter(|p| !p.gone).count();
+                #[cfg(unix)]
+                let show_screen_audio = view.monitor_count >= 2;
+                #[cfg(not(unix))]
+                let show_screen_audio = false;
+                if live_local_count > 1 || show_screen_audio {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        if live_local_count > 1 {
                             ui.label(
-                                RichText::new(t!("overlay.net_home").to_uppercase())
-                                    .font(theme::strong(10.5))
+                                RichText::new(t!("shell.control_as"))
+                                    .font(theme::strong(11.0))
                                     .color(TEXT3),
                             );
-                            ui.add_space(3.0);
+                            for p in view.players.iter().filter(|p| !p.gone) {
+                                let is_active = p.index == active_copy;
+                                let lbl = format!("P{} {}", p.index + 1, p.name);
+                                if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
+                                    self.players_tab.active_copy = p.index;
+                                    self.players_tab.expanded_peer = None;
+                                    self.players_tab.block_armed = None;
+                                    self.cache.dirty = true;
+                                }
+                            }
                         }
-                        for peer in &extra_local_players {
-                            ui.push_id(("local-peer", &peer.id), |ui| {
-                                self.draw_peer_row(
-                                    ui,
-                                    active_copy,
-                                    view.total_players,
-                                    game,
-                                    peer,
-                                    actions,
-                                    ask_close_shell,
-                                );
-                            });
+                        #[cfg(unix)]
+                        if show_screen_audio {
+                            let lbl = if view.audio_per_display {
+                                t!("shell.screen_audio_on")
+                            } else {
+                                t!("shell.screen_audio_off")
+                            };
+                            if shell_chrome::pill_button(ui, lbl, view.audio_per_display) {
+                                actions
+                                    .push(ShellAction::SetAudioPerDisplay(!view.audio_per_display));
+                            }
                         }
-                    }
-                },
-            );
-            ui.add_space(8.0);
-        }
+                    });
+                    ui.add_space(6.0);
+                }
 
-        // 4b. Local Servers (only shown if non-empty).
-        if !local_servers.is_empty() {
-            shell_chrome::section_card(
-                ui,
-                Some(t!("shell.local_servers")),
-                Some(Icon::Home),
-                |ui| {
-                    for peer in &local_servers {
-                        ui.push_id(("local-srv", &peer.id), |ui| {
+                for (pl, matched_peer) in view.players.iter().zip(player_peers.iter()) {
+                    ui.push_id(("local-player", pl.index), |ui| {
+                        self.draw_local_player_row(
+                            ui,
+                            view,
+                            active_copy,
+                            game,
+                            pl,
+                            *matched_peer,
+                            actions,
+                            ask_close_shell,
+                        );
+                    });
+                }
+
+                if !extra_local_players.is_empty() {
+                    if !view.players.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(t!("overlay.net_home").to_uppercase())
+                                .font(theme::strong(10.5))
+                                .color(TEXT3),
+                        );
+                        ui.add_space(3.0);
+                    }
+                    for peer in extra_local_players {
+                        ui.push_id(("local-peer", &peer.id), |ui| {
                             self.draw_peer_row(
                                 ui,
                                 active_copy,
@@ -665,62 +762,42 @@ impl<A: crate::embedded::EmbeddedApp> ShellUi<A> {
                             );
                         });
                     }
-                },
-            );
-            ui.add_space(8.0);
-        }
+                }
+            },
+        );
+        ui.add_space(8.0);
+    }
 
-        // 4c. Online Players (only shown if non-empty).
-        if !online_players.is_empty() {
-            shell_chrome::section_card(
-                ui,
-                Some(t!("shell.online_players")),
-                Some(Icon::Globe),
-                |ui| {
-                    for peer in &online_players {
-                        ui.push_id(("online-peer", &peer.id), |ui| {
-                            self.draw_peer_row(
-                                ui,
-                                active_copy,
-                                view.total_players,
-                                game,
-                                peer,
-                                actions,
-                                ask_close_shell,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
+    fn draw_peer_bucket_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        pctx: &ActivePlayersCtx<'_>,
+        bucket: PeerBucket<'_>,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        if bucket.peers.is_empty() {
+            return;
         }
+        shell_chrome::section_card(ui, Some(bucket.title), Some(bucket.icon), |ui| {
+            for peer in bucket.peers {
+                ui.push_id((bucket.id_prefix, &peer.id), |ui| {
+                    self.draw_peer_row(
+                        ui,
+                        pctx.active_copy,
+                        pctx.view.total_players,
+                        pctx.game,
+                        peer,
+                        actions,
+                        ask_close_shell,
+                    );
+                });
+            }
+        });
+        ui.add_space(8.0);
+    }
 
-        // 4d. Online Servers (only shown if non-empty).
-        if !online_servers.is_empty() {
-            shell_chrome::section_card(
-                ui,
-                Some(t!("shell.online_servers")),
-                Some(Icon::Globe),
-                |ui| {
-                    for peer in &online_servers {
-                        ui.push_id(("online-srv", &peer.id), |ui| {
-                            self.draw_peer_row(
-                                ui,
-                                active_copy,
-                                view.total_players,
-                                game,
-                                peer,
-                                actions,
-                                ask_close_shell,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
-        }
-
-        // 5. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
+    fn draw_together_embedded_section(&mut self, ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
         let reveal_a = self.launch_reveal_alpha();
         let updated_prefs = ui
             .push_id("players-together-sections", |ui| {
