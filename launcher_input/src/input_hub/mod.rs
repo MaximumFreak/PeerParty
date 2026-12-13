@@ -194,6 +194,11 @@ impl InputHub {
         self.pads.uses_xinput_polling()
     }
 
+    /// Zero-allocation fingerprint of connected controllers and seat assignments.
+    pub fn pad_topology_sig(&self) -> u64 {
+        self.pads.topology_sig()
+    }
+
     /// Remaps cached `last_pads` entries when `seat_map` renumbers flat seats.
     pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
         let mut next = vec![(pad::State::default(), 0u32); new_len];

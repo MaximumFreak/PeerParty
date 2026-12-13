@@ -736,6 +736,12 @@ impl SessionHost {
             spare: pads.spare,
             homes: std::mem::take(&mut pads.homes),
         };
+        if dev_changed || !seated.is_empty() || !confirmed.is_empty() {
+            if dev_changed {
+                self.routing.kbm_devices_at = None;
+            }
+            self.bump_shell_view();
+        }
         let session =
             self.compositor.is_some() && self.stagger.total_count.max(self.instances.len()) > 1;
         for (seat, name) in seated.into_iter().chain(confirmed) {

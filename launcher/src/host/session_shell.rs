@@ -1003,6 +1003,7 @@ impl SessionHost {
         mix(self.stagger.total_count as u64);
         mix(self.focus as u64);
         mix(u64::from(self.routing.kbm_off));
+        mix(self.input.pad_topology_sig());
         mix(u64::from(self.close.is_closing()));
         mix(shell_mon as u64);
         mix(mon_count as u64);

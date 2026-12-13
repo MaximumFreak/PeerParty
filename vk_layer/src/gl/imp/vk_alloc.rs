@@ -912,8 +912,11 @@ unsafe fn query_glx_local_modifiers(
     {
         let m = entry.drm_format_modifier;
         let planes = entry.drm_format_modifier_plane_count;
+        // `GL_EXT_memory_object_fd` imports a single opaque fd into a single `GL_RGBA8`
+        // texture and cannot describe auxiliary CCS/DCC modifier planes, so only single-plane
+        // modifiers are safe to negotiate on the GLX path.
         if m == DRM_FORMAT_MOD_INVALID
-            || !(1..=MAX_PLANES as u32).contains(&planes)
+            || planes != 1
             || (entry.drm_format_modifier_tiling_features & need_features) != need_features
         {
             continue;
@@ -926,36 +929,39 @@ unsafe fn query_glx_local_modifiers(
             queue_family_index_count: 0,
             p_queue_family_indices: ptr::null(),
         };
-        let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
-            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-            p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT).cast(),
-            handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        let query_handle = |handle_type: vk::VkFlags| -> Option<vk::VkExternalMemoryProperties> {
+            let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
+                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+                p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT)
+                    .cast(),
+                handle_type,
+            };
+            let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
+                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+                p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo).cast(),
+                format: GLX_VK_FORMAT,
+                image_type: vk::VK_IMAGE_TYPE_2D,
+                tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                usage,
+                flags: 0,
+            };
+            let mut ext_props = vk::VkExternalImageFormatProperties {
+                s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+                p_next: ptr::null_mut(),
+                external_memory_properties: vk::VkExternalMemoryProperties::default(),
+            };
+            let mut img_props2 = vk::VkImageFormatProperties2 {
+                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+                p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties).cast(),
+                image_format_properties: vk::VkImageFormatProperties::default(),
+            };
+            (unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS)
+                .then_some(ext_props.external_memory_properties)
         };
-        let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
-            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-            p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo).cast(),
-            format: GLX_VK_FORMAT,
-            image_type: vk::VK_IMAGE_TYPE_2D,
-            tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-            usage,
-            flags: 0,
-        };
-        let mut ext_props = vk::VkExternalImageFormatProperties {
-            s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-            p_next: ptr::null_mut(),
-            external_memory_properties: vk::VkExternalMemoryProperties::default(),
-        };
-        let mut img_props2 = vk::VkImageFormatProperties2 {
-            s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-            p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties).cast(),
-            image_format_properties: vk::VkImageFormatProperties::default(),
-        };
-        if unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS
-            && (ext_props
-                .external_memory_properties
-                .external_memory_features
-                & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
-                != 0
+        if let (Some(dma_props), Some(opaque_props)) = (
+            query_handle(vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT),
+            query_handle(vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT),
+        ) && glx_modifier_compatible(planes, &dma_props, &opaque_props)
         {
             supported_mods.push((m, planes));
         }
@@ -968,4 +974,57 @@ unsafe fn query_glx_local_modifiers(
         driver_uuid,
         formats: vec![(GLX_VK_FORMAT, supported_mods)],
     })
+}
+
+/// Validates that a DRM format modifier is safe for GLX `GL_EXT_memory_object_fd` + DMA-BUF
+/// co-export: single-plane only, exportable as both `DMA_BUF_BIT_EXT` and `OPAQUE_FD_BIT`,
+/// and mutually listed in `compatible_handle_types`.
+fn glx_modifier_compatible(
+    planes: u32,
+    dma_props: &vk::VkExternalMemoryProperties,
+    opaque_props: &vk::VkExternalMemoryProperties,
+) -> bool {
+    let exportable = vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT;
+    planes == 1
+        && (dma_props.external_memory_features & exportable) != 0
+        && (dma_props.compatible_handle_types & vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
+            != 0
+        && (opaque_props.external_memory_features & exportable) != 0
+        && (opaque_props.compatible_handle_types
+            & vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
+            != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glx_modifier_compatible_requires_single_plane_and_mutual_handle_compat() {
+        let ok_dma = vk::VkExternalMemoryProperties {
+            external_memory_features: vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT,
+            export_from_imported_handle_types: 0,
+            compatible_handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+                | vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+        };
+        let ok_opaque = ok_dma;
+        assert!(glx_modifier_compatible(1, &ok_dma, &ok_opaque));
+        // Multi-plane modifiers (e.g. DCC/CCS) are rejected for GL_EXT_memory_object_fd.
+        assert!(!glx_modifier_compatible(2, &ok_dma, &ok_opaque));
+        assert!(!glx_modifier_compatible(0, &ok_dma, &ok_opaque));
+
+        // Missing OPAQUE_FD compatibility on DMA-BUF query is rejected.
+        let no_opaque_compat = vk::VkExternalMemoryProperties {
+            compatible_handle_types: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+            ..ok_dma
+        };
+        assert!(!glx_modifier_compatible(1, &no_opaque_compat, &ok_opaque));
+
+        // Non-exportable OPAQUE_FD is rejected.
+        let not_exportable = vk::VkExternalMemoryProperties {
+            external_memory_features: 0,
+            ..ok_opaque
+        };
+        assert!(!glx_modifier_compatible(1, &ok_dma, &not_exportable));
+    }
 }

@@ -2200,4 +2200,9 @@ fn shell_view_gen_bumps_on_host_state_changes() {
     host.rebuild_seat_map();
     let gen3 = host.shell.view_gen;
     assert_ne!(gen3, gen2, "seat/profile rebuild must bump shell view_gen");
+
+    host.perf.auto_fps_cap = Some(40);
+    host.clear_auto_fps_cap("test");
+    let gen4 = host.shell.view_gen;
+    assert_ne!(gen4, gen3, "clearing auto_fps_cap must bump shell view_gen");
 }
