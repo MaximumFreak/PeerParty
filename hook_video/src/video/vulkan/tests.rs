@@ -879,6 +879,171 @@ fn per_queue_submit_locks_do_not_serialize_distinct_queues() {
     virtual_swapchain::forget_queue_submit_locks(&[q1, q2]);
 }
 
+static QUEUE_LOCK_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn fast_queue_submit_lock_serializes_same_queue_across_threads() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let q = 0xfeed_0001usize;
+    virtual_swapchain::ensure_queue_submit_lock(q);
+    assert!(virtual_swapchain::is_in_fast_queue_table(q));
+
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let active = std::sync::Arc::clone(&active);
+        let max_active = std::sync::Arc::clone(&max_active);
+        let start = std::sync::Arc::clone(&start);
+        handles.push(std::thread::spawn(move || {
+            start.wait();
+            for _ in 0..25 {
+                virtual_swapchain::with_queue_submit_lock(q, || {
+                    let prev = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    max_active.fetch_max(prev + 1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::yield_now();
+                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread completed");
+    }
+    assert_eq!(max_active.load(std::sync::atomic::Ordering::SeqCst), 1);
+    virtual_swapchain::forget_queue_submit_locks(&[q]);
+    assert!(!virtual_swapchain::is_in_fast_queue_table(q));
+}
+
+#[test]
+fn fast_queue_submit_locks_allow_concurrent_distinct_queues() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let queues = [0xfeed_1001usize, 0xfeed_1002usize, 0xfeed_1003usize];
+    for &q in &queues {
+        virtual_swapchain::ensure_queue_submit_lock(q);
+        assert!(virtual_swapchain::is_in_fast_queue_table(q));
+    }
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(queues.len()));
+    let mut handles = Vec::new();
+    for &q in &queues {
+        let barrier = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            virtual_swapchain::with_queue_submit_lock(q, || {
+                barrier.wait();
+            });
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("distinct queue thread completed");
+    }
+    virtual_swapchain::forget_queue_submit_locks(&queues);
+    for &q in &queues {
+        assert!(!virtual_swapchain::is_in_fast_queue_table(q));
+    }
+}
+
+#[test]
+fn queue_submit_locks_overflow_and_reuse_freed_fast_slots() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let total = virtual_swapchain::FAST_QUEUE_SLOTS + 4;
+    let queues: Vec<usize> = (0..total).map(|i| 0xfeed_2000usize + i).collect();
+
+    for &q in &queues {
+        virtual_swapchain::ensure_queue_submit_lock(q);
+    }
+
+    let fast_count = queues
+        .iter()
+        .filter(|&&q| virtual_swapchain::is_in_fast_queue_table(q))
+        .count();
+    let overflow_count = total - fast_count;
+    assert!(fast_count > 0, "expected queues to claim fast table slots");
+    assert!(
+        fast_count <= virtual_swapchain::FAST_QUEUE_SLOTS,
+        "cannot exceed fixed fast slot count"
+    );
+    assert!(
+        overflow_count >= 4,
+        "queues beyond FAST_QUEUE_SLOTS must spill into overflow map"
+    );
+
+    let overflow_q = *queues
+        .iter()
+        .find(|&&q| !virtual_swapchain::is_in_fast_queue_table(q))
+        .expect("at least one overflow queue");
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let active = std::sync::Arc::clone(&active);
+        let max_active = std::sync::Arc::clone(&max_active);
+        let start = std::sync::Arc::clone(&start);
+        handles.push(std::thread::spawn(move || {
+            start.wait();
+            for _ in 0..20 {
+                virtual_swapchain::with_queue_submit_lock(overflow_q, || {
+                    let prev = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    max_active.fetch_max(prev + 1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::yield_now();
+                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("overflow worker thread completed");
+    }
+    assert_eq!(max_active.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    virtual_swapchain::forget_queue_submit_locks(&queues);
+    for &q in &queues {
+        assert!(!virtual_swapchain::is_in_fast_queue_table(q));
+    }
+
+    let reused = 0xfeed_3001usize;
+    virtual_swapchain::ensure_queue_submit_lock(reused);
+    assert!(
+        virtual_swapchain::is_in_fast_queue_table(reused),
+        "freed fast slot must be reusable after forget_queue_submit_locks"
+    );
+    virtual_swapchain::forget_queue_submit_locks(&[reused]);
+}
+
+#[test]
+fn queue_submit_lock_handles_zero_queue_without_corrupting_fast_slots() {
+    let _serial = QUEUE_LOCK_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let live = 0xfeed_4001usize;
+    virtual_swapchain::ensure_queue_submit_lock(live);
+    assert!(virtual_swapchain::is_in_fast_queue_table(live));
+
+    virtual_swapchain::ensure_queue_submit_lock(0);
+    assert!(!virtual_swapchain::is_in_fast_queue_table(0));
+    let ran = virtual_swapchain::with_queue_submit_lock(0, virtual_swapchain::in_internal_submit);
+    assert!(ran);
+    assert!(!virtual_swapchain::is_in_fast_queue_table(0));
+
+    virtual_swapchain::forget_queue_submit_locks(&[0]);
+    assert!(virtual_swapchain::is_in_fast_queue_table(live));
+
+    let second = 0xfeed_4002usize;
+    virtual_swapchain::ensure_queue_submit_lock(second);
+    assert!(virtual_swapchain::is_in_fast_queue_table(second));
+
+    virtual_swapchain::forget_queue_submit_locks(&[live, second]);
+}
+
 #[test]
 fn default_queue_family_parses_first_unflagged_queue() {
     assert_eq!(
