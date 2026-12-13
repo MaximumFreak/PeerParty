@@ -85,9 +85,10 @@ const ACK_EVERY: u64 = 64 << 10;
 const CHUNK: usize = 16 << 10;
 /// Maximum queued TCP chunks coalesced into one `write_vectored` call.
 const TCP_WRITE_BATCH: usize = 32;
-/// Maximum UDP datagrams drained per wake on an alias socket (1 blocking + non-blocking tail).
+/// Maximum UDP datagrams drained per wake on a readable alias socket.
 const UDP_RECV_BATCH: usize = 8;
 const UDP_IDLE: Duration = Duration::from_secs(120);
+const UDP_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_UDP_PER_PEER: usize = 64;
 const MAX_TCP_PER_PEER: usize = 32;
 /// Global caps on forwarded aliases and streams from `Trust::Public` peers so many
@@ -176,6 +177,11 @@ pub struct Forwarder {
     /// `st` so per-packet `udp_dest` / `udp_from` lookups don't contend with the pump thread.
     /// Lock order: never acquire `st` while holding `udp_routes`.
     udp_routes: RwLock<UdpRoutes>,
+    /// Single lazily-started reactor thread multiplexing all active UDP alias sockets.
+    /// Lock order: `udp_reactor` before `udp_routes`; never hold `st` when locking `udp_reactor`.
+    udp_reactor: UdpReactor,
+    #[cfg(test)]
+    udp_idle_ms: AtomicU64,
     me: Weak<Forwarder>,
     pumping: AtomicBool,
     /// The pump thread's (`ensure_pump`): it holds the forwarder only by `me`, a moment
@@ -251,6 +257,9 @@ impl Forwarder {
             lan,
             st: Mutex::new(St::default()),
             udp_routes: RwLock::new(UdpRoutes::default()),
+            udp_reactor: UdpReactor::new(),
+            #[cfg(test)]
+            udp_idle_ms: AtomicU64::new(0),
             me: me.clone(),
             pumping: AtomicBool::new(false),
             pump: Arc::new(Pump::default()),
@@ -480,6 +489,9 @@ impl Forwarder {
                 aliases
                     .iter()
                     .for_each(|a| a.dead.store(true, Ordering::Relaxed));
+                if !aliases.is_empty() {
+                    self.udp_reactor.wake();
+                }
             }
             _ => {}
         }
@@ -767,5 +779,6 @@ impl Drop for Forwarder {
     fn drop(&mut self) {
         // Not joined: the last handle may be the pump's own, dropped on its thread.
         self.pump.stop.store(true, Ordering::Release);
+        self.udp_reactor.stop();
     }
 }
