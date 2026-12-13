@@ -12,9 +12,9 @@ pub(super) fn hosted_by(id: u64, host: PeerId) -> bool {
 }
 
 pub(super) fn log_on(anonymous: bool) {
-    SERVER_STARTED.store(true, Ordering::Relaxed);
+    STATE.atomics.server_started.store(true, Ordering::Relaxed);
     let id = {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         let st = &mut *st;
         let server = st.server.get_or_insert_with(Server::default);
         let me = lan().map_or_else(PeerId::random, |l| l.me());
@@ -23,7 +23,10 @@ pub(super) fn log_on(anonymous: bool) {
         st.dirty = true;
         server.id
     };
-    let server = crate::sys::lock(&S).server.clone().unwrap_or_default();
+    let server = crate::sys::lock(&STATE.inner)
+        .server
+        .clone()
+        .unwrap_or_default();
     publish(&server, listed(&server));
     log!("steam-lan game server logged on as {id} (LAN)");
     crate::steam::inject_server(STEAM_SERVERS_CONNECTED, vec![0]);
@@ -32,7 +35,7 @@ pub(super) fn log_on(anonymous: bool) {
 
 pub(super) fn log_off() {
     let advert = {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         let was = st.server.as_ref().is_some_and(|s| s.logged_on);
         if let Some(server) = st.server.as_mut() {
             server.logged_on = false;
@@ -45,7 +48,7 @@ pub(super) fn log_off() {
     if let (Some(id), Some(lan)) = (advert, lan()) {
         let _ = lan.destroy(&id);
     }
-    *crate::sys::lock(&PUBLISHED) = None;
+    *crate::sys::lock(&STATE.published) = None;
     net::set_presence("steamgs", Vec::new());
     log!("steam-lan game server logged off");
     // k_EResultOK: the game asked for it.
@@ -61,9 +64,6 @@ pub(super) fn listed(s: &Server) -> bool {
     s.logged_on && s.advertise.unwrap_or(!s.name.trim().is_empty())
 }
 
-/// What our presence last said about our server (id, port, name, listed).
-pub(super) static PUBLISHED: Mutex<Option<(u64, u16, String, bool)>> = Mutex::new(None);
-
 /// Our server in our presence: its SteamID, game port, name and whether it's listed,
 /// when they change.
 pub(super) fn publish(s: &Server, listed: bool) {
@@ -72,7 +72,7 @@ pub(super) fn publish(s: &Server, listed: bool) {
     }
     let now = (s.id, s.game_port, s.name.clone(), listed);
     {
-        let mut last = crate::sys::lock(&PUBLISHED);
+        let mut last = crate::sys::lock(&STATE.published);
         if last.as_ref() == Some(&now) {
             return;
         }
@@ -223,9 +223,6 @@ impl PendingJoin {
     }
 }
 
-pub(super) static PENDING_JOIN: Mutex<Option<PendingJoin>> = Mutex::new(None);
-pub(super) static HAS_PENDING_JOIN: AtomicBool = AtomicBool::new(false);
-
 pub(super) fn parse_ipv4_port(address: &str) -> (Option<std::net::Ipv4Addr>, u16) {
     if let Ok(a) = address.parse::<std::net::SocketAddrV4>() {
         return (Some(*a.ip()), a.port());
@@ -246,50 +243,65 @@ pub(super) fn arm_pending_join(peer: PeerId, address: &str) {
     let name = lan()
         .and_then(|l| l.peer_name(peer))
         .unwrap_or_else(|| peer.to_string());
-    let mut g = crate::sys::lock(&PENDING_JOIN);
+    let mut g = crate::sys::lock(&STATE.pending_join);
     *g = Some(PendingJoin::new(name, address));
-    HAS_PENDING_JOIN.store(true, Ordering::Release);
+    STATE
+        .atomics
+        .has_pending_join
+        .store(true, Ordering::Release);
 }
 
 /// Notes Steam-layer join or server-query activity (GNS, P2P, lobby join, or server browser)
 /// so a pending synthesized `+connect` watch is cleared as handled.
 pub(crate) fn note_join_activity() {
-    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+    if !STATE.atomics.has_pending_join.load(Ordering::Acquire) {
         return;
     }
-    let mut g = crate::sys::lock(&PENDING_JOIN);
+    let mut g = crate::sys::lock(&STATE.pending_join);
     if g.take().is_some() {
-        HAS_PENDING_JOIN.store(false, Ordering::Release);
+        STATE
+            .atomics
+            .has_pending_join
+            .store(false, Ordering::Release);
     }
 }
 
 /// Notes an outbound Winsock connect/send; clears a pending synthesized `+connect` watch
 /// when the destination matches the target server.
 pub fn note_join_socket(ip: std::net::Ipv4Addr, port: u16) {
-    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+    if !STATE.atomics.has_pending_join.load(Ordering::Acquire) {
         return;
     }
-    let mut g = crate::sys::lock(&PENDING_JOIN);
+    let mut g = crate::sys::lock(&STATE.pending_join);
     if g.as_ref().is_some_and(|p| p.matches_socket(ip, port)) {
         g.take();
-        HAS_PENDING_JOIN.store(false, Ordering::Release);
+        STATE
+            .atomics
+            .has_pending_join
+            .store(false, Ordering::Release);
     }
 }
 
 /// Checks whether a pending synthesized `+connect` join has timed out with no activity,
 /// and if so tells the player to join from the game's server list.
 pub(super) fn check_pending_join() {
-    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+    if !STATE.atomics.has_pending_join.load(Ordering::Acquire) {
         return;
     }
     let expired = {
-        let mut g = crate::sys::lock(&PENDING_JOIN);
+        let mut g = crate::sys::lock(&STATE.pending_join);
         let Some(p) = g.as_mut() else {
-            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            STATE
+                .atomics
+                .has_pending_join
+                .store(false, Ordering::Release);
             return;
         };
         if p.expired_at(std::time::Instant::now()) {
-            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            STATE
+                .atomics
+                .has_pending_join
+                .store(false, Ordering::Release);
             g.take()
         } else {
             None
@@ -346,7 +358,7 @@ pub const SERVER_INVITE: &str = "peerparty:server:";
 /// The invite to the game server we host (or that our companion server child hosts),
 /// for the Steam carrier's `my_connect` when the game gives no `connect`; None when none.
 pub fn server_invite() -> Option<String> {
-    if let Some(published) = crate::sys::lock(&PUBLISHED).clone()
+    if let Some(published) = crate::sys::lock(&STATE.published).clone()
         && published.1 != 0
     {
         return Some(format!("{SERVER_INVITE}{}", published.0));
@@ -451,7 +463,7 @@ pub fn tick() {
     check_pending_join();
     let Some(lan) = lan() else { return };
     let (want, server, advert) = {
-        let mut st = crate::sys::lock(&S);
+        let mut st = crate::sys::lock(&STATE.inner);
         let Some(server) = st.server.as_ref() else {
             return;
         };
@@ -495,7 +507,7 @@ pub fn tick() {
                         server.password,
                         server.tags
                     );
-                    crate::sys::lock(&S).advert = Some(l.id);
+                    crate::sys::lock(&STATE.inner).advert = Some(l.id);
                 }
                 Err(e) => log!("steam-lan game server advert failed: {e:?}"),
             }
@@ -521,7 +533,7 @@ pub fn tick() {
         }
         (false, Some(id)) => {
             let _ = lan.destroy(&id);
-            crate::sys::lock(&S).advert = None;
+            crate::sys::lock(&STATE.inner).advert = None;
             log!("steam-lan game server no longer advertised");
         }
         (false, None) => {}
