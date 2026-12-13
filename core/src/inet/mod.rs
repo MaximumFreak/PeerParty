@@ -39,10 +39,10 @@ pub mod stun;
 use crate::sync::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -399,8 +399,10 @@ struct Shared {
     /// (one bucket for all addresses).
     cookie_jar: CookieJar,
     cookies: Mutex<public::RateLimit>,
-    /// Resolved address of the configured UDP relay (leaf lock, readable inside `cx()`).
+    /// Resolved address of the configured UDP relay (cold path for IPv6 and writer lock).
     relay_addr: Mutex<Option<SocketAddr>>,
+    /// Lock-free cache for `relay_addr` (`0` = none, bit 48 = IPv4, bit 49 = IPv6 fallback).
+    relay_addr_v4: AtomicU64,
     relay_room_tag: [u8; 16],
     relay_token: [u8; 16],
     /// Cached STUN port-allocation stride (lock-free read from `tick_sessions`).
@@ -501,6 +503,23 @@ fn spawn(
     }
 }
 
+/// Tagged encoding for `Shared::relay_addr_v4`:
+/// - `0`: no relay address (`None`) — lock-free.
+/// - `RELAY_V4_PRESENT | (ipv4 << 16) | port`: IPv4 relay address — lock-free.
+/// - `RELAY_V6_FALLBACK`: IPv6 relay address — read under `Shared::relay_addr`.
+const RELAY_V4_PRESENT: u64 = 1u64 << 48;
+const RELAY_V6_FALLBACK: u64 = 1u64 << 49;
+
+fn pack_relay_addr(addr: Option<SocketAddr>) -> u64 {
+    match addr {
+        None => 0,
+        Some(SocketAddr::V4(v4)) => {
+            RELAY_V4_PRESENT | (u64::from(u32::from(*v4.ip())) << 16) | u64::from(v4.port())
+        }
+        Some(SocketAddr::V6(_)) => RELAY_V6_FALLBACK,
+    }
+}
+
 impl Shared {
     fn mode(&self) -> Mode {
         if self.pubs.is_some() {
@@ -554,6 +573,26 @@ impl Shared {
         }
     }
 
+    pub(super) fn set_relay_addr(&self, addr: Option<SocketAddr>) {
+        let mut guard = self.relay_addr.lock();
+        *guard = addr;
+        self.relay_addr_v4
+            .store(pack_relay_addr(addr), Ordering::Release);
+    }
+
+    pub(super) fn relay_addr(&self) -> Option<SocketAddr> {
+        let raw = self.relay_addr_v4.load(Ordering::Acquire);
+        if raw == 0 {
+            return None;
+        }
+        if raw & RELAY_V4_PRESENT != 0 {
+            let ip = Ipv4Addr::from((raw >> 16) as u32);
+            let port = raw as u16;
+            return Some(SocketAddr::V4(SocketAddrV4::new(ip, port)));
+        }
+        *self.relay_addr.lock()
+    }
+
     fn cx(&self) -> Ctx<'_> {
         Ctx {
             sock: &self.sock,
@@ -571,8 +610,7 @@ impl Shared {
                 (None, None) => unreachable!("a room always has a key"),
             }),
             relay: self
-                .relay_addr
-                .lock()
+                .relay_addr()
                 .map(|a| (a, self.relay_room_tag, self.relay_token)),
             tx: None,
         }
@@ -841,6 +879,7 @@ impl Inet {
             cookie_jar: CookieJar::new(now, COOKIE_FOR),
             cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
             relay_addr: Mutex::new(None),
+            relay_addr_v4: AtomicU64::new(0),
             relay_room_tag,
             relay_token,
             nat_stride: AtomicI32::new(0),
@@ -1112,11 +1151,7 @@ fn recv_loop(sh: &Arc<Shared>) {
                 has_relay = true;
             }
         }
-        let relay_addr = if has_relay {
-            *sh.relay_addr.lock()
-        } else {
-            None
-        };
+        let relay_addr = if has_relay { sh.relay_addr() } else { None };
         if !has_session_pkt && relay_addr.is_some() {
             for &(idx, len, from) in &batch {
                 let d = &bufs[idx][..len];
